@@ -4,6 +4,7 @@ CC := $(DEVKITXENON)/bin/xenon-gcc
 
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+include $(CORE_DIR)/sources.mk
 BUILD_DIR := $(CURDIR)/build
 
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__XENON__ \
@@ -28,9 +29,8 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_sock_hal.c \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
-	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_jpeg.c \
-	$(CORE_DIR)/src/mpx_app.c \
+	$(MPX_APP_SRCS) \
 	$(CORE_DIR)/src/mpx_fb_render.c
 
 # Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point

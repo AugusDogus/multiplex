@@ -1,0 +1,1067 @@
+#include "mpx_loader.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { RETRY_MS = 5000, HOME_REFRESH_MS = 20000 };
+
+void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
+  if (ld == NULL || app == NULL)
+    return;
+  char together[sizeof(ld->together_url)];
+  mpx_copy_text(together, sizeof(together), together_url);
+  memset(ld, 0, sizeof(*ld));
+  memcpy(ld->together_url, together, sizeof(together));
+  app->is_demo_mode = false;
+  app->authenticated = true;
+  app->libraries_load = MPX_LOAD_WANTED;
+  app->home_load = MPX_LOAD_WANTED;
+  app->home_count = app->shelf_count = 0u;
+  app->home_row = 0u;
+  app->library_count = 0u;
+  app->has_live_tv = false;
+  app->request.kind = MPX_REQUEST_NONE;
+  app->guide.load = MPX_LOAD_IDLE;
+  app->guide.channel_count = 0u;
+  app->query[0] = '\0';
+}
+
+/* Says what failed once, then waits before asking again. */
+static MpxStatus failed(MpxLoader *ld, MpxApp *app, MpxStatus st) {
+  if (st == MPX_OK || st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
+    return st;
+  ld->retry_ms = app->now_ms + RETRY_MS;
+  mpx_app_say(app, st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT
+                       ? "The server is not answering. Trying again."
+                       : "The server sent something unexpected. Trying again.");
+  return MPX_OK;
+}
+
+/* ---- Lists --------------------------------------------------------------- */
+
+typedef struct Wanted {
+  MpxList *list;
+  MpxCatalogItem *items;
+  uint32_t from, count;
+} Wanted;
+
+static bool wants_rows(const MpxApp *app, const MpxShelf *shelf,
+                       uint32_t *start) {
+  const MpxList *list = &shelf->list;
+  if (list->source == MPX_SOURCE_NONE || list->load == MPX_LOAD_IDLE ||
+      list->load == MPX_LOAD_FAILED || app->now_ms < list->retry_ms)
+    return false;
+  *start = 0u;
+  if (list->load == MPX_LOAD_WANTED) {
+    /* Reopened deep in the row: begin there. */
+    uint32_t count;
+    mpx_app_shelf_window(app, list, start, &count);
+    return true;
+  }
+  uint32_t from, count;
+  mpx_app_shelf_window(app, list, &from, &count);
+  *start = mpx_list_missing(list, shelf->items, from, count);
+  return *start < list->total;
+}
+
+static bool wants_grid(const MpxApp *app, uint32_t *start) {
+  const MpxList *list = &app->grid.list;
+  if (list->source == MPX_SOURCE_NONE || list->load == MPX_LOAD_IDLE ||
+      list->load == MPX_LOAD_FAILED || app->now_ms < list->retry_ms)
+    return false;
+  uint32_t from, count;
+  mpx_app_grid_window(app, &from, &count);
+  if (list->load == MPX_LOAD_WANTED) {
+    *start = from;
+    return true;
+  }
+  *start = mpx_list_missing(list, app->grid.items, from, count);
+  return *start < list->total;
+}
+
+static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                           MpxList *list, MpxCatalogItem *items,
+                           uint32_t start) {
+  size_t count = 0u;
+  uint32_t total = 0u, size = list->page;
+  MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
+  /* Rows with long summaries can overflow the buffer; ask for fewer. */
+  for (; size > 0u && st == MPX_ERR_BUFFER_TOO_SMALL; size /= 2u)
+    st = mpx_plex_fetch_rows(c, list->source, list->path, list->assume, start,
+                             size, ld->rows, MPX_APP_GRID_PAGE, &count, &total);
+  if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
+    return st;
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND) {
+    list->retry_ms = app->now_ms + RETRY_MS;
+    return failed(ld, app, st);
+  }
+  if (count == 0u && start < total)
+    total = start; /* The listing shrank, or ends in rows nothing can show. */
+  for (size_t i = 0u; i < count; ++i)
+    mpx_list_put(list, items, start + (uint32_t)i, &ld->rows[i]);
+  list->total = total;
+  list->load = MPX_LOAD_READY;
+  if (list->focus >= total)
+    list->focus = total > 0u ? total - 1u : 0u;
+  return MPX_OK;
+}
+
+static MpxShelf *open_shelf(MpxShelf *shelf, const char *heading,
+                            MpxTileShape shape, MpxListSource source,
+                            const char *path) {
+  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                MPX_APP_SHELF_PAGE, shape, heading);
+  mpx_copy_text(shelf->list.path, sizeof(shelf->list.path), path);
+  shelf->list.source = source;
+  shelf->list.load = MPX_LOAD_WANTED;
+  return shelf;
+}
+
+/* ---- Home ----------------------------------------------------------------- */
+
+static bool is_rooms(const MpxShelf *shelf) {
+  return shelf->items[0].slot != 0u && shelf->items[0].type == MPX_ITEM_ROOM;
+}
+
+static void remove_home(MpxApp *app, size_t index) {
+  --app->home_count;
+  memmove(&app->home[index], &app->home[index + 1u],
+          (app->home_count - index) * sizeof(app->home[0]));
+  if (app->home_row > index || app->home_row >= app->home_count)
+    app->home_row = app->home_row > 0u ? (uint8_t)(app->home_row - 1u) : 0u;
+}
+
+/* Makes room at index and keeps focus on the shelf it was on. */
+static MpxShelf *insert_home(MpxApp *app, size_t index) {
+  if (app->home_count == MPX_APP_HOME_SHELVES)
+    --app->home_count;
+  memmove(&app->home[index + 1u], &app->home[index],
+          (app->home_count - index) * sizeof(app->home[0]));
+  if (app->home_count > 0u && app->home_row >= index &&
+      (app->home_row > 0u || app->home[index + 1u].list.focus > 0u))
+    ++app->home_row;
+  ++app->home_count;
+  return &app->home[index];
+}
+
+/* What a room's tile takes from the title it is for. A duration tells that it
+ * has. */
+static void dress_room(MpxCatalogItem *room, const MpxCatalogItem *title) {
+  room->kind = title->kind;
+  room->duration_ms = title->duration_ms > 0u ? title->duration_ms : 1u;
+  memcpy(room->summary, title->summary, sizeof(room->summary));
+  memcpy(room->poster, title->poster, sizeof(room->poster));
+  memcpy(room->art, title->art, sizeof(room->art));
+  /* An episode has its own still. A movie's wide picture is its backdrop. */
+  memcpy(room->thumb,
+         title->type == MPX_ITEM_EPISODE || title->art[0] == '\0' ? title->thumb
+                                                                  : title->art,
+         sizeof(room->thumb));
+}
+
+/* Loads the title of one listed room at a time. A room whose title this server
+ * does not have cannot be opened here, so it goes. */
+static MpxStatus load_room_title(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                                 bool *more) {
+  *more = false;
+  if (app->home_count == 0u || !is_rooms(&app->home[0]))
+    return MPX_OK;
+  MpxShelf *shelf = &app->home[0];
+  uint32_t at = 0u;
+  while (at < shelf->list.total && shelf->items[at].duration_ms > 0u)
+    ++at;
+  if (at == shelf->list.total)
+    return MPX_OK;
+  *more = true;
+  char path[64];
+  size_t count = 0u;
+  uint32_t total = 0u;
+  snprintf(path, sizeof(path), "/library/metadata/%s",
+           shelf->items[at].rating_key);
+  MpxStatus st =
+      mpx_plex_fetch_rows(c, MPX_SOURCE_SERVER, path, MPX_ITEM_UNKNOWN, 0u, 1u,
+                          ld->rows, MPX_APP_GRID_PAGE, &count, &total);
+  if (st == MPX_OK && count == 1u) {
+    dress_room(&shelf->items[at], &ld->rows[0]);
+    return MPX_OK;
+  }
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND) {
+    *more = false; /* Asked again with the next look for rooms. */
+    return st;
+  }
+  for (uint32_t i = at; i + 1u < shelf->list.total; ++i)
+    mpx_list_put(&shelf->list, shelf->items, i, &shelf->items[i + 1u]);
+  shelf->items[--shelf->list.total].slot = 0u;
+  if (shelf->list.focus > at || shelf->list.focus >= shelf->list.total)
+    shelf->list.focus -= shelf->list.focus > 0u;
+  if (shelf->list.total == 0u)
+    remove_home(app, 0u);
+  return MPX_OK;
+}
+
+static MpxStatus load_rooms(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  size_t count = 0u;
+  MpxStatus st = mpx_plex_list_rooms(c, ld->together_url, app->rooms,
+                                     MPX_APP_ROOMS, &count);
+  if (st != MPX_OK)
+    return st;
+  app->room_total = count;
+  const bool had = app->home_count > 0u && is_rooms(&app->home[0]);
+  uint32_t shown = 0u, focus = had ? app->home[0].list.focus : 0u;
+  /* Titles loaded for the rooms already listed are still right. */
+  const size_t known = had ? app->home[0].list.total : 0u;
+  for (size_t i = 0u; i < known && i < MPX_APP_ROOMS; ++i)
+    ld->rows[i] = app->home[0].items[i];
+  MpxShelf *shelf = NULL;
+  char prefix[160];
+  snprintf(prefix, sizeof(prefix), "server://%s/", c->machine_id);
+  for (size_t i = 0u; i < count; ++i) {
+    const MpxPlexRoom *room = &app->rooms[i];
+    const char *key = strstr(room->source_uri, "/library/metadata/");
+    if (strncmp(room->source_uri, prefix, strlen(prefix)) != 0 || key == NULL)
+      continue;
+    key += strlen("/library/metadata/");
+    /* Someone else wrote this, and it becomes part of a request. */
+    if (key[0] == '\0' || key[strspn(key, "0123456789")] != '\0')
+      continue;
+    MpxCatalogItem item = {.type = MPX_ITEM_ROOM, .episode = (uint32_t)i};
+    mpx_copy_text(item.rating_key, sizeof(item.rating_key),
+                  key);
+    mpx_copy_text(item.title, sizeof(item.title), room->title);
+    for (size_t u = 0u; u < room->user_count; ++u)
+      mpx_join_text(item.subtitle, sizeof(item.subtitle),
+                    room->users[u].display_name);
+    mpx_join_text(item.metadata, sizeof(item.metadata), "Watch Together");
+    mpx_join_text(item.metadata, sizeof(item.metadata), item.subtitle);
+    for (size_t k = 0u; k < known && k < MPX_APP_ROOMS; ++k) {
+      if (strcmp(ld->rows[k].rating_key, item.rating_key) != 0 ||
+          ld->rows[k].duration_ms == 0u)
+        continue;
+      MpxCatalogItem title = ld->rows[k];
+      title.type = MPX_ITEM_EPISODE; /* thumb is already the wide picture. */
+      dress_room(&item, &title);
+    }
+    if (shelf == NULL) {
+      shelf = had ? &app->home[0] : insert_home(app, 0u);
+      mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                    MPX_APP_SHELF_PAGE, MPX_SHAPE_STILL, "Watch Together");
+    }
+    mpx_list_put(&shelf->list, shelf->items, shown++, &item);
+  }
+  if (shelf == NULL) {
+    if (had)
+      remove_home(app, 0u);
+    return MPX_OK;
+  }
+  shelf->list.total = shown;
+  shelf->list.load = MPX_LOAD_READY;
+  shelf->list.focus = focus < shown ? focus : shown - 1u;
+  return MPX_OK;
+}
+
+/* Loads a shelf's first page before it takes a place on Home, so an empty one
+ * never appears. */
+static MpxStatus add_home(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                          const char *heading, MpxTileShape shape,
+                          MpxListSource source, const char *path) {
+  if (app->home_count == MPX_APP_HOME_SHELVES)
+    return MPX_OK;
+  MpxShelf *shelf =
+      open_shelf(&app->home[app->home_count], heading, shape, source, path);
+  MpxStatus st = load_rows(ld, c, app, &shelf->list, shelf->items, 0u);
+  if (st == MPX_OK && shelf->list.load == MPX_LOAD_READY &&
+      shelf->list.total > 0u)
+    ++app->home_count;
+  return st;
+}
+
+static const char continue_path[] = "/hubs/continueWatching/items";
+
+static size_t find_continue(const MpxApp *app) {
+  for (size_t i = 0u; i < app->home_count; ++i)
+    if (!strcmp(app->home[i].list.path, continue_path))
+      return i;
+  return app->home_count;
+}
+
+static MpxStatus refresh_continue(MpxLoader *ld, MpxPlexClient *c,
+                                  MpxApp *app) {
+  size_t at = find_continue(app);
+  const bool had = at < app->home_count;
+  if (had) {
+    /* Read it again in place; what is on screen stays until it answers. */
+    MpxShelf *shelf = &app->home[at];
+    uint32_t focus = shelf->list.focus;
+    size_t count = 0u;
+    uint32_t total = 0u;
+    MpxStatus st = mpx_plex_fetch_rows(
+        c, MPX_SOURCE_SERVER, continue_path, MPX_ITEM_UNKNOWN, 0u,
+        MPX_APP_SHELF_PAGE, ld->rows, MPX_APP_GRID_PAGE, &count, &total);
+    if (st != MPX_OK)
+      return st;
+    if (count == 0u) {
+      remove_home(app, at);
+      return MPX_OK;
+    }
+    for (size_t i = 0u; i < MPX_APP_SHELF_ITEMS; ++i)
+      shelf->items[i].slot = 0u;
+    for (size_t i = 0u; i < count; ++i)
+      mpx_list_put(&shelf->list, shelf->items, (uint32_t)i, &ld->rows[i]);
+    shelf->list.total = total;
+    shelf->list.focus = focus < total ? focus : total - 1u;
+    return MPX_OK;
+  }
+  size_t before = app->home_count;
+  MpxStatus st = add_home(ld, c, app, "Continue Watching", MPX_SHAPE_STILL,
+                          MPX_SOURCE_SERVER, continue_path);
+  if (st != MPX_OK || app->home_count == before)
+    return st;
+  /* It was added at the end; its place is under the rooms. */
+  size_t to = is_rooms(&app->home[0]) ? 1u : 0u;
+  for (size_t i = before; i > to; --i) {
+    static MpxShelf swap;
+    swap = app->home[i];
+    app->home[i] = app->home[i - 1u];
+    app->home[i - 1u] = swap;
+  }
+  if (app->home_row >= to && before > 0u)
+    ++app->home_row;
+  return MPX_OK;
+}
+
+static MpxStatus home_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  MpxStatus st = MPX_OK;
+  switch (ld->stage) {
+  case MPX_HOME_HUBS:
+    st = mpx_plex_load_hubs(c, "/hubs", ld->hubs, MPX_APP_HOME_SHELVES,
+                            &ld->hub_count);
+    ld->hub_next = 0u;
+    if (st == MPX_OK)
+      ld->stage = MPX_HOME_ROOMS;
+    return st;
+  case MPX_HOME_ROOMS:
+    /* Rooms come from another service. Home does not wait for it. */
+    st = load_rooms(ld, c, app);
+    if (st == MPX_ERR_UNAUTHORIZED && ld->refreshing)
+      st = MPX_OK;
+    ld->stage = MPX_HOME_ROOM_TITLES;
+    break;
+  case MPX_HOME_ROOM_TITLES: {
+    bool more;
+    st = load_room_title(ld, c, app, &more);
+    if (!more)
+      ld->stage = ld->refreshing && !app->home_stale ? MPX_HOME_IDLE
+                                                     : MPX_HOME_CONTINUE;
+    break;
+  }
+  case MPX_HOME_CONTINUE:
+    st = refresh_continue(ld, c, app);
+    app->home_stale = false;
+    ld->stage = ld->refreshing ? MPX_HOME_IDLE : MPX_HOME_WATCHLIST;
+    break;
+  case MPX_HOME_WATCHLIST:
+    st = add_home(ld, c, app, "Watchlist", MPX_SHAPE_POSTER,
+                  MPX_SOURCE_DISCOVER,
+                  "/library/sections/watchlist/all?sort=watchlistedAt:desc");
+    if (st == MPX_ERR_UNAUTHORIZED)
+      st = MPX_OK;
+    ld->stage = MPX_HOME_ON_NOW;
+    break;
+  case MPX_HOME_ON_NOW:
+    ld->stage = MPX_HOME_ROWS;
+    if (app->has_live_tv && app->home_count < MPX_APP_HOME_SHELVES) {
+      MpxShelf *shelf = &app->home[app->home_count];
+      st = mpx_plex_load_on_now(c, &app->guide, mpx_app_unix_s(app), shelf);
+      if (st == MPX_OK && shelf->list.total > 0u)
+        ++app->home_count;
+      if (st == MPX_ERR_INVALID_ARG)
+        st = MPX_OK;
+    }
+    break;
+  case MPX_HOME_ROWS: {
+    while (ld->hub_next < ld->hub_count && ld->hubs[ld->hub_next].resumes)
+      ++ld->hub_next;
+    if (ld->hub_next < ld->hub_count &&
+        app->home_count < MPX_APP_HOME_SHELVES) {
+      const MpxPlexHub *hub = &ld->hubs[ld->hub_next++];
+      st = add_home(ld, c, app, hub->title, MPX_SHAPE_POSTER, MPX_SOURCE_SERVER,
+                    hub->key);
+    } else {
+      app->home_load = MPX_LOAD_READY;
+      ld->stage = MPX_HOME_IDLE;
+    }
+    break;
+  }
+  case MPX_HOME_IDLE:
+    break;
+  }
+  if (ld->stage == MPX_HOME_IDLE) {
+    ld->refreshing = false;
+    app->home_refresh_ms = app->now_ms + HOME_REFRESH_MS;
+  }
+  /* One missing shelf is not worth interrupting anyone for. */
+  return st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED ? st : MPX_OK;
+}
+
+/* ---- Pages ---------------------------------------------------------------- */
+
+static MpxStatus load_tabs(MpxPlexClient *c, MpxApp *app) {
+  const MpxLibrary *lib = &app->libraries[app->library];
+  const struct {
+    const char *format;
+    MpxLibraryTab tab;
+  } tabs[] = {{"/library/sections/%s/collections", MPX_TAB_COLLECTIONS},
+              {"/playlists?playlistType=video&sectionID=%s", MPX_TAB_PLAYLISTS},
+              {"/library/sections/%s/genre", MPX_TAB_CATEGORIES}};
+  for (size_t i = 0u; i < sizeof(tabs) / sizeof(tabs[0]); ++i) {
+    char path[128];
+    uint32_t total = 0u;
+    size_t len = 0u;
+    /* The one %s of each format, without a non-literal format string. */
+    const char *mark = strstr(tabs[i].format, "%s");
+    len = (size_t)(mark - tabs[i].format);
+    snprintf(path, sizeof(path), "%.*s%s%s", (int)len, tabs[i].format, lib->key,
+             mark + 2);
+    MpxStatus st = mpx_plex_count_rows(c, path, &total);
+    if (st == MPX_ERR_UNAUTHORIZED)
+      return st;
+    if (st == MPX_OK && total > 0u)
+      app->tab_mask |= (uint8_t)(1u << tabs[i].tab);
+  }
+  app->tabs_load = MPX_LOAD_READY;
+  return MPX_OK;
+}
+
+static MpxStatus load_recommended(MpxPlexClient *c, MpxApp *app) {
+  const MpxLibrary *lib = &app->libraries[app->library];
+  MpxPlexHub hubs[MPX_APP_PAGE_SHELVES];
+  size_t count = 0u;
+  char path[64];
+  snprintf(path, sizeof(path), "/hubs/sections/%s", lib->key);
+  MpxStatus st = mpx_plex_load_hubs(c, path, hubs, MPX_APP_PAGE_SHELVES, &count);
+  if (st != MPX_OK)
+    return st;
+  for (size_t i = 0u; i < count; ++i) {
+    MpxShelf *shelf =
+        open_shelf(&app->shelves[i], hubs[i].title,
+                   hubs[i].resumes ? MPX_SHAPE_STILL : MPX_SHAPE_POSTER,
+                   MPX_SOURCE_SERVER, hubs[i].key);
+    shelf->list.assume = lib->type;
+    if (i + 1u == app->row)
+      shelf->list.focus = app->restore_col;
+  }
+  app->shelf_count = count;
+  app->shelves_load = MPX_LOAD_READY;
+  if (app->row > count)
+    app->row = (uint8_t)count;
+  return MPX_OK;
+}
+
+static MpxStatus load_item(MpxPlexClient *c, MpxApp *app) {
+  const bool show = app->item.type == MPX_ITEM_SHOW;
+  size_t n = show ? 1u : 0u;
+  MpxShelf *cast = &app->shelves[n];
+  MpxStatus st = mpx_plex_load_detail(c, app->item.rating_key, &app->item,
+                                      &app->detail, cast, NULL, 0u, NULL);
+  if (st != MPX_OK)
+    return st;
+  n += cast->list.total > 0u;
+  char path[128];
+  snprintf(path, sizeof(path), "/library/metadata/%s/related?count=12",
+           app->item.rating_key);
+  open_shelf(&app->shelves[n], "More Like This", MPX_SHAPE_POSTER,
+             MPX_SOURCE_FIRST_HUB, path);
+  app->shelves[n].list.page = 12u;
+  app->shelf_count = n + 1u;
+  if (app->row > 0u && app->row <= app->shelf_count)
+    app->shelves[app->row - 1u].list.focus = app->restore_col;
+  return MPX_OK;
+}
+
+static MpxStatus load_watchlisted(MpxLoader *ld, MpxPlexClient *c,
+                                  MpxApp *app) {
+  app->detail.watchlist_asked = true;
+  const char *id = mpx_plex_discover_id(app->detail.guid);
+  if (id == NULL || (app->item.type != MPX_ITEM_MOVIE &&
+                     app->item.type != MPX_ITEM_SHOW))
+    return MPX_OK;
+  bool on = false;
+  MpxStatus st = mpx_plex_watchlisted(c, id, &on);
+  if (st == MPX_ERR_NOT_FOUND) {
+    /* No state for one title: look through the list. */
+    size_t count = 0u;
+    uint32_t total;
+    st = mpx_plex_fetch_rows(c, MPX_SOURCE_DISCOVER,
+                             "/library/sections/watchlist/all",
+                             MPX_ITEM_UNKNOWN, 0u, MPX_APP_GRID_PAGE, ld->rows,
+                             MPX_APP_GRID_PAGE, &count, &total);
+    for (size_t i = 0u; i < count; ++i)
+      on = on || !strcmp(ld->rows[i].rating_key, id);
+  }
+  if (st == MPX_OK)
+    app->detail.watchlist = on ? MPX_WATCHLIST_ON : MPX_WATCHLIST_OFF;
+  return MPX_OK; /* Without an answer the action is not offered. */
+}
+
+/* ---- Requests ------------------------------------------------------------- */
+
+static MpxStatus do_history(MpxPlexClient *c, MpxApp *app) {
+  const MpxRequest *r = &app->request;
+  MpxStatus st = r->history == MPX_HISTORY_WATCHED ? mpx_plex_scrobble(c, r->key)
+                 : r->history == MPX_HISTORY_UNWATCHED
+                     ? mpx_plex_unscrobble(c, r->key)
+                     : mpx_plex_remove_from_continue_watching(c, r->key);
+  if (st != MPX_OK) {
+    mpx_app_say(app, "That was not saved: the server did not accept it. Try "
+                     "again.");
+    return st;
+  }
+  mpx_app_apply_history(app, r->key, r->history);
+  app->panel_depth = 0u;
+  return MPX_OK;
+}
+
+static MpxStatus do_pin(MpxPlexClient *c, MpxApp *app) {
+  const MpxLibrary *lib = &app->libraries[app->request.index];
+  MpxPlexPinnedSource source = {0};
+  mpx_copy_text(source.machine_id, sizeof(source.machine_id), c->machine_id);
+  mpx_copy_text(source.provider_id, sizeof(source.provider_id),
+                "com.plexapp.plugins.library");
+  mpx_copy_text(source.directory_id, sizeof(source.directory_id), lib->key);
+  mpx_copy_text(source.title, sizeof(source.title), lib->title);
+  mpx_copy_text(source.source_type, sizeof(source.source_type),
+                lib->type == MPX_ITEM_SHOW ? "show" : "movie");
+  char open_key[sizeof(lib->key)];
+  mpx_copy_text(open_key, sizeof(open_key), app->libraries[app->library].key);
+  MpxStatus st = mpx_plex_toggle_pinned_source(c, &source, app->request.on);
+  if (st == MPX_OK)
+    st = mpx_plex_load_libraries(c, app);
+  /* The order changed; stay on the library that is open. */
+  for (size_t i = 0u; i < app->library_count; ++i)
+    if (!strcmp(app->libraries[i].key, open_key))
+      app->library = (uint16_t)i;
+  if (st != MPX_OK) {
+    mpx_app_say(app, "Your Plex account did not save that. Your libraries are "
+                     "unchanged; try again.");
+    return st;
+  }
+  app->panel_depth = 0u;
+  if (app->screen == MPX_SCREEN_LIBRARIES)
+    (void)mpx_app_set_screen(app, MPX_SCREEN_LIBRARIES);
+  return MPX_OK;
+}
+
+static MpxStatus do_play(MpxPlexClient *c, MpxApp *app) {
+  const bool room = app->request.in_room;
+  MpxCatalogItem next;
+  MpxStatus st = mpx_plex_find_next(c, app->request.key, &next);
+  if (st != MPX_OK) {
+    if (st != MPX_ERR_CANCELLED)
+      mpx_app_say(app, st == MPX_ERR_NOT_FOUND
+                           ? "There is no episode here to play."
+                           : "The server did not say what to play. Try again.");
+    return st;
+  }
+  app->request.kind = MPX_REQUEST_NONE;
+  if (room)
+    mpx_app_open_room(app, &next, NULL);
+  else
+    mpx_app_play(app, &next, UINT32_MAX);
+  return MPX_OK;
+}
+
+static MpxStatus do_tune(MpxPlexClient *c, MpxApp *app) {
+  const uint16_t channel = (uint16_t)app->request.index;
+  char stream[sizeof(app->stream_path)], reason[96], text[160];
+  MpxStatus st = mpx_plex_tune(c, &app->guide, channel, stream, sizeof(stream),
+                               reason, sizeof(reason));
+  if (st == MPX_ERR_CANCELLED || st == MPX_ERR_UNAUTHORIZED)
+    return st;
+  const MpxChannel *on = &app->guide.channels[channel];
+  if (st != MPX_OK) {
+    if (reason[0] != '\0')
+      snprintf(text, sizeof(text), "%s could not be tuned: %s", on->title,
+               reason);
+    else
+      snprintf(text, sizeof(text),
+               "%s could not be tuned. Every tuner may be in use; try again "
+               "soon.",
+               on->title);
+    mpx_app_say(app, text);
+    return MPX_OK;
+  }
+  MpxCatalogItem item = {.type = MPX_ITEM_CHANNEL, .kind = MPX_MEDIA_LIVE_TV};
+  const MpxGuideRow *row = mpx_guide_row(app, channel);
+  const uint32_t now = mpx_app_unix_s(app);
+  mpx_copy_text(item.title, sizeof(item.title), on->title);
+  for (uint8_t i = 0u; row != NULL && i < row->count; ++i) {
+    const MpxProgram *program = &row->programs[i];
+    if (program->begins_s > now || program->ends_s <= now)
+      continue;
+    mpx_copy_text(item.title, sizeof(item.title), program->title);
+    memcpy(item.art, program->art, sizeof(item.art));
+  }
+  mpx_copy_text(item.rating_key, sizeof(item.rating_key), "live");
+  mpx_join_text(item.subtitle, sizeof(item.subtitle), on->number);
+  mpx_join_text(item.subtitle, sizeof(item.subtitle), on->title);
+  app->request.kind = MPX_REQUEST_NONE;
+  mpx_app_play(app, &item, 0u);
+  mpx_copy_text(app->stream_path, sizeof(app->stream_path), stream);
+  return MPX_OK;
+}
+
+static void take_room(const MpxPlexClient *c, MpxApp *app, bool created) {
+  const uint64_t host = mpx_plex_room_host(&app->room);
+  app->room_host = created || (host != 0u && host == c->account_id);
+  for (size_t i = 0u; i < app->room.user_count; ++i)
+    if (app->room.users[i].plex_user_id == host)
+      mpx_copy_text(app->room_host_name, sizeof(app->room_host_name),
+                    app->room.users[i].display_name);
+  mpx_plex_apply_room_users(&app->room, app, c->client_id);
+  mpx_copy_text(app->room_code, sizeof(app->room_code), app->room.code);
+}
+
+static MpxStatus do_room(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  char source[sizeof(app->room.source_uri)];
+  bool created = false;
+  /* Coming back to a room after a dropped link. */
+  const bool rejoins = app->room.code[0] != '\0';
+  MpxStatus st = mpx_plex_build_source_uri(
+      c->machine_id, app->playing.rating_key, source, sizeof(source));
+  if (st == MPX_OK) {
+    st = mpx_plex_discover_room_for_media(c, ld->together_url, source,
+                                          &app->room);
+    if (st == MPX_ERR_NOT_FOUND) {
+      const bool episode = app->playing.show_title[0] != '\0';
+      created = true;
+      st = mpx_plex_create_room_for_media(
+          c, ld->together_url,
+          episode ? app->playing.show_title : app->playing.title, source,
+          &app->room);
+    }
+  }
+  if (st == MPX_OK) {
+    /* The room may name it in a shorter form; everyone announces this one. */
+    memcpy(app->room.source_uri, source, sizeof(source));
+    take_room(c, app, created);
+  } else if (st != MPX_ERR_CANCELLED && !rejoins) {
+    app->request.kind = MPX_REQUEST_NONE;
+    mpx_app_leave_room(app);
+    mpx_app_say(app, "Plex could not open a room. Nobody was invited; try "
+                     "again.");
+  }
+  return st;
+}
+
+static MpxStatus do_room_item(MpxPlexClient *c, MpxApp *app) {
+  MpxCatalogItem item = {0};
+  MpxStatus st = mpx_plex_load_detail(c, app->playing.rating_key, &item, NULL,
+                                      NULL, NULL, 0u, NULL);
+  if (st == MPX_OK && item.rating_key[0] != '\0') {
+    app->playing = item;
+    app->player_kind = item.kind;
+    app->player_dur_ms = item.duration_ms;
+    take_room(c, app, false);
+  } else if (st != MPX_ERR_CANCELLED) {
+    app->request.kind = MPX_REQUEST_NONE;
+    mpx_app_leave_room(app);
+    mpx_app_say(app, "This server cannot play what that room is watching.");
+  }
+  return st;
+}
+
+static MpxStatus do_stream(MpxPlexClient *c, MpxApp *app) {
+  const uint32_t index = app->request.index;
+  const bool subtitles = app->request.on;
+  MpxDetail *detail = &app->detail;
+  const uint32_t id =
+      index < detail->stream_count ? detail->streams[index].id : 0u;
+  MpxStatus st = mpx_plex_select_stream(c, detail->part_id, subtitles, id);
+  if (st != MPX_OK) {
+    mpx_app_say(app, "The server did not switch tracks. Playback continues as "
+                     "it was.");
+    return st;
+  }
+  for (size_t i = 0u; i < detail->stream_count; ++i)
+    if ((detail->streams[i].type == MPX_STREAM_SUBTITLE) == subtitles)
+      detail->streams[i].selected = i == index;
+  if (subtitles)
+    app->burn_subtitles = id != 0u;
+  app->player_reopen = true;
+  if (app->panel_depth > 0u)
+    --app->panel_depth;
+  return MPX_OK;
+}
+
+/* Finds a server for the account token now in use, and starts over there. */
+static MpxStatus rediscover(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                            const char *machine, MpxLoaderEvent *event) {
+  mpx_copy_text(c->wanted_machine, sizeof(c->wanted_machine), machine);
+  MpxStatus st = mpx_plex_discover_server(c);
+  c->wanted_machine[0] = '\0';
+  if (st != MPX_OK)
+    return st;
+  char together[sizeof(ld->together_url)];
+  memcpy(together, ld->together_url, sizeof(together));
+  mpx_loader_reset(ld, app, together);
+  mpx_app_art_reset(app);
+  (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+  *event = MPX_LOADER_TOKEN;
+  return MPX_OK;
+}
+
+static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                           MpxLoaderEvent *event) {
+  const MpxPerson person = app->people[app->request.index];
+  char here[sizeof(c->machine_id)];
+  memcpy(here, c->machine_id, sizeof(here));
+  if (app->request.kind == MPX_REQUEST_SWITCH_SERVER) {
+    MpxStatus st = rediscover(ld, c, app, person.key, event);
+    if (st != MPX_OK && st != MPX_ERR_UNAUTHORIZED)
+      mpx_app_say(app, "That server is not reachable from here. You are still "
+                       "on the one you were using.");
+    return st;
+  }
+  MpxStatus st = mpx_plex_switch_profile(c, person.key, app->request.pin);
+  if (st != MPX_OK) {
+    const bool wrong = c->last_status == 401 || c->last_status == 403;
+    app->panel_pin[0] = '\0';
+    mpx_app_say(app, wrong ? "That PIN is not right. Try again."
+                           : "Plex did not switch profiles. You are still "
+                             "signed in as before.");
+    /* A refused PIN is not a refused sign-in. */
+    return st == MPX_ERR_UNAUTHORIZED ? MPX_OK : st;
+  }
+  /* The same server if this profile may use it, else its own. */
+  st = rediscover(ld, c, app, here, event);
+  return st == MPX_ERR_NOT_FOUND ? rediscover(ld, c, app, "", event) : st;
+}
+
+static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                             MpxLoaderEvent *event) {
+  const MpxRequestKind kind = app->request.kind;
+  MpxStatus st = MPX_OK;
+  switch (kind) {
+  case MPX_REQUEST_HISTORY:
+    st = do_history(c, app);
+    break;
+  case MPX_REQUEST_WATCHLIST: {
+    const char *id = mpx_plex_discover_id(app->detail.guid);
+    st = mpx_plex_set_watchlisted(c, id, app->request.on);
+    if (st == MPX_OK)
+      app->detail.watchlist =
+          app->request.on ? MPX_WATCHLIST_ON : MPX_WATCHLIST_OFF;
+    else
+      mpx_app_say(app, "Your watchlist was not changed. Try again.");
+    break;
+  }
+  case MPX_REQUEST_PIN_LIBRARY:
+    st = do_pin(c, app);
+    break;
+  case MPX_REQUEST_PLAY:
+    st = do_play(c, app);
+    break;
+  case MPX_REQUEST_TUNE:
+    st = do_tune(c, app);
+    break;
+  case MPX_REQUEST_OPEN_WATCHLISTED: {
+    const MpxCatalogItem *entry = mpx_app_focused_item(app);
+    MpxCatalogItem found;
+    st = entry != NULL ? mpx_plex_find_watchlisted(c, entry, &found)
+                       : MPX_ERR_INVALID_ARG;
+    if (st == MPX_OK) {
+      app->request.kind = MPX_REQUEST_NONE;
+      mpx_app_open_found(app, &found);
+    } else if (st == MPX_ERR_NOT_FOUND) {
+      mpx_app_say(app, "This server does not have that title.");
+    } else if (st != MPX_ERR_CANCELLED) {
+      mpx_app_say(app, "The server could not look that title up. Try again.");
+    }
+    break;
+  }
+  case MPX_REQUEST_ROOM:
+    st = do_room(ld, c, app);
+    break;
+  case MPX_REQUEST_ROOM_ITEM:
+    st = do_room_item(c, app);
+    break;
+  case MPX_REQUEST_STREAM:
+    st = do_stream(c, app);
+    break;
+  case MPX_REQUEST_PROFILES:
+    st = mpx_plex_load_profiles(c, app->people, MPX_APP_PEOPLE,
+                                &app->people_count);
+    break;
+  case MPX_REQUEST_SERVERS:
+    st = mpx_plex_load_servers(c, app->people, MPX_APP_PEOPLE,
+                               &app->people_count);
+    break;
+  case MPX_REQUEST_FRIENDS:
+    st = mpx_plex_load_friends(c, app->people, MPX_APP_PEOPLE,
+                               &app->people_count);
+    for (size_t i = 0u; i < app->people_count; ++i)
+      for (size_t u = 0u; u < app->room.user_count; ++u)
+        if (app->people[i].id == app->room.users[u].plex_user_id)
+          app->people[i].chosen = true;
+    break;
+  case MPX_REQUEST_INVITE: {
+    MpxPerson *friend_ = &app->people[app->request.index];
+    st = mpx_plex_invite(c, ld->together_url, app->room.code, friend_->id);
+    if (st == MPX_OK)
+      friend_->chosen = true;
+    else
+      mpx_app_say(app, "That invitation was not sent. Try again.");
+    break;
+  }
+  case MPX_REQUEST_SWITCH_PROFILE:
+  case MPX_REQUEST_SWITCH_SERVER:
+    st = do_switch(ld, c, app, event);
+    break;
+  case MPX_REQUEST_SIGN_OUT:
+    (void)mpx_plex_clear_token(c);
+    *event = MPX_LOADER_SIGNED_OUT;
+    break;
+  case MPX_REQUEST_NONE:
+    break;
+  }
+  if ((kind == MPX_REQUEST_PROFILES || kind == MPX_REQUEST_SERVERS ||
+       kind == MPX_REQUEST_FRIENDS) &&
+      st != MPX_OK && st != MPX_ERR_CANCELLED)
+    mpx_app_say(app, "Plex did not answer. Go back and try again.");
+  /* Whatever happened has been shown. The next one is the viewer's to ask. */
+  if (app->request.kind == kind)
+    app->request.kind = MPX_REQUEST_NONE;
+  return st == MPX_ERR_UNAUTHORIZED ? st : MPX_OK;
+}
+
+/* ---- Steps ---------------------------------------------------------------- */
+
+/* What the page needs next. Runs it when c is set; otherwise only says
+ * whether there is anything. */
+static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                      MpxStatus *st) {
+  uint32_t start = 0u;
+  switch (app->screen) {
+  case MPX_SCREEN_HOME:
+    if (app->home_row < app->home_count &&
+        wants_rows(app, &app->home[app->home_row], &start)) {
+      MpxShelf *shelf = &app->home[app->home_row];
+      if (c != NULL)
+        *st = load_rows(ld, c, app, &shelf->list, shelf->items, start);
+      return true;
+    }
+    return false;
+  case MPX_SCREEN_LIBRARY:
+    if (app->tab == MPX_TAB_RECOMMENDED) {
+      if (app->shelves_load == MPX_LOAD_WANTED) {
+        if (c != NULL)
+          *st = failed(ld, app, load_recommended(c, app));
+        return true;
+      }
+      /* The focused shelf first, then the one under it. */
+      size_t row = app->row > 0u ? app->row - 1u : 0u;
+      for (size_t i = row; i < app->shelf_count && i < row + 2u; ++i)
+        if (wants_rows(app, &app->shelves[i], &start)) {
+          MpxShelf *shelf = &app->shelves[i];
+          if (c != NULL)
+            *st = load_rows(ld, c, app, &shelf->list, shelf->items, start);
+          return true;
+        }
+    } else if (wants_grid(app, &start)) {
+      if (c != NULL)
+        *st = load_rows(ld, c, app, &app->grid.list, app->grid.items, start);
+      return true;
+    }
+    if (app->tabs_load == MPX_LOAD_WANTED) {
+      if (c != NULL)
+        *st = failed(ld, app, load_tabs(c, app));
+      return true;
+    }
+    if (app->letters_load == MPX_LOAD_WANTED) {
+      const MpxLibrary *lib = &app->libraries[app->library];
+      if (c != NULL) {
+        *st = mpx_plex_load_letters(c, lib->key, lib->type, app->letters,
+                                    MPX_APP_LETTERS, &app->letter_count);
+        app->letters_load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+        *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+      }
+      return true;
+    }
+    return false;
+  case MPX_SCREEN_LIST:
+    if (!wants_grid(app, &start))
+      return false;
+    if (c != NULL)
+      *st = load_rows(ld, c, app, &app->grid.list, app->grid.items, start);
+    return true;
+  case MPX_SCREEN_DETAIL:
+    if (app->detail.load == MPX_LOAD_WANTED) {
+      if (c != NULL)
+        *st = failed(ld, app, load_item(c, app));
+      return true;
+    }
+    break;
+  case MPX_SCREEN_SEARCH:
+    if (app->shelves_load != MPX_LOAD_WANTED)
+      return false;
+    if (c != NULL) {
+      *st = failed(ld, app, mpx_plex_search(c, app));
+      app->shelves_load = MPX_LOAD_READY;
+    }
+    return true;
+  case MPX_SCREEN_GUIDE: {
+    MpxGuide *guide = &app->guide;
+    if (guide->load == MPX_LOAD_WANTED) {
+      if (c != NULL) {
+        *st = mpx_plex_load_channels(c, guide);
+        guide->load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+        *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+      }
+      return true;
+    }
+    if (guide->load != MPX_LOAD_READY || guide->window_s == 0u)
+      return false;
+    /* Outward from the focused channel. */
+    for (int i = 0; i < MPX_APP_GUIDE_SHOWN; ++i) {
+      int at = (int)guide->focus + i - (i > 0 ? 1 : 0);
+      if (i == 1)
+        at = (int)guide->focus - 1;
+      if (at < 0 || at >= (int)guide->channel_count ||
+          mpx_guide_row(app, (uint16_t)at) != NULL)
+        continue;
+      if (c != NULL) {
+        *st = mpx_plex_load_programs(
+            c, guide, (uint16_t)at,
+            &guide->rows[(size_t)at % MPX_APP_GUIDE_ROWS]);
+        *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+      }
+      return true;
+    }
+    return false;
+  }
+  case MPX_SCREEN_PLAYER:
+    if (app->hud == MPX_HUD_HIDDEN || !wants_rows(app, &app->episodes, &start))
+      return false;
+    if (c != NULL)
+      *st = load_rows(ld, c, app, &app->episodes.list, app->episodes.items,
+                      start);
+    return true;
+  default:
+    return false;
+  }
+  return false;
+}
+
+/* The shelves of an item or season page, after what is above them. */
+static bool shelves_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                         MpxStatus *st) {
+  if (app->screen != MPX_SCREEN_DETAIL && app->screen != MPX_SCREEN_SEASON)
+    return false;
+  for (size_t i = 0u; i < app->shelf_count; ++i) {
+    uint32_t start;
+    MpxShelf *shelf = &app->shelves[i];
+    if (!wants_rows(app, shelf, &start))
+      continue;
+    if (c != NULL) {
+      *st = load_rows(ld, c, app, &shelf->list, shelf->items, start);
+      /* Nothing related: the row goes, and focus with it to the one above. */
+      if (*st == MPX_OK && shelf->list.source == MPX_SOURCE_FIRST_HUB &&
+          shelf->list.total == 0u) {
+        --app->shelf_count;
+        if (app->row > app->shelf_count)
+          app->row = (uint8_t)app->shelf_count;
+      }
+    }
+    return true;
+  }
+  if (app->screen == MPX_SCREEN_DETAIL && app->detail.load == MPX_LOAD_READY &&
+      !app->detail.watchlist_asked) {
+    if (c != NULL)
+      *st = load_watchlisted(ld, c, app);
+    return true;
+  }
+  return false;
+}
+
+static bool step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app, MpxStatus *st,
+                 MpxLoaderEvent *event) {
+  if (app->request.kind != MPX_REQUEST_NONE) {
+    if (c != NULL && app->request.shown)
+      *st = run_request(ld, c, app, event);
+    return true;
+  }
+  if (app->now_ms < ld->retry_ms)
+    return false;
+  if (app->libraries_load == MPX_LOAD_WANTED) {
+    if (c != NULL) {
+      *st = mpx_plex_load_libraries(c, app);
+      if (*st == MPX_OK) {
+        app->libraries_load = MPX_LOAD_READY;
+        ld->stage = MPX_HOME_HUBS;
+        app->guide.load = MPX_LOAD_WANTED;
+      }
+      *st = failed(ld, app, *st);
+    }
+    return true;
+  }
+  if (page_step(ld, c, app, st) || shelves_step(ld, c, app, st))
+    return true;
+  if (app->screen == MPX_SCREEN_PLAYER || app->screen == MPX_SCREEN_ROOM)
+    return false;
+  if (app->guide.load == MPX_LOAD_WANTED) {
+    /* Whether the menu offers Live TV. */
+    if (c != NULL) {
+      *st = mpx_plex_load_channels(c, &app->guide);
+      app->guide.load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+      app->has_live_tv = app->guide.channel_count > 0u;
+      *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+    }
+    return true;
+  }
+  if (ld->stage != MPX_HOME_IDLE) {
+    if (c != NULL)
+      *st = failed(ld, app, home_step(ld, c, app));
+    return true;
+  }
+  if (app->screen == MPX_SCREEN_HOME && app->home_load == MPX_LOAD_READY &&
+      app->now_ms >= app->home_refresh_ms) {
+    if (c != NULL) {
+      ld->refreshing = true;
+      ld->stage = MPX_HOME_ROOMS;
+      *st = home_step(ld, c, app);
+    }
+    return true;
+  }
+  return false;
+}
+
+MpxStatus mpx_loader_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                          MpxLoaderEvent *out_event) {
+  if (ld == NULL || c == NULL || app == NULL || out_event == NULL)
+    return MPX_ERR_INVALID_ARG;
+  *out_event = MPX_LOADER_NONE;
+  if (app->is_demo_mode) {
+    app->request.kind = MPX_REQUEST_NONE;
+    *out_event = MPX_LOADER_IDLE;
+    return MPX_OK;
+  }
+  MpxStatus st = MPX_OK;
+  if (!step(ld, c, app, &st, out_event))
+    *out_event = MPX_LOADER_IDLE;
+  if (c->date_unix_s != 0u) {
+    app->unix_origin_s =
+        (int64_t)c->date_unix_s - (int64_t)(app->now_ms / 1000u);
+    c->date_unix_s = 0u;
+  }
+  return st == MPX_ERR_CANCELLED ? MPX_OK : st;
+}
+
+bool mpx_loader_wants(const MpxLoader *ld, const MpxApp *app) {
+  if (ld == NULL || app == NULL || app->is_demo_mode)
+    return false;
+  /* step only reads when it has no client. */
+  if (app->request.kind != MPX_REQUEST_NONE)
+    return true;
+  return app->libraries_load == MPX_LOAD_WANTED || ld->stage != MPX_HOME_IDLE;
+}

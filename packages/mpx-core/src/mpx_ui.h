@@ -1,0 +1,199 @@
+#ifndef MPX_UI_H
+#define MPX_UI_H
+
+/* Shared by the interface sources only (mpx_app.c, mpx_nav.c, mpx_draw_ui.c,
+ * mpx_panel.c and mpx_page_*.c). */
+
+#include "../../tokens/generated/mpx_tokens.h"
+#include "mpx_app.h"
+
+/* ---- Drawing ------------------------------------------------------------ */
+
+typedef struct MpxFont {
+  uint8_t caption, body, title, display;
+} MpxFont;
+
+/* One frame being drawn. The first failure sticks and turns every later call
+ * into a no-op, so pages read top to bottom without a check on each line. */
+typedef struct MpxUi {
+  MpxApp *app;
+  MpxDrawList *list;
+  MpxStatus status;
+  MpxRect vp, safe;
+  bool sd;    /* Tier 4: 640x480, even rows, no motion. */
+  bool glass; /* Tier 2: translucent surfaces and eased motion. */
+  MpxFont font;
+  MpxColor backdrop; /* The canvas as tinted by the artwork. */
+  uint8_t layer;
+  int16_t x, w;    /* Content column. */
+  int16_t rail_x, rail; /* Rail icons. */
+  int16_t top;     /* First line of a page: tabs, or the title without them. */
+  int16_t tab_h, title_y, shelf_y, tile_y, hint_y, hint_h;
+  int16_t gap, rim, lift, radius, stroke;
+  int16_t copy_w, action, menu_w, menu_row, panel_w;
+} MpxUi;
+
+MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);
+/* Reference pixels at 1920x1080 to this tier, even on Tier 4. */
+int16_t mpx_ui_px(const MpxUi *ui, int32_t reference);
+int16_t mpx_ui_line(uint8_t font_px);
+MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape);
+
+void mpx_ui_fill(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius);
+void mpx_ui_stroke(MpxUi *ui, MpxRect r, MpxColor color, int16_t width,
+                   int16_t radius);
+void mpx_ui_fade(MpxUi *ui, MpxRect r, MpxColor tl, MpxColor tr, MpxColor bl,
+                 MpxColor br);
+int16_t mpx_ui_width(const MpxUi *ui, const char *text, uint8_t font_px);
+void mpx_ui_text(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                 uint8_t font_px, MpxTextAlign align);
+/* Wraps between words and ends with an ellipsis. Returns the height used. */
+int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                         uint8_t font_px, int lines);
+/* An icon centered in r. */
+void mpx_ui_icon(MpxUi *ui, MpxRect r, const char *icon, MpxColor color);
+void mpx_ui_spinner(MpxUi *ui, MpxRect r, MpxColor color);
+/* Artwork, or a skeleton of the same shape while it loads. False if it has not
+ * loaded. */
+bool mpx_ui_image(MpxUi *ui, MpxRect r, const char *path, int16_t radius);
+MpxColor mpx_ui_alpha(MpxColor color, uint8_t alpha);
+MpxColor mpx_ui_mix(MpxColor from, MpxColor to, uint32_t t_q16);
+/* Raised and floating surfaces: glass on Tier 2, opaque below. */
+MpxColor mpx_ui_surface(const MpxUi *ui, MpxColor opaque, uint8_t glass_alpha);
+void mpx_ui_progress(MpxUi *ui, MpxRect track, uint32_t done, uint32_t total);
+
+/* The canvas tinted by the focused item's artwork, with the picture behind the
+ * title block or, on pages of tiles and keys, without it. */
+void mpx_ui_ambient(MpxUi *ui, bool picture);
+/* The canvas color at a height, for fades that end in it. */
+MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int16_t y);
+/* Title, facts and summary. Returns the y below it. */
+int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
+                           int lines);
+void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
+                 size_t selected, bool focused);
+/* A pill with an icon, a label, or both. Returns its width. */
+int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
+                      const char *icon, const char *label, bool focused,
+                      bool busy);
+void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
+                 const MpxCatalogItem *item, bool focused, bool caption);
+/* A header and one row of tiles, across [x, x + w). */
+void mpx_ui_shelf(MpxUi *ui, const MpxList *list, const MpxCatalogItem *items,
+                  int16_t x, int16_t w, int16_t y, bool focused);
+void mpx_ui_empty(MpxUi *ui, const char *title, const char *text);
+void mpx_ui_message(MpxUi *ui);
+
+typedef enum MpxHintButton {
+  MPX_HINT_CONFIRM,
+  MPX_HINT_BACK,
+  MPX_HINT_MENU,
+  MPX_HINT_PLAY,
+  MPX_HINT_SHOULDERS
+} MpxHintButton;
+typedef struct MpxHint {
+  MpxHintButton button;
+  const char *label;
+} MpxHint;
+void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count);
+void mpx_ui_rail(MpxUi *ui);
+void mpx_ui_menu(MpxUi *ui);
+void mpx_ui_panel(MpxUi *ui);
+
+/* ---- Navigation --------------------------------------------------------- */
+
+/* The menu, top to bottom. */
+typedef enum MpxMenuKind {
+  MPX_MENU_PROFILE,
+  MPX_MENU_SEARCH,
+  MPX_MENU_HOME,
+  MPX_MENU_LIBRARY,
+  MPX_MENU_LIVE,
+  MPX_MENU_ALL
+} MpxMenuKind;
+typedef struct MpxMenuRow {
+  MpxMenuKind kind;
+  uint16_t library;
+  const char *label, *icon;
+} MpxMenuRow;
+enum { MPX_MENU_ROWS = MPX_APP_LIBRARIES + 5 };
+size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]);
+size_t mpx_nav_menu_here(const MpxApp *app);
+void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed);
+void mpx_nav_open_menu(MpxApp *app);
+
+void mpx_nav_push(MpxApp *app);
+/* False at the bottom of the stack. */
+bool mpx_nav_back(MpxApp *app);
+void mpx_nav_go(MpxApp *app, MpxScreen screen);
+void mpx_nav_open_library(MpxApp *app, uint16_t library);
+void mpx_nav_set_tab(MpxApp *app, uint8_t tab);
+void mpx_nav_open_list(MpxApp *app, const char *path, const char *heading,
+                       MpxItemType type);
+void mpx_nav_reload_grid(MpxApp *app);
+void mpx_nav_request(MpxApp *app, MpxRequestKind kind);
+bool mpx_nav_busy(const MpxApp *app, MpxRequestKind kind);
+
+void mpx_nav_scroll_shelf(MpxApp *app, MpxList *list);
+/* Moves along a shelf. False at the left end, where the menu opens. */
+bool mpx_nav_move_shelf(MpxApp *app, MpxList *list, uint32_t pressed);
+int mpx_nav_grid_columns(const MpxApp *app);
+
+/* Side panel */
+void mpx_panel_open(MpxApp *app, MpxPanelKind kind);
+void mpx_panel_close(MpxApp *app);
+MpxPanelKind mpx_panel_top(const MpxApp *app);
+void mpx_panel_tick(MpxApp *app, uint32_t pressed);
+
+/* The actions of a movie, episode or season page. */
+typedef enum MpxItemAction {
+  MPX_ACTION_PLAY,
+  MPX_ACTION_ROOM,
+  MPX_ACTION_WATCHED,
+  MPX_ACTION_WATCHLIST,
+  MPX_ACTION_MORE
+} MpxItemAction;
+size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
+                       MpxItemAction out[5]);
+const char *mpx_nav_action_label(const MpxApp *app, const MpxCatalogItem *item,
+                                 MpxItemAction action);
+void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item, MpxItemAction action);
+bool mpx_item_started(const MpxCatalogItem *item);
+
+/* ---- Pages -------------------------------------------------------------- */
+
+typedef void (*MpxPageTick)(MpxApp *app, uint32_t pressed);
+typedef void (*MpxPageRender)(MpxUi *ui);
+
+void mpx_page_home_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_home_render(MpxUi *ui);
+void mpx_page_library_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_library_render(MpxUi *ui);
+void mpx_page_libraries_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_libraries_render(MpxUi *ui);
+void mpx_page_item_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_item_render(MpxUi *ui);
+void mpx_page_season_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_season_render(MpxUi *ui);
+void mpx_page_search_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_search_render(MpxUi *ui);
+void mpx_page_guide_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_guide_render(MpxUi *ui);
+void mpx_page_room_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_room_render(MpxUi *ui);
+void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms);
+void mpx_page_player_render(MpxUi *ui);
+void mpx_page_pin_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_pin_render(MpxUi *ui);
+
+/* The program under the guide's cursor. */
+const MpxProgram *mpx_guide_focused(const MpxApp *app);
+/* Room presence, shared by the lobby and the player's chip. */
+typedef struct MpxPresence {
+  unsigned present, waiting;
+  const MpxRoomSeat *slow;
+} MpxPresence;
+MpxPresence mpx_room_presence(const MpxApp *app);
+void mpx_ui_avatar(MpxUi *ui, MpxRect r, const char *name);
+
+#endif

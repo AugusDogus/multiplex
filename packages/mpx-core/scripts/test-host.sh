@@ -75,6 +75,14 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 
 "$BUILD_DIR/test_mpx_core" "$VECTORS"
 
+echo "Building ASan+UBSan console interface test runner with $CC..."
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
+  $SRCS "$PKG_DIR/tests/test_mpx_app.c" -lm \
+  -o "$BUILD_DIR/test_mpx_app"
+
+"$BUILD_DIR/test_mpx_app"
+
 echo "Building ASan+UBSan Tear host at $PKG_DIR/build/mpx_tear_host..."
 mkdir -p "$PKG_DIR/build"
 # shellcheck disable=SC2086

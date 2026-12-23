@@ -1,0 +1,582 @@
+#include "mpx_ui.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The side panel: options, pickers, long summaries and player settings. Each
+ * level is a list of rows. Choosing one either acts or opens the next level. */
+
+typedef enum RowAction {
+  ROW_NONE,
+  ROW_OPEN,
+  ROW_PLAY,
+  ROW_RESTART,
+  ROW_ROOM,
+  ROW_HISTORY,
+  ROW_SHOW,
+  ROW_SEASON,
+  ROW_PIN,
+  ROW_SORT,
+  ROW_FILTER,
+  ROW_QUALITY,
+  ROW_STREAM,
+  ROW_PERSON,
+  ROW_DIGIT,
+  ROW_SIGN_OUT
+} RowAction;
+
+typedef struct Row {
+  const char *label, *value;
+  RowAction action;
+  uint32_t arg;
+  bool checked, locked;
+} Row;
+
+enum { ROWS_MAX = MPX_APP_STREAMS + 2 };
+
+static const char *const sort_labels[] = {"Title", "Date Added", "Year",
+                                          "Rating"};
+static const char *const filter_labels[] = {"All", "Unwatched"};
+
+MpxPanelKind mpx_panel_top(const MpxApp *app) {
+  return app->panel_depth > 0u ? app->panel[app->panel_depth - 1u].kind
+                               : MPX_PANEL_NONE;
+}
+
+static const char *stream_label(const MpxApp *app, int type) {
+  for (size_t i = 0u; i < app->detail.stream_count; ++i)
+    if ((int)app->detail.streams[i].type == type &&
+        app->detail.streams[i].selected)
+      return app->detail.streams[i].label;
+  return type == MPX_STREAM_SUBTITLE ? "Off" : "Default";
+}
+
+static size_t streams_of(const MpxApp *app, int type) {
+  size_t n = 0u;
+  for (size_t i = 0u; i < app->detail.stream_count; ++i)
+    n += (int)app->detail.streams[i].type == type;
+  return n;
+}
+
+static void add(Row *rows, size_t *n, Row row) {
+  if (*n < ROWS_MAX)
+    rows[(*n)++] = row;
+}
+
+static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
+  const MpxCatalogItem *item = &app->panel_item;
+  const bool plays =
+      item->type == MPX_ITEM_MOVIE || item->type == MPX_ITEM_EPISODE;
+  const bool titled = plays || item->type == MPX_ITEM_SHOW ||
+                      item->type == MPX_ITEM_SEASON;
+  if (titled)
+    add(rows, n, (Row){.label = mpx_item_started(item) ? "Resume" : "Play",
+                       .action = ROW_PLAY});
+  if (plays && mpx_item_started(item))
+    add(rows, n, (Row){.label = "Play from Start", .action = ROW_RESTART});
+  if (titled)
+    add(rows, n, (Row){.label = "Watch Together", .action = ROW_ROOM});
+  if (titled && !app->is_demo_mode) {
+    if (!item->watched)
+      add(rows, n, (Row){.label = "Mark Watched",
+                         .action = ROW_HISTORY,
+                         .arg = MPX_HISTORY_WATCHED});
+    if (item->watched || mpx_item_started(item))
+      add(rows, n, (Row){.label = "Mark Unwatched",
+                         .action = ROW_HISTORY,
+                         .arg = MPX_HISTORY_UNWATCHED});
+    if (item->view_offset_ms > 0u)
+      add(rows, n, (Row){.label = "Remove from Continue Watching",
+                         .action = ROW_HISTORY,
+                         .arg = MPX_HISTORY_REMOVE});
+  }
+  if (item->type == MPX_ITEM_EPISODE && item->show_key[0] != '\0')
+    add(rows, n, (Row){.label = "Go to Show", .action = ROW_SHOW});
+  if (item->type == MPX_ITEM_EPISODE && item->parent_key[0] != '\0')
+    add(rows, n, (Row){.label = "Go to Season", .action = ROW_SEASON});
+  if (item->summary[0] != '\0')
+    add(rows, n, (Row){.label = "Summary",
+                       .action = ROW_OPEN,
+                       .arg = MPX_PANEL_SUMMARY});
+}
+
+static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
+  size_t n = 0u;
+  const MpxStream *streams = app->detail.streams;
+  switch (kind) {
+  case MPX_PANEL_PROFILE:
+    add(rows, &n, (Row){.label = "Switch Profile",
+                        .value = app->profile_name,
+                        .action = ROW_OPEN,
+                        .arg = MPX_PANEL_PROFILES});
+    add(rows, &n, (Row){.label = "Server",
+                        .value = app->server_name,
+                        .action = ROW_OPEN,
+                        .arg = MPX_PANEL_SERVERS});
+    add(rows, &n, (Row){.label = "Sign Out", .action = ROW_SIGN_OUT});
+    break;
+  case MPX_PANEL_PROFILES:
+  case MPX_PANEL_SERVERS:
+  case MPX_PANEL_INVITE:
+    for (size_t i = 0u; i < app->people_count; ++i)
+      add(rows, &n, (Row){.label = app->people[i].name,
+                          .action = ROW_PERSON,
+                          .arg = (uint32_t)i,
+                          .checked = app->people[i].chosen,
+                          .locked = app->people[i].locked});
+    break;
+  case MPX_PANEL_PROFILE_PIN:
+    break;
+  case MPX_PANEL_ITEM:
+    item_rows(app, rows, &n);
+    break;
+  case MPX_PANEL_LIBRARY:
+    if (app->panel_library < app->library_count)
+      add(rows, &n,
+          (Row){.label = app->libraries[app->panel_library].pinned
+                             ? "Unpin Library"
+                             : "Pin Library",
+                .action = ROW_PIN});
+    break;
+  case MPX_PANEL_SORT:
+    for (uint32_t i = 0u; i < 4u; ++i)
+      add(rows, &n, (Row){.label = sort_labels[i],
+                          .action = ROW_SORT,
+                          .arg = i,
+                          .checked = app->sort == i});
+    break;
+  case MPX_PANEL_FILTER:
+    for (uint32_t i = 0u; i < 2u; ++i)
+      add(rows, &n, (Row){.label = filter_labels[i],
+                          .action = ROW_FILTER,
+                          .arg = i,
+                          .checked = app->filter == i});
+    break;
+  case MPX_PANEL_PLAYER:
+    add(rows, &n, (Row){.label = "Quality",
+                        .value = mpx_app_quality(app).label,
+                        .action = ROW_OPEN,
+                        .arg = MPX_PANEL_QUALITY});
+    if (streams_of(app, MPX_STREAM_SUBTITLE) > 0u)
+      add(rows, &n, (Row){.label = "Subtitles",
+                          .value = stream_label(app, MPX_STREAM_SUBTITLE),
+                          .action = ROW_OPEN,
+                          .arg = MPX_PANEL_SUBTITLES});
+    if (streams_of(app, MPX_STREAM_AUDIO) > 1u)
+      add(rows, &n, (Row){.label = "Audio",
+                          .value = stream_label(app, MPX_STREAM_AUDIO),
+                          .action = ROW_OPEN,
+                          .arg = MPX_PANEL_AUDIO});
+    /* No Speed: nothing here can stretch sound to match. */
+    break;
+  case MPX_PANEL_QUALITY:
+    for (uint32_t i = 0u; i < mpx_app_quality_count(app->tier); ++i)
+      add(rows, &n, (Row){.label = mpx_app_quality_at(app->tier, i).label,
+                          .action = ROW_QUALITY,
+                          .arg = i,
+                          .checked = app->quality == i});
+    break;
+  case MPX_PANEL_SUBTITLES:
+  case MPX_PANEL_AUDIO: {
+    const int type = kind == MPX_PANEL_SUBTITLES ? (int)MPX_STREAM_SUBTITLE
+                                                 : (int)MPX_STREAM_AUDIO;
+    if (type == (int)MPX_STREAM_SUBTITLE)
+      add(rows, &n, (Row){.label = "Off",
+                          .action = ROW_STREAM,
+                          .arg = UINT32_MAX,
+                          .checked = true});
+    for (size_t i = 0u; i < app->detail.stream_count; ++i) {
+      if ((int)streams[i].type != type)
+        continue;
+      if (streams[i].selected && type == (int)MPX_STREAM_SUBTITLE)
+        rows[0].checked = false;
+      add(rows, &n, (Row){.label = streams[i].label,
+                          .action = ROW_STREAM,
+                          .arg = (uint32_t)i,
+                          .checked = streams[i].selected});
+    }
+    break;
+  }
+  case MPX_PANEL_SUMMARY:
+  case MPX_PANEL_NONE:
+    break;
+  }
+  return n;
+}
+
+static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
+  switch (kind) {
+  case MPX_PANEL_PROFILE:
+    return "Profile";
+  case MPX_PANEL_PROFILES:
+    return "Switch Profile";
+  case MPX_PANEL_PROFILE_PIN:
+    return "Profile PIN";
+  case MPX_PANEL_SERVERS:
+    return "Server";
+  case MPX_PANEL_ITEM:
+  case MPX_PANEL_SUMMARY:
+    return app->panel_item.title;
+  case MPX_PANEL_LIBRARY:
+    return app->panel_library < app->library_count
+               ? app->libraries[app->panel_library].title
+               : "";
+  case MPX_PANEL_SORT:
+    return "Sort";
+  case MPX_PANEL_FILTER:
+    return "Filter";
+  case MPX_PANEL_PLAYER:
+    return "Settings";
+  case MPX_PANEL_QUALITY:
+    return "Quality";
+  case MPX_PANEL_SUBTITLES:
+    return "Subtitles";
+  case MPX_PANEL_AUDIO:
+    return "Audio";
+  case MPX_PANEL_INVITE:
+    return "Invite Friends";
+  case MPX_PANEL_NONE:
+  default:
+    return "";
+  }
+}
+
+void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
+  if (app->panel_depth == MPX_APP_PANEL_DEPTH)
+    return;
+  if (app->panel_depth == 0u)
+    app->panel_ms = app->now_ms;
+  MpxPanelLevel *level = &app->panel[app->panel_depth++];
+  *level = (MpxPanelLevel){.kind = kind};
+  app->people_count = kind == MPX_PANEL_PROFILE_PIN ? app->people_count : 0u;
+  if (kind == MPX_PANEL_PROFILES)
+    mpx_nav_request(app, MPX_REQUEST_PROFILES);
+  else if (kind == MPX_PANEL_SERVERS)
+    mpx_nav_request(app, MPX_REQUEST_SERVERS);
+  else if (kind == MPX_PANEL_INVITE)
+    mpx_nav_request(app, MPX_REQUEST_FRIENDS);
+  else if (kind == MPX_PANEL_PROFILE_PIN)
+    app->panel_pin[0] = '\0';
+  /* A picker opens on the current choice. */
+  Row rows[ROWS_MAX];
+  size_t n = panel_rows(app, kind, rows);
+  for (size_t i = 0u; i < n; ++i)
+    if (rows[i].checked)
+      level->focus = (uint8_t)i;
+}
+
+void mpx_panel_close(MpxApp *app) { app->panel_depth = 0u; }
+
+static void open_related(MpxApp *app, bool season) {
+  const MpxCatalogItem from = app->panel_item;
+  MpxCatalogItem item = {.type = season ? MPX_ITEM_SEASON : MPX_ITEM_SHOW,
+                         .kind = MPX_MEDIA_TV};
+  mpx_copy_text(item.rating_key, sizeof(item.rating_key),
+                season ? from.parent_key : from.show_key);
+  mpx_copy_text(item.show_key, sizeof(item.show_key), from.show_key);
+  mpx_copy_text(item.show_title, sizeof(item.show_title), from.show_title);
+  mpx_copy_text(item.art, sizeof(item.art), from.art);
+  if (season)
+    snprintf(item.title, sizeof(item.title), "Season %" PRIu32, from.season);
+  else
+    mpx_copy_text(item.title, sizeof(item.title), from.show_title);
+  mpx_app_open_item(app, &item);
+}
+
+/* The PIN pad: 1 to 9, then delete, 0 and nothing. */
+static void tick_pin_pad(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
+  int at = level->focus;
+  if ((pressed & MPX_BTN_LEFT) != 0u && at % 3 > 0)
+    --at;
+  else if ((pressed & MPX_BTN_RIGHT) != 0u && at % 3 < 2 && at != 10)
+    ++at;
+  else if ((pressed & MPX_BTN_UP) != 0u && at > 2)
+    at -= 3;
+  else if ((pressed & MPX_BTN_DOWN) != 0u && at < 9)
+    at = at == 8 ? 10 : at + 3;
+  level->focus = (uint8_t)at;
+  if ((pressed & MPX_BTN_ACCEPT) == 0u ||
+      app->request.kind != MPX_REQUEST_NONE)
+    return;
+  size_t len = strlen(app->panel_pin);
+  if (at == 9) {
+    if (len > 0u)
+      app->panel_pin[len - 1u] = '\0';
+    return;
+  }
+  if (len < 4u) {
+    app->panel_pin[len++] = (char)(at == 10 ? '0' : '1' + at);
+    app->panel_pin[len] = '\0';
+  }
+  if (len == 4u) {
+    mpx_nav_request(app, MPX_REQUEST_SWITCH_PROFILE);
+    app->request.index = app->panel_person;
+    mpx_copy_text(app->request.pin, sizeof(app->request.pin), app->panel_pin);
+  }
+}
+
+static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
+  switch (row->action) {
+  case ROW_OPEN:
+    mpx_panel_open(app, (MpxPanelKind)row->arg);
+    return;
+  case ROW_PLAY:
+  case ROW_ROOM: {
+    const MpxCatalogItem item = app->panel_item;
+    app->panel_depth = 0u;
+    mpx_nav_act(app, &item,
+                row->action == ROW_PLAY ? MPX_ACTION_PLAY : MPX_ACTION_ROOM);
+    return;
+  }
+  case ROW_RESTART: {
+    const MpxCatalogItem item = app->panel_item;
+    mpx_app_play(app, &item, 0u);
+    return;
+  }
+  case ROW_HISTORY:
+    mpx_nav_request(app, MPX_REQUEST_HISTORY);
+    app->request.history = (MpxHistoryAction)row->arg;
+    mpx_copy_text(app->request.key, sizeof(app->request.key),
+                  app->panel_item.rating_key);
+    return;
+  case ROW_SHOW:
+  case ROW_SEASON:
+    open_related(app, row->action == ROW_SEASON);
+    return;
+  case ROW_PIN:
+    mpx_nav_request(app, MPX_REQUEST_PIN_LIBRARY);
+    app->request.index = app->panel_library;
+    app->request.on = !app->libraries[app->panel_library].pinned;
+    return;
+  case ROW_SORT:
+  case ROW_FILTER:
+    if (row->action == ROW_SORT)
+      app->sort = (uint8_t)row->arg;
+    else
+      app->filter = (uint8_t)row->arg;
+    app->panel_depth = 0u;
+    mpx_nav_reload_grid(app);
+    return;
+  case ROW_QUALITY:
+    if (app->quality != row->arg) {
+      app->quality = (uint8_t)row->arg;
+      app->player_reopen = true;
+    }
+    --app->panel_depth;
+    return;
+  case ROW_STREAM:
+    mpx_nav_request(app, MPX_REQUEST_STREAM);
+    app->request.index = row->arg;
+    app->request.on = kind == MPX_PANEL_SUBTITLES;
+    return;
+  case ROW_PERSON:
+    if (kind == MPX_PANEL_PROFILES && app->people[row->arg].locked) {
+      app->panel_person = row->arg;
+      mpx_panel_open(app, MPX_PANEL_PROFILE_PIN);
+      return;
+    }
+    if (kind != MPX_PANEL_INVITE && app->people[row->arg].chosen) {
+      app->panel_depth = 0u;
+      return;
+    }
+    mpx_nav_request(app, kind == MPX_PANEL_PROFILES
+                             ? MPX_REQUEST_SWITCH_PROFILE
+                         : kind == MPX_PANEL_SERVERS
+                             ? MPX_REQUEST_SWITCH_SERVER
+                             : MPX_REQUEST_INVITE);
+    app->request.index = row->arg;
+    return;
+  case ROW_SIGN_OUT:
+    mpx_nav_request(app, MPX_REQUEST_SIGN_OUT);
+    return;
+  case ROW_DIGIT:
+  case ROW_NONE:
+    return;
+  }
+}
+
+void mpx_panel_tick(MpxApp *app, uint32_t pressed) {
+  MpxPanelLevel *level = &app->panel[app->panel_depth - 1u];
+  if ((pressed & (MPX_BTN_BACK | MPX_BTN_MENU)) != 0u) {
+    app->panel_depth = (pressed & MPX_BTN_MENU) != 0u
+                           ? 0u
+                           : (uint8_t)(app->panel_depth - 1u);
+    /* A list that was only for the closed level is not wanted any more. */
+    switch (app->request.kind) {
+    case MPX_REQUEST_PROFILES:
+    case MPX_REQUEST_SERVERS:
+    case MPX_REQUEST_FRIENDS:
+      app->request.kind = MPX_REQUEST_NONE;
+      break;
+    default:
+      break;
+    }
+    return;
+  }
+  if (level->kind == MPX_PANEL_PROFILE_PIN) {
+    tick_pin_pad(app, level, pressed);
+    return;
+  }
+  Row rows[ROWS_MAX];
+  size_t n = panel_rows(app, level->kind, rows);
+  if (level->kind == MPX_PANEL_SUMMARY || n == 0u)
+    return;
+  if (level->focus >= n)
+    level->focus = (uint8_t)(n - 1u);
+  if ((pressed & MPX_BTN_UP) != 0u && level->focus > 0u)
+    --level->focus;
+  else if ((pressed & MPX_BTN_DOWN) != 0u && level->focus + 1u < n)
+    ++level->focus;
+  else if ((pressed & MPX_BTN_ACCEPT) != 0u &&
+           app->request.kind == MPX_REQUEST_NONE)
+    choose(app, level->kind, &rows[level->focus]);
+}
+
+size_t mpx_app_panel_labels(const MpxApp *app, const char **labels,
+                            size_t cap) {
+  Row rows[ROWS_MAX];
+  size_t n = panel_rows(app, mpx_panel_top(app), rows);
+  for (size_t i = 0u; i < n && i < cap; ++i)
+    labels[i] = rows[i].label;
+  return n;
+}
+
+static void render_pin_pad(MpxUi *ui, MpxRect area) {
+  static const char *const keys[] = {"1", "2", "3", "4", "5",
+                                     "6", "7", "8", "9", MPX_ICON_DELETE,
+                                     "0"};
+  const MpxApp *app = ui->app;
+  const uint8_t focus = app->panel[app->panel_depth - 1u].focus;
+  const int16_t size = (int16_t)(ui->menu_row + (ui->sd ? 6 : 12));
+  const int16_t gap = ui->sd ? 6 : 12;
+  size_t len = strlen(app->panel_pin);
+  int16_t dot = (int16_t)(ui->font.body & ~1);
+  for (int16_t i = 0; i < 4; ++i) {
+    MpxRect d = {(int16_t)(area.x + i * 2 * dot), area.y, dot, dot};
+    mpx_ui_fill(ui, d,
+                (size_t)i < len ? MPX_COLOR_ACCENT_RGBA8
+                                : MPX_COLOR_SURFACE4_RGBA8,
+                (int16_t)(dot / 2));
+  }
+  if (mpx_nav_busy(app, MPX_REQUEST_SWITCH_PROFILE))
+    mpx_ui_spinner(ui,
+                   (MpxRect){(int16_t)(area.x + 9 * dot), area.y, dot, dot},
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8);
+  for (int16_t i = 0; i < 11; ++i) {
+    MpxRect r = {(int16_t)(area.x + i % 3 * (size + gap)),
+                 (int16_t)((area.y + 2 * dot + i / 3 * (size + gap)) & ~1),
+                 size, (int16_t)(size & ~1)};
+    bool on = focus == i;
+    mpx_ui_fill(ui, r, on ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE3_RGBA8,
+                ui->radius);
+    mpx_ui_icon(ui, r, keys[i],
+                on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8);
+  }
+}
+
+void mpx_ui_panel(MpxUi *ui) {
+  const MpxApp *app = ui->app;
+  if (app->panel_depth == 0u)
+    return;
+  ui->layer = 8u;
+  const MpxPanelLevel *level = &app->panel[app->panel_depth - 1u];
+  const bool over_video = app->screen == MPX_SCREEN_PLAYER;
+  const MpxColor dim =
+      mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, over_video ? 0x40u : 0xB0u);
+  mpx_ui_fade(ui, ui->vp, dim, dim, dim, dim);
+  /* The face slides in behind the text, which would otherwise be shortened on
+   * the way. SD and 720p step straight to the end. */
+  int16_t shift = 0;
+  uint64_t age = app->now_ms - app->panel_ms;
+  const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
+  if (ui->glass && age < MPX_MOTION_SHEET_MS)
+    shift = (int16_t)mpx_lerp_i32_q16(
+        pad, 0,
+        mpx_ease_out_cubic_q16(
+            (mpx_q16_t)(age * MPX_Q16_ONE / MPX_MOTION_SHEET_MS)));
+  const int16_t edge = (int16_t)(ui->safe.x + ui->safe.w);
+  const int16_t rest = (int16_t)(edge - ui->panel_w);
+  const int16_t left = (int16_t)(rest + shift);
+  const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xF2u);
+  mpx_ui_fade(ui, (MpxRect){left, 0, (int16_t)(ui->vp.w - left), ui->vp.h},
+              face, face, face, face);
+  const int16_t x = (int16_t)(rest + pad), w = (int16_t)(edge - x);
+  int16_t y = (int16_t)((ui->safe.y + (ui->sd ? 4 : pad / 2)) & ~1);
+  const int16_t head = mpx_ui_line(ui->font.title);
+  mpx_ui_text(ui, (MpxRect){x, y, w, head}, panel_title(app, level->kind),
+              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
+  y = (int16_t)((y + head + pad / 2) & ~1);
+
+  if (level->kind == MPX_PANEL_PROFILE_PIN) {
+    render_pin_pad(ui, (MpxRect){x, y, w, 0});
+    return;
+  }
+  if (level->kind == MPX_PANEL_SUMMARY) {
+    const int lines = (ui->hint_y - y) / mpx_ui_line(ui->font.body);
+    mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, app->panel_item.summary,
+                     MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, lines);
+    return;
+  }
+  Row rows[ROWS_MAX];
+  size_t n = panel_rows(app, level->kind, rows);
+  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 4;
+  const MpxRequestKind busy = app->request.kind;
+  if (n == 0u) {
+    bool waiting = busy == MPX_REQUEST_PROFILES ||
+                   busy == MPX_REQUEST_SERVERS || busy == MPX_REQUEST_FRIENDS;
+    if (waiting)
+      mpx_ui_spinner(ui, (MpxRect){x, y, row_h, row_h},
+                     MPX_COLOR_TEXT_PRIMARY_RGBA8);
+    else
+      mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0},
+                       level->kind == MPX_PANEL_INVITE
+                           ? "Friends you add on Plex can be invited here."
+                           : "Nothing to choose from on this account.",
+                       MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+    return;
+  }
+  const size_t fit = (size_t)((ui->hint_y - y) / (row_h + gap));
+  size_t first = level->focus + 2u > fit ? level->focus + 2u - fit : 0u;
+  if (first + fit > n)
+    first = n > fit ? n - fit : 0u;
+  for (size_t i = first; i < n && i < first + fit; ++i) {
+    const Row *row = &rows[i];
+    const bool on = i == level->focus;
+    MpxRect r = {x, y, w, row_h};
+    mpx_ui_fill(ui, r, on ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE2_RGBA8,
+                (int16_t)(ui->radius));
+    const MpxColor ink =
+        on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
+    const int16_t inset = (int16_t)(row_h / 3);
+    const int16_t mark = (int16_t)(ui->font.body + 2);
+    int16_t right = (int16_t)(x + w - inset);
+    const bool spins = on && busy != MPX_REQUEST_NONE;
+    if (spins || row->checked || row->locked) {
+      right = (int16_t)(right - mark);
+      MpxRect at = {right, y, mark, row_h};
+      if (spins)
+        mpx_ui_spinner(ui,
+                       (MpxRect){right, (int16_t)((y + (row_h - mark) / 2) & ~1),
+                                 mark, mark},
+                       ink);
+      else
+        mpx_ui_icon(ui, at, row->checked ? MPX_ICON_CHECK : MPX_ICON_LOCK, ink);
+      right = (int16_t)(right - inset / 2);
+    }
+    const int16_t start = (int16_t)(x + inset);
+    int16_t label = mpx_ui_width(ui, row->label, ui->font.body);
+    if (label > right - start)
+      label = (int16_t)(right - start);
+    mpx_ui_text(ui, (MpxRect){start, y, label, row_h}, row->label, ink,
+                ui->font.body, MPX_ALIGN_LEFT);
+    if (row->value != NULL && row->value[0] != '\0')
+      mpx_ui_text(ui,
+                  (MpxRect){(int16_t)(start + label + inset), y,
+                            (int16_t)(right - start - label - inset), row_h},
+                  row->value,
+                  on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                  ui->font.caption, MPX_ALIGN_RIGHT);
+    y = (int16_t)(y + row_h + gap);
+  }
+}

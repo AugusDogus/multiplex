@@ -1,0 +1,705 @@
+#include "mpx_plex_internal.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+/* What the server has: libraries, hubs, pages of rows, one title in full,
+ * search, and what is under a show. */
+
+typedef MpxStatus (*ReadText)(MpxStrSlice, const char *, char *, size_t);
+typedef MpxStatus (*ReadNumber)(MpxStrSlice, const char *, uint64_t *);
+
+static void read_text(bool xml, MpxStrSlice obj, const char *key, char *out,
+                 size_t cap) {
+  ReadText read = xml ? mpx_xml_find_attr : mpx_json_find_str;
+  if (read(obj, key, out, cap) != MPX_OK)
+    out[0] = 0;
+  /* The readers cut at the byte. Never leave half a character. */
+  mpx_copy_text(out, cap, out);
+}
+
+/* Missing and unusable numbers read as 0, which every field takes as unknown. */
+static uint32_t number(bool xml, MpxStrSlice obj, const char *key) {
+  ReadNumber read = xml ? mpx_xml_find_attr_u64 : mpx_json_find_u64_or_string;
+  uint64_t n = 0;
+  return read(obj, key, &n) == MPX_OK && n <= UINT32_MAX ? (uint32_t)n : 0;
+}
+
+/* Never request a partial path: too long is no artwork. */
+static bool path_text(bool xml, MpxStrSlice obj, const char *key,
+                      char out[MPX_APP_PATH_MAX]) {
+  char path[MPX_APP_PATH_MAX + 1];
+  read_text(xml, obj, key, path, sizeof(path));
+  if (!path[0] || strlen(path) >= MPX_APP_PATH_MAX)
+    return false;
+  memcpy(out, path, strlen(path) + 1);
+  return true;
+}
+
+static MpxItemType type_of(const char *name) {
+  static const struct {
+    const char *name;
+    MpxItemType type;
+  } types[] = {{"movie", MPX_ITEM_MOVIE},
+               {"show", MPX_ITEM_SHOW},
+               {"season", MPX_ITEM_SEASON},
+               {"episode", MPX_ITEM_EPISODE},
+               {"collection", MPX_ITEM_COLLECTION},
+               {"playlist", MPX_ITEM_PLAYLIST},
+               {"genre", MPX_ITEM_CATEGORY}};
+  for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
+    if (!strcmp(name, types[i].name))
+      return types[i].type;
+  return MPX_ITEM_UNKNOWN;
+}
+
+MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
+                           MpxCatalogItem *out) {
+  char type[16];
+  read_text(xml, obj, "type", type, sizeof(type));
+  MpxCatalogItem item = {.type = type[0] ? type_of(type) : assume};
+  if (item.type == MPX_ITEM_UNKNOWN)
+    return MPX_ERR_NOT_FOUND;
+  MpxStatus st = mpx_px_catalog_id(xml, obj, "ratingKey", item.rating_key,
+                                   sizeof(item.rating_key));
+  if (st == MPX_ERR_NOT_FOUND && item.type == MPX_ITEM_CATEGORY)
+    st = mpx_px_catalog_id(xml, obj, "key", item.rating_key,
+                           sizeof(item.rating_key));
+  read_text(xml, obj, "title", item.title, sizeof(item.title));
+  if (st != MPX_OK || !item.title[0])
+    return MPX_ERR_NOT_FOUND;
+
+  const bool episode = item.type == MPX_ITEM_EPISODE;
+  item.kind = item.type == MPX_ITEM_SHOW || item.type == MPX_ITEM_SEASON ||
+                      episode
+                  ? MPX_MEDIA_TV
+                  : MPX_MEDIA_MOVIE;
+  read_text(xml, obj, "summary", item.summary, sizeof(item.summary));
+  (void)mpx_px_catalog_id(xml, obj, "parentRatingKey", item.parent_key,
+                          sizeof(item.parent_key));
+  (void)mpx_px_catalog_id(xml, obj,
+                          episode ? "grandparentRatingKey" : "parentRatingKey",
+                          item.show_key, sizeof(item.show_key));
+  if (episode)
+    read_text(xml, obj, "grandparentTitle", item.show_title,
+         sizeof(item.show_title));
+  else if (item.type == MPX_ITEM_SEASON)
+    read_text(xml, obj, "parentTitle", item.show_title, sizeof(item.show_title));
+
+  if (!path_text(xml, obj, "thumb", item.thumb))
+    (void)path_text(xml, obj, "composite", item.thumb);
+  if (!episode || (!path_text(xml, obj, "grandparentThumb", item.poster) &&
+                   !path_text(xml, obj, "parentThumb", item.poster)))
+    memcpy(item.poster, item.thumb, sizeof(item.poster));
+  if (!item.poster[0])
+    (void)path_text(xml, obj, "parentThumb", item.poster);
+  if (!path_text(xml, obj, "art", item.art) &&
+      !path_text(xml, obj, "grandparentArt", item.art))
+    (void)path_text(xml, obj, "parentArt", item.art);
+
+  item.duration_ms = number(xml, obj, "duration");
+  item.view_offset_ms = number(xml, obj, "viewOffset");
+  if (item.duration_ms)
+    item.progress_pct =
+        item.view_offset_ms >= item.duration_ms
+            ? 100
+            : (uint8_t)((uint64_t)item.view_offset_ms * 100 / item.duration_ms);
+  item.season = number(xml, obj, episode ? "parentIndex" : "index");
+  item.episode = episode ? number(xml, obj, "index") : 0;
+  item.leaf_count = number(xml, obj, "leafCount");
+  item.watched =
+      item.leaf_count ? number(xml, obj, "viewedLeafCount") >= item.leaf_count
+                      : number(xml, obj, "viewCount") > 0;
+
+  char year[12] = "", length[24] = "", left[32] = "", rating[16], code[24] = "";
+  uint32_t y = number(xml, obj, "year");
+  if (y && y <= 9999)
+    snprintf(year, sizeof(year), "%" PRIu32, y);
+  read_text(xml, obj, "contentRating", rating, sizeof(rating));
+  const bool plays = episode || item.type == MPX_ITEM_MOVIE;
+  if (item.duration_ms && plays)
+    (void)mpx_format_duration(item.duration_ms, length, sizeof(length));
+  if (length[0] && item.view_offset_ms &&
+      item.view_offset_ms < item.duration_ms)
+    (void)mpx_format_remaining_time(item.duration_ms, item.view_offset_ms, left,
+                                    sizeof(left));
+  if (item.season && item.episode)
+    (void)mpx_format_episode_code(item.season, item.episode, code,
+                                  sizeof(code));
+  char *under = item.subtitle, *facts = item.metadata;
+  const size_t under_cap = sizeof(item.subtitle),
+               facts_cap = sizeof(item.metadata);
+  switch (item.type) {
+  case MPX_ITEM_SEASON:
+  case MPX_ITEM_COLLECTION:
+  case MPX_ITEM_PLAYLIST: {
+    uint32_t n = item.leaf_count ? item.leaf_count
+                                 : number(xml, obj, "childCount");
+    char count[32] = "";
+    if (n && item.type == MPX_ITEM_SEASON)
+      snprintf(count, sizeof(count), "%" PRIu32 " episode%s", n,
+               n == 1 ? "" : "s");
+    else if (n)
+      (void)mpx_format_item_count(n, count, sizeof(count));
+    mpx_join_text(under, under_cap, count);
+    mpx_join_text(facts, facts_cap, count);
+    break;
+  }
+  case MPX_ITEM_CATEGORY:
+    break;
+  default:
+    mpx_join_text(under, under_cap, code[0] ? code : year);
+    mpx_join_text(under, under_cap, length);
+    mpx_join_text(facts, facts_cap, code[0] ? code : year);
+    /* Rating before time left, which a history change strips off the end. */
+    mpx_join_text(facts, facts_cap, left[0] ? "" : length);
+    mpx_join_text(facts, facts_cap, rating);
+    mpx_join_text(facts, facts_cap, left);
+    break;
+  }
+  *out = item;
+  return MPX_OK;
+}
+
+static MpxStatus read_rows(CatalogCollection rows, MpxItemType assume,
+                           MpxCatalogItem *out, size_t cap, size_t *count) {
+  *count = 0;
+  while (*count < cap) {
+    MpxStrSlice obj;
+    MpxStatus st = mpx_px_catalog_next(&rows, NULL, &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      break;
+    if (st != MPX_OK)
+      return st;
+    /* XML rows hold nested Media and Genre tags, which are not rows. */
+    if (mpx_px_read_item(rows.xml, obj, rows.xml ? MPX_ITEM_UNKNOWN : assume,
+                         &out[*count]) == MPX_OK)
+      ++*count;
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_fetch_rows(MpxPlexClient *c, MpxListSource source,
+                              const char *path, MpxItemType assume,
+                              uint32_t start, uint32_t size,
+                              MpxCatalogItem *out, size_t cap,
+                              size_t *out_count, uint32_t *out_total) {
+  if (!c || !path || path[0] != '/' || !size || !out || !out_count ||
+      !out_total)
+    return MPX_ERR_INVALID_ARG;
+  if (size > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  char full[640];
+  int n = snprintf(full, sizeof(full),
+                   "%s%cX-Plex-Container-Start=%" PRIu32
+                   "&X-Plex-Container-Size=%" PRIu32 "&" MPX_PX_TRIM,
+                   path, strchr(path, '?') ? '&' : '?', start, size);
+  if (n < 0 || (size_t)n >= sizeof(full))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  CatalogCollection rows;
+  uint32_t total = 0;
+  MpxStatus st;
+  if (source == MPX_SOURCE_DISCOVER) {
+    MpxStrSlice body, mc;
+    st = mpx_px_request_at(c, RESOURCES, mpx_plex_discover_url(c), "GET", full,
+                           NULL, &body);
+    if (st != MPX_OK)
+      return st;
+    uint64_t all;
+    if (mpx_json_find_value(body, "MediaContainer", &mc) != MPX_OK ||
+        mpx_json_find_u64(mc, "totalSize", &all) != MPX_OK || all > UINT32_MAX)
+      return MPX_ERR_PARSE;
+    total = (uint32_t)all;
+    rows = (CatalogCollection){.first = true};
+    if (mpx_json_find_value(mc, "Metadata", &rows.cursor) != MPX_OK)
+      rows.cursor = mpx_slice_from_cstr("[]");
+  } else {
+    st = mpx_px_media_container(c, full, &rows, &total);
+    if (st != MPX_OK)
+      return st;
+    if (!rows.xml) {
+      MpxStrSlice mc = rows.cursor, hubs, hub;
+      bool first = true;
+      if (source == MPX_SOURCE_FIRST_HUB) {
+        if (mpx_json_find_value(mc, "Hub", &hubs) != MPX_OK ||
+            mpx_json_array_next(&hubs, &first, &hub) != MPX_OK) {
+          *out_count = 0;
+          *out_total = 0;
+          return MPX_OK;
+        }
+        mc = hub;
+        uint64_t in_hub = 0;
+        (void)mpx_json_find_u64(hub, "size", &in_hub);
+        total = in_hub > UINT32_MAX ? 0 : (uint32_t)in_hub;
+      }
+      if (mpx_json_find_value(mc, "Metadata", &rows.cursor) != MPX_OK &&
+          mpx_json_find_value(mc, "Directory", &rows.cursor) != MPX_OK)
+        rows.cursor = mpx_slice_from_cstr("[]");
+      rows.first = true;
+    }
+  }
+  st = read_rows(rows, assume, out, size, out_count);
+  if (st != MPX_OK)
+    return st;
+  if (*out_count && start >= total)
+    total = start + (uint32_t)*out_count;
+  *out_total = total;
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
+  if (!c || !app)
+    return MPX_ERR_INVALID_ARG;
+  CatalogCollection arr;
+  MpxStatus st =
+      mpx_px_collection(c, "/library/sections", "Directory", &arr, NULL);
+  if (st != MPX_OK)
+    return st;
+  MpxLibrary found[MPX_APP_LIBRARIES];
+  size_t count = 0;
+  while (count < MPX_APP_LIBRARIES) {
+    MpxStrSlice obj;
+    st = mpx_px_catalog_next(&arr, "Directory", &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      break;
+    if (st != MPX_OK)
+      return st;
+    char type[16];
+    read_text(arr.xml, obj, "type", type, sizeof(type));
+    MpxLibrary lib = {.type = type_of(type)};
+    /* Music and photos have no console player, so they are not offered. */
+    if (lib.type != MPX_ITEM_MOVIE && lib.type != MPX_ITEM_SHOW)
+      continue;
+    lib.kind = lib.type == MPX_ITEM_SHOW ? MPX_MEDIA_TV : MPX_MEDIA_MOVIE;
+    if (mpx_px_catalog_id(arr.xml, obj, "key", lib.key, sizeof(lib.key)) !=
+        MPX_OK)
+      continue;
+    read_text(arr.xml, obj, "title", lib.title, sizeof(lib.title));
+    if (!lib.title[0])
+      memcpy(lib.title, lib.key, sizeof(lib.key));
+    found[count++] = lib;
+  }
+  /* The account decides which are pinned and in what order. Without its
+   * settings every library is listed, in the server's order. */
+  size_t pinned = 0;
+  MpxPlexPinnedSource pins[MPX_PLEX_MAX_PINNED_SOURCES];
+  size_t pin_count = 0;
+  st = mpx_plex_fetch_pinned_sources(c, pins, MPX_PLEX_MAX_PINNED_SOURCES,
+                                     &pin_count);
+  for (size_t i = 0; st == MPX_OK && i < pin_count; ++i) {
+    if (strcmp(pins[i].machine_id, c->machine_id) ||
+        strcmp(pins[i].provider_id, "com.plexapp.plugins.library"))
+      continue;
+    for (size_t j = pinned; j < count; ++j) {
+      if (strcmp(pins[i].directory_id, found[j].key))
+        continue;
+      MpxLibrary match = found[j];
+      match.pinned = true;
+      memmove(found + pinned + 1, found + pinned, (j - pinned) * sizeof(match));
+      found[pinned++] = match;
+      break;
+    }
+  }
+  memcpy(app->libraries, found, count * sizeof(*found));
+  app->library_count = count;
+  if (c->account_name[0])
+    mpx_copy_text(app->profile_name, sizeof(app->profile_name),
+                  c->account_name);
+  mpx_copy_text(app->server_name, sizeof(app->server_name), c->server_name);
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
+                             MpxPlexHub *hubs, size_t cap, size_t *out_count) {
+  if (!c || !path || !hubs || !cap || !out_count)
+    return MPX_ERR_INVALID_ARG;
+  *out_count = 0;
+  char full[512];
+  int n = snprintf(full, sizeof(full), "%s?count=1&" MPX_PX_TRIM, path);
+  if (n < 0 || (size_t)n >= sizeof(full))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  CatalogCollection arr;
+  MpxStatus st = mpx_px_collection(c, full, "Hub", &arr, NULL);
+  if (st != MPX_OK)
+    return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
+  while (*out_count < cap) {
+    MpxStrSlice obj;
+    st = mpx_px_catalog_next(&arr, "Hub", &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      return MPX_OK;
+    if (st != MPX_OK)
+      return st;
+    char type[16], id[64];
+    read_text(arr.xml, obj, "type", type, sizeof(type));
+    read_text(arr.xml, obj, "hubIdentifier", id, sizeof(id));
+    /* "mixed" hubs hold movies and shows. Music and photo hubs do not. */
+    if (!number(arr.xml, obj, "size") ||
+        (strcmp(type, "mixed") && type_of(type) == MPX_ITEM_UNKNOWN))
+      continue;
+    MpxPlexHub hub = {.resumes = strstr(id, "continue") != NULL ||
+                                 strstr(id, "inprogress") != NULL ||
+                                 strstr(id, "ondeck") != NULL};
+    char key[sizeof(hub.key) + 1];
+    read_text(arr.xml, obj, "key", key, sizeof(key));
+    read_text(arr.xml, obj, "title", hub.title, sizeof(hub.title));
+    if (key[0] != '/' || strlen(key) >= sizeof(hub.key) || !hub.title[0])
+      continue;
+    memcpy(hub.key, key, strlen(key) + 1);
+    hubs[(*out_count)++] = hub;
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_count_rows(MpxPlexClient *c, const char *path,
+                              uint32_t *out_total) {
+  if (!c || !path || !out_total)
+    return MPX_ERR_INVALID_ARG;
+  char full[320];
+  int n = snprintf(full, sizeof(full),
+                   "%s%cX-Plex-Container-Start=0&X-Plex-Container-Size=0", path,
+                   strchr(path, '?') ? '&' : '?');
+  if (n < 0 || (size_t)n >= sizeof(full))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  CatalogCollection arr;
+  *out_total = 0;
+  MpxStatus st = mpx_px_media_container(c, full, &arr, out_total);
+  return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
+}
+
+MpxStatus mpx_plex_load_letters(MpxPlexClient *c, const char *section,
+                                MpxItemType type, MpxLetter *letters,
+                                size_t cap, size_t *out_count) {
+  if (!c || !mpx_px_path_id(section) || !letters || !out_count)
+    return MPX_ERR_INVALID_ARG;
+  *out_count = 0;
+  char path[128];
+  snprintf(path, sizeof(path), "/library/sections/%.16s/firstCharacter?type=%d",
+           section, type == MPX_ITEM_SHOW ? 2 : 1);
+  CatalogCollection arr;
+  MpxStatus st = mpx_px_collection(c, path, "Directory", &arr, NULL);
+  if (st != MPX_OK)
+    return st;
+  uint32_t offset = 0;
+  while (*out_count < cap) {
+    MpxStrSlice obj;
+    st = mpx_px_catalog_next(&arr, "Directory", &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      break;
+    if (st != MPX_OK)
+      return st;
+    MpxLetter letter = {.offset = offset};
+    read_text(arr.xml, obj, "title", letter.label, sizeof(letter.label));
+    uint32_t size = number(arr.xml, obj, "size");
+    offset += size;
+    if (letter.label[0] && size)
+      letters[(*out_count)++] = letter;
+  }
+  return MPX_OK;
+}
+
+/* ---- One title in full ---------------------------------------------------- */
+
+static void join_tags(MpxStrSlice item, const char *key, const char *prefix,
+                      char *out, size_t cap) {
+  MpxStrSlice arr, tag;
+  bool first = true;
+  int n = 0;
+  if (mpx_json_find_value(item, key, &arr) != MPX_OK)
+    return;
+  while (n < 2 && mpx_json_array_next(&arr, &first, &tag) == MPX_OK) {
+    char name[40];
+    read_text(false, tag, "tag", name, sizeof(name));
+    size_t len = strlen(out);
+    if (!name[0] || len + strlen(name) + strlen(prefix) + 3 > cap)
+      continue;
+    snprintf(out + len, cap - len, "%s%s", n ? ", " : prefix, name);
+    ++n;
+  }
+}
+
+/* "8.4" to "84%" or "8.4", as the source prints it. */
+static void join_rating(MpxStrSlice item, const char *key, const char *image,
+                        const char *label, char *out, size_t cap) {
+  MpxStrSlice value;
+  char source[48], shown[24];
+  if (mpx_json_find_value(item, key, &value) != MPX_OK || !value.len ||
+      value.len > 4 || value.ptr[0] < '0' || value.ptr[0] > '9')
+    return;
+  read_text(false, item, image, source, sizeof(source));
+  unsigned whole = 0, tenth = 0;
+  char number_text[8] = "";
+  memcpy(number_text, value.ptr, value.len);
+  if (sscanf(number_text, "%u.%u", &whole, &tenth) < 1 || whole > 10)
+    return;
+  if (tenth > 9)
+    tenth /= 10;
+  if (strstr(source, "rottentomatoes"))
+    snprintf(shown, sizeof(shown), "%s %u%%", label, whole * 10 + tenth);
+  else
+    snprintf(shown, sizeof(shown), "%s %u.%u", label, whole, tenth);
+  mpx_join_text(out, cap, shown);
+}
+
+static void read_media(MpxStrSlice item, MpxDetail *detail) {
+  MpxStrSlice medias, media, parts, part, streams, stream;
+  bool first = true;
+  if (mpx_json_find_value(item, "Media", &medias) != MPX_OK ||
+      mpx_json_array_next(&medias, &first, &media) != MPX_OK)
+    return;
+  char size[16];
+  read_text(false, media, "videoResolution", size, sizeof(size));
+  if (!strcmp(size, "4k") || !strcmp(size, "sd"))
+    snprintf(detail->picture, sizeof(detail->picture), "%s",
+             size[0] == '4' ? "4K" : "SD");
+  else if (size[0])
+    snprintf(detail->picture, sizeof(detail->picture), "%.12sp", size);
+  first = true;
+  if (mpx_json_find_value(media, "Part", &parts) != MPX_OK ||
+      mpx_json_array_next(&parts, &first, &part) != MPX_OK)
+    return;
+  detail->part_id = number(false, part, "id");
+  first = true;
+  if (!detail->part_id ||
+      mpx_json_find_value(part, "Stream", &streams) != MPX_OK)
+    return;
+  while (detail->stream_count < MPX_APP_STREAMS &&
+         mpx_json_array_next(&streams, &first, &stream) == MPX_OK) {
+    uint32_t type = number(false, stream, "streamType");
+    MpxStream s = {.type = type == 3 ? MPX_STREAM_SUBTITLE : MPX_STREAM_AUDIO,
+                   .id = number(false, stream, "id")};
+    if ((type != 2 && type != 3) || !s.id)
+      continue;
+    (void)mpx_json_find_bool(stream, "selected", &s.selected);
+    read_text(false, stream, "extendedDisplayTitle", s.label, sizeof(s.label));
+    if (!s.label[0] || strlen(s.label) + 1 >= sizeof(s.label))
+      read_text(false, stream, "displayTitle", s.label, sizeof(s.label));
+    if (!s.label[0])
+      snprintf(s.label, sizeof(s.label), "Track %u",
+               (unsigned)detail->stream_count + 1);
+    detail->streams[detail->stream_count++] = s;
+  }
+}
+
+static size_t read_markers(MpxStrSlice item, MpxMarker *markers, size_t cap) {
+  MpxStrSlice arr, obj;
+  bool first = true;
+  size_t count = 0;
+  if (!markers || mpx_json_find_value(item, "Marker", &arr) != MPX_OK)
+    return 0;
+  while (count < cap && mpx_json_array_next(&arr, &first, &obj) == MPX_OK) {
+    char type[16];
+    uint64_t start, end;
+    if (mpx_json_find_str(obj, "type", type, sizeof(type)) != MPX_OK ||
+        (strcmp(type, "intro") && strcmp(type, "credits")) ||
+        mpx_json_find_u64(obj, "startTimeOffset", &start) != MPX_OK ||
+        mpx_json_find_u64(obj, "endTimeOffset", &end) != MPX_OK ||
+        start >= end || end > UINT32_MAX)
+      continue;
+    markers[count++] = (MpxMarker){!strcmp(type, "intro") ? MPX_MARKER_INTRO
+                                                          : MPX_MARKER_CREDITS,
+                                   (uint32_t)start, (uint32_t)end};
+  }
+  return count;
+}
+
+static void read_cast(MpxStrSlice item, MpxShelf *cast) {
+  MpxStrSlice arr, obj;
+  bool first = true;
+  mpx_list_init(&cast->list, cast->items, MPX_APP_SHELF_ITEMS,
+                MPX_APP_SHELF_PAGE, MPX_SHAPE_AVATAR, "Cast");
+  cast->list.load = MPX_LOAD_READY;
+  if (mpx_json_find_value(item, "Role", &arr) != MPX_OK)
+    return;
+  while (cast->list.total < MPX_APP_SHELF_ITEMS &&
+         mpx_json_array_next(&arr, &first, &obj) == MPX_OK) {
+    MpxCatalogItem person = {.type = MPX_ITEM_PERSON};
+    read_text(false, obj, "tag", person.title, sizeof(person.title));
+    read_text(false, obj, "role", person.subtitle, sizeof(person.subtitle));
+    (void)path_text(false, obj, "thumb", person.thumb);
+    if (person.title[0])
+      mpx_list_put(&cast->list, cast->items, cast->list.total++, &person);
+  }
+}
+
+MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
+                               MpxCatalogItem *item, MpxDetail *detail,
+                               MpxShelf *cast, MpxMarker *markers,
+                               size_t marker_cap, size_t *marker_count) {
+  if (!c || !mpx_px_path_id(key))
+    return MPX_ERR_INVALID_ARG;
+  if (marker_count)
+    *marker_count = 0;
+  char path[320];
+  /* A long cast can overflow the buffer; the page does without it then. */
+  static const char *const trims[] = {
+      "&excludeElements=Country,Writer,Producer,Collection,Label,Location,"
+      "Image,UltraBlurColors,Chapter",
+      "&excludeElements=Country,Writer,Producer,Collection,Label,Location,"
+      "Image,UltraBlurColors,Chapter,Role,Similar,Guid,Rating,Field"};
+  CatalogCollection arr;
+  MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
+  for (size_t i = 0; i < 2 && st == MPX_ERR_BUFFER_TOO_SMALL; ++i) {
+    int n = snprintf(path, sizeof(path),
+                     "/library/metadata/%s?includeMarkers=1%s", key, trims[i]);
+    if (n < 0 || (size_t)n >= sizeof(path))
+      return MPX_ERR_INVALID_ARG;
+    st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
+  }
+  if (st != MPX_OK)
+    return st;
+  MpxStrSlice obj;
+  st = mpx_px_catalog_next(&arr, NULL, &obj);
+  if (st != MPX_OK || arr.xml)
+    return st != MPX_OK ? st : MPX_ERR_UNSUPPORTED;
+  if (item) {
+    MpxCatalogItem full;
+    if (mpx_px_read_item(false, obj, MPX_ITEM_UNKNOWN, &full) == MPX_OK) {
+      full.slot = item->slot;
+      *item = full;
+    }
+  }
+  if (detail) {
+    MpxDetail d = {.load = MPX_LOAD_READY, .watchlist = detail->watchlist};
+    join_rating(obj, "rating", "ratingImage", "Critics", d.ratings,
+                sizeof(d.ratings));
+    join_rating(obj, "audienceRating", "audienceRatingImage", "Audience",
+                d.ratings, sizeof(d.ratings));
+    join_tags(obj, "Director", "Directed by ", d.director, sizeof(d.director));
+    read_text(false, obj, "guid", d.guid, sizeof(d.guid));
+    read_media(obj, &d);
+    *detail = d;
+  }
+  if (cast)
+    read_cast(obj, cast);
+  if (marker_count)
+    *marker_count = read_markers(obj, markers, marker_cap);
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_prepare_playback(MpxPlexClient *c, MpxApp *app) {
+  if (!c || !app)
+    return MPX_ERR_INVALID_ARG;
+  app->marker_count = 0;
+  app->scrobble = MPX_SCROBBLE_PENDING;
+  memset(&app->detail, 0, sizeof(app->detail));
+  app->burn_subtitles = false;
+  if (app->player_kind != MPX_MEDIA_MOVIE && app->player_kind != MPX_MEDIA_TV)
+    return MPX_OK;
+  MpxStatus st = mpx_plex_load_detail(
+      c, app->playing.rating_key, NULL, &app->detail, NULL, app->markers,
+      MPX_APP_MAX_MARKERS, &app->marker_count);
+  for (size_t i = 0; i < app->detail.stream_count; ++i)
+    if (app->detail.streams[i].type == MPX_STREAM_SUBTITLE &&
+        app->detail.streams[i].selected)
+      app->burn_subtitles = true;
+  return st;
+}
+
+MpxStatus mpx_plex_select_stream(MpxPlexClient *c, uint32_t part_id,
+                                 bool subtitles, uint32_t stream_id) {
+  if (!c || !part_id)
+    return MPX_ERR_INVALID_ARG;
+  char path[128];
+  snprintf(path, sizeof(path),
+           "/library/parts/%" PRIu32 "?%sStreamID=%" PRIu32 "&allParts=1",
+           part_id, subtitles ? "subtitle" : "audio", stream_id);
+  return mpx_px_request(c, PMS, "PUT", path, NULL);
+}
+
+MpxStatus mpx_plex_find_next(MpxPlexClient *c, const char *key,
+                             MpxCatalogItem *out) {
+  if (!c || !mpx_px_path_id(key) || !out)
+    return MPX_ERR_INVALID_ARG;
+  char path[96];
+  size_t count;
+  uint32_t total;
+  /* What the server would play next, then the first unwatched, then the first. */
+  snprintf(path, sizeof(path), "/library/metadata/%.32s?includeOnDeck=1", key);
+  CatalogCollection arr;
+  MpxStatus st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
+  MpxStrSlice obj, deck, next;
+  if (st != MPX_OK)
+    return st;
+  if (!arr.xml && mpx_px_catalog_next(&arr, NULL, &obj) == MPX_OK &&
+      mpx_json_find_value(obj, "OnDeck", &deck) == MPX_OK &&
+      mpx_json_find_value(deck, "Metadata", &next) == MPX_OK && next.len) {
+    bool first = true;
+    MpxStrSlice row = next;
+    if (next.ptr[0] != '[' ||
+        mpx_json_array_next(&next, &first, &row) == MPX_OK)
+      if (mpx_px_read_item(false, row, MPX_ITEM_EPISODE, out) == MPX_OK)
+        return MPX_OK;
+  }
+  static const char *const filters[] = {"?unwatched=1", ""};
+  for (size_t i = 0; i < 2; ++i) {
+    snprintf(path, sizeof(path), "/library/metadata/%.32s/allLeaves%s", key,
+             filters[i]);
+    st = mpx_plex_fetch_rows(c, MPX_SOURCE_SERVER, path, MPX_ITEM_EPISODE, 0, 1,
+                             out, 1, &count, &total);
+    if (st == MPX_OK && count)
+      return MPX_OK;
+    if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+      return st;
+  }
+  return MPX_ERR_NOT_FOUND;
+}
+
+MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
+  if (!c || !app)
+    return MPX_ERR_INVALID_ARG;
+  char query[3 * MPX_APP_QUERY_MAX], path[512];
+  MpxStatus st = mpx_px_percent_encode(app->query, query, sizeof(query));
+  if (st != MPX_OK)
+    return st;
+  /* Big servers answer every group at once, so ask for fewer if it is too
+   * much. */
+  CatalogCollection arr;
+  st = MPX_ERR_BUFFER_TOO_SMALL;
+  for (int limit = 10; limit > 1 && st == MPX_ERR_BUFFER_TOO_SMALL;
+       limit /= 2) {
+    snprintf(path, sizeof(path),
+             "/hubs/search?query=%s&limit=%d&" MPX_PX_TRIM, query, limit);
+    st = mpx_px_collection(c, path, "Hub", &arr, NULL);
+  }
+  if (st != MPX_OK)
+    return st;
+  static const struct {
+    const char *type, *heading;
+    MpxTileShape shape;
+    MpxItemType item;
+  } groups[] = {{"movie", "Movies", MPX_SHAPE_POSTER, MPX_ITEM_MOVIE},
+                {"show", "Shows", MPX_SHAPE_POSTER, MPX_ITEM_SHOW},
+                {"episode", "Episodes", MPX_SHAPE_STILL, MPX_ITEM_EPISODE}};
+  const CatalogCollection hubs = arr;
+  size_t used = 0;
+  for (size_t g = 0; g < sizeof(groups) / sizeof(*groups); ++g) {
+    CatalogCollection scan = hubs;
+    MpxStrSlice hub, rows;
+    while (mpx_px_catalog_next(&scan, "Hub", &hub) == MPX_OK && !scan.xml) {
+      char type[16];
+      read_text(false, hub, "type", type, sizeof(type));
+      if (strcmp(type, groups[g].type) ||
+          mpx_json_find_value(hub, "Metadata", &rows) != MPX_OK)
+        continue;
+      MpxShelf *shelf = &app->shelves[used];
+      mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                    MPX_APP_SHELF_PAGE, groups[g].shape, groups[g].heading);
+      size_t count = 0;
+      st = read_rows((CatalogCollection){.cursor = rows, .first = true},
+                     groups[g].item, shelf->items, MPX_APP_SHELF_ITEMS, &count);
+      if (st != MPX_OK)
+        return st;
+      for (size_t i = 0; i < count; ++i)
+        shelf->items[i].slot = (uint32_t)i + 1;
+      shelf->list.total = (uint32_t)count;
+      shelf->list.load = MPX_LOAD_READY;
+      used += count > 0;
+      break;
+    }
+  }
+  app->shelf_count = used;
+  if (app->row > used)
+    app->row = (uint8_t)used;
+  return MPX_OK;
+}

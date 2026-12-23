@@ -2,6 +2,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ps2_hal.h"
 
+/* The largest picture a 480i page asks for. */
+#define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
 
 #include <stdio.h>
@@ -17,7 +19,7 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_ps2.network_ready);
   MpxAppConfig cfg = {"ps2", "ps2-ee-gs", MPX_TIER_4,
-                      MPX_PS2_EE_RAM_BUDGET_BYTES};
+                      MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
   int rc =
       mpx_console_app_run(&g_hal, &g_ps2.media_ctx, &g_ps2.net_ctx, &cfg, NULL);
   (void)mpx_ps2_hal_shutdown(&g_ps2);

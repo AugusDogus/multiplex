@@ -17,7 +17,7 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_ps5.network_ready);
   MpxAppConfig cfg = {"ps5", "ps5-prospero-vdec2", MPX_TIER_2,
-                      MPX_PS5_RAM_BUDGET_BYTES};
+                      MPX_PS5_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
   int rc =
       mpx_console_app_run(&g_hal, &g_ps5.media_ctx, &g_ps5.net_ctx, &cfg, NULL);
   (void)mpx_ps5_hal_shutdown(&g_ps5);

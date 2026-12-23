@@ -49,6 +49,14 @@ typedef struct MpxHlsSegmentRing {
   uint32_t target_duration_ms;
   bool endlist;
   bool is_vod;
+  /* EXT-X-START, or 0. */
+  uint32_t start_offset_ms;
+  /* Set before parsing a VOD playlist: whole segments up to here are passed
+   * over without taking a slot, and counted in skipped_ms. */
+  uint64_t skip_ms, skipped_ms;
+  /* With resume_ms set, EXT-X-START says how much of it lies inside this
+   * playlist, and skip_ms follows from it. */
+  uint64_t resume_ms;
   char init_map_uri[MPX_HLS_URI_MAX];
 } MpxHlsSegmentRing;
 
@@ -56,6 +64,13 @@ typedef struct MpxHlsSegmentRing {
 MpxStatus mpx_hls_validate_plex_url(const char *url);
 
 /* Builds a Plex HLS start.m3u8 URL guaranteed to include `waitForSegments=1`. */
+/* The universal transcoder's playlist for anything PMS serves at path: a
+ * library item, or a tuned /livetv/sessions/<uuid>. */
+MpxStatus mpx_hls_build_plex_url(const char *server_base_url, const char *path,
+                                 const char *session_id, const char *plex_token,
+                                 uint32_t max_bitrate_kbps, uint16_t max_w,
+                                 uint16_t max_h, bool burn_subtitles,
+                                 char *out_url, size_t out_cap);
 MpxStatus mpx_hls_build_plex_start_url(const char *server_base_url,
                                        const char *rating_key,
                                        const char *session_id,

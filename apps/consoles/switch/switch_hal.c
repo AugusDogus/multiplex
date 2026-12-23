@@ -10,7 +10,7 @@
 #endif
 
 static MpxPlayerBuffer g_switch_media_buf;
-static uint8_t g_switch_textures[2u * 1024u * 1024u];
+static uint8_t g_switch_textures[MPX_ART_POOL_FHD];
 
 #ifdef MPX_SWITCH_LIBNX
 enum { SW_AUDIO_BUFFERS = 2, SW_AUDIO_FRAMES = 2048, SW_AUDIO_HZ = 48000 };

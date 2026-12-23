@@ -50,6 +50,7 @@ typedef struct MpxAudioHal {
 typedef struct MpxHttpResponse {
   uint16_t status_code;
   size_t body_len;
+  uint32_t date_unix_s; /* The server's clock, or 0. */
 } MpxHttpResponse;
 
 /* Borrowed, de-chunked data. A non-OK result aborts the transfer. */
@@ -73,6 +74,8 @@ typedef struct MpxNetHal {
                            const char *headers, const uint8_t *req_body,
                            size_t req_len, MpxHttpBodySink sink, void *sink_ctx,
                            MpxHttpResponse *out_resp);
+  /* Optional. Bounds each later request; 0 restores the default. */
+  void (*set_timeout)(void *ctx, uint32_t timeout_ms);
 } MpxNetHal;
 
 /* 5. Controller / Remote Input HAL */

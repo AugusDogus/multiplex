@@ -157,30 +157,77 @@ MpxStatus mpx_hls_validate_plex_url(const char *url) {
   return MPX_ERR_PROTOCOL;
 }
 
-MpxStatus mpx_hls_build_plex_start_url(
-    const char *server_base_url, const char *rating_key, const char *session_id,
-    const char *plex_token, uint32_t max_bitrate_kbps, uint16_t max_w,
-    uint16_t max_h, char *out_url, size_t out_cap) {
-  if (server_base_url == NULL || rating_key == NULL || session_id == NULL ||
-      plex_token == NULL || out_url == NULL || out_cap == 0u) {
+/* Percent-encodes the few characters a PMS path can hold beside unreserved
+ * ones, so it survives as one query value. */
+static bool encode_path(const char *path, char *out, size_t cap) {
+  static const char hex[] = "0123456789ABCDEF";
+  size_t n = 0u;
+  for (; *path != '\0'; ++path) {
+    unsigned char ch = (unsigned char)*path;
+    bool plain = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                 (ch >= '0' && ch <= '9') || strchr("-_.~", ch) != NULL;
+    if (n + (plain ? 1u : 3u) >= cap) {
+      return false;
+    }
+    if (plain) {
+      out[n++] = (char)ch;
+    } else {
+      out[n++] = '%';
+      out[n++] = hex[ch >> 4];
+      out[n++] = hex[ch & 15u];
+    }
+  }
+  out[n] = '\0';
+  return true;
+}
+
+MpxStatus mpx_hls_build_plex_url(const char *server_base_url, const char *path,
+                                 const char *session_id, const char *plex_token,
+                                 uint32_t max_bitrate_kbps, uint16_t max_w,
+                                 uint16_t max_h, bool burn_subtitles,
+                                 char *out_url, size_t out_cap) {
+  char encoded[288];
+  if (server_base_url == NULL || path == NULL || session_id == NULL ||
+      plex_token == NULL || out_url == NULL || out_cap == 0u ||
+      !encode_path(path, encoded, sizeof(encoded))) {
     return MPX_ERR_INVALID_ARG;
   }
   size_t base_len = strlen(server_base_url);
   while (base_len > 0u && server_base_url[base_len - 1u] == '/') {
     base_len--;
   }
+  /* Burned-in subtitles need new pictures, so the video cannot be copied. */
   int n = snprintf(
       out_url, out_cap,
       "%.*s/video/:/transcode/universal/start.m3u8?"
-      "path=%%2Flibrary%%2Fmetadata%%2F%s&protocol=hls&directPlay=0"
-      "&directStream=1&waitForSegments=1&maxVideoBitrate=%" PRIu32
-      "&videoQuality=100&videoResolution=%ux%u&session=%s&X-Plex-Token=%s",
-      (int)base_len, server_base_url, rating_key, max_bitrate_kbps,
-      (unsigned int)max_w, (unsigned int)max_h, session_id, plex_token);
+      "path=%s&protocol=hls&directPlay=0"
+      "&directStream=%d&directStreamAudio=0&subtitles=%s&waitForSegments=1&maxVideoBitrate=%" PRIu32
+      "&videoQuality=100&videoResolution=%ux%u&X-Plex-Platform=Web"
+      "&X-Plex-Client-Identifier=%s&session=%s&X-Plex-Token=%s",
+      (int)base_len, server_base_url, encoded, burn_subtitles ? 0 : 1,
+      burn_subtitles ? "burn" : "none", max_bitrate_kbps, (unsigned int)max_w,
+      (unsigned int)max_h, session_id, session_id, plex_token);
   if (n < 0 || (size_t)n >= out_cap) {
     return MPX_ERR_BUFFER_TOO_SMALL;
   }
   return mpx_hls_validate_plex_url(out_url);
+}
+
+MpxStatus mpx_hls_build_plex_start_url(
+    const char *server_base_url, const char *rating_key, const char *session_id,
+    const char *plex_token, uint32_t max_bitrate_kbps, uint16_t max_w,
+    uint16_t max_h, char *out_url, size_t out_cap) {
+  char path[96];
+  if (rating_key == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  int n = snprintf(path, sizeof(path), "/library/metadata/%s", rating_key);
+  if (n < 0 || (size_t)n >= sizeof(path)) {
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  return mpx_hls_build_plex_url(server_base_url, path, session_id, plex_token,
+                                max_bitrate_kbps, max_w, max_h, false, out_url,
+                                out_cap);
 }
 
 MpxStatus mpx_hls_resolve_uri(const char *base_url, const char *rel_uri,
@@ -529,6 +576,15 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
         return MPX_ERR_PARSE;
       }
       cur_seq = seq;
+    } else if (starts_with(line, line_len, "#EXT-X-START:TIME-OFFSET=")) {
+      uint32_t offset_ms = 0u;
+      if (parse_seconds_to_ms(line + 25, line_len - 25u, &offset_ms)) {
+        ring->start_offset_ms = offset_ms;
+        if (ring->resume_ms > 0u) {
+          ring->skip_ms =
+              offset_ms < ring->resume_ms ? offset_ms : ring->resume_ms;
+        }
+      }
     } else if (starts_with(line, line_len, "#EXT-X-PLAYLIST-TYPE:")) {
       if (starts_with(line + 21, line_len - 21u, "VOD")) {
         ring->is_vod = true;
@@ -568,6 +624,15 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
       bool before_window = vod_mode && seq < ring->window_start_seq;
       bool is_new = !before_window &&
                     (!ring->has_seen_seq || seq > ring->highest_seen_seq);
+      if (is_new && vod_mode && ring->count == 0u &&
+          ring->skip_ms >= pending_dur_ms && pending_dur_ms > 0u) {
+        ring->skip_ms -= pending_dur_ms;
+        ring->skipped_ms += pending_dur_ms;
+        ring->highest_seen_seq = seq;
+        ring->has_seen_seq = true;
+        pending_discontinuity = false;
+        continue;
+      }
       if (is_new) {
         if (vod_mode && ring->count >= MPX_HLS_MAX_SEGMENTS) {
           /* Preserve requested VOD playback window; do not overwrite start */

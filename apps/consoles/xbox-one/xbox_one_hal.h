@@ -35,7 +35,7 @@ enum {
   MPX_XBOX_ONE_MAX_QUADS = 1024,
   MPX_XBOX_ONE_FB_W = 1920,
   MPX_XBOX_ONE_FB_H = 1080,
-  MPX_XBOX_ONE_TEX_POOL_BYTES = 2 * 1024 * 1024
+  MPX_XBOX_ONE_TEX_POOL_BYTES = MPX_ART_POOL_FHD
 };
 
 typedef struct MpxXboxOneMediaFoundationHook {

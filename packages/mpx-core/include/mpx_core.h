@@ -42,7 +42,8 @@ typedef enum MpxStatus {
   MPX_ERR_PROTOCOL = 13,
   MPX_ERR_IO = 14,
   MPX_ERR_TIMEOUT = 15,
-  MPX_ERR_UNAUTHORIZED = 16
+  MPX_ERR_UNAUTHORIZED = 16,
+  MPX_ERR_CANCELLED = 17 /* The viewer called it off. */
 } MpxStatus;
 
 typedef enum MpxMediaKind {
@@ -349,6 +350,36 @@ MpxStatus mpx_draw_gradient_quad(MpxDrawList *list, MpxRect rect,
 MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
                                uint16_t radius_px, uint16_t spread_px,
                                int8_t offset_x, int8_t offset_y, uint8_t layer);
+
+/* Our icons in the font atlas, in ICONS order of generate-font-atlas.py. They
+ * exist in the 20 px and 28 px faces only. */
+#define MPX_ICON_SEARCH "\xEE\x80\x80"
+#define MPX_ICON_HOME "\xEE\x80\x81"
+#define MPX_ICON_LIBRARY "\xEE\x80\x82"
+#define MPX_ICON_TV "\xEE\x80\x83"
+#define MPX_ICON_PERSON "\xEE\x80\x84"
+#define MPX_ICON_PEOPLE "\xEE\x80\x85"
+#define MPX_ICON_CHECK "\xEE\x80\x86"
+#define MPX_ICON_BOOKMARK "\xEE\x80\x87"
+#define MPX_ICON_BOOKMARK_ON "\xEE\x80\x88"
+#define MPX_ICON_MORE "\xEE\x80\x89"
+#define MPX_ICON_PAUSE "\xEE\x80\x8A"
+#define MPX_ICON_SUBTITLES "\xEE\x80\x8B"
+#define MPX_ICON_SETTINGS "\xEE\x80\x8C"
+#define MPX_ICON_CROSS "\xEE\x80\x8D"
+#define MPX_ICON_CIRCLE "\xEE\x80\x8E"
+#define MPX_ICON_SQUARE "\xEE\x80\x8F"
+#define MPX_ICON_TRIANGLE "\xEE\x80\x90"
+#define MPX_ICON_DELETE "\xEE\x80\x91"
+#define MPX_ICON_SPACE "\xEE\x80\x92"
+#define MPX_ICON_LOCK "\xEE\x80\x93"
+#define MPX_ICON_GRID "\xEE\x80\x94"
+#define MPX_ICON_SERVER "\xEE\x80\x95"
+#define MPX_ICON_LEAVE "\xEE\x80\x96"
+#define MPX_ICON_INVITE "\xEE\x80\x97"
+#define MPX_ICON_CHECK_ON "\xEE\x80\x98"
+#define MPX_ICON_SORT "\xEE\x80\x99"
+#define MPX_ICON_PLAY "\xE2\x96\xB6"
 
 uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px);
 

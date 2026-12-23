@@ -17,7 +17,7 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_ps4.network_ready);
   MpxAppConfig cfg = {"ps4", "ps4-orbis-piglet", MPX_TIER_2,
-                      MPX_PS4_RAM_BUDGET_BYTES};
+                      MPX_PS4_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
   int rc =
       mpx_console_app_run(&g_hal, &g_ps4.media_ctx, &g_ps4.net_ctx, &cfg, NULL);
   (void)mpx_ps4_hal_shutdown(&g_ps4);

@@ -55,7 +55,7 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_sw.network_ready);
   MpxAppConfig cfg = {"switch", "switch-deko3d-nvdec", g_sw.tier,
-                      MPX_SWITCH_RAM_BUDGET_BYTES};
+                      MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH};
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);
   if (st == MPX_OK) {

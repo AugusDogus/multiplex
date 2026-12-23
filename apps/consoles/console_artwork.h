@@ -4,90 +4,113 @@
 #include "mpx_jpeg.h"
 #include "mpx_plex.h"
 #include <stdio.h>
+#include <string.h>
 
-/* IDs below 2000 are reserved for the offline catalog on GX. */
-enum { MPX_ART_FIRST_ID = 2000, MPX_ART_POSTERS = 12 };
+/* Uploads the artwork the interface asked for while drawing, one picture per
+ * frame, and drops what has gone longest unseen when textures run out. */
+
+/* The largest picture any tier asks for: a 512x288 still. SD consoles ask for
+ * a 240x136 backdrop at most and define this smaller. */
+#ifndef MPX_ART_RGBA_BYTES
+#define MPX_ART_RGBA_BYTES (512 * 288 * 4)
+#endif
 
 typedef struct MpxConsoleArtwork {
   MpxJpegWorkspace jpeg;
-  uint8_t rgba[320 * 180 * 4];
-  MpxCatalogItem *hero, *posters[MPX_ART_POSTERS];
-  unsigned count, next, loaded, failed, previous;
-  bool pending;
+  uint8_t rgba[MPX_ART_RGBA_BYTES];
+  unsigned loaded, failed;
 } MpxConsoleArtwork;
 
-/* The catalog is replaced as a unit. Rebuild the queue on every successful
- * login, and retire the previous uploads when the graphics HAL is available. */
-static inline void mpx_artwork_begin(MpxConsoleArtwork *art, MpxApp *app) {
-  art->previous += art->loaded;
-  art->count = art->next = art->loaded = art->failed = 0;
-  art->pending = true;
-  art->hero = &app->shelves[app->active_shelf].items[0];
-  /* Reserve room in the existing poster budget for resumable titles. */
-  for (size_t row = 0; row < MPX_APP_SHELF_COUNT; ++row) {
-    size_t s = row ? row - 1 : MPX_APP_CONTINUE_SHELF;
-    MpxCatalogShelf *shelf = &app->shelves[s];
-    for (size_t i = 0; i < shelf->item_count && art->count < MPX_ART_POSTERS;
-         ++i)
-      if (shelf->items[i].thumb[0])
-        art->posters[art->count++] = &shelf->items[i];
+static inline uint32_t mpx_artwork_average(const uint8_t *rgba, size_t pixels) {
+  uint64_t r = 0, g = 0, b = 0;
+  size_t n = 0;
+  /* Every seventh pixel is plenty for one color. */
+  for (size_t i = 0; i < pixels; i += 7, ++n) {
+    r += rgba[i * 4];
+    g += rgba[i * 4 + 1];
+    b += rgba[i * 4 + 2];
   }
+  return n == 0 ? 0u
+                : (uint32_t)(r / n) << 24 | (uint32_t)(g / n) << 16 |
+                      (uint32_t)(b / n) << 8;
 }
 
-static inline MpxStatus mpx_artwork_upload(MpxConsoleArtwork *art,
-                                           MpxPlexClient *plex, MpxGfxHal *gfx,
-                                           const char *path, uint32_t w,
-                                           uint32_t h, uint32_t id) {
-  if (!gfx->upload_texture)
-    return MPX_ERR_UNSUPPORTED;
-  /* Catalog parsing is complete. Reuse the client's static HTTP buffer. */
-  size_t len;
-  MpxStatus st = mpx_plex_fetch_artwork(plex, path, w, h, plex->io_buf,
-                                        plex->io_cap, &len);
-  if (st != MPX_OK)
-    return st;
-  st = mpx_jpeg_decode_rgba(&art->jpeg, plex->io_buf, len, art->rgba, w, h, &w,
-                            &h);
-  if (st != MPX_OK)
-    return st;
-  return gfx->upload_texture(gfx->ctx, id, (uint16_t)w, (uint16_t)h, art->rgba,
-                             (size_t)w * h * 4);
+/* A free slot, or the one unseen for longest. Never one on screen. */
+static inline MpxArtSlot *mpx_artwork_slot(MpxApp *app, const MpxGfxHal *gfx) {
+  MpxArtSlot *best = NULL;
+  size_t n = mpx_app_art_slots(app->tier);
+  for (size_t i = 0; i < n; ++i) {
+    MpxArtSlot *slot = &app->art[i];
+    if (slot->hash == 0u)
+      return slot;
+    if (slot->used_frame + 2u < app->perf.frame_index &&
+        (best == NULL || slot->used_frame < best->used_frame))
+      best = slot;
+  }
+  if (best != NULL) {
+    if (best->ready && gfx->destroy_texture != NULL)
+      (void)gfx->destroy_texture(gfx->ctx, MPX_APP_ART_FIRST_ID +
+                                               (uint32_t)(best - app->art));
+    memset(best, 0, sizeof(*best));
+  }
+  return best;
 }
 
-/* One synchronous request per browsing frame. Playback and SyncPlay take
- * priority and never wait for optional artwork. */
-static inline void mpx_artwork_step(MpxConsoleArtwork *art, const MpxApp *app,
-                                    MpxPlexClient *plex, MpxGfxHal *gfx) {
-  if (!art->pending ||
-      (app->screen != MPX_SCREEN_HOME && app->screen != MPX_SCREEN_DETAIL))
+/* Playback takes priority: only a paused picture or the episode row waits for
+ * artwork. Reuses the client's response buffer between its requests. */
+static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
+                                    MpxPlexClient *plex, const MpxGfxHal *gfx) {
+  if (app->want_count == 0u || gfx->upload_texture == NULL ||
+      (app->screen == MPX_SCREEN_PLAYER && app->hud != MPX_HUD_EPISODES))
     return;
-  while (art->previous) {
-    --art->previous;
-    if (gfx->destroy_texture)
-      (void)gfx->destroy_texture(gfx->ctx, MPX_ART_FIRST_ID + art->previous);
-  }
-  bool sd = app->tier == MPX_TIER_4;
-  bool hero = art->next == 0;
-  MpxCatalogItem *item = hero ? art->hero : art->posters[art->next - 1];
-  const char *path = hero && item->art[0] ? item->art : item->thumb;
-  if (path[0]) {
-    uint32_t w = hero ? (sd ? 240 : 320) : (sd ? 96 : 128);
-    uint32_t h = hero ? (sd ? 136 : 180) : (sd ? 144 : 192);
-    uint32_t id = MPX_ART_FIRST_ID + art->loaded;
-    if (mpx_artwork_upload(art, plex, gfx, path, w, h, id) == MPX_OK) {
-      if (hero)
-        item->backdrop_texture_id = id;
-      else
-        item->poster_texture_id = id;
-      ++art->loaded;
-    } else {
-      ++art->failed;
+  /* Drawing another frame while this waits rewrites the list. */
+  const MpxArtWant want = app->wants[0];
+  app->want_count = 0u;
+  uint32_t w = 0u, h = 0u;
+  size_t len = 0u;
+  MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba)
+                     ? MPX_ERR_CAPACITY
+                     : mpx_plex_fetch_artwork(plex, want.path, want.w, want.h,
+                                              plex->io_buf, plex->io_cap, &len);
+  if (st == MPX_ERR_CANCELLED)
+    return;
+  if (st == MPX_OK)
+    st = mpx_jpeg_decode_rgba(&art->jpeg, plex->io_buf, len, art->rgba, want.w,
+                              want.h, &w, &h);
+  MpxArtSlot *slot = mpx_artwork_slot(app, gfx);
+  if (slot == NULL)
+    return;
+  /* A full texture pool gives way one unseen picture at a time. */
+  while (st == MPX_OK) {
+    uint32_t id = MPX_APP_ART_FIRST_ID + (uint32_t)(slot - app->art);
+    st = gfx->upload_texture(gfx->ctx, id, (uint16_t)w, (uint16_t)h, art->rgba,
+                             (size_t)w * h * 4u);
+    if (st != MPX_ERR_CAPACITY && st != MPX_ERR_BUFFER_TOO_SMALL)
+      break;
+    slot->hash = UINT32_MAX;
+    slot->used_frame = app->perf.frame_index;
+    MpxArtSlot *freed = NULL;
+    for (size_t i = 0; i < mpx_app_art_slots(app->tier); ++i) {
+      MpxArtSlot *other = &app->art[i];
+      if (other != slot && other->ready &&
+          other->used_frame + 2u < app->perf.frame_index &&
+          (freed == NULL || other->used_frame < freed->used_frame))
+        freed = other;
     }
+    if (freed == NULL)
+      break;
+    if (gfx->destroy_texture != NULL)
+      (void)gfx->destroy_texture(gfx->ctx, MPX_APP_ART_FIRST_ID +
+                                               (uint32_t)(freed - app->art));
+    memset(freed, 0, sizeof(*freed));
+    st = MPX_OK;
   }
-  if (++art->next > art->count) {
-    art->pending = false;
-    printf("MPX_ART loaded=%u failed=%u\n", art->loaded, art->failed);
-  }
+  /* A picture that failed is remembered, so it is not asked for every frame. */
+  slot->hash = want.hash;
+  slot->ready = st == MPX_OK;
+  slot->rgb = slot->ready ? mpx_artwork_average(art->rgba, (size_t)w * h) : 0u;
+  slot->used_frame = app->perf.frame_index;
+  ++*(slot->ready ? &art->loaded : &art->failed);
 }
 
 #endif

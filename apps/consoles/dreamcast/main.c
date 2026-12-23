@@ -2,6 +2,8 @@
 #include "dreamcast_hal.h"
 #include "dreamcast_vmu.h"
 
+/* The largest picture a 480i page asks for. */
+#define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
 
 #include <arch/arch.h>
@@ -132,7 +134,7 @@ int main(void) {
   log_memory();
 
   const MpxAppConfig cfg = {"dreamcast", "dreamcast-pvr2", MPX_TIER_4,
-                            MPX_DC_MAIN_RAM_BYTES};
+                            MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
   MpxConsoleAppState *app = &mpx_console_state;
   if (start_app(app, &cfg) != MPX_OK) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);

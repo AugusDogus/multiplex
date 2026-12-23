@@ -278,19 +278,23 @@ uint64_t mpx_sock_now_ms(void) {
 #endif
 }
 
-/* Zero deadline is an immediate readiness probe for ws_poll. */
-static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
-  uint64_t now = mpx_sock_now_ms();
-  if (deadline && now >= deadline)
-    return MPX_ERR_TIMEOUT;
-  uint32_t ms = deadline ? (uint32_t)(deadline - now) : 0;
+static MpxStatus (*idle_hook)(void *ctx);
+static void *idle_ctx;
+
+void mpx_sock_set_idle(MpxStatus (*hook)(void *ctx), void *ctx) {
+  idle_hook = hook;
+  idle_ctx = ctx;
+}
+
+/* MPX_ERR_INCOMPLETE when nothing happened within ms. */
+static MpxStatus wait_once(Socket fd, bool writing, uint32_t ms) {
 #if defined(__PS3__) || defined(__DREAMCAST__)
   struct pollfd pfd = {fd, (short)(writing ? POLLOUT : POLLIN), 0};
   int rc = poll(&pfd, 1, (int)(ms > 60000u ? 60000u : ms));
   if (rc < 0)
     return MPX_ERR_IO;
   if (rc == 0)
-    return deadline ? MPX_ERR_TIMEOUT : MPX_ERR_INCOMPLETE;
+    return MPX_ERR_INCOMPLETE;
   if (pfd.revents & POLLNVAL)
     return MPX_ERR_IO;
 #ifdef __DREAMCAST__
@@ -324,9 +328,29 @@ static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
   if (rc < 0)
     return MPX_ERR_IO;
   if (rc == 0)
-    return deadline ? MPX_ERR_TIMEOUT : MPX_ERR_INCOMPLETE;
+    return MPX_ERR_INCOMPLETE;
   return MPX_OK;
 #endif
+}
+
+/* Zero deadline is an immediate readiness probe for ws_poll. */
+static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
+  enum { IDLE_MS = 16 };
+  if (!deadline)
+    return wait_once(fd, writing, 0);
+  for (;;) {
+    uint64_t now = mpx_sock_now_ms();
+    if (now >= deadline)
+      return MPX_ERR_TIMEOUT;
+    uint32_t ms = (uint32_t)(deadline - now);
+    MpxStatus st =
+        wait_once(fd, writing, idle_hook && ms > IDLE_MS ? IDLE_MS : ms);
+    if (st == MPX_ERR_INCOMPLETE && idle_hook)
+      st = idle_hook(idle_ctx) == MPX_OK ? MPX_ERR_INCOMPLETE
+                                         : MPX_ERR_CANCELLED;
+    if (st != MPX_ERR_INCOMPLETE)
+      return st;
+  }
 }
 
 static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
@@ -690,7 +714,7 @@ static MpxStatus http_transfer(void *v, const char *method, const char *url,
       break;
   }
   hangup(&conn);
-  *resp = (MpxHttpResponse){parser.status_code, total};
+  *resp = (MpxHttpResponse){parser.status_code, total, parser.date_unix_s};
   return st;
 }
 
@@ -911,6 +935,12 @@ static MpxStatus ws_close(void *v, uint32_t h) {
   return st;
 }
 
+static void set_timeout(void *v, uint32_t ms) {
+  MpxSockNetContext *ctx = v;
+  if (ctx)
+    ctx->timeout_ms = ms ? ms : ctx->default_timeout_ms;
+}
+
 MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t ms,
                             MpxNetHal *out) {
   if (!ctx || !out)
@@ -923,8 +953,9 @@ MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t ms,
   memset(ctx, 0, sizeof(*ctx));
   ctx->timeout_ms = ms ? ms : 5000;
   ctx->random_bytes = os_random;
-  *out = (MpxNetHal){ctx,     http_request, ws_connect, ws_send,
-                     ws_poll, ws_close,     http_stream};
+  ctx->default_timeout_ms = ctx->timeout_ms;
+  *out = (MpxNetHal){ctx,     http_request, ws_connect,  ws_send,
+                     ws_poll, ws_close,     http_stream, set_timeout};
   return MPX_OK;
 }
 

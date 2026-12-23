@@ -2,6 +2,7 @@
 # podman-build provides it.
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+include $(CORE_DIR)/sources.mk
 BUILD_DIR ?= $(CURDIR)/build
 CONTAINER := podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-kos
 # SH-4 Mbed TLS and FFmpeg built by the Containerfile.
@@ -33,9 +34,8 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_sock_hal.c \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
-	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_jpeg.c \
-	$(CORE_DIR)/src/mpx_app.c
+	$(MPX_APP_SRCS)
 
 LIBS := -L$(DC_LIBS)/lib -lavcodec -lavutil
 

@@ -1,0 +1,1450 @@
+/* The console interface: where focus goes, what every page says and fits at
+ * every tier, and what the loader asks a server for. */
+#include "../../tokens/generated/mpx_tokens.h"
+#include "mpx_app.h"
+#include "mpx_fb_render.h"
+#include "mpx_font_atlas.h"
+#include "mpx_loader.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+static int g_failures;
+
+#define EXPECT(cond, ...)                                                      \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      ++g_failures;                                                            \
+      fprintf(stderr, "FAIL: %s:%d: ", __FILE__, __LINE__);                    \
+      fprintf(stderr, __VA_ARGS__);                                            \
+      fputc('\n', stderr);                                                     \
+    }                                                                          \
+  } while (0)
+
+static const MpxTier tiers[] = {MPX_TIER_2, MPX_TIER_3, MPX_TIER_4};
+enum { TIERS = sizeof(tiers) / sizeof(tiers[0]) };
+
+static MpxApp app;
+static MpxDrawList list;
+
+/* ---- Helpers ------------------------------------------------------------- */
+
+static void start(MpxTier tier) {
+  const MpxAppConfig cfg = {"gamecube", "gc-01", tier, 0u, MPX_PAD_GAMECUBE};
+  EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "init");
+}
+
+static void start_demo(MpxTier tier) {
+  start(tier);
+  EXPECT(mpx_app_seed_demo(&app) == MPX_OK, "seed the offline catalog");
+}
+
+static void press(uint32_t button) {
+  const MpxInputState input = {.buttons_pressed = button};
+  EXPECT(mpx_app_tick(&app, &input, app.now_ms + 50u) == MPX_OK, "tick");
+}
+
+static void wait_ms(uint32_t ms) {
+  EXPECT(mpx_app_tick(&app, NULL, app.now_ms + ms) == MPX_OK, "tick");
+}
+
+static const char *run_text(const MpxDrawCmd *cmd) {
+  return cmd->type == MPX_DRAW_GLYPH_RUN
+             ? &list.text_arena[cmd->data.glyph_run.text_offset]
+             : "";
+}
+
+static const MpxDrawCmd *find_text(const char *text) {
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (list.cmds[i].type == MPX_DRAW_GLYPH_RUN &&
+        !strcmp(run_text(&list.cmds[i]), text))
+      return &list.cmds[i];
+  return NULL;
+}
+
+static bool says(const char *text) { return find_text(text) != NULL; }
+
+static bool cut_by_tabs(const MpxDrawCmd *cmd) {
+  static const char *const tabs[] = {"Recommended", "Library", "Collections",
+                                     "Playlists", "Categories"};
+  /* Seasons are tabs too, named by the server. The first one is selected. */
+  if (app.screen == MPX_SCREEN_SEASON)
+    return cmd->rect.y < list.layout.viewport.h / 7 &&
+           cmd->rect.x > list.layout.viewport.w / 4;
+  if (app.screen != MPX_SCREEN_LIBRARY)
+    return false;
+  for (size_t i = 0u; i < 5u; ++i)
+    if (i != app.tab && !strcmp(run_text(cmd), tabs[i]))
+      return true;
+  return false;
+}
+
+/* Every frame: inside the safe area, native type sizes, nothing cut off. */
+static void render(const char *where) {
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "%s renders", where);
+  EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK, "%s safe area",
+         where);
+  const bool crt = app.tier == MPX_TIER_4;
+  for (size_t i = 0u; i < list.cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list.cmds[i];
+    if (cmd->type != MPX_DRAW_GLYPH_RUN)
+      continue;
+    const uint8_t px = cmd->data.glyph_run.font_size_px;
+    uint16_t scale = 0u;
+    const MpxFontFace *face = mpx_font_atlas_select(px, crt, &scale);
+    EXPECT(face->px_size == px && face->deflicker_480i == crt && scale == 256u,
+           "%s needs a native %upx face for '%s'", where, px, run_text(cmd));
+    /* Icons are centered on their box and may pass it. A row of tabs scrolls
+     * under the edge of its pill (test_tabs). */
+    if ((uint8_t)run_text(cmd)[0] == 0xEEu || cut_by_tabs(cmd))
+      continue;
+    EXPECT(mpx_measure_text_px(app.tier, run_text(cmd), px) <= cmd->rect.w,
+           "%s cuts off '%s' (tier %u)", where, run_text(cmd),
+           (unsigned)app.tier);
+  }
+}
+
+static MpxCatalogItem title(MpxItemType type, const char *key,
+                            const char *name) {
+  MpxCatalogItem item = {.type = type,
+                         .kind = type == MPX_ITEM_MOVIE ? MPX_MEDIA_MOVIE
+                                                        : MPX_MEDIA_TV,
+                         .duration_ms = 6000000u};
+  mpx_copy_text(item.rating_key, sizeof(item.rating_key), key);
+  mpx_copy_text(item.title, sizeof(item.title), name);
+  return item;
+}
+
+static void fill(MpxShelf *shelf, const char *heading, const char *path,
+                 const MpxCatalogItem *items, uint32_t count) {
+  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                MPX_APP_SHELF_PAGE, MPX_SHAPE_POSTER, heading);
+  mpx_copy_text(shelf->list.path, sizeof(shelf->list.path), path);
+  for (uint32_t i = 0u; i < count; ++i)
+    mpx_list_put(&shelf->list, shelf->items, i, &items[i]);
+  shelf->list.total = count;
+  shelf->list.load = MPX_LOAD_READY;
+}
+
+/* Signed in to a server with two libraries, like the offline catalog but live:
+ * nothing in it comes from the built-in titles. */
+static void start_live(MpxTier tier) {
+  start(tier);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+  app.authenticated = true;
+  app.libraries_load = app.home_load = MPX_LOAD_READY;
+  mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Sam");
+  mpx_copy_text(app.server_name, sizeof(app.server_name), "Attic");
+  app.libraries[0] =
+      (MpxLibrary){"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, false};
+  app.libraries[1] =
+      (MpxLibrary){"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, false};
+  app.library_count = 2u;
+}
+
+/* ---- Start and sign-in ---------------------------------------------------- */
+
+static void test_start(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start(tiers[t]);
+    EXPECT(app.screen == MPX_SCREEN_PIN_AUTH && !app.authenticated &&
+               app.home_count == 0u && app.seat_count == 0u &&
+               !app.is_demo_mode,
+           "starts signed out and empty");
+    render("sign-in without a code");
+    mpx_copy_text(app.pin_code, sizeof(app.pin_code), "Z9Q2");
+    render("sign-in");
+    EXPECT(says("Sign in with Plex") && says("Waiting for approval") &&
+               says("New Code") && says("Z") && says("9") && says("Q") &&
+               says("2"),
+           "the code is one box per character, with its waiting state");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_PIN_AUTH && !app.authenticated,
+           "only plex.tv can approve a sign-in");
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+    app.home_load = MPX_LOAD_WANTED;
+    render("home before its first shelf");
+    app.home_load = MPX_LOAD_READY;
+    render("home on an empty server");
+    EXPECT(says("Nothing here yet"), "an empty server says so");
+  }
+}
+
+/* ---- Focus ---------------------------------------------------------------- */
+
+static void test_home_focus(void) {
+  start_demo(MPX_TIER_4);
+  EXPECT(app.is_demo_mode && app.home_count == 3u && app.seat_count == 4u,
+         "offline catalog");
+  render("offline home");
+  EXPECT(says("Continue Watching"), "home opens on Continue Watching");
+  const int16_t shelf_y = find_text("Continue Watching")->rect.y;
+
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_RIGHT);
+  render("second shelf");
+  EXPECT(app.home_row == 1u && app.home[1].list.focus == 2u, "third movie");
+  EXPECT(find_text("Recently Added Movies") != NULL &&
+             find_text("Recently Added Movies")->rect.y == shelf_y,
+         "the focused shelf stays where the first one was");
+  EXPECT(says("Kestrel Run"), "the title block follows focus");
+
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_UP);
+  EXPECT(app.home_row == 1u && app.home[1].list.focus == 2u &&
+             app.home[2].list.focus == 1u,
+         "every shelf remembers its own place");
+
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL &&
+             !strcmp(app.item.title, "Kestrel Run"),
+         "opens the focused title");
+  press(MPX_BTN_BACK);
+  EXPECT(app.screen == MPX_SCREEN_HOME && app.home_row == 1u &&
+             app.home[1].list.focus == 2u,
+         "back lands on the tile it left");
+  press(MPX_BTN_BACK);
+  EXPECT(app.home_row == 0u && !app.menu_open, "back goes to the top first");
+  press(MPX_BTN_BACK);
+  EXPECT(app.menu_open, "and then to the menu");
+}
+
+static void test_held_button(void) {
+  start_demo(MPX_TIER_2);
+  press(MPX_BTN_DOWN);
+  MpxInputState held = {.buttons_pressed = MPX_BTN_RIGHT,
+                        .buttons_held = MPX_BTN_RIGHT};
+  (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+  held.buttons_pressed = 0u;
+  for (int i = 0; i < 25; ++i) /* 400 ms */
+    (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+  EXPECT(app.home[1].list.focus == 1u, "a press moves one tile");
+  for (int i = 0; i < 25; ++i)
+    (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+  EXPECT(app.home[1].list.focus > 2u, "a held direction keeps moving");
+}
+
+static void test_menu(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "11", "Tideline");
+    fill(&app.home[0], "Recently Added", "/r", &item, 1u);
+    app.home_count = 1u;
+    app.has_live_tv = true;
+    press(MPX_BTN_LEFT);
+    EXPECT(app.menu_open, "left of the first tile is the menu");
+    render("menu");
+    EXPECT(says("Sam") && says("Search") && says("Home") && says("Movies") &&
+               says("TV Shows") && says("Live TV") && !says("All Libraries"),
+           "without pins the menu lists every library");
+    press(MPX_BTN_RIGHT);
+    EXPECT(!app.menu_open && app.home[0].list.focus == 0u,
+           "right goes back to the page");
+
+    app.libraries[0].pinned = true;
+    press(MPX_BTN_LEFT);
+    render("menu with a pin");
+    EXPECT(says("Movies") && !says("TV Shows") && says("All Libraries"),
+           "with a pin the rest move under All Libraries");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.library == 0u &&
+               app.tab == MPX_TAB_RECOMMENDED && !app.menu_open,
+           "a library opens on Recommended");
+
+    /* More libraries than lines, with names wider than the menu. */
+    for (size_t i = 0u; i < MPX_APP_LIBRARIES; ++i) {
+      app.libraries[i] = app.libraries[1];
+      mpx_copy_text(app.libraries[i].title, sizeof(app.libraries[i].title),
+                    "A very long library name here");
+    }
+    app.library_count = MPX_APP_LIBRARIES;
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+    press(MPX_BTN_LEFT);
+    for (int i = 0; i < 30; ++i) {
+      press(MPX_BTN_DOWN);
+      render("long menu");
+    }
+    EXPECT(says("Live TV"), "the menu scrolls to its last row");
+  }
+}
+
+/* Paging: a library of any size, in a fixed window. */
+static void test_grid(void) {
+  start_live(MPX_TIER_2);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_R1);
+  EXPECT(app.tab == MPX_TAB_LIBRARY && app.row == 2u,
+         "shoulders change tabs and keep focus in the grid");
+  MpxList *grid = &app.grid.list;
+  EXPECT(!strcmp(grid->path, "/library/sections/1/all?type=1&sort=titleSort"),
+         "movies by title: %s", grid->path);
+  grid->total = 900u;
+  grid->load = MPX_LOAD_READY;
+  uint32_t from, count;
+  for (int i = 0; i < 160; ++i) {
+    mpx_app_grid_window(&app, &from, &count);
+    EXPECT(grid->focus >= from && grid->focus < from + count &&
+               count + MPX_APP_GRID_PAGE <= MPX_APP_GRID_ITEMS,
+           "the window holds the focused title and fits its slots");
+    for (uint32_t at = from; at < from + count && at < grid->total; ++at) {
+      MpxCatalogItem item = title(MPX_ITEM_MOVIE, "9", "Row");
+      mpx_list_put(grid, app.grid.items, at, &item);
+    }
+    EXPECT(mpx_list_missing(grid, app.grid.items, from, count) == grid->total,
+           "a page never pushes out another one on screen");
+    press(MPX_BTN_DOWN);
+  }
+  EXPECT(grid->focus == 894u, "down stops in the last row");
+  EXPECT(mpx_list_at(grid, app.grid.items, 0u) == NULL,
+         "rows far from focus have been let go");
+
+  /* Letters jump, and the grid comes back to where they point. */
+  app.letters_load = MPX_LOAD_READY;
+  app.letter_count = 3u;
+  app.letters[0] = (MpxLetter){"A", 0u};
+  app.letters[1] = (MpxLetter){"M", 400u};
+  app.letters[2] = (MpxLetter){"Z", 880u};
+  for (int i = 0; i < 6; ++i)
+    press(MPX_BTN_RIGHT);
+  EXPECT(app.row == 3u, "right of the last column are the letters");
+  press(MPX_BTN_UP);
+  EXPECT(grid->focus == 400u, "a letter moves the grid");
+  press(MPX_BTN_LEFT);
+  EXPECT(app.row == 2u && grid->focus == 400u, "left goes back to it");
+
+  /* Sorting is a panel over the page, and starts the list again. */
+  while (app.row == 2u)
+    press(MPX_BTN_UP);
+  EXPECT(app.row == 1u, "above the grid are sort and filter");
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.panel_depth == 0u && app.sort == 1u &&
+             strstr(grid->path, "sort=addedAt:desc") != NULL &&
+             grid->focus == 0u && grid->load == MPX_LOAD_WANTED,
+         "date added, from the top: %s", grid->path);
+}
+
+/* The hints never cut off the poster that has focus. */
+static void test_focused_poster_is_whole(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_R1);
+    MpxList *grid = &app.grid.list;
+    grid->total = 40u;
+    grid->load = MPX_LOAD_READY;
+    for (uint32_t i = 0u; i < 40u; ++i) {
+      MpxCatalogItem item = title(MPX_ITEM_MOVIE, "9", "Row");
+      mpx_list_put(grid, app.grid.items, i, &item);
+    }
+    for (int row = 0; row < 7; ++row) {
+      wait_ms(1000u);
+      render("grid");
+      const MpxDrawCmd *rim = NULL;
+      for (size_t i = 0u; i < list.cmd_count; ++i)
+        if (list.cmds[i].type == MPX_DRAW_ROUND_RECT_9SLICE &&
+            list.cmds[i].color == MPX_FOCUS_OUTLINE_RGBA8)
+          rim = &list.cmds[i];
+      EXPECT(rim != NULL && rim->rect.h * 100 > rim->rect.w * 140,
+             "row %d of the grid shows its whole focused poster, tier %u", row,
+             (unsigned)tiers[t]);
+      press(MPX_BTN_DOWN);
+    }
+  }
+}
+
+/* All five tabs are wider than a 480i line. The selected one is always whole,
+ * and only tabs with something in them are offered. */
+static void test_tabs(void) {
+  static const char *const tabs[] = {"Recommended", "Library", "Collections",
+                                     "Playlists", "Categories"};
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("tabs before the server answered");
+    EXPECT(says("Recommended") && says("Library") && !says("Collections"),
+           "no tab is offered before it is known to have something");
+    app.tab_mask = 31u;
+    press(MPX_BTN_UP);
+    for (size_t i = 0u; i < 5u; ++i) {
+      render("tabs");
+      const MpxDrawCmd *tab = find_text(tabs[i]);
+      EXPECT(app.tab == i && tab != NULL &&
+                 mpx_measure_text_px(app.tier, tabs[i],
+                                     tab->data.glyph_run.font_size_px) <=
+                     tab->rect.w,
+             "'%s' is whole when selected, tier %u", tabs[i],
+             (unsigned)tiers[t]);
+      press(MPX_BTN_RIGHT);
+    }
+    EXPECT(app.tab == MPX_TAB_CATEGORIES, "right stops at the last tab");
+    press(MPX_BTN_R1);
+    EXPECT(app.tab == MPX_TAB_RECOMMENDED, "shoulders go around");
+  }
+}
+
+static void test_search(void) {
+  start_live(MPX_TIER_4);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_SEARCH);
+  render("empty search");
+  press(MPX_BTN_ACCEPT); /* a */
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT); /* b */
+  EXPECT(!strcmp(app.query, "ab") && app.shelves_load == MPX_LOAD_IDLE,
+         "nothing is asked for while typing");
+  wait_ms(500u);
+  EXPECT(app.shelves_load == MPX_LOAD_WANTED, "a short pause searches");
+  press(MPX_BTN_PLAY_PAUSE);
+  press(MPX_BTN_PLAY_PAUSE);
+  EXPECT(!strcmp(app.query, "ab "), "one space, never two");
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_BACK);
+  EXPECT(!strcmp(app.query, "a") && !app.menu_open, "back deletes first");
+  for (size_t i = 0u; i < 2u * MPX_APP_QUERY_MAX; ++i) {
+    app.key_index = 22u; /* w, the widest letter */
+    press(MPX_BTN_ACCEPT);
+  }
+  EXPECT(strlen(app.query) == MPX_APP_QUERY_MAX - 1u, "the field is bounded");
+  render("full search field");
+  app.key_index = 38u; /* Clear */
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_BACK);
+  EXPECT(app.query[0] == '\0' && app.menu_open, "then back opens the menu");
+}
+
+static void test_guide(void) {
+  enum { NOW = 1798059000 }; /* On the half hour, plus ten minutes. */
+  start_live(MPX_TIER_3);
+  app.unix_origin_s = NOW - (int64_t)(app.now_ms / 1000u);
+  MpxGuide *guide = &app.guide;
+  guide->load = MPX_LOAD_READY;
+  guide->channel_count = 2u;
+  strcpy(guide->channels[0].title, "Open Ocean");
+  strcpy(guide->channels[1].title, "Kitchen");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  wait_ms(16u);
+  render("guide before its listings");
+  const uint32_t window = guide->window_s;
+  EXPECT(window == NOW - NOW % 1800, "the guide starts at this half hour");
+  guide->rows[0] = (MpxGuideRow){.channel = 1u, .window_s = window, .count = 2u};
+  guide->rows[0].programs[0] = (MpxProgram){window, window + 3600u, "Reef", "", "", ""};
+  guide->rows[0].programs[1] =
+      (MpxProgram){window + 3600u, window + 7200u, "Tides", "", "", ""};
+  render("guide");
+  EXPECT(says("Reef") && says("Tides"), "programs on their channel");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_NONE &&
+             strstr(app.message, "Tides starts at") != NULL,
+         "a later program says when it starts: %s", app.message);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_TUNE && app.request.index == 0u,
+         "a program that is on tunes its channel");
+  press(MPX_BTN_DOWN);
+  EXPECT(guide->focus == 0u, "nothing else moves while it tunes");
+  press(MPX_BTN_BACK);
+  EXPECT(app.request.kind == MPX_REQUEST_NONE && app.screen == MPX_SCREEN_GUIDE,
+         "back calls the tune off");
+}
+
+/* ---- Player --------------------------------------------------------------- */
+
+static void test_player(void) {
+  start_demo(MPX_TIER_4);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL, "movie page");
+  render("movie page");
+  EXPECT(says("Resume"), "a started movie offers Resume");
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_PLAYER && !app.player_paused &&
+             !app.player_in_room && app.player_pos_ms == 2918400u,
+         "resumes at 38%% of 128 minutes, got %" PRIu64, app.player_pos_ms);
+  app.is_demo_mode = false; /* From here the clock is the player's. */
+
+  press(MPX_BTN_R1);
+  press(MPX_BTN_R1);
+  press(MPX_BTN_L1);
+  EXPECT(app.scrubbing && app.player_pos_ms == 2918400u && !app.player_seek,
+         "skips add up before anything seeks");
+  wait_ms(500u);
+  EXPECT(!app.scrubbing && app.player_seek && app.player_pos_ms == 2968400u,
+         "and then seek once, 30 + 30 - 10 seconds on");
+  for (int i = 0; i < 300; ++i)
+    press(MPX_BTN_R1);
+  wait_ms(500u);
+  EXPECT(app.player_pos_ms == app.player_dur_ms, "never past the end");
+
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_paused, "confirm pauses");
+  wait_ms(20000u);
+  EXPECT(app.hud == MPX_HUD_BAR, "paused controls stay");
+  press(MPX_BTN_ACCEPT);
+  wait_ms(6000u);
+  EXPECT(app.hud == MPX_HUD_HIDDEN && !app.player_paused,
+         "playing controls leave on their own");
+  press(MPX_BTN_DOWN);
+  EXPECT(app.hud == MPX_HUD_BAR, "any button brings them back");
+  press(MPX_BTN_BACK);
+  EXPECT(app.hud == MPX_HUD_HIDDEN && app.screen == MPX_SCREEN_PLAYER,
+         "back hides them");
+  press(MPX_BTN_BACK);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL, "back again returns to the page");
+}
+
+static void test_player_frame(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_demo(tiers[t]);
+    app.screen = MPX_SCREEN_PLAYER;
+    app.is_demo_mode = false;
+    app.marker_count = 1u;
+    app.markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0u, 1500000u};
+    render("player");
+    const MpxRect vp = list.layout.viewport, safe = list.layout.safe_rect;
+    const MpxDrawCmd *video = &list.cmds[0];
+    EXPECT(video->type == MPX_DRAW_VIDEO_PLANE &&
+               video->flags == MPX_DRAW_FLAG_FULL_BLEED &&
+               video->rect.w == vp.w && video->rect.h == vp.h,
+           "the picture fills the screen first");
+    int32_t shade_end = 0;
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      if (list.cmds[i].type == MPX_DRAW_GRADIENT_QUAD &&
+          list.cmds[i].flags == MPX_DRAW_FLAG_FULL_BLEED)
+        shade_end = list.cmds[i].rect.y + list.cmds[i].rect.h;
+    EXPECT(shade_end == vp.h, "the shade reaches the bottom edge");
+    EXPECT(says("23:40") && says("-1:44:20"), "time so far and time left");
+    const MpxDrawCmd *skip = find_text("Skip Intro");
+    EXPECT(skip != NULL && skip->rect.x + skip->rect.w <= safe.x + safe.w,
+           "Skip Intro inside an intro");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.player_pos_ms == 1500000u && app.player_seek &&
+               !app.player_paused,
+           "confirm skips to the end of the intro");
+    render("after the intro");
+    EXPECT(!says("Skip Intro"), "and the button is gone");
+    app.hud = MPX_HUD_HIDDEN;
+    render("hidden controls");
+    EXPECT(list.cmd_count == 1u, "nothing but the picture when hidden");
+
+    /* Live has no clock to show or move. */
+    app.player_kind = MPX_MEDIA_LIVE_TV;
+    app.hud = MPX_HUD_BAR;
+    render("live player");
+    EXPECT(says("Live") && !says("25:00") && !says("Settings"),
+           "live offers only what live can do");
+    const uint64_t at = app.player_pos_ms;
+    press(MPX_BTN_R1);
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_MENU);
+    wait_ms(500u);
+    EXPECT(app.player_pos_ms == at && !app.player_paused &&
+               app.panel_depth == 0u,
+           "and ignores the rest");
+  }
+}
+
+static void test_next_episode(void) {
+  start_demo(MPX_TIER_2);
+  app.is_demo_mode = false;
+  MpxCatalogItem season[3];
+  for (uint32_t i = 0u; i < 3u; ++i) {
+    char key[8];
+    snprintf(key, sizeof(key), "70%u", i + 1u);
+    season[i] = title(MPX_ITEM_EPISODE, key, i == 1u ? "Low Water" : "Other");
+    season[i].season = 1u;
+    season[i].episode = i + 1u;
+    strcpy(season[i].parent_key, "70");
+  }
+  mpx_app_play(&app, &season[0], 0u);
+  EXPECT(!strcmp(app.episodes.list.path, "/library/metadata/70/children") &&
+             app.episodes.list.load == MPX_LOAD_WANTED,
+         "the season is the player's episode row");
+  fill(&app.episodes, "Episodes", app.episodes.list.path, season, 3u);
+  app.marker_count = 1u;
+  app.markers[0] = (MpxMarker){MPX_MARKER_CREDITS, 5400000u, 6000000u};
+  app.player_pos_ms = 5500000u;
+  render("credits");
+  EXPECT(says("Up Next: Low Water"), "credits offer the next episode");
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms == 0u &&
+             !strcmp(app.playing.rating_key, "702"),
+         "and play it from the start");
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_BACK);
+  EXPECT(app.screen == MPX_SCREEN_HOME,
+         "back leaves the player, not the first episode");
+}
+
+static void test_player_settings(void) {
+  start_demo(MPX_TIER_2);
+  app.screen = MPX_SCREEN_PLAYER;
+  app.is_demo_mode = false;
+  app.detail.stream_count = 3u;
+  app.detail.streams[0] =
+      (MpxStream){MPX_STREAM_AUDIO, 1u, true, "English (AAC Stereo)"};
+  app.detail.streams[1] =
+      (MpxStream){MPX_STREAM_SUBTITLE, 2u, false, "English (SRT)"};
+  app.detail.streams[2] =
+      (MpxStream){MPX_STREAM_SUBTITLE, 3u, false, "Spanish (SRT)"};
+  press(MPX_BTN_MENU);
+  render("player settings");
+  EXPECT(says("Quality") && says("Subtitles") && !says("Audio"),
+         "one audio track is no choice");
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.quality == 1u && app.player_reopen && app.panel_depth == 1u,
+         "a quality reopens the stream and stays in settings");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_STREAM && app.request.on &&
+             app.request.index == 2u,
+         "a subtitle is saved on the server first");
+  app.request.kind = MPX_REQUEST_NONE;
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_BACK);
+  EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_PLAYER,
+         "back closes one level at a time and never the player");
+}
+
+/* ---- Watch Together -------------------------------------------------------- */
+
+static void open_lobby(MpxTier tier) {
+  start_demo(tier);
+  app.is_demo_mode = false;
+  strcpy(app.home[1].items[0].rating_key, "42");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT); /* Watch Together */
+}
+
+static void link_room(bool host) {
+  app.request.kind = MPX_REQUEST_NONE;
+  app.room_linked = true;
+  app.room_host = host;
+  strcpy(app.room_host_name, "Maya");
+  app.sync.paused = true;
+  app.sync.position_ms = 0u;
+  static const char *const names[] = {"You", "Maya", "Kai"};
+  app.seat_count = 3u;
+  for (size_t i = 0u; i < 3u; ++i) {
+    app.seats[i] = (MpxRoomSeat){.ready = i == 0u};
+    app.seats[i].participant.is_present = i < 2u;
+    strcpy(app.seats[i].display_name, names[i]);
+  }
+}
+
+static void test_lobby(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    open_lobby(tiers[t]);
+    EXPECT(app.screen == MPX_SCREEN_ROOM && app.in_room &&
+               app.request.kind == MPX_REQUEST_ROOM &&
+               !strcmp(app.playing.rating_key, "42"),
+           "Watch Together opens the lobby and asks for a room");
+    app.seat_count = 0u;
+    render("lobby opening");
+    EXPECT(!says("Start") && says("Leave Room"),
+           "nothing to start before there is a room");
+    link_room(false);
+    render("guest lobby");
+    EXPECT(says("Waiting for Maya to start") && !says("Start") &&
+               !says("Invite Friends") && says("Kai") && says("Invited"),
+           "a guest waits, and sees who was invited");
+    link_room(true);
+    render("host lobby");
+    EXPECT(says("Start") && says("Invite Friends") && says("2 here, 1 ready") &&
+               says("Preparing"),
+           "a host starts and invites; an absent friend holds nobody up");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_in_room &&
+               !app.sync.paused,
+           "Start takes the room's clock with it");
+    render("room player");
+    EXPECT(says("Waiting for Maya"), "the chip names who is behind");
+    app.seats[1].ready = true;
+    render("synced room player");
+    EXPECT(says("2 watching \xC2\xB7 In sync"), "and counts who is watching");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.sync.paused && app.player_paused, "pausing pauses the room");
+    app.hud = MPX_HUD_BAR;
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_ROOM && app.in_room && app.room_away,
+           "back goes to the lobby and stays in the room");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_DETAIL && !app.in_room &&
+               !app.player_in_room && app.last_drift_ms == 0,
+           "back again leaves it, to the page it came from");
+  }
+}
+
+static MpxSyncOutcome remote(uint64_t id, uint64_t at_ms, bool paused) {
+  const MpxSyncEvent evt = {.kind = MPX_SYNC_EVT_REMOTE_STATE,
+                            .now_ms = app.now_ms,
+                            .command_id = id,
+                            .position_ms = at_ms,
+                            .paused = paused};
+  return mpx_app_apply_remote_sync(&app, &evt);
+}
+
+static void test_room_follows_host(void) {
+  open_lobby(MPX_TIER_2);
+  link_room(false);
+  const uint64_t first = app.sync.command_id + 1u;
+  EXPECT(remote(first, 0u, true).accepted && app.screen == MPX_SCREEN_ROOM,
+         "a paused room stays in the lobby");
+  EXPECT(remote(first + 1u, 30000u, false).accepted &&
+             app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms >= 30000u,
+         "when the host starts, everyone goes to the player there");
+  mpx_app_stop_player(&app);
+  EXPECT(app.screen == MPX_SCREEN_ROOM && app.room_away, "stepped back");
+  (void)remote(first + 2u, 60000u, false);
+  EXPECT(app.screen == MPX_SCREEN_ROOM, "a playing room does not pull them in");
+  (void)remote(first + 3u, 60000u, true);
+  (void)remote(first + 4u, 60000u, false);
+  EXPECT(app.screen == MPX_SCREEN_PLAYER, "starting again does");
+
+  mpx_app_stop_player(&app);
+  (void)remote(first + 5u, 0u, true);
+  (void)remote(first + 6u, app.player_dur_ms + 5000u, false);
+  EXPECT(app.screen == MPX_SCREEN_ROOM,
+         "a room whose clock ran past the end has nothing to open");
+}
+
+static void test_past_the_end(void) {
+  start(MPX_TIER_4);
+  app.screen = MPX_SCREEN_PLAYER;
+  app.player_dur_ms = 120000u;
+  MpxSyncEvent evt = {.kind = MPX_SYNC_EVT_REMOTE_STATE,
+                      .now_ms = 10u,
+                      .command_id = 1u,
+                      .position_ms = 500000u,
+                      .has_local_position = true,
+                      .local_position_ms = 119000u};
+  MpxSyncOutcome out = mpx_app_apply_remote_sync(&app, &evt);
+  EXPECT(out.accepted && out.position_ms == 120000u &&
+             app.player_pos_ms == 120000u,
+         "a room clock past the end never seeks past the end");
+}
+
+/* ---- Watched state --------------------------------------------------------- */
+
+/* Rows of the open panel sit inside the safe area without touching. */
+static void expect_panel_rows(size_t rows) {
+  const MpxRect safe = list.layout.safe_rect;
+  const char *labels[32];
+  EXPECT(mpx_app_panel_labels(&app, labels, 32u) == rows, "%zu panel rows",
+         rows);
+  int32_t bottom = safe.y;
+  for (size_t i = 0u; i < rows; ++i) {
+    const MpxDrawCmd *row = find_text(labels[i]);
+    EXPECT(row != NULL && row->rect.y >= bottom &&
+               row->rect.y + row->rect.h <= safe.y + safe.h,
+           "'%s' has its own line, tier %u", labels[i], (unsigned)app.tier);
+    if (row != NULL)
+      bottom = row->rect.y + row->rect.h;
+  }
+}
+
+static void test_watched_options(void) {
+  static const char continue_path[] = "/hubs/continueWatching/items";
+  MpxCatalogItem item = title(MPX_ITEM_MOVIE, "101", "Night Kitchen");
+  strcpy(item.metadata, "2026 \xC2\xB7 1h 40m");
+  const struct {
+    bool watched;
+    uint32_t offset_ms;
+    uint8_t pct;
+    bool resume, mark, unmark, remove;
+    size_t rows;
+  } cases[] = {{false, 0u, 0u, false, true, false, false, 3u},
+               {false, 1800000u, 30u, true, true, true, true, 6u},
+               {false, 0u, 20u, true, true, true, false, 5u},
+               {true, 0u, 0u, false, false, true, false, 3u}};
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+      start_live(tiers[t]);
+      item.watched = cases[i].watched;
+      item.view_offset_ms = cases[i].offset_ms;
+      item.progress_pct = cases[i].pct;
+      fill(&app.home[0], "Recently Added", "/recent", &item, 1u);
+      app.home_count = 1u;
+      press(MPX_BTN_MENU);
+      render("title options");
+      EXPECT(says(cases[i].resume ? "Resume" : "Play") &&
+                 says("Play from Start") == cases[i].resume &&
+                 says("Mark Watched") == cases[i].mark &&
+                 says("Mark Unwatched") == cases[i].unmark &&
+                 says("Remove from Continue Watching") == cases[i].remove,
+             "options of case %zu", i);
+      expect_panel_rows(cases[i].rows);
+    }
+
+  /* Clearing a half-watched title clears every copy, and its place in
+   * Continue Watching. */
+  start_live(MPX_TIER_4);
+  MpxCatalogItem started[3] = {title(MPX_ITEM_MOVIE, "7", "First"), item,
+                               title(MPX_ITEM_MOVIE, "9", "Last")};
+  started[1].watched = false;
+  started[1].view_offset_ms = 1800000u;
+  started[1].progress_pct = 30u;
+  strcpy(started[1].metadata, "2026 \xC2\xB7 1h 40m \xC2\xB7 1h 10m left");
+  fill(&app.home[0], "Continue Watching", continue_path, started, 3u);
+  fill(&app.home[1], "Recently Added", "/recent", &started[1], 1u);
+  app.home_count = 2u;
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_MENU);
+  for (int i = 0; i < 4; ++i)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_HISTORY &&
+             app.request.history == MPX_HISTORY_UNWATCHED &&
+             !strcmp(app.request.key, "101"),
+         "Mark Unwatched asks the server");
+  mpx_app_apply_history(&app, app.request.key, app.request.history);
+  const MpxCatalogItem *copy = &app.home[1].items[0];
+  EXPECT(!copy->watched && copy->view_offset_ms == 0u &&
+             copy->progress_pct == 0u &&
+             !strcmp(copy->metadata, "2026 \xC2\xB7 1h 40m"),
+         "progress is gone from the other shelf: '%s'", copy->metadata);
+  EXPECT(app.home[0].list.total == 2u && app.home[0].list.focus == 1u &&
+             !strcmp(mpx_app_focused_item(&app)->rating_key, "9"),
+         "focus moves to the neighbour that took its place");
+  mpx_app_apply_history(&app, "9", MPX_HISTORY_REMOVE);
+  EXPECT(app.home[0].list.focus == 0u &&
+             !strcmp(mpx_app_focused_item(&app)->rating_key, "7"),
+         "or to the last one left");
+  mpx_app_apply_history(&app, "7", MPX_HISTORY_WATCHED);
+  EXPECT(app.home_count == 1u &&
+             !strcmp(app.home[0].list.heading, "Recently Added"),
+         "an empty Continue Watching goes away");
+
+  /* Only the time left goes: an episode keeps its show and number. */
+  MpxCatalogItem episode = title(MPX_ITEM_EPISODE, "33", "Low Water");
+  strcpy(episode.metadata,
+         "Tideline \xC2\xB7 S1 \xC2\xB7 E2 \xC2\xB7 1h 10m left");
+  episode.view_offset_ms = 1800000u;
+  fill(&app.home[0], "Recently Added", "/recent", &episode, 1u);
+  mpx_app_apply_history(&app, "33", MPX_HISTORY_UNWATCHED);
+  EXPECT(!strcmp(app.home[0].items[0].metadata,
+                 "Tideline \xC2\xB7 S1 \xC2\xB7 E2"),
+         "episode facts after unwatched: '%s'", app.home[0].items[0].metadata);
+}
+
+/* ---- What a live page may say ---------------------------------------------- */
+
+static void expect_live_copy(const char *where) {
+  static const char *const banned[] = {
+      "MPX-4821",
+      "Join on plex.tv",
+      "Send a message",
+      "Popcorn",
+      "Room Invite",
+      "You can still start the room and share its link.",
+      "Start the room and share its link instead.",
+      "No Plex friends found",
+      "share the link",
+      "Join a Watch Together room by ID",
+      "https://multiplex.gg/r/",
+      "LIVE-SYNC",
+      "web-guest-04",
+      "Audio: Original 5.1 Surround",
+      "Subtitles: English (SDH)",
+      "Offline Demo",
+      "Live CH 0.0",
+      "Set Ready",
+      "Not Ready",
+      "Loading",
+      "Connecting"};
+  static const char *const demo_titles[] = {"Glass Harbor", "Kestrel Run",
+                                            "Autumn Signal", "Cobalt Express",
+                                            "North Star 77", "Orbital Line"};
+  for (size_t i = 0u; i < list.cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list.cmds[i];
+    if (cmd->type == MPX_DRAW_TEXTURE_QUAD)
+      EXPECT(cmd->data.texture_quad.texture_id >= MPX_APP_ART_FIRST_ID,
+             "%s shows built-in picture %u", where,
+             (unsigned)cmd->data.texture_quad.texture_id);
+    for (size_t b = 0u; b < sizeof(banned) / sizeof(banned[0]); ++b)
+      EXPECT(strstr(run_text(cmd), banned[b]) == NULL, "%s says '%s'", where,
+             run_text(cmd));
+    for (size_t d = 0u; d < sizeof(demo_titles) / sizeof(demo_titles[0]); ++d)
+      EXPECT(strstr(run_text(cmd), demo_titles[d]) == NULL,
+             "%s shows a built-in title '%s'", where, run_text(cmd));
+  }
+}
+
+/* Every page with every kind of title, the longest text the state can hold,
+ * and every panel on top. */
+static void test_live_pages(void) {
+  static const MpxScreen screens[] = {
+      MPX_SCREEN_PIN_AUTH, MPX_SCREEN_HOME,    MPX_SCREEN_DETAIL,
+      MPX_SCREEN_PLAYER,   MPX_SCREEN_ROOM,    MPX_SCREEN_LIBRARY,
+      MPX_SCREEN_LIST,     MPX_SCREEN_SEASON,  MPX_SCREEN_SEARCH,
+      MPX_SCREEN_GUIDE,    MPX_SCREEN_LIBRARIES};
+  static const MpxItemType types[] = {MPX_ITEM_MOVIE,   MPX_ITEM_SHOW,
+                                      MPX_ITEM_SEASON,  MPX_ITEM_EPISODE,
+                                      MPX_ITEM_CHANNEL, MPX_ITEM_ROOM,
+                                      MPX_ITEM_PERSON,  MPX_ITEM_COLLECTION};
+  static const char wide[] =
+      "The Extraordinarily Wide and Wonderful Mammoth Wanderings of Wm. W. "
+      "Whitcomb, Including Every Wayward Westward Meander and the Winter "
+      "They Waited Out Among Wolves, With Commentary by the Whole Crew and "
+      "Its Many Admirers";
+  size_t states = 0u;
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (size_t y = 0u; y < sizeof(types) / sizeof(types[0]); ++y)
+      for (size_t s = 0u; s < sizeof(screens) / sizeof(screens[0]); ++s)
+        for (unsigned longest = 0u; longest < 2u; ++longest) {
+          start_live(tiers[t]);
+          MpxCatalogItem item = title(types[y], "501", "Tideline");
+          if (longest != 0u) {
+            mpx_copy_text(item.title, sizeof(item.title), wide);
+            mpx_copy_text(item.show_title, sizeof(item.show_title), wide);
+            mpx_copy_text(item.subtitle, sizeof(item.subtitle), wide);
+            mpx_copy_text(item.metadata, sizeof(item.metadata), wide);
+            mpx_copy_text(item.summary, sizeof(item.summary), wide);
+            item.view_offset_ms = 100u;
+            item.progress_pct = 1u;
+            item.season = item.episode = 188u;
+          }
+          MpxCatalogItem row[4] = {item, item, item, item};
+          fill(&app.home[0], longest ? item.subtitle : "New", "/a", row, 4u);
+          app.home_count = 1u;
+          app.item = app.panel_item = app.playing = item;
+          (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+          app.screen = screens[s];
+          fill(&app.shelves[0], "Cast", "/c", row, 4u);
+          fill(&app.shelves[1], "More Like This", "/m", row, 4u);
+          app.shelf_count = 2u;
+          app.shelves_load = app.detail.load = MPX_LOAD_READY;
+          app.tab_mask = 31u;
+          mpx_list_init(&app.grid.list, app.grid.items, MPX_APP_GRID_ITEMS,
+                        MPX_APP_GRID_PAGE, MPX_SHAPE_POSTER, item.title);
+          for (uint32_t i = 0u; i < 4u; ++i)
+            mpx_list_put(&app.grid.list, app.grid.items, i, &item);
+          app.grid.list.total = 4u;
+          app.grid.list.load = MPX_LOAD_READY;
+          app.in_room = screens[s] == MPX_SCREEN_ROOM;
+          app.hud = MPX_HUD_BAR;
+          app.player_dur_ms = item.duration_ms;
+          char where[64];
+          snprintf(where, sizeof(where), "live tier %u screen %u type %u%s",
+                   (unsigned)tiers[t], (unsigned)screens[s], (unsigned)types[y],
+                   longest ? " longest" : "");
+          for (uint8_t focus = 0u; focus < 3u; ++focus) {
+            app.row = focus;
+            render(where);
+            expect_live_copy(where);
+            ++states;
+          }
+          if (screens[s] != MPX_SCREEN_DETAIL &&
+              screens[s] != MPX_SCREEN_PLAYER)
+            continue;
+          for (int kind = MPX_PANEL_PROFILE; kind <= MPX_PANEL_INVITE; ++kind) {
+            app.panel_depth = 1u;
+            app.panel[0] = (MpxPanelLevel){.kind = (MpxPanelKind)kind};
+            render(where);
+            expect_live_copy(where);
+            ++states;
+          }
+        }
+  printf("  [PASS] %zu live page states: safe area, native type, no cut text, "
+         "no built-in copy\n",
+         states);
+}
+
+static void test_perf_line(void) {
+  start_demo(MPX_TIER_4);
+  render("home");
+  char line[512];
+  size_t len = 0u;
+  EXPECT(mpx_app_format_perf_json(&app, line, sizeof(line), &len) == MPX_OK &&
+             strstr(line, "MPX_PERF {") != NULL &&
+             strstr(line, "\"platform\":\"gamecube\"") != NULL,
+         "the performance line names its platform");
+  EXPECT(app.perf.mem_used_bytes < UINT64_C(1536) * 1024u,
+         "state and draw list stay small: %" PRIu64 " bytes",
+         app.perf.mem_used_bytes);
+}
+
+static void test_offline_label(void) {
+  start_demo(MPX_TIER_4);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_UP);
+  press(MPX_BTN_UP);
+  press(MPX_BTN_ACCEPT);
+  render("offline profile");
+  EXPECT(says("Offline Demo"), "the offline catalog names itself as one");
+}
+
+/* ---- Buttons per platform --------------------------------------------------- */
+
+static void test_hints(void) {
+  static const struct {
+    MpxPad pad;
+    const char *confirm, *menu;
+  } pads[] = {{MPX_PAD_XBOX, "A", "Menu"},
+              {MPX_PAD_PLAYSTATION, MPX_ICON_CROSS, "Options"},
+              {MPX_PAD_SWITCH, "A", "+"},
+              {MPX_PAD_GAMECUBE, "A", "Y"},
+              {MPX_PAD_WII, "A", "HOME"},
+              {MPX_PAD_DREAMCAST, "A", "Y"}};
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (size_t p = 0u; p < sizeof(pads) / sizeof(pads[0]); ++p) {
+      start_demo(tiers[t]);
+      app.pad = pads[p].pad;
+      render("home hints");
+      const MpxDrawCmd *confirm = find_text(pads[p].confirm),
+                       *menu = find_text(pads[p].menu),
+                       *label = find_text("Options");
+      EXPECT(confirm != NULL && menu != NULL && label != NULL &&
+                 confirm->rect.y == menu->rect.y &&
+                 confirm->rect.x < menu->rect.x,
+             "pad %u prints its own buttons on one line", (unsigned)p);
+    }
+}
+
+/* ---- Artwork memory --------------------------------------------------------- */
+
+/* The most a page asks for at once must fit the smallest texture pool of its
+ * tier, or tiles on screen would push each other out forever. */
+static void test_artwork_budget(void) {
+  static const struct {
+    MpxTier tier;
+    size_t bytes, largest;
+  } pools[] = {{MPX_TIER_4, MPX_ART_POOL_SD, 240u * 136u * 4u},
+               {MPX_TIER_3, MPX_ART_POOL_HD, 512u * 288u * 4u},
+               {MPX_TIER_2, MPX_ART_POOL_FHD, 512u * 288u * 4u}};
+  static const MpxTileShape shapes[] = {MPX_SHAPE_POSTER, MPX_SHAPE_STILL,
+                                        MPX_SHAPE_AVATAR};
+  for (size_t p = 0u; p < 3u; ++p) {
+    size_t worst = 0u, most = 0u;
+    for (size_t s = 0u; s < 3u + 1u; ++s) {
+      start_live(pools[p].tier);
+      const bool grid = s == 3u;
+      MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "One");
+      if (grid) {
+        app.screen = MPX_SCREEN_LIST;
+        mpx_list_init(&app.grid.list, app.grid.items, MPX_APP_GRID_ITEMS,
+                      MPX_APP_GRID_PAGE, MPX_SHAPE_POSTER, "All");
+        app.grid.list.total = MPX_APP_GRID_ITEMS;
+        app.grid.list.load = MPX_LOAD_READY;
+      } else {
+        fill(&app.home[0], "Row", "/r", &item, 1u);
+        app.home[0].list.shape = shapes[s];
+        app.home[0].list.total = MPX_APP_SHELF_ITEMS;
+        app.home_count = 1u;
+      }
+      for (uint32_t i = 0u; i < MPX_APP_GRID_ITEMS; ++i) {
+        snprintf(item.poster, sizeof(item.poster), "/p/%u", (unsigned)i);
+        snprintf(item.thumb, sizeof(item.thumb), "/t/%u", (unsigned)i);
+        snprintf(item.art, sizeof(item.art), "/a/%u", (unsigned)i);
+        if (grid)
+          mpx_list_put(&app.grid.list, app.grid.items, i, &item);
+        else if (i < MPX_APP_SHELF_ITEMS)
+          mpx_list_put(&app.home[0].list, app.home[0].items, i, &item);
+      }
+      wait_ms(16u);
+      render("artwork page");
+      size_t bytes = 0u;
+      for (size_t i = 0u; i < app.want_count; ++i) {
+        size_t one = (size_t)app.wants[i].w * app.wants[i].h * 4u;
+        EXPECT(one <= pools[p].largest, "%ux%u fits the decode buffer",
+               app.wants[i].w, app.wants[i].h);
+        bytes += one;
+      }
+      EXPECT(app.want_count > 1u, "the page asks for its artwork");
+      worst = bytes > worst ? bytes : worst;
+      most = app.want_count > most ? app.want_count : most;
+    }
+    printf("  tier %u artwork: up to %zu pictures, %zu KiB of %zu KiB\n",
+           (unsigned)pools[p].tier, most, worst / 1024u,
+           pools[p].bytes / 1024u);
+    /* Twice over, so leaving a page and coming back finds it still there. */
+    EXPECT(worst + worst / 4u <= pools[p].bytes &&
+               most <= mpx_app_art_slots(pools[p].tier),
+           "a page's artwork fits the texture pool");
+  }
+}
+
+/* ---- Loader ---------------------------------------------------------------- */
+
+typedef struct Server {
+  unsigned requests;
+  unsigned rows_asked_max;
+  const char *tune;    /* Body of a tune's answer. */
+  bool unauthorized, down, together_down;
+  char last[768];
+  char log[64][160]; /* METHOD path */
+  size_t logged;
+} Server;
+
+static size_t count_requests(const Server *server, const char *part) {
+  size_t n = 0u;
+  for (size_t i = 0u; i < server->logged; ++i)
+    n += strstr(server->log[i], part) != NULL;
+  return n;
+}
+
+static void put_row(char *body, size_t cap, size_t *len, const char *type,
+                    unsigned key, const char *name) {
+  int n = snprintf(body + *len, cap - *len,
+                   "%s{\"ratingKey\":\"%u\",\"type\":\"%s\",\"title\":\"%s "
+                   "%u\",\"duration\":6000000,\"thumb\":\"/t/%u\"}",
+                   body[*len - 1u] == '[' ? "" : ",", key, type, name, key, key);
+  *len += n > 0 ? (size_t)n : 0u;
+}
+
+/* A server with a 900-title library, one friend's room and a tuner. */
+static MpxStatus serve(void *ctx, const char *method, const char *url,
+                       const char *headers, const uint8_t *body, size_t body_len,
+                       uint8_t *out, size_t cap, MpxHttpResponse *resp) {
+  Server *server = ctx;
+  (void)headers;
+  (void)body;
+  (void)body_len;
+  ++server->requests;
+  mpx_copy_text(server->last, sizeof(server->last), url);
+  const char *path = strstr(url, "://");
+  path = path != NULL ? strchr(path + 3, '/') : NULL;
+  if (path == NULL)
+    return MPX_ERR_INVALID_ARG;
+  if (server->logged < 64u)
+    snprintf(server->log[server->logged++], sizeof(server->log[0]), "%s %.140s",
+             method, path);
+  if (server->down)
+    return MPX_ERR_IO;
+  char *text = (char *)out;
+  const char *json = NULL;
+  *resp = (MpxHttpResponse){.status_code = 200u, .date_unix_s = 1798059000u};
+  if (server->unauthorized) {
+    resp->status_code = 401u;
+    return MPX_OK;
+  }
+  const char *start = strstr(path, "X-Plex-Container-Start=");
+  const char *size = strstr(path, "X-Plex-Container-Size=");
+  unsigned from = 0u, count = 0u;
+  if (start != NULL)
+    (void)sscanf(start, "X-Plex-Container-Start=%u", &from);
+  if (size != NULL)
+    (void)sscanf(size, "X-Plex-Container-Size=%u", &count);
+  if (count > server->rows_asked_max && !strstr(path, "/livetv/"))
+    server->rows_asked_max = count;
+
+  if (!strncmp(path, "/library/sections?", 18) ||
+      !strcmp(path, "/library/sections"))
+    json = "{\"MediaContainer\":{\"Directory\":["
+           "{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Movies\"},"
+           "{\"key\":\"2\",\"type\":\"show\",\"title\":\"TV Shows\"},"
+           "{\"key\":\"3\",\"type\":\"artist\",\"title\":\"Music\"}]}}";
+  else if (!strncmp(path, "/library/sections/1/all", 23)) {
+    size_t len = (size_t)snprintf(
+        text, cap, "{\"MediaContainer\":{\"totalSize\":900,\"Metadata\":[");
+    for (unsigned i = from; i < from + count && i < 900u; ++i)
+      put_row(text, cap, &len, "movie", i + 1u, "Movie");
+    len += (size_t)snprintf(text + len, cap - len, "]}}");
+    resp->body_len = len;
+    return MPX_OK;
+  } else if (!strncmp(path, "/library/sections/1/firstCharacter", 34))
+    json = "{\"MediaContainer\":{\"Directory\":["
+           "{\"key\":\"A\",\"size\":400,\"title\":\"A\"},"
+           "{\"key\":\"M\",\"size\":500,\"title\":\"M\"}]}}";
+  else if (!strncmp(path, "/hubs/continueWatching/items", 28))
+    json = "{\"MediaContainer\":{\"size\":1,\"totalSize\":1,\"Metadata\":["
+           "{\"ratingKey\":\"5\",\"type\":\"movie\",\"title\":\"Half Seen\","
+           "\"duration\":6000000,\"viewOffset\":1200000}]}}";
+  else if (!strncmp(path, "/hubs?", 6))
+    json = "{\"MediaContainer\":{\"Hub\":["
+           "{\"key\":\"/hubs/continueWatching/items\",\"type\":\"mixed\","
+           "\"title\":\"Continue Watching\",\"size\":1,"
+           "\"hubIdentifier\":\"continueWatching\"},"
+           "{\"key\":\"/hubs/home/recentlyAdded?type=1\",\"type\":\"movie\","
+           "\"title\":\"Recently Added Movies\",\"size\":2,"
+           "\"hubIdentifier\":\"home.movies.recent\"}]}}";
+  else if (!strncmp(path, "/hubs/home/recentlyAdded", 24)) {
+    size_t len = (size_t)snprintf(
+        text, cap, "{\"MediaContainer\":{\"totalSize\":2,\"Metadata\":[");
+    for (unsigned i = from; i < 2u; ++i)
+      put_row(text, cap, &len, "movie", i + 61u, "New");
+    len += (size_t)snprintf(text + len, cap - len, "]}}");
+    resp->body_len = len;
+    return MPX_OK;
+  } else if (!strncmp(path, "/rooms", 6)) {
+    if (server->together_down)
+      return MPX_ERR_TIMEOUT;
+    json = "{\"rooms\":[{\"id\":\"r1\",\"title\":\"Tideline\",\"sourceUri\":"
+           "\"server://pms/com.plexapp.plugins.library/library/metadata/77\","
+           "\"createdBy\":7,"
+           "\"users\":[{\"id\":7,\"title\":\"Maya\"},"
+           "{\"id\":8,\"title\":\"Sam\"}]},"
+           "{\"id\":\"r2\",\"title\":\"Gone\",\"sourceUri\":"
+           "\"server://pms/com.plexapp.plugins.library/library/metadata/78\","
+           "\"createdBy\":7,\"users\":[{\"id\":7,\"title\":\"Maya\"}]}]}";
+  } else if (!strncmp(path, "/library/metadata/77?", 21))
+    json = "{\"MediaContainer\":{\"size\":1,\"Metadata\":["
+           "{\"ratingKey\":\"77\",\"type\":\"episode\",\"title\":\"Low Tide\","
+           "\"duration\":1440000,\"summary\":\"The harbor empties.\","
+           "\"thumb\":\"/still/77\",\"grandparentArt\":\"/art/7\"}]}}";
+  else if (!strncmp(path, "/livetv/dvrs", 12) && strstr(path, "/tune"))
+    json = server->tune;
+  else if (!strncmp(path, "/livetv/dvrs", 12))
+    json = "{\"MediaContainer\":{\"Dvr\":[{\"key\":\"12\",\"epgIdentifier\":"
+           "\"tv.plex.providers.epg.xmltv:12\",\"lineup\":\"lineup://x\"}]}}";
+  else if (!strncmp(path, "/livetv/epg/channels", 20))
+    json = "{\"MediaContainer\":{\"Channel\":[{\"key\":\"ch-1\",\"title\":"
+           "\"Open Ocean\",\"channelVcn\":\"11.4\"}]}}";
+  else if (strstr(path, "/grid?") != NULL)
+    json = "{\"MediaContainer\":{\"Metadata\":[]}}";
+  else if (!strncmp(path, "/:/scrobble", 11)) {
+    resp->status_code = server->tune != NULL ? 200u : 500u;
+    return MPX_OK;
+  } else {
+    resp->status_code = 404u;
+    return MPX_OK;
+  }
+  if (json == NULL || strlen(json) > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  resp->body_len = strlen(json);
+  memcpy(out, json, resp->body_len);
+  return MPX_OK;
+}
+
+static MpxLoader loader;
+static MpxPlexClient client;
+
+static void connect_loader(Server *server, MpxTier tier) {
+  static uint8_t io[65536];
+  const MpxNetHal net = {.ctx = server, .http_request = serve};
+  start(tier);
+  EXPECT(mpx_plex_init(&client, net, (MpxStorageHal){0}, "http://plex.test",
+                       "gc-01", io, sizeof(io)) == MPX_OK &&
+             mpx_plex_set_endpoints(&client, "http://plex.test",
+                                    "http://pms.test",
+                                    "http://sync.test") == MPX_OK,
+         "client");
+  strcpy(client.token, "token");
+  strcpy(client.account_token, "token");
+  strcpy(client.machine_id, "pms");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+  mpx_loader_reset(&loader, &app, "http://together.test");
+}
+
+/* One frame of the runner. */
+static MpxStatus step(Server *server, MpxLoaderEvent *event) {
+  const unsigned before = server->requests;
+  wait_ms(16u);
+  render("while loading");
+  MpxStatus st = mpx_loader_step(&loader, &client, &app, event);
+  EXPECT(server->requests - before <= 3u, "a frame waits for %u requests",
+         server->requests - before);
+  return st;
+}
+
+static void settle(Server *server) {
+  MpxLoaderEvent event = MPX_LOADER_NONE;
+  for (int i = 0; i < 200 && event != MPX_LOADER_IDLE; ++i)
+    EXPECT(step(server, &event) == MPX_OK, "loads");
+  EXPECT(event == MPX_LOADER_IDLE, "comes to rest");
+}
+
+static void test_loader_home(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  EXPECT(app.library_count == 2u && app.home_load == MPX_LOAD_READY &&
+             app.has_live_tv && mpx_app_unix_s(&app) >= 1798059000u,
+         "libraries without music, a tuner, and the server's clock");
+  EXPECT(app.home_count == 3u && app.home[0].items[0].type == MPX_ITEM_ROOM &&
+             !strcmp(app.home[1].list.heading, "Continue Watching") &&
+             !strcmp(app.home[2].list.heading, "Recently Added Movies"),
+         "rooms, then Continue Watching once, then hubs (%zu shelves)",
+         app.home_count);
+  EXPECT(app.home[0].list.total == 1u &&
+             !strcmp(app.home[0].items[0].title, "Tideline") &&
+             !strcmp(app.home[0].items[0].thumb, "/still/77") &&
+             !strcmp(app.home[0].items[0].art, "/art/7") &&
+             app.home[0].items[0].type == MPX_ITEM_ROOM,
+         "a room shows its episode's own pictures, and a room for a title that "
+         "is gone is not offered");
+  server.logged = 0u;
+  wait_ms(25000u);
+  settle(&server);
+  EXPECT(count_requests(&server, "/rooms") == 1u &&
+             count_requests(&server, "/library/metadata/77") == 0u &&
+             !strcmp(app.home[0].items[0].thumb, "/still/77"),
+         "looking for rooms again does not load what is already known");
+  EXPECT(!strcmp(app.home[1].items[0].metadata, "1h 20m left"),
+         "time left: %s", app.home[1].items[0].metadata);
+
+  /* An unreachable room service takes nothing else away. */
+  server = (Server){.together_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  EXPECT(app.home_count == 2u && app.message[0] == '\0',
+         "Home without Watch Together");
+
+  /* A server that stops answering says so, and is asked again later. */
+  server = (Server){.down = true};
+  connect_loader(&server, MPX_TIER_4);
+  MpxLoaderEvent event;
+  EXPECT(step(&server, &event) == MPX_OK && app.message[0] != '\0',
+         "an unreachable server is said, not returned");
+  render("unreachable server");
+  const unsigned asked = server.requests;
+  (void)step(&server, &event);
+  EXPECT(server.requests == asked, "and not hammered");
+  server.down = false;
+  wait_ms(6000u);
+  settle(&server);
+  EXPECT(app.home_count == 3u, "Home arrives when the server is back");
+
+  server = (Server){.unauthorized = true};
+  connect_loader(&server, MPX_TIER_4);
+  EXPECT(step(&server, &event) == MPX_ERR_UNAUTHORIZED,
+         "a refused token goes back to the runner");
+}
+
+static void test_loader_pages(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_2);
+  settle(&server);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_R1);
+  server.logged = 0u;
+  settle(&server);
+  EXPECT(app.grid.list.total == 900u && app.letter_count == 2u &&
+             app.letters[1].offset == 400u,
+         "the whole library is there, and its letters");
+  for (int i = 0; i < 60; ++i) {
+    press(MPX_BTN_DOWN);
+    settle(&server);
+    EXPECT(mpx_app_focused_item(&app) != NULL, "row %d is loaded", i);
+  }
+  const uint32_t focus = app.grid.list.focus;
+  char name[24];
+  snprintf(name, sizeof(name), "Movie %" PRIu32, focus + 1u);
+  EXPECT(focus == 360u && !strcmp(mpx_app_focused_item(&app)->title, name),
+         "title %" PRIu32 " is %s", focus, mpx_app_focused_item(&app)->title);
+  EXPECT(server.rows_asked_max <= MPX_APP_GRID_PAGE,
+         "never more than a page at a time");
+
+  /* A title and back: the same place, without loading it again. */
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL, "open");
+  press(MPX_BTN_BACK);
+  settle(&server);
+  EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.grid.list.focus == focus &&
+             mpx_app_focused_item(&app) != NULL,
+         "back to the same title");
+}
+
+static void test_loader_tune(void) {
+  Server server = {.tune = "{\"MediaContainer\":{\"message\":\"Could not tune "
+                           "channel. No free tuner.\"}}"};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  settle(&server);
+  press(MPX_BTN_ACCEPT);
+  MpxLoaderEvent event;
+  EXPECT(app.request.kind == MPX_REQUEST_TUNE && !app.request.shown,
+         "asked");
+  server.logged = 0u;
+  EXPECT(mpx_loader_step(&loader, &client, &app, &event) == MPX_OK &&
+             server.logged == 0u,
+         "nothing blocks before the spinner has been drawn");
+  EXPECT(step(&server, &event) == MPX_OK &&
+             count_requests(&server,
+                            "POST /livetv/dvrs/12/channels/ch-1/tune") == 1u,
+         "then the channel is tuned by its guide key");
+  EXPECT(app.screen == MPX_SCREEN_GUIDE &&
+             strstr(app.message, "Open Ocean could not be tuned") != NULL &&
+             strstr(app.message, "No free tuner") != NULL,
+         "a refusal inside HTTP 200 stays on the guide and says why: %s",
+         app.message);
+
+  server.tune = "{\"MediaContainer\":{\"MediaSubscription\":[{"
+                "\"MediaGrabOperation\":[{\"Metadata\":{\"key\":"
+                "\"/livetv/sessions/abc\",\"ratingKey\":\"9\"}}]}]}}";
+  press(MPX_BTN_ACCEPT);
+  EXPECT(step(&server, &event) == MPX_OK && app.screen == MPX_SCREEN_PLAYER &&
+             !strcmp(app.stream_path, "/livetv/sessions/abc") &&
+             app.player_kind == MPX_MEDIA_LIVE_TV,
+         "a tuned channel plays its live session");
+}
+
+static void test_loader_history(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  press(MPX_BTN_DOWN);
+  EXPECT(app.home_row == 1u, "on Continue Watching");
+  press(MPX_BTN_MENU);
+  for (int i = 0; i < 3; ++i)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  MpxLoaderEvent event;
+  (void)step(&server, &event);
+  EXPECT(app.home[1].list.total == 1u && app.panel_depth == 1u &&
+             app.message[0] != '\0' && app.request.kind == MPX_REQUEST_NONE,
+         "a refused change leaves everything as it was, and says so");
+  server.tune = ""; /* Scrobbles succeed now. */
+  press(MPX_BTN_ACCEPT);
+  (void)step(&server, &event);
+  EXPECT(count_requests(&server, "/:/scrobble?") == 2u &&
+             app.panel_depth == 0u && app.home_count == 2u,
+         "an accepted one closes the panel and drops the finished title");
+}
+
+int main(void) {
+  test_start();
+  test_home_focus();
+  test_held_button();
+  test_menu();
+  test_grid();
+  test_focused_poster_is_whole();
+  test_tabs();
+  test_search();
+  test_guide();
+  test_player();
+  test_player_frame();
+  test_next_episode();
+  test_player_settings();
+  test_lobby();
+  test_room_follows_host();
+  test_past_the_end();
+  test_watched_options();
+  test_live_pages();
+  test_offline_label();
+  test_perf_line();
+  test_hints();
+  test_artwork_budget();
+  test_loader_home();
+  test_loader_pages();
+  test_loader_tune();
+  test_loader_history();
+  if (g_failures != 0) {
+    fprintf(stderr, "FAILED with %d interface check(s).\n", g_failures);
+    return 1;
+  }
+  printf("  [PASS] Console interface: focus, menu, grid, search, guide, player, "
+         "rooms, watched state, hints and loader\n");
+  return 0;
+}

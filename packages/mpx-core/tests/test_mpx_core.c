@@ -5,6 +5,7 @@
 #include "mpx_hal.h"
 #include "mpx_hls.h"
 #include "mpx_http.h"
+#include "mpx_loader.h"
 #include "mpx_plex.h"
 #include "mpx_jpeg.h"
 #include "jpeg_420.h"
@@ -1110,7 +1111,7 @@ static void run_hls_tests(void) {
 }
 
 static void run_atlas_tests(void) {
-  const uint8_t hd[] = {14, 18, 20, 22, 24, 28, 36, 40, 56, 58};
+  const uint8_t hd[] = {20, 23, 26, 28, 39, 43, 65};
   for (unsigned px = 0; px <= UINT8_MAX; ++px) {
     EXPECT(!mpx_font_atlas_select((uint8_t)px, 0u, NULL)->deflicker_480i,
            "HD request %u selected a CRT face", px);
@@ -1129,7 +1130,7 @@ static void run_atlas_tests(void) {
 
   /* The play triangle is whole, mirrored about its axis, and sits level with
    * the capitals beside it on every face. */
-  const uint8_t crt[] = {14, 18, 28};
+  const uint8_t crt[] = {20, 29};
   for (size_t i = 0; i < sizeof(hd) + sizeof(crt); ++i) {
     const bool is_crt = i >= sizeof(hd);
     const uint8_t px = is_crt ? crt[i - sizeof(hd)] : hd[i];
@@ -1149,391 +1150,6 @@ static void run_atlas_tests(void) {
     EXPECT(off >= -1 && off <= 1, "%s %u play triangle is %d/2 px off centre",
            is_crt ? "CRT" : "HD", (unsigned)px, off);
   }
-}
-
-static bool has_room_label(const MpxDrawList *list, const char *text) {
-  for (size_t i = 0; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *c = &list->cmds[i];
-    if (c->type == MPX_DRAW_GLYPH_RUN &&
-        strcmp(list->text_arena + c->data.glyph_run.text_offset, text) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static size_t count_focus_rings(const MpxDrawList *list) {
-  size_t rings = 0u;
-  for (size_t i = 0u; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *c = &list->cmds[i];
-    rings += c->type == MPX_DRAW_ROUND_RECT_9SLICE && c->color == 0u &&
-             c->data.round_rect.border_color == MPX_FOCUS_OUTLINE_RGBA8;
-  }
-  return rings;
-}
-
-static const MpxDrawCmd *find_label(const MpxDrawList *list, const char *text) {
-  for (size_t i = 0u; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *c = &list->cmds[i];
-    if (c->type == MPX_DRAW_GLYPH_RUN &&
-        strcmp(&list->text_arena[c->data.glyph_run.text_offset], text) == 0) {
-      return c;
-    }
-  }
-  return NULL;
-}
-
-/* Full-bleed picture and scrim, a clock that fits, a ringed skip button and a
- * header that stays put between Home and the Room. Takes a copy of the app. */
-static void run_solo_hud_checks(MpxApp app) {
-  static MpxDrawList list;
-  const MpxTier tiers[] = {MPX_TIER_4, MPX_TIER_3, MPX_TIER_2};
-  for (size_t i = 0; i < 3u; ++i) {
-    const unsigned tier = (unsigned)tiers[i];
-    app.tier = tiers[i];
-    app.screen = MPX_SCREEN_PLAYER;
-    app.player_pos_ms = 1420000u;
-    app.player_dur_ms = 7680000u;
-    app.player_paused = false;
-    app.marker_count = 1u;
-    app.markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0u, 1500000u};
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render solo HUD");
-    const MpxRect vp = list.layout.viewport;
-    const MpxRect safe = list.layout.safe_rect;
-    EXPECT(list.cmds[0].type == MPX_DRAW_VIDEO_PLANE &&
-               list.cmds[0].flags == MPX_DRAW_FLAG_FULL_BLEED &&
-               list.cmds[0].rect.w == vp.w && list.cmds[0].rect.h == vp.h,
-           "solo video covers viewport, tier %u", tier);
-    int32_t scrim_bottom = 0;
-    for (size_t c = 0u; c < list.cmd_count; ++c) {
-      const MpxDrawCmd *cmd = &list.cmds[c];
-      if (cmd->type == MPX_DRAW_GRADIENT_QUAD) {
-        EXPECT(cmd->flags == MPX_DRAW_FLAG_FULL_BLEED && cmd->rect.w == vp.w,
-               "HUD scrim spans viewport, tier %u", tier);
-        scrim_bottom = cmd->rect.y + cmd->rect.h;
-      }
-    }
-    EXPECT(scrim_bottom == vp.h, "HUD scrim reaches the bottom, tier %u", tier);
-    const MpxDrawCmd *skip = find_label(&list, "Skip Intro");
-    EXPECT(skip != NULL && skip->rect.x + skip->rect.w == safe.x + safe.w - 16 &&
-               count_focus_rings(&list) == 1u,
-           "Skip Intro is ringed, 16px from the safe edge, tier %u", tier);
-    EXPECT(find_label(&list, "23:40 / 2:08:00") != NULL, "solo clock");
-    app.player_paused = true;
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render paused HUD");
-    const MpxDrawCmd *clock = find_label(&list, "Paused · 23:40 / 2:08:00");
-    EXPECT(clock != NULL &&
-               mpx_measure_text_px(app.tier, "Paused · 23:40 / 2:08:00",
-                                   clock->data.glyph_run.font_size_px) <=
-                   clock->rect.w,
-           "paused clock fits, tier %u", tier);
-
-    app.screen = MPX_SCREEN_HOME;
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render home header");
-    const MpxDrawCmd *brand = find_label(&list, "⌘ Multiplex");
-    MpxRect home = brand != NULL ? brand->rect : (MpxRect){0};
-    app.screen = MPX_SCREEN_ROOM;
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render room header");
-    brand = find_label(&list, "⌘ Multiplex");
-    EXPECT(brand != NULL && memcmp(&brand->rect, &home, sizeof(home)) == 0,
-           "header does not move between Home and Room, tier %u", tier);
-  }
-}
-
-static void run_past_the_end_test(void) {
-  static MpxApp app;
-  EXPECT(mpx_app_init(&app, NULL, 0u) == MPX_OK, "init end-of-title app");
-  app.player_dur_ms = 120000u;
-  MpxSyncEvent evt = {.kind = MPX_SYNC_EVT_REMOTE_STATE,
-                      .now_ms = 10u,
-                      .command_id = 1u,
-                      .position_ms = 500000u,
-                      .has_local_position = true,
-                      .local_position_ms = 119000u};
-  MpxSyncOutcome out = mpx_app_apply_remote_sync(&app, &evt);
-  EXPECT(out.accepted && out.position_ms == 120000u &&
-             app.player_pos_ms == 120000u,
-         "a room clock past the end never seeks past the end");
-}
-
-static void run_app_controller_tests(void) {
-  static MpxApp app;
-  static MpxDrawList list;
-  MpxAppConfig cfg = {"gamecube", "gc-dol001", MPX_TIER_4,
-                      UINT64_C(24) * 1024u * 1024u};
-
-  /* 1. Production init MUST start cleanly with empty state (no demo data) */
-  EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "app init");
-  EXPECT(app.screen == MPX_SCREEN_PIN_AUTH && !app.authenticated,
-         "prod init starts on PIN auth unauthenticated");
-  EXPECT(app.shelves[0].item_count == 0u && app.seat_count == 0u,
-         "prod init has empty catalog and seats");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK,
-         "prod empty PIN screen renders cleanly");
-  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK &&
-             mpx_app_render(&app, &list, 16667u) == MPX_OK,
-         "prod empty Home screen renders cleanly");
-
-  /* 2. Explicit demo seeding for UI / host-sim flows */
-  EXPECT(mpx_app_seed_demo(&app) == MPX_OK, "app seed demo");
-  EXPECT(app.screen == MPX_SCREEN_HOME && app.shelves[0].item_count == 6u &&
-             app.seat_count == 4u,
-         "seed demo populates catalog and room");
-
-  /* Verify Tier 4 Home proportional Inter measurement: ZERO clipped glyph runs! */
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render seeded home t4");
-  EXPECT(mpx_measure_text_px(MPX_TIER_4, "\xE2\x8C\x98", 18u) >= 16,
-         "Multiplex Command logo glyph U+2318 baked into Tier 4 atlas");
-  EXPECT(mpx_measure_text_px(MPX_TIER_2, "\xE2\x8C\x98", 28u) >= 24,
-         "Multiplex Command logo glyph U+2318 baked into Tier 2 atlas");
-  bool saw_solaris = false;
-  bool saw_compact_meta = false;
-  bool saw_brand_logo = false;
-  for (size_t i = 0u; i < list.cmd_count; ++i) {
-    const MpxDrawCmd *c = &list.cmds[i];
-    if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
-      continue;
-    }
-    const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
-    int32_t px_w =
-        mpx_measure_text_px(MPX_TIER_4, txt, c->data.glyph_run.font_size_px);
-    EXPECT(px_w <= (int32_t)c->rect.w,
-           "Tier 4 glyph run '%s' (%dpx) clips inside rect width %dpx", txt,
-           px_w, (int)c->rect.w);
-    if (strcmp(txt, "Solaris Drift") == 0) {
-      saw_solaris = true;
-    }
-    if (strstr(txt, "\xE2\x8C\x98 Multiplex") != NULL) {
-      saw_brand_logo = true;
-    }
-    if (strstr(txt, "2026") != NULL && strstr(txt, "2h 08m") != NULL) {
-      saw_compact_meta = true;
-    }
-  }
-  EXPECT(saw_solaris, "Tier 4 focused title Solaris Drift fits cleanly with Inter");
-  EXPECT(saw_brand_logo, "Tier 4 Home emits Multiplex Command logo glyph");
-  EXPECT(saw_compact_meta, "Tier 4 cinema metadata 2026 · 2h 08m fits unclipped");
-
-  /* Hero primary action: Resume for in-progress items, Play for unwatched */
-  {
-    const MpxCatalogItem *hero = mpx_app_focused_item(&app);
-    EXPECT(hero != NULL && hero->progress_pct > 0u,
-           "seeded hero Solaris Drift has watch progress");
-    bool saw_resume = false;
-    bool saw_play = false;
-    for (size_t i = 0u; i < list.cmd_count; ++i) {
-      const MpxDrawCmd *c = &list.cmds[i];
-      if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
-        continue;
-      }
-      const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
-      saw_resume = saw_resume || strcmp(txt, "\xE2\x96\xB6  Resume") == 0;
-      saw_play = saw_play || strcmp(txt, "\xE2\x96\xB6  Play") == 0;
-    }
-    EXPECT(saw_resume && !saw_play,
-           "in-progress hero primary button reads Resume, not Play");
-  }
-
-  /* Explicitly verify proportional ellipsizer truncates an overlong string cleanly */
-  static MpxDrawList ellip_list;
-  EXPECT(mpx_drawlist_reset(&ellip_list, MPX_TIER_4) == MPX_OK, "ellip reset");
-  MpxRect narrow_r = {40, 40, 72, 20};
-  EXPECT(mpx_draw_glyph_run_ellipsized(&ellip_list, narrow_r,
-                                       "A Very Long Cinema Title That Overflows",
-                                       MPX_COLOR_TEXT_PRIMARY_RGBA8, 14u,
-                                       MPX_ALIGN_LEFT, 0u) == MPX_OK,
-         "ellip emit");
-  EXPECT(ellip_list.cmd_count == 1u, "ellip emitted 1 cmd");
-  if (ellip_list.cmd_count == 1u) {
-    const char *et = &ellip_list.text_arena[ellip_list.cmds[0].data.glyph_run.text_offset];
-    int32_t ew = mpx_measure_text_px(MPX_TIER_4, et, 14u);
-    EXPECT(ew <= narrow_r.w && strstr(et, "\xE2\x80\xA6") != NULL,
-           "proportional ellipsizer truncated cleanly to '%s' (%dpx <= %dpx)",
-           et, ew, (int)narrow_r.w);
-  }
-
-  /* PIN Auth -> Home transition */
-  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH) == MPX_OK, "pin screen");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render pin");
-  EXPECT(has_room_label(&list, "Waiting for approval") &&
-             count_focus_rings(&list) == 1u,
-         "PIN shows its waiting state and rings only the focused button");
-  MpxInputState inp = {0, MPX_BTN_ACCEPT, 0, 0};
-  EXPECT(mpx_app_tick(&app, &inp, 1100u) == MPX_OK &&
-             app.screen == MPX_SCREEN_HOME,
-         "pin accept -> home");
-
-  /* Explicit D-pad focus graph + per-shelf focus memory */
-  app.home_zone = MPX_HOME_FOCUS_SHELF;
-  app.active_shelf = 0u;
-  app.shelf_focus_col[0] = 0u;
-  inp.buttons_pressed = MPX_BTN_RIGHT;
-  (void)mpx_app_tick(&app, &inp, 1200u);
-  (void)mpx_app_tick(&app, &inp, 1300u);
-  EXPECT(app.shelf_focus_col[0] == 2u, "movies col 2");
-
-  /* Down to TV Shows (seeded col 1), move right to col 3 */
-  inp.buttons_pressed = MPX_BTN_DOWN;
-  (void)mpx_app_tick(&app, &inp, 1400u);
-  EXPECT(app.active_shelf == 1u && app.shelf_focus_col[1] == 1u,
-         "tv shows shelf restored col 1");
-  inp.buttons_pressed = MPX_BTN_RIGHT;
-  (void)mpx_app_tick(&app, &inp, 1500u);
-  (void)mpx_app_tick(&app, &inp, 1600u);
-  EXPECT(app.shelf_focus_col[1] == 3u, "tv shows col 3");
-
-  /* Up back to Movies -> MUST remember col 2! */
-  inp.buttons_pressed = MPX_BTN_UP;
-  (void)mpx_app_tick(&app, &inp, 1700u);
-  EXPECT(app.active_shelf == 0u && app.shelf_focus_col[0] == 2u,
-         "per-shelf focus memory restored movies col 2");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render home t4");
-
-  /* Accept -> Detail Sheet -> Play -> Live TV / Music / Photo modes */
-  inp.buttons_pressed = MPX_BTN_ACCEPT;
-  (void)mpx_app_tick(&app, &inp, 1800u);
-  EXPECT(app.screen == MPX_SCREEN_DETAIL, "detail sheet opened");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render detail");
-
-  inp.buttons_pressed = MPX_BTN_ACCEPT;
-  (void)mpx_app_tick(&app, &inp, 1900u);
-  EXPECT(app.screen == MPX_SCREEN_PLAYER &&
-             app.player_kind == MPX_MEDIA_MOVIE && !app.player_in_room,
-         "player vod started");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render player vod");
-  run_solo_hud_checks(app);
-
-  /* Switch to Live TV channel & test channel switcher */
-  app.player_kind = MPX_MEDIA_LIVE_TV;
-  app.player_shelf = 2u;
-  app.player_col = 0u;
-  inp.buttons_pressed = MPX_BTN_R1;
-  (void)mpx_app_tick(&app, &inp, 2000u);
-  EXPECT(app.player_col == 1u, "live tv channel switched");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render live tv");
-
-  /* Watch Together Room: only real playback controls (Pause / Play and Leave),
-   * no manual Ready toggle button. */
-  inp.buttons_pressed = MPX_BTN_MENU;
-  (void)mpx_app_tick(&app, &inp, 2100u);
-  EXPECT(app.screen == MPX_SCREEN_ROOM &&
-             app.prev_screen == MPX_SCREEN_PLAYER && app.player_in_room,
-         "menu brings solo playback into the room");
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
-         "room focus defaults to Pause/Play control");
-  inp.buttons_pressed = MPX_BTN_LEFT;
-  (void)mpx_app_tick(&app, &inp, 2150u);
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
-         "left stays on Pause/Play (no manual Ready button)");
-  bool was_ready = app.seats[app.local_seat_index].ready;
-  bool was_paused = app.sync.paused;
-  inp.buttons_pressed = MPX_BTN_ACCEPT;
-  (void)mpx_app_tick(&app, &inp, 2200u);
-  EXPECT(app.sync.paused == !was_paused, "accept toggles SyncPlay pause/play");
-  EXPECT(app.seats[app.local_seat_index].ready == was_ready,
-         "room button never manually mutates seat.ready");
-
-  /* The Room has one row of 2 controls: Pause / Play, Leave */
-  inp.buttons_pressed = MPX_BTN_RIGHT;
-  (void)mpx_app_tick(&app, &inp, 2300u);
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "right moves to Leave");
-  (void)mpx_app_tick(&app, &inp, 2310u);
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "right stops at Leave");
-  inp.buttons_pressed = MPX_BTN_DOWN;
-  (void)mpx_app_tick(&app, &inp, 2330u);
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "down keeps room focus");
-  inp.buttons_pressed = MPX_BTN_LEFT;
-  (void)mpx_app_tick(&app, &inp, 2340u);
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY, "left moves to Pause/Play");
-
-  /* The offline seat must neither appear nor hold up the room. */
-  app.player_shelf = 0u;
-  app.player_col = 0u;
-  app.player_kind = MPX_MEDIA_MOVIE;
-  app.player_dur_ms = app.shelves[0].items[0].duration_ms;
-  app.player_pos_ms = 1420000u;
-  app.sync_ok = true;
-  const MpxTier room_tiers[] = {MPX_TIER_4, MPX_TIER_3, MPX_TIER_2};
-  for (size_t rti = 0; rti < 3u; ++rti) {
-    app.tier = room_tiers[rti];
-    app.sync.paused = false;
-    app.seats[2].ready = true;
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render synced room");
-    const MpxDrawCmd *video = &list.cmds[0];
-    EXPECT(video->type == MPX_DRAW_VIDEO_PLANE &&
-               video->flags == MPX_DRAW_FLAG_FULL_BLEED && video->rect.x == 0 &&
-               video->rect.y == 0 && video->rect.w == list.layout.viewport.w &&
-               video->rect.h == list.layout.viewport.h &&
-               video->data.video_plane.radius_px == 0u,
-           "room video covers viewport, tier %u", (unsigned)app.tier);
-    EXPECT(has_room_label(&list, "Solaris Drift") &&
-               has_room_label(&list, "3 watching · In sync") &&
-               has_room_label(&list, "Playing · Everyone is ready") &&
-               has_room_label(&list, "23:40") &&
-               has_room_label(&list, "2:08:00") &&
-               has_room_label(&list, "Pause") && has_room_label(&list, "Leave Room"),
-           "synced room title, presence, transport and clocks");
-    app.sync.paused = true;
-    app.seats[2].ready = false;
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
-               has_room_label(&list, "Buffering: Maya") &&
-               has_room_label(&list, "Paused · Waiting for 1 viewer") &&
-               has_room_label(&list, "▶ Play") &&
-               !has_room_label(&list, "Offline") && !has_room_label(&list, "K"),
-           "room reports only the present buffering viewer");
-    for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
-      const MpxDrawCmd *c = &list.cmds[ci];
-      if (c->type != MPX_DRAW_GLYPH_RUN) {
-        continue;
-      }
-      const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
-      int32_t width =
-          mpx_measure_text_px(app.tier, txt, c->data.glyph_run.font_size_px);
-      EXPECT(width <= c->rect.w, "room text '%s' fits", txt);
-      if (strcmp(txt, "▶ Play") == 0 || strcmp(txt, "Leave Room") == 0) {
-        EXPECT(c->rect.w <= width + 2 * c->rect.h, "compact control '%s'", txt);
-      }
-    }
-  }
-  app.tier = MPX_TIER_4;
-
-  app.room_zone = MPX_ROOM_FOCUS_LEAVE;
-  inp.buttons_pressed = MPX_BTN_ACCEPT;
-  (void)mpx_app_tick(&app, &inp, 2400u);
-  EXPECT(app.screen == MPX_SCREEN_HOME && !app.player_in_room &&
-             app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
-         "leave exits the room to Home and resets focus");
-  (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
-  inp.buttons_pressed = MPX_BTN_MENU;
-  (void)mpx_app_tick(&app, &inp, 2450u);
-  EXPECT(app.screen == MPX_SCREEN_ROOM && app.player_in_room,
-         "menu re-enters the room after leaving");
-
-  char perf_buf[512];
-  size_t perf_len = 0u;
-  EXPECT(mpx_app_format_perf_json(&app, perf_buf, sizeof(perf_buf),
-                                  &perf_len) == MPX_OK,
-         "app perf json");
-  EXPECT(strstr(perf_buf, "MPX_PERF {") != NULL &&
-             strstr(perf_buf, "\"platform\":\"gamecube\"") != NULL,
-         "app perf payload");
-
-  app.last_drift_ms = -82;
-  inp.buttons_pressed = MPX_BTN_BACK;
-  (void)mpx_app_tick(&app, &inp, 2500u);
-  EXPECT(app.screen == MPX_SCREEN_HOME && !app.player_in_room &&
-             app.last_drift_ms == 0,
-         "back clears room playback and drift");
-  (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
-  inp.buttons_pressed = MPX_BTN_MENU;
-  (void)mpx_app_tick(&app, &inp, 2600u);
-  app.last_drift_ms = 42;
-  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_DETAIL) == MPX_OK &&
-             !app.player_in_room && app.last_drift_ms == 0,
-         "programmatic room exit clears playback and drift");
-
-  printf("  [PASS] MpxApp (5 screens, focus memory, 5 media kinds, SyncPlay "
-         "Room + MPX_PERF)\n");
 }
 
 typedef struct LiveWireCapture {
@@ -1600,58 +1216,7 @@ static MpxStatus cap_http_unused(void *ctx, const char *method, const char *url,
   return MPX_ERR_UNSUPPORTED;
 }
 
-static void assert_drawlist_no_banned_live_copy(const MpxDrawList *list,
-                                                const char *ctx_label,
-                                                bool check_zero_avatars) {
-  static const char *const k_banned[] = {
-      "MPX-4821",
-      "Join on plex.tv",
-      "Send a message",
-      "Popcorn",
-      "Room Invite",
-      "You can still start the room and share its link.",
-      "Start the room and share its link instead.",
-      "No Plex friends found",
-      "share the link",
-      "Join a Watch Together room by ID",
-      "https://multiplex.gg/r/",
-      "Solaris Drift",
-      "LIVE-SYNC",
-      "web-guest-04",
-      "Audio: Original 5.1 Surround",
-      "Subtitles: English (SDH)",
-      "Offline Demo",
-      "Live CH 0.0",
-      "Set Ready",
-      "Not Ready"};
-  for (size_t ci = 0u; ci < list->cmd_count; ++ci) {
-    const MpxDrawCmd *c = &list->cmds[ci];
-    if (c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD) {
-      EXPECT(c->data.texture_quad.texture_id != 1101u &&
-                 c->data.texture_quad.texture_id != 101u,
-             "%s leaked demo texture_id %u", ctx_label,
-             (unsigned)c->data.texture_quad.texture_id);
-      continue;
-    }
-    if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
-      continue;
-    }
-    const char *txt = &list->text_arena[c->data.glyph_run.text_offset];
-    for (size_t bi = 0u; bi < sizeof(k_banned) / sizeof(k_banned[0]); ++bi) {
-      EXPECT(strstr(txt, k_banned[bi]) == NULL,
-             "%s emitted banned live UI string '%s' in '%s'", ctx_label,
-             k_banned[bi], txt);
-    }
-    if (check_zero_avatars) {
-      EXPECT(strcmp(txt, "A") != 0 && strcmp(txt, "M") != 0 &&
-                 strcmp(txt, "K") != 0,
-             "%s emitted fake avatar badge '%s' when seat_count == 0",
-             ctx_label, txt);
-    }
-  }
-}
-
-static void run_live_mode_parity_sweep_tests(void) {
+static void run_live_parity_tests(void) {
   /* 1. Formatting helpers verified against spec/conformance/parity.contract.json */
   char buf[64];
   mpx_format_episode_code(1u, 1u, buf, sizeof(buf));
@@ -1688,146 +1253,10 @@ static void run_live_mode_parity_sweep_tests(void) {
   mpx_format_item_count(42u, buf, sizeof(buf));
   EXPECT(strcmp(buf, "42 items") == 0, "count 42: got '%s'", buf);
 
-  /* 2. Exhaustive LIVE-mode state-tree & draw-list sweep:
-   * 5 screens x 5 media kinds x 3 tiers (75 full renders) + empty-room check. */
   static MpxApp live_app;
-  static MpxDrawList list;
-  const MpxScreen screens[5] = {MPX_SCREEN_PIN_AUTH, MPX_SCREEN_HOME,
-                                MPX_SCREEN_DETAIL, MPX_SCREEN_PLAYER,
-                                MPX_SCREEN_ROOM};
-  const MpxMediaKind kinds[5] = {MPX_MEDIA_MOVIE, MPX_MEDIA_TV,
-                                 MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
-                                 MPX_MEDIA_PHOTO};
-  const MpxTier tiers[3] = {MPX_TIER_2, MPX_TIER_3, MPX_TIER_4};
+  EXPECT(mpx_app_init(&live_app, NULL, 0u) == MPX_OK, "live app init");
 
-  size_t states_checked = 0u;
-  for (size_t ti = 0u; ti < 3u; ++ti) {
-    MpxAppConfig cfg = {"console-live", "dev-live-01", tiers[ti],
-                        UINT64_C(256) * 1024u * 1024u};
-    EXPECT(mpx_app_init(&live_app, &cfg, 1000u) == MPX_OK, "live app init");
-    EXPECT(!live_app.is_demo_mode, "mpx_app_init must clear is_demo_mode");
-    live_app.authenticated = true;
-    snprintf(live_app.pin_code, sizeof(live_app.pin_code), "Z9Q2");
-
-    /* Populate realistic live catalog items across all 5 media kinds */
-    for (size_t ki = 0u; ki < 5u; ++ki) {
-      MpxCatalogShelf *sh = &live_app.shelves[ki];
-      sh->item_count = 1u;
-      MpxCatalogItem *it = &sh->items[0];
-      memset(it, 0, sizeof(*it));
-      it->kind = kinds[ki];
-      it->texture_id = 0u;
-      it->backdrop_texture_id = 0u;
-      snprintf(it->rating_key, sizeof(it->rating_key), "%zu", 500u + ki);
-      if (kinds[ki] == MPX_MEDIA_MOVIE) {
-        it->duration_ms = 7260000u;
-        it->progress_pct = 25u;
-        snprintf(it->title, sizeof(it->title), "12 Angry Men");
-        snprintf(it->subtitle, sizeof(it->subtitle), "1957 \xC2\xB7 2h 1m");
-        snprintf(it->metadata, sizeof(it->metadata), "1957 \xC2\xB7 2h 1m");
-      } else if (kinds[ki] == MPX_MEDIA_TV) {
-        it->duration_ms = 2700000u;
-        it->progress_pct = 10u;
-        snprintf(it->title, sizeof(it->title), "Freedom Day");
-        snprintf(it->subtitle, sizeof(it->subtitle), "S1 \xC2\xB7 E1 \xC2\xB7 45m");
-        snprintf(it->metadata, sizeof(it->metadata), "Silo \xC2\xB7 S1 \xC2\xB7 E1");
-      } else if (kinds[ki] == MPX_MEDIA_LIVE_TV) {
-        it->duration_ms = 3600000u;
-        it->channel_number = 0u; /* Must render "Live TV", never "Live CH 0.0" */
-        snprintf(it->title, sizeof(it->title), "Local Broadcast");
-        snprintf(it->subtitle, sizeof(it->subtitle), "Live TV");
-        snprintf(it->metadata, sizeof(it->metadata), "Live TV");
-      } else if (kinds[ki] == MPX_MEDIA_MUSIC) {
-        it->duration_ms = 240000u;
-        snprintf(it->title, sizeof(it->title), "Nocturne Op 9");
-        snprintf(it->subtitle, sizeof(it->subtitle), "Chopin \xC2\xB7 4m");
-        snprintf(it->metadata, sizeof(it->metadata), "Chopin \xC2\xB7 4m");
-      } else {
-        it->duration_ms = 6000u;
-        snprintf(it->title, sizeof(it->title), "Harbor Sunrise");
-        snprintf(it->subtitle, sizeof(it->subtitle), "2026");
-        snprintf(it->metadata, sizeof(it->metadata), "2026");
-      }
-    }
-
-    for (size_t ki = 0u; ki < 5u; ++ki) {
-      live_app.active_shelf = (uint8_t)ki;
-      live_app.detail_shelf = (uint8_t)ki;
-      live_app.detail_col = 0u;
-      live_app.player_shelf = (uint8_t)ki;
-      live_app.player_col = 0u;
-      live_app.player_kind = kinds[ki];
-      live_app.player_dur_ms = live_app.shelves[ki].items[0].duration_ms;
-      live_app.seat_count = 0u;
-
-      for (size_t si = 0u; si < 5u; ++si) {
-        live_app.screen = screens[si];
-        EXPECT(mpx_app_render(&live_app, &list, 16667u) == MPX_OK,
-               "live render tier=%u kind=%zu screen=%zu", (unsigned)tiers[ti],
-               ki, si);
-        EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
-               "live safe area tier=%u kind=%zu screen=%zu",
-               (unsigned)tiers[ti], ki, si);
-        char label[64];
-        snprintf(label, sizeof(label), "live(t=%u,k=%zu,s=%zu)",
-                 (unsigned)tiers[ti], ki, si);
-        assert_drawlist_no_banned_live_copy(&list, label, true);
-        for (size_t ci = 0; ci < list.cmd_count; ++ci) {
-          const MpxDrawCmd *cmd = &list.cmds[ci];
-          if (cmd->type == MPX_DRAW_GLYPH_RUN) {
-            uint8_t px = cmd->data.glyph_run.font_size_px;
-            uint8_t crt = tiers[ti] == MPX_TIER_4;
-            uint16_t scale = 0;
-            const MpxFontFace *face = mpx_font_atlas_select(px, crt, &scale);
-            EXPECT(face->deflicker_480i == crt && face->px_size == px &&
-                       scale == 256u,
-                   "%s needs native %upx text", label, px);
-          }
-        }
-        states_checked++;
-      }
-    }
-
-    /* Empty room with np_item == NULL must render "No Media Selected" and no demo textures */
-    EXPECT(mpx_app_init(&live_app, &cfg, 1000u) == MPX_OK, "empty live init");
-    live_app.authenticated = true;
-    live_app.screen = MPX_SCREEN_ROOM;
-    EXPECT(mpx_app_render(&live_app, &list, 16667u) == MPX_OK,
-           "empty live room render");
-    assert_drawlist_no_banned_live_copy(&list, "empty-live-room", true);
-    bool saw_no_media = false;
-    for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
-      const MpxDrawCmd *c = &list.cmds[ci];
-      if (c->type == (uint8_t)MPX_DRAW_GLYPH_RUN &&
-          strcmp(&list.text_arena[c->data.glyph_run.text_offset],
-                 "No Media Selected") == 0) {
-        saw_no_media = true;
-      }
-    }
-    EXPECT(saw_no_media, "empty live room must render 'No Media Selected'");
-  }
-  EXPECT(states_checked == 75u, "expected 75 state-tree combinations, got %zu",
-         states_checked);
-
-  /* Demo mode explicitly renders the "Offline Demo" indicator on Home */
-  MpxAppConfig dcfg = {"gamecube", "gc-demo", MPX_TIER_4,
-                       UINT64_C(24) * 1024u * 1024u};
-  EXPECT(mpx_app_init(&live_app, &dcfg, 1000u) == MPX_OK, "demo init");
-  EXPECT(mpx_app_seed_demo(&live_app) == MPX_OK && live_app.is_demo_mode,
-         "demo seed sets is_demo_mode");
-  EXPECT(mpx_app_render(&live_app, &list, 16667u) == MPX_OK, "demo home render");
-  bool saw_offline_demo = false;
-  for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
-    const MpxDrawCmd *c = &list.cmds[ci];
-    if (c->type == (uint8_t)MPX_DRAW_GLYPH_RUN &&
-        strcmp(&list.text_arena[c->data.glyph_run.text_offset],
-               "Offline Demo") == 0) {
-      saw_offline_demo = true;
-    }
-  }
-  EXPECT(saw_offline_demo, "demo mode Home must render 'Offline Demo'");
-
-  /* 3. Live SyncPlay wire compliance test for syncplay.plex.tv */
+  /* 2. Live SyncPlay wire compliance test for syncplay.plex.tv */
   LiveWireCapture wire;
   memset(&wire, 0, sizeof(wire));
   uint8_t io_buf[1024];
@@ -1895,9 +1324,22 @@ static void run_live_mode_parity_sweep_tests(void) {
            wire.frames[fi]);
   }
 
-  printf("  [PASS] live-mode parity sweep (%zu states + formatting vectors + "
-         "live SyncPlay wire)\n",
-         states_checked);
+  /* A run too wide for its box ends in an ellipsis inside it. */
+  static MpxDrawList cut;
+  const MpxRect narrow = {40, 40, 90, 24};
+  EXPECT(mpx_drawlist_reset(&cut, MPX_TIER_4) == MPX_OK &&
+             mpx_draw_glyph_run_ellipsized(
+                 &cut, narrow, "A Very Long Cinema Title That Overflows",
+                 MPX_COLOR_TEXT_PRIMARY_RGBA8, 20u, MPX_ALIGN_LEFT,
+                 0u) == MPX_OK &&
+             cut.cmd_count == 1u,
+         "ellipsized run");
+  const char *cut_text = &cut.text_arena[cut.cmds[0].data.glyph_run.text_offset];
+  EXPECT(strstr(cut_text, "\xE2\x80\xA6") != NULL &&
+             mpx_measure_text_px(MPX_TIER_4, cut_text, 20u) <= narrow.w,
+         "cut to '%s'", cut_text);
+
+  printf("  [PASS] formatting vectors and live SyncPlay wire\n");
 }
 
 typedef struct TestVideoPattern {
@@ -2161,7 +1603,7 @@ static MpxStatus sidebar_http(void *ctx, const char *method, const char *url,
       if (strstr(http->user, "keep"))
         EXPECT(strstr(experience, "\"keep\":true"),
                "preserve existing settings");
-      *resp = (MpxHttpResponse){403, 0};
+      *resp = (MpxHttpResponse){.status_code = 403, .body_len = 0};
       return MPX_OK;
     }
     EXPECT(!strcmp(url, "https://clients.plex.tv/api/v2/user?"
@@ -2188,87 +1630,15 @@ static MpxStatus sidebar_http(void *ctx, const char *method, const char *url,
               "{\"key\":\"6\",\"title\":\"More\",\"type\":\"show\"},"
               "{\"key\":\"4\",\"title\":\"Anime\",\"type\":\"show\"}]}}";
   } else {
-    *resp = (MpxHttpResponse){404, 0};
+    *resp = (MpxHttpResponse){.status_code = 404, .body_len = 0};
     return MPX_OK;
   }
   size_t n = strlen(payload);
   if (n > cap)
     return MPX_ERR_BUFFER_TOO_SMALL;
   memcpy(out, payload, n);
-  *resp = (MpxHttpResponse){200, n};
+  *resp = (MpxHttpResponse){.status_code = 200, .body_len = n};
   return MPX_OK;
-}
-
-/* Default libraries, by demo and by Plex name, plus Continue Watching: at 480i
- * no tab may be shortened. The wordmark gives way to the logo instead. */
-static void run_tier4_nav_tests(void) {
-  static MpxApp app;
-  static MpxDrawList list;
-  MpxAppConfig cfg = {"gamecube", "gc-01", MPX_TIER_4,
-                      UINT64_C(24) * 1024u * 1024u};
-  for (unsigned plex_names = 0; plex_names < 2u; ++plex_names) {
-    for (unsigned tabs = 5; tabs <= 6u; ++tabs) {
-      EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK &&
-                 mpx_app_seed_demo(&app) == MPX_OK,
-             "seed nav test");
-      if (plex_names)
-        strcpy(app.shelves[1].heading, "TV Shows");
-      if (tabs == 6u) {
-        app.shelves[MPX_APP_CONTINUE_SHELF] = app.shelves[0];
-        strcpy(app.shelves[MPX_APP_CONTINUE_SHELF].heading,
-               "Continue Watching");
-        app.active_shelf = MPX_APP_CONTINUE_SHELF;
-      }
-      EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render nav");
-      unsigned seen = 0;
-      for (size_t i = 0; i < list.cmd_count; ++i) {
-        const MpxDrawCmd *cmd = &list.cmds[i];
-        if (cmd->type != MPX_DRAW_GLYPH_RUN || cmd->layer != 6u ||
-            cmd->rect.y != list.layout.safe_rect.y + 6)
-          continue;
-        const char *label = list.text_arena + cmd->data.glyph_run.text_offset;
-        EXPECT(strstr(label, "…") == NULL, "%u-tab nav shortened '%s'", tabs,
-               label);
-        ++seen;
-      }
-      EXPECT(seen == tabs, "expected %u nav tabs, got %u", tabs, seen);
-      EXPECT(tabs == 5u || (has_room_label(&list, "Continue") &&
-                            has_room_label(&list, "Continue Watching") &&
-                            has_room_label(&list, "⌘")),
-             "six tabs use the short tab, full heading and compact logo");
-    }
-  }
-  printf("  [PASS] Tier 4 nav fits five and six default tabs\n");
-}
-
-static void check_tabs(MpxApp *app, const char *const *names, size_t count) {
-  static MpxDrawList list;
-  EXPECT(mpx_app_render(app, &list, 16667) == MPX_OK, "render library tabs");
-  int right = 0;
-  size_t tabs = 0;
-  for (size_t i = 0; i < list.cmd_count; ++i) {
-    const MpxDrawCmd *cmd = &list.cmds[i];
-    if (cmd->type != MPX_DRAW_GLYPH_RUN)
-      continue;
-    const char *label = list.text_arena + cmd->data.glyph_run.text_offset;
-    if (strstr(label, "Multiplex"))
-      right = cmd->rect.x + cmd->rect.w;
-    if (cmd->layer == 6 && cmd->rect.y == list.layout.safe_rect.y + 6) {
-      EXPECT(cmd->rect.x >= right &&
-                 mpx_measure_text_px(app->tier, label,
-                                     cmd->data.glyph_run.font_size_px) <=
-                     cmd->rect.w,
-             "tab '%s' fits without overlap", label);
-      EXPECT(tabs < count && (names ? !strcmp(label, names[tabs])
-                                    : strstr(label, "…") != NULL),
-             "unexpected library tab %s", label);
-      right = cmd->rect.x + cmd->rect.w;
-      ++tabs;
-    }
-    if (!strcmp(label, "Room"))
-      EXPECT(cmd->rect.x > right, "library tabs stay clear of Room");
-  }
-  EXPECT(tabs == count, "expected %zu tabs, got %zu", count, tabs);
 }
 
 static void run_sidebar_tests(void) {
@@ -2295,43 +1665,23 @@ static void run_sidebar_tests(void) {
              !strcmp(pins[2].directory_id, "2") &&
              !strcmp(pins[0].title, "Anime"),
          "escaped experience preserves exact pin order");
-  EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK && http.pages == 5 &&
-             app.active_shelf == 0 && app.shelves[0].kind == MPX_MEDIA_TV &&
-             app.shelves[2].kind == MPX_MEDIA_TV &&
-             !strcmp(app.shelves[3].section_key, "3") &&
-             !app.shelves[3].pinned &&
-             !strcmp(app.shelves[4].heading, "Docs") && !app.shelves[4].pinned,
-         "pins precede server order, including sections beyond the first five");
-  const char *tabs[] = {"Anime", "Movies", "TV Shows", "Docs"};
-  check_tabs(&app, tabs, 3);
-  for (size_t i = 0; i < 3; ++i) {
-    EXPECT(app.shelves[i].pinned &&
-               !strcmp(app.shelves[i].section_key, pins[i].directory_id),
-           "shelf matches pin %zu", i);
-    app.shelves[i].pinned = false;
-  }
-  check_tabs(&app, tabs, 4);
-  app.shelves[2].item_count = 0;
-  const uint32_t steps[] = {MPX_BTN_L1, MPX_BTN_R1, MPX_BTN_DOWN, MPX_BTN_DOWN,
-                            MPX_BTN_UP, MPX_BTN_R1, MPX_BTN_L1};
-  const uint8_t targets[] = {4, 0, 1, 4, 1, 4, 1};
-  for (size_t i = 0; i < sizeof(targets); ++i) {
-    MpxInputState input = {.buttons_pressed = steps[i]};
-    EXPECT(mpx_app_tick(&app, &input, i + 1) == MPX_OK &&
-               app.active_shelf == targets[i],
-           "skip empty shelves at step %zu", i);
-  }
-  for (size_t i = 0; i < MPX_APP_SHELF_COUNT; ++i) {
-    app.shelves[i].item_count = 1;
-    strcpy(app.shelves[i].heading, "A very long library collection");
-  }
-  app.seat_count = 3;
-  check_tabs(&app, NULL, MPX_APP_SHELF_COUNT);
+  static const char *const order[] = {"4", "1", "2", "3", "5", "6"};
+  EXPECT(mpx_plex_load_libraries(&client, &app) == MPX_OK &&
+             app.library_count == 6 && app.libraries[0].type == MPX_ITEM_SHOW &&
+             app.libraries[1].type == MPX_ITEM_MOVIE &&
+             !strcmp(app.libraries[0].title, "Anime"),
+         "libraries keep their server names and types");
+  for (size_t i = 0; i < 6; ++i)
+    EXPECT(!strcmp(app.libraries[i].key, order[i]) &&
+               app.libraries[i].pinned == (i < 3),
+           "pins in the account's order, then the rest in the server's: %zu", i);
   http.user = NULL;
-  EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK &&
-             app.active_shelf == 1 && !app.shelves[1].pinned &&
-             !strcmp(app.shelves[1].heading, "Movies"),
-         "settings timeout falls back to first populated PMS section");
+  EXPECT(mpx_plex_load_libraries(&client, &app) == MPX_OK &&
+             app.library_count == 6 && !strcmp(app.libraries[0].key, "3") &&
+             !strcmp(app.libraries[5].key, "4"),
+         "settings timeout falls back to the server's order");
+  for (size_t i = 0; i < 6; ++i)
+    EXPECT(!app.libraries[i].pinned, "with nothing pinned");
   strcpy(pins[0].source_type, "show");
   const char *invalid[] = {
       "{}",
@@ -2355,16 +1705,23 @@ static void run_sidebar_tests(void) {
   EXPECT(mpx_plex_fetch_pinned_sources(&client, pins, 3, &count) == MPX_OK &&
              count == 0,
          "no experience is an empty sidebar");
-  app.screen = MPX_SCREEN_DETAIL;
-  app.detail_shelf = 1;
-  app.detail_option_idx = 2;
+  static MpxLoader loader;
+  MpxLoaderEvent event;
+  mpx_loader_reset(&loader, &app, "https://together.test");
+  app.library_count = 6;
+  app.panel_depth = 1;
+  app.panel[0].kind = MPX_PANEL_LIBRARY;
+  app.panel_library = 1; /* Movies */
   MpxInputState accept = {.buttons_pressed = MPX_BTN_ACCEPT};
   EXPECT(mpx_app_tick(&app, &accept, 12) == MPX_OK &&
-             app.library_pin_requested &&
-             mpx_plex_toggle_detail_pin(&client, &app) == MPX_ERR_PROTOCOL &&
-             http.posts == 1 && !app.shelves[1].pinned &&
-             !app.library_pin_requested && app.screen == MPX_SCREEN_DETAIL,
-         "failed pin write leaves existing shelf and detail menu intact");
+             app.request.kind == MPX_REQUEST_PIN_LIBRARY && app.request.on,
+         "Pin Library asks the account");
+  app.request.shown = true;
+  EXPECT(mpx_loader_step(&loader, &client, &app, &event) == MPX_OK &&
+             http.posts == 1 && !app.libraries[1].pinned &&
+             app.request.kind == MPX_REQUEST_NONE && app.panel_depth == 1 &&
+             app.message[0],
+         "a failed pin write is said, and leaves the menu and panel intact");
   http.user =
       "{\"settings\":[{\"id\":\"experience\",\"type\":\"json\",\"value\":"
       "\"{\\\"keep\\\":true}\"}]}";
@@ -2385,7 +1742,7 @@ static void run_sidebar_tests(void) {
              http.posts == 3,
          "do not POST a truncated envelope");
   printf(
-      "  [PASS] Plex sidebar order, fallback, navigation and bounded tabs\n");
+      "  [PASS] Plex sidebar order, fallback and pinning\n");
 }
 
 static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
@@ -2400,9 +1757,9 @@ static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
   if (strstr(url, "/library/sections/1/all?")) {
     payload =
         xml ? "<?xml version='1.0'?><MediaContainer totalSize='2'>"
-              "<Video ratingKey='42' title='Test' thumb='/thumb/42' "
+              "<Video ratingKey='42' type='movie' title='Test' thumb='/thumb/42' "
               "art='/art/42?a=1&amp;b=2'><Media><Part/></Media></Video>"
-              "<Directory ratingKey='43' title='Second'/></MediaContainer>"
+              "<Directory ratingKey='43' type='show' title='Second'/></MediaContainer>"
             : "{\"MediaContainer\":{\"totalSize\":2,\"Metadata\":["
               "{\"ratingKey\":\"42\",\"title\":\"Test\",\"thumb\":\"/thumb/"
               "42\","
@@ -2426,45 +1783,44 @@ static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
     if (cap < sizeof(jpeg_420))
       return MPX_ERR_BUFFER_TOO_SMALL;
     memcpy(out, jpeg_420, sizeof(jpeg_420));
-    *resp = (MpxHttpResponse){200, sizeof(jpeg_420)};
+    *resp = (MpxHttpResponse){.status_code = 200, .body_len = sizeof(jpeg_420)};
     return MPX_OK;
   } else {
-    *resp = (MpxHttpResponse){404, 0};
+    *resp = (MpxHttpResponse){.status_code = 404, .body_len = 0};
     return MPX_OK;
   }
   size_t len = strlen(payload);
   if (len > cap)
     return MPX_ERR_BUFFER_TOO_SMALL;
   memcpy(out, payload, len);
-  *resp = (MpxHttpResponse){200, len};
+  *resp = (MpxHttpResponse){.status_code = 200, .body_len = len};
   return MPX_OK;
 }
 
 static void run_artwork_tests(void) {
-  static MpxApp app;
-  MpxAppConfig cfg = {"test", "images", MPX_TIER_2, 1024 * 1024};
   for (int i = 0; i < 2; ++i) {
     bool xml = i != 0;
     MpxPlexClient client;
     MpxNetHal net = {.ctx = &xml, .http_request = artwork_http};
     uint8_t io[512], jpg[sizeof(jpeg_420)];
-    EXPECT(mpx_app_init(&app, &cfg, 0) == MPX_OK &&
-               mpx_plex_init(&client, net, (MpxStorageHal){0},
+    EXPECT(mpx_plex_init(&client, net, (MpxStorageHal){0},
                              "https://pms.test:32400", "images", io,
                              sizeof(io)) == MPX_OK,
            "artwork setup");
     strcpy(client.token, "test-token");
-    EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK, "%s catalog",
-           xml ? "XML" : "JSON");
-    MpxCatalogItem *items = app.shelves[0].items;
-    EXPECT(!app.shelves[1].item_count && !app.shelves[1].heading[0] &&
-               !app.shelves[1].section_key[0] && !app.shelves[1].pinned,
-           "unused shelf has no title, key or pin");
-    EXPECT(app.shelves[0].item_count == 2 &&
+    MpxCatalogItem items[4] = {0};
+    size_t count = 0;
+    uint32_t total = 0;
+    EXPECT(mpx_plex_fetch_rows(&client, MPX_SOURCE_SERVER,
+                               "/library/sections/1/all?type=1", MPX_ITEM_MOVIE,
+                               0, 4, items, 4, &count, &total) == MPX_OK,
+           "%s rows", xml ? "XML" : "JSON");
+    EXPECT(count == 2 && total == 2 &&
                !strcmp(items[0].thumb, "/thumb/42") &&
                !strcmp(items[0].art, "/art/42?a=1&b=2") && !items[1].thumb[0] &&
                !items[1].art[0],
-           "optional thumb and art");
+           "optional thumb and art (%s, %zu of %u)", xml ? "XML" : "JSON",
+           count, (unsigned)total);
     const char *path = xml ? "https://img.test/a b" : items[0].art;
     size_t len;
     EXPECT(mpx_plex_fetch_artwork(&client, path, 320, 180, jpg, sizeof(jpg),
@@ -2536,9 +1892,11 @@ static void run_fb_render_tests(void) {
          "fb upload accepts valid RGBA");
 
   MpxAppConfig cfg = {"fb-test", "fb-test-dev", MPX_TIER_4,
-                      UINT64_C(32) * 1024u * 1024u};
+                      UINT64_C(32) * 1024u * 1024u, MPX_PAD_XBOX};
   EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "fb app init");
   EXPECT(mpx_app_seed_demo(&app) == MPX_OK, "fb app seed demo");
+  const MpxInputState down = {.buttons_pressed = MPX_BTN_DOWN};
+  EXPECT(mpx_app_tick(&app, &down, 1016u) == MPX_OK, "fb go to the posters");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "fb render home list");
 
   MpxFbTarget target = {fb, 640u, 480u, 640u, MPX_FB_PIX_ARGB8888, true};
@@ -2565,14 +1923,14 @@ static void run_fb_render_tests(void) {
   EXPECT(magenta_hits > 1000u,
          "fb uploaded RGBA texture 101 painted into poster quad");
 
-  /* Video plane with live YUV420p decoder hook on Room screen */
+  /* Video plane with live YUV420p decoder hook in the player */
   MpxFbVideoHook vhook = {&vpat, test_pull_video};
   mpx_fb_renderer_set_video_hook(&renderer, vhook);
-  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_ROOM) == MPX_OK, "fb room screen");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "fb room drawlist");
+  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_PLAYER) == MPX_OK, "fb player");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "fb player drawlist");
   target.format = MPX_FB_PIX_PS2_ABGR8888;
   EXPECT(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
-         "fb render Room drawlist with PS2 CT32 format");
+         "fb render player drawlist with PS2 CT32 format");
   EXPECT(renderer.video_planes_rendered == 1u, "fb rendered 1 video plane");
 
   size_t teal_hits = 0u;
@@ -2664,176 +2022,6 @@ static void run_fb_render_tests(void) {
          "uploaded textures, cover+clip UVs, YUV420p VIDEO_PLANE, ARGB8/PS2 CT32)\n");
 }
 
-/* The sheet must hug its rows: every option drawn, whole, inside the safe area,
- * with the same inset below the last row as beside it. */
-static void expect_detail_sheet_hugs_rows(const MpxDrawList *list,
-                                          size_t options) {
-  const MpxDrawCmd *panel = NULL;
-  size_t rows = 0u;
-  int32_t inset = 0, last_bottom = 0;
-  for (size_t i = 0u; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *cmd = &list->cmds[i];
-    if (cmd->type != MPX_DRAW_ROUND_RECT_9SLICE)
-      continue;
-    if (cmd->layer == 24u) {
-      panel = cmd;
-    } else if (cmd->layer == 25u && panel != NULL) {
-      ++rows;
-      inset = cmd->rect.x - panel->rect.x;
-      EXPECT(rows == 1u || cmd->rect.y > last_bottom, "detail rows overlap");
-      last_bottom = cmd->rect.y + cmd->rect.h;
-    }
-  }
-  EXPECT(panel != NULL && rows == options, "tier %u drew %zu of %zu rows",
-         (unsigned)list->layout.tier, rows, options);
-  if (panel == NULL)
-    return;
-  const MpxRect safe = list->layout.safe_rect;
-  EXPECT(panel->rect.y >= safe.y &&
-             panel->rect.y + panel->rect.h <= safe.y + safe.h,
-         "tier %u sheet leaves the safe area", (unsigned)list->layout.tier);
-  EXPECT(panel->rect.y + panel->rect.h - last_bottom == inset,
-         "tier %u sheet bottom inset %d != side inset %d",
-         (unsigned)list->layout.tier,
-         (int)(panel->rect.y + panel->rect.h - last_bottom), (int)inset);
-}
-
-static void run_detail_watch_state_tests(void) {
-  MpxApp app;
-  MpxDrawList list;
-  MpxAppConfig cfg = {"gamecube", "gc-01", MPX_TIER_4,
-                      UINT64_C(24) * 1024u * 1024u};
-  EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "init detail watch test");
-  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK, "enter home");
-
-  MpxCatalogShelf *movies = &app.shelves[0];
-  movies->kind = MPX_MEDIA_MOVIE;
-  strcpy(movies->heading, "Movies");
-  strcpy(movies->section_key, "1");
-  movies->pinned = true;
-  movies->item_count = 1u;
-
-  MpxCatalogItem *it = &movies->items[0];
-  memset(it, 0, sizeof(*it));
-  it->kind = MPX_MEDIA_MOVIE;
-  it->duration_ms = 6000000u;
-  strcpy(it->title, "Solaris Drift");
-  strcpy(it->subtitle, "2026 \xC2\xB7 1h 40m");
-  strcpy(it->metadata, "2026 \xC2\xB7 1h 40m");
-  strcpy(it->rating_key, "101");
-
-  MpxInputState accept = {.buttons_pressed = MPX_BTN_ACCEPT};
-  MpxInputState down = {.buttons_pressed = MPX_BTN_DOWN};
-  MpxInputState back = {.buttons_pressed = MPX_BTN_BACK};
-
-  /* 1. Unwatched item with 0 progress -> only Mark Watched. */
-  it->watched = false;
-  it->view_offset_ms = 0u;
-  it->progress_pct = 0u;
-  EXPECT(mpx_app_tick(&app, &accept, 1016u) == MPX_OK &&
-             app.screen == MPX_SCREEN_DETAIL,
-         "open detail for unwatched item");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
-             mpx_drawlist_validate_safe_area(&list) == MPX_OK,
-         "render detail for unwatched item");
-  EXPECT(has_room_label(&list, "Mark Watched") &&
-             !has_room_label(&list, "Mark Unwatched"),
-         "unwatched 0-progress item shows only Mark Watched");
-  EXPECT(mpx_app_tick(&app, &back, 1032u) == MPX_OK &&
-             app.screen == MPX_SCREEN_HOME,
-         "return home from unwatched detail");
-
-  /* 2. Partially watched item (watched == false, view_offset_ms & progress > 0)
-   *    on a library shelf AND Continue Watching (max 7 detail options) ->
-   *    shows BOTH Mark Watched and Mark Unwatched, and invoking Mark Unwatched
-   *    emits MPX_HISTORY_UNWATCHED and clears progress via apply_history. */
-  it->watched = false;
-  it->view_offset_ms = 1800000u;
-  it->progress_pct = 30u;
-  strcpy(it->metadata, "2026 \xC2\xB7 1h 40m \xC2\xB7 1h 10m left");
-  MpxCatalogShelf *cont = &app.shelves[MPX_APP_CONTINUE_SHELF];
-  cont->kind = MPX_MEDIA_MOVIE;
-  strcpy(cont->heading, "Continue Watching");
-  cont->items[0] = *it;
-  cont->item_count = 1u;
-
-  EXPECT(mpx_app_tick(&app, &accept, 1048u) == MPX_OK &&
-             app.screen == MPX_SCREEN_DETAIL,
-         "open detail for partially watched item");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
-             mpx_drawlist_validate_safe_area(&list) == MPX_OK,
-         "render 7-option detail within Tier 4 CRT safe area");
-  EXPECT(has_room_label(&list, "Resume") &&
-             has_room_label(&list, "Start Watch Together") &&
-             has_room_label(&list, "Unpin Library") &&
-             has_room_label(&list, "Mark Watched") &&
-             has_room_label(&list, "Mark Unwatched") &&
-             has_room_label(&list, "Remove from Continue Watching") &&
-             has_room_label(&list, "Back to Library"),
-         "partially watched item renders all 7 detail options");
-  const MpxTier tiers[] = {MPX_TIER_1, MPX_TIER_2, MPX_TIER_3, MPX_TIER_4};
-  for (size_t i = 0u; i < sizeof(tiers) / sizeof(tiers[0]); ++i) {
-    app.tier = tiers[i];
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
-               mpx_drawlist_validate_safe_area(&list) == MPX_OK,
-           "render longest detail menu, tier %u", (unsigned)tiers[i]);
-    expect_detail_sheet_hugs_rows(&list, MPX_APP_DETAIL_OPTIONS);
-  }
-  /* Options: 0=Resume, 1=Room, 2=Unpin, 3=Mark Watched, 4=Mark Unwatched */
-  for (unsigned i = 0u; i < 4u; ++i)
-    EXPECT(mpx_app_tick(&app, &down, 1064u + i * 16u) == MPX_OK,
-           "navigate to Mark Unwatched");
-  EXPECT(mpx_app_tick(&app, &accept, 1140u) == MPX_OK &&
-             app.history_request == MPX_HISTORY_UNWATCHED,
-         "invoking Mark Unwatched on partial item emits MPX_HISTORY_UNWATCHED");
-  app.history_request = MPX_HISTORY_NONE;
-  mpx_app_apply_history(&app, it->rating_key, MPX_HISTORY_UNWATCHED);
-  EXPECT(!it->watched && it->view_offset_ms == 0u && it->progress_pct == 0u &&
-             strcmp(it->metadata, it->subtitle) == 0 && cont->item_count == 0u,
-         "apply_history(MPX_HISTORY_UNWATCHED) clears progress and Continue");
-  EXPECT(mpx_app_tick(&app, &back, 1156u) == MPX_OK &&
-             app.screen == MPX_SCREEN_HOME,
-         "return home from partial detail");
-
-  /* Clearing an episode drops only the remaining time, never the show title
-   * (its metadata is not its subtitle plus a suffix). */
-  strcpy(it->subtitle, "S01E02 \xC2\xB7 1h 40m");
-  strcpy(it->metadata,
-         "Night Kitchen \xC2\xB7 S01E02 \xC2\xB7 1h 10m left");
-  it->view_offset_ms = 1800000u;
-  mpx_app_apply_history(&app, it->rating_key, MPX_HISTORY_UNWATCHED);
-  EXPECT(strcmp(it->metadata, "Night Kitchen \xC2\xB7 S01E02") == 0 &&
-             it->view_offset_ms == 0u,
-         "episode metadata after unwatched: '%s'", it->metadata);
-
-  /* 3. Partially watched with progress_pct > 0 only (view_offset_ms == 0). */
-  it->watched = false;
-  it->view_offset_ms = 0u;
-  it->progress_pct = 20u;
-  EXPECT(mpx_app_tick(&app, &accept, 1172u) == MPX_OK &&
-             mpx_app_render(&app, &list, 16667u) == MPX_OK,
-         "render detail for progress_pct-only item");
-  EXPECT(has_room_label(&list, "Mark Watched") &&
-             has_room_label(&list, "Mark Unwatched"),
-         "progress_pct-only partial item offers both Mark Watched and Unwatched");
-  EXPECT(mpx_app_tick(&app, &back, 1188u) == MPX_OK,
-         "return home from progress_pct-only detail");
-
-  /* 4. Fully watched item -> only Mark Unwatched. */
-  it->watched = true;
-  it->view_offset_ms = 0u;
-  it->progress_pct = 0u;
-  EXPECT(mpx_app_tick(&app, &accept, 1204u) == MPX_OK &&
-             mpx_app_render(&app, &list, 16667u) == MPX_OK &&
-             mpx_drawlist_validate_safe_area(&list) == MPX_OK,
-         "render detail for fully watched item");
-  EXPECT(!has_room_label(&list, "Mark Watched") &&
-             has_room_label(&list, "Mark Unwatched"),
-         "fully watched item shows only Mark Unwatched");
-
-  printf("  [PASS] Detail menu watch-state options (unwatched, partial, watched)\n");
-}
-
 int main(int argc, char **argv) {
   const char *vectors_path =
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
@@ -2855,15 +2043,11 @@ int main(int argc, char **argv) {
   run_http_and_extractors_tests();
   run_hls_tests();
   run_atlas_tests();
-  run_past_the_end_test();
-  run_app_controller_tests();
-  run_detail_watch_state_tests();
-  run_live_mode_parity_sweep_tests();
+  run_live_parity_tests();
   run_jpeg_tests();
   run_sidebar_tests();
   run_artwork_tests();
   run_artwork_pool_tests();
-  run_tier4_nav_tests();
   run_fb_render_tests();
 
   free(raw);

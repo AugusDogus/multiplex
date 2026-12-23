@@ -305,12 +305,16 @@ static bool server_handle(int fd) {
       server_respond(fd, "200 OK", "image/svg+xml", "<svg/>", 6);
     } else {
       bool hero = strstr(req, "&url=%2Fart ") != NULL;
-      SERVER_CHECK(hero ? (strstr(req, "width=240&height=136&") ||
-                           strstr(req, "width=320&height=180&"))
-                        : (strstr(req, "&url=%2Fthumb ") &&
-                           (strstr(req, "width=96&height=144&") ||
-                            strstr(req, "width=128&height=192&"))),
-                   "PMS hero or poster dimensions");
+      unsigned w = 0u, h = 0u;
+      SERVER_CHECK(sscanf(strstr(req, "width="), "width=%u&height=%u&", &w,
+                          &h) == 2 &&
+                       (hero ? (w == 240u && h == 136u) ||
+                                   (w == 320u && h == 180u) ||
+                                   (w == 480u && h == 270u)
+                             : strstr(req, "&url=%2Fposter ") != NULL &&
+                                   w >= 64u && w <= 256u && h * 2u + 6u >= w * 3u &&
+                                   h * 2u <= w * 3u + 6u),
+                   "PMS backdrop or 2:3 poster dimensions");
       server_respond(fd, "200 OK", "image/jpeg", jpeg_420, sizeof(jpeg_420));
     }
   } else if (strstr(req, "GET /video/:/transcode/universal/decision?")) {
@@ -427,7 +431,7 @@ static void verify_real_net(const char *name, MpxPlatformHal *hal,
   char url[160];
 
   /* TLS is fail-closed until a hardware-proven TLS stack lands. */
-  MpxHttpResponse http_resp = {999u, 999u};
+  MpxHttpResponse http_resp = {999u, 999u, 999u};
   CHECK(hal->net.http_request(hal->net.ctx, "GET", "https://plex.tv/api/v2/pins",
                               NULL, NULL, 0u, resp_buf, sizeof(resp_buf),
                               &http_resp) == MPX_ERR_UNSUPPORTED,
@@ -439,7 +443,7 @@ static void verify_real_net(const char *name, MpxPlatformHal *hal,
 
   /* Real loopback HTTP. */
   snprintf(url, sizeof(url), "http://127.0.0.1:%u/identity", (unsigned)port);
-  http_resp = (MpxHttpResponse){0u, 0u};
+  http_resp = (MpxHttpResponse){0};
   CHECK(hal->net.http_request(hal->net.ctx, "GET", url, NULL, NULL, 0u,
                               resp_buf, sizeof(resp_buf) - 1u,
                               &http_resp) == MPX_OK,
@@ -461,36 +465,27 @@ static void verify_real_net(const char *name, MpxPlatformHal *hal,
         name);
   strcpy(plex.token, "fallback");
   strcpy(plex.machine_id, "0123456789abcdef0123456789abcdef01234567");
-  static MpxApp app;
-  CHECK(mpx_app_init(&app, NULL, 0) == MPX_OK, name);
-  app.screen = MPX_SCREEN_DETAIL;
-  app.detail_option_idx = 2;
-  MpxCatalogShelf *shelf = &app.shelves[0];
-  shelf->kind = MPX_MEDIA_TV;
-  strcpy(shelf->section_key, "4");
-  strcpy(shelf->heading, "Anime \"HD\" \\ 日本");
-  MpxInputState accept = {.buttons_pressed = MPX_BTN_ACCEPT};
-  CHECK(mpx_app_tick(&app, &accept, 1) == MPX_OK &&
-            mpx_plex_toggle_detail_pin(&plex, &app) == MPX_OK &&
-            shelf->pinned && app.screen == MPX_SCREEN_HOME,
-        name);
+  MpxPlexPinnedSource anime = {.provider_id = "com.plexapp.plugins.library",
+                               .directory_id = "4",
+                               .title = "Anime \"HD\" \\ 日本",
+                               .source_type = "show"};
+  strcpy(anime.machine_id, plex.machine_id);
+  CHECK(mpx_plex_toggle_pinned_source(&plex, &anime, true) == MPX_OK, name);
   MpxPlexPinnedSource pins[2] = {0};
   size_t count = 0;
   CHECK(mpx_plex_fetch_pinned_sources(&plex, pins, 2, &count) == MPX_OK &&
             count == 2 && !strcmp(pins[0].machine_id, "other") &&
             !strcmp(pins[1].machine_id, plex.machine_id) &&
-            !strcmp(pins[1].title, shelf->heading) &&
+            !strcmp(pins[1].title, anime.title) &&
             !strcmp(pins[1].source_type, "tv") &&
             !strcmp(pins[1].provider_id, "com.plexapp.plugins.library") &&
             !strcmp(pins[1].key, "source--tv--0123456789abcdef0123456789abcdef"
                                  "01234567--com.plexapp.plugins.library--4") &&
             !strcmp(pins[1].directory_id, "4"),
         name);
+  /* Asking for what is already so changes nothing on the account. */
   CHECK(mpx_plex_toggle_pinned_source(&plex, &pins[1], true) == MPX_OK, name);
-  app.screen = MPX_SCREEN_DETAIL;
-  CHECK(mpx_app_tick(&app, &accept, 2) == MPX_OK &&
-            mpx_plex_toggle_detail_pin(&plex, &app) == MPX_OK && !shelf->pinned,
-        name);
+  CHECK(mpx_plex_toggle_pinned_source(&plex, &anime, false) == MPX_OK, name);
   CHECK(mpx_plex_toggle_pinned_source(&plex, &pins[1], false) == MPX_OK, name);
   CHECK(mpx_plex_fetch_pinned_sources(&plex, pins, 2, &count) == MPX_OK &&
             count == 1 && !strcmp(pins[0].machine_id, "other"),
@@ -612,44 +607,56 @@ static void verify_artwork(MpxPlatformHal *hal, MpxApp *app, uint16_t port) {
   static MpxConsoleArtwork art;
   memset(&art, 0, sizeof(art));
   MpxPlexClient client;
-  uint8_t io[512];
+  static uint8_t io[65536]; /* Pictures arrive in the response buffer. */
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%u", (unsigned)port);
   CHECK(mpx_plex_init(&client, hal->net, hal->storage, base, "hal", io,
                       sizeof(io)) == MPX_OK,
         "artwork client");
   strcpy(client.token, "test-token");
-  app->shelves[0].item_count = 2;
-  MpxCatalogItem *items = app->shelves[0].items;
-  strcpy(items[0].art, "/art");
-  strcpy(items[0].thumb, "/thumb");
-  strcpy(items[1].thumb, "/missing");
+  /* Home with one shelf: a title with artwork, and one whose poster the
+   * server cannot make. */
+  MpxShelf *shelf = &app->home[0];
+  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                MPX_APP_SHELF_PAGE, MPX_SHAPE_POSTER, "Recently Added");
+  static const MpxCatalogItem rows[] = {
+      {.rating_key = "1", .title = "One", .art = "/art", .poster = "/poster"},
+      {.rating_key = "2", .title = "Two", .poster = "/missing"}};
+  mpx_list_put(&shelf->list, shelf->items, 0u, &rows[0]);
+  mpx_list_put(&shelf->list, shelf->items, 1u, &rows[1]);
+  shelf->list.total = 2u;
+  shelf->list.load = app->home_load = MPX_LOAD_READY;
+  app->home_count = 1u;
   CHECK(mpx_app_set_screen(app, MPX_SCREEN_HOME) == MPX_OK, "live home");
-  mpx_artwork_begin(&art, app);
-  mpx_artwork_step(&art, app, &client, &hal->gfx);
-  CHECK(items[0].backdrop_texture_id && !items[0].poster_texture_id,
-        "first frame loads only the hero");
-  mpx_artwork_step(&art, app, &client, &hal->gfx);
-  CHECK(items[0].poster_texture_id &&
-            items[0].poster_texture_id != items[0].backdrop_texture_id,
-        "second frame loads the poster");
-  mpx_artwork_step(&art, app, &client, &hal->gfx);
-  CHECK(!items[1].poster_texture_id && !art.pending && art.loaded == 2 &&
-            art.failed == 1,
-        "non-JPEG keeps the placeholder");
-  CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, items[0].backdrop_texture_id) ==
-            MPX_OK,
-        "hero uploaded");
-  CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, items[0].poster_texture_id) ==
-            MPX_OK,
-        "poster uploaded");
+
+  static MpxDrawList list;
+  static const char *const first[] = {"/poster", "/art", "/missing"};
+  static const unsigned want_loaded[] = {1u, 2u, 2u}, want_failed[] = {0u, 0u, 1u};
+  for (size_t i = 0; i < 3; ++i) {
+    CHECK(mpx_app_tick(app, NULL, app->now_ms + 16u) == MPX_OK &&
+              mpx_app_render(app, &list, 16667u) == MPX_OK,
+          "home asks for what it shows");
+    CHECK(app->want_count == 3u - i, "one request fewer each frame");
+    CHECK(!strcmp(app->wants[0].path, first[i]),
+          "the focused picture, then its backdrop, then the others");
+    mpx_artwork_step(&art, app, &client, &hal->gfx);
+    CHECK(art.loaded == want_loaded[i] && art.failed == want_failed[i],
+          "one picture per frame");
+  }
+  CHECK(mpx_app_render(app, &list, 16667u) == MPX_OK && app->want_count == 0u,
+        "a picture that failed is not asked for again");
+  for (uint32_t i = 0; i < 3u; ++i)
+    CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, MPX_APP_ART_FIRST_ID + i) ==
+              (i < 2u ? MPX_OK : MPX_ERR_NOT_FOUND),
+          "only pictures that loaded are uploaded");
+  mpx_app_art_reset(app);
 }
 
 static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
                                 MpxTier tier, uint16_t port) {
   static MpxApp app;
   static MpxDrawList home_list;
-  static MpxDrawList room_list;
+  static MpxDrawList player_list;
 
   CHECK(hal->gfx.begin_frame != NULL, name);
   CHECK(hal->gfx.submit_drawlist != NULL, name);
@@ -669,13 +676,14 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
 
   verify_real_hal_subsystems(name, hal, port);
 
-  MpxAppConfig cfg = {name, name, tier, UINT64_C(64) * 1024u * 1024u};
+  MpxAppConfig cfg = {name, name, tier, UINT64_C(64) * 1024u * 1024u,
+                      MPX_PAD_XBOX};
   CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, name);
   verify_artwork(hal, &app, port);
   CHECK(mpx_app_seed_demo(&app) == MPX_OK, name);
   CHECK(mpx_app_render(&app, &home_list, 16667u) == MPX_OK, name);
-  CHECK(mpx_app_set_screen(&app, MPX_SCREEN_ROOM) == MPX_OK, name);
-  CHECK(mpx_app_render(&app, &room_list, 16667u) == MPX_OK, name);
+  CHECK(mpx_app_set_screen(&app, MPX_SCREEN_PLAYER) == MPX_OK, name);
+  CHECK(mpx_app_render(&app, &player_list, 16667u) == MPX_OK, name);
 
   /* Frame 1: Home (exercises clip push/pop + shelf quads + textures) */
   MpxRect vp;
@@ -684,9 +692,9 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
   CHECK(hal->gfx.submit_drawlist(hal->gfx.ctx, &home_list) == MPX_OK, name);
   CHECK(hal->gfx.end_frame(hal->gfx.ctx) == MPX_OK, name);
 
-  /* Frame 2: Room (exercises video plane + frame counter reset on begin_frame) */
+  /* Frame 2: player (exercises video plane + frame counter reset on begin_frame) */
   CHECK(hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK, name);
-  CHECK(hal->gfx.submit_drawlist(hal->gfx.ctx, &room_list) == MPX_OK, name);
+  CHECK(hal->gfx.submit_drawlist(hal->gfx.ctx, &player_list) == MPX_OK, name);
   CHECK(hal->gfx.end_frame(hal->gfx.ctx) == MPX_OK, name);
 }
 
@@ -907,7 +915,7 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
   static MpxDrawList list;
   CHECK(mpx_dc_quads_init(&fresh, sheet) == MPX_OK, "dreamcast sheet");
   MpxAppConfig cfg = {"dreamcast", "dreamcast", MPX_TIER_4,
-                      MPX_DC_MAIN_RAM_BYTES};
+                      MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
   CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "dreamcast app");
   static const struct {
     const char *name;
@@ -915,7 +923,9 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
   } screens[] = {{"pin", MPX_SCREEN_PIN_AUTH},
                  {"home", MPX_SCREEN_HOME},
                  {"detail", MPX_SCREEN_DETAIL},
-                 {"room", MPX_SCREEN_ROOM}};
+                 {"search", MPX_SCREEN_SEARCH},
+                 {"room", MPX_SCREEN_ROOM},
+                 {"player", MPX_SCREEN_PLAYER}};
   for (size_t i = 0u; i < sizeof(screens) / sizeof(screens[0]); ++i) {
     MpxRect vp;
     if (i == 1u)
@@ -984,7 +994,7 @@ static MpxStatus auth_http(void *ctx, const char *method, const char *url,
   if (strlen(payload) > cap)
     return MPX_ERR_BUFFER_TOO_SMALL;
   memcpy(buf, payload, strlen(payload));
-  *resp = (MpxHttpResponse){200, strlen(payload)};
+  *resp = (MpxHttpResponse){.status_code = 200, .body_len = strlen(payload)};
   return MPX_OK;
 }
 
@@ -993,7 +1003,8 @@ static void verify_explicit_server(void) {
   static MpxSockNetContext net;
   MpxPlatformHal hal = {.media = {.ctx = &player},
                         .net = {.ctx = &net, .http_request = auth_http}};
-  MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u};
+  MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u,
+                      MPX_PAD_XBOX};
   MpxConsoleAppState *s = &mpx_console_state;
   const char *server = "http://pms.test";
   auth_url = "https://plex.tv";
@@ -1013,8 +1024,107 @@ static void verify_explicit_server(void) {
         "live PIN approval cannot supply a token to a cleartext server");
 }
 
+/* A server that is slow to open a title, and a viewer who thinks again. */
+typedef struct SlowOpen {
+  bool press_back, saw_spinner;
+  unsigned stops;
+} SlowOpen;
+static SlowOpen slow;
+
+static MpxStatus slow_input(void *ctx, MpxInputState *out) {
+  (void)ctx;
+  *out = (MpxInputState){.buttons_pressed = slow.press_back ? MPX_BTN_BACK : 0u};
+  return MPX_OK;
+}
+static MpxStatus slow_begin(void *ctx, MpxRect *vp) {
+  (void)ctx;
+  (void)vp;
+  return MPX_OK;
+}
+static MpxStatus slow_draw(void *ctx, const MpxDrawList *list) {
+  (void)ctx;
+  (void)list;
+  slow.saw_spinner = slow.saw_spinner || mpx_console_state.app.player_waiting;
+  return MPX_OK;
+}
+static MpxStatus slow_end(void *ctx) {
+  (void)ctx;
+  return MPX_OK;
+}
+static uint64_t slow_now(void *ctx) {
+  static uint64_t us;
+  (void)ctx;
+  return us += 50000u;
+}
+static MpxStatus slow_http(void *ctx, const char *method, const char *url,
+                           const char *headers, const uint8_t *body, size_t len,
+                           uint8_t *buf, size_t cap, MpxHttpResponse *resp) {
+  (void)method;
+  (void)headers;
+  (void)body;
+  (void)len;
+  (void)buf;
+  (void)cap;
+  *resp = (MpxHttpResponse){.status_code = 404u};
+  if (strstr(url, "/stop?") != NULL)
+    ++slow.stops;
+  if (strstr(url, "/decision?") == NULL)
+    return MPX_OK;
+  /* What the socket layer does while an answer is on its way. */
+  for (int i = 0; i < 4; ++i) {
+    MpxStatus st = mpx_console_idle(ctx);
+    if (st != MPX_OK)
+      return st;
+    slow.press_back = i == 2;
+  }
+  return MPX_ERR_TIMEOUT;
+}
+
+static void verify_opening_can_be_called_off(void) {
+  static MpxMediaPlayer player;
+  static uint8_t buf[4096];
+  MpxConsoleAppState *s = &mpx_console_state;
+  memset(s, 0, sizeof(*s));
+  MpxPlatformHal hal = {.net = {.ctx = s, .http_request = slow_http},
+                        .input = {.poll = slow_input},
+                        .gfx = {.begin_frame = slow_begin,
+                                .submit_drawlist = slow_draw,
+                                .end_frame = slow_end}};
+  CHECK(mpx_player_init(&player, hal.net, NULL, buf, sizeof(buf), &hal.media) ==
+            MPX_OK,
+        "slow player");
+  s->hal = &hal;
+  s->player = &player;
+  s->hooks.now_us = slow_now;
+  s->link = MPX_CONSOLE_LINK_ONLINE;
+  const MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u,
+                            MPX_PAD_XBOX};
+  CHECK(mpx_app_init(&s->app, &cfg, 0u) == MPX_OK &&
+            mpx_plex_init(&s->plex, hal.net, (MpxStorageHal){0},
+                          "http://pms.test", "console", s->plex_io,
+                          sizeof(s->plex_io)) == MPX_OK &&
+            mpx_app_set_screen(&s->app, MPX_SCREEN_HOME) == MPX_OK,
+        "slow runner");
+  strcpy(s->plex.token, "token");
+  const MpxCatalogItem item = {.type = MPX_ITEM_MOVIE,
+                               .kind = MPX_MEDIA_MOVIE,
+                               .duration_ms = 60000u,
+                               .rating_key = "1",
+                               .title = "One"};
+  mpx_app_play(&s->app, &item, 0u);
+  CHECK(s->app.screen == MPX_SCREEN_PLAYER && s->app.player_waiting,
+        "a chosen title waits for its picture");
+  mpx_console_update_media(s, &hal.media, 16u);
+  CHECK(slow.saw_spinner, "the interface keeps drawing while it opens");
+  CHECK(s->app.screen == MPX_SCREEN_HOME && s->app.message[0] == '\0' &&
+            player.state == MPX_PLAYER_IDLE && !s->app.player_waiting &&
+            slow.stops == 1u,
+        "Back returns at once, says nothing and stops the transcode");
+}
+
 int main(void) {
   verify_explicit_server();
+  verify_opening_can_be_called_off();
   MpxPlatformHal hal;
   LoopbackServer server;
 

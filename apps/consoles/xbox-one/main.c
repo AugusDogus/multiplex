@@ -140,7 +140,7 @@ int main(int argc, char **argv) {
   const char *plat = (model == MPX_XBOX_ONE_X) ? "xbox-one-x" : "xbox-one";
   const char *dev =
       (model == MPX_XBOX_ONE_X) ? "xbox-one-x-dx12-hdr10" : "xbox-one-dx12";
-  MpxAppConfig cfg = {plat, dev, g_x1.tier, g_x1.app_mem_budget_bytes};
+  MpxAppConfig cfg = {plat, dev, g_x1.tier, g_x1.app_mem_budget_bytes, MPX_PAD_XBOX};
 
   MpxConsoleAppState *s = &mpx_console_state;
   st = mpx_console_app_start(s, &g_hal, &g_x1.media_ctx, &g_x1.net_ctx, &cfg,

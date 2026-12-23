@@ -39,7 +39,7 @@ enum { MPX_SOCK_MESSAGE_MAX = 8192 };
  * Platforms without OS entropy supply random_bytes for WS nonces and masks.
  * resolve_ipv4 can replace the OS resolver (required for names on libbba). */
 typedef struct MpxSockNetContext {
-  uint32_t timeout_ms, ws_handle;
+  uint32_t timeout_ms, default_timeout_ms, ws_handle;
   const MpxTlsOps *tls_ops;
   MpxSockConnection ws;
   bool connected, fragmented;
@@ -52,6 +52,10 @@ typedef struct MpxSockNetContext {
 
 MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t timeout_ms,
                             MpxNetHal *out_net);
+/* Called about every frame while a request waits, so the interface keeps
+ * moving. It must not use the network. Anything but MPX_OK ends the request
+ * with MPX_ERR_CANCELLED. NULL removes it. */
+void mpx_sock_set_idle(MpxStatus (*hook)(void *ctx), void *ctx);
 void mpx_sock_net_shutdown(MpxSockNetContext *ctx);
 #if defined(__GAMECUBE__) || defined(__WII__)
 /* Call after mpx_sock_net_init. IP strings require 16 bytes each. */

@@ -1,0 +1,192 @@
+#include "mpx_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The Watch Together lobby: what will play, who is here, and Start for the
+ * host. Starting takes everyone in it to the player. */
+
+typedef enum LobbyAction { LOBBY_START, LOBBY_INVITE, LOBBY_LEAVE } LobbyAction;
+
+static size_t lobby_actions(const MpxApp *app, LobbyAction out[3]) {
+  size_t n = 0u;
+  /* A room that is already playing can be rejoined by anyone. */
+  if (app->playing.rating_key[0] != '\0' && app->room_linked &&
+      (app->room_host || !app->sync.paused))
+    out[n++] = LOBBY_START;
+  /* Plex lets only the host add people. */
+  if (app->room_host && app->room_linked)
+    out[n++] = LOBBY_INVITE;
+  out[n++] = LOBBY_LEAVE;
+  return n;
+}
+
+MpxPresence mpx_room_presence(const MpxApp *app) {
+  MpxPresence room = {0};
+  for (size_t i = 0u; i < app->seat_count && i < MPX_APP_ROOM_USERS; ++i) {
+    const MpxRoomSeat *seat = &app->seats[i];
+    if (!seat->participant.is_present)
+      continue;
+    ++room.present;
+    if (!seat->ready) {
+      ++room.waiting;
+      room.slow = seat;
+    }
+  }
+  return room;
+}
+
+static void start(MpxApp *app) {
+  uint64_t at = mpx_sync_projected_position_ms(&app->sync, app->now_ms);
+  if (app->player_dur_ms > 0u && at >= app->player_dur_ms)
+    at = 0u;
+  const bool playing = !app->sync.paused;
+  MpxSyncEvent evt = {.kind = playing && at > 0u ? MPX_SYNC_EVT_REMOTE_STATE
+                                                 : MPX_SYNC_EVT_LOCAL_PLAY,
+                      .now_ms = app->now_ms,
+                      .position_ms = at};
+  /* Joining what already plays claims nothing; starting does. */
+  if (evt.kind == MPX_SYNC_EVT_LOCAL_PLAY)
+    (void)mpx_sync_apply(&app->sync, &evt);
+  app->room_away = false;
+  mpx_app_play(app, &app->playing, (uint32_t)at);
+}
+
+void mpx_page_room_tick(MpxApp *app, uint32_t pressed) {
+  LobbyAction actions[3];
+  size_t n = lobby_actions(app, actions);
+  if (app->col >= n)
+    app->col = (uint8_t)(n - 1u);
+  if ((pressed & MPX_BTN_BACK) != 0u) {
+    mpx_app_leave_room(app);
+  } else if ((pressed & MPX_BTN_LEFT) != 0u) {
+    if (app->col > 0u)
+      --app->col;
+  } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
+    if (app->col + 1u < n)
+      ++app->col;
+  } else if ((pressed & (MPX_BTN_ACCEPT | MPX_BTN_PLAY_PAUSE)) != 0u) {
+    LobbyAction action =
+        (pressed & MPX_BTN_PLAY_PAUSE) != 0u ? actions[0] : actions[app->col];
+    if (action == LOBBY_START)
+      start(app);
+    else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u)
+      return;
+    else if (action == LOBBY_INVITE)
+      mpx_panel_open(app, MPX_PANEL_INVITE);
+    else
+      mpx_app_leave_room(app);
+  }
+}
+
+/* "Maya · Apple TV" is Maya. */
+static void first_name(const char *name, char *out, size_t cap) {
+  mpx_copy_text(out, cap, name);
+  char *sep = strstr(out, " \xC2\xB7 ");
+  if (sep != NULL)
+    *sep = '\0';
+}
+
+void mpx_page_room_render(MpxUi *ui) {
+  static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
+                                  {MPX_HINT_BACK, "Leave Room"}};
+  MpxApp *app = ui->app;
+  const MpxPresence room = mpx_room_presence(app);
+  mpx_ui_ambient(ui, true);
+  const int16_t line = mpx_ui_line(ui->font.body);
+  mpx_ui_text(ui, (MpxRect){ui->x, ui->top, ui->w, line}, "Watch Together",
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  mpx_ui_title_block(ui, app->playing.title[0] != '\0' ? &app->playing : NULL,
+                     (int16_t)((ui->top + line + 4) & ~1), ui->sd ? 1 : 3);
+
+  /* What the room is waiting for. */
+  char status[96];
+  if (!app->room_linked)
+    mpx_copy_text(status, sizeof(status), "Opening the room");
+  else if (!app->sync.paused)
+    mpx_copy_text(status, sizeof(status), "Playing now");
+  else if (!app->room_host)
+    snprintf(status, sizeof(status), "Waiting for %s to start",
+             app->room_host_name[0] != '\0' ? app->room_host_name : "the host");
+  else if (room.present < 2u)
+    mpx_copy_text(status, sizeof(status), "Invite someone, or start alone");
+  else
+    snprintf(status, sizeof(status), "%u here, %u ready", room.present,
+             room.present - room.waiting);
+  const int16_t y = (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
+  int16_t status_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
+  int16_t text_x = ui->x;
+  if (!app->room_linked) {
+    mpx_ui_spinner(ui,
+                   (MpxRect){ui->x, (int16_t)((status_y + 2) & ~1),
+                             ui->font.body, (int16_t)(ui->font.body & ~1)},
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8);
+    text_x = (int16_t)(ui->x + ui->font.body + 10);
+  }
+  mpx_ui_text(ui, (MpxRect){text_x, status_y, ui->copy_w, line}, status,
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+
+  static const char *const icons[] = {MPX_ICON_PLAY, MPX_ICON_INVITE,
+                                      MPX_ICON_LEAVE};
+  LobbyAction actions[3];
+  size_t n = lobby_actions(app, actions);
+  int16_t x = ui->x;
+  for (size_t i = 0u; i < n; ++i) {
+    const char *label = actions[i] == LOBBY_START
+                            ? (app->sync.paused && app->sync.position_ms == 0u
+                                   ? "Start"
+                                   : "Resume")
+                        : actions[i] == LOBBY_INVITE ? "Invite Friends"
+                                                     : "Leave Room";
+    x = (int16_t)(x + mpx_ui_px(ui, 16) +
+                  mpx_ui_button(ui, x, y, ui->action, icons[actions[i]], label,
+                                i == (app->col < n ? app->col : n - 1u),
+                                false));
+  }
+
+  /* Who is here, as the cast row of any other page. */
+  const MpxRect seat = mpx_ui_tile_size(ui, MPX_SHAPE_AVATAR);
+  const int16_t size = (int16_t)((seat.w * 3 / 4) & ~1);
+  const int16_t step = (int16_t)(size + ui->gap + (ui->sd ? 10 : 0));
+  mpx_ui_text(ui,
+              (MpxRect){ui->x, ui->shelf_y, ui->w, mpx_ui_line(ui->font.title)},
+              "In the Room", MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
+              MPX_ALIGN_LEFT);
+  int16_t seat_x = ui->x;
+  for (size_t i = 0u; i < app->seat_count && i < MPX_APP_ROOM_USERS; ++i) {
+    const MpxRoomSeat *person = &app->seats[i];
+    if (seat_x + size > ui->safe.x + ui->safe.w)
+      break;
+    char name[24];
+    first_name(person->display_name, name, sizeof(name));
+    const bool here = person->participant.is_present;
+    MpxRect r = {seat_x, ui->tile_y, size, size};
+    mpx_ui_avatar(ui, r, name);
+    if (here) {
+      const int16_t mark = (int16_t)(ui->font.body + 2);
+      mpx_ui_icon(ui,
+                  (MpxRect){(int16_t)(r.x + r.w - mark), r.y, mark,
+                            (int16_t)(mark & ~1)},
+                  person->ready ? MPX_ICON_CHECK_ON : MPX_ICON_MORE,
+                  person->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8
+                                : MPX_COLOR_WARNING_RGBA8);
+    }
+    int16_t text_y = (int16_t)((r.y + size + 8) & ~1);
+    const int16_t wide = (int16_t)(size + ui->gap);
+    const int16_t left = (int16_t)(r.x - ui->gap / 2);
+    mpx_ui_text(ui, (MpxRect){left < ui->x ? ui->x : left, text_y, wide, line},
+                name, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body,
+                MPX_ALIGN_CENTER);
+    mpx_ui_text(ui,
+                (MpxRect){left < ui->x ? ui->x : left,
+                          (int16_t)((text_y + line) & ~1), wide,
+                          mpx_ui_line(ui->font.caption)},
+                !here           ? "Invited"
+                : person->ready ? "Ready"
+                                : "Preparing",
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
+                MPX_ALIGN_CENTER);
+    seat_x = (int16_t)(seat_x + step);
+  }
+  mpx_ui_hints(ui, hints, 2u);
+}

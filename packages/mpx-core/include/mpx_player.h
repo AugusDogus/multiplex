@@ -58,7 +58,9 @@ typedef struct MpxMediaPlayer {
   uint64_t audio_frames_decoded, video_frames_decoded;
   bool has_audio_decoder;
   uint64_t position_ms, segments_fetched, bytes_downloaded;
-  uint64_t segment_start_ms, segment_end_ms, origin_ms;
+  /* origin_ms is where the playlist's zero lies in the title, and
+   * transcode_from_ms where the server began making segments. */
+  uint64_t segment_start_ms, segment_end_ms, origin_ms, transcode_from_ms;
   int32_t rate_milli;
   uint32_t fraction;
   bool has_net_buf, full_window;

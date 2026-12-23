@@ -10,45 +10,101 @@ extern "C" {
 #endif
 
 /* ============================================================================
- * Deterministic Zero-Malloc Console Application Controller (MpxApp)
- * Drives PIN Auth, Home (libraries + Continue Watching), Detail Sheet,
- * Media Player Transport (VOD / Live TV / Music / Photo), and Watch Together
- * Room (SyncPlay v1.6.4 + roster + pause / leave controls).
+ * Deterministic zero-malloc console interface (MpxApp), as designed in
+ * spec/design/tv.md. This header is the state. Input changes it in
+ * mpx_app_tick, mpx_loader.h fills it from Plex, and mpx_app_render draws it.
+ * Nothing here touches the network.
  * ============================================================================
  */
 
 enum {
-  MPX_APP_LIBRARY_COUNT = 5,
-  MPX_APP_CONTINUE_SHELF = MPX_APP_LIBRARY_COUNT,
-  MPX_APP_SHELF_COUNT = MPX_APP_LIBRARY_COUNT + 1,
-  MPX_APP_MAX_MARKERS = 8,
-  MPX_APP_MAX_ITEMS_PER_SHELF = 6,
-  MPX_APP_TITLE_MAX = 48,
+  MPX_APP_KEY_MAX = 32,
+  MPX_APP_TITLE_MAX = 64,
   MPX_APP_SUBTITLE_MAX = 48,
-  MPX_APP_META_MAX = 72,
+  MPX_APP_META_MAX = 96,
+  MPX_APP_SUMMARY_MAX = 208,
+  MPX_APP_PATH_MAX = 128,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_DETAIL_OPTIONS = 7
+  MPX_APP_QUERY_MAX = 48,
+  MPX_APP_MAX_MARKERS = 8,
+  MPX_APP_LIBRARIES = 16,
+  /* A list keeps a window of its rows: item i lives in slot i % capacity, so a
+   * page can arrive in any order and a library of any size costs the same. */
+  MPX_APP_SHELF_ITEMS = 18,
+  MPX_APP_SHELF_PAGE = 6,
+  MPX_APP_GRID_ITEMS = 48,
+  MPX_APP_GRID_PAGE = 12,
+  MPX_APP_HOME_SHELVES = 10,
+  MPX_APP_PAGE_SHELVES = 4,
+  MPX_APP_STACK_DEPTH = 8,
+  MPX_APP_LETTERS = 28,
+  MPX_APP_STREAMS = 24,
+  MPX_APP_CHANNELS = 96,
+  MPX_APP_GUIDE_ROWS = 12,
+  MPX_APP_GUIDE_PROGRAMS = 10,
+  MPX_APP_GUIDE_SPAN_S = 4 * 3600, /* Loaded from the window's left edge. */
+  MPX_APP_ROOMS = 6,
+  MPX_APP_ROOM_USERS = 8,
+  MPX_APP_PEOPLE = 24,
+  MPX_APP_PANEL_DEPTH = 4,
+  MPX_APP_ART_SLOTS = 40,
+  MPX_APP_ART_WANTS = 32,
+  MPX_APP_ART_FIRST_ID = 2000 /* Lower IDs belong to the offline catalog. */
 };
 
 typedef enum MpxScreen {
   MPX_SCREEN_PIN_AUTH = 0,
   MPX_SCREEN_HOME = 1,
-  MPX_SCREEN_DETAIL = 2,
+  MPX_SCREEN_DETAIL = 2, /* Movie, episode or show. */
   MPX_SCREEN_PLAYER = 3,
-  MPX_SCREEN_ROOM = 4
+  MPX_SCREEN_ROOM = 4, /* Watch Together lobby. */
+  MPX_SCREEN_LIBRARY = 5,
+  MPX_SCREEN_LIST = 6, /* A collection, playlist, category or whole hub. */
+  MPX_SCREEN_SEASON = 7,
+  MPX_SCREEN_SEARCH = 8,
+  MPX_SCREEN_GUIDE = 9,
+  MPX_SCREEN_LIBRARIES = 10
 } MpxScreen;
 
-typedef enum MpxHomeFocusZone {
-  MPX_HOME_FOCUS_HERO_PLAY = 0,
-  MPX_HOME_FOCUS_HERO_ROOM = 1,
-  MPX_HOME_FOCUS_SHELF = 2
-} MpxHomeFocusZone;
+/* Which symbols the platform prints on its buttons. */
+typedef enum MpxPad {
+  MPX_PAD_XBOX = 0,
+  MPX_PAD_PLAYSTATION,
+  MPX_PAD_SWITCH,
+  MPX_PAD_GAMECUBE,
+  MPX_PAD_WII,
+  MPX_PAD_DREAMCAST
+} MpxPad;
 
-typedef enum MpxRoomFocusZone {
-  MPX_ROOM_FOCUS_SYNC_PLAY = 0,
-  MPX_ROOM_FOCUS_LEAVE = 1
-} MpxRoomFocusZone;
+typedef enum MpxItemType {
+  MPX_ITEM_UNKNOWN = 0,
+  MPX_ITEM_MOVIE,
+  MPX_ITEM_SHOW,
+  MPX_ITEM_SEASON,
+  MPX_ITEM_EPISODE,
+  MPX_ITEM_CHANNEL,
+  MPX_ITEM_TRACK,
+  MPX_ITEM_COLLECTION,
+  MPX_ITEM_PLAYLIST,
+  MPX_ITEM_CATEGORY,
+  MPX_ITEM_PERSON,
+  MPX_ITEM_ROOM
+} MpxItemType;
+
+typedef enum MpxTileShape {
+  MPX_SHAPE_POSTER = 0,
+  MPX_SHAPE_STILL,
+  MPX_SHAPE_AVATAR,
+  MPX_SHAPE_CARD /* A name on a surface, for categories and libraries. */
+} MpxTileShape;
+
+typedef enum MpxLoad {
+  MPX_LOAD_IDLE = 0,
+  MPX_LOAD_WANTED,
+  MPX_LOAD_READY,
+  MPX_LOAD_FAILED
+} MpxLoad;
 
 typedef enum MpxHistoryAction {
   MPX_HISTORY_NONE,
@@ -62,33 +118,145 @@ typedef struct MpxMarker {
   uint32_t start_ms, end_ms;
 } MpxMarker;
 
+/* Artwork paths starting with '#' name a built-in texture ID. */
 typedef struct MpxCatalogItem {
+  uint32_t slot; /* Index in its list plus one; 0 is an empty slot. */
+  MpxItemType type;
   MpxMediaKind kind;
-  union {
-    uint32_t texture_id;
-    uint32_t poster_texture_id;
-  };
-  uint32_t backdrop_texture_id;
   uint32_t duration_ms, view_offset_ms;
+  uint32_t season, episode, leaf_count;
   uint8_t progress_pct;
   bool watched;
-  uint16_t channel_number;
+  char rating_key[MPX_APP_KEY_MAX];
+  char parent_key[16], show_key[16];
   char title[MPX_APP_TITLE_MAX];
-  char subtitle[MPX_APP_SUBTITLE_MAX];
-  char metadata[MPX_APP_META_MAX];
-  char rating_key[16];
-  char thumb[128];
-  char art[128];
+  char show_title[MPX_APP_SUBTITLE_MAX];
+  char subtitle[MPX_APP_SUBTITLE_MAX]; /* Second line under a tile. */
+  char metadata[MPX_APP_META_MAX];     /* Facts line of the title block. */
+  char summary[MPX_APP_SUMMARY_MAX];
+  char thumb[MPX_APP_PATH_MAX], poster[MPX_APP_PATH_MAX], art[MPX_APP_PATH_MAX];
 } MpxCatalogItem;
 
-typedef struct MpxCatalogShelf {
+typedef enum MpxListSource {
+  MPX_SOURCE_NONE = 0, /* Filled by the interface, never fetched. */
+  MPX_SOURCE_SERVER,
+  MPX_SOURCE_DISCOVER,  /* The account's watchlist. */
+  MPX_SOURCE_FIRST_HUB, /* Rows of the first hub in the answer. */
+  MPX_SOURCE_ON_NOW     /* The guide's current programs. */
+} MpxListSource;
+
+typedef struct MpxList {
+  char heading[MPX_APP_SUBTITLE_MAX];
+  char path[224]; /* Request path and query, without paging. */
+  MpxListSource source;
+  MpxItemType assume; /* For rows that do not name their type. */
+  MpxTileShape shape;
+  MpxLoad load;
+  bool numbered; /* Episodes of one season: a badge instead of captions. */
+  uint32_t total, focus;
+  uint16_t cap, page;
+  int32_t scroll_from, scroll_to; /* Pixels on a shelf, rows on a grid. */
+  uint64_t scroll_ms, retry_ms;
+} MpxList;
+
+typedef struct MpxShelf {
+  MpxList list;
+  MpxCatalogItem items[MPX_APP_SHELF_ITEMS];
+} MpxShelf;
+
+typedef struct MpxGrid {
+  MpxList list;
+  MpxCatalogItem items[MPX_APP_GRID_ITEMS];
+} MpxGrid;
+
+typedef struct MpxLibrary {
+  char key[16], title[32];
+  MpxItemType type; /* MOVIE or SHOW: what a grid of it lists. */
   MpxMediaKind kind;
-  char heading[32];
-  char section_key[16];
   bool pinned;
-  MpxCatalogItem items[MPX_APP_MAX_ITEMS_PER_SHELF];
-  size_t item_count;
-} MpxCatalogShelf;
+} MpxLibrary;
+
+typedef enum MpxLibraryTab {
+  MPX_TAB_RECOMMENDED = 0,
+  MPX_TAB_LIBRARY,
+  MPX_TAB_COLLECTIONS,
+  MPX_TAB_PLAYLISTS,
+  MPX_TAB_CATEGORIES,
+  MPX_TAB_COUNT
+} MpxLibraryTab;
+
+typedef struct MpxLetter {
+  char label[4];
+  uint32_t offset;
+} MpxLetter;
+
+typedef struct MpxStream {
+  enum { MPX_STREAM_AUDIO, MPX_STREAM_SUBTITLE } type;
+  uint32_t id;
+  bool selected;
+  char label[40];
+} MpxStream;
+
+/* What only an item's own metadata carries. */
+typedef struct MpxDetail {
+  MpxLoad load;
+  char ratings[48], director[56], picture[32];
+  char guid[72];
+  uint32_t part_id;
+  MpxStream streams[MPX_APP_STREAMS];
+  size_t stream_count;
+  enum {
+    MPX_WATCHLIST_UNKNOWN,
+    MPX_WATCHLIST_OFF,
+    MPX_WATCHLIST_ON
+  } watchlist;
+  bool watchlist_asked;
+} MpxDetail;
+
+typedef struct MpxChannel {
+  char key[64]; /* Guide key; it also tunes the channel. */
+  char title[32], number[10];
+} MpxChannel;
+
+typedef struct MpxProgram {
+  uint32_t begins_s, ends_s; /* Unix time. */
+  char title[48], episode[56];
+  char summary[160], art[MPX_APP_PATH_MAX];
+} MpxProgram;
+
+typedef struct MpxGuideRow {
+  uint16_t channel; /* Index plus one; 0 is empty. */
+  uint32_t window_s;
+  bool failed;
+  uint8_t count;
+  MpxProgram programs[MPX_APP_GUIDE_PROGRAMS];
+} MpxGuideRow;
+
+typedef struct MpxGuide {
+  MpxLoad load;
+  char dvr[16], epg[64], lineup[160];
+  MpxChannel channels[MPX_APP_CHANNELS];
+  uint16_t channel_count, focus;
+  uint32_t window_s; /* Left edge; whole half hours. */
+  uint32_t cursor_s; /* The focused time; its program has focus. */
+  MpxGuideRow rows[MPX_APP_GUIDE_ROWS];
+} MpxGuide;
+
+typedef struct MpxPlexRoomUser {
+  uint64_t plex_user_id;
+  char username[MPX_DEVICE_ID_MAX];
+  char display_name[24];
+} MpxPlexRoomUser;
+
+typedef struct MpxPlexRoom {
+  char code[MPX_APP_ROOM_CODE_MAX];
+  char title[128];
+  char source_uri[256];
+  char syncplay_url[256];
+  MpxPlexRoomUser users[MPX_APP_ROOM_USERS];
+  size_t user_count;
+  uint64_t created_by; /* 0 when the server does not say. */
+} MpxPlexRoom;
 
 typedef struct MpxRoomSeat {
   MpxParticipant participant;
@@ -96,58 +264,210 @@ typedef struct MpxRoomSeat {
   bool ready;
 } MpxRoomSeat;
 
+/* A row of a picker filled from the account: profile, server or friend. */
+typedef struct MpxPerson {
+  uint64_t id;
+  char key[64], name[40];
+  bool locked, chosen;
+} MpxPerson;
+
+typedef enum MpxPanelKind {
+  MPX_PANEL_NONE = 0,
+  MPX_PANEL_PROFILE,
+  MPX_PANEL_PROFILES,
+  MPX_PANEL_PROFILE_PIN,
+  MPX_PANEL_SERVERS,
+  MPX_PANEL_ITEM,
+  MPX_PANEL_SUMMARY,
+  MPX_PANEL_LIBRARY,
+  MPX_PANEL_SORT,
+  MPX_PANEL_FILTER,
+  MPX_PANEL_PLAYER,
+  MPX_PANEL_QUALITY,
+  MPX_PANEL_SUBTITLES,
+  MPX_PANEL_AUDIO,
+  MPX_PANEL_INVITE
+} MpxPanelKind;
+
+typedef struct MpxPanelLevel {
+  MpxPanelKind kind;
+  uint8_t focus, scroll;
+} MpxPanelLevel;
+
+/* Work the interface asks the loader for. The control that asked shows a
+ * spinner until it is done, and one is in flight at a time. */
+typedef enum MpxRequestKind {
+  MPX_REQUEST_NONE = 0,
+  MPX_REQUEST_HISTORY,
+  MPX_REQUEST_WATCHLIST,
+  MPX_REQUEST_PIN_LIBRARY,
+  MPX_REQUEST_PLAY, /* Find what a show or season would play, then play it. */
+  MPX_REQUEST_TUNE,
+  MPX_REQUEST_OPEN_WATCHLISTED,
+  MPX_REQUEST_ROOM,      /* Find or make the room for an item. */
+  MPX_REQUEST_ROOM_ITEM, /* Load the item of a listed room. */
+  MPX_REQUEST_STREAM,    /* Save an audio or subtitle choice. */
+  MPX_REQUEST_PROFILES,
+  MPX_REQUEST_SWITCH_PROFILE,
+  MPX_REQUEST_SERVERS,
+  MPX_REQUEST_SWITCH_SERVER,
+  MPX_REQUEST_FRIENDS,
+  MPX_REQUEST_INVITE,
+  MPX_REQUEST_SIGN_OUT
+} MpxRequestKind;
+
+typedef struct MpxRequest {
+  MpxRequestKind kind;
+  bool shown; /* The spinner has been on screen, so it may block now. */
+  MpxHistoryAction history;
+  bool on, in_room;
+  uint32_t index;
+  char key[64], pin[8];
+} MpxRequest;
+
+/* Where Back returns to, exactly. */
+typedef struct MpxPageRef {
+  MpxScreen screen;
+  uint8_t row, tab;
+  uint16_t library;
+  uint32_t col;
+  char list_path[224], list_heading[MPX_APP_SUBTITLE_MAX];
+  MpxItemType list_type;
+  MpxCatalogItem item;
+} MpxPageRef;
+
+typedef enum MpxHud {
+  MPX_HUD_HIDDEN = 0,
+  MPX_HUD_BAR,     /* The scrubber has focus. */
+  MPX_HUD_BUTTONS, /* Subtitles and settings. */
+  MPX_HUD_EPISODES
+} MpxHud;
+
+typedef struct MpxArtSlot {
+  uint32_t hash; /* 0 is empty. */
+  uint32_t rgb;  /* Average color, 0xRRGGBB00. */
+  uint64_t used_frame;
+  bool ready;
+} MpxArtSlot;
+
+typedef struct MpxArtWant {
+  uint32_t hash;
+  uint16_t w, h;
+  char path[MPX_APP_PATH_MAX];
+} MpxArtWant;
+
 typedef struct MpxAppConfig {
   const char *platform_name;
   const char *local_device_id;
   MpxTier tier;
   uint64_t mem_budget_bytes;
+  MpxPad pad;
 } MpxAppConfig;
 
 typedef struct MpxApp {
   char platform_name[MPX_PLATFORM_NAME_MAX];
   MpxTier tier;
-  MpxScreen screen;
-  MpxScreen prev_screen;
+  MpxPad pad;
+  MpxScreen screen, prev_screen;
   uint64_t now_ms;
-  uint64_t last_frame_ms;
+  /* Unix time at now_ms == 0, from the server's Date header; 0 is unknown. */
+  int64_t unix_origin_s;
+  int32_t utc_offset_min;
+  uint64_t repeat_ms; /* When a held direction moves again. */
 
-  /* PIN Auth state */
+  /* PIN sign-in */
   char pin_code[MPX_APP_PIN_CODE_MAX];
-  uint32_t pin_expires_sec;
-  uint8_t pin_focus_idx;
   bool authenticated;
+  char profile_name[32], server_name[40];
 
-  /* Libraries in sidebar order, then the optional Continue Watching shelf. */
-  MpxCatalogShelf shelves[MPX_APP_SHELF_COUNT];
-
-  /* Home D-pad focus graph + per-shelf focus memory */
-  MpxHomeFocusZone home_zone;
-  uint8_t active_shelf;
-  uint8_t shelf_focus_col[MPX_APP_SHELF_COUNT];
-  int16_t shelf_scroll_from[MPX_APP_SHELF_COUNT];
-  int16_t shelf_scroll_to[MPX_APP_SHELF_COUNT];
-  uint64_t shelf_scroll_start_ms[MPX_APP_SHELF_COUNT];
-
-  /* Item Detail Sheet state */
-  uint8_t detail_shelf;
-  uint8_t detail_col;
-  uint8_t detail_option_idx;
-  bool library_pin_requested;
-  MpxStatus library_pin_status;
-  MpxHistoryAction history_request, history_failed;
-
-  /* True ONLY when populated via mpx_app_seed_demo (offline fallback / visual oracle). */
+  /* True only after mpx_app_seed_demo: no server could be reached. */
   bool is_demo_mode;
 
-  /* Media Player Transport state (VOD, Live TV, Music, Photo) */
+  /* Page stack, menu and side panel */
+  MpxPageRef stack[MPX_APP_STACK_DEPTH];
+  uint8_t stack_depth;
+  bool menu_open;
+  uint8_t menu_focus;
+  MpxPanelLevel panel[MPX_APP_PANEL_DEPTH];
+  uint8_t panel_depth;
+  uint64_t panel_ms;
+  MpxCatalogItem panel_item;
+  uint16_t panel_library;
+  uint32_t panel_person;
+  char panel_pin[8];
+  MpxPerson people[MPX_APP_PEOPLE];
+  size_t people_count;
+  MpxRequest request;
+  char message[160]; /* What went wrong, until message_ms. */
+  uint64_t message_ms;
+
+  /* Focus inside the current page. row counts from the top; col is for rows
+   * that are not lists, such as buttons and chips. */
+  uint8_t row;
+  uint8_t col;
+  uint32_t restore_col; /* Focus of a shelf that is still being built. */
+
+  /* Libraries and Home */
+  MpxLibrary libraries[MPX_APP_LIBRARIES];
+  size_t library_count;
+  bool has_live_tv;
+  MpxLoad libraries_load, home_load;
+  MpxShelf home[MPX_APP_HOME_SHELVES];
+  size_t home_count;
+  uint8_t home_row;
+  uint64_t home_refresh_ms;
+  bool home_stale; /* Something was watched since Continue Watching loaded. */
+  MpxPlexRoom rooms[MPX_APP_ROOMS];
+  size_t room_total;
+
+  /* The open library, and the shelves of whichever page is showing. */
+  uint16_t library;
+  uint8_t tab;
+  uint8_t tab_mask; /* Tabs that have content; bit per MpxLibraryTab. */
+  MpxLoad tabs_load, letters_load;
+  uint8_t sort, filter;
+  MpxLetter letters[MPX_APP_LETTERS];
+  size_t letter_count;
+  MpxShelf shelves[MPX_APP_PAGE_SHELVES];
+  size_t shelf_count;
+  MpxLoad shelves_load;
+  MpxGrid grid;
+
+  /* Movie, episode, show and season pages */
+  MpxCatalogItem item;
+  MpxDetail detail;
+
+  /* Search */
+  char query[MPX_APP_QUERY_MAX];
+  uint8_t key_index;
+  uint64_t search_due_ms;
+
+  MpxGuide guide;
+
+  /* Artwork: the page asks while drawing, the runner uploads. */
+  MpxArtSlot art[MPX_APP_ART_SLOTS];
+  MpxArtWant wants[MPX_APP_ART_WANTS];
+  size_t want_count;
+  char ambient[MPX_APP_PATH_MAX], ambient_next[MPX_APP_PATH_MAX];
+  char ambient_last[MPX_APP_PATH_MAX];
+  uint64_t ambient_next_ms, ambient_ms;
+
+  /* Player: a copy of the title, so browsing data can change under it. */
+  MpxCatalogItem playing;
+  char stream_path[96]; /* A tuned live session; empty for library items. */
   MpxMediaKind player_kind;
-  uint8_t player_shelf;
-  uint8_t player_col;
-  uint64_t player_pos_ms;
-  uint64_t player_dur_ms;
-  bool player_paused;
-  bool player_in_room;
-  bool marker_seek;
+  uint64_t player_pos_ms, player_dur_ms;
+  bool player_paused, player_in_room, player_reopen;
+  bool player_waiting; /* For a picture: opening, or after a seek. */
+  bool player_seek; /* player_pos_ms was changed by the viewer this tick. */
+  /* Skips add up here and seek once, shortly after the last press. */
+  bool scrubbing;
+  uint64_t scrub_ms, scrub_due_ms;
+  MpxHud hud;
+  uint64_t hud_until_ms;
+  uint8_t quality;
+  bool burn_subtitles;
+  MpxShelf episodes; /* The playing episode's season. */
   enum {
     MPX_SCROBBLE_PENDING,
     MPX_SCROBBLE_FAILED,
@@ -157,61 +477,124 @@ typedef struct MpxApp {
   size_t marker_count;
   MpxHlsSegmentRing hls_ring;
 
-  /* Watch Together Room (SyncPlay v1.6.4) */
+  /* Watch Together (SyncPlay 1.6.4). in_room lasts from the lobby to the
+   * player and back until the viewer leaves. */
+  bool in_room, room_host;
+  bool room_away; /* Stepped back to the lobby while the room plays on. */
+  char room_host_name[24];
+  MpxPlexRoom room;
   char room_code[MPX_APP_ROOM_CODE_MAX];
   MpxSyncState sync;
   int32_t last_drift_ms;
-  bool sync_ok;
-  MpxRoomSeat seats[8];
-  size_t seat_count;
-  size_t local_seat_index;
-  MpxRoomFocusZone room_zone;
+  bool sync_ok, room_linked;
+  MpxRoomSeat seats[MPX_APP_ROOM_USERS];
+  size_t seat_count, local_seat_index;
 
-  /* Live Performance Telemetry */
   MpxPerfFrame perf;
 } MpxApp;
 
-/* Initializes MpxApp with clean, empty production state (PIN Auth screen). */
+/* Starts signed out and empty. */
 MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms);
 
-/*
- * Populates MpxApp with offline demo catalog and room seats.
- * Intended for host-sim visual oracle and offline UI tests, not production boot.
- */
+/* Fills in the offline catalog for host-sim and for a server that cannot be
+ * reached. Nothing in it can play. */
 MpxStatus mpx_app_seed_demo(MpxApp *app);
 
-/* Advances deterministic app state given input edges and current time. */
-MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input, uint64_t now_ms);
+MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
+                       uint64_t now_ms);
 
-/* Navigates directly to a screen (useful for host-sim / automation). */
+/* Goes straight to a page, keeping no way back except to Home. */
 MpxStatus mpx_app_set_screen(MpxApp *app, MpxScreen screen);
 
-/* Applies a remote SyncPlay state update into the Watch Together room. */
 MpxSyncOutcome mpx_app_apply_remote_sync(MpxApp *app, const MpxSyncEvent *evt);
 
-/* Emits a complete MpxDrawList for the current screen and updates MpxPerfFrame. */
 MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *out_list,
                          uint32_t frame_time_us);
-
-/* Serializes current live telemetry as `MPX_PERF {...}` single-line JSON. */
 MpxStatus mpx_app_format_perf_json(const MpxApp *app, char *out_buf,
                                    size_t out_cap, size_t *out_written);
 
-/* Returns the currently focused catalog item on Home. */
+/* The item the title block describes, or NULL while it is still loading. */
 const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app);
 
-/* Update duplicate catalog entries and repair focus after a successful write.
- */
+/* Applies a finished history change to every copy of the item on screen and
+ * keeps focus on the nearest neighbour when a row disappears. */
 void mpx_app_apply_history(MpxApp *app, const char *key,
                            MpxHistoryAction action);
 
-/* Cross-client formatting helpers (spec/conformance/parity.contract.json). */
+/* Where playback stopped, until the server's copy is read again. */
+void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms);
+
+/* Opens an item's page, or plays it if it has none. */
+void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item);
+/* Opens the library item a watchlist entry was found as. */
+void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item);
+/* Plays a library item now. from_ms UINT32_MAX resumes. */
+void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms);
+/* Opens the lobby for an item. The loader finds or makes its room. */
+void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
+                       const MpxPlexRoom *known);
+void mpx_app_leave_room(MpxApp *app);
+/* Finds the room again after its link was lost. */
+void mpx_app_rejoin_room(MpxApp *app);
+/* A finished title goes back to the page or lobby it was started from. */
+void mpx_app_stop_player(MpxApp *app);
+void mpx_app_say(MpxApp *app, const char *message);
+/* Unix time in seconds, or 0 when no server has said. */
+uint32_t mpx_app_unix_s(const MpxApp *app);
+
+/* Lists */
+void mpx_list_init(MpxList *list, MpxCatalogItem *items, uint16_t cap,
+                   uint16_t page, MpxTileShape shape, const char *heading);
+const MpxCatalogItem *mpx_list_at(const MpxList *list,
+                                  const MpxCatalogItem *items, uint32_t index);
+void mpx_list_put(MpxList *list, MpxCatalogItem *items, uint32_t index,
+                  const MpxCatalogItem *item);
+/* First index in [from, from + count) with no row loaded, or total. */
+uint32_t mpx_list_missing(const MpxList *list, const MpxCatalogItem *items,
+                          uint32_t from, uint32_t count);
+/* The rows a page shows, plus a little ahead. */
+void mpx_app_shelf_window(const MpxApp *app, const MpxList *list,
+                          uint32_t *from, uint32_t *count);
+void mpx_app_grid_window(const MpxApp *app, uint32_t *from, uint32_t *count);
+
+/* A channel's listings if they cover the guide's window, else NULL. */
+const MpxGuideRow *mpx_guide_row(const MpxApp *app, uint16_t channel);
+/* Channels the guide shows around the focused one. */
+enum { MPX_APP_GUIDE_SHOWN = 8 };
+
+/* Artwork slots. The texture ID is MPX_APP_ART_FIRST_ID plus the slot. */
+size_t mpx_app_art_slots(MpxTier tier);
+void mpx_app_art_reset(MpxApp *app);
+
+/* A side panel row, for the runner and tests. */
+size_t mpx_app_panel_labels(const MpxApp *app, const char **labels, size_t cap);
+
+/* Transcode limits of the chosen quality. */
+typedef struct MpxQuality {
+  const char *label;
+  uint32_t kbps;
+  uint16_t w, h;
+} MpxQuality;
+MpxQuality mpx_app_quality(const MpxApp *app);
+MpxQuality mpx_app_quality_at(MpxTier tier, size_t index);
+size_t mpx_app_quality_count(MpxTier tier);
+
+/* Cross-client formatting (spec/conformance/parity.contract.json). */
 size_t mpx_format_episode_code(uint32_t season, uint32_t episode, char *out,
                                size_t out_cap);
 size_t mpx_format_duration(uint64_t duration_ms, char *out, size_t out_cap);
 size_t mpx_format_remaining_time(uint64_t duration_ms, uint64_t view_offset_ms,
                                  char *out, size_t out_cap);
 size_t mpx_format_item_count(size_t count, char *out, size_t out_cap);
+/* "H:MM:SS", or "M:SS" under an hour. */
+size_t mpx_format_clock(uint64_t ms, char *out, size_t out_cap);
+/* "8:30 PM" at an offset from UTC. */
+size_t mpx_format_time(uint32_t unix_s, int32_t utc_offset_min, char *out,
+                       size_t out_cap);
+/* Copies, truncating between characters rather than inside one. */
+void mpx_copy_text(char *dst, size_t cap, const char *src);
+/* Appends " · segment" unless either side is empty. */
+void mpx_join_text(char *dst, size_t cap, const char *segment);
 
 #ifdef __cplusplus
 }

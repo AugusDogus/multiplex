@@ -22,7 +22,7 @@ static uint32_t g_ps3_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 #endif
 
 static MpxPlayerBuffer g_ps3_media_buf;
-static uint8_t g_ps3_textures[2u * 1024u * 1024u];
+static uint8_t g_ps3_textures[MPX_ART_POOL_FHD];
 
 #if defined(MPX_PS3_SDK)
 _Alignas(1048576) static uint8_t g_ps3_rsx_io[1048576];

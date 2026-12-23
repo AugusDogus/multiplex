@@ -1,11 +1,12 @@
 #!/usr/bin/env sh
-# Runs test-console-sync against @multiplex/emulate on an ephemeral loopback
+# Runs one group of test-console-sync against @multiplex/emulate on an ephemeral loopback
 # port, with a throwaway CA and 127.0.0.1 certificate for the TLS proxy.
 # The binary's proxy also injects a 401 on one stopped /:/timeline report to
 # cover PIN recovery while backing out of playback.
 set -eu
 
 BIN=$1
+GROUP=$2
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/mpx-console-sync.XXXXXX")
@@ -53,4 +54,4 @@ if [ -z "$PORT" ]; then
 fi
 echo "@multiplex/emulate on http://127.0.0.1:$PORT"
 
-"$BIN" "$PORT" "$TMP/ca.pem" "$TMP/server.pem" "$TMP/server.key"
+"$BIN" "$PORT" "$TMP/ca.pem" "$TMP/server.pem" "$TMP/server.key" "$GROUP"

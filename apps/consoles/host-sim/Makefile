@@ -4,6 +4,7 @@ endif
 CFLAGS = -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+include $(CORE_DIR)/sources.mk
 BUILD_DIR := $(CURDIR)/build
 OUT_DIR := $(CURDIR)/out
 
@@ -18,9 +19,8 @@ CORE_SRCS := \
 	$(CORE_DIR)/src/mpx_sock_hal.c \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
-	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_jpeg.c \
-	$(CORE_DIR)/src/mpx_app.c
+	$(MPX_APP_SRCS)
 
 # Host-only FFmpeg H.264 + AAC decoding for live playback verification.
 AV_CFLAGS := $(shell pkg-config --cflags libavcodec libavutil)
@@ -39,7 +39,8 @@ TLS_CFLAGS := -DMPX_ENABLE_TLS $(shell pkg-config --cflags mbedtls mbedx509 mbed
 TLS_LIBS := $(shell pkg-config --libs mbedtls mbedx509 mbedcrypto)
 endif
 
-HOST_SRCS := $(CURDIR)/main.c $(CURDIR)/avcodec_decode.c
+HOST_SRCS := $(addprefix $(CURDIR)/,main.c scenes.c live_tour.c sim_raster.c \
+	avcodec_decode.c)
 TARGET := $(BUILD_DIR)/mpx-host-sim
 
 # Permanent two-console HTTPS/WSS Watch Together test: console_app.h with the
@@ -47,10 +48,12 @@ TARGET := $(BUILD_DIR)/mpx-host-sim
 SYNC_TEST := $(BUILD_DIR)/test-console-sync
 SYNC_TEST_SRCS := $(CURDIR)/test_console_sync.c $(CURDIR)/../ps4/ps4_hal.c \
 	$(CURDIR)/../switch/switch_hal.c
+# Each group has its own emulator, so `make -j test` runs them side by side.
+SYNC_GROUPS := watch rooms recovery library
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer
 
-.PHONY: all run test clean
+.PHONY: all run test clean $(addprefix test-,$(SYNC_GROUPS))
 
 all: $(TARGET)
 
@@ -86,8 +89,9 @@ endif
 	$(CC) $(SANITIZE) $(SAN_OBJS) $(TLS_LIBS) $(shell pkg-config --libs openssl) \
 		-lm -o $@
 
-test: $(SYNC_TEST)
-	sh $(CURDIR)/test-console-sync.sh $(SYNC_TEST)
+test: $(addprefix test-,$(SYNC_GROUPS))
+$(addprefix test-,$(SYNC_GROUPS)): test-%: $(SYNC_TEST)
+	sh $(CURDIR)/test-console-sync.sh $(SYNC_TEST) $*
 
 run: $(TARGET)
 	@mkdir -p $(OUT_DIR)

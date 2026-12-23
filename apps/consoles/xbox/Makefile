@@ -7,6 +7,7 @@ LDFLAGS += -stack:1048576
 
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+include $(CORE_DIR)/sources.mk
 
 SRCS := \
 	$(CURDIR)/main.c \
@@ -21,9 +22,8 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_sock_hal.c \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
-	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_jpeg.c \
-	$(CORE_DIR)/src/mpx_app.c
+	$(MPX_APP_SRCS)
 
 # Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
 # MBEDTLS_CFLAGS / MBEDTLS_LIBS at an nxdk build of Mbed TLS (lld-link takes

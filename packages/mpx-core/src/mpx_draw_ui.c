@@ -1,0 +1,883 @@
+#include "mpx_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The frame every page shares: canvas, artwork, title block, tabs, tiles and
+ * shelves. Sizes come from the Frame and tier tokens, scaled by height. */
+
+static int16_t even(int32_t v) { return (int16_t)(v & ~1); }
+
+int16_t mpx_ui_px(const MpxUi *ui, int32_t reference) {
+  int32_t v = (reference * ui->vp.h + MPX_TIER2_LOGICAL_H / 2) /
+              (int32_t)MPX_TIER2_LOGICAL_H;
+  return ui->sd ? even(v) : (int16_t)v;
+}
+
+int16_t mpx_ui_line(uint8_t font_px) { return even(font_px * 5 / 4 + 1); }
+
+MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
+  MpxUi ui = {.app = app, .list = list};
+  ui.status = mpx_drawlist_reset(list, app->tier);
+  const MpxLayoutMetrics *m = &list->layout;
+  ui.vp = m->viewport;
+  ui.safe = m->safe_rect;
+  ui.sd = app->tier == MPX_TIER_4;
+  ui.glass = app->tier == MPX_TIER_2 || app->tier == MPX_TIER_1;
+  ui.font = ui.sd ? (MpxFont){MPX_TIER4_FONT_PX_CAPTION, MPX_TIER4_FONT_PX_BODY,
+                              MPX_TIER4_FONT_PX_TITLE, MPX_TIER4_FONT_PX_DISPLAY}
+            : app->tier == MPX_TIER_3
+                ? (MpxFont){MPX_TIER3_FONT_PX_CAPTION, MPX_TIER3_FONT_PX_BODY,
+                            MPX_TIER3_FONT_PX_TITLE, MPX_TIER3_FONT_PX_DISPLAY}
+                : (MpxFont){MPX_TIER2_FONT_PX_CAPTION, MPX_TIER2_FONT_PX_BODY,
+                            MPX_TIER2_FONT_PX_TITLE, MPX_TIER2_FONT_PX_DISPLAY};
+  ui.backdrop = MPX_COLOR_CANVAS_RGBA8;
+  ui.layer = 1u;
+  ui.gap = m->poster_gap;
+  ui.radius = mpx_ui_px(&ui, 2 * (int32_t)MPX_TILE_RADIUS_PX);
+  ui.stroke = m->min_stroke_px;
+  /* Even on 480i, so an outline never falls on a single scanline. */
+  ui.rim = ui.sd ? 4 : (int16_t)MPX_FOCUS_OUTLINE_WIDTH_PX + 1;
+  ui.lift = ui.sd ? 2
+                  : (int16_t)(m->poster_w *
+                              ((int32_t)MPX_FOCUS_SCALE_Q16 - MPX_Q16_ONE) /
+                              (2 * MPX_Q16_ONE));
+  ui.rail = mpx_ui_px(&ui, MPX_FRAME_RAIL_ITEM_PX);
+  ui.x = mpx_ui_px(&ui, MPX_FRAME_CONTENT_INSET_PX);
+  ui.rail_x = (int16_t)(ui.safe.x + (ui.x - ui.safe.x - ui.rail) / 2);
+  if (ui.rail_x < ui.safe.x)
+    ui.rail_x = ui.safe.x;
+  /* The lifted first tile must clear the rail. */
+  int16_t clear = (int16_t)(ui.rail_x + ui.rail + ui.rim + ui.lift + 2);
+  if (ui.x < clear)
+    ui.x = even(clear + 1);
+  ui.w = (int16_t)(ui.safe.x + ui.safe.w - ui.x);
+  ui.top = even(ui.safe.y + (ui.sd ? 0 : 6));
+  ui.tab_h = mpx_ui_px(&ui, MPX_FRAME_TAB_HEIGHT_PX);
+  if (ui.tab_h < ui.font.body + 8)
+    ui.tab_h = even(ui.font.body + 8);
+  ui.title_y = even(ui.top + ui.tab_h + mpx_ui_px(&ui, 28));
+  ui.shelf_y = even(mpx_ui_px(&ui, MPX_FRAME_SHELF_TOP_PX));
+  ui.tile_y = even(ui.shelf_y + mpx_ui_line(ui.font.title) + ui.rim + ui.lift +
+                   (ui.sd ? 0 : mpx_ui_px(&ui, 6)));
+  if (ui.sd) {
+    /* Four more lines between the header's descenders and the focus outline,
+     * so no single dark line is left between them. */
+    ui.shelf_y = even(ui.shelf_y - 4);
+  }
+  /* Tall enough for descenders, which the safe area would cut. */
+  ui.hint_h = even(ui.font.caption + (ui.sd ? 4 : 8));
+  ui.hint_y = even(ui.safe.y + ui.safe.h - ui.hint_h);
+  ui.copy_w = mpx_ui_px(&ui, MPX_FRAME_COPY_MAX_WIDTH_PX);
+  ui.action = mpx_ui_px(&ui, MPX_FRAME_ACTION_BUTTON_PX);
+  ui.menu_row = mpx_ui_px(&ui, MPX_FRAME_MENU_ITEM_HEIGHT_PX);
+  ui.menu_w = mpx_ui_px(&ui, MPX_FRAME_MENU_WIDTH_PX);
+  ui.panel_w = mpx_ui_px(&ui, MPX_FRAME_PANEL_WIDTH_PX);
+  if (ui.sd) {
+    /* Text does not shrink with the picture on a CRT, so what holds it grows. */
+    ui.action = even(ui.font.body + 14);
+    ui.menu_row = even(ui.font.body + 12);
+    ui.menu_w = even(ui.vp.w * 2 / 5);
+    ui.panel_w = even(ui.vp.w * 9 / 16);
+    ui.copy_w = even(ui.vp.w * 11 / 16);
+  }
+  return ui;
+}
+
+MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape) {
+  const MpxLayoutMetrics *m = &ui->list->layout;
+  int16_t w;
+  switch (shape) {
+  case MPX_SHAPE_STILL:
+    w = mpx_ui_px(ui, MPX_FRAME_STILL_WIDTH_PX);
+    return (MpxRect){0, 0, w,
+                     even(w * (int32_t)MPX_TILE_STILL_ASPECT_H /
+                          (int32_t)MPX_TILE_STILL_ASPECT_W)};
+  case MPX_SHAPE_AVATAR:
+    w = mpx_ui_px(ui, MPX_FRAME_AVATAR_PX);
+    return (MpxRect){0, 0, w, w};
+  case MPX_SHAPE_CARD:
+    w = (int16_t)((ui->w - 2 * m->poster_gap) / 3);
+    return (MpxRect){0, 0, w, even(w * 3 / 10)};
+  case MPX_SHAPE_POSTER:
+  default:
+    return (MpxRect){0, 0, m->poster_w, m->poster_h};
+  }
+}
+
+/* ---- Primitives ---------------------------------------------------------- */
+
+static void keep(MpxUi *ui, MpxStatus st) {
+  if (ui->status == MPX_OK)
+    ui->status = st;
+}
+
+MpxColor mpx_ui_alpha(MpxColor color, uint8_t alpha) {
+  return (color & UINT32_C(0xFFFFFF00)) | alpha;
+}
+
+MpxColor mpx_ui_mix(MpxColor from, MpxColor to, uint32_t t_q16) {
+  if (t_q16 > (uint32_t)MPX_Q16_ONE)
+    t_q16 = (uint32_t)MPX_Q16_ONE;
+  MpxColor out = 0u;
+  for (int shift = 0; shift < 32; shift += 8) {
+    int32_t a = (int32_t)((from >> shift) & 0xFFu);
+    int32_t b = (int32_t)((to >> shift) & 0xFFu);
+    out |= (uint32_t)mpx_lerp_i32_q16(a, b, (mpx_q16_t)t_q16) << shift;
+  }
+  return out;
+}
+
+MpxColor mpx_ui_surface(const MpxUi *ui, MpxColor opaque, uint8_t glass_alpha) {
+  /* Lifted by the artwork's tint, so a surface stands out from the tinted
+   * canvas as much as it does from the plain one. */
+  MpxColor lifted = 0u;
+  for (int shift = 8; shift < 32; shift += 8) {
+    uint32_t v = (opaque >> shift & 0xFFu) + (ui->backdrop >> shift & 0xFFu) -
+                 (MPX_COLOR_CANVAS_RGBA8 >> shift & 0xFFu);
+    lifted |= (v > 0xFFu ? 0xFFu : v) << shift;
+  }
+  return lifted | (ui->glass ? glass_alpha : 0xFFu);
+}
+
+void mpx_ui_fill(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius) {
+  if (ui->status == MPX_OK && r.w > 0 && r.h > 0)
+    keep(ui, mpx_draw_round_rect(ui->list, r, color, color, 0u,
+                                 (uint16_t)radius, 4u, ui->layer));
+}
+
+void mpx_ui_stroke(MpxUi *ui, MpxRect r, MpxColor color, int16_t width,
+                   int16_t radius) {
+  if (ui->status == MPX_OK && r.w > 0 && r.h > 0)
+    keep(ui, mpx_draw_round_rect(ui->list, r, 0u, color, (uint8_t)width,
+                                 (uint16_t)radius, 4u, ui->layer));
+}
+
+void mpx_ui_fade(MpxUi *ui, MpxRect r, MpxColor tl, MpxColor tr, MpxColor bl,
+                 MpxColor br) {
+  if (ui->status == MPX_OK && r.w > 0 && r.h > 0)
+    keep(ui, mpx_draw_gradient_quad(ui->list, r, tl, tr, bl, br, 0u,
+                                    MPX_CORNER_ALL, MPX_DRAW_FLAG_FULL_BLEED,
+                                    ui->layer));
+}
+
+int16_t mpx_ui_width(const MpxUi *ui, const char *text, uint8_t font_px) {
+  return (int16_t)(mpx_measure_text_px(ui->app->tier, text, font_px) + 2);
+}
+
+void mpx_ui_text(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                 uint8_t font_px, MpxTextAlign align) {
+  if (ui->status == MPX_OK && text != NULL && r.w > 0 && r.h > 0)
+    keep(ui, mpx_draw_glyph_run_ellipsized(ui->list, r, text, color, font_px,
+                                           align, ui->layer));
+}
+
+int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                         uint8_t font_px, int lines) {
+  const int16_t h = mpx_ui_line(font_px);
+  int16_t y = r.y;
+  while (text != NULL && *text != '\0' && lines-- > 0) {
+    char line[MPX_TEXT_LINE_MAX];
+    size_t end = 0u, n = 0u;
+    if (lines == 0) {
+      mpx_copy_text(line, sizeof(line), text);
+    } else {
+      /* Take words while they fit; a single long word is ellipsized. */
+      while (text[n] != '\0') {
+        size_t word = n + strspn(text + n, " \n");
+        word += strcspn(text + word, " \n");
+        if (word >= sizeof(line))
+          break;
+        memcpy(line, text, word);
+        line[word] = '\0';
+        if (end > 0u && mpx_ui_width(ui, line, font_px) > r.w)
+          break;
+        end = n = word;
+      }
+      line[end] = '\0';
+      text += end;
+      text += strspn(text, " \n");
+    }
+    mpx_ui_text(ui, (MpxRect){r.x, y, r.w, h}, line, color, font_px,
+                MPX_ALIGN_LEFT);
+    y = (int16_t)(y + h);
+  }
+  return (int16_t)(y - r.y);
+}
+
+void mpx_ui_icon(MpxUi *ui, MpxRect r, const char *icon, MpxColor color) {
+  /* Never ellipsized: an icon a pixel too wide is still that icon. */
+  if (ui->status == MPX_OK && r.w > 0 && r.h > 0)
+    keep(ui, mpx_draw_glyph_run(ui->list, r, icon, color, ui->font.body,
+                                MPX_ALIGN_CENTER, ui->layer));
+}
+
+void mpx_ui_spinner(MpxUi *ui, MpxRect r, MpxColor color) {
+  /* Eight dots around a circle, in Q8; the lit one leads a fading tail. */
+  static const int16_t ring[8][2] = {{0, -256},  {181, -181}, {256, 0},
+                                     {181, 181}, {0, 256},    {-181, 181},
+                                     {-256, 0},  {-181, -181}};
+  enum { DOTS = 8, TURN_MS = 5 * MPX_MOTION_LIFT_MS };
+  int16_t size = r.w < r.h ? r.w : r.h;
+  int16_t dot = even(size / 6 < 4 ? 4 : size / 6);
+  int16_t radius = (int16_t)((size - dot) / 2);
+  unsigned lit =
+      (unsigned)(ui->app->now_ms * DOTS / TURN_MS % (unsigned)DOTS);
+  for (unsigned i = 0u; i < DOTS; ++i) {
+    unsigned age = (lit + DOTS - i) % DOTS;
+    MpxRect d = {
+        (int16_t)(r.x + (r.w - dot) / 2 + ring[i][0] * radius / 256),
+        even(r.y + (r.h - dot) / 2 + ring[i][1] * radius / 256), dot, dot};
+    /* Square on SD, where a round dot of four lines would flicker. */
+    mpx_ui_fill(ui, d, mpx_ui_alpha(color, (uint8_t)(255u - age * 28u)),
+                ui->sd ? 0 : (int16_t)(dot / 2));
+  }
+}
+
+void mpx_ui_progress(MpxUi *ui, MpxRect track, uint32_t done, uint32_t total) {
+  if (total == 0u)
+    return;
+  int16_t radius = (int16_t)(track.h / 2);
+  mpx_ui_fill(ui, track, mpx_ui_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, 0x50u),
+              radius);
+  uint64_t at = done > total ? total : done;
+  track.w = (int16_t)((uint64_t)track.w * at / total);
+  if (at > 0u && track.w < track.h)
+    track.w = track.h;
+  mpx_ui_fill(ui, track, MPX_COLOR_ACCENT_RGBA8, radius);
+}
+
+/* ---- Artwork ------------------------------------------------------------- */
+
+static uint32_t hash_path(const char *path, int16_t w, int16_t h) {
+  uint32_t hash = UINT32_C(2166136261);
+  for (const char *p = path; *p != '\0'; ++p)
+    hash = (hash ^ (uint8_t)*p) * UINT32_C(16777619);
+  hash = (hash ^ (uint32_t)w) * UINT32_C(16777619);
+  hash = (hash ^ (uint32_t)h) * UINT32_C(16777619);
+  return hash != 0u ? hash : 1u;
+}
+
+/* The slot holding this artwork. Asks for it when there is none. */
+static const MpxArtSlot *find_art(MpxUi *ui, const char *path, int16_t w,
+                                  int16_t h, uint32_t *id) {
+  MpxApp *app = ui->app;
+  uint32_t hash = hash_path(path, w, h);
+  for (size_t i = 0u; i < mpx_app_art_slots(app->tier); ++i) {
+    MpxArtSlot *slot = &app->art[i];
+    if (slot->hash != hash)
+      continue;
+    slot->used_frame = app->perf.frame_index;
+    *id = MPX_APP_ART_FIRST_ID + (uint32_t)i;
+    return slot;
+  }
+  for (size_t i = 0u; i < app->want_count; ++i)
+    if (app->wants[i].hash == hash)
+      return NULL;
+  if (app->want_count < MPX_APP_ART_WANTS) {
+    MpxArtWant *want = &app->wants[app->want_count++];
+    want->hash = hash;
+    want->w = (uint16_t)w;
+    want->h = (uint16_t)h;
+    mpx_copy_text(want->path, sizeof(want->path), path);
+  }
+  return NULL;
+}
+
+static uint32_t art_id(MpxUi *ui, const char *path, int16_t w, int16_t h,
+                       uint32_t *rgb) {
+  if (path == NULL || path[0] == '\0')
+    return 0u;
+  uint32_t id = 0u;
+  if (path[0] == '#') {
+    for (const char *p = path + 1; *p >= '0' && *p <= '9'; ++p)
+      id = id * 10u + (uint32_t)(*p - '0');
+    return id;
+  }
+  const MpxArtSlot *slot = find_art(ui, path, w, h, &id);
+  if (slot == NULL || !slot->ready)
+    return 0u;
+  if (rgb != NULL)
+    *rgb = slot->rgb;
+  return id;
+}
+
+/* ask is the size to fetch: the same for a tile at rest and lifted. */
+static bool image(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
+                  MpxRect ask) {
+  uint32_t id = art_id(ui, path, ask.w, ask.h, NULL);
+  if (ui->status != MPX_OK)
+    return false;
+  if (id != 0u) {
+    keep(ui, mpx_draw_texture_quad_rounded(ui->list, r, id,
+                                           MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                                           (uint16_t)radius, ui->layer));
+    return true;
+  }
+  keep(ui, mpx_draw_gradient_quad(
+               ui->list, r, MPX_COLOR_SURFACE3_RGBA8, MPX_COLOR_SURFACE2_RGBA8,
+               MPX_COLOR_SURFACE2_RGBA8, MPX_COLOR_SURFACE1_RGBA8,
+               (uint16_t)radius, MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE,
+               ui->layer));
+  return false;
+}
+
+bool mpx_ui_image(MpxUi *ui, MpxRect r, const char *path, int16_t radius) {
+  return image(ui, r, path, radius, r);
+}
+
+/* The artwork's color, dark enough that every text color keeps its contrast. */
+static MpxColor dim(uint32_t rgb) {
+  enum { BRIGHTEST = 0x78 };
+  uint32_t r = rgb >> 24, g = rgb >> 16 & 0xFFu, b = rgb >> 8 & 0xFFu;
+  uint32_t top = r > g ? r : g;
+  top = top > b ? top : b;
+  if (top > BRIGHTEST) {
+    r = r * BRIGHTEST / top;
+    g = g * BRIGHTEST / top;
+    b = b * BRIGHTEST / top;
+  }
+  return r << 24 | g << 16 | b << 8 | 0xFFu;
+}
+
+MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int16_t y) {
+  return mpx_ui_mix(ui->backdrop, MPX_COLOR_CANVAS_RGBA8,
+                    (uint32_t)(y < 0 ? 0 : y) * MPX_Q16_ONE /
+                        (uint32_t)ui->vp.h);
+}
+
+void mpx_ui_ambient(MpxUi *ui, bool picture) {
+  MpxApp *app = ui->app;
+  const uint8_t layer = ui->layer;
+  ui->layer = 0u;
+  /* The picture is 16:9 against the top right corner. */
+  const int16_t h = even(
+      (int32_t)(((int64_t)ui->vp.h * MPX_HERO_HEIGHT_VH_Q16 / 100) >> 16));
+  const int16_t w = even(h * (int32_t)MPX_HERO_BACKDROP_ASPECT_W /
+                         (int32_t)MPX_HERO_BACKDROP_ASPECT_H);
+  const int16_t ask_w = ui->sd ? 240 : ui->glass ? 480 : 320;
+  const int16_t ask_h = ui->sd ? 136 : ui->glass ? 270 : 180;
+  uint32_t rgb = 0u, last_rgb = 0u;
+  uint32_t id = art_id(ui, app->ambient, ask_w, ask_h, &rgb);
+  uint32_t last =
+      ui->glass ? art_id(ui, app->ambient_last, ask_w, ask_h, &last_rgb) : 0u;
+  uint32_t t = (uint32_t)MPX_Q16_ONE;
+  if (ui->glass && app->now_ms - app->ambient_ms < MPX_MOTION_SHEET_MS)
+    t = (uint32_t)((app->now_ms - app->ambient_ms) * MPX_Q16_ONE /
+                   MPX_MOTION_SHEET_MS);
+  if (rgb != 0u)
+    ui->backdrop = mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, dim(rgb),
+                              MPX_FRAME_AMBIENT_TINT_Q16);
+  if (last_rgb != 0u && t < (uint32_t)MPX_Q16_ONE)
+    ui->backdrop = mpx_ui_mix(mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, dim(last_rgb),
+                                         MPX_FRAME_AMBIENT_TINT_Q16),
+                              ui->backdrop, t);
+  const MpxColor back = ui->backdrop, clear = mpx_ui_alpha(back, 0u);
+  mpx_ui_fade(ui, ui->vp, back, back, MPX_COLOR_CANVAS_RGBA8,
+              MPX_COLOR_CANVAS_RGBA8);
+  if (!picture || (id == 0u && last == 0u)) {
+    ui->layer = layer;
+    return;
+  }
+  const MpxRect art = {(int16_t)(ui->vp.w - w), 0, w, h};
+  if (last != 0u && t < (uint32_t)MPX_Q16_ONE && ui->status == MPX_OK)
+    keep(ui, mpx_draw_texture_quad_full_bleed(
+                 ui->list, art, last, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->layer));
+  if (id != 0u && ui->status == MPX_OK)
+    keep(ui,
+         mpx_draw_texture_quad_full_bleed(
+             ui->list, art, id,
+             mpx_ui_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, (uint8_t)(t * 255u >> 16)),
+             ui->layer));
+  /* Fade into the canvas on the left and below. The canvas darkens downward,
+   * so the fades use its color where they end. */
+  const MpxColor low = mpx_ui_backdrop_at(ui, h);
+  /* Behind the copy the shade never drops below what keeps secondary text at
+   * 4.5:1 over a pure white picture. Past it, the picture opens up. */
+  enum { COPY_SHADE = 0xBC };
+  const int16_t copy_end = (int16_t)(ui->x + ui->copy_w);
+  MpxRect left = {(int16_t)(art.x - 2), 0, (int16_t)(copy_end - art.x + 2), h};
+  mpx_ui_fade(ui, left, back, mpx_ui_alpha(back, COPY_SHADE), low,
+              mpx_ui_alpha(low, COPY_SHADE));
+  MpxRect open = {copy_end, 0, (int16_t)((ui->vp.w - copy_end) * 3 / 4), h};
+  mpx_ui_fade(ui, open, mpx_ui_alpha(back, COPY_SHADE), clear,
+              mpx_ui_alpha(low, COPY_SHADE), mpx_ui_alpha(low, 0u));
+  MpxRect below = {(int16_t)(art.x - 2), even(h * 2 / 5), (int16_t)(w + 2),
+                   (int16_t)(h - even(h * 2 / 5) + 2)};
+  mpx_ui_fade(ui, below, mpx_ui_alpha(low, 0u), mpx_ui_alpha(low, 0u), low, low);
+  /* Keep the whole picture behind text and tiles, not competing with them. */
+  mpx_ui_fade(ui, art, mpx_ui_alpha(back, 0x60u), mpx_ui_alpha(back, 0x28u),
+              mpx_ui_alpha(low, 0x60u), mpx_ui_alpha(low, 0x28u));
+  ui->layer = layer;
+}
+
+/* ---- Page parts ---------------------------------------------------------- */
+
+int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
+                           int lines) {
+  const int16_t w = ui->copy_w;
+  const int16_t display = mpx_ui_line(ui->font.display);
+  const int16_t line = mpx_ui_line(ui->font.body);
+  if (item == NULL) {
+    /* Shaped like the text it stands in for. */
+    const MpxColor bone = mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xA0u);
+    mpx_ui_fill(ui, (MpxRect){ui->x, even(y + display / 6), (int16_t)(w / 2),
+                              even(display * 2 / 3)},
+                bone, ui->radius);
+    y = even(y + display);
+    mpx_ui_fill(ui, (MpxRect){ui->x, even(y + line / 4), (int16_t)(w / 3),
+                              even(line / 2)},
+                bone, 4);
+    return even(y + line);
+  }
+  const bool episode = item->type == MPX_ITEM_EPISODE && item->show_title[0];
+  mpx_ui_text(ui, (MpxRect){ui->x, y, w, display},
+              episode ? item->show_title : item->title,
+              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.display, MPX_ALIGN_LEFT);
+  y = even(y + display + (ui->sd ? 0 : 4));
+  if (episode) {
+    mpx_ui_text(ui, (MpxRect){ui->x, y, w, line}, item->title,
+                MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+    y = even(y + line);
+    --lines;
+  }
+  if (item->metadata[0] != '\0') {
+    mpx_ui_text(ui, (MpxRect){ui->x, y, w, line}, item->metadata,
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+    y = even(y + line + (ui->sd ? 2 : line / 4));
+  }
+  y = even(y + mpx_ui_paragraph(ui, (MpxRect){ui->x, y, w, line}, item->summary,
+                                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+                                lines));
+  return y;
+}
+
+void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
+                 size_t selected, bool focused) {
+  const int16_t inset = ui->sd ? 2 : 4;
+  const int16_t pad = ui->sd ? 8 : even(ui->tab_h / 2);
+  int16_t widths[16];
+  if (count == 0u || count > 16u)
+    return;
+  const int16_t room = (int16_t)(ui->w - 2 * inset);
+  int32_t total = 0;
+  for (size_t i = 0u; i < count; ++i) {
+    widths[i] =
+        (int16_t)(mpx_ui_width(ui, labels[i], ui->font.body) + 2 * pad);
+    if (widths[i] > room)
+      widths[i] = room;
+    total += widths[i];
+  }
+  /* Scroll so the selected tab and a bit of its neighbour show. */
+  int32_t offset = 0;
+  if (total > room) {
+    int32_t before = 0;
+    for (size_t i = 0u; i < selected; ++i)
+      before += widths[i];
+    offset = before - (room - widths[selected]) / 2;
+    offset = offset < 0 ? 0 : offset > total - room ? total - room : offset;
+    total = room;
+  }
+  MpxRect pill = {ui->x, ui->top, (int16_t)(total + 2 * inset), ui->tab_h};
+  mpx_ui_fill(ui, pill, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xB0u),
+              (int16_t)(pill.h / 2));
+  if (ui->status == MPX_OK)
+    keep(ui, mpx_draw_clip_push(ui->list, pill, ui->layer));
+  int32_t x = pill.x + inset - offset;
+  for (size_t i = 0u; i < count; ++i, x += widths[i - 1u]) {
+    if (x + widths[i] <= pill.x || x >= pill.x + pill.w)
+      continue;
+    MpxRect tab = {(int16_t)x, even(pill.y + inset), widths[i],
+                   (int16_t)(pill.h - 2 * inset)};
+    bool on = i == selected;
+    if (on)
+      mpx_ui_fill(ui, tab,
+                  focused ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE4_RGBA8,
+                  (int16_t)(tab.h / 2));
+    const MpxColor ink = on && focused ? MPX_COLOR_ON_ACCENT_RGBA8
+                         : on          ? MPX_COLOR_TEXT_PRIMARY_RGBA8
+                                       : MPX_COLOR_TEXT_SECONDARY_RGBA8;
+    if (widths[i] == room)
+      mpx_ui_text(ui,
+                  (MpxRect){(int16_t)(tab.x + pad), tab.y,
+                            (int16_t)(tab.w - 2 * pad), tab.h},
+                  labels[i], ink, ui->font.body, MPX_ALIGN_CENTER);
+    /* A label cut by the pill keeps its size; the clip trims it. */
+    else if (ui->status == MPX_OK)
+      keep(ui, mpx_draw_glyph_run(ui->list, tab, labels[i], ink, ui->font.body,
+                                  MPX_ALIGN_CENTER, ui->layer));
+  }
+  if (ui->status == MPX_OK)
+    keep(ui, mpx_draw_clip_pop(ui->list, ui->layer));
+}
+
+int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
+                      const char *icon, const char *label, bool focused,
+                      bool busy) {
+  const int16_t pad = even(h * 2 / 5);
+  const int16_t mark = (int16_t)(ui->font.body + 2);
+  const bool marked = icon != NULL || busy;
+  int16_t text = label != NULL ? mpx_ui_width(ui, label, ui->font.body) : 0;
+  int16_t w = label == NULL ? h
+                            : (int16_t)(2 * pad + text +
+                                        (marked ? mark + pad / 2 : 0));
+  MpxRect r = {x, y, w, h};
+  MpxColor ink =
+      focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
+  mpx_ui_fill(ui, r,
+              focused ? MPX_COLOR_ACCENT_RGBA8
+                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xC0u),
+              (int16_t)(h / 2));
+  if (marked) {
+    MpxRect at = label == NULL ? r : (MpxRect){(int16_t)(x + pad), y, mark, h};
+    if (busy)
+      mpx_ui_spinner(ui,
+                     (MpxRect){(int16_t)(at.x + (at.w - mark) / 2),
+                               even(y + (h - mark) / 2), mark, mark},
+                     ink);
+    else
+      mpx_ui_icon(ui, at, icon, ink);
+  }
+  if (label != NULL)
+    mpx_ui_text(ui, (MpxRect){(int16_t)(x + w - pad - text), y, text, h}, label,
+                ink, ui->font.body, MPX_ALIGN_LEFT);
+  return w;
+}
+
+static void tile_card(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
+                      bool focused) {
+  mpx_ui_fill(ui, r,
+              focused ? MPX_COLOR_ACCENT_RGBA8
+                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xD0u),
+              ui->radius);
+  if (item == NULL)
+    return;
+  int16_t pad = even(r.h / 4);
+  MpxRect name = {(int16_t)(r.x + pad), r.y, (int16_t)(r.w - 2 * pad), r.h};
+  if (item->subtitle[0] != '\0') {
+    int16_t line = mpx_ui_line(ui->font.body);
+    name.y = even(r.y + r.h / 2 - line);
+    name.h = line;
+    mpx_ui_text(ui, (MpxRect){name.x, even(r.y + r.h / 2), name.w, line},
+                item->subtitle,
+                focused ? MPX_COLOR_ON_ACCENT_RGBA8
+                        : MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                ui->font.caption, MPX_ALIGN_LEFT);
+  }
+  mpx_ui_text(ui, name, item->title,
+              focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8,
+              ui->font.body, MPX_ALIGN_LEFT);
+}
+
+void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
+                 const MpxCatalogItem *item, bool focused, bool caption) {
+  if (shape == MPX_SHAPE_CARD) {
+    tile_card(ui, r, item, focused);
+    return;
+  }
+  const MpxRect rest = r;
+  if (focused) {
+    int16_t dy = even((int32_t)ui->lift * r.h / r.w + 1);
+    r = (MpxRect){(int16_t)(r.x - ui->lift), even(r.y - dy),
+                  (int16_t)(r.w + 2 * ui->lift), even(r.h + 2 * dy)};
+  }
+  int16_t radius =
+      shape == MPX_SHAPE_AVATAR ? (int16_t)(r.w / 2) : ui->radius;
+  if (focused) {
+    MpxRect rim = {(int16_t)(r.x - ui->rim), even(r.y - ui->rim),
+                   (int16_t)(r.w + 2 * ui->rim), even(r.h + 2 * ui->rim)};
+    if (ui->glass && ui->status == MPX_OK)
+      keep(ui, mpx_draw_shadow_rect(ui->list, rim, MPX_FOCUS_GLOW_RGBA8,
+                                    (uint16_t)(radius + ui->rim),
+                                    MPX_FOCUS_GLOW_RADIUS_PX, 0, 0, ui->layer));
+    if (ui->status == MPX_OK)
+      keep(ui, mpx_draw_round_rect(ui->list, rim, MPX_FOCUS_OUTLINE_RGBA8,
+                                   MPX_FOCUS_OUTLINE_RGBA8, 0u,
+                                   (uint16_t)(radius + ui->rim), 8u, ui->layer));
+  }
+  /* A wide tile shows an episode's own still, and a movie's backdrop. */
+  const char *path = item == NULL                ? NULL
+                     : shape == MPX_SHAPE_POSTER ? item->poster
+                     : shape == MPX_SHAPE_STILL &&
+                             item->type != MPX_ITEM_EPISODE &&
+                             item->type != MPX_ITEM_ROOM
+                         ? item->art
+                         : item->thumb;
+  const size_t wanted = ui->app->want_count;
+  bool drawn = image(ui, r, path, radius, rest);
+  if (focused && ui->app->want_count > wanted) {
+    /* Drawn last, on top of its neighbours, but looked at first. */
+    MpxArtWant *wants = ui->app->wants;
+    const MpxArtWant first = wants[wanted];
+    memmove(&wants[1], &wants[0], wanted * sizeof(wants[0]));
+    wants[0] = first;
+  }
+  if (item == NULL)
+    return;
+  /* Without artwork the tile names itself. */
+  if (!drawn && (path == NULL || path[0] == '\0' || ui->sd)) {
+    int16_t pad = ui->sd ? 6 : 12;
+    /* A round rect cut by the edge would be redrawn as a narrower one. */
+    if (shape == MPX_SHAPE_AVATAR) {
+      if (r.x + r.w <= ui->safe.x + ui->safe.w)
+        mpx_ui_avatar(ui, r, item->title);
+    } else {
+      int16_t line = mpx_ui_line(ui->font.body);
+      mpx_ui_paragraph(ui,
+                       (MpxRect){(int16_t)(r.x + pad),
+                                 /* Under the number an episode row adds. */
+                                 even(r.y + pad +
+                                      (item->type == MPX_ITEM_EPISODE &&
+                                               shape == MPX_SHAPE_STILL
+                                           ? line + 4
+                                           : 0)),
+                                 (int16_t)(r.w - 2 * pad), line},
+                       item->title, MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                       ui->font.body, r.h / line > 4 ? 4 : 2);
+    }
+  }
+  const int16_t inset = ui->sd ? 8 : (int16_t)(r.w / 18);
+  const int16_t bar = ui->sd ? 4 : ui->glass ? 6 : 4;
+  if (item->progress_pct > 0u) {
+    MpxRect shade = {r.x, even(r.y + r.h - r.h / 5), r.w, even(r.h / 5)};
+    if (ui->status == MPX_OK)
+      keep(ui, mpx_draw_gradient_quad(
+                   ui->list, shade, mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0u),
+                   mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0u),
+                   mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0xD8u),
+                   mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0xD8u),
+                   (uint16_t)radius, MPX_CORNER_BL | MPX_CORNER_BR,
+                   MPX_DRAW_FLAG_NONE, ui->layer));
+    if (r.x >= ui->safe.x && r.x + r.w <= ui->safe.x + ui->safe.w)
+      mpx_ui_progress(ui,
+                      (MpxRect){(int16_t)(r.x + inset),
+                                even(r.y + r.h - inset - bar),
+                                (int16_t)(r.w - 2 * inset), bar},
+                      item->progress_pct, 100u);
+  }
+  if (item->watched && item->progress_pct == 0u) {
+    int16_t mark = (int16_t)(ui->font.body + 2);
+    mpx_ui_icon(ui,
+                (MpxRect){(int16_t)(r.x + r.w - mark - inset / 2),
+                          even(r.y + inset / 2), mark, mark},
+                MPX_ICON_CHECK_ON, MPX_COLOR_TEXT_PRIMARY_RGBA8);
+  }
+  if (!caption)
+    return;
+  int16_t line = mpx_ui_line(ui->font.body);
+  int16_t y = even(rest.y + rest.h + ui->lift + ui->rim + 4);
+  MpxTextAlign align =
+      shape == MPX_SHAPE_AVATAR ? MPX_ALIGN_CENTER : MPX_ALIGN_LEFT;
+  /* Episodes in a poster row are found by their show. */
+  const char *name = shape == MPX_SHAPE_POSTER && item->show_title[0] != '\0' &&
+                             item->type != MPX_ITEM_SHOW
+                         ? item->show_title
+                         : item->title;
+  /* On SD only the focused tile is named, so its name may run past it. */
+  int16_t wide = rest.w;
+  if (ui->sd && shape == MPX_SHAPE_POSTER) {
+    wide = (int16_t)(2 * rest.w);
+    if (rest.x + wide > ui->safe.x + ui->safe.w)
+      wide = (int16_t)(ui->safe.x + ui->safe.w - rest.x);
+  }
+  int16_t name_x = rest.x;
+  if (ui->sd && shape == MPX_SHAPE_AVATAR) {
+    wide = (int16_t)(rest.w * 3 / 2);
+    name_x = (int16_t)(rest.x - rest.w / 4);
+    if (name_x < ui->x) {
+      name_x = ui->x;
+      align = MPX_ALIGN_LEFT;
+    }
+    if (name_x + wide > ui->safe.x + ui->safe.w)
+      wide = (int16_t)(ui->safe.x + ui->safe.w - name_x);
+  }
+  if (y + line <= ui->hint_y)
+    mpx_ui_text(ui, (MpxRect){name_x, y, wide, line}, name,
+                focused ? MPX_COLOR_TEXT_PRIMARY_RGBA8
+                        : MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                ui->font.body, align);
+  y = even(y + line);
+  line = mpx_ui_line(ui->font.caption);
+  /* SD and 720p have room for the name only. */
+  if ((ui->glass || shape == MPX_SHAPE_AVATAR) && y + line <= ui->hint_y)
+    mpx_ui_text(ui, (MpxRect){name_x, y, wide, line}, item->subtitle,
+                MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.caption, align);
+}
+
+/* "E4" in the corner, for rows whose names are in the title block. */
+static void episode_badge(MpxUi *ui, MpxRect r, uint32_t episode) {
+  char text[12];
+  snprintf(text, sizeof(text), "E%u", (unsigned)episode);
+  const int16_t h = even(ui->font.caption + (ui->sd ? 6 : 10));
+  const int16_t w =
+      (int16_t)(mpx_ui_width(ui, text, ui->font.caption) + h * 2 / 3);
+  const int16_t inset = ui->sd ? 6 : 12;
+  MpxRect badge = {(int16_t)(r.x + inset), even(r.y + inset), w, h};
+  mpx_ui_fill(ui, badge, mpx_ui_surface(ui, MPX_COLOR_CANVAS_RGBA8, 0xD0u),
+              (int16_t)(h / 4));
+  mpx_ui_text(ui, badge, text, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption,
+              MPX_ALIGN_CENTER);
+}
+
+void mpx_ui_shelf(MpxUi *ui, const MpxList *list, const MpxCatalogItem *items,
+                  int16_t x, int16_t w, int16_t y, bool focused) {
+  const MpxApp *app = ui->app;
+  const MpxRect size = mpx_ui_tile_size(ui, list->shape);
+  const int16_t head = mpx_ui_line(ui->font.title);
+  mpx_ui_text(ui, (MpxRect){x, y, w, head}, list->heading,
+              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
+  const int16_t top = even(y + (ui->tile_y - ui->shelf_y));
+  int32_t scroll = list->scroll_to;
+  uint64_t age = app->now_ms - list->scroll_ms;
+  if (ui->glass && age < MPX_MOTION_LIFT_MS)
+    scroll = mpx_lerp_i32_q16(
+        list->scroll_from, list->scroll_to,
+        mpx_ease_out_cubic_q16((mpx_q16_t)(age * MPX_Q16_ONE / MPX_MOTION_LIFT_MS)));
+  /* The lift may pass the column's left edge, never the rail. */
+  const int16_t reach = (int16_t)(ui->lift + ui->rim + (ui->glass ? 12 : 0));
+  const int16_t clip_top = even(top - reach - 4);
+  MpxRect clip = {(int16_t)(x - reach), clip_top, (int16_t)(w + reach),
+                  (int16_t)(ui->hint_y - clip_top)};
+  if (ui->status == MPX_OK)
+    keep(ui, mpx_draw_clip_push(ui->list, clip, ui->layer));
+  const int32_t step = size.w + ui->gap;
+  /* Until the first page says how many there are, show a full row of shapes. */
+  const uint32_t total = list->load == MPX_LOAD_READY
+                             ? list->total
+                             : (uint32_t)((w + step - 1) / step);
+  /* The focused tile goes last, over its neighbours. */
+  for (int pass = 0; pass < 2; ++pass) {
+    for (uint32_t i = (uint32_t)(scroll / step); i < total; ++i) {
+      int32_t at = x + (int32_t)i * step - scroll;
+      if (at >= x + w)
+        break;
+      bool here = focused && i == list->focus;
+      if (at + size.w <= clip.x || here != (pass == 1))
+        continue;
+      /* Half a circle would come out as a narrow card. */
+      if (list->shape == MPX_SHAPE_AVATAR && at + size.w > x + w)
+        break;
+      MpxRect r = {(int16_t)at, top, size.w, size.h};
+      bool whole = at >= x - 1 && at + size.w <= x + w;
+      const MpxCatalogItem *item = mpx_list_at(list, items, i);
+      /* SD has no lines to spare, except under a person: nothing else says
+       * who has focus. */
+      const bool named = ui->sd ? here && list->shape == MPX_SHAPE_AVATAR
+                                : !list->numbered;
+      mpx_ui_tile(ui, r, list->shape, item, here, named && whole);
+      if (list->numbered && item != NULL && item->episode > 0u && whole)
+        episode_badge(ui, r, item->episode);
+    }
+  }
+  if (ui->status == MPX_OK)
+    keep(ui, mpx_draw_clip_pop(ui->list, ui->layer));
+}
+
+void mpx_ui_empty(MpxUi *ui, const char *title, const char *text) {
+  int16_t y = even(ui->vp.h * 2 / 5), line = mpx_ui_line(ui->font.body);
+  mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, mpx_ui_line(ui->font.title)},
+              title, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
+              MPX_ALIGN_CENTER);
+  mpx_ui_text(ui,
+              (MpxRect){ui->x, even(y + mpx_ui_line(ui->font.title) + 4), ui->w,
+                        line},
+              text, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+              MPX_ALIGN_CENTER);
+}
+
+/* Takes the hint line's place, over a fade that hides what it covers. */
+void mpx_ui_message(MpxUi *ui) {
+  const MpxApp *app = ui->app;
+  if (app->message[0] == '\0' || app->now_ms >= app->message_ms)
+    return;
+  const int16_t line = mpx_ui_line(ui->font.body);
+  const int16_t lines =
+      mpx_ui_width(ui, app->message, ui->font.body) > ui->w ? 2 : 1;
+  const int16_t y = even(ui->safe.y + ui->safe.h - lines * line);
+  const int16_t rise = even(ui->vp.h / 12);
+  const MpxColor back = mpx_ui_backdrop_at(ui, y);
+  mpx_ui_fade(ui, (MpxRect){0, even(y - rise), ui->vp.w, rise},
+              mpx_ui_alpha(back, 0u), mpx_ui_alpha(back, 0u), back, back);
+  mpx_ui_fade(ui, (MpxRect){0, y, ui->vp.w, (int16_t)(ui->vp.h - y)}, back, back,
+              back, back);
+  mpx_ui_paragraph(ui, (MpxRect){ui->x, y, ui->w, line}, app->message,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, lines);
+}
+
+void mpx_ui_avatar(MpxUi *ui, MpxRect r, const char *name) {
+  mpx_ui_fill(ui, r, MPX_COLOR_SURFACE4_RGBA8, (int16_t)(r.w / 2));
+  char initial[2] = {name != NULL && name[0] > ' ' && name[0] <= '~'
+                         ? name[0]
+                         : '\0',
+                     '\0'};
+  if (initial[0] >= 'a' && initial[0] <= 'z')
+    initial[0] = (char)(initial[0] - 'a' + 'A');
+  if (initial[0] == '\0')
+    mpx_ui_icon(ui, r, MPX_ICON_PERSON, MPX_COLOR_TEXT_PRIMARY_RGBA8);
+  else
+    mpx_ui_text(ui, r, initial, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                r.h > 2 * ui->font.title ? ui->font.display : ui->font.body,
+                MPX_ALIGN_CENTER);
+}
+
+/* ---- Button hints -------------------------------------------------------- */
+
+typedef enum PadShape { PAD_ROUND, PAD_WIDE, PAD_TALL } PadShape;
+typedef struct PadButton {
+  const char *mark;
+  PadShape shape;
+} PadButton;
+
+/* Confirm, back, menu, play and shoulders, as each controller prints them and
+ * as each HAL maps them to MPX_BTN_*. */
+static const PadButton pads[][5] = {
+    [MPX_PAD_XBOX] = {{"A", PAD_ROUND}, {"B", PAD_ROUND}, {"Menu", PAD_WIDE},
+                      {"X", PAD_ROUND}, {"LB / RB", PAD_WIDE}},
+    [MPX_PAD_PLAYSTATION] = {{MPX_ICON_CROSS, PAD_ROUND},
+                             {MPX_ICON_CIRCLE, PAD_ROUND},
+                             {"Options", PAD_WIDE},
+                             {MPX_ICON_SQUARE, PAD_ROUND},
+                             {"L1 / R1", PAD_WIDE}},
+    [MPX_PAD_SWITCH] = {{"A", PAD_ROUND}, {"B", PAD_ROUND}, {"+", PAD_ROUND},
+                        {"X", PAD_ROUND}, {"L / R", PAD_WIDE}},
+    /* The GameCube's Y and X are long keys around a big round A. */
+    [MPX_PAD_GAMECUBE] = {{"A", PAD_ROUND}, {"B", PAD_ROUND}, {"Y", PAD_WIDE},
+                          {"START", PAD_WIDE}, {"L / R", PAD_WIDE}},
+    [MPX_PAD_WII] = {{"A", PAD_ROUND}, {"B", PAD_TALL}, {"HOME", PAD_WIDE},
+                     {"+", PAD_ROUND}, {"- / 2", PAD_WIDE}},
+    [MPX_PAD_DREAMCAST] = {{"A", PAD_ROUND}, {"B", PAD_ROUND},
+                           {"Y", PAD_ROUND}, {"START", PAD_WIDE},
+                           {"L / R", PAD_WIDE}},
+};
+
+void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
+  const int16_t h = ui->hint_h;
+  int16_t x = ui->x;
+  for (size_t i = 0u; i < count; ++i) {
+    PadButton b = pads[ui->app->pad][hints[i].button];
+    int16_t text = mpx_ui_width(ui, hints[i].label, ui->font.caption);
+    int16_t mark = b.shape == PAD_ROUND  ? h
+                   : b.shape == PAD_TALL ? (int16_t)(h * 3 / 4)
+                                         : (int16_t)(mpx_ui_width(
+                                                         ui, b.mark,
+                                                         ui->font.caption) +
+                                                     h * 2 / 3);
+    if (x + mark + h / 3 + text > ui->safe.x + ui->safe.w)
+      return;
+    /* SD leaves two lines between the symbol and an outline above it. */
+    const int16_t air = ui->sd ? 2 : 0;
+    MpxRect r = {x, ui->hint_y, mark, h};
+    mpx_ui_fill(ui, (MpxRect){x, (int16_t)(r.y + air), mark, (int16_t)(h - air)},
+                MPX_COLOR_SURFACE4_RGBA8,
+                (int16_t)(b.shape == PAD_TALL ? h / 4 : h / 2));
+    mpx_ui_text(ui, r, b.mark, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                ui->sd || !ui->glass ? ui->font.caption
+                                     : (uint8_t)MPX_TIER2_FONT_PX_OVERLINE,
+                MPX_ALIGN_CENTER);
+    x = (int16_t)(x + mark + h / 3);
+    mpx_ui_text(ui, (MpxRect){x, ui->hint_y, text, h}, hints[i].label,
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
+                MPX_ALIGN_LEFT);
+    x = (int16_t)(x + text + h * 4 / 5);
+  }
+}

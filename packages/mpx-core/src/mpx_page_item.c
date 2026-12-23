@@ -1,0 +1,318 @@
+#include "mpx_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* Movie, episode and show pages, and a season with its episodes. */
+
+static const char *action_icon(const MpxApp *app, MpxItemAction action) {
+  switch (action) {
+  case MPX_ACTION_PLAY:
+    return MPX_ICON_PLAY;
+  case MPX_ACTION_ROOM:
+    return MPX_ICON_PEOPLE;
+  case MPX_ACTION_WATCHED:
+    return MPX_ICON_CHECK;
+  case MPX_ACTION_WATCHLIST:
+    return app->detail.watchlist == MPX_WATCHLIST_ON ? MPX_ICON_BOOKMARK_ON
+                                                     : MPX_ICON_BOOKMARK;
+  case MPX_ACTION_MORE:
+  default:
+    return MPX_ICON_MORE;
+  }
+}
+
+static bool action_busy(const MpxApp *app, MpxItemAction action) {
+  const MpxRequest *request = &app->request;
+  switch (action) {
+  case MPX_ACTION_PLAY:
+  case MPX_ACTION_ROOM:
+    return request->kind == MPX_REQUEST_PLAY &&
+           request->in_room == (action == MPX_ACTION_ROOM);
+  case MPX_ACTION_WATCHED:
+    return request->kind == MPX_REQUEST_HISTORY;
+  case MPX_ACTION_WATCHLIST:
+    return request->kind == MPX_REQUEST_WATCHLIST;
+  default:
+    return false;
+  }
+}
+
+/* The focused action says what it does; the rest are icons. Returns the x
+ * after the last one. */
+static int16_t render_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
+                              bool focused) {
+  MpxApp *app = ui->app;
+  MpxItemAction actions[5];
+  size_t n = mpx_nav_actions(app, item, actions);
+  int16_t x = ui->x;
+  for (size_t i = 0u; i < n; ++i) {
+    bool here = focused && i == app->col;
+    /* Without focus in the row, its first action still reads as the way in. */
+    const char *label = here || (!focused && i == 0u)
+                            ? mpx_nav_action_label(app, item, actions[i])
+                            : NULL;
+    x = (int16_t)(x + mpx_ui_px(ui, 16) +
+                  mpx_ui_button(ui, x, y, ui->action, action_icon(app, actions[i]),
+                                label, here, action_busy(app, actions[i])));
+  }
+  return x;
+}
+
+/* Moves along the actions. False when Left leaves them. */
+static bool move_actions(MpxApp *app, const MpxCatalogItem *item,
+                         uint32_t pressed) {
+  MpxItemAction actions[5];
+  size_t n = mpx_nav_actions(app, item, actions);
+  if (n == 0u)
+    return (pressed & MPX_BTN_LEFT) == 0u;
+  if (app->col >= n)
+    app->col = (uint8_t)(n - 1u);
+  if ((pressed & MPX_BTN_LEFT) != 0u) {
+    if (app->col == 0u)
+      return false;
+    --app->col;
+  } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
+    if (app->col + 1u < n)
+      ++app->col;
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    mpx_nav_act(app, item, actions[app->col]);
+  }
+  return true;
+}
+
+/* Where the actions sit on an item page. */
+static int16_t actions_y(const MpxUi *ui) {
+  return (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
+}
+
+/* ---- Movie, episode, show ------------------------------------------------- */
+
+void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
+  MpxShelf *shelf = app->row > 0u && app->row <= app->shelf_count
+                        ? &app->shelves[app->row - 1u]
+                        : NULL;
+  if ((pressed & MPX_BTN_BACK) != 0u) {
+    if (!mpx_nav_back(app))
+      (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+  } else if ((pressed & MPX_BTN_MENU) != 0u) {
+    const MpxCatalogItem *item =
+        shelf != NULL ? mpx_list_at(&shelf->list, shelf->items,
+                                    shelf->list.focus)
+                      : &app->item;
+    if (item != NULL && item->type != MPX_ITEM_PERSON) {
+      app->panel_item = *item;
+      mpx_panel_open(app, MPX_PANEL_ITEM);
+    }
+  } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
+    mpx_nav_act(app, &app->item, MPX_ACTION_PLAY);
+  } else if ((pressed & MPX_BTN_UP) != 0u) {
+    if (app->row > 0u)
+      --app->row;
+  } else if ((pressed & MPX_BTN_DOWN) != 0u) {
+    if (app->row < app->shelf_count)
+      ++app->row;
+  } else if (shelf == NULL) {
+    if (!move_actions(app, &app->item, pressed))
+      mpx_nav_open_menu(app);
+  } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
+    if (!mpx_nav_move_shelf(app, &shelf->list, pressed))
+      mpx_nav_open_menu(app);
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    mpx_app_open_item(app, mpx_list_at(&shelf->list, shelf->items,
+                                       shelf->list.focus));
+  }
+}
+
+/* Picture, audio and subtitle facts, right-aligned with the actions. */
+static void render_tracks(MpxUi *ui, int16_t left, int16_t y) {
+  const MpxDetail *detail = &ui->app->detail;
+  const char *facts[3] = {detail->picture, NULL, NULL};
+  for (size_t i = 0u; i < detail->stream_count; ++i) {
+    const MpxStream *s = &detail->streams[i];
+    if (s->selected)
+      facts[s->type == MPX_STREAM_AUDIO ? 1 : 2] = s->label;
+  }
+  const int16_t h = (int16_t)((ui->font.caption + (ui->sd ? 10 : 12)) & ~1);
+  const int16_t pad = (int16_t)(h / 3);
+  int16_t widths[3] = {0, 0, 0};
+  int32_t total = 0;
+  size_t shown = 0u;
+  /* As many as fit, picture first. */
+  for (size_t i = 0u; i < 3u; ++i) {
+    if (facts[i] != NULL && facts[i][0] != '\0')
+      widths[i] =
+          (int16_t)(mpx_ui_width(ui, facts[i], ui->font.caption) + 2 * pad);
+    if (left + total + widths[i] > ui->safe.x + ui->safe.w)
+      break;
+    total += widths[i] > 0 ? widths[i] + pad : 0;
+    shown = i + 1u;
+  }
+  int16_t x = (int16_t)(ui->safe.x + ui->safe.w - total + pad);
+  for (size_t i = 0u; i < shown; ++i) {
+    if (widths[i] == 0)
+      continue;
+    MpxRect r = {x, (int16_t)((y + (ui->action - h) / 2) & ~1), widths[i], h};
+    mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xC0u),
+                (int16_t)(h / 4));
+    mpx_ui_text(ui, r, facts[i], MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                ui->font.caption, MPX_ALIGN_CENTER);
+    x = (int16_t)(x + widths[i] + pad);
+  }
+}
+
+void mpx_page_item_render(MpxUi *ui) {
+  static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
+                                  {MPX_HINT_PLAY, "Play"},
+                                  {MPX_HINT_BACK, "Back"}};
+  MpxApp *app = ui->app;
+  const MpxCatalogItem *item = &app->item;
+  const MpxDetail *detail = &app->detail;
+  mpx_ui_ambient(ui, true);
+  const int16_t y = actions_y(ui);
+  const int16_t line = mpx_ui_line(ui->font.body);
+  /* The credits line keeps its place above the actions; the title block takes
+   * what is left. */
+  int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
+  int16_t top = ui->top;
+  int lines = (credit_y - top - mpx_ui_line(ui->font.display) - 2 * line) / line;
+  (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
+  char credit[128] = "";
+  mpx_join_text(credit, sizeof(credit), detail->ratings);
+  mpx_join_text(credit, sizeof(credit), detail->director);
+  if (detail->ratings[0] != '\0' &&
+      mpx_ui_width(ui, credit, ui->font.body) > ui->copy_w)
+    mpx_copy_text(credit, sizeof(credit), detail->ratings);
+  mpx_ui_text(ui, (MpxRect){ui->x, credit_y, ui->copy_w, line}, credit,
+              MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  int16_t x = render_actions(ui, item, y, app->row == 0u);
+  render_tracks(ui, x, y);
+  size_t shelf = app->row > 0u ? app->row - 1u : 0u;
+  if (shelf < app->shelf_count)
+    mpx_ui_shelf(ui, &app->shelves[shelf].list, app->shelves[shelf].items,
+                 ui->x, ui->w, ui->shelf_y, app->row > 0u);
+  mpx_ui_rail(ui);
+  mpx_ui_hints(ui, hints, 3u);
+}
+
+/* ---- Season --------------------------------------------------------------- */
+
+enum { SEASON_TABS = 0, SEASON_EPISODES = 1, SEASON_ACTIONS = 2 };
+
+static uint32_t season_at(const MpxApp *app) {
+  const MpxShelf *seasons = &app->shelves[1];
+  if (app->shelf_count > 1u)
+    for (uint32_t i = 0u; i < seasons->list.total; ++i) {
+      const MpxCatalogItem *s = mpx_list_at(&seasons->list, seasons->items, i);
+      if (s != NULL && !strcmp(s->rating_key, app->item.rating_key))
+        return i;
+    }
+  return 0u;
+}
+
+static void step_season(MpxApp *app, int by) {
+  if (app->shelf_count < 2u)
+    return;
+  const MpxShelf *seasons = &app->shelves[1];
+  uint32_t at = season_at(app);
+  if ((by < 0 && at == 0u) || (by > 0 && at + 1u >= seasons->list.total))
+    return;
+  const MpxCatalogItem *next =
+      mpx_list_at(&seasons->list, seasons->items, by < 0 ? at - 1u : at + 1u);
+  if (next == NULL)
+    return;
+  uint8_t row = app->row;
+  app->item = *next;
+  mpx_nav_go(app, MPX_SCREEN_SEASON);
+  app->row = row;
+}
+
+void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
+  MpxShelf *episodes = &app->shelves[0];
+  const MpxCatalogItem *episode =
+      mpx_list_at(&episodes->list, episodes->items, episodes->list.focus);
+  if ((pressed & MPX_BTN_BACK) != 0u) {
+    if (!mpx_nav_back(app))
+      (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+  } else if ((pressed & (MPX_BTN_L1 | MPX_BTN_R1)) != 0u) {
+    step_season(app, (pressed & MPX_BTN_L1) != 0u ? -1 : 1);
+  } else if ((pressed & MPX_BTN_UP) != 0u) {
+    if (app->row > (app->shelf_count > 1u ? SEASON_TABS : SEASON_EPISODES))
+      --app->row;
+  } else if ((pressed & MPX_BTN_DOWN) != 0u) {
+    if (app->row < SEASON_ACTIONS) {
+      ++app->row;
+      app->col = 0u;
+    }
+  } else if ((pressed & MPX_BTN_MENU) != 0u) {
+    if (episode != NULL) {
+      app->panel_item = *episode;
+      mpx_panel_open(app, MPX_PANEL_ITEM);
+    }
+  } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
+    mpx_nav_act(app, episode, MPX_ACTION_PLAY);
+  } else if (app->row == SEASON_TABS) {
+    if ((pressed & MPX_BTN_LEFT) != 0u && season_at(app) == 0u)
+      mpx_nav_open_menu(app);
+    else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u)
+      step_season(app, (pressed & MPX_BTN_LEFT) != 0u ? -1 : 1);
+    else if ((pressed & MPX_BTN_ACCEPT) != 0u)
+      app->row = SEASON_EPISODES;
+  } else if (app->row == SEASON_ACTIONS) {
+    if (!move_actions(app, episode, pressed))
+      mpx_nav_open_menu(app);
+  } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
+    if (!mpx_nav_move_shelf(app, &episodes->list, pressed))
+      mpx_nav_open_menu(app);
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    mpx_nav_act(app, episode, MPX_ACTION_PLAY);
+  }
+}
+
+void mpx_page_season_render(MpxUi *ui) {
+  static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Play"},
+                                  {MPX_HINT_MENU, "Options"},
+                                  {MPX_HINT_BACK, "Back"},
+                                  {MPX_HINT_SHOULDERS, "Season"}};
+  MpxApp *app = ui->app;
+  mpx_ui_ambient(ui, true);
+  const char *labels[16];
+  size_t n = 0u, selected = 0u;
+  if (app->shelf_count > 1u) {
+    /* A window of seasons around the open one. */
+    const MpxShelf *seasons = &app->shelves[1];
+    uint32_t at = season_at(app), first = at > 7u ? at - 7u : 0u;
+    for (uint32_t i = first; i < seasons->list.total && n < 16u; ++i) {
+      const MpxCatalogItem *s = mpx_list_at(&seasons->list, seasons->items, i);
+      if (s == NULL)
+        break;
+      if (i == at)
+        selected = n;
+      labels[n++] = s->title;
+    }
+  }
+  if (n == 0u)
+    labels[n++] = app->item.title;
+  mpx_ui_tabs(ui, labels, n, selected, app->row == SEASON_TABS);
+  const MpxShelf *episodes = &app->shelves[0];
+  const MpxCatalogItem *episode =
+      mpx_list_at(&episodes->list, episodes->items, episodes->list.focus);
+  if (episodes->list.load == MPX_LOAD_READY && episodes->list.total == 0u) {
+    mpx_ui_empty(ui, "No episodes", "This season is empty on the server.");
+  } else {
+    mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 3 : 4);
+    mpx_ui_shelf(ui, &episodes->list, episodes->items, ui->x, ui->w,
+                 ui->shelf_y, app->row == SEASON_EPISODES);
+    if (episode != NULL) {
+      MpxRect still = mpx_ui_tile_size(ui, MPX_SHAPE_STILL);
+      int16_t y = (int16_t)((ui->tile_y + still.h + ui->rim + ui->lift +
+                             mpx_ui_px(ui, 24)) &
+                            ~1);
+      int16_t last = (int16_t)((ui->hint_y - ui->action - 4) & ~1);
+      (void)render_actions(ui, episode, y < last ? y : last,
+                           app->row == SEASON_ACTIONS);
+    }
+  }
+  mpx_ui_rail(ui);
+  mpx_ui_hints(ui, hints, app->shelf_count > 1u ? 4u : 3u);
+}

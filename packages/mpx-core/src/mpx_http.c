@@ -228,6 +228,10 @@ static MpxStatus parse_header_line(MpxHttpParser *p) {
     copy_slice_trimmed(p->location, sizeof(p->location), val, val_len);
   } else if (ascii_ieq_cstr(p->line_buf, name_len, "ETag")) {
     copy_slice_trimmed(p->etag, sizeof(p->etag), val, val_len);
+  } else if (ascii_ieq_cstr(p->line_buf, name_len, "Date")) {
+    char date[40];
+    copy_slice_trimmed(date, sizeof(date), val, val_len);
+    p->date_unix_s = mpx_http_parse_date(date);
   } else if (ascii_ieq_cstr(p->line_buf, name_len, "Connection")) {
     if (ascii_icontains(val, val_len, "close")) {
       p->connection_close = true;
@@ -1284,4 +1288,31 @@ MpxStatus mpx_xml_find_attr_u64(MpxStrSlice attrs, const char *attr_name,
     return MPX_ERR_PARSE;
   }
   return MPX_OK;
+}
+
+uint32_t mpx_http_parse_date(const char *value) {
+  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  /* "Wed, 23 Dec 2026 20:50:21 GMT", the one form servers send today. */
+  if (value == NULL || strlen(value) != 29u || value[3] != ',' ||
+      strcmp(value + 25, " GMT") != 0)
+    return 0u;
+  static const uint8_t digits[] = {5, 6, 12, 13, 14, 15, 17, 18, 20, 21, 23, 24};
+  for (size_t i = 0u; i < sizeof(digits); ++i)
+    if (value[digits[i]] < '0' || value[digits[i]] > '9')
+      return 0u;
+  uint32_t month = 0u;
+  while (month < 12u && memcmp(value + 8, months + 3u * month, 3u) != 0)
+    ++month;
+#define TWO(at) ((uint32_t)(value[at] - '0') * 10u + (uint32_t)(value[at + 1] - '0'))
+  const uint32_t day = TWO(5), year = TWO(12) * 100u + TWO(14);
+  const uint32_t seconds = TWO(17) * 3600u + TWO(20) * 60u + TWO(23);
+#undef TWO
+  if (month == 12u || day == 0u || day > 31u || year < 1970u || year > 2105u)
+    return 0u;
+  /* Days since 1970-03-01 counting years from March, plus that date. */
+  const uint32_t m = (month + 10u) % 12u;
+  const uint32_t y = month < 2u ? year - 1u : year;
+  const uint32_t days = 365u * y + y / 4u - y / 100u + y / 400u +
+                        (m * 306u + 5u) / 10u + day - 1u;
+  return (days - 719468u) * 86400u + seconds;
 }

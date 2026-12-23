@@ -27,6 +27,14 @@ static MpxStatus plex_headers(const char *source, const char *url,
   return MPX_OK;
 }
 
+/* What consoles can play. Left to choose, a server sends the file's own AC-3,
+ * or MP3 when it converts; every console decoder takes stereo AAC only. */
+#define MPX_PLEX_PROFILE_HEADER                                                \
+  "X-Plex-Client-Profile-Extra: add-transcode-target(type=videoProfile"        \
+  "&context=streaming&protocol=hls&container=mpegts&videoCodec=h264"           \
+  "&audioCodec=aac&replace=true)+add-limitation(scope=videoAudioCodec"         \
+  "&scopeName=aac&type=upperBound&name=audio.channels&value=2)\r\n"
+
 /* A real PMS judges the client by header as well as query, and refuses
  * platforms it does not know with 400. "Web" is always accepted. */
 static MpxStatus transcode_headers(const char *source, const char *url,
@@ -43,6 +51,7 @@ static MpxStatus transcode_headers(const char *source, const char *url,
   size_t used = strlen(headers);
   int n = snprintf(headers + used, cap - used,
                    "Accept: application/json\r\n" MPX_PLEX_PLAYER_HEADERS
+                   MPX_PLEX_PROFILE_HEADER
                    "%s%.*s%s",
                    len ? "X-Plex-Client-Identifier: " : "", len,
                    len ? session : "", len ? "\r\n" : "");
@@ -84,7 +93,7 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
       return st;
   }
   MpxHttpResponse response = {0};
-  char headers[512];
+  char headers[1024];
   MpxStatus st = is_plex_start
                      ? transcode_headers(p->url, url, headers, sizeof(headers))
                      : plex_headers(p->url, url, headers, sizeof(headers));
@@ -143,7 +152,7 @@ static MpxStatus ask_decision(MpxMediaPlayer *p, const char *url) {
   MpxStatus st = mpx_hls_validate_plex_url(url);
   if (st != MPX_OK)
     return st;
-  char decision[MPX_HLS_URI_MAX + 32], headers[512];
+  char decision[MPX_HLS_URI_MAX + 32], headers[1024];
   int n = snprintf(decision, sizeof(decision),
                    "%.*s/transcode/universal/decision?hasMDE=1&%s",
                    (int)(at - url), url, at + sizeof(start) - 1);
@@ -181,10 +190,23 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
         return st;
     }
   }
+  p->hls.skipped_ms = 0;
   st = mpx_hls_parse_media(&p->hls, (const char *)p->net_buf, p->media_len,
                            p->playlist_url, NULL);
   if (st != MPX_OK)
     return st;
+  if (first) {
+    /* A real PMS lists a resumed title from its beginning and says where to
+     * start; others list it from the offset on. Either way the difference is
+     * where the playlist's zero is. */
+    uint64_t inside = p->hls.resume_ms < p->hls.start_offset_ms
+                          ? p->hls.resume_ms
+                          : p->hls.start_offset_ms;
+    p->origin_ms = p->segment_end_ms = p->hls.resume_ms - inside;
+    p->hls.resume_ms = 0;
+  }
+  p->segment_end_ms += p->hls.skipped_ms;
+  p->hls.skip_ms = 0;
   p->full_window = p->hls.count == MPX_HLS_MAX_SEGMENTS;
   return MPX_OK;
 }
@@ -213,6 +235,9 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
   /* Skip complete segments when seeking. Fetch only the one covering target. */
   for (;;) {
     if (!p->hls.count && (p->full_window || !p->hls.endlist)) {
+      /* Pass over what lies before the target in one read. */
+      p->hls.skip_ms =
+          target > p->segment_end_ms ? target - p->segment_end_ms : 0;
       MpxStatus st = playlist(p, false);
       if (st != MPX_OK)
         return st;
@@ -403,14 +428,17 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   p->segments_fetched = p->bytes_downloaded = 0;
   p->audio_frames_decoded = p->video_frames_decoded = 0;
   p->origin_ms = p->position_ms = p->segment_end_ms = start;
+  p->transcode_from_ms = start;
   mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
   mpx_hls_ring_init(&p->hls);
+  p->hls.resume_ms = start;
   if (strstr(source, ".m3u8")) {
     remember_stop_url(p);
     memcpy(p->playlist_url, source, strlen(source) + 1);
     st = playlist(p, true);
     if (st == MPX_OK)
-      st = next_segment(p, p->segment_end_ms);
+      st = next_segment(p, start > p->segment_end_ms ? start
+                                                     : p->segment_end_ms);
   } else
     st = direct_media(p);
   if (st == MPX_OK && p->audio.open_pcm)
@@ -439,7 +467,57 @@ static MpxStatus pause_player(void *v) {
   return MPX_OK;
 }
 
+static void drop_partial_packets(MpxMediaPlayer *p) {
+  p->ts.used = p->ts.pat.used = p->ts.pmt.used = 0;
+  p->ts.video.active = p->ts.audio.active = false;
+  p->ts.has_first_pts = false;
+}
+
+/* Starts the transcode over from target. */
+static MpxStatus restart(MpxMediaPlayer *p, uint64_t target) {
+  char *offset = strstr(p->url, "&offset=");
+  if (offset) {
+    char *next = strchr(offset + 1, '&');
+    if (next)
+      memmove(offset, next, strlen(next) + 1);
+    else
+      *offset = 0;
+  }
+  if (target) {
+    size_t len = strlen(p->url);
+    int n = snprintf(p->url + len, sizeof(p->url) - len, "&offset=%llu.%03u",
+                     (unsigned long long)(target / 1000),
+                     (unsigned)(target % 1000));
+    if (n < 0 || (size_t)n >= sizeof(p->url) - len)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  memcpy(p->playlist_url, p->url, sizeof(p->playlist_url));
+  mpx_hls_ring_init(&p->hls);
+  p->hls.resume_ms = p->transcode_from_ms = target;
+  MpxStatus st = playlist(p, true);
+  return st == MPX_OK ? next_segment(p, target > p->segment_end_ms
+                                            ? target
+                                            : p->segment_end_ms)
+                      : st;
+}
+
+/* Plays on within what this transcode has made or is about to. */
+static MpxStatus seek_within(MpxMediaPlayer *p, uint64_t target) {
+  if (target < p->segment_end_ms) {
+    mpx_hls_ring_init(&p->hls);
+    p->segment_end_ms = p->origin_ms;
+    p->hls.skip_ms = target > p->origin_ms ? target - p->origin_ms : 0;
+    MpxStatus st = playlist(p, false);
+    if (st != MPX_OK)
+      return st;
+  }
+  return next_segment(p, target);
+}
+
 static MpxStatus seek(void *v, uint64_t target) {
+  /* A server that has to jump further than this inside one transcode takes
+   * longer than starting a new one there, and then refuses to go back. */
+  enum { AHEAD_MS = 30000 };
   MpxMediaPlayer *p = v;
   if (!p || p->state == MPX_PLAYER_IDLE)
     return MPX_ERR_INVALID_ARG;
@@ -449,34 +527,19 @@ static MpxStatus seek(void *v, uint64_t target) {
     if (p->on_seek)
       p->on_seek(p->on_seek_ctx, target);
     /* Drop partial packets and PES data, retaining cumulative statistics. */
-    p->ts.used = p->ts.pat.used = p->ts.pmt.used = 0;
-    p->ts.video.active = p->ts.audio.active = false;
-    p->ts.has_first_pts = false;
-    if (target < p->segment_end_ms) {
-      bool restart = target < p->origin_ms;
-      if (restart) {
-        /* A Plex resume playlist starts at the requested offset. Request
-         * the original timeline when seeking behind that window. */
-        char *offset = strstr(p->url, "&offset=");
-        if (offset && strstr(p->url, "/transcode/universal/start.m3u8")) {
-          char *next = strchr(offset + 1, '&');
-          if (next)
-            memmove(offset, next, strlen(next) + 1);
-          else
-            *offset = 0;
-        }
-        memcpy(p->playlist_url, p->url, sizeof(p->playlist_url));
-        p->origin_ms = 0;
-      }
-      mpx_hls_ring_init(&p->hls);
-      p->segment_end_ms = p->origin_ms;
-      MpxStatus st = playlist(p, restart);
-      if (st != MPX_OK) {
-        player_close(p);
-        return st;
-      }
+    drop_partial_packets(p);
+    const bool transcode = p->stop_url[0] != 0;
+    const bool reachable = target >= p->origin_ms &&
+                           target >= p->transcode_from_ms &&
+                           target <= p->segment_end_ms + AHEAD_MS;
+    MpxStatus st = reachable || !transcode ? seek_within(p, target)
+                                           : restart(p, target);
+    /* Segments it made earlier may be gone by now. */
+    if (reachable && transcode && st != MPX_OK && st != MPX_ERR_UNAUTHORIZED &&
+        st != MPX_ERR_CANCELLED) {
+      drop_partial_packets(p);
+      st = restart(p, target);
     }
-    MpxStatus st = next_segment(p, target);
     if (st != MPX_OK) {
       player_close(p);
       return st;

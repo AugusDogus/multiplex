@@ -48,6 +48,7 @@ typedef struct MpxHttpParser {
   char content_type[MPX_HTTP_CONTENT_TYPE_MAX];
   char location[MPX_HTTP_LOCATION_MAX];
   char etag[MPX_HTTP_ETAG_MAX];
+  uint32_t date_unix_s; /* Date header, or 0. */
   char line_buf[MPX_HTTP_LINE_MAX];
   size_t line_len;
   bool line_overflow;
@@ -71,6 +72,9 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
 
 /* Signals remote TCP FIN/EOF for close-delimited responses. */
 MpxStatus mpx_http_parser_finish_eof(MpxHttpParser *parser);
+
+/* "Wed, 23 Dec 2026 20:50:21 GMT" as Unix time, or 0 if it is anything else. */
+uint32_t mpx_http_parse_date(const char *value);
 
 bool mpx_http_parser_is_complete(const MpxHttpParser *parser);
 

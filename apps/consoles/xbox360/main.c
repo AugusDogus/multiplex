@@ -17,7 +17,7 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_x360.network_ready);
   MpxAppConfig cfg = {"xbox360", "xbox360-xenos", MPX_TIER_3,
-                      MPX_XBOX360_RAM_BUDGET_BYTES};
+                      MPX_XBOX360_RAM_BUDGET_BYTES, MPX_PAD_XBOX};
   int rc = mpx_console_app_run(&g_hal, &g_x360.media_ctx, &g_x360.net_ctx, &cfg,
                                NULL);
   (void)mpx_xbox360_hal_shutdown(&g_x360);

@@ -24,40 +24,40 @@ typedef struct MpxPlexClient {
   uint64_t ws_local_position_ms;
   /* The signed-in Plex account, once /api/v2/user has answered. */
   uint64_t account_id;
-  char account_name[32];
+  char account_name[32], server_name[40];
+  /* Discovery takes only this server when set. */
+  char wanted_machine[128];
+  uint16_t last_status; /* Of the last answer, to explain a refusal. */
+  uint32_t date_unix_s; /* From the last answer that carried a Date. */
   MpxNetHal net;
   MpxStorageHal storage;
   uint8_t *io_buf;
   size_t io_cap;
 } MpxPlexClient;
 
-enum { MPX_PLEX_MAX_ROOM_USERS = 8, MPX_PLEX_MAX_PINNED_SOURCES = 16 };
+enum { MPX_PLEX_MAX_PINNED_SOURCES = 16 };
 
-typedef struct MpxPlexListItem {
-  char rating_key[16], title[MPX_APP_TITLE_MAX];
-  uint32_t item_count;
-} MpxPlexListItem;
+/* A row of titles the server puts together, named by where to page it from. */
+typedef struct MpxPlexHub {
+  char title[48], key[200];
+  bool resumes; /* Continue Watching, which Home already shows. */
+} MpxPlexHub;
+
+/* What to ask the transcoder for. path is a library item, or a tuned
+ * /livetv/sessions/<uuid>. */
+typedef struct MpxPlexStream {
+  const char *path;
+  MpxMediaKind kind;
+  uint64_t start_ms;
+  uint32_t kbps;
+  uint16_t w, h;
+  bool burn_subtitles;
+} MpxPlexStream;
 
 typedef struct MpxPlexPinnedSource {
   char machine_id[64], provider_id[48], directory_id[16];
   char title[32], source_type[16], key[160];
 } MpxPlexPinnedSource;
-
-typedef struct MpxPlexRoomUser {
-  uint64_t plex_user_id;
-  char username[MPX_DEVICE_ID_MAX];
-  char display_name[24];
-} MpxPlexRoomUser;
-
-typedef struct MpxPlexRoom {
-  char code[MPX_APP_ROOM_CODE_MAX];
-  char title[128];
-  char source_uri[256];
-  char syncplay_url[256];
-  MpxPlexRoomUser users[MPX_PLEX_MAX_ROOM_USERS];
-  size_t user_count;
-  uint64_t created_by; /* 0 when the server does not say. */
-} MpxPlexRoom;
 
 MpxStatus mpx_plex_init(MpxPlexClient *client, MpxNetHal net,
                         MpxStorageHal storage, const char *server_base_url,
@@ -76,44 +76,97 @@ MpxStatus mpx_plex_check_identity(MpxPlexClient *client);
  * returns MPX_ERR_INCOMPLETE while authorization is pending. */
 MpxStatus mpx_plex_pin_request(MpxPlexClient *client);
 MpxStatus mpx_plex_pin_poll(MpxPlexClient *client);
-/* Zero-based start. Provide space for size items. out_total is the full
- * section size, including items outside this page. */
-MpxStatus mpx_plex_fetch_section_page(MpxPlexClient *client,
-                                      const char *section_key,
-                                      MpxMediaKind kind, uint32_t start,
-                                      uint32_t size, MpxCatalogItem *out_items,
-                                      size_t max_items, size_t *out_count,
-                                      uint32_t *out_total);
-MpxStatus mpx_plex_fetch_catalog(MpxPlexClient *client, MpxApp *app);
-MpxStatus mpx_plex_load_continue_watching(MpxPlexClient *client, MpxApp *app);
+/* Rows [start, start + size) of a listing, with room for size of them in out.
+ * total is the whole listing. path has no paging; assume types rows that do
+ * not name theirs. MPX_ERR_BUFFER_TOO_SMALL can be retried with fewer rows. */
+MpxStatus mpx_plex_fetch_rows(MpxPlexClient *client, MpxListSource source,
+                              const char *path, MpxItemType assume,
+                              uint32_t start, uint32_t size,
+                              MpxCatalogItem *out, size_t cap,
+                              size_t *out_count, uint32_t *out_total);
+/* How many rows a listing has. A missing listing has none. */
+MpxStatus mpx_plex_count_rows(MpxPlexClient *client, const char *path,
+                              uint32_t *out_total);
+/* Movie and show libraries, pinned ones first in the account's order. Also
+ * names the profile and server in the menu. */
+MpxStatus mpx_plex_load_libraries(MpxPlexClient *client, MpxApp *app);
+/* "/hubs" or "/hubs/sections/<key>", without empty hubs. */
+MpxStatus mpx_plex_load_hubs(MpxPlexClient *client, const char *path,
+                             MpxPlexHub *hubs, size_t cap, size_t *out_count);
+/* Where each first letter starts in a library sorted by title. */
+MpxStatus mpx_plex_load_letters(MpxPlexClient *client, const char *section,
+                                MpxItemType type, MpxLetter *letters,
+                                size_t cap, size_t *out_count);
+/* One title in full. Every output is optional. */
+MpxStatus mpx_plex_load_detail(MpxPlexClient *client, const char *rating_key,
+                               MpxCatalogItem *item, MpxDetail *detail,
+                               MpxShelf *cast, MpxMarker *markers,
+                               size_t marker_cap, size_t *marker_count);
+/* The episode a show or season would play. */
+MpxStatus mpx_plex_find_next(MpxPlexClient *client, const char *rating_key,
+                             MpxCatalogItem *out);
+/* Fills the page shelves with what app->query finds, grouped. */
+MpxStatus mpx_plex_search(MpxPlexClient *client, MpxApp *app);
+
+/* Live TV. The guide names channels by a grid key, which also tunes them. */
+MpxStatus mpx_plex_load_channels(MpxPlexClient *client, MpxGuide *guide);
+MpxStatus mpx_plex_load_programs(MpxPlexClient *client, const MpxGuide *guide,
+                                 uint16_t channel, MpxGuideRow *row);
+/* What is on now, as channel items. */
+MpxStatus mpx_plex_load_on_now(MpxPlexClient *client, const MpxGuide *guide,
+                               uint32_t now_s, MpxShelf *shelf);
+/* Writes the live session to stream. A tune can take over ten seconds. When
+ * the server refuses, returns MPX_ERR_NOT_FOUND and says why in reason. */
+MpxStatus mpx_plex_tune(MpxPlexClient *client, const MpxGuide *guide,
+                        uint16_t channel, char *stream, size_t stream_cap,
+                        char *reason, size_t reason_cap);
+
+/* The account: Plex Home profiles, its servers, friends and watchlist. */
+const char *mpx_plex_discover_url(const MpxPlexClient *client);
+MpxStatus mpx_plex_load_profiles(MpxPlexClient *client, MpxPerson *people,
+                                 size_t cap, size_t *out_count);
+MpxStatus mpx_plex_switch_profile(MpxPlexClient *client, const char *uuid,
+                                  const char *pin);
+MpxStatus mpx_plex_load_servers(MpxPlexClient *client, MpxPerson *people,
+                                size_t cap, size_t *out_count);
+MpxStatus mpx_plex_load_friends(MpxPlexClient *client, MpxPerson *people,
+                                size_t cap, size_t *out_count);
+MpxStatus mpx_plex_invite(MpxPlexClient *client, const char *together_url,
+                          const char *room_code, uint64_t user_id);
+/* Discover's ID in a plex:// guid, or NULL for titles Discover does not know. */
+const char *mpx_plex_discover_id(const char *guid);
+MpxStatus mpx_plex_watchlisted(MpxPlexClient *client, const char *discover_id,
+                               bool *out_on);
+MpxStatus mpx_plex_set_watchlisted(MpxPlexClient *client,
+                                   const char *discover_id, bool on);
+/* The library item a watchlist entry stands for, if this server has it. */
+MpxStatus mpx_plex_find_watchlisted(MpxPlexClient *client,
+                                    const MpxCatalogItem *entry,
+                                    MpxCatalogItem *out);
+
 MpxStatus mpx_plex_remove_from_continue_watching(MpxPlexClient *client,
                                                  const char *rating_key);
 MpxStatus mpx_plex_scrobble(MpxPlexClient *client, const char *rating_key);
 MpxStatus mpx_plex_unscrobble(MpxPlexClient *client, const char *rating_key);
-MpxStatus mpx_plex_apply_detail_history(MpxPlexClient *client, MpxApp *app);
-MpxStatus mpx_plex_load_markers(MpxPlexClient *client, const char *rating_key,
-                                MpxMarker *markers, size_t capacity,
-                                size_t *out_count);
-MpxStatus mpx_plex_prepare_playback(MpxPlexClient *client, MpxApp *app,
-                                    const MpxCatalogItem *item);
+/* Markers and tracks of app->playing, before it opens. */
+MpxStatus mpx_plex_prepare_playback(MpxPlexClient *client, MpxApp *app);
+/* Saves the audio or subtitle choice for a part. Subtitle 0 is off. */
+MpxStatus mpx_plex_select_stream(MpxPlexClient *client, uint32_t part_id,
+                                 bool subtitles, uint32_t stream_id);
 MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *client, MpxApp *app,
                                  const MpxCatalogItem *item);
-MpxStatus mpx_plex_load_collections(MpxPlexClient *client, const char *section,
-                                    MpxPlexListItem *items, size_t capacity,
-                                    size_t *out_count);
-MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, MpxPlexListItem *items,
-                                  size_t capacity, size_t *out_count);
 MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
                                         MpxPlexPinnedSource *sources,
                                         size_t capacity, size_t *out_count);
 MpxStatus mpx_plex_toggle_pinned_source(MpxPlexClient *client,
                                         const MpxPlexPinnedSource *source,
                                         bool pin);
-/* Consume a detail-menu request and update the shelf only on success. */
-MpxStatus mpx_plex_toggle_detail_pin(MpxPlexClient *client, MpxApp *app);
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *client, const char *path,
                                  uint32_t width, uint32_t height,
                                  uint8_t *out_buf, size_t cap, size_t *out_len);
+MpxStatus mpx_plex_open_stream(MpxPlexClient *client, MpxMediaHal *media,
+                               const MpxPlexStream *stream);
+/* A library item at 720p and 4 Mbps. */
 MpxStatus mpx_plex_start_playback(MpxPlexClient *client, MpxMediaHal *media,
                                   const char *rating_key, MpxMediaKind kind,
                                   uint64_t start_ms);
