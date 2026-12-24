@@ -753,7 +753,7 @@ struct MediaTests {
     @Test func musicQueueAdvancesWithRepeatModes() throws {
         let a = try Fixtures.item(type: "track", key: "/a", container: "mp3", audioCodec: "mp3")
         let b = try Fixtures.item(type: "track", key: "/b", container: "mp3", audioCodec: "mp3")
-        var queue = try #require(MusicQueue(tracks: [a, b]))
+        var queue = try #require(PlayQueue(items: [a, b]))
         let advancedToB = queue.advance()
         #expect(advancedToB && queue.index == 1)
         let advancedPastEnd = queue.advance()
@@ -761,7 +761,7 @@ struct MediaTests {
         queue.repeatMode = .all
         let wrapped = queue.advance()
         #expect(wrapped && queue.index == 0)
-        #expect(MusicQueue(tracks: []) == nil)
+        #expect(PlayQueue(items: []) == nil)
     }
 
     @Test func sourceURIRoundTrips() {

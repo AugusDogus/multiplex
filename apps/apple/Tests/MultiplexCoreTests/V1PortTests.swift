@@ -439,18 +439,36 @@ struct AccountAndQueueTests {
     }
 
     @Test func playNextGoesAfterTheCurrentTrackAndAddToQueueGoesLast() throws {
-        var queue = try #require(MusicQueue(tracks: [try track("1"), try track("2")]))
+        var queue = try #require(PlayQueue(items: [try track("1"), try track("2")]))
         queue.enqueue([try track("3"), try episode("9")], next: true)
         queue.enqueue([try track("4")], next: false)
-        #expect(queue.tracks.map(\.ratingKey) == ["1", "3", "2", "4"])
+        #expect(queue.items.map(\.ratingKey) == ["1", "3", "2", "4"])
         #expect(queue.current.ratingKey == "1")
+    }
+
+    @Test func videosQueueLikeMusicAndNeverMixWithIt() throws {
+        var queue = try #require(PlayQueue(items: [try episode("1")]))
+        queue.enqueue([try episode("2"), try track("9")], next: false)
+        queue.enqueue([try episode("3")], next: true)
+        queue.enqueue([try episode("4")], next: false)
+        #expect(queue.items.map(\.ratingKey) == ["1", "3", "2", "4"])
+        queue.removeUpNext(at: 0)
+        queue.removeUpNext(at: 7)
+        #expect(queue.upNext.map(\.ratingKey) == ["2", "4"])
+        let jumps = [queue.jump(toUpNext: 2), queue.jump(toUpNext: 1), queue.jump(toUpNext: 0)]
+        #expect(jumps == [false, true, false])
+        #expect(queue.current.ratingKey == "4" && queue.upNext.isEmpty)
     }
 
     @Test func queueActionsNeedSomethingPlayingOfTheSameKind() throws {
         let playing = try track("1"), album = try item(#"{"ratingKey":"5","key":"/k","type":"album","title":"A"}"#)
-        #expect(QueueAction.isAvailable(for: album, playing: playing, isPlayingFromServer: true))
-        #expect(!QueueAction.isAvailable(for: album, playing: playing, isPlayingFromServer: false))
-        #expect(!QueueAction.isAvailable(for: album, playing: nil, isPlayingFromServer: true))
-        #expect(!QueueAction.isAvailable(for: try episode("2"), playing: playing, isPlayingFromServer: true))
+        func offers(_ item: MediaItem, while playing: MediaItem?, here: Bool = true, inRoom: Bool = false) -> Bool {
+            QueueAction.isAvailable(for: item, playing: playing, isPlayingFromServer: here, isInRoom: inRoom)
+        }
+        let first = try episode("2"), show = try item(#"{"ratingKey":"6","key":"/k","type":"show","title":"S"}"#)
+        #expect(offers(album, while: playing) && offers(show, while: first))
+        #expect(!offers(album, while: playing, here: false) && !offers(album, while: nil))
+        #expect(!offers(first, while: playing) && !offers(album, while: first))
+        #expect(!offers(show, while: first, inRoom: true))
     }
 }

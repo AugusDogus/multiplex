@@ -18,14 +18,12 @@ struct MediaItemMenu: View {
     }
 
     #if os(tvOS)
-    /// A remote steps through every row, so ones that cannot be used are left out, and so are the
-    /// ones an item's own page has as buttons beside this menu.
-    private var showsUnavailable: Bool { false }
+    /// A remote steps through every row, so the ones an item's own page has as buttons beside this
+    /// menu are left out.
     private var repeatsPageButtons: Bool { !onOwnPage }
     /// The side panel also holds the whole summary, which the page cuts at three lines.
     private var hasInfo: Bool { item.media?.isEmpty == false || item.summary?.isEmpty == false }
     #else
-    private var showsUnavailable: Bool { true }
     private var repeatsPageButtons: Bool { true }
     private var hasInfo: Bool { item.media?.isEmpty == false }
     #endif
@@ -36,16 +34,14 @@ struct MediaItemMenu: View {
         if isVideo, repeatsPageButtons {
             Button(WatchTogetherCopy.title, systemImage: "person.2") { app.inviteToWatch(item) }
         }
-        let canQueue = app.canQueue(item)
-        if item.type != "photo", item.type != "artist", canQueue || showsUnavailable {
+        // Without something like it playing there is no queue to join.
+        if app.canQueue(item) {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                 Task { await app.enqueue(item, next: true) }
             }
-            .disabled(!canQueue)
             Button("Add to Queue", systemImage: "text.append") {
                 Task { await app.enqueue(item, next: false) }
             }
-            .disabled(!canQueue)
         }
         if PlexPlaylist.kind(for: item) != nil {
             Button("Add to Playlist", systemImage: "text.badge.plus") { app.router.sheet = .playlist(item) }
@@ -68,9 +64,8 @@ struct MediaItemMenu: View {
             }
         }
         DownloadMenuItems(app: app, item: item)
-        if hasInfo || showsUnavailable {
+        if hasInfo {
             Button("Get Info", systemImage: "info.circle") { app.router.sheet = .info(item) }
-                .disabled(!hasInfo)
         }
         if app.continueWatching.contains(where: { $0.ratingKey == item.ratingKey }) {
             Button("Remove from Continue Watching", systemImage: "xmark.circle") {

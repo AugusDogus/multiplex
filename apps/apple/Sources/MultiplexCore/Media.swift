@@ -2000,47 +2000,61 @@ public enum EpgGuide {
     }
 }
 
-/// Ordered music queue with repeat modes.
-public struct MusicQueue: Sendable, Equatable {
+/// What plays, in order: tracks, or movies and episodes, never both. Repeat is for music.
+public struct PlayQueue: Sendable, Equatable {
     public enum Repeat: Sendable, Equatable { case off, one, all }
 
-    public private(set) var tracks: [MediaItem]
+    public private(set) var items: [MediaItem]
     public private(set) var index: Int
     public var repeatMode: Repeat
 
-    public init?(tracks: [MediaItem], startAt index: Int = 0, repeatMode: Repeat = .off) {
-        let playable = tracks.filter { $0.playable == .audio }
-        guard playable.indices.contains(index) else { return nil }
-        self.tracks = playable
-        self.index = index
+    /// `nil` when nothing at `index` can queue: photos and Live TV play on their own.
+    public init?(items: [MediaItem], startAt index: Int = 0, repeatMode: Repeat = .off) {
+        guard items.indices.contains(index), let kind = items[index].playable, kind == .audio || kind == .video else { return nil }
+        let playable = items.filter { $0.playable == kind }
+        self.items = playable
+        self.index = items[..<index].count { $0.playable == kind }
         self.repeatMode = repeatMode
     }
 
-    public var current: MediaItem { tracks[index] }
-    public var upNext: ArraySlice<MediaItem> { tracks[(index + 1)...] }
+    public var current: MediaItem { items[index] }
+    public var upNext: ArraySlice<MediaItem> { items[(index + 1)...] }
 
     /// Advances after a track ends or the user skips. Returns `false` when the queue is finished.
     public mutating func advance() -> Bool {
         switch repeatMode {
         case .one: return true
         case .all:
-            index = (index + 1) % tracks.count
+            index = (index + 1) % items.count
             return true
         case .off:
-            guard index + 1 < tracks.count else { return false }
+            guard index + 1 < items.count else { return false }
             index += 1
             return true
         }
     }
 
     public mutating func previous() {
-        index = repeatMode == .all ? (index - 1 + tracks.count) % tracks.count : max(0, index - 1)
+        index = repeatMode == .all ? (index - 1 + items.count) % items.count : max(0, index - 1)
     }
 
-    /// Adds `items`' playable tracks right after the current one (`next`) or at the end.
-    public mutating func enqueue(_ items: [MediaItem], next: Bool) {
-        let playable = items.filter { $0.playable == .audio }
-        tracks.insert(contentsOf: playable, at: next ? index + 1 : tracks.count)
+    /// Adds those of `added` that are the kind playing, right after the current one (`next`) or at the end.
+    public mutating func enqueue(_ added: [MediaItem], next: Bool) {
+        let kind = current.playable
+        items.insert(contentsOf: added.filter { $0.playable == kind }, at: next ? index + 1 : items.count)
+    }
+
+    /// Moves to the item `offset` places into `upNext`. Returns `false` when there is none.
+    public mutating func jump(toUpNext offset: Int) -> Bool {
+        guard offset >= 0, upNext.indices.contains(index + 1 + offset) else { return false }
+        index += 1 + offset
+        return true
+    }
+
+    /// Takes the item `offset` places into `upNext` out of the queue.
+    public mutating func removeUpNext(at offset: Int) {
+        guard offset >= 0, upNext.indices.contains(index + 1 + offset) else { return }
+        items.remove(at: index + 1 + offset)
     }
 }
 

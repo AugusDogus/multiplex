@@ -94,9 +94,13 @@ public enum LobbyRoster {
 
 /// Whether Play Next and Add to Queue apply to an item right now.
 public enum QueueAction {
-    /// The queue takes more of what is playing, from the same server.
-    public static func isAvailable(for item: MediaItem, playing: MediaItem?, isPlayingFromServer: Bool) -> Bool {
-        guard let playing, playing.playable == .audio, isPlayingFromServer else { return false }
-        return item.type == "track" || item.type == "album"
+    /// The queue takes more of what is playing, from the same server. A room plays its own title only.
+    public static func isAvailable(for item: MediaItem, playing: MediaItem?, isPlayingFromServer: Bool, isInRoom: Bool) -> Bool {
+        guard let playing, isPlayingFromServer, !isInRoom else { return false }
+        switch playing.playable {
+        case .audio: return ["track", "album"].contains(item.type)
+        case .video: return ["movie", "show", "season", "episode", "clip"].contains(item.type)
+        case .image, .live, nil: return false
+        }
     }
 }

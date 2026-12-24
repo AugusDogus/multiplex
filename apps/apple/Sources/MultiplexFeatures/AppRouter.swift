@@ -45,6 +45,10 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     case roomInvite
     case info(MediaItem)
     case playlist(MediaItem)
+    #if os(iOS)
+    /// What plays after the current track.
+    case queue
+    #endif
 
     var id: AppSheet { self }
 }

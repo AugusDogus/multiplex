@@ -8,7 +8,7 @@ import SwiftUI
 
 /// Full-screen video. A tap shows large centre controls, the title over the picture and an
 /// edge-to-edge scrubber; a double tap skips 10 seconds; holding plays at double speed; swiping
-/// down closes. iPhones play in landscape.
+/// down keeps the video going in the mini player. iPhones play in landscape.
 public struct PlayerScreen: View {
     @Environment(\.multiplexTheme) private var theme
 
@@ -26,6 +26,7 @@ public struct PlayerScreen: View {
 private struct PlayerContent: View {
     @State private var chromeVisible = true
     @State private var settingsVisible = false
+    @State private var queueVisible = false
     @State private var roomVisible = false
     @State private var inviteVisible = false
     @State private var skipIndicator: SkipIndicator?
@@ -52,7 +53,7 @@ private struct PlayerContent: View {
     private static let chromeIdle = Duration.seconds(4)
     /// How long a press must last to count as holding.
     private static let holdDelay = 0.4
-    /// How far down, in points, a drag must go to close the player.
+    /// How far down, in points, a drag must go to leave the player.
     private static let dismissDistance: CGFloat = 110
 
     /// A landscape phone's safe area already keeps the controls off its edges; an iPad has none.
@@ -75,6 +76,8 @@ private struct PlayerContent: View {
     private var motion: Animation {
         reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier)
     }
+
+    private var panelVisible: Bool { settingsVisible || queueVisible || roomVisible }
 
     private var failure: String? {
         if case let .failed(message) = state.status { return PlexError.sanitizeUserMessage(message) }
@@ -131,8 +134,8 @@ private struct PlayerContent: View {
             .environment(app)
             .environment(\.multiplexTheme, theme)
         }
-        .task(id: IdleKey(canIdle: chromeVisible && isPlaying && !settingsVisible && !roomVisible, activity: activity)) {
-            guard chromeVisible, isPlaying, !settingsVisible, !roomVisible else { return }
+        .task(id: IdleKey(canIdle: chromeVisible && isPlaying && !panelVisible, activity: activity)) {
+            guard chromeVisible, isPlaying, !panelVisible else { return }
             try? await Task.sleep(for: Self.chromeIdle)
             if !Task.isCancelled { chromeVisible = false }
         }
@@ -147,7 +150,7 @@ private struct PlayerContent: View {
         .onChange(of: app.room.isActive) { _, active in
             if !active { roomVisible = false }
         }
-        .accessibilityAction(.escape) { app.closePlayer() }
+        .accessibilityAction(.escape) { app.minimizePlayer() }
     }
 
     // MARK: Gestures
@@ -190,7 +193,7 @@ private struct PlayerContent: View {
             .onEnded { value in
                 if !isHeld, dragOffset > 0,
                    value.translation.height > Self.dismissDistance || value.predictedEndTranslation.height > Self.dismissDistance * 3 {
-                    app.closePlayer()
+                    app.minimizePlayer()
                 } else {
                     withAnimation(motion) { dragOffset = 0 }
                 }
@@ -374,6 +377,20 @@ private struct PlayerContent: View {
                 Button { inviteVisible = true } label: { MultiplexDeckCircleIcon(systemImage: "person.badge.plus") }
                     .accessibilityLabel(WatchTogetherCopy.title)
             }
+            if app.player.queue?.upNext.isEmpty == false {
+                Button { queueVisible = true } label: { MultiplexDeckCircleIcon(systemImage: "list.bullet") }
+                    .accessibilityLabel("Queue")
+                    .popover(isPresented: $queueVisible) {
+                        ScrollView {
+                            QueueList().padding(.vertical, theme.gap * 1.2)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(width: theme.posterWidth * 3)
+                        .environment(app)
+                        .environment(\.multiplexTheme, theme)
+                        .presentationCompactAdaptation(.popover)
+                    }
+            }
             if !isLive {
                 Button { settingsVisible = true } label: { MultiplexDeckCircleIcon(systemImage: "gearshape.fill") }
                     .accessibilityLabel("Playback settings")
@@ -384,6 +401,10 @@ private struct PlayerContent: View {
                             .presentationCompactAdaptation(.popover)
                     }
             }
+            if !app.room.isActive, failure == nil {
+                Button { app.minimizePlayer() } label: { MultiplexDeckCircleIcon(systemImage: "chevron.down") }
+                    .accessibilityLabel("Minimize")
+            }
             Button { app.closePlayer() } label: { MultiplexDeckCircleIcon(systemImage: "xmark") }
                 .accessibilityLabel("Close")
         }
@@ -393,7 +414,7 @@ private struct PlayerContent: View {
 
     @ViewBuilder private var prompts: some View {
         VStack(alignment: .trailing, spacing: theme.gap / 2) {
-            if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
+            if app.player.shouldShowUpNext, let next = app.player.upNextItem {
                 UpNextCard(
                     episode: next,
                     countdownSeconds: app.player.upNextCountdownSeconds,

@@ -29,7 +29,12 @@ public struct MultiplexRootView<Ready: View>: View {
             case .ready:
                 ready()
                     #if os(tvOS)
-                    .overlay(alignment: .bottom) { NoticeBanner() }
+                    .overlay(alignment: .bottom) {
+                        VStack(spacing: 0) {
+                            NoticeBanner()
+                            ConfirmationBanner()
+                        }
+                    }
                     #endif
             }
         }
@@ -186,7 +191,7 @@ private struct OfflineDownloadsCover: View {
         NavigationStack {
             DownloadsView(embedded: true, offlineMode: true)
                 .safeAreaInset(edge: .bottom) {
-                    if case .music = app.player.presentation {
+                    if app.player.hasMiniPlayer {
                         MiniPlayer()
                             .multiplexGlass(in: Capsule(), interactive: true)
                             .padding(.horizontal, theme.edgeInset)
@@ -212,7 +217,40 @@ private struct OfflineDownloadsCover: View {
     }
 
     private func dismissedPlayer() {
-        if case .video = app.player.presentation { app.closePlayer() }
+        if case .video = app.player.presentation, !app.player.isMinimized { app.closePlayer() }
+    }
+}
+
+/// Says briefly that something the viewer asked for is done.
+struct ConfirmationBanner: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    private static let readingTime = Duration.seconds(3)
+
+    var body: some View {
+        if let message = app.confirmation {
+            Label {
+                Text(message)
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(2)
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(theme.palette.syncActive.color)
+            }
+            .font(theme.font(.overline))
+            .padding(.horizontal, theme.gap * 0.8)
+            .padding(.vertical, theme.gap * 0.45)
+            .multiplexGlass(in: Capsule())
+            .padding(.horizontal, theme.edgeInset)
+            .padding(.vertical, theme.gap / 3)
+            .transition(.opacity)
+            .task(id: message) {
+                AccessibilityNotification.Announcement(message).post()
+                try? await Task.sleep(for: Self.readingTime)
+                if !Task.isCancelled { app.confirmation = nil }
+            }
+        }
     }
 }
 

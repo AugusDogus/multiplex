@@ -225,7 +225,19 @@ extension AppModel {
     }
 }
 
-/// Compact now-playing bar for music: artwork, title, play/pause and next.
+extension MediaItem {
+    /// The line under a title in the mini player and the queue: artist, show and episode, or year.
+    var queueLine: String? {
+        switch type {
+        case "episode": [grandparentTitle, episodeCode].compactMap(\.self).joined(separator: " · ")
+        case "movie": year.map(String.init)
+        default: grandparentTitle ?? parentTitle
+        }
+    }
+}
+
+/// Compact now-playing bar. Music has next and repeat, and opens its queue; a video left running
+/// has close, and opens the player again.
 public struct MiniPlayer: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -234,38 +246,62 @@ public struct MiniPlayer: View {
     public init() {}
 
     public var body: some View {
-        if case let .music(track) = app.player.presentation {
+        if let item = app.player.current {
             let state = app.player.controller.state
-            let height = theme.vh(MultiplexTokens.Primitive.miniPlayerHeightVh) * Self.heightShare
-            let art = height - theme.gap * 0.8
-            let artist = track.grandparentTitle ?? track.parentTitle
+            let isMusic = item.playable == .audio
             HStack(spacing: theme.gap * 0.6) {
-                AsyncImage(url: app.artwork(track.thumb, width: art * displayScale, aspect: MultiplexTokens.Primitive.miniPlayerArtwork)) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    theme.palette.surface3.color
+                #if os(iOS)
+                Button {
+                    if isMusic { app.router.sheet = .queue } else { app.player.isFullScreen = true }
+                } label: {
+                    playing(item).contentShape(Rectangle())
                 }
-                .frame(width: art * CGFloat(MultiplexTokens.Primitive.miniPlayerArtwork.ratio), height: art)
-                .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(track.title)
-                        .font(theme.font(.caption).weight(.medium))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                    if let artist, !artist.isEmpty {
-                        Text(artist)
-                            .font(theme.font(.overline))
-                            .foregroundStyle(theme.palette.textSecondary.color)
-                    }
-                }
-                .lineLimit(1)
-                Spacer(minLength: 0)
+                .multiplexPressStyle()
+                .accessibilityHint(isMusic ? "Opens the queue" : "Opens the player")
+                #else
+                playing(item)
+                #endif
                 control(state.status == .playing ? "Pause" : "Play", state.status == .playing ? "pause.fill" : "play.fill") { app.togglePlay() }
-                control("Next", "forward.fill") { app.player.next() }
-                control("Repeat", repeatSymbol) { app.player.cycleRepeat() }
+                if isMusic {
+                    control("Next", "forward.fill") { app.player.next() }
+                    control("Repeat", repeatSymbol) { app.player.cycleRepeat() }
+                } else {
+                    control("Close", "xmark") { app.closePlayer() }
+                }
             }
             .padding(.horizontal, theme.gap)
             .frame(height: height)
-            .task(id: state.positionMs / 1000) { app.player.publishNowPlaying() }
+            .task(id: state.positionMs / 1000) { if isMusic { app.player.publishNowPlaying() } }
+        }
+    }
+
+    private var height: CGFloat { theme.vh(MultiplexTokens.Primitive.miniPlayerHeightVh) * Self.heightShare }
+
+    private func playing(_ item: MediaItem) -> some View {
+        let art = height - theme.gap * 0.8
+        let aspect = item.playable == .audio ? MultiplexTokens.Primitive.miniPlayerArtwork : MultiplexTokens.Primitive.tileStill
+        let path = item.playable == .audio ? item.thumb : ItemTile.artworkPath(for: item, shape: .still)
+        let width = art * CGFloat(aspect.ratio)
+        return HStack(spacing: theme.gap * 0.6) {
+            AsyncImage(url: app.artwork(path, width: width * displayScale, aspect: aspect)) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                theme.palette.surface3.color
+            }
+            .frame(width: width, height: art)
+            .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.title)
+                    .font(theme.font(.caption).weight(.medium))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                if let line = item.queueLine {
+                    Text(line)
+                        .font(theme.font(.overline))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
         }
     }
 

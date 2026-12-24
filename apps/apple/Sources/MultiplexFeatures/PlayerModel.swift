@@ -14,13 +14,13 @@ private struct TimelineSnapshot: Sendable {
     let downloadKey: DownloadKey?
 }
 
-/// What is on screen in the player, and the music queue behind the mini-player.
+/// What is on screen in the player, and the queue behind it.
 @MainActor
 @Observable
 public final class PlayerModel {
     public enum Presentation: Equatable {
         case none
-        /// Full-screen video (movies, episodes, Live TV).
+        /// Video (movies, episodes, Live TV): full screen, or behind the mini player on a phone.
         case video(MediaItem)
         /// Music keeps playing in the background behind the mini-player.
         case music(MediaItem)
@@ -37,20 +37,22 @@ public final class PlayerModel {
     private static let autoPlayDefaultsKey = "gg.multiplex.autoPlaysNextEpisode"
 
     public private(set) var presentation: Presentation = .none
-    public private(set) var queue: MusicQueue?
+    /// What plays now and what the viewer lined up after it; `nil` for Live TV and in a room.
+    public private(set) var queue: PlayQueue?
     public private(set) var error: PlexError?
     public var isFullScreen = false
     public private(set) var controller: any PlaybackController
     public private(set) var playbackSpeed: Double = 1.0
     public private(set) var quality: PlaybackQuality = .original
-    public private(set) var upNextEpisode: MediaItem?
+    /// The episode after this one, in its season or the next.
+    private var followingEpisode: MediaItem?
     public var upNextDismissed = false
     public private(set) var upNextPostEndRemaining: Int?
     /// Whether the next episode starts by itself. Remembered between launches.
     public var autoPlaysNextEpisode: Bool = UserDefaults.standard.object(forKey: PlayerModel.autoPlayDefaultsKey) as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autoPlaysNextEpisode, forKey: Self.autoPlayDefaultsKey)
-            if !autoPlaysNextEpisode { cancelUpNextCountdown() }
+            if !startsNextByItself { cancelUpNextCountdown() }
         }
     }
     /// True while a press holds playback at double speed.
@@ -146,9 +148,37 @@ public final class PlayerModel {
         return item.activeMarker(at: controller.state.positionMs)
     }
 
+    /// What the viewer queued behind this video. It plays before the following episode.
+    private var queuedVideo: MediaItem? {
+        guard case .video = presentation else { return nil }
+        return queue?.upNext.first
+    }
+
+    /// The video that plays when this one ends.
+    public var upNextItem: MediaItem? { queuedVideo ?? followingEpisode }
+
+    /// Auto Play decides about the following episode, not about what the viewer queued.
+    private var startsNextByItself: Bool { autoPlaysNextEpisode || queuedVideo != nil }
+
+    /// A video that keeps playing behind the pages, in the mini player. Leaving the player on
+    /// Apple TV closes the video, and a room's video waits behind its lobby.
+    var isMinimized: Bool {
+        #if os(iOS)
+        guard case .video = presentation else { return false }
+        return !isFullScreen && !isRoomActive
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether what plays has a mini player under the pages.
+    var hasMiniPlayer: Bool {
+        if case .music = presentation { true } else { isMinimized }
+    }
+
     /// Remaining seconds shown in the Up Next countdown badge; `nil` when it will not start by itself.
     public var upNextCountdownSeconds: Int? {
-        guard autoPlaysNextEpisode, shouldShowUpNext else { return nil }
+        guard startsNextByItself, shouldShowUpNext else { return nil }
         if let postEnd = upNextPostEndRemaining {
             return max(0, postEnd)
         }
@@ -162,7 +192,7 @@ public final class PlayerModel {
 
     /// Shows the Up Next card during credits, within the last 30 seconds, or right after ending.
     public var shouldShowUpNext: Bool {
-        guard !isRoomActive, !upNextDismissed, upNextEpisode != nil, case let .video(item) = presentation, item.playable != .live else {
+        guard !isRoomActive, !upNextDismissed, upNextItem != nil, case let .video(item) = presentation, item.playable != .live else {
             return false
         }
         if upNextPostEndRemaining != nil || controller.state.status == .ended {
@@ -187,7 +217,7 @@ public final class PlayerModel {
         queue = nil
         episodeQueue = []
         upNextEpisodeQueue = []
-        upNextEpisode = nil
+        followingEpisode = nil
         upNextDismissed = false
         playbackSpeed = 1.0
         resetTrackSwitchState()
@@ -210,16 +240,16 @@ public final class PlayerModel {
         if item.playable == .audio {
             episodeQueue = []
             upNextEpisodeQueue = []
-            upNextEpisode = nil
+            followingEpisode = nil
             let all = tracks.isEmpty ? [item] : tracks
-            queue = MusicQueue(tracks: all, startAt: all.firstIndex { $0.ratingKey == item.ratingKey } ?? 0)
+            queue = PlayQueue(items: all, startAt: all.firstIndex { $0.ratingKey == item.ratingKey } ?? 0)
             start(item, presentation: .music(item))
             nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
         } else {
-            queue = nil
+            queue = PlayQueue(items: [item])
             episodeQueue = episodes
             let nextInSeason = Self.nextEpisode(after: item, in: episodes)
-            upNextEpisode = nextInSeason
+            followingEpisode = nextInSeason
             upNextEpisodeQueue = nextInSeason != nil ? episodes : []
             start(item, presentation: .video(item))
             isFullScreen = true
@@ -240,14 +270,14 @@ public final class PlayerModel {
         sidecarSubtitles = nil
         episodeQueue = []
         upNextEpisodeQueue = []
-        upNextEpisode = nil
+        followingEpisode = nil
 
         let offline = downloads?.offlineProgress(for: entry.key)
         let resumeMs = offline?.positionMs ?? UInt64(max(0, item.viewOffset ?? 0))
         let alreadyScrobbled = offline?.scrobbled ?? false
 
         if item.playable == .audio {
-            queue = MusicQueue(tracks: [item], startAt: 0)
+            queue = PlayQueue(items: [item])
             start(
                 item,
                 presentation: .music(item),
@@ -259,7 +289,7 @@ public final class PlayerModel {
             )
             nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
         } else {
-            queue = nil
+            queue = PlayQueue(items: [item])
             start(
                 item,
                 presentation: .video(item),
@@ -488,7 +518,7 @@ public final class PlayerModel {
             }
 
             if let nextInSeason = Self.nextEpisode(after: enriched, in: currentSeasonEpisodes) {
-                self.upNextEpisode = nextInSeason
+                self.followingEpisode = nextInSeason
                 self.upNextEpisodeQueue = currentSeasonEpisodes
                 return
             }
@@ -539,7 +569,7 @@ public final class PlayerModel {
         }
         guard !Task.isCancelled, current?.ratingKey == ratingKey else { return }
         if let firstEpisode = nextEpisodes.first {
-            upNextEpisode = firstEpisode
+            followingEpisode = firstEpisode
             upNextEpisodeQueue = nextEpisodes
         }
     }
@@ -851,7 +881,7 @@ public final class PlayerModel {
 
     public func skipActiveMarker() {
         guard let marker = activeMarker else { return }
-        if marker.kind == .credits, marker.isFinal, upNextEpisode != nil, !isRoomActive {
+        if marker.kind == .credits, marker.isFinal, upNextItem != nil, !isRoomActive {
             playUpNext()
             return
         }
@@ -869,32 +899,57 @@ public final class PlayerModel {
         cancelUpNextCountdown()
     }
 
+    /// Plays what the viewer queued next, else the following episode.
     public func playUpNext() {
-        guard let next = upNextEpisode else { return }
+        guard let next = upNextItem else { return }
+        if queuedVideo != nil {
+            playQueued(at: 0)
+        } else {
+            let season = upNextEpisodeQueue.isEmpty ? episodeQueue : upNextEpisodeQueue
+            queue = PlayQueue(items: [next])
+            startNextVideo(next, in: season)
+        }
+    }
+
+    /// Plays the item `offset` places into the queue, passing over the ones before it.
+    func playQueued(at offset: Int) {
+        guard var queue, queue.jump(toUpNext: offset) else { return }
+        if case .video = presentation {
+            self.queue = queue
+            startNextVideo(queue.current, in: [])
+        } else {
+            let outgoing = snapshotCurrentTimeline()
+            if let outgoing { flushStopped(outgoing) }
+            self.queue = queue
+            start(queue.current, presentation: .music(queue.current))
+        }
+    }
+
+    func removeQueued(at offset: Int) {
+        queue?.removeUpNext(at: offset)
+        if !startsNextByItself { cancelUpNextCountdown() }
+    }
+
+    private func startNextVideo(_ next: MediaItem, in season: [MediaItem]) {
         // Snapshot the outgoing item synchronously BEFORE mutating `current` or loading `next`
         // so the stopped timeline report never overwrites with position 0 or the next episode's key.
         let outgoing = snapshotCurrentTimeline()
-        let nextQueue = upNextEpisodeQueue.isEmpty ? episodeQueue : upNextEpisodeQueue
         cancelUpNextCountdown()
-        if let outgoing {
-            flushStopped(outgoing)
-        }
+        if let outgoing { flushStopped(outgoing) }
         upNextDismissed = false
         resetTrackSwitchState()
         activeDownloadKey = nil
         sidecarSubtitles = nil
-        queue = nil
-        episodeQueue = nextQueue
-        let following = Self.nextEpisode(after: next, in: nextQueue)
-        upNextEpisode = following
-        upNextEpisodeQueue = following != nil ? nextQueue : []
+        episodeQueue = season
+        let following = Self.nextEpisode(after: next, in: season)
+        followingEpisode = following
+        upNextEpisodeQueue = following != nil ? season : []
         start(next, presentation: .video(next))
-        isFullScreen = true
     }
 
     private func startUpNextPostEndCountdown() {
         cancelUpNextCountdown()
-        guard autoPlaysNextEpisode, !isRoomActive, !upNextDismissed, upNextEpisode != nil else { return }
+        guard startsNextByItself, !isRoomActive, !upNextDismissed, upNextItem != nil else { return }
         upNextPostEndRemaining = Self.upNextPostEndCountdownSeconds
         upNextCountdownTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -904,7 +959,7 @@ public final class PlayerModel {
                     return
                 }
                 guard !Task.isCancelled, let self else { return }
-                guard !self.isRoomActive, !self.upNextDismissed, self.upNextEpisode != nil else {
+                guard !self.isRoomActive, !self.upNextDismissed, self.upNextItem != nil else {
                     self.upNextPostEndRemaining = nil
                     return
                 }
@@ -1337,11 +1392,9 @@ public final class PlayerModel {
         start(queue.current, presentation: .music(queue.current))
     }
 
-    /// Adds tracks after the current one (`next`) or at the end of the playing music queue.
-    func enqueue(_ tracks: [MediaItem], next: Bool) {
-        guard var queue else { return }
-        queue.enqueue(tracks, next: next)
-        self.queue = queue
+    /// Adds items after the current one (`next`) or at the end of the queue.
+    func enqueue(_ items: [MediaItem], next: Bool) {
+        queue?.enqueue(items, next: next)
     }
 
     public func cycleRepeat() {
@@ -1372,7 +1425,7 @@ public final class PlayerModel {
         queue = nil
         episodeQueue = []
         upNextEpisodeQueue = []
-        upNextEpisode = nil
+        followingEpisode = nil
         upNextDismissed = false
         playbackSpeed = 1.0
         isHoldingFastForward = false
@@ -1409,9 +1462,11 @@ public final class PlayerModel {
                 didAutoScrobble = true
                 flushStopped(snapshot)
             }
-            if upNextEpisode != nil, !upNextDismissed, !isRoomActive {
+            if upNextItem != nil, !upNextDismissed, !isRoomActive {
                 startUpNextPostEndCountdown()
             }
+            // Nothing follows, and there is no player open to say so on.
+            if isMinimized, upNextCountdownTask == nil { stop() }
         }
     }
 }

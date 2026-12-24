@@ -15,7 +15,7 @@ struct LiquidGlassLayerTests {
         "PlaybackChrome.swift": 1, // round player buttons
         "PlayerParts.swift": 4, // error card, skip pill (touch and TV), Up Next card
         "PlayerScreen.swift": 4, // seek indicator, 2x badge, play, back and forward
-        "RootView.swift": 2, // offline mini player, notice banner
+        "RootView.swift": 3, // offline mini player, notice banner
         "TVPanel.swift": 1, // side panel
         "TVPlayerScreen.swift": 1, // sync chip over the video
         "TVShell.swift": 1, // mini player

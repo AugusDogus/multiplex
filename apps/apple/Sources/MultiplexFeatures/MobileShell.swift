@@ -63,7 +63,7 @@ public struct MultiplexMobileShell: View {
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
         }
-        .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
+        .fullScreenCover(isPresented: $player.isFullScreen) {
             PlayerScreen()
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
@@ -72,10 +72,6 @@ public struct MultiplexMobileShell: View {
             // A sheet left open would keep the player from appearing.
             if isOpen { router.sheet = nil }
         }
-    }
-
-    private func dismissedPlayer() {
-        if case .video = app.player.presentation { app.closePlayer() }
     }
 }
 
@@ -105,7 +101,7 @@ private struct PageStack<Root: View>: View {
     }
 }
 
-/// What every page carries: canvas, offline and notice banners at the top, music at the bottom.
+/// What every page carries: canvas, offline and notice banners at the top, what plays at the bottom.
 struct PageChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -120,11 +116,14 @@ struct PageChrome: ViewModifier {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if case .music = app.player.presentation {
-                    MiniPlayer()
-                        .multiplexGlass(in: Capsule(), interactive: true)
-                        .padding(.horizontal, theme.edgeInset)
-                        .padding(.bottom, theme.gap / 2)
+                VStack(spacing: 0) {
+                    ConfirmationBanner()
+                    if app.player.hasMiniPlayer {
+                        MiniPlayer()
+                            .multiplexGlass(in: Capsule(), interactive: true)
+                            .padding(.horizontal, theme.edgeInset)
+                            .padding(.bottom, theme.gap / 2)
+                    }
                 }
             }
             .background(theme.palette.canvas.color.ignoresSafeArea())

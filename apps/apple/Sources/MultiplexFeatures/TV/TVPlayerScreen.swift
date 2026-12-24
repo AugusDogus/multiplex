@@ -64,7 +64,7 @@ public struct PlayerScreen: View {
     private var isLive: Bool { app.player.current?.playable == .live }
     private var durationMs: UInt64? { app.player.durationMs }
     private var hasPrompt: Bool { app.player.activeMarker != nil || showsUpNext }
-    private var showsUpNext: Bool { app.player.shouldShowUpNext && app.player.upNextEpisode != nil }
+    private var showsUpNext: Bool { app.player.shouldShowUpNext && app.player.upNextItem != nil }
     private var failure: String? {
         if case let .failed(message) = state.status { return PlexError.sanitizeUserMessage(message) }
         return app.player.error?.userFacingMessage
@@ -251,7 +251,7 @@ public struct PlayerScreen: View {
     }
 
     @ViewBuilder private var prompt: some View {
-        if showsUpNext, let next = app.player.upNextEpisode {
+        if showsUpNext, let next = app.player.upNextItem {
             UpNextCard(
                 episode: next,
                 countdownSeconds: app.player.upNextCountdownSeconds,

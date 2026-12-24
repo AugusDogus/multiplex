@@ -57,6 +57,8 @@ public final class AppModel {
     public var requestedTab: AppTab?
     /// Non-fatal problem worth showing once (the app keeps working). Always sanitized.
     public private(set) var notice: String?
+    /// Something the viewer asked for that is done, shown for a moment.
+    var confirmation: String?
 
     public let tier: MultiplexTier
     public let context: PlexContext
@@ -1080,15 +1082,29 @@ public final class AppModel {
         play(item.clearingResumePoint())
     }
 
-    /// Whether Play Next and Add to Queue apply to `item`: only while music plays from this server.
+    /// Whether Play Next and Add to Queue apply to `item`: only while something like it plays from this server.
     func canQueue(_ item: MediaItem) -> Bool {
-        QueueAction.isAvailable(for: item, playing: player.current, isPlayingFromServer: player.hasMatchingPlaybackServer)
+        QueueAction.isAvailable(
+            for: item, playing: player.current,
+            isPlayingFromServer: player.hasMatchingPlaybackServer, isInRoom: player.isRoomActive
+        )
     }
 
-    /// Adds a track, or an album's tracks, to the playing queue.
+    /// Adds `item` to the playing queue: an album's tracks, or the episode Play would start for a show or season.
     func enqueue(_ item: MediaItem, next: Bool) async {
-        let tracks = item.type == "album" ? await children(of: item) : [item]
-        player.enqueue(tracks, next: next)
+        let items = item.type == "album" ? await children(of: item) : await playTarget(for: item).map { [$0.episode] } ?? []
+        // What was playing may have ended while the items loaded.
+        guard !items.isEmpty, canQueue(item) else { return }
+        player.enqueue(items, next: next)
+        confirmation = next ? "\(item.title) plays next" : "\(item.title) added to the queue"
+    }
+
+    /// Leaves the player and keeps the video going in the mini player. A room's video closes, and
+    /// so does one that failed: there is nothing to keep playing.
+    public func minimizePlayer() {
+        if room.isActive || player.error != nil { return closePlayer() }
+        if case .failed = player.controller.state.status { return closePlayer() }
+        player.isFullScreen = false
     }
 
     /// Closes the player. A Watch Together room stays open, one tap away on Home's Watch Together
@@ -1131,7 +1147,7 @@ public final class AppModel {
     /// Skips the active intro or credits marker, routing through Watch Together when a room is active.
     public func skipActiveMarker() {
         guard let marker = player.activeMarker else { return }
-        if marker.kind == .credits, marker.isFinal, player.upNextEpisode != nil, !room.isActive {
+        if marker.kind == .credits, marker.isFinal, player.upNextItem != nil, !room.isActive {
             player.playUpNext()
             return
         }
