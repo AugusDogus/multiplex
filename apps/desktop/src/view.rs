@@ -298,8 +298,9 @@ fn toast(s: &DesktopState) -> Option<El> {
         .child(icon_button("dismiss-status", "Dismiss", &ICON_CLOSE, |s| {
             s.status.clear()
         }));
+        let lift = if player::has_dock(s) { 6.0 } else { 2.0 };
         row()
-            .pin(Some(0.0), None, Some(0.0), Some(space::XL * 2.0))
+            .pin(Some(0.0), None, Some(0.0), Some(space::XL * lift))
             .justify_center()
             .child(message)
     })

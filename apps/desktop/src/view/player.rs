@@ -10,9 +10,11 @@ use super::{
     browse::item_art,
     c,
     controls::{Art, Tone, art_box, button, floating},
-    episode_code, font, format_mmss,
+    font, format_mmss,
     icons::*,
-    kind_icon, spinner, sync_color,
+    kind_icon,
+    menus::up_next_line,
+    spinner, sync_color,
 };
 use crate::{
     artwork::ArtSlot,
@@ -97,6 +99,21 @@ pub(super) fn screen(
                 )
                 .pin(None, Some(space::LG), Some(space::LG), None),
             )
+            .children((!s.in_room() && !s.is_offline()).then(|| {
+                icon_control(
+                    "player-minimize",
+                    "Minimize player",
+                    &ICON_CHEVRON_DOWN,
+                    space::LG,
+                    DesktopState::minimize_player,
+                )
+                .pin(
+                    None,
+                    Some(space::LG),
+                    Some(space::LG + BUTTON + space::SM),
+                    None,
+                )
+            }))
             .child(controls(s, tel, fullscreen));
     }
     let lift = if shown { CONTROLS_H } else { PAD * 2.0 };
@@ -396,8 +413,26 @@ fn side() -> El {
     row().grow(1.0).flex_basis(0.0).min_w(0.0).items_center()
 }
 
+/// Opens the queue. It shows only while something is in it.
+fn queue_button(s: &DesktopState) -> Option<El> {
+    let button = icon_control(
+        "player-queue",
+        "Queue",
+        &ICON_PLAYLIST,
+        space::LG + space::XS,
+        |s| s.panel = Panel::Menu(Menu::Player(PlayerPane::Queue)),
+    );
+    let open = matches!(s.panel, Panel::Menu(Menu::Player(PlayerPane::Queue)));
+    let button = if open {
+        button.fill(a(p().text_primary, veil::RAISED))
+    } else {
+        button
+    };
+    (!s.in_room() && !s.cinema.queue.is_empty()).then_some(button)
+}
+
 fn settings_button(s: &DesktopState) -> El {
-    let open = matches!(s.panel, Panel::Menu(Menu::Player(_)));
+    let open = matches!(&s.panel, Panel::Menu(Menu::Player(pane)) if *pane != PlayerPane::Queue);
     let button = icon_control(
         "player-settings",
         "Playback settings",
@@ -453,6 +488,7 @@ fn controls(s: &DesktopState, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
             s.in_room()
                 .then(|| transport_button(s, TransportControl::ToggleRoom)),
         )
+        .children(queue_button(s))
         .child(settings_button(s))
         .child(
             icon_control(
@@ -545,22 +581,11 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
             );
         }
     }
-    // What the viewer queued plays whatever Auto Play says.
-    let plays_next = !s.in_room() && (s.prefs.auto_play || s.cinema.queued);
-    if plays_next
-        && let Some(next) = &details.next
+    let next = s.cinema.next(s.prefs.auto_play).filter(|_| !s.in_room());
+    if let Some(next) = next
         && let Some(remaining) = details.countdown(tel)
     {
-        let next = Metadata::from(&**next);
-        let line = match (next.kind(), next.parent_index.zip(next.index)) {
-            (Kind::Episode, Some((season, episode))) => format!(
-                "{} · {} · {}",
-                next.heading(),
-                episode_code(season, episode),
-                next.title
-            ),
-            _ => next.title.clone(),
-        };
+        let line = up_next_line(&Metadata::from(next));
         let card = floating(
             col()
                 .key("up-next")
@@ -716,9 +741,19 @@ pub(super) fn dock(s: &DesktopState) -> El {
     let end = side()
         .justify_end()
         .gap(space::SM)
+        .children(queue_button(s))
         .child(transport_button(s, TransportControl::ToggleMute))
         .child(volume(s))
-        .children((!s.is_offline()).then(|| transport_button(s, TransportControl::ToggleRoom)));
+        .children((!s.is_offline()).then(|| transport_button(s, TransportControl::ToggleRoom)))
+        .children((s.is_docked() && !s.in_room()).then(|| {
+            icon_control(
+                "transport-close",
+                "Close player",
+                &ICON_CLOSE,
+                space::LG,
+                DesktopState::close_player,
+            )
+        }));
     let bar = row().w_full().items_center().gap(space::MD).child(info);
     // A lobby has nothing to pause or seek yet.
     let bar = if s.in_lobby() {

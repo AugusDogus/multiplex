@@ -396,6 +396,8 @@ pub enum PlayerPane {
     Speed,
     Audio,
     Subtitles,
+    /// What plays next, from a button of its own.
+    Queue,
 }
 
 #[derive(Default)]
@@ -442,14 +444,20 @@ pub(crate) struct Cinema {
     pub quality: crate::quality::Quality,
     pub external: Option<u64>,
     pub caption: Option<String>,
-    /// Whether the viewer queued what plays next, which autoplay does not decide.
-    pub queued: bool,
+    /// What the viewer queued. It plays before the following episode, whatever Auto Play says.
+    pub queue: Vec<MediaItem>,
     /// Whether the video is being held to play at double speed.
     pub holding: bool,
     activity: Option<std::time::Instant>,
 }
 
 impl Cinema {
+    /// The title that plays when this one ends, if anything starts by itself.
+    pub(crate) fn next(&self, auto_play: bool) -> Option<&MediaItem> {
+        let following = self.details.next.as_deref().filter(|_| auto_play);
+        self.queue.first().or(following)
+    }
+
     fn apply_setting(&mut self, setting: Setting) {
         match setting {
             Setting::Audio(i) => self.audio = i,
@@ -1060,10 +1068,15 @@ impl DesktopState {
 
     /// Leaves the player. A Watch Together room outlives it: only Leave ends that.
     pub(crate) fn close_player(&mut self) {
-        if !self.in_room() {
+        if self.in_room() {
+            self.minimize_player();
+        } else {
             self.send(Command::Close);
-            return;
         }
+    }
+
+    /// Keeps playing in the bar under the library, so more can be found to queue.
+    pub(crate) fn minimize_player(&mut self) {
         self.docked = true;
         self.show_transport_overlay = true;
         self.panel = Panel::Closed;
@@ -1411,11 +1424,15 @@ impl DesktopState {
                 Update::Friends(users) => self.show_friends(users),
                 Update::Dismissed => {
                     self.cinema.details.next = None;
-                    self.cinema.queued = false;
+                    self.cinema.queue.clear();
                 }
-                Update::Next(next, queued) => {
-                    self.cinema.details.next = next;
-                    self.cinema.queued = queued;
+                Update::Queue(queue) => {
+                    self.cinema.queue = queue;
+                    if self.cinema.queue.is_empty()
+                        && matches!(self.panel, Panel::Menu(Menu::Player(PlayerPane::Queue)))
+                    {
+                        self.panel = Panel::Closed;
+                    }
                 }
                 Update::Watched(key, watched) => {
                     self.apply_watched(&key, watched);
@@ -1464,8 +1481,8 @@ impl DesktopState {
                         (false, _) => {}
                     }
                 }
+                // A docked player stays docked: the next title in the queue may follow at once.
                 Update::Stopped => {
-                    self.docked = false;
                     self.show_transport_overlay = false;
                     self.player = None;
                     self.cinema = Cinema::default();
@@ -2449,6 +2466,7 @@ impl DesktopState {
     pub(crate) fn play(&mut self, item: MediaItem) {
         self.panel = Panel::Closed;
         if self.room.room_id.is_empty() {
+            self.docked = false;
             self.send(Command::Play(Box::new(item)));
         } else if self
             .player
@@ -2604,7 +2622,9 @@ impl DesktopState {
     /// Closes the open menu or dialog, one level at a time.
     pub(crate) fn dismiss_panel(&mut self) {
         self.panel = match std::mem::take(&mut self.panel) {
-            Panel::Menu(Menu::Player(pane)) if pane != PlayerPane::Root => {
+            Panel::Menu(Menu::Player(pane))
+                if !matches!(pane, PlayerPane::Root | PlayerPane::Queue) =>
+            {
                 Panel::Menu(Menu::Player(PlayerPane::Root))
             }
             // Files being read would otherwise finish out of sight.

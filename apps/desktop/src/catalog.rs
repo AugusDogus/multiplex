@@ -243,7 +243,7 @@ pub struct PlaybackDetails {
     pub part_id: Option<u64>,
     pub streams: Vec<Stream>,
     pub markers: Vec<Marker>,
-    /// What plays when this ends: the head of the queue, or the following episode.
+    /// The following episode. What the viewer queued plays before it.
     pub next: Option<Box<MediaItem>>,
 }
 impl PlaybackDetails {
@@ -1428,7 +1428,6 @@ impl PlaybackDetails {
     /// Drive the countdown from the media clock so pausing and seeking also
     /// pause and reposition Up Next. Without credits use the last ten seconds.
     pub(crate) fn countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {
-        self.next.as_ref()?;
         if t.duration_ms == 0 {
             return None;
         }

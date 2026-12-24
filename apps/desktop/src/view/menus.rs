@@ -1,16 +1,17 @@
 //! Menus: what can be done with a title, the library's type, filter and sort, the account, and
 //! the player's settings.
 use mpx_core_rs::LibraryFilter;
+use mpx_protocol::MediaItem;
 use mpx_tokens::TypeRole;
 use rune::{Align, El, Side, Tx, col, el, icon, row, text};
 
 use super::{
     a, c,
     controls::{
-        BUTTON_H, Tone, button, enabled, floating, menu, menu_choice, menu_item, menu_label,
-        separator, sized_menu, switch,
+        BUTTON_H, Tone, button, enabled, floating, icon_button, menu, menu_choice, menu_item,
+        menu_label, separator, sized_menu, switch,
     },
-    detail, font,
+    detail, episode_code, font,
     icons::*,
     library, lobby, note,
     sidebar::{AVATAR, portrait},
@@ -28,6 +29,7 @@ use crate::{
 };
 
 const PLAYER_MENU_W: f32 = space::XL * 12.0;
+const QUEUE_MENU_W: f32 = space::XL * 18.0;
 const ROOM_MENU_W: f32 = space::XL * 14.0;
 const USER_MENU_W: f32 = space::XL * 9.0 + space::SM;
 /// Rows a submenu shows before it scrolls.
@@ -76,16 +78,14 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             target.is_some(),
         ));
     }
-    if video || matches!(kind, Kind::Album | Kind::Track) {
+    // Without something like it playing there is no queue to join.
+    if s.can_queue(item) {
         for (id, label, end) in [
             ("play-next", "Play Next", QueueEnd::Next),
             ("add-to-queue", "Add to Queue", QueueEnd::Last),
         ] {
             let key = key.clone();
-            rows.push(enabled(
-                action(id, label, Box::new(move |s| s.queue(&key, end))),
-                s.can_queue(item),
-            ));
+            rows.push(action(id, label, Box::new(move |s| s.queue(&key, end))));
         }
     }
     if s.is_live() && kind != Kind::Playlist {
@@ -648,6 +648,7 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
             }
             rows
         }
+        PlayerPane::Queue => s.cinema.queue.iter().enumerate().map(queue_row).collect(),
         PlayerPane::Quality => Quality::ALL
             .into_iter()
             .map(|quality| {
@@ -718,7 +719,7 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
         }
     };
     let title = match pane {
-        PlayerPane::Root => None,
+        PlayerPane::Root | PlayerPane::Queue => None,
         PlayerPane::Quality => Some("Quality"),
         PlayerPane::Speed => Some("Playback Speed"),
         PlayerPane::Audio => Some("Audio Stream"),
@@ -736,14 +737,46 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
         .flat_map(|back| [back, separator()])
         .chain(rows)
         .collect();
-    sized_menu(
-        "player-settings",
-        Side::Top,
-        Align::End,
-        "Playback settings",
-        Some(PLAYER_MENU_W),
-        rows,
-    )
+    let (anchor, label, width) = match pane {
+        PlayerPane::Queue => ("player-queue", "Up Next", QUEUE_MENU_W),
+        _ => ("player-settings", "Playback settings", PLAYER_MENU_W),
+    };
+    sized_menu(anchor, Side::Top, Align::End, label, Some(width), rows)
+}
+
+/// A queued title. Pressing it plays it; its button takes it out.
+fn queue_row((place, item): (usize, &MediaItem)) -> El {
+    let title = up_next_line(&Metadata::from(item));
+    row()
+        .w_full()
+        .items_center()
+        .child(
+            menu_item(format!("queue-{place}"), None, title.clone(), move |s| {
+                s.panel = Panel::Closed;
+                s.send(Command::PlayQueued(place));
+            })
+            .grow(1.0)
+            .min_w(0.0),
+        )
+        .child(icon_button(
+            format!("unqueue-{place}"),
+            format!("Remove {title} from the queue"),
+            &ICON_CLOSE,
+            move |s| s.send(Command::Unqueue(place)),
+        ))
+}
+
+/// A title as Up Next and the queue name it: an episode by its show and number.
+pub(super) fn up_next_line(next: &Metadata) -> String {
+    match (next.kind(), next.parent_index.zip(next.index)) {
+        (Kind::Episode, Some((season, episode))) => format!(
+            "{} · {} · {}",
+            next.heading(),
+            episode_code(season, episode),
+            next.title
+        ),
+        _ => next.title.clone(),
+    }
 }
 
 /// Who is in the room, over the video.

@@ -121,6 +121,10 @@ pub(crate) enum Command {
     /// Streams and tuners for the channels a refreshed guide lists.
     Tuners(HashMap<String, String>, HashMap<String, String>),
     Queue(Box<MediaItem>, QueueEnd),
+    /// Plays the title this many places into the queue, passing over the ones before it.
+    PlayQueued(usize),
+    /// Takes the title this many places into the queue out of it.
+    Unqueue(usize),
     AutoPlay(bool),
     /// Plays at double speed while the video is pressed.
     Hold(bool),
@@ -218,8 +222,8 @@ pub(crate) enum Update {
     SearchDone(Weak<()>),
     Xml(Weak<()>, tempfile::NamedTempFile),
     Guide(Weak<()>, Result<LiveTv>),
-    /// What plays next, and whether the viewer queued it.
-    Next(Option<Box<MediaItem>>, bool),
+    /// What the viewer queued, in order.
+    Queue(Vec<MediaItem>),
     ChoosePlaylist(String, Vec<Playlist>),
     PlaylistsChanged(String),
     Watchlist(Weak<()>, Result<Vec<WatchlistItem>>),
@@ -825,8 +829,7 @@ impl Worker {
             }
         }
         if self.room.is_none()
-            && self.details.next.is_some()
-            && (self.auto_play || !self.queue.is_empty())
+            && (!self.queue.is_empty() || (self.auto_play && self.details.next.is_some()))
             && (tel.state == TransportState::Idle
                 || (tel.state == TransportState::Playing
                     && self.details.countdown(&tel) == Some(0)))
@@ -866,8 +869,7 @@ impl Worker {
             QueueEnd::Next => self.queue.push_front(item),
             QueueEnd::Last => self.queue.push_back(item),
         }
-        self.queue_head();
-        (self.send)(Update::Next(self.details.next.clone(), true));
+        self.show_queue();
         (self.send)(Update::Status(
             match end {
                 QueueEnd::Next => "Will play next",
@@ -877,11 +879,15 @@ impl Worker {
         ));
         Ok(())
     }
-    /// What the viewer queued plays before the following episode.
-    fn queue_head(&mut self) {
-        if let Some(head) = self.queue.front() {
-            self.details.next = Some(Box::new(head.clone()));
+    fn show_queue(&self) {
+        (self.send)(Update::Queue(self.queue.iter().cloned().collect()));
+    }
+    fn play_queued(&mut self, place: usize) -> Result<()> {
+        if self.room.is_some() || place >= self.queue.len() {
+            return Err(Error::Media);
         }
+        self.queue.drain(..place);
+        self.play_next()
     }
     fn hold(&mut self, on: bool) -> Result<()> {
         if self.room.is_some() {
@@ -1346,10 +1352,7 @@ impl Worker {
         }
         self.scrobble = Scrobble::default();
         (self.send)(Update::Details(details, surface));
-        if !self.queue.is_empty() {
-            self.queue_head();
-            (self.send)(Update::Next(self.details.next.clone(), true));
-        }
+        self.show_queue();
         self.reset_rate = None;
         self.player = Some(player);
         self.playing = media_item_title(item);
@@ -1704,6 +1707,11 @@ impl Worker {
             }),
             Command::Tuners(parts, tuners) => self.catalog.set_tuners(parts, tuners),
             Command::Queue(item, end) => self.enqueue(*item, end)?,
+            Command::PlayQueued(place) => self.play_queued(place)?,
+            Command::Unqueue(place) => {
+                self.queue.remove(place);
+                self.show_queue();
+            }
             Command::AutoPlay(on) => self.auto_play = on,
             Command::Hold(on) => self.hold(on)?,
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
@@ -2842,6 +2850,31 @@ mod tests {
             })?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_queue_keeps_its_order_and_gives_way_to_the_following_episode() -> TestResult {
+        with_fixture(|worker, _fx| {
+            let shelves = &worker.catalog.shelves;
+            let titles: Vec<_> = shelves.iter().flat_map(|s| s.items.clone()).collect();
+            let [first, second, ..] = &titles[..] else {
+                return Err("the fixture catalog needs two titles".into());
+            };
+            let keys = |worker: &Worker| -> Vec<String> {
+                worker.queue.iter().map(|i| i.key().to_owned()).collect()
+            };
+            let queue = |item: &MediaItem, end| Command::Queue(Box::new(item.clone()), end);
+            worker.details.next = Some(Box::new(first.clone()));
+            worker.handle(queue(first, QueueEnd::Last))?;
+            worker.handle(queue(second, QueueEnd::Next))?;
+            assert_eq!(keys(worker), [second.key(), first.key()]);
+            assert!(worker.handle(Command::PlayQueued(2)).is_err());
+            worker.handle(Command::Unqueue(0))?;
+            assert_eq!(keys(worker), [first.key()]);
+            worker.handle(Command::Unqueue(0))?;
+            assert!(keys(worker).is_empty() && worker.details.next.is_some());
+            Ok(())
+        })
     }
 
     #[test]

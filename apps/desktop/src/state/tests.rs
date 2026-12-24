@@ -989,6 +989,52 @@ fn queue_actions_wait_for_something_of_the_same_kind_to_play() -> TestResult {
 }
 
 #[test]
+fn the_queue_opens_from_the_player_and_closes_when_it_empties() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    rt.state.room = WatchTogetherState::empty("desktop", &[]);
+    let movie = rt.state.shelves[0].items[1].clone();
+    let mut tel = rt.state.video.telemetry();
+    tel.media_kind = MediaKind::Movie;
+    rt.state.player = Some(("Heat".into(), tel));
+    rt.state.expand_player();
+    rt.frame(0.);
+    assert!(rt.find("player-queue").is_none());
+    rt.click("player-minimize");
+    rt.frame(0.);
+    assert!(rt.state.is_docked() && rt.find("transport-close").is_some());
+    // Between two titles of the queue nothing plays for a moment.
+    let playing = rt.state.player.clone();
+    updates.send(Update::Stopped)?;
+    rt.frame(0.);
+    rt.state.player = playing;
+    rt.frame(0.);
+    assert!(rt.state.is_docked());
+    rt.click("transport-expand");
+    rt.frame(0.);
+    assert!(rt.state.player_open());
+
+    updates.send(Update::Queue(vec![movie.clone(), movie.clone()]))?;
+    rt.frame(0.);
+    rt.frame(0.);
+    // Queued titles play whatever Auto Play says.
+    let next = rt.state.cinema.next(false).map(MediaItem::key);
+    assert_eq!(next, Some(movie.key()));
+    rt.click("player-queue");
+    rt.frame(0.);
+    rt.click("unqueue-1");
+    rt.click("queue-0");
+    let sent: Vec<_> = commands.try_iter().collect();
+    assert!(sent.iter().any(|cmd| matches!(cmd, Command::Unqueue(1))));
+    assert!(sent.iter().any(|cmd| matches!(cmd, Command::PlayQueued(0))));
+
+    rt.state.panel = Panel::Menu(Menu::Player(PlayerPane::Queue));
+    updates.send(Update::Queue(vec![]))?;
+    rt.frame(0.);
+    assert!(matches!(rt.state.panel, Panel::Closed));
+    Ok(())
+}
+
+#[test]
 fn a_pin_field_takes_four_digits_and_then_switches() -> TestResult {
     let (mut rt, commands, _updates) = online()?;
     let profile = |title: &str, protected| Profile {
