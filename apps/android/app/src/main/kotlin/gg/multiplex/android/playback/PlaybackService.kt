@@ -1,11 +1,13 @@
 package gg.multiplex.android.playback
 
 import android.content.Intent
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
@@ -14,6 +16,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -22,6 +25,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import gg.multiplex.android.MultiplexApplication
 import gg.multiplex.core.playback.PlaybackPlanner
+import gg.multiplex.core.playback.StreamRecovery
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +83,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        val recovery = StreamRecovery(SystemClock::elapsedRealtime)
         player.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
                 PlaybackCueBridge.publishCues(
@@ -97,8 +102,17 @@ class PlaybackService : MediaSessionService() {
                 transcodes.transition(mediaItem?.mediaId)
             }
 
+            override fun onPlayerError(error: PlaybackException) {
+                val refused = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull() ?: return
+                // The player keeps its position and whether it was paused.
+                if (recovery.reopens(refused.responseCode)) player.prepare()
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
+                // Read from the player: a stream reopened in `onPlayerError` is no longer idle, and
+                // stopping its session here would end the one just started under the same ID.
+                when (player.playbackState) {
                     Player.STATE_ENDED, Player.STATE_IDLE -> transcodes.stop()
                     Player.STATE_BUFFERING -> transcodes.transition(player.currentMediaItem?.mediaId)
                 }

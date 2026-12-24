@@ -295,9 +295,15 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 .build()
         }
 
-        fun describe(error: PlaybackException): String =
-            "Playback stopped: ${error.errorCodeName}. The server may have ended the stream or this device cannot decode it. " +
-                "Retry, or pick a lower quality to have the server transcode it."
+        fun describe(error: PlaybackException): String = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                "Playback stopped: this device lost its connection to your Plex server. Your place is kept. Check the network, then retry."
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+                "Playback stopped: your Plex server would not send the rest of this stream. Your place is kept. Retry, or pick a lower quality."
+            else ->
+                "Playback stopped: ${error.errorCodeName}. The server may have ended the stream or this device cannot decode it. " +
+                    "Retry, or pick a lower quality to have the server transcode it."
+        }
 
         fun Tracks.toPlayerTracks(): PlayerTracks {
             fun options(type: TrackType, trackType: Int): List<TrackOption> {
