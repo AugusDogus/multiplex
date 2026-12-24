@@ -44,6 +44,7 @@ import { Route } from "./router";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
+import { StreamRecovery } from "./streamRecovery";
 import type { TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
@@ -299,14 +300,22 @@ type TrackSettings = {
   readonly groups: readonly SettingsGroup[];
   readonly textTrack: TextTrackSource | undefined;
   readonly restore: () => void;
+  /** Re-plans a stream the server dropped; false when one just reopened was dropped again. */
+  readonly reopen: () => boolean;
 };
-const noSettings: TrackSettings = { groups: [], textTrack: undefined, restore: () => {} };
+const noSettings: TrackSettings = {
+  groups: [],
+  textTrack: undefined,
+  restore: () => {},
+  reopen: () => false,
+};
 
 /**
  * Why a switch runs: a track pick re-plans only when the streamed tracks change; a quality change
- * and a page restore always re-plan what plays, putting its pair back on the server first.
+ * and a stopped stream (page restore, or dropped by the server) always re-plan what plays, putting
+ * its pair back on the server first.
  */
-type SwitchReason = "Track" | "Quality" | "PageRestore";
+type SwitchReason = "Track" | "Quality" | "PageRestore" | "StreamLost";
 
 /**
  * Audio, subtitle and quality pickers for the settings popover. External SRT/ASS/VTT subtitles
@@ -334,6 +343,7 @@ function useTrackSettings(args: {
   const request = useRef(0);
   /** Orders server-side switches the same way; see `TrackSwitch`. */
   const [switcher] = useState(TrackSwitch.make);
+  const [recovery] = useState(StreamRecovery.make);
   const latest = useRef({ client, server, onError: args.onError });
   latest.current = { client, server, onError: args.onError };
 
@@ -456,6 +466,10 @@ function useTrackSettings(args: {
               return args.onError(
                 `${describe(outcome.error)} The stream stopped while this page was hidden and was not restarted, so it cannot start with other audio or subtitles than those shown. ${hasQualityPicker ? "Pick a quality to retry." : "Reload the page to retry."}`,
               );
+            if (reason === "StreamLost")
+              return args.onError(
+                `${describe(outcome.error)} The server ended the stream and it could not be started again. ${hasQualityPicker ? "Pick a quality to retry." : "Close the player and play it again to retry."}`,
+              );
             if (reason === "Quality")
               return args.onError(
                 `${describe(outcome.error)} Playback continues at the current quality with the current audio and subtitles; pick the quality again to retry.`,
@@ -482,7 +496,12 @@ function useTrackSettings(args: {
   // The restored page re-plans through the switcher like a quality change, so the server holds
   // what plays (a dropped write may have left another pair) before the new transcode starts.
   const restore = () => switchTo(playing, prefs, "PageRestore", () => {});
-  if (!hasQualityPicker) return { groups: [], textTrack, restore };
+  const reopen = () => {
+    if (!recovery.reopens()) return false;
+    switchTo(playing, prefs, "StreamLost", () => {});
+    return true;
+  };
+  if (!hasQualityPicker) return { groups: [], textTrack, restore, reopen };
 
   const groups: SettingsGroup[] = [];
   if (partId !== undefined && audio.length > 0)
@@ -539,7 +558,7 @@ function useTrackSettings(args: {
       if (quality) switchTo(playing, { ...prefs, quality }, "Quality", () => {});
     },
   });
-  return { groups, textTrack, restore };
+  return { groups, textTrack, restore, reopen };
 }
 
 function PlayerNotice(props: { readonly message: string | null; readonly onDismiss: () => void }) {
@@ -659,6 +678,7 @@ export function SoloPlayer(props: {
       skips={skips(item)}
       {...(upNext ? { upNext } : {})}
       onSample={progress.onSample}
+      onStreamLost={settings.reopen}
       onSeek={() => {}}
       onPlayPause={() => {}}
       onClose={() => leave(props.onClose)}
@@ -845,6 +865,7 @@ export function TogetherSession(props: {
         {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
         skips={skips(item)}
         onSample={progress.onSample}
+        onStreamLost={settings.reopen}
         onReadiness={ready.report}
         onSeek={(ms) => act(sync.seek(ms))}
         onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}

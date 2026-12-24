@@ -204,6 +204,11 @@ export type TransportProps = {
   readonly textTrack?: TextTrackSource;
   readonly onSample?: (sample: PlaybackSample) => void;
   /**
+   * The server no longer has the open stream. Returns whether another is on its way, which arrives
+   * as a new `intent`; otherwise the player says that playback stopped.
+   */
+  readonly onStreamLost?: () => boolean;
+  /**
    * Whether the media can play smoothly now, re-read on every buffer and network event (repeats
    * included). Watch Together publishes it as SyncPlay `Set.ready`.
    */
@@ -287,6 +292,9 @@ export function Transport(props: TransportProps) {
   /** Keyboard focus is inside the chrome, so it must stay on screen. */
   const [chromeFocus, setChromeFocus] = useState(false);
 
+  const lost = useRef(props.onStreamLost);
+  lost.current = props.onStreamLost;
+
   useImperativeHandle(props.handle, () => ({
     positionMs: () => (media.current ? media.current.currentTime * 1000 : undefined),
     playing: () => (media.current ? !media.current.paused : undefined),
@@ -321,6 +329,8 @@ export function Transport(props: TransportProps) {
           // Recover once per kind from fatal network/media errors before giving up.
           const recovered = { network: false, media: false };
           hls.on(Hls.Events.ERROR, (_event, data) => {
+            // hls.js retries a 404 for half a minute first, but a dropped session never comes back.
+            if (!intent.live && data.response?.code === 404 && lost.current?.()) return;
             if (!data.fatal) return;
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !recovered.network) {
               recovered.network = true;

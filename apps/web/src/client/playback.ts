@@ -254,7 +254,8 @@ export const Playback = {
       ...(keepalive ? { keepalive: true } : { headers: { Accept: "application/json", ...plex } }),
     }).then(
       (response): Result.Result<void, StopFailure> =>
-        response.ok
+        // 404: PMS already ended it, as it does with one left paused.
+        response.ok || response.status === 404
           ? Result.void
           : Result.fail(
               new HttpStatusError({
