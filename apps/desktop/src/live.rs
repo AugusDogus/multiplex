@@ -678,6 +678,9 @@ fn select(details: &mut PlaybackDetails, kind: u8, id: u64) {
 /// Friends open and close rooms while Home is on screen, and Plex sends nothing to say so.
 const ROOM_REFRESH: Duration = Duration::from_secs(10);
 
+/// A stream lost again within this long of being reopened is not coming back.
+const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
+
 struct Worker {
     details: PlaybackDetails,
     // Only the stream selection commits once the player finishes preroll.
@@ -685,6 +688,8 @@ struct Worker {
     direct: Option<url::Url>,
     fallback: bool,
     transcode: Option<uuid::Uuid>,
+    /// When a transcode PMS dropped was last opened again.
+    reopened: Option<Instant>,
     missing_audio: Option<u64>,
     server_tracks: ServerTracks,
     quality: Quality,
@@ -732,6 +737,7 @@ impl Worker {
             direct: None,
             fallback: false,
             transcode: None,
+            reopened: None,
             missing_audio: None,
             server_tracks: ServerTracks {
                 audio: ServerTrack::Confirmed(None),
@@ -760,6 +766,15 @@ impl Worker {
                 (self.send)(Update::Status(
                     "Direct playback failed. Playing a Plex transcode.".into(),
                 ));
+            } else if self.transcode.is_some()
+                && self.direct.is_some()
+                && self
+                    .reopened
+                    .is_none_or(|at| at.elapsed() >= REOPEN_INTERVAL)
+            {
+                // PMS drops a transcode that sat paused for a few minutes.
+                self.reopened = Some(Instant::now());
+                self.change_quality(self.quality, true)?;
             } else {
                 return Err(error.into());
             }
@@ -2784,6 +2799,32 @@ mod tests {
                 .any(|update| matches!(update, Update::Setting(_)))
         );
         Ok(preroll)
+    }
+
+    #[test]
+    fn dropped_transcode_reopens_in_place_once() -> TestResult {
+        with_fixture(|worker, fx| {
+            let preroll = async_transcode(worker, fx)?;
+            let dropped = worker.transcode;
+            let player = worker.player.as_mut().ok_or("missing player")?;
+            player.pause()?;
+            player.seek_ms(1_000)?;
+
+            preroll.set(Preroll::Fails);
+            worker.tick()?;
+            assert_eq!(preroll.get(), Preroll::Loading);
+            assert!(worker.transcode.is_some() && worker.transcode != dropped);
+            assert_eq!(worker.quality, Quality::P720);
+            let tel = worker.player.as_ref().ok_or("missing player")?.telemetry();
+            assert_eq!(
+                (tel.position_ms, tel.state),
+                (1_000, TransportState::Paused)
+            );
+
+            preroll.set(Preroll::Fails);
+            assert!(matches!(worker.tick(), Err(Error::Playback(_))));
+            Ok(())
+        })
     }
 
     #[test]

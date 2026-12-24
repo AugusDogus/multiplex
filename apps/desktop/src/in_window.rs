@@ -347,11 +347,14 @@ impl InWindowPlayer {
         );
     }
     fn position(&self) -> Option<u64> {
-        self.pending_seek.or_else(|| {
-            self.pipeline
-                .query_position::<ClockTime>()
-                .map(|t| t.mseconds())
-        })
+        // Until a seek lands the pipeline still answers with where it was.
+        self.pending_seek
+            .or_else(|| self.seeking.then_some(self.info.position_ms))
+            .or_else(|| {
+                self.pipeline
+                    .query_position::<ClockTime>()
+                    .map(|t| t.mseconds())
+            })
     }
     fn seek(&mut self, ms: u64, rate: f64) -> Result<()> {
         if ms > ClockTime::MAX.mseconds() {

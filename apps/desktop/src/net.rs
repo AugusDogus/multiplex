@@ -1138,14 +1138,18 @@ impl Session {
         Ok(())
     }
     pub(crate) fn stop_transcode(&self, session: Uuid) -> Result<()> {
-        self.client.request(
+        let stopped = self.client.request(
             "GET",
             &self.endpoint.connection.uri,
             &format!("/video/:/transcode/universal/stop?session={session}"),
             Some(&self.server_token),
             None,
-        )?;
-        Ok(())
+        );
+        match stopped {
+            // PMS already ended it, as it does with one left paused.
+            Ok(_) | Err(Error::Status(_, 404)) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
     fn report(&self, operation: &str, params: &[(&str, &str)]) -> Result<()> {
         let query = url::form_urlencoded::Serializer::new(String::new())
