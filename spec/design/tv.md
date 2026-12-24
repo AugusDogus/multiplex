@@ -38,7 +38,7 @@ Not in Multiplex: Discover, On Demand, Plex's own free channels, Trending, Activ
 
 - Exactly one element has focus and it is obvious from across a room: artwork lifts (`focus.scale`) with an outline, and buttons and rows fill with the accent.
 - Focus is never lost. Loading, refreshing or removing an item moves it to the nearest neighbor. Going back restores the exact item.
-- Menus list only what can be used now, and nothing the page already has as a button.
+- Menus list only what can be used now, and nothing the page already has as a button. Play Next and Add to Queue show only while music plays: leaving a video closes it on a TV, so there is no video queue to join.
 - Loading uses shape-matched skeletons that hold focus, or a spinner on the control that was pressed. Never text with an ellipsis.
 
 ## Per platform
