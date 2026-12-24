@@ -55,6 +55,7 @@ import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.ProgressAction
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
+import gg.multiplex.core.playback.QueueKind
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.syncplay.LivenessWatchdog
 import gg.multiplex.core.syncplay.SyncPlayEvent
@@ -71,12 +72,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -235,7 +239,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val search: StateFlow<SearchState> = _search.asStateFlow()
 
     private val _playing = MutableStateFlow<PlayingDetails?>(null)
-    val playing: StateFlow<PlayingDetails?> = _playing.asStateFlow()
+
+    /**
+     * Videos the viewer lined up behind the one playing. The player plans one video at a time, so
+     * they wait here; songs wait in the engine's own queue.
+     */
+    private val videoQueue = MutableStateFlow<List<MediaItem>>(emptyList())
+
+    /** What plays, followed by what the viewer queued before the show's own next episode. */
+    val playing: StateFlow<PlayingDetails?> = combine(_playing, videoQueue) { playing, queued -> playing?.copy(next = queued.firstOrNull() ?: playing.next) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** What is on its way to the player; null once it plays or could not. */
     private val _opening = MutableStateFlow<Opening?>(null)
@@ -334,7 +347,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            combine(engine.status, _playing, autoPlayEnabled) { status, playing, enabled -> stepAutoPlay(status, playing, enabled) }.collect {}
+            combine(engine.status, playing, autoPlayEnabled) { status, playing, enabled -> stepAutoPlay(status, playing, enabled) }.collect {}
         }
         viewModelScope.launch {
             while (true) {
@@ -945,6 +958,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Plays [item] from [server]; photos open in the lightbox among their [siblings] instead. */
     fun open(server: VerifiedServer, item: MediaItem, siblings: List<MediaItem> = listOf(item), autoPlay: Boolean = true, startMs: Long? = null) {
+        if (item.type != "photo") videoQueue.value = emptyList()
+        start(server, item, siblings, autoPlay, startMs)
+    }
+
+    /** [open], keeping what is queued. */
+    private fun start(server: VerifiedServer, item: MediaItem, siblings: List<MediaItem> = listOf(item), autoPlay: Boolean = true, startMs: Long? = null) {
         if (item.type == "photo") {
             val photos = siblings.filter { it.type == "photo" && it.isPlayable }
             _lightbox.value = Lightbox(server, photos, maxOf(0, photos.indexOfFirst { it.ratingKey == item.ratingKey }))
@@ -1038,7 +1057,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoPlay(enabled: Boolean) = graph.preferences.setAutoPlay(enabled)
 
-    /** Keeps the credits rolling: Up Next stays out of the way for this episode. */
+    /** Keeps the credits rolling: Up Next stays out of the way for this video. */
     fun cancelAutoPlay() {
         autoPlaySettled = _playing.value?.item?.ratingKey
         _autoPlay.value = AutoPlay.Idle
@@ -1048,42 +1067,84 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val server = playbackServer ?: return
         autoPlaySettled = _playing.value?.item?.ratingKey
         _autoPlay.value = AutoPlay.Idle
-        open(server, next)
+        if (videoQueue.value.firstOrNull()?.ratingKey == next.ratingKey) videoQueue.update { it.drop(1) }
+        start(server, next)
     }
 
-    /** In a room everyone plays the room's item, so nothing starts by itself there. */
+    /**
+     * In a room everyone plays the room's item, so nothing starts by itself there. Auto Play decides
+     * about the show's next episode, not about what the viewer queued.
+     */
     private fun stepAutoPlay(status: PlaybackStatus, playing: PlayingDetails?, enabled: Boolean) {
         val active = status as? PlaybackStatus.Active
         val room = _together.value as? TogetherState.InRoom
         val current = playing?.takeIf { it.item.ratingKey == active?.nowPlaying?.ratingKey }
-        val allowed = enabled && current != null && current.item.ratingKey != autoPlaySettled && active?.error == null && (room == null || !isPlayingRoomMedia(room))
+        val allowed = (enabled || videoQueue.value.isNotEmpty()) && current != null && current.item.ratingKey != autoPlaySettled && active?.error == null && (room == null || !isPlayingRoomMedia(room))
         val step = AutoPlay.at(current?.next, active?.positionMs ?: 0, active?.durationMs, allowed)
         if (step is AutoPlay.PlayNow) playNext(step.next) else _autoPlay.value = step
     }
 
     // Queue
 
-    /**
-     * Whether [item] can join what is playing. Video plays one title at a time and Up Next follows
-     * its show, so only music has a queue, and only for tracks from the server it plays from.
-     */
+    /** What plays after the current song or video, as the queue lists it. */
+    val upNext: StateFlow<List<NowPlaying>> = combine(engine.upNext, videoQueue) { songs, videos ->
+        songs.ifEmpty { videos.map { nowPlaying(serverPlaying(), it, MediaTrack.Video, live = false) } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Whether [item] can join what is playing: the same kind, from the same server, and not in a room. */
     fun canQueue(server: VerifiedServer, item: MediaItem): Boolean {
         val active = engine.status.value as? PlaybackStatus.Active ?: return false
-        return item.type == "track" && active.nowPlaying.track == MediaTrack.Audio && playbackServer?.machineIdentifier == server.machineIdentifier
+        val room = _together.value as? TogetherState.InRoom
+        return !active.nowPlaying.live && playbackServer?.machineIdentifier == server.machineIdentifier &&
+            QueueKind.of(active.nowPlaying.track).accepts(item.type) && (room == null || !isPlayingRoomMedia(room))
     }
 
+    /** Queues [item]: an album's songs, or the episode Play would start for a show or season. */
     fun queue(server: VerifiedServer, item: MediaItem, next: Boolean) {
-        val h = home ?: return
+        val h = home?.copy(server = server) ?: return
         if (!canQueue(server, item)) return
         viewModelScope.launch {
-            val full = if (item.isPlayable) item else graph.library.metadata(server, item.ratingKey).valueOrNull() ?: item
+            val items = queueable(server, item)
+            // What was playing may have ended while the items loaded.
             if (!canQueue(server, item)) return@launch
-            val entry = entry(h.copy(server = server), full) ?: return@launch
-            graph.transcodes.add(entry)
-            engine.enqueue(entry, next)
+            if (items.isEmpty()) return@launch notify("${item.title} has nothing to play yet, so the queue is unchanged.")
+            when (QueueKind.of(items.first().let { if (it.type == "track") MediaTrack.Audio else MediaTrack.Video })) {
+                QueueKind.Video -> videoQueue.update { if (next) items + it else it + items }
+                // Each goes right after the current song, so the last goes in first.
+                QueueKind.Music -> items.mapNotNull { entry(h, it) }.let { if (next) it.reversed() else it }.forEach {
+                    graph.transcodes.add(it)
+                    engine.enqueue(it, next)
+                }
+            }
             notify(if (next) "${item.title} plays next." else "${item.title} was added to the queue.")
         }
     }
+
+    private suspend fun queueable(server: VerifiedServer, item: MediaItem): List<MediaItem> = when (item.type) {
+        "album" -> when (val songs = graph.library.children(server, item.ratingKey)) {
+            is PlexResult.Ok -> songs.value.filter { it.isPlayable }
+            is PlexResult.Err -> emptyList()
+        }
+        "show", "season" -> {
+            catalog.load(server, item)
+            listOfNotNull((catalog.details(server, item).value.target as? PlayState.Ready)?.item)
+        }
+        else -> listOf(if (item.isPlayable) item else graph.library.metadata(server, item.ratingKey).valueOrNull() ?: item)
+    }
+
+    /** Plays what is [offset] places into [upNext], passing over what is before it. */
+    fun playQueued(offset: Int) {
+        val video = videoQueue.value.getOrNull(offset) ?: return engine.skipTo(offset)
+        val server = playbackServer ?: return
+        videoQueue.update { it.drop(offset + 1) }
+        start(server, video)
+    }
+
+    fun removeQueued(offset: Int) {
+        if (videoQueue.value.isEmpty()) engine.removeNext(offset) else videoQueue.update { it.filterIndexed { index, _ -> index != offset } }
+    }
+
+    private fun serverPlaying(): Home? = playbackServer?.let { home?.copy(server = it) }
 
     /** The next episode in the season, or the first episode of the next season. */
     private suspend fun nextEpisode(h: Home, episode: MediaItem): MediaItem? {
@@ -1346,6 +1407,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         graph.transcodes.stop()
         switcher.track(null)
         engine.stop()
+        videoQueue.value = emptyList()
         _playing.value = null
     }
 
@@ -1509,6 +1571,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val room = _together.value as? TogetherState.InRoom ?: return
         val media = _roomMedia.value[room.room.id] ?: return
         if (isPlayingRoomMedia(room)) return
+        videoQueue.value = emptyList()
         playbackRequests.open {
             val machine = room.session.state.value.machine
             val position = if (room.session.hasAuthoritativeState) machine.projectedPositionMs(System.currentTimeMillis()) else 0L
@@ -1523,6 +1586,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (home?.scope != h.scope) return
         roomsJob?.cancel()
         leaveRoom()
+        videoQueue.value = emptyList()
         val url = when (val resolved = graph.together.syncplayUrl(room)) {
             is PlexResult.Err -> return run { _notice.value = resolved.error.message }
             is PlexResult.Ok -> resolved.value

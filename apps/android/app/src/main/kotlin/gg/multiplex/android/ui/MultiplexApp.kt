@@ -160,7 +160,7 @@ private fun FailedConnection(viewModel: AppViewModel, failure: Phase.Failed) {
     val back = { viewModel.stopPlayback(); browsing = false }
     BackHandler(onBack = back)
     OfflineLibrary(viewModel, copies, back) {
-        MiniPlayerSlot(viewModel, onOpen = viewModel::stopPlayback)
+        MiniPlayerSlot(viewModel, onOpenMusic = viewModel::stopPlayback)
     }
-    PlayerSlot(viewModel, together = null, onClose = { viewModel.stopPlayback() })
+    PlayerSlot(viewModel, together = null, onClose = { viewModel.stopPlayback() }, onMinimize = viewModel::stopPlayback)
 }

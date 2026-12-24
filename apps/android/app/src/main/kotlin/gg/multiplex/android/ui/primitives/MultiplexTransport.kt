@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -138,7 +139,7 @@ fun MultiplexSkipFlash(skip: Skip, modifier: Modifier = Modifier) {
     }
 }
 
-/** Music mini-player docked above the navigation bar. */
+/** What plays behind the pages, docked above the navigation bar. A video has [onClose]; music goes on to its next song. */
 @Composable
 fun MultiplexMiniPlayer(
     status: PlaybackStatus.Active,
@@ -146,6 +147,7 @@ fun MultiplexMiniPlayer(
     onNext: () -> Unit,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
 ) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
@@ -162,6 +164,7 @@ fun MultiplexMiniPlayer(
             }
             IconButton(onClick = onPlayPause) { Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (status.paused) "Play" else "Pause", tint = palette.textPrimary) }
             if (status.hasNext) IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next track", tint = palette.textPrimary) }
+            if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close player", tint = palette.textPrimary) }
         }
         status.durationMs?.let { duration ->
             LinearProgressIndicator(

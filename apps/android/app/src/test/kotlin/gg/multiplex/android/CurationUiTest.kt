@@ -93,13 +93,13 @@ class CurationUiTest {
         itemMenu(item, watchlist, canQueue, download).map { it.action }
 
     @Test
-    fun `a movie's menu lists every action in order, with the queue dimmed until music plays`() {
+    fun `a movie's menu lists every action in order, with the queue only while it can join`() {
         val toggle = WatchlistToggle(entry, onList = false, saving = false)
         assertEquals(
             listOf("Watch Together", "Play Next", "Add to Queue", "Add to Playlist", "Add to Watchlist", "Mark Watched", "Download", "Get Info"),
-            itemMenu(movie, toggle, canQueue = false, download = null).map { it.action.label },
+            itemMenu(movie, toggle, canQueue = true, download = null).map { it.action.label },
         )
-        assertEquals(listOf(ItemAction.PlayNext, ItemAction.AddToQueue), itemMenu(movie, toggle, canQueue = false, download = null).filterNot { it.enabled }.map { it.action })
+        assertTrue(itemMenu(movie, toggle, canQueue = false, download = null).none { it.action == ItemAction.PlayNext || it.action == ItemAction.AddToQueue })
         assertTrue(itemMenu(track, null, canQueue = true, download = null).all { it.enabled })
         assertTrue(ItemAction.RemoveFromWatchlist in actions(movie, toggle.copy(onList = true)))
         assertFalse(itemMenu(movie, toggle.copy(saving = true), canQueue = false, download = null).single { it.action == ItemAction.AddToWatchlist }.enabled)

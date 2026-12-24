@@ -61,6 +61,7 @@ import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
 import gg.multiplex.android.ui.screens.Avatar
+import gg.multiplex.android.ui.screens.QueueSheet
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.StartRoomSheet
 import gg.multiplex.android.ui.screens.YouSheet
@@ -139,7 +140,12 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
                         } else {
                             Modifier.navigationBarsPadding().padding(spacing.half)
                         }
-                        MiniPlayerSlot(viewModel, onOpen = { nav.playerOpen = true }, modifier = edge)
+                        MiniPlayerSlot(
+                            viewModel,
+                            onOpenMusic = { nav.queueOpen = true },
+                            onOpenVideo = { nav.playerOpen = true }.takeUnless { nav.playerOpen },
+                            modifier = edge,
+                        )
                         if (compact) FloatingNavBar(haze, nav.destination, home.session.user, onSelect = nav::select, onYou = { nav.youOpen = true })
                     }
                 }
@@ -150,12 +156,13 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
                     nav.playerOpen = false
                     // The room's video only hides, so its lobby keeps seats, invites and the way back; solo media stops.
                     if (synced) nav.push(Page.Lobby) else viewModel.stopPlayback()
-                })
+                }, onMinimize = { nav.playerOpen = false })
             }
             lightbox?.let { LightboxOverlay(it, viewModel) }
         }
 
         if (nav.youOpen) YouSheet(home, viewModel, onDismiss = { nav.youOpen = false })
+        if (nav.queueOpen) QueueSheet(viewModel, onDismiss = { nav.queueOpen = false })
         if (nav.switcherOpen) LibrarySwitcher(home, viewModel, shelves, library, onDismiss = { nav.switcherOpen = false })
         nav.sheet?.let { sheet ->
             val close = { nav.sheet = null }

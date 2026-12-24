@@ -97,6 +97,7 @@ sealed interface SubtitleCue {
 
 private val NoTracks: StateFlow<PlayerTracks> = MutableStateFlow(PlayerTracks.None)
 private val NoCues: StateFlow<List<SubtitleCue>> = MutableStateFlow(emptyList())
+private val NothingNext: StateFlow<List<NowPlaying>> = MutableStateFlow(emptyList())
 private val NoAspectRatio: StateFlow<Float?> = MutableStateFlow(null)
 
 /** The playback backend the UI drives: Media3 ExoPlayer behind a `MediaSession`. */
@@ -107,6 +108,15 @@ interface PlaybackEngine {
 
     /** Adds [entry] to the loaded queue, right after the current item when [next], else at the end. */
     fun enqueue(entry: QueueEntry, next: Boolean) = Unit
+
+    /** What the loaded queue plays after the current item, in order. */
+    val upNext: StateFlow<List<NowPlaying>> get() = NothingNext
+
+    /** Plays the item [offset] places into [upNext]. */
+    fun skipTo(offset: Int) = Unit
+
+    /** Takes the item [offset] places into [upNext] out of the queue. */
+    fun removeNext(offset: Int) = Unit
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)

@@ -83,7 +83,7 @@ enum class SettingsPane(val label: String) {
 const val NO_SUBTITLES = "None"
 const val AUTO_PLAY = "Auto Play"
 
-private val PanelWidth = 300.dp
+internal val PanelWidth = 300.dp
 private val RowHeight = 44.dp
 private val Glyph = 20.dp
 

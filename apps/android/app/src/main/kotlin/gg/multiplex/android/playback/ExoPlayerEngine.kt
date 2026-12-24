@@ -56,6 +56,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private val _tracks = MutableStateFlow(PlayerTracks.None)
     override val tracks: StateFlow<PlayerTracks> = _tracks.asStateFlow()
 
+    private val _upNext = MutableStateFlow<List<NowPlaying>>(emptyList())
+    override val upNext: StateFlow<List<NowPlaying>> = _upNext.asStateFlow()
+
     override val cues: StateFlow<List<SubtitleCue>> = PlaybackCueBridge.cues
 
     override val videoAspectRatio: StateFlow<Float?> = PlaybackCueBridge.videoAspectRatio
@@ -127,6 +130,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     private fun publish(player: Player) {
         val entry = queue.getOrNull(player.currentMediaItemIndex)
+        _upNext.value = queue.drop(player.currentMediaItemIndex + 1).map { it.nowPlaying }
         if (entry == null) {
             if (_status.value !is PlaybackStatus.Failed) _status.value = PlaybackStatus.Idle
             return
@@ -179,6 +183,19 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         publish(player)
     }
 
+    override fun skipTo(offset: Int) = withPlayer { player ->
+        val index = player.currentMediaItemIndex + 1 + offset
+        if (index in queue.indices) player.seekToDefaultPosition(index)
+    }
+
+    override fun removeNext(offset: Int) = withPlayer { player ->
+        val index = player.currentMediaItemIndex + 1 + offset
+        if (index !in queue.indices) return@withPlayer
+        queue = queue.toMutableList().apply { removeAt(index) }
+        player.removeMediaItem(index)
+        publish(player)
+    }
+
     override fun play() = withPlayer { it.play() }
 
     override fun pause() = withPlayer { it.pause() }
@@ -195,6 +212,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         it.stop()
         it.clearMediaItems()
         queue = emptyList()
+        _upNext.value = emptyList()
         _status.value = PlaybackStatus.Idle
         _tracks.value = PlayerTracks.None
         PlaybackCueBridge.clear()

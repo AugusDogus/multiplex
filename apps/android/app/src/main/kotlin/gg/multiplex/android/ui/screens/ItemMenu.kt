@@ -93,14 +93,13 @@ fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?
 
 /**
  * What [item]'s menu offers. Its own page ([onPage]) has a watched button beside the menu, so only
- * cards and rows list Mark Watched. Queue actions are always listed
- * and only work while music plays ([canQueue]); everything else shows only when it applies.
+ * cards and rows list Mark Watched. Queue actions show while something like it plays ([canQueue]).
  */
 fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?, onPage: Boolean = false): List<MenuEntry> = buildList {
     if (item.type in WATCHED_TOGETHER) add(MenuEntry(ItemAction.WatchTogether))
-    if (item.type in HAS_FILES) {
-        add(MenuEntry(ItemAction.PlayNext, canQueue))
-        add(MenuEntry(ItemAction.AddToQueue, canQueue))
+    if (canQueue) {
+        add(MenuEntry(ItemAction.PlayNext))
+        add(MenuEntry(ItemAction.AddToQueue))
     }
     if (PlaylistType.forItem(item) != null) add(MenuEntry(ItemAction.AddToPlaylist))
     if (watchlist != null) add(MenuEntry(if (watchlist.onList) ItemAction.RemoveFromWatchlist else ItemAction.AddToWatchlist, enabled = !watchlist.saving))

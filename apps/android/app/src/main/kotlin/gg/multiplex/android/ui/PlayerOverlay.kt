@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -85,6 +87,7 @@ import gg.multiplex.android.ui.screens.PlaybackErrorBanner
 import gg.multiplex.android.ui.screens.PlayerSettings
 import gg.multiplex.android.ui.screens.PlayerSettingsPanel
 import gg.multiplex.android.ui.screens.PromptPill
+import gg.multiplex.android.ui.screens.QueuePanel
 import gg.multiplex.android.ui.screens.SubtitleOverlay
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.kindOf
@@ -108,31 +111,51 @@ import kotlinx.coroutines.launch
  * leaf slots; the shell around them does not recompose on every position sample.
  */
 @Composable
-internal fun MiniPlayerSlot(viewModel: AppViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MiniPlayerSlot(viewModel: AppViewModel, onOpenMusic: () -> Unit, modifier: Modifier = Modifier, onOpenVideo: (() -> Unit)? = null) {
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
-    (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Audio }?.let {
-        MultiplexMiniPlayer(it, { viewModel.setPaused(!it.paused, it.positionMs) }, viewModel.engine::skipNext, onOpen, modifier)
+    val active = status as? PlaybackStatus.Active ?: return
+    val playPause = { viewModel.setPaused(!active.paused, active.positionMs) }
+    if (active.nowPlaying.track == MediaTrack.Audio) {
+        MultiplexMiniPlayer(active, playPause, viewModel.engine::skipNext, onOpenMusic, modifier)
+        return
     }
+    // [onOpenVideo] is null while the player is open. A room's video waits behind its lobby instead.
+    val together by viewModel.together.collectAsStateWithLifecycle()
+    val inRoom = (together as? TogetherState.InRoom)?.let { WatchTogether.syncs(it, active.nowPlaying.ratingKey) } == true
+    if (onOpenVideo == null || inRoom) return
+    val duration = active.durationMs
+    val opening by viewModel.opening.collectAsStateWithLifecycle()
+    val finished = duration != null && active.paused && opening == null && active.error == null && active.positionMs >= duration - FINISHED_SLACK_MS
+    LaunchedEffect(finished) {
+        // What follows starts by itself well within this.
+        if (finished) {
+            delay(CHROME_IDLE_MS)
+            viewModel.stopPlayback()
+        }
+    }
+    MultiplexMiniPlayer(active, playPause, viewModel.engine::skipNext, onOpenVideo, modifier, onClose = viewModel::stopPlayback)
 }
 
 @Composable
-internal fun PlayerSlot(viewModel: AppViewModel, together: TogetherState?, onClose: (synced: Boolean) -> Unit) {
+internal fun PlayerSlot(viewModel: AppViewModel, together: TogetherState?, onClose: (synced: Boolean) -> Unit, onMinimize: () -> Unit) {
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
     (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }?.let {
         // Only the room's own item is synced; solo media in a room keeps speed and Up Next.
         val room = (together as? TogetherState.InRoom)?.takeIf { room -> WatchTogether.syncs(room, it.nowPlaying.ratingKey) }
         val sync = if (room == null) null else roomSyncStatus(viewModel, room)
-        MultiplexDarkTheme { PlayerOverlay(viewModel, it, sync, onClose = { onClose(sync != null) }) }
+        MultiplexDarkTheme { PlayerOverlay(viewModel, it, sync, onClose = { onClose(sync != null) }, onMinimize) }
     }
 }
 
 private const val CHROME_IDLE_MS = 4_000L
+/** How far from its end a paused video counts as over. */
+private const val FINISHED_SLACK_MS = 500L
 private const val SKIP_CONFIRMATION_MS = 1_200L
 
 /** How fast the video plays while it is held down. */
 private const val HOLD_RATE = 2.0
 
-/** How far down the screen a swipe goes before letting go closes the player. */
+/** How far down the screen a swipe goes before letting go leaves the player. */
 private const val DISMISS_FRACTION = 0.25f
 
 /** A double-tap skip to confirm on screen; [serial] restarts the confirmation on repeated taps. */
@@ -141,17 +164,27 @@ private data class SkipFlash(val skip: Skip, val serial: Int)
 /**
  * Full-screen video, sideways on phones. A tap shows the controls: the title over the top, large
  * play and skip buttons in the middle, and the scrubber along the bottom. A double tap skips ten
- * seconds, holding plays at 2x, swiping down closes, and predictive back shrinks it as you swipe.
+ * seconds, holding plays at 2x, and swiping down or going back keeps it playing in the mini player.
  * [sync] is null for solo playback; in a room SyncPlay owns the rate, so speed and hold are off.
  * Always inside [MultiplexDarkTheme]: letterboxing and controls are dark in light mode too.
  */
 @Composable
-private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, sync: SyncStatus?, onClose: () -> Unit) {
+private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, sync: SyncStatus?, onClose: () -> Unit, onMinimize: () -> Unit) {
     val synced = sync != null
+    val canMinimize = !synced && status.error == null
+    val onLeave = if (canMinimize) onMinimize else onClose
     val bottomChrome = LocalBottomChrome.current
     DisposableEffect(bottomChrome) { onDispose { bottomChrome.playerPx = null } }
     var backProgress by remember { mutableFloatStateOf(0f) }
     var settingsOpen by remember(synced) { mutableStateOf(false) }
+    var queueOpen by remember(synced) { mutableStateOf(false) }
+    val upNext by viewModel.upNext.collectAsStateWithLifecycle()
+    val canOpenQueue = !synced && upNext.isNotEmpty()
+    val panelOpen = settingsOpen || (queueOpen && canOpenQueue)
+    val closePanels = {
+        settingsOpen = false
+        queueOpen = false
+    }
     val details by viewModel.playing.collectAsStateWithLifecycle()
     val video by viewModel.videoPlayback.collectAsStateWithLifecycle()
     val rawTracks by viewModel.engine.tracks.collectAsStateWithLifecycle()
@@ -170,7 +203,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     val running = !status.paused && !status.buffering && status.error == null
     var chrome by remember(status.nowPlaying) { mutableStateOf(true) }
     var scrubbing by remember(status.nowPlaying) { mutableStateOf(false) }
-    val pinned = !running || scrubbing || settingsOpen
+    val pinned = !running || scrubbing || panelOpen
     DisposableEffect(activity) {
         activity?.fullscreen(true)
         activity?.landscape(true)
@@ -182,7 +215,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     }
     LaunchedEffect(activity, running) { activity?.updatePip(running) }
     LaunchedEffect(pip) {
-        settingsOpen = false
+        closePanels()
         scrubbing = false
         chrome = true
         if (!pip) activity?.fullscreen(true)
@@ -201,8 +234,8 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     // The gesture handlers outlive recompositions, so they read the newest state through these.
     val latest by rememberUpdatedState(status)
     val currentPinned by rememberUpdatedState(pinned)
-    val currentSettingsOpen by rememberUpdatedState(settingsOpen)
-    val currentOnClose by rememberUpdatedState(onClose)
+    val currentPanelOpen by rememberUpdatedState(panelOpen)
+    val currentOnLeave by rememberUpdatedState(onLeave)
     val canHold by rememberUpdatedState(!synced && !live && running)
     var flash by remember(status.nowPlaying) { mutableStateOf<SkipFlash?>(null) }
     LaunchedEffect(flash) {
@@ -222,7 +255,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     PredictiveBackHandler { progress ->
         try {
             progress.collect { backProgress = it.progress }
-            onClose()
+            currentOnLeave()
         } catch (e: CancellationException) {
             backProgress = 0f
             throw e
@@ -246,7 +279,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                if (pull.value > size.height * DISMISS_FRACTION) currentOnClose() else scope.launch { pull.animateTo(0f, settle) }
+                                if (pull.value > size.height * DISMISS_FRACTION) currentOnLeave() else scope.launch { pull.animateTo(0f, settle) }
                             },
                             onDragCancel = { scope.launch { pull.animateTo(0f, settle) } },
                         ) { change, dy ->
@@ -275,7 +308,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
                             },
-                            onTap = { if (currentSettingsOpen) settingsOpen = false else if (!currentPinned) chrome = !chrome },
+                            onTap = { if (currentPanelOpen) closePanels() else if (!currentPinned) chrome = !chrome },
                             // Double tap the left half to skip back, the right half to skip forward.
                             onDoubleTap = if (!canSkip) null else { offset ->
                                 val direction = Skip.forTap(offset.x, size.width.toFloat())
@@ -310,7 +343,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 modifier = Modifier.align(Alignment.Center).safeDrawingPadding(),
             )
         } else {
-            Fading(controls && !settingsOpen, Modifier.align(Alignment.Center)) {
+            Fading(controls && !panelOpen, Modifier.align(Alignment.Center)) {
                 CenterControls(status, canSkip, onSkip = { skip(it) }, onPlayPause = { viewModel.setPaused(!status.paused, status.positionMs) })
             }
         }
@@ -335,10 +368,22 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         Fading(controls, Modifier.align(Alignment.TopEnd)) {
             Row(Modifier.safeDrawingPadding().padding(spacing.quarter)) {
                 if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running) }
-                PlayerIcon(Icons.Default.Settings, "Playback settings") { settingsOpen = !settingsOpen }
+                if (canOpenQueue) {
+                    PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") {
+                        settingsOpen = false
+                        queueOpen = !queueOpen
+                    }
+                }
+                PlayerIcon(Icons.Default.Settings, "Playback settings") {
+                    queueOpen = false
+                    settingsOpen = !settingsOpen
+                }
+                if (canMinimize) PlayerIcon(Icons.Default.KeyboardArrowDown, "Minimize player", onMinimize)
                 PlayerIcon(Icons.Default.Close, "Close player", onClose)
             }
         }
+        val panel = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(top = IconTarget + spacing.half, end = spacing.half, bottom = spacing.half)
+        if (queueOpen && canOpenQueue) QueuePanel(viewModel, onDismiss = closePanels, modifier = panel)
         if (settingsOpen) {
             PlayerSettingsPanel(
                 PlayerSettings(
@@ -353,7 +398,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 onSubtitlesOff = viewModel::disableSubtitles,
                 onAutoPlay = viewModel::setAutoPlay,
                 onDismiss = { settingsOpen = false },
-                modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(top = IconTarget + spacing.half, end = spacing.half, bottom = spacing.half),
+                modifier = panel,
             )
         }
     }
