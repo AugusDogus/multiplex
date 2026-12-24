@@ -26,10 +26,10 @@ import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-/** The least a grid shows across. Mobile Web fits one poster of this size and leaves the rest of the row empty. */
-private const val MIN_COLUMNS = 2
+/** The least a grid shows across. */
+private const val MIN_COLUMNS = 3
 
-/** Columns in portrait: two on phones, and as many posters as fit on a tablet held upright. */
+/** Columns in portrait: three on phones, and as many posters as fit on a tablet held upright. */
 @Composable
 private fun portraitColumns(): Int = maxOf(MIN_COLUMNS, (Multiplex.viewport.width / (posterWidth() + Multiplex.spacing.gutter)).toInt())
 
@@ -45,7 +45,7 @@ internal fun gridTileWidth(): Dp {
     return if (Multiplex.viewport.isExpanded) posterWidth() else (Multiplex.viewport.width - spacing.gutter * 2 - spacing.half * (columns - 1)) / columns
 }
 
-/** A vertical grid of cards: two across on phones, as many as fit on larger screens. */
+/** A vertical grid of cards: three across on phones, as many as fit on larger screens. */
 @Composable
 internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, content: LazyGridScope.() -> Unit) {
     val spacing = Multiplex.spacing

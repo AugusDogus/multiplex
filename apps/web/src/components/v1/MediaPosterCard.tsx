@@ -52,14 +52,15 @@ export interface MediaPosterCardProps {
   readonly onRemoveFromContinueWatching?: (() => void) | undefined;
 }
 
-const SIZE_CLASSES: Record<PosterCardShape, string> = {
-  poster: "h-[240px] w-[160px]",
-  square: "h-[160px] w-[160px]",
-  still: "h-[146px] w-[260px]",
-  channel: "h-[136px] w-[240px]",
+/** Artwork fills the tile's width, so a grid can size the tile to its column. */
+const ART_CLASSES: Record<PosterCardShape, string> = {
+  poster: "aspect-[160/240]",
+  square: "aspect-square",
+  still: "aspect-[260/146]",
+  channel: "aspect-[240/136]",
 };
 
-const LABEL_WIDTH_CLASSES: Record<PosterCardShape, string> = {
+const WIDTH_CLASSES: Record<PosterCardShape, string> = {
   poster: "w-[160px]",
   square: "w-[160px]",
   still: "w-[260px]",
@@ -220,12 +221,12 @@ export function MediaPosterCard({
     <div
       className={cn(
         "mpx-tile relative flex shrink-0 flex-col gap-2",
-        LABEL_WIDTH_CLASSES[shape],
+        WIDTH_CLASSES[shape],
         className,
       )}
       data-shape={shape}
     >
-      <div className={cn("group relative", SIZE_CLASSES[shape])}>
+      <div className={cn("group relative w-full", ART_CLASSES[shape])}>
         {href ? (
           <a
             href={href}
@@ -363,10 +364,7 @@ export function MediaPosterCard({
         <a
           href={href}
           onClick={handleLinkClick}
-          className={cn(
-            "focus-visible:ring-ring flex flex-col gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none",
-            LABEL_WIDTH_CLASSES[shape],
-          )}
+          className="focus-visible:ring-ring flex w-full flex-col gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
         >
           {metadataContent}
         </a>
@@ -374,10 +372,7 @@ export function MediaPosterCard({
         <button
           type="button"
           onClick={handleButtonClick}
-          className={cn(
-            "focus-visible:ring-ring flex cursor-pointer flex-col gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none",
-            LABEL_WIDTH_CLASSES[shape],
-          )}
+          className="focus-visible:ring-ring flex w-full cursor-pointer flex-col gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
         >
           {metadataContent}
         </button>

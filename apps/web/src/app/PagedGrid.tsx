@@ -12,9 +12,9 @@ const pageSize = 60;
 
 export type GridShape = "poster" | "square" | "photo";
 
-/** Every poster grid lines up on the same columns. */
+/** Every poster grid lines up on the same columns: three on a phone, as many as fit elsewhere. */
 export const gridClass =
-  "grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4 md:justify-items-start";
+  "grid grid-cols-3 gap-x-3 gap-y-5 max-sm:[&_.mpx-tile]:w-full sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:justify-items-center sm:gap-x-4 md:justify-items-start";
 
 type Pages =
   | { readonly kind: "Loading" }

@@ -14,12 +14,21 @@ enum CardLayout {
             let width = MultiplexTile.width(for: shape, theme: theme)
             return ([GridItem(.adaptive(minimum: width, maximum: width), spacing: theme.gap, alignment: .top)], width)
         }
-        let width = theme.compactGridPosterWidth
+        let count = compactColumns(for: shape)
+        let width = theme.compactGridWidth(columns: count)
         let columns = Array(
             repeating: GridItem(.fixed(width), spacing: theme.compactGap, alignment: .top),
-            count: MultiplexTheme.compactPostersPerRow
+            count: count
         )
         return (columns, width)
+    }
+
+    /// Three across on a phone; stills and channel logos are wide, so two keep them legible.
+    private static func compactColumns(for shape: MultiplexTile.Shape) -> Int {
+        switch shape {
+        case .poster, .album, .photo: 3
+        case .still, .channel: 2
+        }
     }
 }
 
