@@ -587,6 +587,12 @@ static bool b_synced_playing(void) {
          gap(pos(&g_a), pos(&g_b)) < 300u;
 }
 
+/* Drift under the hard seek threshold is closed by rate alone, 3% at most and less as it
+ * shrinks: 400 ms takes about 13 s to fall to 150 ms. A slow machine starts that far apart. */
+enum { CONVERGE_MS = 20000 };
+
+static bool b_tracks_a(void) { return gap(pos(&g_a), pos(&g_b)) < 150u; }
+
 static bool b_paused(void) { return g_b.player->state == MPX_PLAYER_PAUSED; }
 
 static uint64_t g_b_seek_floor;
@@ -957,7 +963,7 @@ static void test_watch(void) {
   (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
   open_title(&g_b, "102");
   open_lobby(&g_b);
-  CHECK(pump_until_ms(8000u, b_synced_playing),
+  CHECK(pump_until_ms(CONVERGE_MS, b_synced_playing),
         "B synchronized (a=%" PRIu64 " b=%" PRIu64 " state=%d)", pos(&g_a),
         pos(&g_b), (int)g_b.player->state);
   check_hls_open(&g_b);
@@ -1005,7 +1011,8 @@ static void test_watch(void) {
         "B hard seek (before=%" PRIu64 " now=%" PRIu64 " seeks=%" PRIu64 ")",
         b_before, pos(&g_b), g_b.s->sync_hard_seeks);
   pump_for_ms(1500u);
-  CHECK(gap(pos(&g_a), pos(&g_b)) < 150u && g_b.s->ws_states_sent == 0u,
+  CHECK(pump_until_ms(CONVERGE_MS, b_tracks_a) &&
+            g_b.s->ws_states_sent == 0u,
         "B tracks A after the seek (a=%" PRIu64 " b=%" PRIu64 ")", pos(&g_a),
         pos(&g_b));
   printf("PASS: resume + HARD_SEEK %" PRIu64 " -> %" PRIu64 " ms\n", b_before,
@@ -1033,7 +1040,8 @@ static void test_watch(void) {
         "(sent=%" PRIu64 " before=%" PRIu64 " claim=%s)",
         g_a.s->ws_states_sent, a_sent_seek, g_a_last_claim);
   pump_for_ms(1500u);
-  CHECK(gap(pos(&g_a), pos(&g_b)) < 150u && g_b.s->ws_states_sent == 0u,
+  CHECK(pump_until_ms(CONVERGE_MS, b_tracks_a) &&
+            g_b.s->ws_states_sent == 0u,
         "B tracks A after the skip back (a=%" PRIu64 " b=%" PRIu64 ")",
         pos(&g_a), pos(&g_b));
   printf("PASS: controller skips -> B HARD_SEEK %" PRIu64 " -> %" PRIu64
@@ -1114,7 +1122,8 @@ static void test_watch(void) {
         (int)g_a.s->plex.ws_connected, g_a.s->app.sync.command_id,
         g_a.s->ws_states_sent, (int)b_paused());
   pump_for_ms(1500u); /* include at least one server State tick */
-  CHECK(a_reconnected_confirmed() && b_synced_playing(),
+  CHECK(pump_until_ms(CONVERGE_MS, b_synced_playing) &&
+            a_reconnected_confirmed(),
         "A stayed synced with confirmed room state (cmd=%" PRIu64
         " authority=%d a=%" PRIu64 " b=%" PRIu64 " gap=%" PRIu64 " ms)",
         g_a.s->app.sync.command_id, (int)g_a.s->app.sync.authority, pos(&g_a),

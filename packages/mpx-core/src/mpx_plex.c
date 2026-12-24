@@ -1576,7 +1576,13 @@ static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
   }
   if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
     return st;
-  if (!explicit_id || server) {
+  /* A stamped frame needs its answer whatever else it says: that is what keeps
+   * both ends' delay estimates fresh. */
+  MpxStrSlice ping, stamp;
+  bool timed =
+      mpx_json_find_value(state, "ping", &ping) == MPX_OK &&
+      mpx_json_find_value(ping, "latencyCalculation", &stamp) == MPX_OK;
+  if (!explicit_id || server || timed) {
     st = acknowledge_state(c, state, event, server);
     if (st != MPX_OK)
       return st;

@@ -43,7 +43,12 @@ const decode = S.decodeUnknownResult(
           ignoringOnTheFly: S.optionalKey(
             S.Struct({ client: S.optionalKey(count), server: S.optionalKey(count) }),
           ),
-          ping: S.optionalKey(S.Struct({ clientLatencyCalculation: S.optionalKey(S.Finite) })),
+          ping: S.optionalKey(
+            S.Struct({
+              latencyCalculation: S.optionalKey(S.Finite),
+              clientLatencyCalculation: S.optionalKey(S.Finite),
+            }),
+          ),
         }),
       }),
     ]),
@@ -56,6 +61,8 @@ type Member = {
   isReady: boolean | null;
   /** The client's own stamp and when it came. Handed back once, as SyncPlay's server does. */
   stamp: { readonly sent: number; readonly arrivedMs: number } | undefined;
+  /** Seconds from a State leaving here to the client's answer; 0 until one has come. */
+  rtt: number;
 };
 function createRoom(id: string, host: number, url: URL, input: typeof RoomFields.Type) {
   const users = new Set([host, ...(input.users ?? [])]);
@@ -97,7 +104,7 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
           playstate: { ...playback, position: position(), doSeek },
           ignoringOnTheFly: { client: mine ? ack : 0, server: author && !mine ? commandId : 0 },
           ping: {
-            serverRtt: 0,
+            serverRtt: member?.rtt ?? 0,
             latencyCalculation: Date.now() / 1000,
             // The time the stamp waited here is not network delay.
             clientLatencyCalculation: stamp
@@ -127,7 +134,7 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
   function join(peer: Socket, username: string) {
     const { userId } = peer.data;
     if (!users.has(userId)) return peer.close(1008, "Join the room first");
-    peers.set(peer, { username, userId, isReady: null, stamp: undefined });
+    peers.set(peer, { username, userId, isReady: null, stamp: undefined, rtt: 0 });
     peer.send(JSON.stringify({ Hello: { version: "1.6.4", room: { name: id }, username } }));
     presence(username, "joined");
     state(peer);
@@ -149,6 +156,8 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
     }
     if ("State" in frame) {
       const { playstate, ignoringOnTheFly: counters, commandId: claim, ping } = frame.State;
+      if (ping?.latencyCalculation)
+        member.rtt = Math.max(0, Date.now() / 1000 - ping.latencyCalculation);
       if (ping?.clientLatencyCalculation)
         member.stamp = { sent: ping.clientLatencyCalculation, arrivedMs: performance.now() };
       // Legacy observers echo server ticks with client=0. Relays must not become new claims.

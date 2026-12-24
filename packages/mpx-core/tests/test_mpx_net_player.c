@@ -1322,6 +1322,13 @@ static void test_live_claim(void) {
                "\"position\":1,\"setBy\":\"sam\"}}}";
   OK(mpx_plex_ws_poll_sync(&c, &sync, 2300, &event));
   assert(event.command_id == 1 && !live.sent[0] && c.ws_last_command == 8);
+  /* A numbered tick is still answered when the server stamps it. */
+  live.frame = "{\"State\":{\"commandId\":8,\"playstate\":{\"paused\":true,"
+               "\"position\":1},\"ping\":{\"latencyCalculation\":4.5}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 2350, &event));
+  assert(event.command_id == 8 &&
+         strstr(live.sent, "\"latencyCalculation\":4.5") &&
+         strstr(live.sent, "\"clientLatencyCalculation\":2.350"));
   live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":32},"
                "\"ignoringOnTheFly\":{\"server\":8}}}";
   OK(mpx_plex_ws_poll_sync(&c, &sync, 2400, &event));
