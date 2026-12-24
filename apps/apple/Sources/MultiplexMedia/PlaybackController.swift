@@ -132,6 +132,9 @@ public protocol PlaybackController: AnyObject, Sendable {
     var onEnded: (@MainActor () -> Void)? { get set }
     /// Called when the loaded asset finishes discovering its native audio and subtitle tracks.
     var onTracksLoaded: (@MainActor () -> Void)? { get set }
+    /// Called with where the viewer was, or was seeking to, when the server stops serving the open
+    /// stream. Returns whether it is being reopened.
+    var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)? { get set }
 
     func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool)
     func play()

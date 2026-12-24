@@ -17,9 +17,11 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public private(set) var state = PlaybackState()
     @ObservationIgnored public var onEnded: (@MainActor () -> Void)?
     @ObservationIgnored public var onTracksLoaded: (@MainActor () -> Void)?
+    @ObservationIgnored public var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)?
     @ObservationIgnored public let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var lostObservers: [any NSObjectProtocol] = []
     @ObservationIgnored private var readyObserver: NSKeyValueObservation?
     /// Time stands still while paused, so a player waiting in a lobby learns that it has buffered
     /// enough from these, not from the time observer.
@@ -38,11 +40,16 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// The resume point from load until the player has reached it. Reported as the position
     /// meanwhile: a track switch reloading in between must carry it on, not the start.
     @ObservationIgnored private var resumeTargetMs: UInt64?
+    /// Where the viewer last seeked, until the player gets there. A stream that dies on the way
+    /// falls back to where it was, so this is the only record of where they wanted to be.
+    @ObservationIgnored private var seekTargetMs: UInt64?
     #if os(iOS)
     @ObservationIgnored private var pipController: AVPictureInPictureController?
     @ObservationIgnored private var pipPossibleObserver: NSKeyValueObservation?
     @ObservationIgnored private var pipActiveObserver: NSKeyValueObservation?
     #endif
+    /// How AVFoundation's error log writes HTTP 404.
+    private static let notFoundStatus = -12938
     private static let log = Logger(subsystem: "gg.multiplex", category: "AVPlayerPlaybackEngine")
 
     public init() {
@@ -78,6 +85,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        lostObservers.forEach(NotificationCenter.default.removeObserver)
+        lostObservers = []
     }
 
     #if os(iOS)
@@ -197,6 +206,39 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 self.onEnded?()
             }
         }
+        // PMS drops a transcode that sat paused for a few minutes, and answers its segments with 404.
+        // The item's status and error stay clear. It logs the 404 at once, but reports the failure only
+        // after most of a minute of retries. A live channel's old segments are 404 as a matter of course.
+        if !source.isLive {
+            lostObservers.append(NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.newErrorLogEntryNotification,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.loadGeneration == generation,
+                          self.player.currentItem?.errorLog()?.events.last?.errorStatusCode == Self.notFoundStatus
+                    else { return }
+                    _ = self.onStreamLost?(self.lostSnapshot(autoplay: self.player.timeControlStatus != .paused))
+                }
+            })
+        }
+        lostObservers.append(NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            let cause = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
+            let detail = cause?.localizedDescription ?? "the stream ended early"
+            MainActor.assumeIsolated {
+                guard let self, self.loadGeneration == generation else { return }
+                Self.log.error("Stream lost: \(detail, privacy: .public)")
+                let snapshot = self.lostSnapshot(autoplay: true)
+                if self.onStreamLost?(snapshot) == true { return }
+                self.state.positionMs = snapshot.positionMs
+                self.state.status = .failed("Playback stopped: \(detail). Try again, or pick a lower quality.")
+            }
+        })
         if let decision {
             decisionTask = Task { [weak self] in
                 let failure = await TranscodeDecision.request(decision)
@@ -216,6 +258,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         if source.startMs == 0 && autoplay {
             player.play()
         }
+    }
+
+    private func lostSnapshot(autoplay: Bool) -> LivePlaybackSnapshot {
+        LivePlaybackSnapshot(positionMs: seekTargetMs ?? state.positionMs, autoplay: autoplay)
     }
 
     private func detectHDR(_ url: URL, generation: UInt64) {
@@ -292,7 +338,15 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         pendingResumeSeekMs = nil
         resumeTargetMs = nil
         playIfPending()
-        player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        seekTargetMs = positionMs
+        let generation = loadGeneration
+        player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard finished else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == generation, self.seekTargetMs == positionMs else { return }
+                self.seekTargetMs = nil
+            }
+        }
         state.positionMs = positionMs
         state.sampledAtMs = PlaybackState.clockMs()
     }
@@ -329,6 +383,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         loadGeneration &+= 1
         pendingResumeSeekMs = nil
         resumeTargetMs = nil
+        seekTargetMs = nil
         pendingAutoplay = false
         isAwaitingDecision = false
         removeObservers()
@@ -526,7 +581,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         updateVideoAspectRatio()
         let buffering = isBuffering()
         if state.isBuffering != buffering { state.isBuffering = buffering }
-        if case .ended = state.status { return }
+        switch state.status {
+        case .ended, .failed: return
+        case .idle, .loading, .playing, .paused: break
+        }
         if let error = player.currentItem?.error {
             state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
             return

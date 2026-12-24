@@ -113,6 +113,7 @@ public final class MPVPlaybackEngine: PlaybackController {
     public private(set) var state = PlaybackState()
     @ObservationIgnored public var onEnded: (@MainActor () -> Void)?
     @ObservationIgnored public var onTracksLoaded: (@MainActor () -> Void)?
+    @ObservationIgnored public var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)?
     /// Render target; host it with `MPVSurface`.
     @ObservationIgnored public let layer: CAMetalLayer
     @ObservationIgnored private let core: MPVCore
