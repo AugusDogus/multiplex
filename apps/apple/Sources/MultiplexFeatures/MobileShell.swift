@@ -105,6 +105,7 @@ private struct PageStack<Root: View>: View {
 struct PageChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @State private var isKeyboardUp = false
 
     func body(content: Content) -> some View {
         content
@@ -118,7 +119,8 @@ struct PageChrome: ViewModifier {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     ConfirmationBanner()
-                    if app.player.hasMiniPlayer {
+                    // The keyboard lifts it to where the search field floats, and it would sit behind that.
+                    if app.player.hasMiniPlayer, !isKeyboardUp {
                         MiniPlayer()
                             .multiplexGlass(in: Capsule(), interactive: true)
                             .padding(.horizontal, theme.edgeInset)
@@ -127,6 +129,12 @@ struct PageChrome: ViewModifier {
                 }
             }
             .background(theme.palette.canvas.color.ignoresSafeArea())
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                isKeyboardUp = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                isKeyboardUp = false
+            }
     }
 }
 
