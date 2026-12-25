@@ -22,6 +22,7 @@ import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.playback.Conversion
 import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
@@ -150,6 +151,32 @@ class AccountQualityTest {
         assertEquals("0", query.queryParameter("directStream"))
         assertEquals("1", query.queryParameter("directStreamAudio"))
         assertTrue(plan(8) is PlaybackIntent.Direct)
+    }
+
+    @Test
+    fun `a file the player failed on converts only what failed, and is never sent as it is again`() {
+        val source = movie(listOf(Stream(id = 1, streamType = 1, codec = "hevc"), Stream(id = 5, streamType = 2, codec = "aac")))
+        val item = source.copy(media = listOf(source.media.single().copy(videoCodec = "hevc", audioCodec = "aac")))
+        fun query(vararg convert: Conversion) =
+            (ok(PlaybackPlanner.plan(identity, server, item, canDirectPlay, 0, Viewport(1f, 1f), convert = convert.toSet())) as? PlaybackIntent.Hls
+                ?: throw AssertionError("Expected HLS")).url.toHttpUrl()
+
+        val container = query(Conversion.Container)
+        assertEquals("1", container.queryParameter("directStream"))
+        assertNull(container.queryParameter("directStreamAudio"))
+        assertEquals("Generic", container.queryParameter("X-Plex-Client-Profile-Name"))
+
+        val audio = query(Conversion.Audio)
+        assertEquals("1", audio.queryParameter("directStream"))
+        assertEquals("0", audio.queryParameter("directStreamAudio"))
+        assertEquals("Generic", audio.queryParameter("X-Plex-Client-Profile-Name"))
+
+        val video = query(Conversion.Video)
+        assertEquals("0", video.queryParameter("directStream"))
+        assertEquals("1", video.queryParameter("directStreamAudio"))
+        assertNull(video.queryParameter("X-Plex-Client-Profile-Name"))
+        assertNull(video.queryParameter("X-Plex-Client-Profile-Extra"))
+        assertEquals("0", query(Conversion.Video, Conversion.Audio).queryParameter("directStreamAudio"))
     }
 
     @Test

@@ -2,6 +2,8 @@ package gg.multiplex.android
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import gg.multiplex.android.playback.CueAnchor
 import gg.multiplex.android.playback.CueGeometry
 import gg.multiplex.android.playback.CueLayout
@@ -12,6 +14,7 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.PlayerTrackAction
 import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.QueueEntry
+import gg.multiplex.android.playback.StreamFailure
 import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackRequest
@@ -36,6 +39,7 @@ import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.PlaybackFault
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
@@ -48,6 +52,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -289,11 +294,40 @@ class CueLayoutTest {
     }
 }
 
+class StreamFailureTest {
+    @Test
+    fun `a decoder failure names the renderer that failed`() {
+        val codes = listOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        )
+        for (code in codes) {
+            assertEquals(PlaybackFault.VideoDecoder, StreamFailure.fault(code, C.TRACK_TYPE_VIDEO))
+            assertEquals(PlaybackFault.AudioDecoder, StreamFailure.fault(code, C.TRACK_TYPE_AUDIO))
+            assertEquals(PlaybackFault.Other, StreamFailure.fault(code, C.TRACK_TYPE_TEXT))
+        }
+    }
+
+    @Test
+    fun `an unreadable file is told apart from a lost connection`() {
+        assertEquals(PlaybackFault.File, StreamFailure.fault(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, null))
+        assertEquals(PlaybackFault.File, StreamFailure.fault(PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED, null))
+        assertEquals(PlaybackFault.File, StreamFailure.fault(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE, null))
+        assertEquals(PlaybackFault.Connection, StreamFailure.fault(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, null))
+        assertEquals(PlaybackFault.Connection, StreamFailure.fault(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, null))
+        assertEquals(PlaybackFault.Other, StreamFailure.fault(PlaybackException.ERROR_CODE_UNSPECIFIED, null))
+    }
+}
+
 private class FakeEngine : PlaybackEngine {
     data class Load(val entry: QueueEntry, val startMs: Long, val autoPlay: Boolean)
 
     override val status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
     override val tracks = MutableStateFlow(PlayerTracks.None)
+    override val failures = MutableSharedFlow<StreamFailure>(extraBufferCapacity = 1)
     val loads = mutableListOf<Load>()
     var rejectLoad = false
     var onLoad: () -> Unit = {}
@@ -538,6 +572,114 @@ class TrackSwitcherTest {
             }
             assertEquals("5", pms.next().url.queryParameter("audioStreamID"))
             assertEquals("s-1", pms.next().url.queryParameter("session"))
+        }
+    }
+
+    /** The loaded stream stops with [fault], as the service reports it. */
+    private fun Rig.fail(scope: TestScope, fault: PlaybackFault) {
+        scope.runCurrent()
+        val url = when (val intent = switcher.video.value?.entry?.intent) {
+            is PlaybackIntent.Direct -> intent.url
+            is PlaybackIntent.Hls -> intent.url
+            else -> throw AssertionError("expected a video, got $intent")
+        }
+        assertTrue(engine.failures.tryEmit(StreamFailure(url, fault)))
+        scope.runCurrent()
+    }
+
+    @Test
+    fun `a video this device fails to decode is converted once at the same place, still paused`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(4)
+            rig(pms, movie(), PlaybackQuality.Original, playing = false) {
+                val item = switcher.video.value?.item
+                fail(this@runTest, PlaybackFault.VideoDecoder)
+                val load = engine.loads.single()
+                assertEquals("0", load.hls.url.toHttpUrl().queryParameter("directStream"))
+                assertEquals("1", load.hls.url.toHttpUrl().queryParameter("directStreamAudio"))
+                assertEquals(600_000L, load.startMs)
+                assertFalse(load.autoPlay)
+                assertEquals(item, switcher.video.value?.item)
+
+                fail(this@runTest, PlaybackFault.VideoDecoder)
+                assertEquals(1, engine.loads.size)
+
+                // Later plans of this item never go back to the file that failed.
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                assertEquals("0", engine.loads.last().hls.url.toHttpUrl().queryParameter("directStream"))
+            }
+            assertTrue(pms.writes().isEmpty())
+        }
+    }
+
+    @Test
+    fun `an unreadable file keeps its picture, and a failed audio track converts only that track`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(6)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                fail(this@runTest, PlaybackFault.File)
+                val query = engine.loads.single().hls.url.toHttpUrl()
+                assertEquals("1", query.queryParameter("directStream"))
+                assertNull(query.queryParameter("directStreamAudio"))
+                assertTrue(engine.loads.single().autoPlay)
+            }
+            rig(pms, movie(), PlaybackQuality.Original) {
+                fail(this@runTest, PlaybackFault.AudioDecoder)
+                engine.loads.single().assertAudioTranscode()
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = true))
+                assertTrue(engine.loads.last().entry.intent is PlaybackIntent.Direct)
+
+                // The player still lists the failed track as playable, but it must not switch to it in place.
+                engine.tracks.value = directTracks
+                assertNull(switcher.select(TrackRequest.Audio(english.id), online = true))
+                assertEquals(3, engine.loads.size)
+                engine.loads.last().assertAudioTranscode()
+            }
+        }
+    }
+
+    @Test
+    fun `a dropped connection, another stream's failure, a download and an offline device keep the player's error`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            var online = true
+            rig(pms, movie(), PlaybackQuality.Original, online = { online }) {
+                fail(this@runTest, PlaybackFault.Connection)
+                engine.failures.tryEmit(StreamFailure("https://pms.example/other.mkv", PlaybackFault.VideoDecoder))
+                runCurrent()
+                online = false
+                fail(this@runTest, PlaybackFault.VideoDecoder)
+                assertTrue(engine.loads.isEmpty())
+
+                // An attempt that never started is not used up.
+                online = true
+                val streamed = checkNotNull(switcher.video.value)
+                fail(this@runTest, PlaybackFault.VideoDecoder)
+                assertEquals(1, engine.loads.size)
+
+                switcher.track(streamed.copy(server = null, entry = streamed.entry.copy(nowPlaying = nowPlaying.copy(local = true))))
+                fail(this@runTest, PlaybackFault.VideoDecoder)
+                assertEquals(1, engine.loads.size)
+            }
+            assertEquals(0, pms.writes().size)
+        }
+    }
+
+    @Test
+    fun `a failed file whose replacement cannot load can be tried again`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.rejectLoad = true
+                fail(this@runTest, PlaybackFault.File)
+                assertEquals(Transport.Direct, switcher.video.value?.transport)
+                engine.rejectLoad = false
+                fail(this@runTest, PlaybackFault.File)
+                assertEquals(Transport.Transcode(null), switcher.video.value?.transport)
+            }
         }
     }
 

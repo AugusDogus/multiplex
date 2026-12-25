@@ -138,8 +138,8 @@ object PlaybackPlanner {
          * [requiresBurnOnDirectPlay] is burned regardless.
          */
         burnSubtitles: Boolean = false,
-        /** Media3 rejected the selected audio profile despite nominal codec support. */
-        transcodeAudio: Boolean = false,
+        /** What the player failed on or rejected despite nominal support, so the server converts it. */
+        convert: Set<Conversion> = emptySet(),
         newSession: () -> String = { UUID.randomUUID().toString() },
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
@@ -200,9 +200,9 @@ object PlaybackPlanner {
         val audioCodec = if (audioId == null) media.audioCodec else part.streams(StreamKind.Audio).firstOrNull { it.id == audioId }?.codec
         // A listed stream with no codec is unsafe to copy. An item with no audio needs no conversion.
         val audioSupported = audioCodec?.let(decoders::supportsAudio) ?: (audioId == null)
-        val needsAudio = transcodeAudio || !audioSupported
-        val needsVideo = track == MediaTrack.Video && !decoders.supportsVideo(media)
-        if (cap == null && !burnAtOriginal && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
+        val needsAudio = Conversion.Audio in convert || !audioSupported
+        val needsVideo = track == MediaTrack.Video && (Conversion.Video in convert || !decoders.supportsVideo(media))
+        if (cap == null && !burnAtOriginal && convert.isEmpty() && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, "its media part key is not a path on ${server.name}")
@@ -234,7 +234,7 @@ object PlaybackPlanner {
                     builder.setQueryParameter("X-Plex-Client-Profile-Extra", profile)
                 }
             } else {
-                // Bitrate caps, burned subtitles and video no decoder takes all require encoding the video.
+                // Bitrate caps, burned subtitles and video the device cannot decode all require encoding the video.
                 builder.setQueryParameter("directStream", "0")
                 if (!needsAudio) builder.setQueryParameter("directStreamAudio", "1")
             }

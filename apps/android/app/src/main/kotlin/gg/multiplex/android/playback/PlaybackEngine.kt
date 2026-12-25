@@ -8,8 +8,10 @@ import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.Skip
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayStep
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /** What is loaded, for the transport, mini-player and media notification. */
 data class NowPlaying(
@@ -137,6 +139,9 @@ interface PlaybackEngine {
 
     /** Display aspect ratio of the decoded video; null until the first frame size is known. */
     val videoAspectRatio: StateFlow<Float?> get() = NoAspectRatio
+
+    /** Streams that stopped the player, as they fail. The same failure also shows in [status]. */
+    val failures: Flow<StreamFailure> get() = emptyFlow()
 
     /** Re-prepares the current item after a playback error, keeping its position. */
     fun retry() = Unit

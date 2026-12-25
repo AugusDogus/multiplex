@@ -95,7 +95,7 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 - **Quality:** `PlaybackQuality` (Original, 1080p 8 Mbps, 720p 4 Mbps, 480p 1.5 Mbps) caps the PMS universal transcoder. Picking a step, or Lower quality on a playback error, re-plans the current video at its position.
 - **Downloads** live under `filesDir/downloads/<profile>/<server>/`. The library switcher lists them under On this device. If connection fails at launch, choose **Open Offline Downloads** to play this profile's files across servers. Progress syncs when the app reconnects. Copies from older builds without ownership metadata stay hidden.
 - **Fullscreen** hides system bars and holds phones in landscape. Tap for controls, double tap to skip 10 seconds, hold for 2x (never in a room), and swipe down or go back to keep it playing in the mini player. One settings menu has quality, speed, audio, subtitles and Auto Play, which is remembered. Android 12 and later can enter picture-in-picture automatically during video playback.
-- **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS.
+- **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS, and so is a video that fails to play as it is: once per item, converting only what failed.
 - **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client.
 
 ## Emulator notes

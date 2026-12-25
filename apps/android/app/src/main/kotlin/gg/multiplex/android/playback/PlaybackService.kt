@@ -19,6 +19,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -26,13 +27,17 @@ import androidx.media3.session.MediaSessionService
 import gg.multiplex.android.MultiplexApplication
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.StreamRecovery
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * In-process bridge for ExoPlayer signals that Media3's MediaController IPC does not relay
- * (text and bitmap cues and native video aspect ratio).
+ * (text and bitmap cues, native video aspect ratio and which renderer failed).
  */
 internal object PlaybackCueBridge {
     private val _cues = MutableStateFlow<List<SubtitleCue>>(emptyList())
@@ -40,6 +45,13 @@ internal object PlaybackCueBridge {
 
     private val _videoAspectRatio = MutableStateFlow<Float?>(null)
     val videoAspectRatio: StateFlow<Float?> = _videoAspectRatio.asStateFlow()
+
+    private val _failures = MutableSharedFlow<StreamFailure>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val failures: SharedFlow<StreamFailure> = _failures.asSharedFlow()
+
+    fun publishFailure(failure: StreamFailure) {
+        _failures.tryEmit(failure)
+    }
 
     fun publishCues(lines: List<SubtitleCue>) {
         _cues.value = lines
@@ -104,9 +116,16 @@ class PlaybackService : MediaSessionService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 val refused = generateSequence<Throwable>(error) { it.cause }
-                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull() ?: return
-                // The player keeps its position and whether it was paused.
-                if (recovery.reopens(refused.responseCode)) player.prepare()
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+                if (refused != null && recovery.reopens(refused.responseCode)) {
+                    // The player keeps its position and whether it was paused.
+                    player.prepare()
+                    return
+                }
+                val stream = player.currentMediaItem?.localConfiguration ?: return
+                val renderer = (error as? ExoPlaybackException)?.takeIf { it.type == ExoPlaybackException.TYPE_RENDERER }
+                val fault = StreamFailure.fault(error.errorCode, renderer?.let { player.getRendererType(it.rendererIndex) })
+                PlaybackCueBridge.publishFailure(StreamFailure(stream.uri.toString(), fault))
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
