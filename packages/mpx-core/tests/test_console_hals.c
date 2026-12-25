@@ -1134,6 +1134,7 @@ static struct {
   unsigned segments; /* Listed so far. */
   bool live;         /* More may follow. */
   unsigned timeouts; /* How many segment requests time out from here on. */
+  bool refuse_rows;  /* The token is no longer good for browsing. */
   unsigned playlists, stops, rooms;
 } plays;
 
@@ -1150,6 +1151,8 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
   *resp = (MpxHttpResponse){.status_code = 200u};
   if (strstr(url, "/stop?") != NULL) {
     ++plays.stops;
+  } else if (plays.refuse_rows && strstr(url, "/children") != NULL) {
+    resp->status_code = 401u;
   } else if (strstr(url, "/rooms") != NULL) {
     ++plays.rooms;
     resp->status_code = 500u;
@@ -1252,6 +1255,31 @@ static void verify_playback_waits_for_the_server(void) {
         "one slow segment does not end a title");
 }
 
+/* The episode row asks the server while the episode plays. */
+static void verify_refused_browsing_ends_playback(void) {
+  static MpxMediaPlayer player;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_runner(&hal, &player);
+  memset(&plays, 0, sizeof(plays));
+  plays.segments = 30u;
+  mpx_loader_reset(&s->loader, &s->app, "http://together.test");
+  s->app.libraries_load = MPX_LOAD_READY;
+  MpxCatalogItem episode = film;
+  episode.type = MPX_ITEM_EPISODE;
+  strcpy(episode.parent_key, "70");
+  mpx_app_play(&s->app, &episode, 0u);
+  play_for(&hal, 1000u);
+  CHECK(player.state == MPX_PLAYER_PLAYING, "the episode plays");
+  plays.refuse_rows = true;
+  mpx_console_browse(s);
+  CHECK(s->link != MPX_CONSOLE_LINK_ONLINE && s->plex.token[0] == '\0',
+        "a refused token signs out");
+  CHECK(plays.stops == 1u && player.state == MPX_PLAYER_IDLE &&
+            s->playing_key[0] == '\0',
+        "and ends what was playing with it");
+}
+
 /* The link to a room dropped, and the room service refuses at once. */
 static void verify_rejoin_is_paced(void) {
   static MpxMediaPlayer player;
@@ -1292,6 +1320,7 @@ int main(void) {
   verify_refused_title_is_closed();
   verify_playback_waits_for_the_server();
   verify_rejoin_is_paced();
+  verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
                     "127.0.0.1 (socket/bind/listen/pthread_create). No HAL "

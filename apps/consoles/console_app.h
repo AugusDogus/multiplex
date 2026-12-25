@@ -1043,7 +1043,8 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   }
   mpx_sock_set_idle(NULL, NULL);
   if (st == MPX_ERR_UNAUTHORIZED) {
-    mpx_console_handle_unauthorized(s);
+    /* Whatever is playing was opened with the same token. */
+    mpx_console_media_failed(s, &s->hal->media, st);
   } else if (event == MPX_LOADER_TOKEN) {
     /* Another server or profile: its token is stored under its own name. */
     s->uses_discovery = true;
