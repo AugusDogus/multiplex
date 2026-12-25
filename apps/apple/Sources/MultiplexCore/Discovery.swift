@@ -198,23 +198,53 @@ public enum Discovery {
         let MediaContainer: Container
     }
 
-    /// Probes every eligible candidate concurrently and picks the highest-priority verified endpoint.
+    /// How one candidate's probe ended.
+    enum CandidateOutcome: Sendable {
+        case verified(VerifiedServer)
+        case attempt(ConnectionAttempt)
+        case cancelled(String)
+    }
+
+    /// How long a verified connection waits for better-ranked ones still being probed.
+    static let grace: Duration = .milliseconds(300)
+
+    /// The server to use now, or `nil` to keep waiting. `outcomes` are the probes of `ordered`,
+    /// `nil` while pending. The best verified probe wins at once when nothing ranked above it is
+    /// pending, and otherwise once the grace is over. A relay (bandwidth-capped) or plain HTTP
+    /// never wins that way over a pending probe of a better tier.
+    static func settle(_ ordered: [Candidate], _ outcomes: [CandidateOutcome?], graceOver: Bool) -> VerifiedServer? {
+        func tier(_ index: Int) -> Int {
+            // A refused candidate is never probed, so it settles at once and its tier never matters.
+            if case let .attempt(connection) = ordered[index] { connection.priority } else { .max }
+        }
+        for (index, outcome) in outcomes.enumerated() {
+            guard case let .verified(server) = outcome else { continue }
+            let pending = outcomes[..<index].indices.filter { outcomes[$0] == nil }
+            let isDirectHTTPS = tier(index) <= 1
+            let wins = pending.isEmpty || (graceOver && (isDirectHTTPS || pending.allSatisfy { tier($0) == tier(index) }))
+            return wins ? server : nil
+        }
+        return nil
+    }
+
+    /// Probes every eligible candidate at once and returns the best one that verifies, without
+    /// waiting out dead addresses: see `settle` for when a probe wins. The probes that lose are
+    /// cancelled.
     public static func connect(_ ctx: PlexContext, resource: ServerResource, token: String) async throws(PlexError) -> VerifiedServer {
         let policy = ctx.endpoints.connectionPolicy
         let ordered = candidates(for: resource, policy: policy)
 
-        enum CandidateOutcome: Sendable {
-            case verified(VerifiedServer)
-            case attempt(ConnectionAttempt)
-            case cancelled(String)
+        enum Event: Sendable {
+            case settled(Int, CandidateOutcome)
+            case graceOver
         }
 
-        let results = await withTaskGroup(of: (Int, CandidateOutcome).self) { group in
+        let (winner, results) = await withTaskGroup(of: Event.self) { group in
             for (index, candidate) in ordered.enumerated() {
                 group.addTask {
                     switch candidate {
                     case let .refused(uri, reason):
-                        return (index, .attempt(ConnectionAttempt(uri: uri, outcome: reason)))
+                        return .settled(index, .attempt(ConnectionAttempt(uri: uri, outcome: reason)))
                     case let .attempt(connection):
                         do throws(PlexError) {
                             guard let base = URL(string: connection.uri) else {
@@ -231,33 +261,54 @@ public enum Discovery {
                                 policy: policy,
                                 fallbackToken: token
                             )
-                            return (index, .verified(verified))
+                            return .settled(index, .verified(verified))
                         } catch .cancelled(let operation) {
-                            return (index, .cancelled(operation))
+                            return .settled(index, .cancelled(operation))
                         } catch let .machineIdentifierMismatch(expected, actual) {
-                            return (index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "machine ID mismatch: expected \(expected), got \(actual)")))
+                            return .settled(index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "machine ID mismatch: expected \(expected), got \(actual)")))
                         } catch {
-                            return (index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "unreachable: \(error.description)")))
+                            return .settled(index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "unreachable: \(error.description)")))
                         }
                     }
                 }
             }
-            var collected: [(Int, CandidateOutcome)] = []
-            for await entry in group { collected.append(entry) }
-            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            var outcomes = [CandidateOutcome?](repeating: nil, count: ordered.count)
+            var graceStarted = false
+            var graceOver = false
+            for await event in group {
+                switch event {
+                case let .settled(index, outcome): outcomes[index] = outcome
+                case .graceOver: graceOver = true
+                }
+                if let server = settle(ordered, outcomes, graceOver: graceOver) {
+                    group.cancelAll()
+                    return (VerifiedServer?.some(server), outcomes)
+                }
+                if !graceStarted, case .settled(_, .verified) = event {
+                    graceStarted = true
+                    group.addTask {
+                        try? await Task.sleep(for: grace)
+                        return .graceOver
+                    }
+                }
+            }
+            return (nil, outcomes)
         }
+        if let winner { return winner }
 
         var attempts: [ConnectionAttempt] = []
         for outcome in results {
             switch outcome {
-            case let .verified(server):
-                return server
             case let .attempt(attempt):
                 attempts.append(attempt)
             case let .cancelled(op):
                 throw .cancelled(operation: op)
+            case .verified, nil:
+                break
             }
         }
+        // URLSession reports a cancelled probe as unreachable; the caller must see the cancellation.
+        if Task.isCancelled { throw .cancelled(operation: "Verify Plex Media Server identity") }
         throw .serverUnreachable(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts)
     }
 
