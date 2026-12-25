@@ -32,7 +32,7 @@ Not in Multiplex: Discover, On Demand, Plex's own free channels, Trending, Activ
 - **Music.** An album lists its tracks on the left with the cover on the right. What is playing shows in a small bar that focus can reach.
 - **Sign-in.** One card with the code and where to enter it. **Profile:** who is watching, the other profiles, the servers, and signing out.
 - **Watch Together.** The lobby is a page: title block, who is here and ready, Start for the host, Invite and Leave. In the player, a chip shows sync state and people.
-- **Player.** Hidden controls. Any press shows them: title top left, progress and times along the bottom, subtitles and settings above the right end. Down shows chapters, or the next episodes. Settings use the side panel: Quality, Subtitles, Audio, Speed. Skip Intro and Up Next appear bottom right and take focus only when no control has it.
+- **Player.** Hidden controls. Any press shows them: title top left, progress and times along the bottom, subtitles and settings above the right end. Back during a scrub cancels it. Down shows chapters, or the next episodes. Settings use the side panel: Quality, Subtitles, Audio, Speed. Skip Intro and Up Next appear bottom right and take focus only when no control has it.
 
 ## Focus
 

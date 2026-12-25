@@ -17,6 +17,7 @@ import gg.multiplex.android.ui.tv.FocusSpot
 import gg.multiplex.android.ui.tv.GuideLine
 import gg.multiplex.android.ui.tv.PLAYER_BUTTONS
 import gg.multiplex.android.ui.tv.PROMPT
+import gg.multiplex.android.ui.tv.PlayerBack
 import gg.multiplex.android.ui.tv.SCRUBBER
 import gg.multiplex.android.ui.tv.Scrub
 import gg.multiplex.android.ui.tv.TvCardModel
@@ -36,6 +37,7 @@ import gg.multiplex.android.ui.tv.itemActions
 import gg.multiplex.android.ui.tv.libraryTabs
 import gg.multiplex.android.ui.tv.lobbyActions
 import gg.multiplex.android.ui.tv.menuItems
+import gg.multiplex.android.ui.tv.playerBack
 import gg.multiplex.android.ui.tv.playerRows
 import gg.multiplex.android.ui.tv.promptItems
 import gg.multiplex.android.ui.tv.searchShelves
@@ -69,6 +71,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -276,16 +279,47 @@ class TvPagesTest {
     }
 
     @Test
-    fun `scrubbing moves a preview from the playhead, faster while held, and never past the ends`() {
-        val first = Scrub.step(null, positionMs = 60_000, durationMs = 600_000, forward = true, repeats = 0)
+    fun `scrubbing moves a preview from the playhead, and never past the ends`() {
+        fun press(current: Scrub?, forward: Boolean) = Scrub.step(current, positionMs = 60_000, durationMs = 600_000, forward, atMs = 1_000, repeat = false)
+        val first = press(null, forward = true)
         assertEquals(70_000L, first.targetMs)
-        assertEquals("the next press goes on from the preview", 60_000L, Scrub.step(first, 0, 600_000, forward = false, repeats = 0).targetMs)
-        assertTrue(Scrub.stepMs(10) > Scrub.stepMs(0))
-        assertTrue(Scrub.stepMs(40) > Scrub.stepMs(10))
-        assertEquals(0L, Scrub.step(Scrub(5_000), 0, 600_000, forward = false, repeats = 0).targetMs)
+        assertEquals("the next press goes on from the preview", 60_000L, press(first, forward = false).targetMs)
+        assertEquals("and from where the player was just sent", 80_000L, press(first.copy(sent = true), forward = true).targetMs)
+        assertFalse("which is a new scrub", press(first.copy(sent = true), forward = true).sent)
+        assertEquals(0L, press(Scrub(5_000, atMs = 0), forward = false).targetMs)
+        assertEquals(600_000L, press(Scrub(595_000, atMs = 0), forward = true).targetMs)
         assertFalse("the player still reports where it was", Scrub.arrived(targetMs = 70_000, positionMs = 60_000))
         assertTrue(Scrub.arrived(targetMs = 70_000, positionMs = 70_400))
-        assertEquals(600_000L, Scrub.step(Scrub(595_000), 0, 600_000, forward = true, repeats = 0).targetMs)
+    }
+
+    /** Where a key pressed at 0 and held gets to, on a remote that repeats every [everyMs] from [delayMs] until [untilMs]. */
+    private fun held(everyMs: Long, untilMs: Long, delayMs: Long = 400, forward: Boolean = true, fromMs: Long = 0): Scrub {
+        val pressed = Scrub.step(null, fromMs, durationMs = 7_200_000, forward, atMs = 0, repeat = false)
+        return (delayMs..untilMs step everyMs).fold(pressed) { scrub, at -> Scrub.step(scrub, fromMs, 7_200_000, forward, at, repeat = true) }
+    }
+
+    @Test
+    fun `a held key goes as far on a slow remote as on a fast one, and gathers speed`() {
+        assertEquals(held(everyMs = 50, untilMs = 2_400).targetMs, held(everyMs = 200, untilMs = 2_400).targetMs)
+        assertEquals("a late first repeat does not jump", 10_000L, held(everyMs = 50, untilMs = 1_500, delayMs = 1_500).targetMs)
+        val travelled = listOf(400L, 800L, 1_600L, 2_400L).map { held(everyMs = 50, untilMs = it).targetMs }
+        val speeds = travelled.zipWithNext { a, b -> b - a }.zip(listOf(400, 800, 800)) { distance, ms -> distance / ms }
+        assertEquals("speeds rise: $speeds", speeds.sorted().distinct(), speeds)
+        assertEquals("the same way back", 7_200_000 - held(50, 1_600).targetMs, held(50, 1_600, forward = false, fromMs = 7_200_000).targetMs)
+        val end = held(everyMs = 50, untilMs = 20_000)
+        assertEquals(7_200_000L, end.targetMs)
+        assertNotEquals("still held at the end, so it has not settled", end, held(everyMs = 50, untilMs = 20_050))
+    }
+
+    @Test
+    fun `Back cancels a scrub before it does anything else`() {
+        val scrub = Scrub(70_000, atMs = 0)
+        assertEquals(PlayerBack.CancelScrub, playerBack(scrub, onBelow = false, canHide = true, countdown = false))
+        assertEquals("paused, it does not leave the video", PlayerBack.CancelScrub, playerBack(scrub, onBelow = false, canHide = false, countdown = false))
+        assertEquals("there is nothing to cancel once the player is told", PlayerBack.HideControls, playerBack(scrub.copy(sent = true), onBelow = false, canHide = true, countdown = false))
+        assertEquals(PlayerBack.LeaveBelow, playerBack(null, onBelow = true, canHide = true, countdown = true))
+        assertEquals(PlayerBack.CancelCountdown, playerBack(null, onBelow = false, canHide = false, countdown = true))
+        assertEquals(PlayerBack.Close, playerBack(null, onBelow = false, canHide = false, countdown = false))
     }
 
     // Watch Together
