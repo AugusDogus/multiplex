@@ -31,7 +31,7 @@ const stream: PlaybackIntent = {
 
 const browser = {
   document: { createElement: () => ({ canPlayType: () => "" }), querySelector: () => null },
-  window: { innerWidth: 1440, innerHeight: 900 },
+  window: { matchMedia: () => ({ matches: false }), innerWidth: 1440, innerHeight: 900 },
   devicePixelRatio: 1,
   navigator: { language: "en" },
 };

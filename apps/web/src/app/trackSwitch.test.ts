@@ -47,6 +47,7 @@ const browser = {
   decodingInfo: () => Promise.resolve({ supported: false, smooth: false }),
   canPlayNativeHls: false,
   mseSupported: true,
+  hdrScreen: true,
 };
 
 const delivery = (subtitles: "off" | "burn"): TrackDelivery => ({
@@ -1208,6 +1209,7 @@ describe("planning after a track switch", () => {
     decodingInfo: () => Promise.resolve({ supported: true, smooth: true }),
     canPlayNativeHls: false,
     mseSupported: true,
+    hdrScreen: true,
   };
   const p720 = Quality.presets.find((q) => Quality.id(q) === "720p");
   type Prefs = { readonly quality: Quality; readonly tracks: TrackDelivery };
