@@ -252,15 +252,10 @@ describe("streams and markers", () => {
     expect(Streams.subtitles(item).map((s) => [Streams.label(s), s.key])).toEqual([
       ["English", "/library/streams/4"],
     ]);
-    const markers = Markers.of(item);
-    expect(markers).toEqual([
+    expect(Markers.of(item)).toEqual([
       { kind: "intro", startMs: 10_000, endMs: 70_000 },
       { kind: "credits", startMs: 5_000_000, endMs: 6_000_000 },
     ]);
-    expect(Markers.at(markers, 9_999)).toBeUndefined();
-    expect(Markers.at(markers, 10_000)?.kind).toBe("intro");
-    expect(Markers.at(markers, 70_000)).toBeUndefined();
-    expect(Markers.at(markers, 5_500_000)?.kind).toBe("credits");
   });
 
   test("up next is the following episode of the season by index", () => {

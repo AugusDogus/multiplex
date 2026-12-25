@@ -74,10 +74,9 @@ function pillStyle(pill: PillMetrics): CSSProperties {
 export interface LibraryPivotTabsProps {
   readonly active: LibraryPivot;
   readonly onSelect: (pivot: LibraryPivot) => void;
-  readonly className?: string;
 }
 
-export function LibraryPivotTabs({ active, onSelect, className }: LibraryPivotTabsProps) {
+export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
   const scrollRef = useRef<HTMLElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
   const tabRefs = useRef(new Map<LibraryPivot, HTMLButtonElement>());
@@ -184,10 +183,7 @@ export function LibraryPivotTabs({ active, onSelect, className }: LibraryPivotTa
     <nav
       ref={scrollRef}
       aria-label="Library views"
-      className={cn(
-        "scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1",
-        className,
-      )}
+      className="scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1"
     >
       <span
         ref={pillRef}

@@ -115,15 +115,6 @@ describe("Route.format", () => {
       "https://app.multiplex.gg/room/abc123",
     );
   });
-
-  test("same compares by address", () => {
-    expect(Route.same({ kind: "Item", ratingKey: "1" }, { kind: "Item", ratingKey: "1" })).toBe(
-      true,
-    );
-    expect(Route.same({ kind: "Item", ratingKey: "1" }, { kind: "Watch", ratingKey: "1" })).toBe(
-      false,
-    );
-  });
 });
 
 describe("history depth", () => {

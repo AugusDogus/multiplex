@@ -19,17 +19,6 @@ const clientFormats: Readonly<Record<string, ClientFormat>> = {
   webvtt: "vtt",
 };
 
-/** Bitmap subtitles: no text to hand the browser, so the transcoder must burn them in. */
-const imageCodecs = new Set([
-  "pgs",
-  "hdmv_pgs_subtitle",
-  "vobsub",
-  "dvd_subtitle",
-  "dvdsub",
-  "dvb_subtitle",
-  "dvbsub",
-]);
-
 /**
  * How a chosen subtitle reaches the screen, cheapest first:
  * - `Client`: an external SRT/ASS/VTT file, fetched and rendered as a native `<track>`; zero
@@ -204,17 +193,9 @@ function assCues(text: string): readonly Cue[] {
  * everything else is routed to the cheapest PMS path that still shows it.
  */
 export const Subtitles = {
-  /** Lowercased Plex codec; `undefined` when the server did not say. */
-  codec: (stream: Stream) => stream.codec?.toLowerCase(),
-
-  isImage: (stream: Stream) => {
-    const codec = Subtitles.codec(stream);
-    return codec !== undefined && imageCodecs.has(codec);
-  },
-
   plan: (stream: Stream | undefined): SubtitlePlan => {
     if (!stream) return { kind: "Off" };
-    const codec = Subtitles.codec(stream);
+    const codec = stream.codec?.toLowerCase();
     const format = codec === undefined ? undefined : clientFormats[codec];
     if (stream.key !== undefined && format !== undefined)
       return { kind: "Client", stream, key: stream.key, format };

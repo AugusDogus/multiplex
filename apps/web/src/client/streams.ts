@@ -223,9 +223,6 @@ export const Markers = {
         ? [{ kind: marker.type, startMs: marker.startTimeOffset, endMs: marker.endTimeOffset }]
         : [],
     ),
-  /** The marker the playhead is inside, if any. */
-  at: (markers: readonly SkipMarker[], positionMs: number) =>
-    markers.find((m) => m.startMs <= positionMs && positionMs < m.endMs),
 } as const;
 
 /** The episode after `current` within its season, by index. */

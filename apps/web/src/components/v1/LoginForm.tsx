@@ -2,7 +2,6 @@ import { CircleAlert, Command } from "lucide-react";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import { cn } from "~/lib/utils";
 
 export interface LoginFormProps {
   readonly defaultEmulatorOrigin: string;
@@ -11,7 +10,6 @@ export interface LoginFormProps {
   readonly signingIn?: boolean;
   readonly onPlexSignIn: () => void;
   readonly onEmulatorConnect: (origin: string) => void;
-  readonly className?: string;
 }
 
 export function LoginForm({
@@ -21,17 +19,13 @@ export function LoginForm({
   signingIn = false,
   onPlexSignIn,
   onEmulatorConnect,
-  className,
 }: LoginFormProps) {
   const [origin, setOrigin] = useState(defaultEmulatorOrigin);
 
   return (
     <div
       data-screen="connect"
-      className={cn(
-        "bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10",
-        className,
-      )}
+      className="bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10"
     >
       <div className="flex w-full max-w-sm flex-col gap-4">
         <div className="frost shadow-glass flex flex-col gap-6 rounded-2xl border bg-(--glass-card) p-6 sm:p-8">

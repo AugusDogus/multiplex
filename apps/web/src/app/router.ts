@@ -200,8 +200,6 @@ export const Route = {
 
   href: (route: Route, origin: string) => new URL(Route.format(route), origin).href,
 
-  same: (a: Route, b: Route) => Route.format(a) === Route.format(b),
-
   depth: (state: unknown) => {
     const decoded = decodeDepth(state);
     return Result.isSuccess(decoded) ? Math.max(0, decoded.success.mpxDepth) : 0;

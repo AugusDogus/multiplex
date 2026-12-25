@@ -353,7 +353,6 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     setPaused: (paused: boolean, positionMs: number) =>
       command(Arbiter.step(state, { kind: "local_playstate", nowMs: now(), paused, positionMs })),
     setReady: (isReady: boolean) => send(Frames.ready(isReady)),
-    refreshSeats: () => send(Frames.list()),
     /** Resolve once `predicate` holds, checking now and after every event. */
     waitUntil: (label: string, predicate: () => boolean, waitMs = timeoutMs) =>
       Effect.callback<void, SyncPlayError>((resume) => {

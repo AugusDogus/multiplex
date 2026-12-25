@@ -99,17 +99,11 @@ export const Playlists = {
   itemUri: (server: VerifiedServer, ratingKey: string) =>
     `server://${server.machineIdentifier}/${libraryIdentifier}/library/metadata/${ratingKey}`,
 
-  /** Every playlist on the server, or only those for one library section. */
-  list: (ctx: PlexContext, server: VerifiedServer, sectionId?: string) =>
-    pms(
-      ctx,
-      server,
-      sectionId === undefined
-        ? "List playlists"
-        : `List playlists for library section ${sectionId}`,
-      sectionId === undefined ? "/playlists" : `/playlists?${query({ sectionID: sectionId })}`,
-      Listing,
-    ).pipe(Effect.map((r) => decodeEach(decodePlaylist, r))),
+  /** Every playlist on the server. */
+  list: (ctx: PlexContext, server: VerifiedServer) =>
+    pms(ctx, server, "List playlists", "/playlists", Listing).pipe(
+      Effect.map((r) => decodeEach(decodePlaylist, r)),
+    ),
 
   items: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
     pms(
