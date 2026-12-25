@@ -201,7 +201,9 @@ export function Home(props: HomeProps) {
   const empty = catalog.continueWatching.length === 0 && hubs.length === 0;
 
   return (
-    <Skelly name="home-v1" loading={loading} visual="shimmer">
+    // Unnamed, or it would measure every element on Home each time it opens, to draw this skeleton
+    // from. The placeholder cards are already its shape.
+    <Skelly loading={loading} visual="shimmer">
       <div className="flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8">
         {!loading && rooms.length > 0 && props.onOpenRoom ? (
           <WatchTogetherRow
