@@ -44,7 +44,7 @@ export function createWebClient(ctx: PlexContext) {
     signIn: (token: string) => Auth.signIn(ctx, token),
     discover: (session: Session) => Discovery.firstServer(ctx, session.token),
     /** Connect to `preferred`, else the first server that answers; the others follow. */
-    openServer: (session: Session, preferred?: string) =>
+    openServer: (session: Pick<Session, "token">, preferred?: string) =>
       Discovery.open(ctx, session.token, preferred),
     libraries: (server: VerifiedServer) => Library.all(ctx, server),
     /** One light request: which libraries a server has, without their items. */
@@ -94,7 +94,7 @@ export function createWebClient(ctx: PlexContext) {
     deletePlaylist: (server: VerifiedServer, playlist: Playlist) =>
       Playlists.remove(ctx, server, playlist),
     /** The account's Plex Discover watchlist; keys are Discover rating keys. */
-    watchlist: (session: Session) => Watchlist.list(ctx, session.token),
+    watchlist: (session: Pick<Session, "token">) => Watchlist.list(ctx, session.token),
     addToWatchlist: (session: Session, discoverKey: string) =>
       Watchlist.set(ctx, session.token, discoverKey, true),
     removeFromWatchlist: (session: Session, discoverKey: string) =>
@@ -116,7 +116,7 @@ export function createWebClient(ctx: PlexContext) {
     },
     friends: (session: Session) => Friends.list(ctx, session.token),
     /** The account's synced sidebar pins (clients.plex.tv `sidebarSettings.pinnedSources`). */
-    getPinnedSources: (session: Session) => SidebarPins.get(ctx, session.token),
+    getPinnedSources: (session: Pick<Session, "token">) => SidebarPins.get(ctx, session.token),
     togglePinnedSource: (session: Session, source: PinnedSource, action: PinAction) =>
       SidebarPins.toggle(ctx, session.token, source, action),
     scrobble: (server: VerifiedServer, ratingKey: string) =>
