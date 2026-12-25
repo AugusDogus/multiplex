@@ -537,6 +537,15 @@ pub struct WatchlistItem {
     pub thumb: Option<String>,
 }
 
+/// The account's Watchlist, and what the connected server has of it.
+pub(crate) struct Watchlist {
+    pub(crate) items: Vec<WatchlistItem>,
+    /// The server's own copies, by Watchlist id.
+    pub(crate) titles: HashMap<String, Metadata>,
+    /// Why some of the server's libraries could not be searched.
+    pub(crate) error: Option<Error>,
+}
+
 pub(crate) fn discover_id(guid: &str) -> Option<&str> {
     let key = guid
         .strip_prefix("plex://movie/")
@@ -556,7 +565,6 @@ pub struct Catalog {
     pub shows: Vec<Show>,
     /// Home rows the server suggests, below Continue Watching.
     pub hubs: Vec<Hub>,
-    pub(crate) discover_ids: HashMap<String, String>,
     pub(crate) sections: HashMap<String, Arc<PinnedSource>>,
     /// The account's pins on every server; `None` when plex.tv could not be read.
     pub pinned_sources: Option<Vec<PinnedSource>>,
@@ -615,6 +623,17 @@ pub(crate) fn item_type(source: &PinnedSource) -> Option<u32> {
         MediaKind::LiveTv => None,
     }
 }
+
+/// Which libraries a catalog lists the titles of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Titles {
+    All,
+    /// Channels only. Every other title stays on the server until a page asks for it.
+    LiveTv,
+}
+
+/// Watchlist titles looked up in one request.
+const GUIDS_PER_REQUEST: usize = 50;
 
 /// Titles asked for at a time when reading a whole library.
 const SECTION_LIMIT: usize = 120;
@@ -724,7 +743,6 @@ impl Catalog {
                 .collect(),
             shows: vec![],
             hubs: vec![],
-            discover_ids: HashMap::new(),
             sections: sections
                 .iter()
                 .map(|(key, title)| ((*key).to_owned(), source(key, title)))
@@ -768,11 +786,21 @@ impl Session {
         Ok(libraries)
     }
 
+    /// Everything on the server, with every title in its libraries.
     pub fn catalog(&self) -> Result<Catalog> {
+        self.read_catalog(Titles::All)
+    }
+
+    /// What the app opens with: the libraries, but not the titles in them.
+    pub(crate) fn launch_catalog(&self) -> Result<Catalog> {
+        self.read_catalog(Titles::LiveTv)
+    }
+
+    fn read_catalog(&self, titles: Titles) -> Result<Catalog> {
         std::thread::scope(|scope| {
             let pins = scope.spawn(|| self.fetch_pinned_sources());
             let hubs = scope.spawn(|| self.home_hubs());
-            let mut catalog = self.server_catalog()?;
+            let mut catalog = self.server_catalog(titles)?;
             // Older servers have no Home hubs. The libraries still open.
             catalog.hubs = hubs.join().ok().and_then(Result::ok).unwrap_or_default();
             // Account settings are optional. An unavailable sidebar must not block PMS browsing.
@@ -781,7 +809,7 @@ impl Session {
         })
     }
 
-    fn server_catalog(&self) -> Result<Catalog> {
+    fn server_catalog(&self, titles: Titles) -> Result<Catalog> {
         let mut shelves: Vec<_> = TABS
             .iter()
             .map(|&(kind, title)| LibraryShelf {
@@ -793,7 +821,6 @@ impl Session {
             .collect();
         let directories = self.pms::<Response>("/library/sections")?.data.directory;
         let mut sections = HashMap::new();
-        let mut discover_ids = HashMap::new();
         let machine = &self.endpoint.machine_identifier;
         let mut shows = Vec::new();
         let mut channels = HashMap::new();
@@ -836,12 +863,14 @@ impl Session {
                 section.key.clone(),
                 Arc::new(self.library_source(section.key.clone(), &section.kind, title)),
             );
-            reads.push(SectionRead {
-                key: section.key,
-                number: key,
-                filter,
-                slot,
-            });
+            if titles == Titles::All || kind == MediaKind::LiveTv {
+                reads.push(SectionRead {
+                    key: section.key,
+                    number: key,
+                    filter,
+                    slot,
+                });
+            }
         }
         // Live TV and Continue Watching need nothing from the libraries, so all three load at once.
         let (loaded, live, recent) = std::thread::scope(|scope| {
@@ -861,9 +890,6 @@ impl Session {
             totals[slot] += total;
             for page in pages {
                 for item in page {
-                    if let Some(id) = item.guid.as_deref().and_then(discover_id) {
-                        discover_ids.insert(item.rating_key.clone(), id.to_owned());
-                    }
                     let kind = item.kind();
                     if kind != Kind::Show && fully_watched(&item) {
                         watched.insert(item.rating_key.clone());
@@ -903,7 +929,6 @@ impl Session {
         Ok(Catalog {
             id: uuid::Uuid::new_v4(),
             machine_identifier: self.endpoint.machine_identifier.clone(),
-            discover_ids,
             sections,
             pinned_sources: None,
             watched,
@@ -969,6 +994,58 @@ impl Session {
             }
         }
         Ok(loaded)
+    }
+
+    /// The Watchlist, matched to the movies and shows in `libraries` by asking for just those titles.
+    pub(crate) fn matched_watchlist(&self, libraries: &[Arc<PinnedSource>]) -> Result<Watchlist> {
+        let items = self.watchlist()?;
+        let mut jobs = vec![];
+        for library in libraries {
+            let kind = match library.media_kind() {
+                Some(MediaKind::Movie) => "movie",
+                Some(MediaKind::Tv) => "show",
+                _ => continue,
+            };
+            let guids: Vec<_> = items
+                .iter()
+                .filter(|item| item.kind == kind)
+                .map(|item| format!("plex://{kind}/{}", item.rating_key))
+                .collect();
+            let batches = guids.chunks(GUIDS_PER_REQUEST).map(<[String]>::to_vec);
+            jobs.extend(batches.map(|guids| (library.directory_id.as_str(), guids)));
+        }
+        // One library that fails must not hide what the others have.
+        let answers = in_parallel(&jobs, |(section, guids)| {
+            // Plex reads a comma as "or".
+            let filter: String =
+                url::form_urlencoded::byte_serialize(guids.join(",").as_bytes()).collect();
+            Ok(self.items(&format!("/library/sections/{section}/all?guid={filter}")))
+        })?;
+        let (mut titles, mut error) = (HashMap::new(), None);
+        for ((section, guids), answer) in jobs.iter().zip(answers) {
+            match answer {
+                Ok(found) => {
+                    for mut item in found {
+                        // A server that ignores the filter answers with the whole library.
+                        let Some(guid) = item.guid.as_ref().filter(|guid| guids.contains(guid))
+                        else {
+                            continue;
+                        };
+                        if let Some(id) = discover_id(guid).map(str::to_owned) {
+                            item.library_section_id
+                                .get_or_insert_with(|| (*section).to_owned());
+                            titles.entry(id).or_insert(item);
+                        }
+                    }
+                }
+                Err(failure) => error = error.or(Some(failure)),
+            }
+        }
+        Ok(Watchlist {
+            items,
+            titles,
+            error,
+        })
     }
 
     fn section_page(&self, section: &SectionRead, start: usize) -> Result<Container> {
@@ -1813,6 +1890,103 @@ mod tests {
             Err(Error::Invalid(_))
         ));
         assert_eq!(read_library(0, true)?.0?.totals[0], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_watchlist_is_matched_by_asking_only_for_its_own_titles()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let (uri, port) = (origin.clone(), listener.local_addr()?.port());
+        let (asked, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().map_while(std::result::Result::ok) {
+                let (uri, asked) = (uri.clone(), asked.clone());
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    let mut stream = stream;
+                    let mut lines = BufReader::new(stream.try_clone()?).lines();
+                    let request = lines.next().transpose()?.unwrap_or_default();
+                    while lines.next().transpose()?.is_some_and(|l| !l.is_empty()) {}
+                    let target = request.split(' ').nth(1).unwrap_or_default();
+                    let path = target.split('?').next().unwrap_or_default();
+                    let title = |key: &str, kind: &str, id: &str| json!({"ratingKey":key,"type":kind,"title":key,"guid":format!("plex://{kind}/{id}")});
+                    let listed =
+                        |id: &str, kind: &str| json!({"ratingKey":id,"type":kind,"title":id});
+                    let (status, body) = match path {
+                        "/library/sections/watchlist/all" => (
+                            200,
+                            json!({"MediaContainer":{"Metadata":[
+                            listed("heat", "movie"), listed("dark", "show"), listed("gone", "movie")]}}),
+                        ),
+                        // Ignores the filter and answers with the whole library.
+                        "/library/sections/1/all" => (
+                            200,
+                            json!({"MediaContainer":{"Metadata":[
+                            title("10", "movie", "other"), title("11", "movie", "heat")]}}),
+                        ),
+                        "/library/sections/2/all" => (500, json!({})),
+                        "/library/sections/3/all" => (
+                            200,
+                            json!({"MediaContainer":{"Metadata":[
+                            title("30", "show", "dark")]}}),
+                        ),
+                        "/library/sections" => (
+                            200,
+                            json!({"MediaContainer":{"Directory":[
+                            {"key":"1","type":"movie"},{"key":"2","type":"show"},
+                            {"key":"3","type":"show"},{"key":"4","type":"artist"}]}}),
+                        ),
+                        "/api/v2/resources" => (
+                            200,
+                            json!([{"name":"PMS","provides":"server",
+                            "clientIdentifier":"pms","connections":[{"uri":uri,"protocol":"http",
+                            "address":"127.0.0.1","port":port,"local":true,"relay":false}]}]),
+                        ),
+                        "/api/v2/user" => (200, json!({"id":1})),
+                        _ => (200, json!({"MediaContainer":{"machineIdentifier":"pms"}})),
+                    };
+                    if target.contains("guid=") {
+                        let _ = asked.send(target.to_owned());
+                    }
+                    let (body, size) = (body.to_string(), body.to_string().len());
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{body}"
+                    )
+                });
+            }
+        });
+        let session = crate::net::Client::new(Some(&origin))?.connect_with_token("account")?;
+        let catalog = session.launch_catalog()?;
+        let libraries: Vec<_> = ["1", "2", "3", "4"]
+            .map(|key| catalog.sections[key].clone())
+            .into();
+        let watchlist = session.matched_watchlist(&libraries)?;
+        assert_eq!(watchlist.items.len(), 3);
+        let found = |id: &str| {
+            let title = watchlist.titles.get(id)?;
+            Some((
+                title.rating_key.as_str(),
+                title.library_section_id.as_deref()?,
+            ))
+        };
+        assert_eq!(found("heat"), Some(("11", "1")));
+        assert_eq!(found("dark"), Some(("30", "3")));
+        assert_eq!(watchlist.titles.len(), 2);
+        // The library that failed hides nothing the others have, and is not passed over in silence.
+        assert!(matches!(watchlist.error, Some(Error::Status(_, 500))));
+        let mut requests: Vec<_> = requests.try_iter().collect();
+        requests.sort();
+        assert_eq!(
+            requests,
+            [
+                "/library/sections/1/all?guid=plex%3A%2F%2Fmovie%2Fheat%2Cplex%3A%2F%2Fmovie%2Fgone",
+                "/library/sections/2/all?guid=plex%3A%2F%2Fshow%2Fdark",
+                "/library/sections/3/all?guid=plex%3A%2F%2Fshow%2Fdark",
+            ]
+        );
         Ok(())
     }
 }

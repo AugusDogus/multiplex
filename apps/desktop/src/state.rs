@@ -588,7 +588,8 @@ pub struct DesktopState {
     recent_unread: bool,
     /// The guide request in flight or last answered, and when it was sent.
     guide_read: Option<(Arc<()>, std::time::Instant)>,
-    discover_ids: HashMap<String, String>,
+    /// This server's copies of Watchlist titles, by Watchlist id.
+    watchlist_titles: HashMap<String, Metadata>,
     watchlist_request: Arc<()>,
     pub(crate) watchlist: Vec<WatchlistItem>,
     /// The account's pins on every server, in Plex order.
@@ -695,7 +696,7 @@ impl DesktopState {
             live_unread: false,
             recent_unread: false,
             guide_read: None,
-            discover_ids: HashMap::new(),
+            watchlist_titles: HashMap::new(),
             watchlist_request: Arc::new(()),
             watchlist: vec![],
             pinned_sources: vec![],
@@ -1357,9 +1358,16 @@ impl DesktopState {
                 Update::Watchlist(request, result) => {
                     // Discover is optional. Keep Home usable if it is offline.
                     if request.upgrade().is_some()
-                        && let Ok(items) = result
+                        && let Ok(watchlist) = result
                     {
-                        self.watchlist = items;
+                        self.watchlist = watchlist.items;
+                        self.watchlist_titles = watchlist.titles;
+                        if let Some(error) = watchlist.error {
+                            self.status = format!(
+                                "Part of your Watchlist could not be looked up on {}. {error}",
+                                self.server_name.as_deref().unwrap_or("this server")
+                            );
+                        }
                     }
                 }
                 Update::WatchlistChanged => self.load_watchlist(),
@@ -1416,8 +1424,8 @@ impl DesktopState {
                     self.shows.clear();
                     self.sections.clear();
                     self.forget_pages();
-                    self.discover_ids.clear();
                     self.watchlist.clear();
+                    self.watchlist_titles.clear();
                     self.watchlist_request = Arc::new(());
                     self.pinned_sources.clear();
                     self.pending_pin = None;
@@ -1662,10 +1670,10 @@ impl DesktopState {
         }
         self.catalog_id = catalog.id;
         self.sections = catalog.sections;
-        self.discover_ids = catalog.discover_ids;
         self.forget_pages();
         self.hubs = catalog.hubs;
         self.watchlist.clear();
+        self.watchlist_titles.clear();
         self.pinned_sources = catalog.pinned_sources.unwrap_or_default();
         self.pins_edited = false;
         self.pending_pin = None;
@@ -1692,7 +1700,7 @@ impl DesktopState {
         let first = self
             .shelves
             .iter()
-            .position(|s| !s.items.is_empty() || self.shows.contains_key(&s.shelf_id))
+            .position(|s| !s.items.is_empty() || self.sections.contains_key(&s.shelf_id))
             .unwrap_or(0);
         let first = self
             .shelves
@@ -1780,19 +1788,15 @@ impl DesktopState {
         } else {
             self.watched.remove(key)
         };
-        if let Some(show) = self.show_mut(key) {
-            show.viewed_leaf_count = if watched { show.leaf_count } else { 0 };
-        } else if changed
-            && let Some(series) = self.series_of(key)
-            && let Some(show) = self.show_mut(&series)
-        {
-            show.viewed_leaf_count = if watched {
-                (show.viewed_leaf_count + 1).min(show.leaf_count)
-            } else {
-                show.viewed_leaf_count.saturating_sub(1)
-            };
-            let viewed = show.viewed_leaf_count;
-            self.each_copy(&series, |item| item.viewed_leaf_count = Some(viewed));
+        if changed && let Some(series) = self.series_of(key) {
+            self.each_copy(&series, |show| {
+                let viewed = show.viewed_leaf_count.unwrap_or_default();
+                show.viewed_leaf_count = Some(if watched {
+                    (viewed + 1).min(show.leaf_count.unwrap_or(u64::MAX))
+                } else {
+                    viewed.saturating_sub(1)
+                });
+            });
         }
         self.reload_open_item();
     }
@@ -1814,10 +1818,6 @@ impl DesktopState {
                 .grandparent_rating_key
                 .clone()
         })
-    }
-
-    fn show_mut(&mut self, key: &str) -> Option<&mut crate::catalog::Show> {
-        self.shows.values_mut().flatten().find(|s| s.key == key)
     }
 
     /// Asks Plex for a new PIN, restarting the client if it was signed out.
@@ -2094,16 +2094,17 @@ impl DesktopState {
     /// The Watchlist id of a movie or show. An episode or season is listed as its series.
     pub(crate) fn discover_key(&self, item: &Metadata) -> Option<String> {
         use crate::metadata::Kind;
-        let key = match item.kind() {
-            Kind::Movie | Kind::Show => Some(&item.rating_key),
-            Kind::Season => item.parent_rating_key.as_ref(),
-            Kind::Episode => item.grandparent_rating_key.as_ref(),
-            _ => None,
-        }?;
-        self.discover_ids.get(key).cloned().or_else(|| {
-            let guid = item.guid.as_deref()?;
-            crate::catalog::discover_id(guid).map(str::to_owned)
-        })
+        let id = |item: &Metadata| {
+            let guid = match item.kind() {
+                Kind::Movie | Kind::Show => &item.guid,
+                Kind::Season => &item.parent_guid,
+                Kind::Episode => &item.grandparent_guid,
+                _ => &None,
+            };
+            crate::catalog::discover_id(guid.as_deref()?).map(str::to_owned)
+        };
+        // A Continue Watching tile leaves the id out. The full title, read as its menu opens, has it.
+        id(item).or_else(|| id(&self.item_view(&item.rating_key)?.page.item))
     }
 
     pub(crate) fn is_on_watchlist(&self, discover_key: &str) -> bool {
@@ -2113,18 +2114,6 @@ impl DesktopState {
     pub(crate) fn set_watchlist(&mut self, discover_key: String, add: bool) {
         self.panel = Panel::Closed;
         self.library_command(LibraryCommand::SetWatchlist(discover_key, add));
-    }
-
-    /// Where a Watchlist title is on this server, if it has it.
-    pub(crate) fn watchlist_position(&self, item: &WatchlistItem) -> Option<(usize, usize)> {
-        let matches = |key: &str| self.discover_ids.get(key) == Some(&item.rating_key);
-        self.shelves.iter().enumerate().find_map(|(tab, shelf)| {
-            self.shelf_shows(tab)
-                .iter()
-                .position(|show| matches(&show.key))
-                .or_else(|| shelf.items.iter().position(|media| matches(media.key())))
-                .map(|index| (tab, index))
-        })
     }
 
     /// Opens the Add to Playlist dialog at once and lists the playlists when the server answers.

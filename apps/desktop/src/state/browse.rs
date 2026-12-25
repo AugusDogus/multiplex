@@ -268,17 +268,7 @@ impl DesktopState {
                 None
             }
             Update::Grid(request, page) if request.upgrade().is_some() => {
-                let index = self.library.index;
-                let grid = &mut self.library.grid;
-                grid.extend(page);
-                // A server that cannot list the library this way still filled the catalog.
-                if matches!(grid.load, Load::Failed(_))
-                    && grid.items.is_empty()
-                    && self.library.query.as_ref().is_none_or(|q| !q.is_filtered())
-                    && let Some(index) = index
-                {
-                    self.library.grid = Listing::ready(self.shelf_titles(index));
-                }
+                self.library.grid.extend(page);
                 None
             }
             Update::FilterValues(request, key, values) if request.upgrade().is_some() => {
@@ -319,6 +309,7 @@ impl DesktopState {
             .chain(self.library.hubs.iter_mut().flatten())
             .flat_map(|hub| &mut hub.items)
             .chain(&mut self.library.grid.items)
+            .chain(self.watchlist_titles.values_mut())
             .chain(pages.flatten())
             .chain(views)
             .filter(|item| item.rating_key == key)

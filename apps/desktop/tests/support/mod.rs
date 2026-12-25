@@ -464,6 +464,12 @@ pub fn serve_catalog(
                 offset = 0;
                 json!({})
             }
+            // Watchlist titles this server has: none.
+            ("GET", path)
+                if path.starts_with("/library/sections/") && query.starts_with("guid=") =>
+            {
+                json!({"MediaContainer":{"size":0}})
+            }
             // What a library holds and how it sorts, asked for before its grid.
             ("GET", path)
                 if path.starts_with("/library/sections/") && query.starts_with("includeMeta=1") =>
@@ -477,7 +483,7 @@ pub fn serve_catalog(
             ("GET", "/hubs") => json!({"MediaContainer":{"Hub":[{
                 "hubIdentifier":"home.movies.recent","type":"movie","title":"Recently Added Movies",
                 "key":"/hubs/home/recentlyAdded?type=1","size":1,"more":true,
-                "Metadata":[{"ratingKey":"101","type":"movie","title":"First Light","thumb":"/thumb/0"}]
+                "Metadata":[{"ratingKey":"101","type":"movie","title":"First Light","thumb":"/thumb/0","art":"/art/0"}]
             }]}}),
             ("GET", "/hubs/search") => {
                 assert_eq!(query, "query=Time+%26+Space");

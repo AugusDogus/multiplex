@@ -28,6 +28,11 @@ fn sign_in(origin: &str) -> TestResult<Session> {
     Ok(client.poll(&pin)?.ok_or("PIN was not approved")?)
 }
 
+/// The first library's titles, which the app itself leaves on the server at launch.
+fn movies(origin: &str) -> TestResult<Vec<mpx_protocol::MediaItem>> {
+    Ok(sign_in(origin)?.catalog()?.shelves.swap_remove(0).items)
+}
+
 fn exercise(origin: &str, scripted: bool) -> TestResult {
     let host = sign_in(origin)?;
     let guest = sign_in(origin)?;
@@ -286,6 +291,10 @@ fn token_login_installs_the_verified_library_and_artwork_on_the_ui_thread() -> T
     let origin = format!("http://{}", listener.local_addr()?);
     let server = std::thread::spawn(move || support::serve(listener));
     let client = Client::new(Some(&origin))?;
+    // Puts a title in Continue Watching.
+    client
+        .connect_with_token("account")?
+        .timeline("101", "paused", 25_200, 120_000)?;
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
     rt.state = DesktopState::interactive_with_token(client.clone(), Some("account".into()));
     build_app_spec().setup.ok_or("missing setup")?(&mut rt.state, std::sync::Arc::new(|| {}));
@@ -312,7 +321,8 @@ fn token_login_installs_the_verified_library_and_artwork_on_the_ui_thread() -> T
         }
     };
     arrives(&mut rt, ArtSlot::Tile, (2, 3));
-    rt.state.select_tile(0, 0);
+    let (shelf, tile) = rt.state.selection;
+    rt.state.select_tile(shelf, tile);
     arrives(&mut rt, ArtSlot::Backdrop, (16, 9));
     drop(rt);
     client.connect_with_token("account")?.delete("room-1")?;
@@ -346,7 +356,7 @@ fn interactive_room_shortcuts() -> TestResult {
     wait(&mut state, |s| s.shelves.len() >= 5)?;
     state.handle_key(&Key::Text("r".into()));
     assert!(state.is_room_visible());
-    let movie = state.shelves[0].items[0].clone();
+    let movie = movies(&origin)?.swap_remove(0);
     state.open_metadata(&(&movie).into());
     state.handle_key(&Key::Text("n".into()));
     wait(&mut state, |s| s.room.lobby.everyone_present())?;
@@ -381,6 +391,7 @@ fn emulator_hls_in_window() -> TestResult {
         Ok(())
     };
     wait(&mut state, |s| !s.shelves.is_empty())?;
+    state.shelves[0].items = movies(&origin)?;
     state.browse(0, 0);
     state.play_selected();
     wait(&mut state, |s| {
@@ -601,6 +612,7 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
         Ok(())
     };
     wait(&mut rt.state, |s| !s.shelves.is_empty())?;
+    rt.state.shelves[0].items = movies(&origin)?;
     rt.state.browse(0, 1);
     // Audio without video can preroll successfully even when a video decoder
     // is missing. Only the universal HLS retry can produce video frames here.
@@ -741,8 +753,12 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     // Item actions live on the title's own page, not on Home.
     wait(&mut rt, |rt| rt.find("tile-0-0").is_some())?;
     assert!(rt.find("details-more").is_none());
-    let movie = rt.state.shelves[0].items[0].clone();
-    rt.update(|state, _| state.open_metadata(&(&movie).into()));
+    let movie = rt.state.row_items(rt.state.home_rows()[0])[0].clone();
+    rt.update(|state, _| state.open_metadata(&movie));
+    wait(&mut rt, |rt| {
+        let view = rt.state.open_item();
+        view.is_some_and(|view| view.page.target.is_some())
+    })?;
     rt.frame(0.);
     rt.click("details-more");
     rt.frame(0.);
@@ -1033,12 +1049,14 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
         Ok(())
     };
     let open = |rt: &mut rune::Runtime<DesktopState>, title: &str| -> TestResult {
-        let mut items = rt.state.shelves.iter().flat_map(|shelf| &shelf.items);
+        let state = &rt.state;
+        let home = state.home_rows();
+        let mut items = home.into_iter().flat_map(|row| state.row_items(row));
         let item = items
-            .find(|item| mpx_desktop::state::media_item_title(item) == title)
-            .ok_or("missing title")?
-            .clone();
-        rt.update(|state, _| state.open_metadata(&(&item).into()));
+            .find(|item| item.title == title)
+            .ok_or("missing title")?;
+        drop(items);
+        rt.update(|state, _| state.open_metadata(&item));
         settle(rt);
         Ok(())
     };

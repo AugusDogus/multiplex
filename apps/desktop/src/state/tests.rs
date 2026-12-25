@@ -1,7 +1,7 @@
 //! State transitions, driven through the headless view where a control is involved.
 use super::*;
 use crate::{
-    catalog::Collection,
+    catalog::{Collection, Watchlist},
     live::{Opening, SectionContent},
 };
 #[test]
@@ -50,14 +50,22 @@ fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog() -> Te
     let Some(Command::Watchlist(current)) = commands.try_iter().last() else {
         return Err("watchlist request".into());
     };
-    let items = |key: &str| {
-        vec![WatchlistItem {
-            rating_key: key.into(),
-            kind: "movie".into(),
-            title: "Orbit".into(),
-            year: None,
-            thumb: None,
-        }]
+    let list = |key: &str| Watchlist {
+        items: ["here", key]
+            .map(|key| WatchlistItem {
+                rating_key: key.into(),
+                kind: "movie".into(),
+                title: "Orbit".into(),
+                year: None,
+                thumb: None,
+            })
+            .into(),
+        titles: [(
+            "here".into(),
+            Metadata::named(crate::metadata::Kind::Movie, "7", "Orbit"),
+        )]
+        .into(),
+        error: None,
     };
     let stale = SectionContent::Collections(Ok(vec![Collection {
         rating_key: "901".into(),
@@ -66,18 +74,23 @@ fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog() -> Te
         thumb: None,
     }]));
     for update in [
-        Update::Watchlist(current, Ok(items("current"))),
-        Update::Watchlist(old_watchlist, Ok(items("old"))),
+        Update::Watchlist(current, Ok(list("current"))),
+        Update::Watchlist(old_watchlist, Ok(list("old"))),
         Update::Section(old, stale),
     ] {
         deliver(&mut rt, &updates, update)?;
     }
     let state = &mut rt.state;
     assert_eq!(state.library.collections.iter().flatten().count(), 0);
-    assert_eq!(state.watchlist[0].rating_key, "current");
+    assert_eq!(state.watchlist[1].rating_key, "current");
     // Nothing on this server matches it, so it opens as a Watchlist title.
-    state.open_watchlist_item(0);
+    state.open_watchlist_item(1);
     assert!(matches!(state.panel, Panel::Watchlist(_)));
+    // One the server has opens as that server's own title, and is marked with it.
+    state.apply_watched("7", true);
+    assert!(state.row_items(HomeRow::Watchlist)[0].is_watched());
+    state.open_watchlist_item(0);
+    assert!(matches!(state.page(), Some(Page::Item(key)) if key == "7"));
     Ok(())
 }
 
@@ -233,6 +246,8 @@ fn an_episode_leads_back_to_the_library_it_is_in() {
     assert_eq!(library(&episode(Some("4"), "elsewhere")), Some(anime));
     assert_eq!(library(&episode(Some("99"), "series")), Some(anime));
     assert_eq!(library(&episode(None, "series")), Some(anime));
+    // Nothing says which of two TV libraries this one is in, so none is named.
+    assert_eq!(library(&episode(None, "elsewhere")), None);
 }
 
 #[test]
@@ -583,14 +598,13 @@ fn episode_and_series_marks_keep_each_other_in_sync() -> TestResult {
     let series = show("series", 2, 0);
     state.load_item(&Metadata::from(&series));
     state.load_item(&started);
-    state.shows.insert("shows".into(), vec![series]);
     // Whether the episode and its series are watched, and episodes watched in the series.
     let marks = |state: &DesktopState| -> Option<(bool, bool, u64)> {
         let item = |key| state.item_view(key).map(|view| &view.page.item);
         Some((
             item("episode-1")?.is_watched(),
             item("series")?.is_watched(),
-            state.shows["shows"][0].viewed_leaf_count,
+            item("series")?.viewed_leaf_count?,
         ))
     };
     assert_eq!(marks(state), Some((false, false, 0)));
@@ -604,7 +618,10 @@ fn episode_and_series_marks_keep_each_other_in_sync() -> TestResult {
     state.apply_watched("series", true);
     assert_eq!(marks(state), Some((true, true, 2)));
     state.apply_watched("series", false);
-    assert_eq!(state.shows["shows"][0].viewed_leaf_count, 0);
+    assert_eq!(
+        marks(state).map(|(_, watched, count)| (watched, count)),
+        Some((false, 0))
+    );
     Ok(())
 }
 

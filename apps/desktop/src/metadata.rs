@@ -256,6 +256,10 @@ pub struct Metadata {
     #[serde(deserialize_with = "text")]
     pub guid: Option<String>,
     #[serde(deserialize_with = "text")]
+    pub parent_guid: Option<String>,
+    #[serde(deserialize_with = "text")]
+    pub grandparent_guid: Option<String>,
+    #[serde(deserialize_with = "text")]
     pub summary: Option<String>,
     #[serde(deserialize_with = "text")]
     pub thumb: Option<String>,

@@ -344,11 +344,7 @@ impl DesktopState {
 
     /// The copy of a Watchlist title on this server, if it has one.
     pub(crate) fn watchlist_metadata(&self, item: &WatchlistItem) -> Option<Metadata> {
-        let (tab, index) = self.watchlist_position(item)?;
-        Some(match self.shelf_shows(tab).get(index) {
-            Some(show) => show.into(),
-            None => self.shelves[tab].items.get(index)?.into(),
-        })
+        self.watchlist_titles.get(&item.rating_key).cloned()
     }
 
     pub(crate) fn open_person(&mut self, machine: &str, person: &Person) {
@@ -403,10 +399,11 @@ impl DesktopState {
             })
         });
         listed.or_else(|| {
+            // With several libraries of its kind, only the server can say which one it is in.
             let kind = item.kind().media();
-            self.shelves
-                .iter()
-                .position(|s| s.kind == kind && self.sections.contains_key(&s.shelf_id))
+            let mut libraries = (0..self.shelves.len())
+                .filter(|&i| self.shelves[i].kind == kind && self.section(i).is_some());
+            libraries.next().filter(|_| libraries.next().is_none())
         })
     }
 

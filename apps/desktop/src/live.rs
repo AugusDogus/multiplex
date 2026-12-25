@@ -4,7 +4,7 @@ use crate::{
     artwork::{ArtRequest, ArtworkCache, take_staged},
     catalog::{
         Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page, PlaybackDetails,
-        Playlist, PlaylistType, SearchPage, WatchlistItem, resume_ms,
+        Playlist, PlaylistType, SearchPage, Watchlist, resume_ms,
     },
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
@@ -232,7 +232,7 @@ pub(crate) enum Update {
     Queue(Vec<MediaItem>),
     ChoosePlaylist(String, Vec<Playlist>),
     PlaylistsChanged(String),
-    Watchlist(Weak<()>, Result<Vec<WatchlistItem>>),
+    Watchlist(Weak<()>, Result<Watchlist>),
     WatchlistChanged,
     RemovedRecent(String),
     Recent(Option<LibraryShelf>, ArtworkCache),
@@ -417,7 +417,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             session = session.switched(i)?;
         }
         send(Update::SignIn(SignIn::Connecting));
-        let catalog = session.catalog()?;
+        let catalog = session.launch_catalog()?;
         Ok(Some((session, catalog, late)))
     };
     let (session, catalog, late) = loop {
@@ -1276,7 +1276,7 @@ impl Worker {
         }
     }
     fn install(&mut self, session: Session, profile: bool, open: Option<Opening>) -> Result<()> {
-        let catalog = session.catalog()?;
+        let catalog = session.launch_catalog()?;
         self.queue.clear();
         self.stop();
         if profile && self.persist_profile {
@@ -1915,7 +1915,15 @@ impl Worker {
             Command::Watchlist(request) => {
                 let session = self.session.clone();
                 let send = self.send.clone();
-                thread::spawn(move || send(Update::Watchlist(request, session.watchlist())));
+                let catalog = &self.catalog;
+                let shelves = catalog.shelves.iter();
+                let libraries: Vec<_> = shelves
+                    .filter_map(|shelf| catalog.sections.get(&shelf.shelf_id).cloned())
+                    .collect();
+                thread::spawn(move || {
+                    let watchlist = session.matched_watchlist(&libraries);
+                    send(Update::Watchlist(request, watchlist));
+                });
             }
             Command::Search(request, query) => self.search(request, query),
             Command::Watched(key, watched) => {
@@ -2150,11 +2158,15 @@ mod tests {
     }
 
     #[test]
-    fn a_library_opens_without_waiting_for_artwork() -> TestResult {
+    fn a_library_opens_without_waiting_for_its_titles_or_artwork() -> TestResult {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let origin = format!("http://{}", listener.local_addr()?);
         let server = thread::spawn(move || support::serve(listener));
         let client = Client::new(Some(&origin))?;
+        // Puts a title in Continue Watching.
+        client
+            .connect_with_token("account")?
+            .timeline("101", "paused", 25_200, 120_000)?;
         let (commands, rx) = mpsc::channel();
         let (tx, updates) = mpsc::channel();
         let send: Notify = Arc::new(move |update| {
@@ -2167,7 +2179,15 @@ mod tests {
                 break installed;
             }
         };
-        let movie = &installed.catalog.shelves[0].items[0];
+        let catalog = &installed.catalog;
+        let (libraries, recent) = catalog.shelves.split_at(catalog.totals.len());
+        // Every library is there to open, and only channels are listed before one is.
+        assert_eq!(catalog.sections.len(), 4);
+        assert!(catalog.shows.is_empty());
+        for library in libraries {
+            assert_eq!(library.items.is_empty(), library.kind != MediaKind::LiveTv);
+        }
+        let movie = &recent[0].items[0];
         assert!(crate::artwork::references(movie).thumb.is_some());
         let poster = installed
             .art
