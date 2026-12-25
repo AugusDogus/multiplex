@@ -457,7 +457,6 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     ))));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
     let mut retry = Instant::now();
-    let mut last_reconnect: Option<Instant> = None;
     let mut last = Instant::now();
     // The room list on screen, while someone still wants it.
     let mut rooms: Option<(Weak<()>, Instant)> = None;
@@ -527,23 +526,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    // Try once on transport loss. A peer that repeatedly closes
-                    // during the handshake must not trap the worker in a retry loop.
-                    let e = if matches!(e, Error::Socket)
-                        && last_reconnect.is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
-                    {
-                        last_reconnect = Some(Instant::now());
-                        match worker.reconnect_room() {
-                            Ok(()) => continue,
-                            Err(error) => error,
-                        }
-                    } else {
-                        e
-                    };
-                    // Losing the transport is not a host request to delete the room.
-                    worker.detach_room();
-                    worker.stop();
-                    send(Update::Status(e.to_string()));
+                    if worker.room_failed(e) {
+                        continue;
+                    }
                 }
             }
         }
@@ -714,6 +699,7 @@ struct Worker {
     /// reporting that would erase the viewer's own resume point.
     played: bool,
     room: Option<Syncplay>,
+    last_reconnect: Option<Instant>,
     playing: String,
     playing_key: String,
     reset_rate: Option<Instant>,
@@ -735,6 +721,7 @@ impl Worker {
             catalog,
             player: None,
             room: None,
+            last_reconnect: None,
             playing: String::new(),
             playing_key: String::new(),
             reset_rate: None,
@@ -1432,6 +1419,34 @@ impl Worker {
         self.load(&item, true)?;
         self.room = Some(room);
         Ok(())
+    }
+    /// Handles an error from the room's socket. Returns whether the room is connecting again.
+    fn room_failed(&mut self, error: Error) -> bool {
+        // The socket is fine. One message is lost, not the room.
+        if matches!(error, Error::Frame) {
+            (self.send)(Update::Status(error.to_string()));
+            return false;
+        }
+        // Try once on transport loss. A peer that repeatedly closes
+        // during the handshake must not trap the worker in a retry loop.
+        let error = if matches!(error, Error::Socket)
+            && self
+                .last_reconnect
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            self.last_reconnect = Some(Instant::now());
+            match self.reconnect_room() {
+                Ok(()) => return true,
+                Err(error) => error,
+            }
+        } else {
+            error
+        };
+        // Losing the transport is not a host request to delete the room.
+        self.detach_room();
+        self.stop();
+        (self.send)(Update::Status(error.to_string()));
+        false
     }
     fn reconnect_room(&mut self) -> Result<()> {
         let previous = self.room.as_ref().ok_or(Error::Socket)?;
@@ -2276,6 +2291,21 @@ mod tests {
         assert!(catalog.live_error.is_some_and(|e| e.contains("503")));
         assert!(catalog.recent_error.is_some_and(|e| e.contains("500")));
         Ok(())
+    }
+
+    #[test]
+    fn a_frame_nobody_can_read_does_not_end_the_room() -> TestResult {
+        with_fixture(|worker, fixture| {
+            let room = worker.session.room("room-1")?;
+            worker.room = Some(Syncplay::connect(&worker.session, room)?);
+            assert!(!worker.room_failed(Error::Frame));
+            assert!(worker.room.is_some());
+            assert!(worker.player.is_some());
+            let told = Error::Frame.to_string();
+            let mut updates = fixture.updates.try_iter();
+            assert!(updates.any(|u| matches!(u, Update::Status(status) if status == told)));
+            Ok(())
+        })
     }
 
     #[test]

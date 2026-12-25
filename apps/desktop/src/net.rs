@@ -43,7 +43,9 @@ pub enum Error {
     SubtitleRead,
     #[error("SyncPlay connection failed. Check room membership and rejoin.")]
     Socket,
-    #[error("Invalid SyncPlay 1.6.4 frame")]
+    #[error(
+        "Watch Together skipped a message it could not read. You are still in the room. Leave and rejoin if playback drifts apart."
+    )]
     Frame,
     #[error("This Plex PIN expired. Request a new code to sign in.")]
     PinExpired,

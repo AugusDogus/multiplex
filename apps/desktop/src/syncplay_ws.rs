@@ -23,9 +23,7 @@ use crate::{
 
 #[derive(Deserialize)]
 enum Frame {
-    Hello {
-        version: Option<String>,
-    },
+    Hello(serde::de::IgnoredAny),
     State {
         #[serde(rename = "commandId")]
         command: Option<u64>,
@@ -550,10 +548,7 @@ impl Syncplay {
         };
         let now = self.state.clock_ms;
         match serde_json::from_str(&msg).map_err(|_| Error::Frame)? {
-            Frame::Hello { version } => {
-                if version.is_some_and(|v| v != "1.6.4") {
-                    return Err(Error::Frame);
-                }
+            Frame::Hello(_) => {
                 for frame in self.frames.after_hello(&self.source_uri, now) {
                     self.send(frame)?;
                 }
