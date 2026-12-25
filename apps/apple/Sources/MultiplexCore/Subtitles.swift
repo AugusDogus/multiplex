@@ -103,7 +103,10 @@ public enum SubtitleParser {
             return nil
         }
         let secComponents = secondsPart.split(separator: ".", maxSplits: 1)
-        guard let wholeSec = UInt64(secComponents[0]) else { return nil }
+        guard let first = secComponents.first, let wholeSec = UInt64(first),
+              // Past any real running time, and small enough that the arithmetic cannot overflow.
+              hours < 1_000, minutes < 1_000_000, wholeSec < 1_000_000
+        else { return nil }
         let millis: UInt64
         if secComponents.count == 2 {
             let frac = String(secComponents[1].prefix(3)).padding(toLength: 3, withPad: "0", startingAt: 0)
