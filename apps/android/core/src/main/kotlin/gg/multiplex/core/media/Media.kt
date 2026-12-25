@@ -154,7 +154,10 @@ data class MediaInfo(
     val endsAt: Long? = null,
     val onAir: Boolean? = null,
     @SerialName("Part") val parts: List<Part> = emptyList(),
-)
+) {
+    /** Bits per color of the video; null when PMS does not list the file's streams. */
+    val bitDepth: Int? get() = parts.firstOrNull()?.streams(StreamKind.Video)?.firstOrNull()?.bitDepth
+}
 
 /** A Plex tag: a genre, a director, or a cast member with the [role] they play. */
 @Serializable

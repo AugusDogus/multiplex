@@ -844,7 +844,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val full = if (item.firstPart == null) graph.library.metadata(server, item.ratingKey).valueOrNull() ?: item else item
             if (scopeOn(server) != scope) return@launch
             if (OfflineConversions.isNeeded(full, decoders)) {
-                graph.downloads.startConverted(scope.key(full.ratingKey), server, full, graph.conversions)
+                graph.downloads.startConverted(scope.key(full.ratingKey), server, full, graph.conversions, decoders)
                 return@launch
             }
             when (val url = LibraryClient.downloadUrl(server, full)) {

@@ -19,6 +19,7 @@ import gg.multiplex.core.offline.OfflineSync
 import gg.multiplex.core.offline.PendingProgress
 import gg.multiplex.core.offline.ProgressQueue
 import gg.multiplex.core.playback.DecoderSupport
+import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
@@ -100,7 +101,7 @@ class OfflineTranscodeGuideTest {
             val server = pms.verified()
             pms.enqueue(json("""{"MediaContainer":{"DownloadQueue":[{"id":2,"status":"done"}]}}"""))
             pms.enqueue(json("""{"MediaContainer":{"AddedQueueItems":[{"key":"/library/metadata/1","id":20}]}}"""))
-            val copy = ok(conversions.start(server, movie()))
+            val copy = ok(conversions.start(server, movie(), cannotDirectPlay))
             assertEquals("mkv", copy.item.firstPart?.container)
             assertEquals("aac", copy.item.media.first().audioCodec)
             pms.enqueue(json("""{"MediaContainer":{"DownloadQueueItem":[{"id":20,"status":"processing","TranscodeSession":{"progress":40.0}}]}}"""))
@@ -113,6 +114,37 @@ class OfflineTranscodeGuideTest {
             ok(conversions.discard(server, copy))
             val sent = List(5) { pms.takeRequest().let { "${it.method} ${it.url.encodedPath}" } }
             assertEquals(listOf("POST /downloadQueue", "POST /downloadQueue/2/add", "GET /downloadQueue/2/items/20", "GET /downloadQueue/2/items/20", "DELETE /downloadQueue/2/items/20"), sent)
+        }
+    }
+
+    @Test
+    fun `an offline copy keeps the video unless no decoder takes it`() = runTest {
+        val noTenBit = object : DecoderSupport {
+            override fun supportsVideo(media: MediaInfo) = media.bitDepth != 10
+            override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo) = false
+        }
+        val tenBit = Stream(id = 1, streamType = 1, codec = "hevc", bitDepth = 10)
+        val file = MediaInfo(container = "mkv", videoCodec = "hevc", parts = listOf(Part("/library/parts/1/file.mkv", "mkv", streams = listOf(tenBit))))
+        val item = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat", media = listOf(file))
+        MockWebServer().use { pms ->
+            pms.start()
+            val conversions = OfflineConversions(PlexHttp(OkHttpClient(), identity))
+            suspend fun start(decoders: DecoderSupport): Pair<MediaInfo, String> {
+                pms.enqueue(json("""{"MediaContainer":{"DownloadQueue":[{"id":2}]}}"""))
+                pms.enqueue(json("""{"MediaContainer":{"AddedQueueItems":[{"id":20}]}}"""))
+                val copy = ok(conversions.start(pms.verified(), item, decoders)).item.media.single()
+                pms.takeRequest()
+                val query = pms.takeRequest().url
+                val codecs = Regex("videoCodec=([^&]*)").find(query.queryParameter("X-Plex-Client-Profile-Extra").orEmpty())?.groupValues?.get(1)
+                return copy to "${query.queryParameter("directStream")} $codecs"
+            }
+
+            val (encoded, encode) = start(noTenBit)
+            assertEquals("0 h264", encode)
+            assertEquals("h264" to 8, encoded.videoCodec to encoded.bitDepth)
+            val (copied, copy) = start(cannotDirectPlay)
+            assertEquals("1 h264,hevc,av1,vp9", copy)
+            assertEquals("hevc" to 10, copied.videoCodec to copied.bitDepth)
         }
     }
 

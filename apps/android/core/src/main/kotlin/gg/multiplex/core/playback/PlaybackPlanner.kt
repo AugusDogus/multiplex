@@ -64,6 +64,9 @@ sealed interface PlaybackIntent {
 fun interface DecoderSupport {
     fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo): Boolean
 
+    /** Whether a decoder takes this video's codec, size and bit depth, in any container. */
+    fun supportsVideo(media: MediaInfo): Boolean = true
+
     /** Simple test doubles accept all mapped codecs. Devices also check for an installed decoder. */
     fun supportsAudio(codec: String): Boolean = AudioMime.of(codec) != null
 }
@@ -198,7 +201,8 @@ object PlaybackPlanner {
         // A listed stream with no codec is unsafe to copy. An item with no audio needs no conversion.
         val audioSupported = audioCodec?.let(decoders::supportsAudio) ?: (audioId == null)
         val needsAudio = transcodeAudio || !audioSupported
-        if (cap == null && !burnAtOriginal && !needsAudio && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
+        val needsVideo = track == MediaTrack.Video && !decoders.supportsVideo(media)
+        if (cap == null && !burnAtOriginal && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, "its media part key is not a path on ${server.name}")
@@ -220,10 +224,10 @@ object PlaybackPlanner {
             builder.setQueryParameter("waitForSegments", "1")
             builder.setQueryParameter("directPlay", "0")
             if (needsAudio) builder.setQueryParameter("directStreamAudio", "0")
-            if (cap == null && burned == null) {
+            if (cap == null && burned == null && !needsVideo) {
                 builder.setQueryParameter("directStream", "1")
             } else {
-                // Bitrate caps and burned subtitles both require encoding the video.
+                // Bitrate caps, burned subtitles and video no decoder takes all require encoding the video.
                 builder.setQueryParameter("directStream", "0")
                 if (!needsAudio) builder.setQueryParameter("directStreamAudio", "1")
             }

@@ -2,6 +2,7 @@ package gg.multiplex.core.offline
 
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.net.HttpMethod
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
@@ -42,8 +43,9 @@ private data class ItemsBody(@SerialName("DownloadQueueItem") val items: List<Qu
 
 /**
  * Offline copies of files this device cannot play as they are, such as DTS audio without a DTS
- * decoder, which would otherwise download fine and play silently. The server copies the video and
- * every subtitle into Matroska and converts only the audio it must; music becomes MP3.
+ * decoder, which would otherwise download fine and play silently. The server copies the video (unless
+ * no decoder here takes it) and every subtitle into Matroska and converts only the audio it must;
+ * music becomes MP3.
  */
 class OfflineConversions(private val http: PlexHttp) {
     private suspend fun <T> request(server: VerifiedServer, operation: String, path: String, body: KSerializer<T>, method: HttpMethod = HttpMethod.GET, query: List<Pair<String, String>> = emptyList()): PlexResult<T> =
@@ -52,21 +54,22 @@ class OfflineConversions(private val http: PlexHttp) {
             http.json(operation, url, Reply.serializer(body), token = server.accessToken, method = method)
         }.map { it.container }
 
-    suspend fun start(server: VerifiedServer, item: MediaItem): PlexResult<OfflineConversion> {
+    suspend fun start(server: VerifiedServer, item: MediaItem, decoders: DecoderSupport): PlexResult<OfflineConversion> {
         val operation = "Prepare ${item.title} for offline playback"
         val audio = item.type == "track"
+        val encodeVideo = !audio && item.media.firstOrNull()?.let(decoders::supportsVideo) == false
         val refused = PlexResult.err(PlexError.Download(item.ratingKey, "${server.name} did not accept \"${item.title}\" for conversion to a format this device plays. Nothing was saved; it still streams."))
         return request(server, operation, "/downloadQueue", QueuesBody.serializer(), HttpMethod.POST).flatMap { queues ->
             val queue = queues.queues.firstOrNull()?.id ?: return refused
             val query = listOf(
                 "keys" to item.key, "protocol" to "http", "context" to "static",
-                "directPlay" to "0", "directStream" to "1", "directStreamAudio" to "1",
+                "directPlay" to "0", "directStream" to if (encodeVideo) "0" else "1", "directStreamAudio" to "1",
                 "subtitles" to "embedded", "advancedSubtitles" to "text",
-                "X-Plex-Client-Profile-Extra" to if (audio) MUSIC_PROFILE else VIDEO_PROFILE,
+                "X-Plex-Client-Profile-Extra" to if (audio) MUSIC_PROFILE else videoProfile(if (encodeVideo) "h264" else "h264,hevc,av1,vp9"),
             )
             request(server, operation, "/downloadQueue/$queue/add", AddedBody.serializer(), HttpMethod.POST, query).flatMap { added ->
                 val id = added.items.firstOrNull()?.id ?: return refused
-                PlexResult.ok(OfflineConversion(queue, id, converted(item, if (audio) "mp3" else "mkv")))
+                PlexResult.ok(OfflineConversion(queue, id, converted(item, if (audio) "mp3" else "mkv", encodeVideo)))
             }
         }
     }
@@ -109,7 +112,7 @@ class OfflineConversions(private val http: PlexHttp) {
     companion object {
         private const val POLL_MS = 1_000L
         private const val PERCENT = 100
-        private const val VIDEO_PROFILE = "add-transcode-target(type=videoProfile&context=static&protocol=http&container=mkv&videoCodec=h264,hevc,av1,vp9&audioCodec=aac&subtitleCodec=ass,srt,pgs,vobsub&replace=true)"
+        private fun videoProfile(codecs: String) = "add-transcode-target(type=videoProfile&context=static&protocol=http&container=mkv&videoCodec=$codecs&audioCodec=aac&subtitleCodec=ass,srt,pgs,vobsub&replace=true)"
         private const val MUSIC_PROFILE = "add-transcode-target(type=musicProfile&context=static&protocol=http&container=mp3&audioCodec=mp3&replace=true)"
 
         /** Whether this device cannot play the original file. */
@@ -120,9 +123,17 @@ class OfflineConversions(private val http: PlexHttp) {
         }
 
         /** [item] as the converted file will be, so its record names the file that is really on disk. */
-        private fun converted(item: MediaItem, container: String): MediaItem = item.copy(
+        private fun converted(item: MediaItem, container: String, encodeVideo: Boolean): MediaItem = item.copy(
             media = item.media.take(1).map { media ->
-                media.copy(container = container, audioCodec = if (container == "mp3") "mp3" else "aac", parts = media.parts.take(1).map { it.copy(container = container) })
+                media.copy(
+                    container = container,
+                    videoCodec = if (encodeVideo) "h264" else media.videoCodec,
+                    audioCodec = if (container == "mp3") "mp3" else "aac",
+                    parts = media.parts.take(1).map { part ->
+                        val streams = if (encodeVideo) part.streams.map { if (it.kind == StreamKind.Video) it.copy(codec = "h264", bitDepth = 8) else it } else part.streams
+                        part.copy(container = container, streams = streams)
+                    },
+                )
             },
         )
     }

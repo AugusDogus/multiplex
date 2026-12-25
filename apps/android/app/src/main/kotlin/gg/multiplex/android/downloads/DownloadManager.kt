@@ -10,6 +10,7 @@ import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.DownloadRecord
 import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
+import gg.multiplex.core.playback.DecoderSupport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -111,9 +112,9 @@ class DownloadManager(
         run(key, item) { fetch(DownloadRecord(key, serverName, item), url) }
 
     /** Has the server repackage [item] first, then downloads that copy and drops it from the server. */
-    fun startConverted(key: DownloadKey, server: VerifiedServer, item: MediaItem, conversions: OfflineConversions) = run(key, item) {
+    fun startConverted(key: DownloadKey, server: VerifiedServer, item: MediaItem, conversions: OfflineConversions, decoders: DecoderSupport) = run(key, item) {
         _states.update { it + (key to DownloadState.Preparing(0f)) }
-        val copy = when (val started = conversions.start(server, item)) {
+        val copy = when (val started = conversions.start(server, item, decoders)) {
             is PlexResult.Err -> return@run failed(item, started.error)
             is PlexResult.Ok -> started.value
         }

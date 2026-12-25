@@ -102,6 +102,23 @@ class AccountQualityTest {
     }
 
     @Test
+    fun `video no decoder takes is encoded again instead of copied, and playable audio is kept`() {
+        val noTenBit = object : DecoderSupport {
+            override fun supportsVideo(media: MediaInfo) = media.bitDepth != 10
+            override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo) = supportsVideo(media)
+        }
+        fun plan(bitDepth: Int): PlaybackIntent {
+            val source = movie(listOf(Stream(id = 1, streamType = 1, codec = "h264", bitDepth = bitDepth), Stream(id = 5, streamType = 2, codec = "aac")))
+            return ok(PlaybackPlanner.plan(identity, server, source, noTenBit, 0, Viewport(1f, 1f)))
+        }
+
+        val query = (plan(10) as? PlaybackIntent.Hls ?: throw AssertionError("Expected HLS for 10-bit video")).url.toHttpUrl()
+        assertEquals("0", query.queryParameter("directStream"))
+        assertEquals("1", query.queryParameter("directStreamAudio"))
+        assertTrue(plan(8) is PlaybackIntent.Direct)
+    }
+
+    @Test
     fun `an AAC-only device transcodes selected EAC3 and passes through AAC at every quality`() {
         val aac = Stream(id = 5, streamType = 2, codec = "aac")
         val eac3 = Stream(id = 7, streamType = 2, codec = "eac3")

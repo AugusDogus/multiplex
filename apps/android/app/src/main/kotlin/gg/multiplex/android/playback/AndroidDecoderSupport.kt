@@ -1,5 +1,7 @@
 package gg.multiplex.android.playback
 
+import android.media.MediaCodecInfo.CodecCapabilities
+import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.playback.AudioMime
@@ -21,13 +23,26 @@ class AndroidDecoderSupport : DecoderSupport {
         if (container !in containers) return false
         if (media.audioCodec?.let(::supportsAudio) == false) return false
         if (track == MediaTrack.Audio) return true
+        return supportsVideo(media)
+    }
+
+    override fun supportsVideo(media: MediaInfo): Boolean {
         val videoMime = media.videoCodec?.let { VIDEO_MIME[it.lowercase()] } ?: return false
         val width = media.width ?: 0
         val height = media.height ?: 0
         return decoders.any { info ->
-            info.supportedTypes.any { it.equals(videoMime, ignoreCase = true) } &&
-                (width == 0 || height == 0 || info.getCapabilitiesForType(videoMime).videoCapabilities?.isSizeSupported(width, height) == true)
+            if (info.supportedTypes.none { it.equals(videoMime, ignoreCase = true) }) return@any false
+            val capabilities = info.getCapabilitiesForType(videoMime)
+            (width == 0 || height == 0 || capabilities.videoCapabilities?.isSizeSupported(width, height) == true) &&
+                capabilities.supportsBitDepth(videoMime, media.bitDepth)
         }
+    }
+
+    /** Most decoders take only 8-bit video, H.264 ones nearly always; the profiles they list say which take more. */
+    private fun CodecCapabilities.supportsBitDepth(mime: String, bitDepth: Int?): Boolean {
+        if (bitDepth == null || bitDepth <= 8) return true
+        val profiles = TEN_BIT_PROFILES[mime].orEmpty()
+        return bitDepth == 10 && profileLevels.any { it.profile in profiles }
     }
 
     private companion object {
@@ -39,6 +54,12 @@ class AndroidDecoderSupport : DecoderSupport {
             "av1" to "video/av01",
             "vp9" to "video/x-vnd.on2.vp9",
             "mpeg2video" to "video/mpeg2",
+        )
+        val TEN_BIT_PROFILES = mapOf(
+            "video/avc" to setOf(CodecProfileLevel.AVCProfileHigh10),
+            "video/hevc" to setOf(CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCProfileMain10HDR10Plus),
+            "video/av01" to setOf(CodecProfileLevel.AV1ProfileMain10, CodecProfileLevel.AV1ProfileMain10HDR10, CodecProfileLevel.AV1ProfileMain10HDR10Plus),
+            "video/x-vnd.on2.vp9" to setOf(CodecProfileLevel.VP9Profile2, CodecProfileLevel.VP9Profile2HDR, CodecProfileLevel.VP9Profile2HDR10Plus),
         )
     }
 }
