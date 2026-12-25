@@ -329,6 +329,14 @@ const firstToWatch = (episodes: readonly MediaItem[]) => {
 function usePlay(props: HeroProps) {
   const { client, catalog, item, episodes } = props;
   const [state, setState] = useState<Finding>({ kind: "Idle" });
+  /** Whether this page is still open, so an episode found after leaving it never plays. */
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   const resume = resumeEpisode(item, catalog.continueWatching);
   const known =
     resume ??
@@ -345,6 +353,7 @@ function usePlay(props: HeroProps) {
     if (state.kind === "Finding") return;
     setState({ kind: "Finding" });
     const found = await runResult(nextEpisode(client, catalog.server, item));
+    if (!open.current) return;
     if (Result.isFailure(found))
       return setState({ kind: "Failed", message: describe(found.failure) });
     if (found.success === undefined)
