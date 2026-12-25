@@ -1,5 +1,6 @@
 package gg.multiplex.android.playback
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.SystemClock
 import androidx.annotation.OptIn
@@ -23,6 +24,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import gg.multiplex.android.MainActivity
 import gg.multiplex.android.MultiplexApplication
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.StreamRecovery
@@ -122,7 +124,9 @@ class PlaybackService : MediaSessionService() {
                 PlaybackCueBridge.publishVideoSize(videoSize)
             }
         })
-        session = MediaSession.Builder(this, player).build()
+        // Tapping the media notification brings back the one activity, wherever it was left.
+        val app = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        session = MediaSession.Builder(this, player).setSessionActivity(app).build()
     }
 
     /** Runs on the loader thread before every stream opens, so retries and queued songs are covered too. */
