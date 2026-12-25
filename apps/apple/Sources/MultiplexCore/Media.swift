@@ -1822,6 +1822,12 @@ public enum EpgGuide {
         return Date(timeIntervalSince1970: (date.timeIntervalSince1970 / slot).rounded(.down) * slot)
     }
 
+    /// The programs on at `now`. A guide stays on screen long after it was fetched, so the times
+    /// decide, not what the server said was on back then.
+    public static func onNow(_ airings: [EpgAiring], at now: Date) -> [EpgAiring] {
+        airings.filter { $0.isOn(at: now) }
+    }
+
     /// Clips airings for one channel to `[start, start + slots * slotMinutes)` in start order.
     public static func row(
         _ airings: [EpgAiring],

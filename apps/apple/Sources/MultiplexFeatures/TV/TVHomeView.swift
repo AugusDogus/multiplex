@@ -14,7 +14,7 @@ struct TVHomeView: View {
     private static let onNowLimit = 16
 
     var body: some View {
-        let onNow = Array(app.guide.filter(\.onAir).prefix(Self.onNowLimit))
+        let onNow = Array(EpgGuide.onNow(app.guide, at: Date()).prefix(Self.onNowLimit))
         TVShelfPage(resting: isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) }) {
             if !app.room.rooms.isEmpty {
                 TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }

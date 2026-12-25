@@ -4,6 +4,17 @@ import Testing
 
 @Suite("Plex Home PINs and Live TV tuning")
 struct LiveTVAndHomePinTests {
+    @Test func whatIsOnFollowsTheClockNotTheFetchedFlag() throws {
+        func airing(_ key: String, from: Int, to: Int, onAir: Bool) throws -> EpgAiring {
+            let json = #"{"ratingKey":"\#(key)","key":"/k","type":"clip","title":"P\#(key)","Media":[{"channelIdentifier":"c1","beginsAt":\#(from),"endsAt":\#(to),"onAir":\#(onAir)}]}"#
+            return try #require(EpgAiring(gridItem: try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))))
+        }
+        let guide = [try airing("1", from: 0, to: 1800, onAir: true), try airing("2", from: 1800, to: 3600, onAir: false)]
+        #expect(EpgGuide.onNow(guide, at: Date(timeIntervalSince1970: 900)).map(\.title) == ["P1"])
+        #expect(EpgGuide.onNow(guide, at: Date(timeIntervalSince1970: 1800)).map(\.title) == ["P2"])
+        #expect(EpgGuide.onNow(guide, at: Date(timeIntervalSince1970: 9000)).isEmpty)
+    }
+
     @Test func homePinsAreExactlyFourDigits() {
         #expect(HomePin.normalized("1234") == "1234")
         #expect(HomePin.normalized(" 0042\n") == "0042")

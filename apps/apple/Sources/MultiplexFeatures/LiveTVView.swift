@@ -33,7 +33,10 @@ public struct LiveTVView: View {
                     .padding(theme.edgeInset)
             } else {
                 TimelineView(.everyMinute) { context in
-                    guide(now: context.date)
+                    let now = context.date
+                    guide(now: now)
+                        // The guide starts at the top of the hour, so each new hour needs its own listings.
+                        .task(id: EpgGuide.windowStart(containing: now, slotMinutes: Self.hour)) { await app.refreshGuide() }
                 }
             }
         }
@@ -146,7 +149,7 @@ public struct LiveTVView: View {
                 }
             }
             ForEach(Array(app.channels.enumerated()), id: \.element.id) { row, channel in
-                programRow(grid, channel: channel, row: row)
+                programRow(grid, channel: channel, row: row, now: now)
             }
         }
         .frame(width: grid.width, alignment: .leading)
@@ -154,7 +157,7 @@ public struct LiveTVView: View {
         .padding(.bottom, theme.gap / 4)
     }
 
-    private func programRow(_ grid: Grid, channel: LiveChannel, row: Int) -> some View {
+    private func programRow(_ grid: Grid, channel: LiveChannel, row: Int, now: Date) -> some View {
         let cells = EpgGuide.row(app.guide, channel: channel.id, start: grid.start, slots: grid.hours, slotMinutes: Self.hour)
         return ZStack(alignment: .leading) {
             if cells.isEmpty {
@@ -165,6 +168,7 @@ public struct LiveTVView: View {
             }
             ForEach(Array(cells.enumerated()), id: \.element.airing.id) { column, cell in
                 let shape = RoundedRectangle(cornerRadius: theme.tileRadius)
+                let isOn = cell.airing.isOn(at: now)
                 Button { Task { await app.watch(cell.airing) } } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(cell.airing.item.grandparentTitle ?? cell.airing.title)
@@ -179,17 +183,17 @@ public struct LiveTVView: View {
                         height: grid.rowHeight - theme.gap / 6,
                         alignment: .topLeading
                     )
-                    .background(tint(row + column).opacity(cell.airing.onAir ? 0.5 : 0.25), in: shape)
+                    .background(tint(row + column).opacity(isOn ? 0.5 : 0.25), in: shape)
                     .overlay {
-                        if cell.airing.onAir, app.tuning == channel.id {
+                        if isOn, app.tuning == channel.id {
                             ProgressView().accessibilityLabel("Tuning \(channel.displayName)")
                         }
                     }
                 }
                 .multiplexTileStyle()
                 .offset(x: cell.startSlot * grid.hourWidth)
-                .disabled(!cell.airing.onAir)
-                .accessibilityLabel("\(cell.airing.title) on \(channel.displayName)\(cell.airing.onAir ? ", on now" : "")")
+                .disabled(!isOn)
+                .accessibilityLabel("\(cell.airing.title) on \(channel.displayName)\(isOn ? ", on now" : "")")
             }
         }
         .frame(width: grid.width, height: grid.rowHeight, alignment: .leading)
