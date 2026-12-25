@@ -13,6 +13,8 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
 };
 use thiserror::Error;
 use url::Url;
@@ -25,6 +27,10 @@ pub enum DownloadError {
     Source,
     #[error("Download canceled.")]
     Canceled,
+    #[error(
+        "The connection was lost before the download finished, so nothing was saved. Check your network and download it again."
+    )]
+    Connection,
     #[error("Could not verify the download. Check the file or download it again.")]
     Verification,
     #[error(
@@ -64,6 +70,8 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const BLOCK: usize = 64 * 1024;
+
 fn digest(
     mut source: impl Read,
     mut destination: impl Write,
@@ -71,12 +79,18 @@ fn digest(
 ) -> std::result::Result<(String, u64), DownloadError> {
     let mut hash = Context::new(&SHA256);
     let mut bytes = 0;
-    let mut block = [0u8; 64 * 1024];
+    let mut block = [0u8; BLOCK];
     loop {
         if !progress(bytes) {
             return Err(DownloadError::Canceled);
         }
-        let len = source.read(&mut block)?;
+        let len = match source.read(&mut block) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {
+                return Err(DownloadError::Connection);
+            }
+            read => read?,
+        };
         if len == 0 {
             break;
         }
@@ -304,6 +318,63 @@ impl Saved {
     }
 }
 
+/// How long a transfer may receive nothing before it is given up.
+const STALL: Duration = Duration::from_secs(30);
+
+/// A response body, read on its own thread so a silent server never holds up Cancel.
+struct Incoming {
+    blocks: Receiver<io::Result<Vec<u8>>>,
+    block: io::Cursor<Vec<u8>>,
+    heard: Instant,
+    stall: Duration,
+}
+
+/// Reads from `source` until it ends, fails, or sends nothing for `stall`.
+fn incoming(mut source: impl Read + Send + 'static, stall: Duration) -> Incoming {
+    let (tx, blocks) = mpsc::sync_channel(4);
+    // A read nobody waits for any longer ends with the connection.
+    std::thread::spawn(move || {
+        loop {
+            let mut block = vec![0; BLOCK];
+            let read = source.read(&mut block).map(|len| {
+                block.truncate(len);
+                block
+            });
+            let done = !read.as_ref().is_ok_and(|block| !block.is_empty());
+            if tx.send(read).is_err() || done {
+                break;
+            }
+        }
+    });
+    Incoming {
+        blocks,
+        block: io::Cursor::default(),
+        heard: Instant::now(),
+        stall,
+    }
+}
+
+impl Read for Incoming {
+    /// Answers `WouldBlock` while nothing arrives, and `ConnectionAborted` once nothing will.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.block.read(buf)?;
+        if left > 0 {
+            return Ok(left);
+        }
+        match self.blocks.recv_timeout(Duration::from_millis(250)) {
+            Ok(Ok(block)) => {
+                self.heard = Instant::now();
+                self.block = io::Cursor::new(block);
+                self.block.read(buf)
+            }
+            Err(RecvTimeoutError::Timeout) if self.heard.elapsed() < self.stall => {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+            Ok(Err(_)) | Err(_) => Err(io::ErrorKind::ConnectionAborted.into()),
+        }
+    }
+}
+
 pub fn download(session: &Session, item: &MediaItem) -> Result<PathBuf> {
     let saved = download_with_progress(session, item, |_| true)?;
     Ok(saved.scope.dir()?.join(saved.file))
@@ -324,7 +395,7 @@ pub(crate) fn download_with_progress(
         return Err(DownloadError::Source.into());
     }
     let dir = scope.dir()?;
-    let mut body = session.download_body(key)?;
+    let body = session.download_body(key)?;
     let size = body
         .content_length()
         .filter(|n| *n > 0)
@@ -332,7 +403,7 @@ pub(crate) fn download_with_progress(
     let path = save(
         &dir,
         &identifier(&[item.key()]),
-        body.as_reader(),
+        incoming(body.into_reader(), STALL),
         size,
         |n| progress((n.saturating_mul(100) / size).min(100) as u8),
     )?;
@@ -462,6 +533,43 @@ mod tests {
         assert!(verify(&path).is_err());
         Ok(())
     }
+    #[test]
+    fn a_silent_transfer_can_be_canceled_and_gives_up()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        // Two peers send half a file, then nothing. Hanging up ends a test that would never end.
+        let peer = std::thread::spawn(move || -> io::Result<()> {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept()?;
+                socket.write_all(b"abc")?;
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            Ok(())
+        });
+        let start = std::time::Instant::now();
+        let source = incoming(std::net::TcpStream::connect(addr)?, STALL);
+        let running = |_| start.elapsed() < Duration::from_millis(500);
+        let canceled = save(root.path(), "Canceled", source, 6, running);
+        assert!(
+            matches!(canceled, Err(DownloadError::Canceled)),
+            "{canceled:?}"
+        );
+        let source = incoming(
+            std::net::TcpStream::connect(addr)?,
+            Duration::from_millis(200),
+        );
+        let silent = save(root.path(), "Silent", source, 6, |_| true);
+        assert!(
+            matches!(silent, Err(DownloadError::Connection)),
+            "{silent:?}"
+        );
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        peer.join().map_err(|_| "peer")??;
+        Ok(())
+    }
+
     #[test]
     fn a_download_whose_file_is_gone_can_still_be_deleted()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
