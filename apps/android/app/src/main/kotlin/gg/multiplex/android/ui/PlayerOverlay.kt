@@ -204,16 +204,17 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     var chrome by remember(status.nowPlaying) { mutableStateOf(true) }
     var scrubbing by remember(status.nowPlaying) { mutableStateOf(false) }
     val pinned = !running || scrubbing || panelOpen
+    KeepAwake(status)
     DisposableEffect(activity) {
         activity?.fullscreen(true)
         activity?.landscape(true)
         onDispose {
-            activity?.updatePip(false)
+            activity?.updatePip(false, null)
             activity?.landscape(false)
             activity?.fullscreen(false)
         }
     }
-    LaunchedEffect(activity, running) { activity?.updatePip(running) }
+    LaunchedEffect(activity, running, videoAspectRatio) { activity?.updatePip(running, videoAspectRatio) }
     LaunchedEffect(pip) {
         closePanels()
         scrubbing = false
@@ -367,7 +368,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         // Over everything, so they stay in reach whatever else is showing.
         Fading(controls, Modifier.align(Alignment.TopEnd)) {
             Row(Modifier.safeDrawingPadding().padding(spacing.quarter)) {
-                if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running) }
+                if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running, videoAspectRatio) }
                 if (canOpenQueue) {
                     PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") {
                         settingsOpen = false

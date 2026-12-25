@@ -30,9 +30,25 @@ class MainActivity : ComponentActivity() {
         private set
     internal val supportsPip by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
 
+    /** The window that leaving the app opens; null while no video is playing on screen. */
+    private var pipOnLeave: PictureInPictureParams? = null
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPictureInPicture = isInPictureInPictureMode
+        // Closing the window stops a video: nobody is watching it. In a room only this device pauses.
+        if (!isInPictureInPictureMode && PictureInPicture.closedOnVideo(lifecycle.currentState, viewModel.engine.status.value)) viewModel.leaveVideo()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.returnToVideo()
+    }
+
+    /** Android 12 and later enter by themselves, from [pipParams]. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPictureInPictureMode) pipOnLeave?.let { enterPictureInPictureMode(it) }
     }
 
     /** Dark mode switches in place: Compose re-reads the theme, and the system bar icons are restyled here. */
@@ -41,16 +57,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
     }
 
-    private fun pipParams(playing: Boolean) = PictureInPictureParams.Builder().apply {
+    private fun pipParams(playing: Boolean, ratio: Float?) = PictureInPictureParams.Builder().apply {
+        setAspectRatio(PictureInPicture.aspect(ratio))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setAutoEnterEnabled(playing)
     }.build()
 
-    internal fun updatePip(playing: Boolean) {
-        if (supportsPip) setPictureInPictureParams(pipParams(playing))
+    internal fun updatePip(playing: Boolean, ratio: Float?) {
+        if (!supportsPip) return
+        val params = pipParams(playing, ratio)
+        pipOnLeave = params.takeIf { playing }
+        setPictureInPictureParams(params)
     }
 
-    internal fun enterPip(playing: Boolean) {
-        if (supportsPip && !isInPictureInPictureMode && !enterPictureInPictureMode(pipParams(playing))) {
+    internal fun enterPip(playing: Boolean, ratio: Float?) {
+        if (supportsPip && !isInPictureInPictureMode && !enterPictureInPictureMode(pipParams(playing, ratio))) {
             viewModel.notify("Picture-in-picture is unavailable. Check the app's picture-in-picture permission.")
         }
     }

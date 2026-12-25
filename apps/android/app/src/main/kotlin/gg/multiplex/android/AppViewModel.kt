@@ -1447,6 +1447,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (paused) engine.pause() else engine.play()
     }
 
+    /** Whether a video was paused by leaving it. The room plays on without this device until [returnToVideo]. */
+    private var away = false
+
+    /** Pauses a video nobody is watching here any more. A room is not told, and cannot start it again. */
+    fun leaveVideo() {
+        away = true
+        engine.pause()
+    }
+
+    /** The app is on screen again: a room's video left by [leaveVideo] catches up; a solo one stays paused. */
+    fun returnToVideo() {
+        if (!away) return
+        away = false
+        val room = _together.value as? TogetherState.InRoom ?: return
+        if (isPlayingRoomMedia(room)) applyRoomSnapshot(room.session)
+    }
+
     fun seek(positionMs: Long) {
         val room = _together.value as? TogetherState.InRoom
         if (room != null && isPlayingRoomMedia(room)) {
@@ -1682,7 +1699,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 when (event) {
                     // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
                     is SyncPlayEvent.Playback -> {
-                        if (isPlayingRoomMedia(inRoom)) {
+                        if (!away && isPlayingRoomMedia(inRoom)) {
                             engine.apply(event.step)
                             nudge.follow(event.step.action)
                         }
@@ -1732,7 +1749,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Moves the player to the latest authoritative room state once connected. */
     private fun applyRoomSnapshot(session: SyncPlaySession) {
         // Live rooms send counter-only State frames, so `commandId` can be 0 for a room already playing.
-        if (!session.hasAuthoritativeState) return
+        if (away || !session.hasAuthoritativeState) return
         val machine = session.state.value.machine
         engine.seekTo(machine.projectedPositionMs(System.currentTimeMillis()))
         if (machine.paused) engine.pause() else engine.play()
