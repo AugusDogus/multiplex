@@ -9,7 +9,7 @@ import Observation
 import os
 
 /// Native AVPlayer backend: Direct Play of Apple-native files, HLS (VOD transcode, audio and
-/// Live TV), AirPlay external playback, Picture-in-Picture, and SharePlay via `AVPlaybackCoordinator`.
+/// Live TV), AirPlay external playback and Picture-in-Picture.
 @MainActor
 @Observable
 public final class AVPlayerPlaybackEngine: PlaybackController {

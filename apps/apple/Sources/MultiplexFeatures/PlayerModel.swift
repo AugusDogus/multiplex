@@ -69,7 +69,6 @@ public final class PlayerModel {
     @ObservationIgnored weak var downloads: DownloadsManager?
     @ObservationIgnored var onProgressCommitted: (@MainActor () -> Void)?
     @ObservationIgnored var onNotice: (@MainActor (String) -> Void)?
-    @ObservationIgnored var onSeek: (@MainActor (UInt64) -> Void)?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private let identity: ClientIdentity
     @ObservationIgnored private let tier: MultiplexTier
@@ -893,21 +892,6 @@ public final class PlayerModel {
                 self.reloadAfterBarrier(for: item, state: state, snapshot: snapshot)
             }
         )
-    }
-
-    public func skipActiveMarker() {
-        guard let marker = activeMarker else { return }
-        if marker.kind == .credits, marker.isFinal, upNextItem != nil, !isRoomActive {
-            playUpNext()
-            return
-        }
-        if let onSeek {
-            onSeek(marker.endTimeOffset)
-        } else {
-            controller.seek(toMs: marker.endTimeOffset)
-            let state: TimelineState = controller.state.status == .playing ? .playing : .paused
-            reportTimelineNow(state: state)
-        }
     }
 
     public func dismissUpNext() {

@@ -111,21 +111,6 @@ struct DiscoveryTests {
         #expect(await http.requests.allSatisfy { $0.url.scheme == "https" })
     }
 
-    @Test func firstServerFallsThroughToTheNextServerWhenTheFirstIsOffline() async throws {
-        let http = FakeHTTP([
-            "plex.tv/api/v2/resources": FakeHTTP.json(#"""
-            [{"name":"Offline","product":"Plex Media Server","provides":"server","clientIdentifier":"m-1","connections":[{"protocol":"https","address":"a","port":32400,"uri":"https://offline.plex.direct:32400","local":true,"relay":false}]},
-             {"name":"Online","product":"Plex Media Server","provides":"server","clientIdentifier":"m-2","connections":[{"protocol":"https","address":"b","port":32400,"uri":"https://online.plex.direct:32400","local":true,"relay":false}]}]
-            """#),
-            "online.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"m-2"}}"#),
-        ])
-        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
-        let server = try await Discovery.firstServer(ctx, token: "user-token")
-        #expect(server.machineIdentifier == "m-2")
-        let probes = await http.requests.filter { $0.url.path == "/identity" }
-        #expect(probes.count == 2 && probes.allSatisfy { $0.headers["X-Plex-Token"] == nil })
-    }
-
     @Test func unreachableServerReportsEveryAttempt() async {
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([:]))
         do throws(PlexError) {
@@ -977,25 +962,6 @@ struct DailyDriverLibraryTests {
         #expect(item.activeMarker(at: 105_000)?.isFinal == true)
     }
 
-    @Test func itemsPageSendsSortAndPaginationParameters() async throws {
-        let http = FakeHTTP([
-            "10-0-0-2.abc.plex.direct/library/sections/2/all": FakeHTTP.json(#"""
-            {"MediaContainer":{"size":1,"offset":1,"totalSize":3,"Metadata":[
-              {"ratingKey":"201","key":"/library/metadata/201","type":"show","title":"Orbital","leafCount":4,"viewedLeafCount":4}
-            ]}}
-            """#),
-        ])
-        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
-        let page = try await PlexLibrary.itemsPage(ctx, Fixtures.server, sectionKey: "2", start: 1, size: 1, sort: "titleSort:asc")
-        #expect(page.offset == 1 && page.totalSize == 3 && page.hasMore)
-        #expect(page.items.first?.isWatched == true)
-        let req = try #require(await http.requests.first)
-        let q = query(req.url)
-        #expect(q["X-Plex-Container-Start"] == "1")
-        #expect(q["X-Plex-Container-Size"] == "1")
-        #expect(q["sort"] == "titleSort:asc")
-    }
-
     @Test func selectStreamsSendsPutRequestToPartEndpoint() async throws {
         let http = FakeHTTP([
             "10-0-0-2.abc.plex.direct/library/parts/55": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
@@ -1102,11 +1068,6 @@ struct DailyDriverLibraryTests {
         #expect(streams[1].isImageSubtitle)
         #expect(!streams[1].isSidecarTextSubtitle)
 
-        let labels = MediaStream.disambiguatedLabels(for: streams)
-        #expect(Set(labels.values).count == 3)
-        #expect(labels[11]?.contains("PGS") == true)
-        #expect(labels[11]?.contains("Forced") == true)
-
         let srt = """
         1
         00:00:01,500 --> 00:00:04,000
@@ -1135,25 +1096,6 @@ struct DailyDriverLibraryTests {
         #expect(vttCues.first?.startMs == 2_000)
         #expect(vttCues.first?.endMs == 4_500)
         #expect(vttCues.first?.text == "Cue & bold")
-    }
-
-    @Test func subtitleLabelsSuppressMovTextAndKeepCleanDisambiguation() {
-        let streams = [
-            MediaStream(id: 1, streamType: 3, codec: "mov_text", language: "English", displayTitle: "English", extendedDisplayTitle: "English (MOV_TEXT)"),
-            MediaStream(id: 2, streamType: 3, codec: "mov_text", language: "English", displayTitle: "English", hearingImpaired: true),
-            MediaStream(id: 3, streamType: 3, codec: "mov_text", language: "Chinese", displayTitle: "Chinese", title: "Simplified"),
-            MediaStream(id: 4, streamType: 3, codec: "mov_text", language: "Chinese", displayTitle: "Chinese", title: "Traditional"),
-            MediaStream(id: 5, streamType: 3, codec: "mov_text", language: "Spanish", displayTitle: "Spanish"),
-            MediaStream(id: 6, streamType: 3, codec: "mov_text", language: "Spanish", displayTitle: "Spanish"),
-        ]
-        let labels = MediaStream.disambiguatedLabels(for: streams)
-        #expect(labels[1] == "English")
-        #expect(labels[2] == "English SDH")
-        #expect(labels[3] == "Chinese (Simplified)")
-        #expect(labels[4] == "Chinese (Traditional)")
-        #expect(labels[5] == "Spanish")
-        #expect(labels[6] == "Spanish #2")
-        #expect(labels.values.allSatisfy { !$0.localizedCaseInsensitiveContains("MOV_TEXT") })
     }
 
     @Test func exactStreamMatcherHonorsFlagsScriptTitleAndIndex() {

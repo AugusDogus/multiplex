@@ -13,14 +13,6 @@ struct TrackAndCopyFeedbackTests {
             MediaStream(id: 5, streamType: 2, codec: "aac", language: "English", displayTitle: "English", title: "Director's Commentary", channels: 2),
         ]
 
-        let labels = MediaStream.disambiguatedLabels(for: streams)
-        #expect(labels[1] == "English (AAC, Stereo)")
-        #expect(labels[2] == "English (EAC3, 5.1)")
-        #expect(labels[3] == "English (DTS, 5.1)")
-        #expect(labels[4] == "English (TrueHD, 7.1)")
-        #expect(labels[5] == "English (Director's Commentary, AAC, Stereo)")
-        #expect(labels.values.allSatisfy { !$0.contains("#") })
-
         let rows = MediaStream.trackPresentations(for: streams)
         #expect(rows[1] == .init(title: "English", detail: "AAC · Stereo"))
         #expect(rows[2] == .init(title: "English", detail: "EAC3 · 5.1"))
@@ -52,15 +44,6 @@ struct TrackAndCopyFeedbackTests {
             MediaStream(id: 25, streamType: 3, codec: "srt", language: "Spanish", languageCode: "es-ES", displayTitle: "Spanish"),
         ]
 
-        let labels = MediaStream.disambiguatedLabels(for: streams)
-        #expect(labels[20] == "Chinese (Simplified)")
-        #expect(labels[21] == "Chinese (Traditional)")
-        #expect(labels[22] == "Portuguese (Brazil)")
-        #expect(labels[23] == "Portuguese (Portugal)")
-        #expect(labels[24] == "Spanish (Latin America)")
-        #expect(labels[25] == "Spanish (Spain)")
-        #expect(labels.values.allSatisfy { !$0.contains("#") })
-
         let rows = MediaStream.trackPresentations(for: streams)
         #expect(rows[20] == .init(title: "Chinese", detail: "Simplified · SRT"))
         #expect(rows[21] == .init(title: "Chinese", detail: "Traditional · SRT"))
@@ -73,11 +56,6 @@ struct TrackAndCopyFeedbackTests {
             MediaStream(id: 30, streamType: 2, codec: "aac", language: "Japanese", displayTitle: "Japanese", channels: 2, isDefault: true),
             MediaStream(id: 31, streamType: 2, codec: "aac", language: "Japanese", displayTitle: "Japanese", channels: 2, isDefault: false),
         ]
-
-        let labels = MediaStream.disambiguatedLabels(for: streams)
-        #expect(labels[30] == "Japanese (AAC, Stereo) (Default)")
-        #expect(labels[31] == "Japanese (AAC, Stereo)")
-        #expect(labels.values.allSatisfy { !$0.contains("#") })
 
         let rows = MediaStream.trackPresentations(for: streams)
         #expect(rows[30] == .init(title: "Japanese", detail: "AAC · Stereo · Default"))

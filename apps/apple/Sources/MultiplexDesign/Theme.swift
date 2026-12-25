@@ -37,9 +37,6 @@ public struct MultiplexTheme: Sendable, Equatable {
 
     public func vh(_ percent: Double) -> CGFloat { CGFloat(percent * viewportHeight / 100) }
 
-    /// Height of Apple TV's featured hero.
-    public var heroHeight: CGFloat { vh(MultiplexTokens.Primitive.heroHeightVh) }
-
     public var gap: CGFloat { CGFloat(capabilities.posterGapPx) * scale }
 
     /// Tighter inter-tile gap for compact iPhone shelves and grids (half the tier poster gap).

@@ -461,8 +461,4 @@ public actor SyncPlaySession {
     public func setReady(_ isReady: Bool) async throws(PlexError) {
         try await send(SyncPlayFrames.ready(isReady))
     }
-
-    public func refreshSeats() async throws(PlexError) {
-        try await send(SyncPlayFrames.list())
-    }
 }
