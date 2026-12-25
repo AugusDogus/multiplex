@@ -616,6 +616,10 @@ static bool b_nudged(void) {
   return false;
 }
 
+static bool a_seat_ready(void) {
+  return g_a.s->app.seats[g_a.s->app.local_seat_index].ready;
+}
+
 static bool a_pin_recovery(void) {
   return g_a.s->link == MPX_CONSOLE_LINK_PIN &&
          g_a.s->app.screen == MPX_SCREEN_PIN_AUTH &&
@@ -1234,9 +1238,10 @@ static void test_rooms(void) {
   frame(&g_a, 0u, mpx_console_now_us());
   CHECK(g_a.s->ws_last_ready_sent &&
             g_a_ready_true_sends == true_sends + 2u &&
-            strstr(g_a_last_ready, "\"isReady\":true") != NULL &&
-            g_a.s->app.seats[g_a.s->app.local_seat_index].ready,
+            strstr(g_a_last_ready, "\"isReady\":true") != NULL,
         "4000 ms is, and says so by itself (frame=%s)", g_a_last_ready);
+  /* The room's echo of "not ready" may still land before that of "ready". */
+  CHECK(pump_until_ms(2000u, a_seat_ready), "A's seat settles on ready");
   g_a.player->hls = buffered;
   g_a.player->state = MPX_PLAYER_PAUSED;
   printf("PASS: fresh room %s after deleting %s: connected=1 paused=1 "
