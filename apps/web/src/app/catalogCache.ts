@@ -72,6 +72,20 @@ export const CatalogCache = {
     );
   },
 
+  /**
+   * The live catalog that replaces the cached one on screen. Plex may have answered before it
+   * heard of a pin or Continue Watching change made meanwhile, so those stay as shown.
+   */
+  refreshed: (
+    shown: Catalog,
+    live: Catalog,
+    since: { readonly pinsChanged: boolean; readonly removed: ReadonlySet<string> },
+  ): Catalog => ({
+    ...live,
+    pinned: since.pinsChanged ? shown.pinned : live.pinned,
+    continueWatching: live.continueWatching.filter((i) => !since.removed.has(i.ratingKey)),
+  }),
+
   /** The Ready a snapshot describes, signed with the saved session's token. */
   restore: (client: WebClient, saved: SavedSession, snapshot: CatalogSnapshot): Ready => {
     const server: VerifiedServer = { ...snapshot.server, accessToken: saved.token };
