@@ -448,6 +448,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (retry == Retry.Connect && token != null) connect(token) else _phase.value = Phase.SignIn(SignInStep.Idle)
     }
 
+    /** Whether this launch already asked for the home network. Kept here so turning the phone does not ask again. */
+    var localNetworkAsked = false
+
+    /** Looks for servers again: those at home could not answer before. */
+    fun localNetworkGranted() {
+        val token = graph.credentials.token ?: return
+        if (_together.value is TogetherState.InRoom || _roomRequest.value != null) {
+            // A room link opened one behind the prompt. Connecting again would cover it, so missing servers join quietly.
+            unreachable.forEach { retryShelf(it.resource.clientIdentifier) }
+        } else {
+            // A server still being tried while blocked would fail late, over the answer it gives now.
+            accountLoads.cancel()
+            connect(token)
+        }
+    }
+
     /** PIN flow: show the short code, poll plex.tv until the user links it at plex.tv/link. */
     fun startLink() {
         linkJob?.cancel()

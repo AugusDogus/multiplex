@@ -1,5 +1,6 @@
 package gg.multiplex.android
 
+import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -10,6 +11,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,14 +19,22 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.android.ui.tv.TvApp
 import gg.multiplex.android.ui.tv.TvTheme
 import gg.multiplex.android.ui.tv.isTelevision
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
+
+    private val localNetworkRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.localNetworkGranted()
+    }
 
     internal var inPictureInPicture by mutableStateOf(false)
         private set
@@ -78,9 +88,25 @@ class MainActivity : ComponentActivity() {
         inPictureInPicture = isInPictureInPictureMode
         // A recreated activity replays its launch intent; the token and room link were already consumed then.
         if (savedInstanceState == null) handle(intent)
+        askForLocalNetwork()
         val television = isTelevision(this)
         setContent {
             if (television) TvTheme { TvApp(viewModel) } else MultiplexTheme { MultiplexApp(viewModel) }
+        }
+    }
+
+    private fun askForLocalNetwork() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.phase.collect { phase ->
+                    val granted = checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+                    if (LocalNetwork.shouldAsk(Build.VERSION.SDK_INT, granted, viewModel.localNetworkAsked, phase)) {
+                        viewModel.localNetworkAsked = true
+                        localNetworkRequest.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                    }
+                }
+            }
         }
     }
 
