@@ -1,7 +1,7 @@
 //! One worker owns the blocking TLS, WebSocket and player handles. Rune only
 //! consumes snapshots and sends intent, including while a PIN is being linked.
 use crate::{
-    artwork::{ArtRequest, ArtworkCache, prefetch_artwork, take_staged},
+    artwork::{ArtRequest, ArtworkCache, take_staged},
     catalog::{
         Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page, PlaybackDetails,
         Playlist, PlaylistType, SearchPage, WatchlistItem, resume_ms,
@@ -175,7 +175,8 @@ impl Installed {
     fn new(session: &Session, catalog: Catalog, open: Option<Opening>) -> Self {
         Self {
             catalog,
-            art: take_staged(),
+            // Views ask for the images they draw, so the library never waits for artwork.
+            art: ArtworkCache::default(),
             servers: session
                 .servers
                 .iter()
@@ -452,7 +453,6 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         }
     };
     downloads(&session, &send);
-    prefetch_artwork(&session, &catalog);
     send(Update::Library(Box::new(Installed::new(
         &session,
         catalog.clone(),
@@ -1284,7 +1284,6 @@ impl Worker {
         }
         self.cancel_download();
         downloads(&session, &self.send);
-        prefetch_artwork(&session, &catalog);
         (self.send)(Update::Library(Box::new(Installed::new(
             &session,
             catalog.clone(),
@@ -2145,6 +2144,40 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn a_library_opens_without_waiting_for_artwork() -> TestResult {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = thread::spawn(move || support::serve(listener));
+        let client = Client::new(Some(&origin))?;
+        let (commands, rx) = mpsc::channel();
+        let (tx, updates) = mpsc::channel();
+        let send: Notify = Arc::new(move |update| {
+            let _ = tx.send(update);
+        });
+        let launched = client.clone();
+        let worker = thread::spawn(move || run(launched, None, &rx, send));
+        let installed = loop {
+            if let Update::Library(installed) = updates.recv_timeout(Duration::from_secs(5))? {
+                break installed;
+            }
+        };
+        let movie = &installed.catalog.shelves[0].items[0];
+        assert!(crate::artwork::references(movie).thumb.is_some());
+        let poster = installed
+            .art
+            .loaded(movie.key(), crate::artwork::ArtSlot::Tile);
+        assert!(poster.is_none());
+        commands.send(Command::Stop)?;
+        worker.join().map_err(|_| "worker")??;
+        client.connect_with_token("account")?.delete("room-1")?;
+        server
+            .join()
+            .map_err(|_| "fixture thread")?
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     #[test]

@@ -286,21 +286,35 @@ fn token_login_installs_the_verified_library_and_artwork_on_the_ui_thread() -> T
     let origin = format!("http://{}", listener.local_addr()?);
     let server = std::thread::spawn(move || support::serve(listener));
     let client = Client::new(Some(&origin))?;
-    let mut state = DesktopState::interactive_with_token(client.clone(), Some("account".into()));
-    build_app_spec().setup.ok_or("missing setup")?(&mut state, std::sync::Arc::new(|| {}));
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state = DesktopState::interactive_with_token(client.clone(), Some("account".into()));
+    build_app_spec().setup.ok_or("missing setup")?(&mut rt.state, std::sync::Arc::new(|| {}));
     let deadline = Instant::now() + Duration::from_secs(8);
-    while state.shelves.is_empty() {
+    while rt.state.shelves.is_empty() {
         assert!(Instant::now() < deadline, "library did not arrive");
         std::thread::sleep(Duration::from_millis(10));
-        state.poll_live();
+        rt.state.poll_live();
     }
+    let state = &rt.state;
     assert_eq!(state.server_name.as_deref(), Some("Local"));
     assert_eq!(state.user_name.as_deref(), Some("Viewer 0"));
     assert!(state.room.room_id.is_empty());
-    let hero = state.featured_item().ok_or("missing hero")?;
-    assert_eq!(state.art.pixels(hero, ArtSlot::Backdrop).size(), (16, 9));
-    assert_eq!(state.art.pixels(hero, ArtSlot::Tile).size(), (2, 3));
-    drop(state);
+    let hero = state.featured_item().ok_or("missing hero")?.clone();
+    // Images follow the library, each once a view draws it: the poster on Home, then the backdrop
+    // on the title's own page.
+    let arrives = |rt: &mut rune::Runtime<DesktopState>, slot, size| {
+        rt.update(|_, _| ());
+        rt.frame(0.);
+        while rt.state.art.pixels(&hero, slot).size() != size {
+            assert!(Instant::now() < deadline, "{slot:?} did not arrive");
+            std::thread::sleep(Duration::from_millis(10));
+            rt.state.poll_live();
+        }
+    };
+    arrives(&mut rt, ArtSlot::Tile, (2, 3));
+    rt.state.select_tile(0, 0);
+    arrives(&mut rt, ArtSlot::Backdrop, (16, 9));
+    drop(rt);
     client.connect_with_token("account")?.delete("room-1")?;
     server
         .join()

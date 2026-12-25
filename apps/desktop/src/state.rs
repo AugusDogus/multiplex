@@ -1,7 +1,7 @@
 //! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
 
 use crate::{
-    artwork::ArtSlot,
+    artwork::{ArtRequest, ArtSlot, ArtSource},
     catalog::{Catalog, Hub, PlaybackDetails, Playlist, PlaylistType, WatchlistItem},
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
@@ -2331,12 +2331,34 @@ impl DesktopState {
     }
 
     pub(crate) fn room_poster(&self, room: &crate::net::Room) -> rune::Pixels {
-        self.art.loaded(&room.id, ArtSlot::Tile).unwrap_or_else(|| {
-            let (key, kind) = self
-                .room_shelf_title(room)
-                .unwrap_or((&room.id, MediaKind::Movie));
-            self.art.by_key(key, kind, ArtSlot::Tile)
-        })
+        if let Some(poster) = self.art.loaded(&room.id, ArtSlot::Tile) {
+            return poster;
+        }
+        let Some((key, kind)) = self.room_shelf_title(room) else {
+            return self.art.by_key(&room.id, MediaKind::Movie, ArtSlot::Tile);
+        };
+        let slot = ArtSlot::Tile;
+        self.shelf_thumb(key)
+            .and_then(|path| {
+                self.art.want(ArtRequest {
+                    key: key.into(),
+                    kind,
+                    slot,
+                    path: path.into(),
+                    source: ArtSource::Server,
+                })
+            })
+            .unwrap_or_else(|| self.art.by_key(key, kind, slot))
+    }
+
+    /// Where the poster of a title in a library is.
+    fn shelf_thumb(&self, key: &str) -> Option<&str> {
+        if let Some((tab, index)) = self.show_position(key) {
+            return self.shelf_shows(tab)[index].thumb.as_deref();
+        }
+        let mut items = self.shelves.iter().flat_map(|s| &s.items);
+        let item = items.find(|item| item.key() == key)?;
+        crate::artwork::references(item).thumb.as_deref()
     }
 
     fn load_room_posters(&mut self) {

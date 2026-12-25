@@ -617,7 +617,11 @@ fn rooms_ignore_stale_replies_and_never_borrow_another_servers_poster()
     state.server_name = Some("Home".into());
     state.machine_id = Some("here".into());
     state.room = WatchTogetherState::empty("desktop", &[]);
-    let key = state.shelves[0].items[0].key().to_owned();
+    let MediaItem::Movie(movie) = &mut state.shelves[0].items[0] else {
+        return Err("expected a demo movie".into());
+    };
+    movie.artwork.thumb = Some("/thumb/7".into());
+    let key = movie.rating_key.clone();
     let rooms = |ids: &[(&str, &str, &str)]| -> Result<Vec<crate::net::Room>, _> {
         serde_json::from_value(serde_json::Value::Array(
             ids.iter()
@@ -663,6 +667,14 @@ fn rooms_ignore_stale_replies_and_never_borrow_another_servers_poster()
         Some((key.as_str(), MediaKind::Movie))
     );
     assert_eq!(state.room_shelf_title(elsewhere), None);
+    // A title in a library is drawn with that library's own poster, asked for like any tile's.
+    state.room_poster(shelf);
+    state.room_poster(elsewhere);
+    let wanted = state.art.take_wanted();
+    assert!(
+        matches!(&wanted[..], [poster] if poster.key == key && poster.path == "/thumb/7"),
+        "{wanted:?}"
+    );
     // Only a title on this server that no shelf has loaded needs its poster fetched.
     assert!(matches!(
         commands.try_recv()?,
