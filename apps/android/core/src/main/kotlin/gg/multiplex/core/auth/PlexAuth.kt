@@ -83,12 +83,20 @@ class PlexAuth(
             http.json("Check Plex PIN", url, Pin.serializer())
         }
 
-    /** Poll until the PIN is linked, expires, or [timeoutMs] passes. */
+    /**
+     * Poll until the PIN is linked, expires, or [timeoutMs] passes. The user is in a browser
+     * meanwhile, where a phone may lose the network for a moment, so a check that does not reach
+     * plex.tv is tried again; the code may already be linked.
+     */
     suspend fun waitForToken(pinId: Long, intervalMs: Long, timeoutMs: Long): PlexResult<String> {
         val deadline = clock() + timeoutMs
         while (true) {
             val pin = when (val checked = checkPin(pinId)) {
-                is PlexResult.Err -> return checked
+                is PlexResult.Err -> {
+                    if (checked.error !is PlexError.Network || clock() >= deadline) return checked
+                    delay(intervalMs)
+                    continue
+                }
                 is PlexResult.Ok -> checked.value
             }
             val status = pin.status(clock())

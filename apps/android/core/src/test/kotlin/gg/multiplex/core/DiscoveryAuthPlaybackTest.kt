@@ -2,6 +2,7 @@ package gg.multiplex.core
 
 import gg.multiplex.core.auth.Pin
 import gg.multiplex.core.auth.PinStatus
+import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discovery.Candidate
 import gg.multiplex.core.discovery.Connection
 import gg.multiplex.core.discovery.ConnectionRanking
@@ -36,6 +37,7 @@ import gg.multiplex.core.together.TogetherClient
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -77,6 +79,25 @@ class DiscoveryAuthPlaybackTest {
         assertEquals(SchemePolicy.AllowExplicitLanHttp, ConnectionRanking.policyFor(emulator, resource))
         assertEquals(SchemePolicy.HttpsOnly, ConnectionRanking.policyFor(emulator, resource.copy(httpsRequired = true)))
         assertEquals(SchemePolicy.HttpsOnly, ConnectionRanking.policyFor(PlexContext(Endpoints.Live, ClientIdentity("c")), resource))
+    }
+
+    @Test
+    fun `a PIN check that loses the network keeps the code, and gives up at the deadline`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val dropped = MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+            server.enqueue(dropped)
+            server.enqueue(MockResponse.Builder().body("""{"id":7,"code":"ABCD","authToken":"linked-token"}""").build())
+            val base = server.url("/").toString().trimEnd('/')
+            val context = PlexContext(Endpoints.Emulator(base), ClientIdentity("c"))
+            var now = 0L
+            val auth = PlexAuth(context, PlexHttp(OkHttpClient(), context.identity), clock = { now })
+            assertEquals(PlexResult.ok("linked-token"), auth.waitForToken(7, intervalMs = 10, timeoutMs = 1_000))
+
+            server.enqueue(dropped)
+            now = 5_000
+            assertTrue(auth.waitForToken(7, intervalMs = 10, timeoutMs = 0).errorOrNull() is PlexError.Network)
+        }
     }
 
     @Test
