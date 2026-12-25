@@ -466,7 +466,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             graph.credentials.saveIdentity(token, session.user.uuid)
             _phase.value = Phase.Connecting("Finding your Plex Media Servers")
-            val servers = when (val found = graph.discovery.survey(token)) {
+            // A room link may be for any server, so it waits for all of them.
+            val servers = when (val found = graph.discovery.survey(token, graph.credentials.preferredServer, hurry = pendingRoomId == null)) {
                 is PlexResult.Err -> return@launch fail(found.error, Retry.Connect)
                 is PlexResult.Ok -> {
                     unreachable = found.value.unreachable
@@ -637,6 +638,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             others.map { ServerShelf(it.machineIdentifier, it.name, Remote.Loading) } +
             unreachable.map { ServerShelf.failed(it.resource.clientIdentifier, it.resource.name, it.error) }
         others.forEach { server -> viewModelScope.launch { loadShelf(server) } }
+        unreachable.filter { it.late }.forEach { retryShelf(it.resource.clientIdentifier) }
     }
 
     private fun setShelf(shelf: ServerShelf) {
@@ -663,10 +665,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             h.servers.firstOrNull { it.machineIdentifier == id }?.let { return@launch loadShelf(it) }
             val resource = unreachable.firstOrNull { it.resource.clientIdentifier == id }?.resource ?: return@launch
             when (val connected = graph.discovery.connect(resource, h.session.token)) {
-                is PlexResult.Err -> setShelf(ServerShelf.failed(id, shelf.name, connected.error))
+                is PlexResult.Err -> {
+                    unreachable = unreachable.map { if (it.resource.clientIdentifier == id) UnreachableServer(resource, connected.error) else it }
+                    setShelf(ServerShelf.failed(id, shelf.name, connected.error))
+                }
                 is PlexResult.Ok -> {
                     val current = home ?: return@launch
-                    if (current.session.user.uuid != h.session.user.uuid) return@launch
+                    if (current.session.user.uuid != h.session.user.uuid || current.servers.any { it.machineIdentifier == id }) return@launch
                     unreachable = unreachable.filterNot { it.resource.clientIdentifier == id }
                     _phase.value = Phase.Ready(current.copy(servers = current.servers + connected.value))
                     loadShelf(connected.value)
