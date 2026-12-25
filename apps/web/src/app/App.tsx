@@ -494,6 +494,12 @@ export function App() {
     setScreen({ kind: "Ready", ready: result.success.ready, freshness: "Live" });
   }, []);
 
+  /** Whatever this account was still opening must not land in the next one. */
+  function dropPending() {
+    navSeq.current += 1;
+    setStatus(null);
+  }
+
   /** Behind a cached first frame: load the live catalog silently and swap it in. */
   const revalidate = useCallback(async (client: WebClient, token: string) => {
     const result = await runResult(load(client, token));
@@ -509,6 +515,7 @@ export function App() {
     }
     if (readyRef.current?.session.token !== token) return;
     if (result.failure.kind === "Rejected") {
+      dropPending();
       Storage.forget();
       routed.current = false;
       setStage(idle);
@@ -705,6 +712,7 @@ export function App() {
   }
 
   function signOut() {
+    dropPending();
     const current = stageRef.current;
     if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
@@ -721,6 +729,7 @@ export function App() {
 
   /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
   function switchProfile(client: WebClient, token: string) {
+    dropPending();
     const current = stageRef.current;
     if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
