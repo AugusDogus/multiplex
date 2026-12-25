@@ -338,6 +338,9 @@ def main() -> int:
     (root / "sheets-summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     for row in summary:
         print(f"  {Path(row['sheet']).name:36s} {row['width']}x{row['height']} ({row['count']} items)")
+    if not summary:
+        print(f"no captures found under {root} or {web_dir}; nothing was packed", file=sys.stderr)
+        return 1
     return 0
 
 

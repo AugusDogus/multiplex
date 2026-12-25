@@ -242,6 +242,7 @@ def main() -> int:
         return 1
 
     records: list[tuple[dict, Path]] = []
+    missing = 0
     seen: set[str] = set()
     dir_timelines: dict[str, list[dict]] = {}
     for line in manifest_path.read_text(encoding="utf-8").splitlines():
@@ -261,6 +262,7 @@ def main() -> int:
             img_path = audit_dir / rec["file"]
         if img_path is None or not img_path.exists():
             print(f"warning: missing frame for {rec['id']} (tNs={rec.get('tNs')})", file=sys.stderr)
+            missing += 1
             continue
         records.append((rec, img_path))
 
@@ -329,6 +331,13 @@ def main() -> int:
     (audit_dir / "sheets-summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     for row in summary:
         print(f"  {Path(row['sheet']).name:42s} {row['width']}x{row['height']} ({row['count']} items)")
+    if missing or not records:
+        print(
+            f"{missing} of {len(seen)} audit frames are missing; the sheets hold only the other {len(records)}. "
+            "Run the audit again.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

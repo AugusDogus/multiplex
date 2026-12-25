@@ -151,6 +151,23 @@ if PATH="$TMP/bin:$PATH" XBOX_IP=192.0.2.1 XBOX_USER=u XBOX_PASS=p \
   fail "a refused Xbox One upload is reported as uploaded"
 fi
 
+# ---- Audit packers ----
+
+# With no picture to pack, Pillow is only imported.
+mkdir -p "$TMP/python/PIL" "$TMP/audit" "$TMP/empty"
+for module in __init__ Image ImageDraw ImageFont; do
+  : > "$TMP/python/PIL/$module.py"
+done
+echo '{"id":"01-home","group":"home","tNs":1}' > "$TMP/audit/manifest.jsonl"
+if PYTHONPATH="$TMP/python" python3 "$ROOT/scripts/pack-ui-audit.py" \
+  "$TMP/audit" > "$TMP/pack.out" 2>&1; then
+  fail "pack-ui-audit.py succeeds although a frame is missing"
+fi
+if PYTHONPATH="$TMP/python" python3 "$ROOT/scripts/pack-platform-audit.py" \
+  "$TMP/empty" "$TMP/empty" > "$TMP/pack.out" 2>&1; then
+  fail "pack-platform-audit.py succeeds although it packed nothing"
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures console script check(s) failed" >&2
   exit 1
