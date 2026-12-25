@@ -255,9 +255,16 @@ impl Saved {
         Ok(verify(&self.scope.dir()?.join(&self.file))?.1)
     }
     pub fn delete(&self) -> LocalResult<()> {
-        let dir = self.scope.dir()?;
-        fs::remove_file(dir.join(&self.file))?;
-        fs::remove_file(self.manifest(&dir))?;
+        self.delete_in(&self.scope.dir()?)
+    }
+    fn delete_in(&self, dir: &Path) -> LocalResult<()> {
+        // The video may already be gone, removed by hand. Its row must still go.
+        for path in [dir.join(&self.file), self.manifest(dir)] {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         Ok(())
     }
     pub fn resume(&self) -> u64 {
@@ -453,6 +460,19 @@ mod tests {
         assert_eq!(url.scheme(), "file");
         fs::write(&path, b"xyz")?;
         assert!(verify(&path).is_err());
+        Ok(())
+    }
+    #[test]
+    fn a_download_whose_file_is_gone_can_still_be_deleted()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let saved = Saved::for_tests("101", "Heat")?;
+        write_json(&saved.manifest(dir.path()), &saved)?;
+        assert_eq!(saved.scope.list_in(dir.path())?.len(), 1);
+        saved.delete_in(dir.path())?;
+        assert_eq!(saved.scope.list_in(dir.path())?.len(), 0);
+        // Another copy of the app may have removed both.
+        saved.delete_in(dir.path())?;
         Ok(())
     }
 }
