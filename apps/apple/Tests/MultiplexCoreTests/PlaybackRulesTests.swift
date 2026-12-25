@@ -12,6 +12,17 @@ struct PlaybackRulesTests {
         }
     }
 
+    @Test func aStreamLostTwiceStaysClosedButTheNextTitlesIsReopened() {
+        let start = ContinuousClock.now
+        var reopening = StreamReopening()
+        func lost(_ title: String, after seconds: Int) -> Bool { reopening.reopens(title, at: start + .seconds(seconds)) }
+        #expect(lost("1", after: 0))
+        #expect(!lost("1", after: 10))
+        #expect(lost("2", after: 12))
+        #expect(!lost("2", after: 20))
+        #expect(lost("2", after: 60))
+    }
+
     /// A lower quality picked for a stream says nothing about a file already on the device.
     @Test @MainActor func aDownloadPlaysFromItsFileWhateverQualityTheLastStreamHad() throws {
         let item = try Fixtures.makeTestItem()

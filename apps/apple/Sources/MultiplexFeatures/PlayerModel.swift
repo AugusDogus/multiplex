@@ -28,8 +28,6 @@ public final class PlayerModel {
 
     public static let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     static let timelineInterval = Duration.seconds(10)
-    /// A stream lost again within this long of being reopened is not reopened again.
-    private static let reopenInterval = Duration.seconds(30)
     static let autoScrobbleThreshold = 0.90
     static let upNextLeadMs: UInt64 = 30_000
     static let upNextPostEndCountdownSeconds = 10
@@ -84,7 +82,7 @@ public final class PlayerModel {
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
     @ObservationIgnored private var isPlayingLocalFile = false
     @ObservationIgnored private let trackSession = PlayerTrackSession()
-    @ObservationIgnored private var streamReopenedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var streamReopening = StreamReopening()
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
     private static let log = Logger(subsystem: "gg.multiplex", category: "PlayerModel")
@@ -865,9 +863,7 @@ public final class PlayerModel {
     /// Reopens a stream the server dropped, such as after a long pause. One that is lost again
     /// straight away is not coming back, so its error shows instead.
     private func reopenLostStream(at snapshot: LivePlaybackSnapshot) -> Bool {
-        let now = ContinuousClock.now
-        if let streamReopenedAt, now - streamReopenedAt < Self.reopenInterval { return false }
-        streamReopenedAt = now
+        guard let current, streamReopening.reopens(current.ratingKey) else { return false }
         retryCurrent(at: snapshot)
         return true
     }

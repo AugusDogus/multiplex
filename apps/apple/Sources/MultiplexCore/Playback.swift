@@ -64,6 +64,22 @@ public enum PlaybackStatus: Sendable, Equatable {
     public var afterSeek: PlaybackStatus { self == .ended ? .paused : self }
 }
 
+/// Decides whether to reopen a stream the server dropped.
+public struct StreamReopening: Sendable {
+    /// One lost again within this long of being reopened is not coming back.
+    private static let interval = Duration.seconds(30)
+    private var last: (title: String, at: ContinuousClock.Instant)?
+
+    public init() {}
+
+    /// Whether to reopen the stream of `title`, lost at `now`.
+    public mutating func reopens(_ title: String, at now: ContinuousClock.Instant = .now) -> Bool {
+        if let last, last.title == title, now - last.at < Self.interval { return false }
+        last = (title, now)
+        return true
+    }
+}
+
 /// Video quality selection for Direct Play vs server-side HLS transcode.
 public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable, Identifiable {
     case original
