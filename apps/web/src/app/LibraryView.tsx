@@ -29,6 +29,7 @@ import { type Catalog, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { GridSkelly } from "./Loading";
 import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
+import { useProgressRevision } from "./posterActions";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
@@ -237,28 +238,34 @@ type Loaded<A> =
   | { readonly kind: "Failed"; readonly message: string }
   | { readonly kind: "Loaded"; readonly value: A };
 
-/** Load once per library; `retry` asks again after a failure. */
+/**
+ * Load once per library; `retry` asks again after a failure. A new `revision` reads the same
+ * list again while the loaded one stays up, and keeps it if that read fails.
+ */
 function useLoaded<A>(
   load: () => Effect.Effect<A, { readonly message: string }>,
   dependencies: readonly unknown[],
+  revision = 0,
 ) {
   const [state, setState] = useState<Loaded<A>>({ kind: "Loading" });
   const [attempt, setAttempt] = useState(0);
+  useEffect(() => setState({ kind: "Loading" }), [...dependencies, attempt]);
   useEffect(() => {
     let cancelled = false;
-    setState({ kind: "Loading" });
     void runResult(load()).then((result) => {
       if (cancelled) return;
-      setState(
+      setState((now) =>
         Result.isSuccess(result)
           ? { kind: "Loaded", value: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
+          : now.kind === "Loaded"
+            ? now
+            : { kind: "Failed", message: describe(result.failure) },
       );
     });
     return () => {
       cancelled = true;
     };
-  }, [...dependencies, attempt]);
+  }, [...dependencies, attempt, revision]);
   return { state, setState, retry: () => setAttempt((a) => a + 1) };
 }
 
@@ -287,6 +294,7 @@ function Recommended(props: SectionProps) {
   const { state, retry } = useLoaded(
     () => client.sectionHubs(server, library.section.key),
     [client, server, library.section.key],
+    useProgressRevision(),
   );
   if (state.kind === "Loading")
     return (
@@ -582,31 +590,18 @@ function ListView(
   },
 ) {
   const { client, server, list } = props;
-  const [items, setItems] = useState<ListItems>({ kind: "Loading" });
-  const [attempt, setAttempt] = useState(0);
   const [deleting, setDeleting] = useState<Deleting>({ kind: "Idle" });
   const ratingKey =
     list.kind === "Collection" ? list.collection.ratingKey : list.playlist.ratingKey;
 
-  useEffect(() => {
-    let cancelled = false;
-    setItems({ kind: "Loading" });
-    runResult(
+  const { state, retry } = useLoaded(
+    (): Effect.Effect<readonly MediaItem[], { readonly message: string }> =>
       list.kind === "Collection"
         ? client.collectionItems(server, ratingKey)
         : client.playlistItems(server, ratingKey),
-    ).then((result) => {
-      if (cancelled) return;
-      setItems(
-        Result.isSuccess(result)
-          ? { kind: "Loaded", items: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, list.kind, ratingKey, attempt]);
+    [client, server, list.kind, ratingKey],
+    useProgressRevision(),
+  );
 
   async function remove(playlist: Playlist) {
     setDeleting({ kind: "Deleting" });
@@ -622,10 +617,10 @@ function ListView(
     <ListBody
       list={list}
       shape={props.shape}
-      items={items}
+      items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
       onBack={props.onBack}
-      onRetry={() => setAttempt((a) => a + 1)}
+      onRetry={retry}
       onDelete={(playlist) =>
         deleting.kind === "Confirming" ? void remove(playlist) : setDeleting({ kind: "Confirming" })
       }

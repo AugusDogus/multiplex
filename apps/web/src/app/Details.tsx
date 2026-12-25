@@ -34,7 +34,7 @@ import { cn } from "../lib/utils";
 import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
-import { usePosterActions } from "./posterActions";
+import { usePosterActions, useProgressRevision } from "./posterActions";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
@@ -51,22 +51,25 @@ function useChildren(client: WebClient, server: VerifiedServer, item: MediaItem)
   const [state, setState] = useState<Load<readonly MediaItem[]>>({ kind: "Loading" });
   const { ratingKey } = item;
   const wanted = listsChildren(item);
+  const revision = useProgressRevision();
+  useEffect(() => setState({ kind: "Loading" }), [client, server, ratingKey, wanted]);
   useEffect(() => {
     if (!wanted) return;
     let cancelled = false;
-    setState({ kind: "Loading" });
     runResult(client.children(server, ratingKey)).then((result) => {
       if (cancelled) return;
-      setState(
+      setState((now) =>
         Result.isSuccess(result)
           ? { kind: "Loaded", value: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
+          : now.kind === "Loaded"
+            ? now
+            : { kind: "Failed", message: describe(result.failure) },
       );
     });
     return () => {
       cancelled = true;
     };
-  }, [client, server, ratingKey, wanted]);
+  }, [client, server, ratingKey, wanted, revision]);
   return state;
 }
 
@@ -78,6 +81,7 @@ function useChildren(client: WebClient, server: VerifiedServer, item: MediaItem)
 function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem) {
   const [full, setFull] = useState<MediaItem | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const revision = useProgressRevision();
   useEffect(() => {
     let cancelled = false;
     setError(null);
@@ -89,8 +93,8 @@ function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem)
     return () => {
       cancelled = true;
     };
-    // A changed row means its progress or watched state changed, so the full copy is read again.
-  }, [client, server, item]);
+    // A changed row or a new revision means its progress may have changed: read the full copy again.
+  }, [client, server, item, revision]);
   return { item: full?.ratingKey === item.ratingKey ? full : item, error };
 }
 

@@ -9,6 +9,8 @@ export interface PosterActionsContextValue {
   readonly onToggleWatchlist: (item: MediaItem, on: boolean) => void;
   readonly onAddToPlaylist: (item: MediaItem) => void;
   readonly onGetInfo: (item: MediaItem) => void;
+  /** Bumped when watch progress may have changed, so lists that hold their own items reread them. */
+  readonly revision: number;
 }
 
 const PosterActionsContext = createContext<PosterActionsContextValue | null>(null);
@@ -26,3 +28,5 @@ export function PosterActionsProvider({
 export function usePosterActions(): PosterActionsContextValue | null {
   return useContext(PosterActionsContext);
 }
+
+export const useProgressRevision = (): number => usePosterActions()?.revision ?? 0;
