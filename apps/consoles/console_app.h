@@ -35,6 +35,7 @@
  */
 #include "console_artwork.h"
 #include "mpx_app.h"
+#include "mpx_console_io.h"
 #include "mpx_loader.h"
 #include "mpx_player.h"
 #include "mpx_plex.h"
