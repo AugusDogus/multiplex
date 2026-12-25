@@ -166,6 +166,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         let pipActive = state.isPictureInPictureActive
         state = PlaybackState()
         state.status = .loading
+        state.wantsToPlay = autoplay
         state.isPictureInPicturePossible = pipPossible
         state.isPictureInPictureActive = pipActive
 
@@ -315,6 +316,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     }
 
     public func play() {
+        state.wantsToPlay = true
         if resumeTargetMs != nil || isAwaitingDecision {
             pendingAutoplay = true
             return
@@ -323,6 +325,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     }
 
     public func pause() {
+        state.wantsToPlay = false
         pendingAutoplay = false
         player.pause()
     }

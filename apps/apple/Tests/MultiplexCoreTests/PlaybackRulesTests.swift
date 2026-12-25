@@ -12,6 +12,15 @@ struct PlaybackRulesTests {
         }
     }
 
+    @Test func pressingPauseWhileAVideoBuffersPausesIt() {
+        #expect(PlaybackStatus.loading.isUnderWay(wantsToPlay: true))
+        #expect(!PlaybackStatus.loading.isUnderWay(wantsToPlay: false))
+        #expect(PlaybackStatus.playing.isUnderWay(wantsToPlay: true))
+        for status in [PlaybackStatus.idle, .paused, .ended, .failed("gone")] {
+            #expect(!status.isUnderWay(wantsToPlay: true))
+        }
+    }
+
     @Test func aStreamLostTwiceStaysClosedButTheNextTitlesIsReopened() {
         let start = ContinuousClock.now
         var reopening = StreamReopening()

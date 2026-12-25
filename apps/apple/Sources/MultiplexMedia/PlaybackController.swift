@@ -51,6 +51,8 @@ public struct PlaybackState: Sendable, Equatable {
     public typealias Status = PlaybackStatus
 
     public var status: Status = .idle
+    /// Play was asked for last, not pause. While loading, only this says which.
+    public var wantsToPlay = false
     public var positionMs: UInt64 = 0
     /// `nil` while unknown or for live streams.
     public var durationMs: UInt64?
@@ -76,6 +78,9 @@ public struct PlaybackState: Sendable, Equatable {
     public var videoAspectRatio: Double?
 
     public init() {}
+
+    /// Whether the play button pauses.
+    public var isUnderWay: Bool { status.isUnderWay(wantsToPlay: wantsToPlay) }
 
     /// Buffered enough to play smoothly; drives the automatic SyncPlay `Set.ready` signal.
     public var isPlayerReady: Bool {

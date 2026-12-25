@@ -295,7 +295,7 @@ public struct PlayerScreen: View {
 
     private var position: some View {
         HStack(spacing: theme.gap) {
-            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            Image(systemName: state.isUnderWay ? "pause.fill" : "play.fill")
                 .font(theme.font(.body))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .frame(width: theme.gap)
@@ -313,7 +313,7 @@ public struct PlayerScreen: View {
                 @unknown default: break
                 }
             }
-            .accessibilityLabel(isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(state.isUnderWay ? "Pause" : "Play")
         }
         .padding(.horizontal, TVFrame.inset)
         .focusSection()

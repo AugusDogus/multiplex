@@ -1125,7 +1125,7 @@ public final class AppModel {
     }
 
     public func togglePlay() {
-        let paused = player.controller.state.status == .playing
+        let paused = player.controller.state.isUnderWay
         if room.isActive {
             room.requestPause(paused, at: player.controller.state.positionMs)
         } else if paused {

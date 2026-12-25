@@ -261,7 +261,7 @@ public struct MiniPlayer: View {
                 #else
                 playing(item)
                 #endif
-                control(state.status == .playing ? "Pause" : "Play", state.status == .playing ? "pause.fill" : "play.fill") { app.togglePlay() }
+                control(state.isUnderWay ? "Pause" : "Play", state.isUnderWay ? "pause.fill" : "play.fill") { app.togglePlay() }
                 if isMusic {
                     control("Next", "forward.fill") { app.player.next() }
                     control("Repeat", repeatSymbol) { app.player.cycleRepeat() }

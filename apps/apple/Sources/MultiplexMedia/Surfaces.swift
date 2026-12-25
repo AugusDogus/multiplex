@@ -120,7 +120,7 @@ public final class NowPlayingBridge {
         bind(center.pauseCommand) { [weak controller] in controller?.pause() }
         bind(center.togglePlayPauseCommand) { [weak controller] in
             guard let controller else { return }
-            if controller.state.status == .playing { controller.pause() } else { controller.play() }
+            if controller.state.isUnderWay { controller.pause() } else { controller.play() }
         }
         bind(center.nextTrackCommand, onNext)
         bind(center.previousTrackCommand, onPrevious)

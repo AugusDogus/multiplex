@@ -64,6 +64,14 @@ public enum PlaybackStatus: Sendable, Equatable {
     public var afterSeek: PlaybackStatus { self == .ended ? .paused : self }
 }
 
+extension PlaybackStatus {
+    /// Whether the play button pauses. A video that stalled still counts as playing: it carries on
+    /// by itself once it has data. One loaded paused does not, which only `wantsToPlay` tells apart.
+    public func isUnderWay(wantsToPlay: Bool) -> Bool {
+        self == .playing || (self == .loading && wantsToPlay)
+    }
+}
+
 /// Decides whether to reopen a stream the server dropped.
 public struct StreamReopening: Sendable {
     /// One lost again within this long of being reopened is not coming back.

@@ -270,7 +270,7 @@ private struct PlayerContent: View {
                 .multiplexGlass(in: Circle(), interactive: true)
             }
             .multiplexPressStyle()
-            .accessibilityLabel(isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(state.isUnderWay ? "Pause" : "Play")
             if !isLive {
                 circleButton("goforward.10", size: side, label: "Forward 10 seconds") { skip(back: false) }
             }
