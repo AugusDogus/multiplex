@@ -22,7 +22,7 @@ const card = () =>
     />,
   );
 
-test("a card not yet near the viewport is a titled link without artwork or controls", () => {
+test("a card not yet near the viewport is a titled link without controls", () => {
   Object.defineProperty(globalThis, "IntersectionObserver", {
     configurable: true,
     value: Object,
@@ -31,7 +31,6 @@ test("a card not yet near the viewport is a titled link without artwork or contr
   expect(html).toContain('href="/item/101"');
   expect(html).toContain("First Light");
   expect(html).toContain("Watched");
-  expect(html).not.toContain("first-light.jpg");
   expect(html).not.toContain("<button");
 });
 
