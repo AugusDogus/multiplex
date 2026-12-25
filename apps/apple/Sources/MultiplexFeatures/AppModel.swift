@@ -540,9 +540,10 @@ public final class AppModel {
         async let pins = Self.loadSidebarPins(context, token: session.token)
         async let loadedPlaylists = Self.loadPlaylists(context, server)
         async let loadedHubs = Self.loadHomeHubs(context, server)
-        let loadedLibraries = try await LibraryClient.all(context, server)
+        let loadedLibraries = try await LibraryClient.libraries(context, server, keeping: libraries)
         guard serverScope == scope else { return }
         libraries = loadedLibraries
+        Task { await findWatchlistTitles(for: watchlist) }
         applyLoadedSidebarPins(await pins, scope: scope.account)
         applyLoadedPlaylists(await loadedPlaylists, scope: scope)
         applyLoadedHomeHubs(await loadedHubs, scope: scope)
@@ -727,10 +728,27 @@ public final class AppModel {
             guard !Task.isCancelled, self.accountScope == scope else { return }
             switch result {
             case let .success(items):
+                // Matched before it shows, so no title reads as missing from the server while it loads.
+                await self.findWatchlistTitles(for: items)
+                guard !Task.isCancelled, self.accountScope == scope else { return }
                 self.watchlist = items
             case let .failure(error):
                 Self.log.error("Watchlist unavailable: \(error.description, privacy: .public)")
             }
+        }
+    }
+
+    /// Finds which Watchlist titles the current server has, so their cards open them. A failure
+    /// keeps the titles already found.
+    private func findWatchlistTitles(for entries: [WatchlistItem]) async {
+        let guids = Set(entries.compactMap(\.guid))
+        guard let server, let scope = serverScope, !guids.isEmpty else { return }
+        do throws(PlexError) {
+            let found = try await LibraryClient.withTitles(context, server, libraries, guids: guids)
+            guard serverScope == scope else { return }
+            libraries = libraries.map { library in found.first { $0.id == library.id } ?? library }
+        } catch {
+            Self.log.error("Watchlist titles on \(server.name, privacy: .public) not looked up: \(error.description, privacy: .public)")
         }
     }
 
@@ -785,6 +803,7 @@ public final class AppModel {
         do throws(PlexError) {
             if add {
                 try await WatchlistClient.add(context, token: session.token, ratingKey: entry.ratingKey)
+                Task { await findWatchlistTitles(for: watchlist) }
             } else {
                 try await WatchlistClient.remove(context, token: session.token, ratingKey: entry.ratingKey)
             }
@@ -1022,6 +1041,7 @@ public final class AppModel {
         guard let server, let scope = serverScope,
               let showKey = item.grandparentRatingKey ?? item.parentRatingKey,
               libraries.contains(where: { library in library.items.contains { $0.ratingKey == showKey } })
+              || homeHubs.contains(where: { hub in hub.items.contains { $0.ratingKey == showKey } })
         else { return }
         do throws(PlexError) {
             let show = try await PlexLibrary.metadata(context, server, ratingKey: showKey, includeMarkers: false)
