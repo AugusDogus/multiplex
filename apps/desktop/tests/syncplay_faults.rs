@@ -209,3 +209,23 @@ fn mid_segment_hls_rebuffer_nudges_then_seeks_and_converges() -> TestResult {
     assert_eq!(client.state.last_drift_ms, 0);
     Ok(())
 }
+
+#[test]
+fn unreadable_frames_and_other_versions_leave_the_room_in_sync() -> TestResult {
+    let (listener, session) = fixture()?;
+    let (mut client, mut peer) = connect(&listener, &session)?;
+    for frame in [json!({"Chat":{}}), json!({"Error":{"message":"no"}})] {
+        peer.send(Message::text(frame.to_string()))?;
+        assert!(matches!(client.poll(), Err(Error::Frame)));
+    }
+    // Web and Android do not compare versions either.
+    let hello = json!({"Hello":{"version":"1.7.0","username":"me","room":{"name":"room-1"}}});
+    peer.send(Message::text(hello.to_string()))?;
+    client.poll()?;
+    assert!(read(&mut peer)?["List"].is_object());
+    assert_eq!(
+        tick(&mut client, &mut peer, 13.0, 13_000)?.position_ms,
+        13_000
+    );
+    Ok(())
+}
