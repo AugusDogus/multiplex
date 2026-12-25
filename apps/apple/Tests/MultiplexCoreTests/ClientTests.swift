@@ -654,6 +654,91 @@ struct PlaybackTests {
         #expect(qAac720["directStreamAudio"] == "1")
     }
 
+    @Test func originalQualityAsksPlexToCopyTheVideoItCanDecode() throws {
+        func profile(_ codecs: String, audio: String = "aac,ac3,eac3") -> String {
+            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=\(codecs)&audioCodec=\(audio)&replace=true)"
+        }
+        func url(
+            _ item: MediaItem,
+            media: PlaybackMedia = .video,
+            decoder: DecoderProfile = .avFoundation,
+            quality: PlaybackQuality = .original,
+            burn: Bool = false,
+            forceTranscode: Bool = false
+        ) throws -> URL {
+            try PlaybackPlanner.transcodeURL(
+                identity: Fixtures.identity, server: Fixtures.server, item: item, media: media, decoder: decoder,
+                quality: quality, burnSubtitles: burn, forceTranscode: forceTranscode
+            )
+        }
+        func expectNoProfile(_ url: URL, _ why: Comment) {
+            #expect(query(url)["X-Plex-Client-Profile-Name"] == nil, why)
+            #expect(query(url)["X-Plex-Client-Profile-Extra"] == nil, why)
+        }
+
+        let hevc = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "hevc", audioCodec: "dca", width: 3840)
+        let intent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity, server: Fixtures.server, item: hevc, decoder: .avFoundation, offsetSeconds: 0, viewport: (1920, 1080)
+        )
+        guard case let .hls(hevcURL, _, _, _) = intent else {
+            Issue.record("expected HLS, got \(intent)")
+            return
+        }
+        #expect(query(hevcURL)["X-Plex-Client-Profile-Name"] == "Generic")
+        #expect(query(hevcURL)["X-Plex-Client-Profile-Extra"] == profile("h264,hevc"))
+        #expect(query(hevcURL)["directStreamAudio"] == "0")
+        #expect(intent.transcodeDecisionURL?.query == hevcURL.query)
+        #expect(hevcURL.absoluteString.contains(
+            "&X-Plex-Client-Profile-Extra=add-transcode-target%28type%3DvideoProfile%26context%3Dstreaming%26protocol%3Dhls"
+                + "%26container%3Dmp4%26videoCodec%3Dh264%2Chevc%26audioCodec%3Daac%2Cac3%2Ceac3%26replace%3Dtrue%29&"
+        ))
+
+        let h264 = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "h264", audioCodec: "ac3", width: 1920)
+        #expect(query(try url(h264))["X-Plex-Client-Profile-Extra"] == profile("h264"))
+        let aacOnly = DecoderProfile(containers: ["mp4"], videoCodecs: ["h264"], audioCodecs: ["aac"], maxWidth: 3840, maxHeight: 2160)
+        #expect(query(try url(h264, decoder: aacOnly))["X-Plex-Client-Profile-Extra"] == profile("h264", audio: "aac"))
+
+        // Anything Plex has to encode keeps the platform's own limits.
+        expectNoProfile(try url(hevc, quality: .p1080), "lower quality")
+        expectNoProfile(try url(hevc, burn: true), "burned subtitle")
+        expectNoProfile(try url(hevc, forceTranscode: true), "forced transcode")
+        expectNoProfile(try url(hevc, decoder: aacOnly), "HEVC this player cannot decode")
+        let mpeg2 = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "mpeg2video", audioCodec: "ac3", width: 1920)
+        expectNoProfile(try url(mpeg2), "a codec HLS cannot carry")
+        let hevc8K = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "hevc", audioCodec: "aac", width: 7680)
+        expectNoProfile(try url(hevc8K), "larger than this player decodes")
+        let tenBit = try Fixtures.makeTestItem(container: "mkv", streams: [["id": 1, "streamType": 1, "codec": "h264", "bitDepth": 10]])
+        expectNoProfile(try url(tenBit), "10-bit H.264")
+        // A title played from a library row lists no streams, only the profile's name.
+        for (codec, name) in [("h264", "high 10"), ("h264", "high 4:2:2"), ("hevc", "rext")] {
+            expectNoProfile(try url(Fixtures.makeTestItem(container: "mkv", videoCodec: codec, videoProfile: name)), "\(codec) \(name)")
+        }
+        let main10 = try Fixtures.makeTestItem(container: "mkv", videoCodec: "hevc", videoProfile: "main 10")
+        #expect(query(try url(main10))["X-Plex-Client-Profile-Extra"] == profile("h264,hevc"))
+        let twelveBit = try Fixtures.makeTestItem(
+            container: "mkv", videoCodec: "hevc", streams: [["id": 1, "streamType": 1, "codec": "hevc", "bitDepth": 12]]
+        )
+        expectNoProfile(try url(twelveBit), "12-bit HEVC")
+        // AVPlayer refuses an HDR stream when the display has no HDR, so there PMS has to convert it.
+        let sdrDisplay = DecoderProfile.avFoundation(playsHDR: false)
+        func hevcStream(_ fields: [String: Any]) throws -> MediaItem {
+            let stream = fields.merging(["id": 1, "streamType": 1, "codec": "hevc", "bitDepth": 10]) { given, _ in given }
+            return try Fixtures.makeTestItem(container: "mkv", videoCodec: "hevc", videoProfile: "main 10", streams: [stream])
+        }
+        for curve in ["smpte2084", "arib-std-b67"] {
+            let hdr = try hevcStream(["colorTrc": curve])
+            #expect(query(try url(hdr))["X-Plex-Client-Profile-Name"] == "Generic")
+            expectNoProfile(try url(hdr, decoder: sdrDisplay), "\(curve) on a display without HDR")
+        }
+        expectNoProfile(try url(main10, decoder: sdrDisplay), "Main 10 that may be HDR")
+        #expect(query(try url(hevcStream(["colorTrc": "bt709"]), decoder: sdrDisplay))["X-Plex-Client-Profile-Name"] == "Generic")
+        expectNoProfile(try url(hevcStream(["DOVIProfile": 5])), "Dolby Vision profile 5")
+        let tuned = try Fixtures.item(type: "clip", key: "/livetv/sessions/1", container: "mpegts", videoCodec: "h264", audioCodec: "ac3")
+        expectNoProfile(try url(tuned), "tuned channel")
+        let track = try Fixtures.item(type: "track", container: "ogg", audioCodec: "vorbis")
+        expectNoProfile(try url(track, media: .audio), "music")
+    }
+
     @Test func mpvDirectPlaysWhatAVFoundationCannot() throws {
         let item = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "hevc", audioCodec: "truehd", width: 3840)
         let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .mpv, offsetSeconds: 0, viewport: (1920, 1080))

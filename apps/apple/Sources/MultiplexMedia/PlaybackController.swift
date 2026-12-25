@@ -1,4 +1,5 @@
 #if os(iOS) || os(tvOS)
+import AVFoundation
 import Foundation
 import MultiplexCore
 
@@ -106,7 +107,7 @@ public enum PlaybackBackend: String, Sendable, CaseIterable {
 
     public var decoder: DecoderProfile {
         switch self {
-        case .avFoundation: .avFoundation
+        case .avFoundation: .avFoundation(playsHDR: AVPlayer.eligibleForHDRPlayback)
         case .mpv: .mpv
         }
     }
