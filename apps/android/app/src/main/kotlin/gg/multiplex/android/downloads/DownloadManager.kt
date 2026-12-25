@@ -13,8 +13,10 @@ import gg.multiplex.core.offline.OfflineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -166,8 +168,14 @@ class DownloadManager(
         if (!dir.isDirectory && !dir.mkdirs()) return failed("storage is not writable")
         val part = partFile(key, item)
         val call = client.newCall(Request.Builder().url(url).build())
-        val job = currentCoroutineContext()[Job]
-        val cancelHook = job?.invokeOnCompletion { call.cancel() }
+        // A stalled server leaves the read below blocked, where cancelling the download would wait for the network timeout.
+        val hangUp = CoroutineScope(currentCoroutineContext()).launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) return failed("HTTP ${response.code}")
@@ -205,9 +213,10 @@ class DownloadManager(
             return DownloadState.Done(record, media)
         } catch (e: IOException) {
             part.delete()
+            currentCoroutineContext().ensureActive()
             return failed(e.message ?: e.javaClass.simpleName)
         } finally {
-            cancelHook?.dispose()
+            hangUp.cancel()
         }
     }
 

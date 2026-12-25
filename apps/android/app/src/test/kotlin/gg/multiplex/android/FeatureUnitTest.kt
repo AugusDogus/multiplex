@@ -25,14 +25,19 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.ProgressAction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -236,6 +241,34 @@ class FeatureUnitTest {
                 assertTrue(failed.error.message.contains("Nothing was kept"))
                 assertFalse(failed.error.message.contains("secret"))
                 assertNull(manager.local(key))
+                assertTrue(root.walk().none { it.isFile })
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /** Sends half of a file, then nothing more. */
+    private fun MockWebServer.stall() = enqueue(MockResponse.Builder().body(okio.Buffer().write(ByteArray(4_000_000))).onResponseBody(SocketEffect.Stall).build())
+
+    /** Waits until everything a [stall]ing server sends is here, and the download blocks on the rest. */
+    private suspend fun DownloadManager.untilStalled(key: DownloadKey) {
+        states.first { ((it[key] as? DownloadState.Running)?.receivedBytes ?: 0) > 0 }
+        withContext(Dispatchers.Default) { delay(500) }
+    }
+
+    @Test
+    fun `cancelling a download whose server stopped sending does not wait for the network timeout`() = runTest {
+        val root = Files.createTempDirectory("stalled").toFile()
+        try {
+            MockWebServer().use { pms ->
+                pms.start()
+                pms.stall()
+                val manager = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
+                manager.start(key, "Den", episode, pms.url("/part").toString())
+                manager.untilStalled(key)
+                withContext(Dispatchers.Default) { withTimeout(3_000) { manager.delete(key) } }
+                assertNull(manager.states.value[key])
                 assertTrue(root.walk().none { it.isFile })
             }
         } finally {
