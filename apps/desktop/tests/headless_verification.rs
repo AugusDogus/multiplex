@@ -6,14 +6,14 @@
 //! 2. Semantic element / accessibility tree dump containing expected Multiplex roles and labels.
 //! 3. Scripted keyboard/D-pad focus navigation updating `DesktopState`, `SyncplayMachine`,
 //!    and `MockVideoSurface`.
-//! 4. `MockVideoSurface` and feature-gated `MpvPlaybackBackend` contracts.
+//! 4. The `MockVideoSurface` contract.
 
 use std::path::PathBuf;
 
 use mpx_desktop::headless::{accessibility_dump, accessibility_json_string, render_headless_png};
 use mpx_desktop::playback::{
-    MockVideoSurface, MpvHwdecMode, MpvPlaybackBackend, MpvRenderContextConfig, PlaybackBackend,
-    PlaybackError, TransportState, VideoSurface, ZeroCopyInteropHandle,
+    MockVideoSurface, PlaybackBackend, PlaybackError, TransportState, VideoSurface,
+    ZeroCopyInteropHandle,
 };
 use mpx_desktop::state::{FocusTarget, LibraryPivot, LibraryTab, Screen, TransportControl};
 use mpx_desktop::themes::{Appearance, Scheme, built_in};
@@ -366,41 +366,6 @@ fn playback_backends_honor_deterministic_mock_and_feature_gated_mpv_contracts() 
     assert_eq!(tel.media_kind, MediaKind::Tv);
     assert_eq!(tel.position_ms, 1_020);
     assert!(tel.presented_frames >= 3);
-
-    // Verify zero-copy interop descriptors for all 3 desktop platforms.
-    assert!(matches!(
-        MpvPlaybackBackend::planned_interop(&MpvRenderContextConfig {
-            hwdec: MpvHwdecMode::LinuxVulkanDmaBuf,
-            ..MpvRenderContextConfig::default()
-        }),
-        ZeroCopyInteropHandle::LinuxVulkanDmaBuf { plane_count: 2, .. }
-    ));
-    assert!(matches!(
-        MpvPlaybackBackend::planned_interop(&MpvRenderContextConfig {
-            hwdec: MpvHwdecMode::MacOsVideoToolboxIoSurface,
-            ..MpvRenderContextConfig::default()
-        }),
-        ZeroCopyInteropHandle::MacOsMetalIoSurface { .. }
-    ));
-    assert!(matches!(
-        MpvPlaybackBackend::planned_interop(&MpvRenderContextConfig {
-            hwdec: MpvHwdecMode::WindowsD3d11SharedHandle,
-            ..MpvRenderContextConfig::default()
-        }),
-        ZeroCopyInteropHandle::WindowsD3d11SharedHandle {
-            keyed_mutex: true,
-            ..
-        }
-    ));
-
-    // Without `--features mpv`, MpvPlaybackBackend::new returns a typed error cleanly.
-    #[cfg(not(feature = "mpv"))]
-    {
-        assert_eq!(
-            MpvPlaybackBackend::new(MpvRenderContextConfig::default()).err(),
-            Some(PlaybackError::MpvFeatureDisabled)
-        );
-    }
 
     Ok(())
 }

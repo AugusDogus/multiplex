@@ -483,10 +483,6 @@ pub enum PlaylistType {
 }
 
 impl PlaylistType {
-    pub fn for_item(item: &MediaItem) -> Option<Self> {
-        Self::for_kind(item.media_kind())
-    }
-
     /// Media kind whose tile shape a playlist of this type takes.
     pub(crate) const fn kind(self) -> MediaKind {
         match self {

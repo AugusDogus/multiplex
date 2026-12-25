@@ -183,7 +183,7 @@ describe("CatalogCache", () => {
     const [first] = catalog.libraries.flatMap((l) => l.items);
     if (first === undefined) throw new Error("the snapshot fixture lists no items");
     const loaded = { ...catalog, continueWatching: [first, { ...first, ratingKey: "kept" }] };
-    const shown = { ...catalog, continueWatching: [], pinned: [] };
+    const shown = { ...catalog, continueWatching: [], pinned: [], watchlist: [] };
     const none = new Set<string>();
     expect(
       CatalogCache.refreshed(shown, loaded, {
@@ -198,7 +198,7 @@ describe("CatalogCache", () => {
       removed: new Set([first.ratingKey]),
     });
     expect(merged.pinned).toEqual([]);
-    expect(merged.watchlist).toEqual(shown.watchlist);
+    expect(merged.watchlist).toEqual([]);
     expect(merged.continueWatching.map((i) => i.ratingKey)).toEqual(["kept"]);
   });
 

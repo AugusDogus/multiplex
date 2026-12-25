@@ -866,7 +866,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
- "time",
  "tiny_http",
  "tungstenite",
  "ureq",
@@ -879,8 +878,6 @@ name = "mpx-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]

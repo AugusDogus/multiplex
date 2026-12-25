@@ -3,9 +3,7 @@
 //! All colors, typography sizes, radii, focus lift metrics, and motion timings
 //! originate from `mpx_tokens` (compiled from `spec/tokens/multiplex.tokens.json`).
 
-use mpx_tokens::{
-    Palette, Rgba8, Tier, TierCapabilities, TypeRole, focus, motion, primitive, typography,
-};
+use mpx_tokens::{Palette, Rgba8, Tier, TypeRole, focus, motion, primitive, typography};
 use rune::{Color, Spring, TextStyle};
 use std::cell::Cell;
 
@@ -46,12 +44,6 @@ pub fn with_palette<T>(palette: Palette, build: impl FnOnce() -> T) -> T {
     let built = build();
     ACTIVE.set(outer);
     built
-}
-
-/// Returns Tier 1 desktop capabilities from `mpx-tokens`.
-#[must_use]
-pub const fn desktop_caps() -> TierCapabilities {
-    mpx_tokens::capabilities(Tier::Tier1)
 }
 
 /// Builds a Rune [`TextStyle`] from a Multiplex [`TypeRole`], scaled to the desktop viewport height.
@@ -128,14 +120,6 @@ pub const fn lift_spring() -> Spring {
     Spring::new(duration, bounce)
 }
 
-/// Sheet / drawer spring derived directly from `mpx_tokens::motion::SHEET_MS`.
-#[must_use]
-pub const fn sheet_spring() -> Spring {
-    let duration = motion::SHEET_MS as f32 / 1000.0;
-    let bounce = (1.0 - motion::SPRING_DAMPING).max(0.0);
-    Spring::new(duration, bounce)
-}
-
 /// Corner radius for media tiles from `mpx_tokens::primitive::TILE_RADIUS_PX`.
 #[must_use]
 pub const fn tile_radius() -> f32 {
@@ -152,10 +136,4 @@ pub const fn sheet_radius() -> f32 {
 #[must_use]
 pub const fn focus_outline_width() -> f32 {
     focus::OUTLINE_WIDTH_PX as f32
-}
-
-/// Focus glow blur radius from `mpx_tokens::focus::GLOW_RADIUS_PX`.
-#[must_use]
-pub const fn focus_glow_radius() -> f32 {
-    focus::GLOW_RADIUS_PX as f32
 }

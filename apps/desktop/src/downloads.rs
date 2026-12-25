@@ -375,11 +375,6 @@ impl Read for Incoming {
     }
 }
 
-pub fn download(session: &Session, item: &MediaItem) -> Result<PathBuf> {
-    let saved = download_with_progress(session, item, |_| true)?;
-    Ok(saved.scope.dir()?.join(saved.file))
-}
-
 pub(crate) fn download_with_progress(
     session: &Session,
     item: &MediaItem,

@@ -4,7 +4,7 @@
 //! - [`VideoSurface`]: presents decoded frames into Rune's [`NativeSurface`] without
 //!   rebuilding the UI element tree.
 //! - [`PlaybackBackend`]: typed control interface shared by deterministic test playback
-//!   and native hardware-accelerated `libmpv` playback.
+//!   and the external mpv player.
 //! - [`MockVideoSurface`]: deterministic RGBA/BGRA cinema test-pattern generator for
 //!   headless agent PNG verification and CI.
 //! - [`MpvIpcBackend`]: external mpv player controlled over private JSON IPC.
@@ -41,8 +41,6 @@ pub enum PlaybackError {
     )]
     InvalidDimensions { width: u32, height: u32 },
 
-    #[error("In-process rendering is unavailable. Use mpv JSON IPC for playback.")]
-    MpvFeatureDisabled,
     #[error("Could not launch mpv. Install mpv on PATH and retry.")]
     Launch,
     #[error("mpv IPC failed. Restart playback and check the player installation.")]
@@ -62,28 +60,11 @@ pub enum TransportState {
     Paused,
 }
 
-/// Platform-specific zero-copy external GPU handle passed between `libmpv` and Rune's
-/// `rune-media-surface` importer (`NativeSurface`).
+/// How decoded frames reach the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZeroCopyInteropHandle {
     /// mpv renders to its own native window. No texture crosses IPC.
     ExternalWindow,
-    /// Linux: `VK_EXT_external_memory_dma_buf` + `DRM_FORMAT_MOD_*` plane descriptors
-    /// imported via `rune::native_surface::linux`.
-    LinuxVulkanDmaBuf {
-        drm_fourcc: u32,
-        modifier: u64,
-        plane_count: u8,
-    },
-    /// macOS: `CVPixelBufferRef` / `IOSurfaceID` imported zero-copy through
-    /// `CVMetalTextureCache` via `rune::native_surface::macos`.
-    MacOsMetalIoSurface {
-        io_surface_id: u32,
-        pixel_format: u32,
-    },
-    /// Windows: D3D11/DXGI NT shared texture handle imported into D3D12/wgpu via
-    /// `rune::native_surface::windows`.
-    WindowsD3d11SharedHandle { dxgi_format: u32, keyed_mutex: bool },
     /// Portable CPU byte-frame fallback used in headless verification and CI.
     CpuByteFrame { width: u32, height: u32 },
 }
@@ -133,7 +114,7 @@ pub trait VideoSurface {
     fn interop_handle(&self) -> ZeroCopyInteropHandle;
 }
 
-/// Control contract for desktop media playback engines (`MockVideoSurface`, `MpvPlaybackBackend`).
+/// Control contract for desktop media playback engines (`MockVideoSurface`, [`MpvIpcBackend`]).
 pub trait PlaybackBackend {
     /// Loads a media item by rating/channel key and duration.
     fn load(
@@ -351,105 +332,6 @@ impl PlaybackBackend for MockVideoSurface {
             presented_frames: self.presented_frames,
             interop: self.interop_handle(),
         }
-    }
-}
-
-/// Hardware decoding and zero-copy interop preference for [`MpvPlaybackBackend`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MpvHwdecMode {
-    /// Linux VA-API / Vulkan Video exporting DMA-BUF planes into `rune::native_surface::linux`.
-    LinuxVulkanDmaBuf,
-    /// macOS VideoToolbox exporting `IOSurface` into `rune::native_surface::macos`.
-    MacOsVideoToolboxIoSurface,
-    /// Windows D3D11VA exporting DXGI shared handle into `rune::native_surface::windows`.
-    WindowsD3d11SharedHandle,
-    /// Auto-select the platform's zero-copy hardware decoder with safe fallback.
-    AutoSafe,
-}
-
-/// Configuration for initializing a `libmpv` render-context backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MpvRenderContextConfig {
-    pub hwdec: MpvHwdecMode,
-    pub target_width: u32,
-    pub target_height: u32,
-    pub enable_ass_subtitles: bool,
-    pub audio_device: Option<String>,
-}
-
-impl Default for MpvRenderContextConfig {
-    fn default() -> Self {
-        Self {
-            hwdec: MpvHwdecMode::AutoSafe,
-            target_width: 1920,
-            target_height: 1080,
-            enable_ass_subtitles: true,
-            audio_device: None,
-        }
-    }
-}
-
-/// Layout descriptors for a future in-process texture importer. These do not
-/// represent live textures, and never require linking libmpv.
-pub struct MpvPlaybackBackend;
-
-impl MpvPlaybackBackend {
-    /// Returns the planned zero-copy interop handle descriptor for the configured mode.
-    #[must_use]
-    pub fn planned_interop(config: &MpvRenderContextConfig) -> ZeroCopyInteropHandle {
-        match config.hwdec {
-            MpvHwdecMode::LinuxVulkanDmaBuf => ZeroCopyInteropHandle::LinuxVulkanDmaBuf {
-                drm_fourcc: 0x3231_564E, // DRM_FORMAT_NV12 ('NV12')
-                modifier: 0,
-                plane_count: 2,
-            },
-            MpvHwdecMode::MacOsVideoToolboxIoSurface => {
-                ZeroCopyInteropHandle::MacOsMetalIoSurface {
-                    io_surface_id: 0,
-                    pixel_format: 0x3432_3076, // kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v')
-                }
-            }
-            MpvHwdecMode::WindowsD3d11SharedHandle => {
-                ZeroCopyInteropHandle::WindowsD3d11SharedHandle {
-                    dxgi_format: 103, // DXGI_FORMAT_NV12
-                    keyed_mutex: true,
-                }
-            }
-            MpvHwdecMode::AutoSafe => {
-                #[cfg(target_os = "macos")]
-                {
-                    ZeroCopyInteropHandle::MacOsMetalIoSurface {
-                        io_surface_id: 0,
-                        pixel_format: 0x3432_3076,
-                    }
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    ZeroCopyInteropHandle::WindowsD3d11SharedHandle {
-                        dxgi_format: 103,
-                        keyed_mutex: true,
-                    }
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                {
-                    ZeroCopyInteropHandle::LinuxVulkanDmaBuf {
-                        drm_fourcc: 0x3231_564E,
-                        modifier: 0,
-                        plane_count: 2,
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn new(config: MpvRenderContextConfig) -> Result<Self, PlaybackError> {
-        if config.target_width == 0 || config.target_height == 0 {
-            return Err(PlaybackError::InvalidDimensions {
-                width: config.target_width,
-                height: config.target_height,
-            });
-        }
-        Err(PlaybackError::MpvFeatureDisabled)
     }
 }
 
@@ -678,13 +560,6 @@ impl MpvIpcBackend {
         self.command(
             "subtitle track",
             json!(["set_property", "sid", id.map_or(json!("no"), Value::from)]),
-        )?;
-        Ok(())
-    }
-    pub fn cycle_track(&mut self, audio: bool) -> Result<(), PlaybackError> {
-        self.command(
-            "track switch",
-            json!(["cycle", if audio { "aid" } else { "sid" }]),
         )?;
         Ok(())
     }
