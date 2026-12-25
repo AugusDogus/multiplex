@@ -183,6 +183,12 @@ static MpxStatus parse_header_line(MpxHttpParser *p) {
   p->line_len = 0u;
 
   if (len == 0u) {
+    /* An interim answer (100 Continue, 103 Early Hints): the real one follows.
+     * 101 is final, because the connection stops speaking HTTP. */
+    if (p->status_code >= 100u && p->status_code < 200u &&
+        p->status_code != 101u) {
+      return mpx_http_parser_init(p);
+    }
     p->headers_complete = true;
     /* 1xx, 204, 304 have no response body */
     if ((p->status_code >= 100u && p->status_code < 200u) ||
@@ -224,10 +230,6 @@ static MpxStatus parse_header_line(MpxHttpParser *p) {
     }
   } else if (ascii_ieq_cstr(p->line_buf, name_len, "Content-Type")) {
     copy_slice_trimmed(p->content_type, sizeof(p->content_type), val, val_len);
-  } else if (ascii_ieq_cstr(p->line_buf, name_len, "Location")) {
-    copy_slice_trimmed(p->location, sizeof(p->location), val, val_len);
-  } else if (ascii_ieq_cstr(p->line_buf, name_len, "ETag")) {
-    copy_slice_trimmed(p->etag, sizeof(p->etag), val, val_len);
   } else if (ascii_ieq_cstr(p->line_buf, name_len, "Date")) {
     char date[40];
     copy_slice_trimmed(date, sizeof(date), val, val_len);
@@ -244,8 +246,6 @@ static bool is_tracked_header_name(const char *name, size_t name_len) {
   return ascii_ieq_cstr(name, name_len, "Content-Length") ||
          ascii_ieq_cstr(name, name_len, "Transfer-Encoding") ||
          ascii_ieq_cstr(name, name_len, "Content-Type") ||
-         ascii_ieq_cstr(name, name_len, "Location") ||
-         ascii_ieq_cstr(name, name_len, "ETag") ||
          ascii_ieq_cstr(name, name_len, "Connection");
 }
 
@@ -594,6 +594,22 @@ static bool parse_hex4(const char *p, uint16_t *out) {
   return true;
 }
 
+/* Append one character as UTF-8, whole or not at all, leaving room for the
+ * terminator. */
+static bool put_utf8(char *out, size_t cap, size_t *len, uint32_t cp) {
+  static const unsigned char lead[] = {0, 0, 0xc0, 0xe0, 0xf0};
+  size_t bytes = cp < 128u ? 1u : cp < 2048u ? 2u : cp < 65536u ? 3u : 4u;
+  if (*len + bytes >= cap)
+    return false;
+  for (size_t i = bytes - 1u; i; --i) {
+    out[*len + i] = (char)(0x80u | (cp & 63u));
+    cp >>= 6;
+  }
+  out[*len] = (char)(lead[bytes] | cp);
+  *len += bytes;
+  return true;
+}
+
 static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
   jr_skip_ws(r);
   if (r->p >= r->end || *r->p != '"') {
@@ -649,18 +665,8 @@ static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
         if (!cp)
           return false;
         /* Preserve Unicode when decoding JSON embedded in another string. */
-        size_t bytes = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
-        if (len + bytes < out_cap) {
-          static const unsigned char lead[] = {0, 0, 0xc0, 0xe0, 0xf0};
-          for (size_t i = bytes - 1; i; --i) {
-            out[len + i] = (char)(0x80u | (cp & 63u));
-            cp >>= 6;
-          }
-          out[len] = (char)(lead[bytes] | cp);
-          len += bytes;
-        } else {
+        if (!put_utf8(out, out_cap, &len, cp))
           out_cap = len + 1;
-        }
         continue;
       }
       default:
@@ -1153,6 +1159,32 @@ MpxStatus mpx_xml_next_tag(MpxStrSlice *cursor, const char *tag_name,
   return MPX_ERR_NOT_FOUND;
 }
 
+/* Length of a "&#39;" or "&#x27;" at the start of p, or 0 when it names no
+ * character. */
+static size_t numeric_reference(const char *p, size_t len, uint32_t *cp) {
+  if (len < 4u || p[1] != '#')
+    return 0u;
+  bool hex = p[2] == 'x';
+  uint32_t base = hex ? 16u : 10u, v = 0u;
+  size_t i = hex ? 3u : 2u, first = i;
+  for (; i < len && p[i] != ';'; ++i) {
+    char c = p[i];
+    uint32_t d = c >= '0' && c <= '9'          ? (uint32_t)(c - '0')
+                 : hex && c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a') + 10u
+                 : hex && c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A') + 10u
+                                               : 16u;
+    if (d >= base)
+      return 0u;
+    v = v * base + d;
+    if (v > 0x10ffffu)
+      return 0u;
+  }
+  if (i == len || i == first || v == 0u || (v >= 0xd800u && v <= 0xdfffu))
+    return 0u;
+  *cp = v;
+  return i + 1u;
+}
+
 MpxStatus mpx_xml_find_attr(MpxStrSlice attrs, const char *attr_name, char *out,
                             size_t out_cap) {
   if (attrs.ptr == NULL || attr_name == NULL || out == NULL || out_cap == 0u) {
@@ -1227,6 +1259,14 @@ MpxStatus mpx_xml_find_attr(MpxStrSlice attrs, const char *attr_name, char *out,
           if (rem >= 6u && memcmp(vp, "&apos;", 6) == 0) {
             out[out_len++] = '\'';
             vp += 6;
+            continue;
+          }
+          uint32_t cp = 0u;
+          size_t ref = numeric_reference(vp, rem, &cp);
+          if (ref != 0u) {
+            if (!put_utf8(out, out_cap, &out_len, cp))
+              break;
+            vp += ref;
             continue;
           }
         }

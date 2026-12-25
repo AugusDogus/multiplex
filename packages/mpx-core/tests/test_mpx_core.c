@@ -804,6 +804,25 @@ static void run_http_and_extractors_tests(void) {
              strcmp(token, "tok") == 0,
          "json authToken");
 
+  /* An interim answer comes before the real one, and a long header nobody
+   * reads must not fail the response. */
+  {
+    char raw[900];
+    int n = snprintf(raw, sizeof(raw),
+                     "HTTP/1.1 103 Early Hints\r\nContent-Length: 9\r\n\r\n"
+                     "HTTP/1.1 200 OK\r\nLocation: https://x/%0600d\r\n"
+                     "Content-Length: 2\r\n\r\nhi",
+                     1);
+    size_t used = 0u, got = 0u;
+    EXPECT(mpx_http_parser_init(&p) == MPX_OK, "interim init");
+    EXPECT(mpx_http_parser_feed(&p, (const uint8_t *)raw, (size_t)n, &used,
+                                body, sizeof(body), &got) == MPX_OK &&
+               mpx_http_parser_is_complete(&p) && p.status_code == 200u &&
+               used == (size_t)n && got == 2u && !memcmp(body, "hi", 2),
+           "read the final response after 103 (status=%u body=%zu)",
+           p.status_code, got);
+  }
+
   /* 2. Transfer-Encoding: chunked with extension + trailer */
   const char *raw_chunked =
       "HTTP/1.1 200 OK\r\n"
@@ -845,6 +864,24 @@ static void run_http_and_extractors_tests(void) {
   char title[64];
   uint64_t rkey = 0u;
   EXPECT(mpx_xml_next_tag(&cur, "Video", &attrs) == MPX_OK, "xml video 1");
+  {
+    /* Plex writes an apostrophe as &#39; in /api/users. A name cut to fit
+     * never ends inside a character. */
+    MpxStrSlice names = mpx_slice_from_cstr(
+        "<User title=\"Bo&#39;s &#x26; &#x1F384;\" bad=\"&#0;&#xZ;&#99999999;\"/>");
+    MpxStrSlice user;
+    char name[32];
+    EXPECT(mpx_xml_next_tag(&names, "User", &user) == MPX_OK, "user tag");
+    EXPECT(mpx_xml_find_attr(user, "title", name, sizeof(name)) == MPX_OK &&
+               !strcmp(name, "Bo's & \xF0\x9F\x8E\x84"),
+           "decode numeric references (%s)", name);
+    EXPECT(mpx_xml_find_attr(user, "title", name, 10u) == MPX_OK &&
+               !strcmp(name, "Bo's & "),
+           "never cut a character in half (%s)", name);
+    EXPECT(mpx_xml_find_attr(user, "bad", name, sizeof(name)) == MPX_OK &&
+               !strcmp(name, "&#0;&#xZ;&#99999999;"),
+           "keep a reference that names no character (%s)", name);
+  }
   EXPECT(mpx_xml_find_attr_u64(attrs, "ratingKey", &rkey) == MPX_OK &&
              rkey == 404u,
          "xml ratingKey 1 (skipped comment & CDATA fakes)");

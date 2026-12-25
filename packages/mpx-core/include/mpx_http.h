@@ -14,8 +14,6 @@ extern "C" {
 enum {
   MPX_HTTP_LINE_MAX = 512,
   MPX_HTTP_CONTENT_TYPE_MAX = 64,
-  MPX_HTTP_LOCATION_MAX = 256,
-  MPX_HTTP_ETAG_MAX = 64,
   MPX_JSON_MAX_DEPTH = 16
 };
 
@@ -46,8 +44,6 @@ typedef struct MpxHttpParser {
   uint64_t chunk_remaining;
   uint8_t crlf_stage;
   char content_type[MPX_HTTP_CONTENT_TYPE_MAX];
-  char location[MPX_HTTP_LOCATION_MAX];
-  char etag[MPX_HTTP_ETAG_MAX];
   uint32_t date_unix_s; /* Date header, or 0. */
   char line_buf[MPX_HTTP_LINE_MAX];
   size_t line_len;
