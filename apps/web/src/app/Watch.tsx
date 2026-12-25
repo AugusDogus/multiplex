@@ -389,16 +389,18 @@ function useTrackSettings(args: {
   useEffect(() => {
     const loadedItem = latestItem.current;
     if (loadedKey === undefined || !loadedItem) return;
+    // Also covers a subtitle picked later: one still loading must not land after the player closed.
+    const cancel = () => {
+      request.current++;
+    };
     const selected = Streams.selectedSubtitle(loadedItem);
     const plan = Subtitles.plan(selected);
-    if (plan.kind !== "Client") return;
+    if (plan.kind !== "Client") return cancel;
     const label =
       Streams.choices(Streams.subtitles(loadedItem)).find((c) => c.stream.id === plan.stream.id)
         ?.label ?? Streams.label(plan.stream);
     void showClient(plan, label);
-    return () => {
-      request.current++;
-    };
+    return cancel;
   }, [loadedKey, showClient]);
 
   // Leaving the item or the player makes any switch still in flight stale, and the next item's
