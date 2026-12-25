@@ -70,6 +70,8 @@ public final class AppModel {
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     @ObservationIgnored private var watchlistTask: Task<Void, Never>?
+    /// Counts reloads and Continue Watching refreshes, so one can tell a newer one has started.
+    @ObservationIgnored private var homeLoads = 0
     @ObservationIgnored private let startupError: PlexError?
     #if DEBUG
     @ObservationIgnored private let debugToken: String?
@@ -536,13 +538,17 @@ public final class AppModel {
 
     // MARK: Library
 
-    /// Reloads the current server. Results that arrive after the profile or server changed are
-    /// dropped; the newer load fills them in.
+    /// Reloads the current server, asking for each part at once. Results that arrive after the
+    /// profile or server changed are dropped; the newer load fills them in.
     public func reload() async throws(PlexError) {
         guard let server, let session, let scope = serverScope else { return }
+        homeLoads += 1
+        let load = homeLoads
         async let pins = Self.loadSidebarPins(context, token: session.token)
         async let loadedPlaylists = Self.loadPlaylists(context, server)
         async let loadedHubs = Self.loadHomeHubs(context, server)
+        async let loadedContinueWatching = Self.loadContinueWatching(context, server)
+        async let loadedLiveTV = Self.loadLiveTV(context, server)
         let loadedLibraries = try await LibraryClient.libraries(context, server, keeping: libraries)
         guard serverScope == scope else { return }
         libraries = loadedLibraries
@@ -550,22 +556,30 @@ public final class AppModel {
         applyLoadedSidebarPins(await pins, scope: scope.account)
         applyLoadedPlaylists(await loadedPlaylists, scope: scope)
         applyLoadedHomeHubs(await loadedHubs, scope: scope)
-        await refreshContinueWatching()
+        // Something newer asked since, perhaps after a watched change this answer may be missing.
+        let resuming = await loadedContinueWatching
         guard serverScope == scope else { return }
-        // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
+        if homeLoads == load {
+            applyLoadedContinueWatching(resuming, scope: scope)
+        } else {
+            await refreshContinueWatching()
+        }
+        var liveTV = await loadedLiveTV
+        if homeLoads != load { liveTV = await Self.loadLiveTV(context, server) }
+        guard serverScope == scope else { return }
         dvr = nil
         channels = []
         guide = []
-        do throws(PlexError) {
-            guard let dvr = try await LibraryClient.dvrs(context, server).first else { return }
-            let loadedChannels = try await LibraryClient.channels(context, server, dvr: dvr)
-            guard serverScope == scope else { return }
-            self.dvr = dvr
-            channels = loadedChannels
-        } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
+        switch liveTV {
+        case let .success(loaded):
+            guard let loaded else { return }
+            dvr = loaded.dvr
+            channels = loaded.channels
+        // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
+        case .failure(.httpStatus(_, _, 403)), .failure(.httpStatus(_, _, 404)):
             return
-        } catch {
-            if serverScope == scope { present(error) }
+        case let .failure(error):
+            present(error)
             return
         }
         await refreshGuide()
@@ -589,14 +603,36 @@ public final class AppModel {
 
     public func refreshContinueWatching() async {
         guard let server, let scope = serverScope else { return }
+        homeLoads += 1
+        applyLoadedContinueWatching(await Self.loadContinueWatching(context, server), scope: scope)
+    }
+
+    nonisolated private static func loadContinueWatching(_ context: PlexContext, _ server: VerifiedServer) async -> Result<[MediaItem], PlexError> {
         do throws(PlexError) {
-            let items = try await PlexLibrary.continueWatching(context, server)
-            guard serverScope == scope else { return }
-            continueWatching = items
-        } catch let .httpStatus(_, _, status) where status == 404 {
-            if serverScope == scope { continueWatching = [] }
+            return .success(try await PlexLibrary.continueWatching(context, server))
         } catch {
-            if serverScope == scope { present(error) }
+            return .failure(error)
+        }
+    }
+
+    private func applyLoadedContinueWatching(_ result: Result<[MediaItem], PlexError>, scope: ServerScope) {
+        guard serverScope == scope else { return }
+        switch result {
+        case let .success(items):
+            continueWatching = items
+        case .failure(.httpStatus(_, _, 404)):
+            continueWatching = []
+        case let .failure(error):
+            present(error)
+        }
+    }
+
+    nonisolated private static func loadLiveTV(_ context: PlexContext, _ server: VerifiedServer) async -> Result<(dvr: DVR, channels: [LiveChannel])?, PlexError> {
+        do throws(PlexError) {
+            guard let dvr = try await LibraryClient.dvrs(context, server).first else { return .success(nil) }
+            return .success((dvr, try await LibraryClient.channels(context, server, dvr: dvr)))
+        } catch {
+            return .failure(error)
         }
     }
 
