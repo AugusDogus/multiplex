@@ -46,19 +46,18 @@ SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
 LIBS := $(MBEDTLS_LIBS) $(LIBS)
 endif
 
-HDRS := $(wildcard $(CURDIR)/*.h $(CORE_DIR)/include/*.h) $(CURDIR)/../console_app.h $(CURDIR)/../console_artwork.h
-
-.PHONY: all x run dump clean
+# Always built: a change of endpoints, options or headers has no newer source.
+.PHONY: all x run dump clean $(BUILD_DIR)/multiplex.exe $(BUILD_DIR)/multiplex-x.exe
 
 all: $(BUILD_DIR)/multiplex.exe
 
 x: $(BUILD_DIR)/multiplex-x.exe
 
-$(BUILD_DIR)/multiplex.exe: $(SRCS) $(HDRS)
+$(BUILD_DIR)/multiplex.exe: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
-$(BUILD_DIR)/multiplex-x.exe: $(SRCS) $(HDRS)
+$(BUILD_DIR)/multiplex-x.exe: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -D_XBOX_ONE_X=1 $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 

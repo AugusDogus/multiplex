@@ -45,15 +45,16 @@ endif
 
 OBJS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(basename $(notdir $(SRCS)))))
 
-.PHONY: all clean podman-build
+# Always built: a change of endpoints, options or headers has no newer source.
+.PHONY: all clean podman-build FORCE
 
 all: $(BUILD_DIR)/eboot.bin
 
-$(BUILD_DIR)/%.o: $(CURDIR)/%.c
+$(BUILD_DIR)/%.o: $(CURDIR)/%.c FORCE
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: $(CORE_DIR)/src/%.c
+$(BUILD_DIR)/%.o: $(CORE_DIR)/src/%.c FORCE
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 

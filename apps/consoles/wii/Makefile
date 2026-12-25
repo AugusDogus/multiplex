@@ -56,7 +56,7 @@ all: $(BUILD_DIR)/boot.dol
 
 include $(GX_DIR)/cinema.mk
 
-$(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cinema.h $(wildcard $(CORE_DIR)/include/*.h) Makefile
+$(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cinema.h $(wildcard $(CORE_DIR)/include/*.h) $(ROOT_DIR)/packages/tokens/generated/mpx_tokens.h Makefile
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Recompile the entry point when changing endpoints or trust roots.

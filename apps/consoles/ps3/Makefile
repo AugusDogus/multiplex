@@ -44,7 +44,8 @@ SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
 LIBS += $(MBEDTLS_LIBS)
 endif
 
-.PHONY: all clean podman-build
+# Always built: a change of endpoints, options or headers has no newer source.
+.PHONY: all clean podman-build $(BUILD_DIR)/multiplex.elf
 
 all: $(BUILD_DIR)/multiplex.elf
 
