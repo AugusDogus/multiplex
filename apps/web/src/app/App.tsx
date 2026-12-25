@@ -426,6 +426,8 @@ export function App() {
   const pinEdits = useRef(0);
   /** Rating keys removed from Continue Watching, for the same reason. */
   const removedKeys = useRef(new Set<string>());
+  /** Numbers each refresh, and the newest one shown, so a slow older answer never replaces it. */
+  const refreshes = useRef({ started: 0, shown: 0 });
   const serverLibraries = useServerLibraries(
     signedIn?.client,
     signedIn?.session.token,
@@ -1226,6 +1228,7 @@ export function App() {
   /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
   async function refresh() {
     setProgressRevision((n) => n + 1);
+    const id = ++refreshes.current.started;
     const owner = ownerOf(current);
     const { server } = catalog;
     const result = await runResult(
@@ -1238,11 +1241,12 @@ export function App() {
         { concurrency: 3 },
       ),
     );
-    if (!owns(readyRef.current, owner)) return;
+    if (!owns(readyRef.current, owner) || id < refreshes.current.shown) return;
     if (Result.isFailure(result))
       return setNotice(
         `Could not refresh ${server.name}: ${describe(result.failure)} What you see may be out of date.`,
       );
+    refreshes.current.shown = id;
     const [libraries, continueWatching, hubs] = result.success;
     setScreen((now) =>
       now.kind === "Ready" && owns(now.ready, owner)
