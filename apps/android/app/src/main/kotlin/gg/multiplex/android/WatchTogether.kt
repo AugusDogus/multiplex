@@ -12,6 +12,8 @@ import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
 /** What the room's primary action offers this seat. */
@@ -24,6 +26,9 @@ sealed interface RoomStart {
 
     /** A guest: the host starts the room. */
     data object WaitingForHost : RoomStart
+
+    /** Anyone whose link to the room is closed: nothing else works until it opens again. */
+    data object Reconnect : RoomStart
 }
 
 /** How this device's playback relates to the room right now, in the words the room and player show. */
@@ -59,6 +64,7 @@ object WatchTogether {
      * happen. [everyoneHere] is whether everyone invited is connected.
      */
     fun lobbyHint(start: RoomStart, alone: Boolean, everyoneHere: Boolean, playing: Boolean): String = when {
+        start == RoomStart.Reconnect -> "Lost the connection to the room. Reconnect to sync again."
         playing -> "Playing now. Join to catch up."
         alone -> "Invite a friend to start watching together."
         start == RoomStart.WaitingForHost -> "Waiting for the host to start."
@@ -80,9 +86,32 @@ object WatchTogether {
         snapshot.seats.isNotEmpty() && snapshot.seats.values.all { it.isReady == true }
 
     fun start(snapshot: RoomSnapshot, hostUsername: String?): RoomStart = when {
+        snapshot.link == LinkState.Closed -> RoomStart.Reconnect
         !isHost(snapshot, hostUsername) -> RoomStart.WaitingForHost
         snapshot.link == LinkState.Open && everyoneReady(snapshot) -> RoomStart.Ready
         else -> RoomStart.WaitingForReady
+    }
+
+    /** The least time between two automatic rejoins, so a server that keeps closing is not hammered. */
+    const val REJOIN_SPACING_MS = 30_000L
+
+    /**
+     * Calls [rejoin] when an open link drops, whatever closed it: the watchdog, the server or the
+     * network. A [SyncPlaySession.connect] that never opened reports its own failure. Within
+     * [REJOIN_SPACING_MS] of the last one the lobby's Reconnect is left to the viewer.
+     */
+    suspend fun rejoinDropped(session: SyncPlaySession, nowMs: () -> Long, rejoin: () -> Unit) {
+        var open = false
+        var rejoinedAt: Long? = null
+        session.state.map { it.link }.distinctUntilChanged().collect { link ->
+            val dropped = open && link == LinkState.Closed
+            open = link == LinkState.Open
+            if (!dropped) return@collect
+            val now = nowMs()
+            if (rejoinedAt?.let { now - it < REJOIN_SPACING_MS } == true) return@collect
+            rejoinedAt = now
+            rejoin()
+        }
     }
 
     /** Buffer ahead of the playhead a seat needs before SyncPlay calls it ready. */

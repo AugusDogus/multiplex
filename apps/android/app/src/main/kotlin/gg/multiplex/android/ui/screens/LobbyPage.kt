@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -141,6 +142,7 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
                     OutlinedButton(onClick = { inviting = true }, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Invite Friends" }) { ButtonLabel("Invite", Icons.Default.PersonAdd) }
                     OutlinedButton(onClick = viewModel::leaveRoom, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Leave Room" }) { ButtonLabel("Leave", Icons.AutoMirrored.Filled.Logout) }
                     when {
+                        start == RoomStart.Reconnect -> Button(onClick = viewModel::reconnectRoom, contentPadding = tight) { ButtonLabel("Reconnect", Icons.Default.Refresh) }
                         item == null -> Unit
                         playing -> Button(onClick = openPlayer, contentPadding = tight) { ButtonLabel("Join", Icons.Default.PlayArrow) }
                         // Anyone may open the room's video while it waits, as from any other Plex app.
