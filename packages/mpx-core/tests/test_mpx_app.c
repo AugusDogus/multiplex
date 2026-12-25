@@ -1088,7 +1088,7 @@ typedef struct Server {
   unsigned requests;
   unsigned rows_asked_max;
   const char *tune;    /* Body of a tune's answer. */
-  bool unauthorized, down, together_down;
+  bool unauthorized, down, together_down, resources_down;
   char last[768];
   char log[64][160]; /* METHOD path */
   size_t logged;
@@ -1203,7 +1203,13 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
            "{\"ratingKey\":\"77\",\"type\":\"episode\",\"title\":\"Low Tide\","
            "\"duration\":1440000,\"summary\":\"The harbor empties.\","
            "\"thumb\":\"/still/77\",\"grandparentArt\":\"/art/7\"}]}}";
-  else if (!strncmp(path, "/livetv/dvrs", 12) && strstr(path, "/tune"))
+  else if (strstr(path, "/switch") != NULL)
+    json = "{\"id\":9,\"title\":\"Kid\",\"authToken\":\"kid-token\"}";
+  else if (!strncmp(path, "/api/v2/resources", 17)) {
+    if (server->resources_down)
+      return MPX_ERR_TIMEOUT;
+    json = "[]";
+  } else if (!strncmp(path, "/livetv/dvrs", 12) && strstr(path, "/tune"))
     json = server->tune;
   else if (!strncmp(path, "/livetv/dvrs", 12))
     json = "{\"MediaContainer\":{\"Dvr\":[{\"key\":\"12\",\"epgIdentifier\":"
@@ -1421,6 +1427,30 @@ static void test_loader_search(void) {
   EXPECT(says("Alpha"), "it is asked again when the server is back");
 }
 
+/* Plex switched, but the profile's server could not be asked for. */
+static void test_loader_switch(void) {
+  Server server = {.resources_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  strcpy(client.account_name, "Parent");
+  client.account_id = 7u;
+  app.people_count = 1u;
+  app.people[0] = (MpxPerson){.id = 9u, .key = "u-9", .name = "Kid"};
+  for (int i = 0; i < 2; ++i) {
+    app.message[0] = '\0';
+    app.request = (MpxRequest){.kind = MPX_REQUEST_SWITCH_PROFILE};
+    MpxLoaderEvent event;
+    (void)step(&server, &event);
+    EXPECT(event != MPX_LOADER_TOKEN && !strcmp(client.token, "token") &&
+               !strcmp(client.account_token, "token") &&
+               client.account_id == 7u &&
+               !strcmp(client.account_name, "Parent"),
+           "a switch that fails halfway leaves the old profile signed in");
+    EXPECT(app.message[0] != '\0' && app.home_count > 0u, "and says so");
+    server.resources_down = false; /* Now it has no server at all. */
+  }
+}
+
 static void test_loader_history(void) {
   Server server = {0};
   connect_loader(&server, MPX_TIER_4);
@@ -1470,6 +1500,7 @@ int main(void) {
   test_loader_home();
   test_loader_pages();
   test_loader_search();
+  test_loader_switch();
   test_loader_tune();
   test_loader_history();
   if (g_failures != 0) {

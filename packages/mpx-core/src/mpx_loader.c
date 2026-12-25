@@ -723,6 +723,12 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
                        "on the one you were using.");
     return st;
   }
+  char token[sizeof(c->token)], account[sizeof(c->account_token)];
+  char name[sizeof(c->account_name)];
+  const uint64_t id = c->account_id;
+  memcpy(token, c->token, sizeof(token));
+  memcpy(account, c->account_token, sizeof(account));
+  memcpy(name, c->account_name, sizeof(name));
   MpxStatus st = mpx_plex_switch_profile(c, person.key, app->request.pin);
   if (st != MPX_OK) {
     const bool wrong = c->last_status == 401 || c->last_status == 403;
@@ -735,7 +741,22 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   }
   /* The same server if this profile may use it, else its own. */
   st = rediscover(ld, c, app, here, event);
-  return st == MPX_ERR_NOT_FOUND ? rediscover(ld, c, app, "", event) : st;
+  if (st == MPX_ERR_NOT_FOUND)
+    st = rediscover(ld, c, app, "", event);
+  if (st != MPX_OK) {
+    /* Everything on screen is still the old profile's, so its sign-in stays. */
+    memcpy(c->token, token, sizeof(token));
+    memcpy(c->account_token, account, sizeof(account));
+    memcpy(c->account_name, name, sizeof(name));
+    c->account_id = id;
+    app->panel_pin[0] = '\0';
+    mpx_app_say(app, st == MPX_ERR_NOT_FOUND
+                         ? "That profile has no server that is reachable from "
+                           "here. You are still signed in as before."
+                         : "Plex did not say which server that profile uses. "
+                           "You are still signed in as before; try again.");
+  }
+  return MPX_OK;
 }
 
 static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
