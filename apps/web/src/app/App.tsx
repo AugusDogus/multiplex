@@ -1777,7 +1777,8 @@ const roomRefreshMs = 10_000;
 
 /**
  * Read the account's rooms now and then again while the tab is showing: friends open and close them,
- * and Plex sends nothing to say so. Returns the way to stop.
+ * and Plex sends nothing to say so. `onResult` hears about changes and failures only. Returns the
+ * way to stop.
  */
 function watchRooms(
   client: WebClient,
@@ -1785,9 +1786,15 @@ function watchRooms(
   onResult: (result: Result.Result<readonly RoomData[], { readonly message: string }>) => void,
 ): () => void {
   let stopped = false;
+  let shown: string | undefined;
   const read = () =>
     void runResult(client.rooms.list(session)).then((result) => {
-      if (!stopped) onResult(result);
+      if (stopped) return;
+      // The same rooms again are not news: the page around them would redraw for nothing.
+      const rooms = Result.isSuccess(result) ? JSON.stringify(result.success) : undefined;
+      if (rooms !== undefined && rooms === shown) return;
+      shown = rooms;
+      onResult(result);
     });
   const readIfShowing = () => {
     if (document.visibilityState === "visible") read();

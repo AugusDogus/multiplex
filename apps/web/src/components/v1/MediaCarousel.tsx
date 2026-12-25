@@ -1,5 +1,13 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Children, isValidElement, type ReactNode, type UIEvent, useRef, useState } from "react";
+import {
+  Children,
+  isValidElement,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 
@@ -32,12 +40,8 @@ export function MediaCarousel({
     const element = scrollRef.current;
     if (!element) return;
     const next = getScrollButtonState(element);
-    setCanGoToPrev((current) => (current === next.canGoToPrev ? current : next.canGoToPrev));
-    setCanGoToNext((current) => (current === next.canGoToNext ? current : next.canGoToNext));
-  }
-
-  function handleScroll(_event: UIEvent<HTMLDivElement>) {
-    updateScrollButtons();
+    setCanGoToPrev(next.canGoToPrev);
+    setCanGoToNext(next.canGoToNext);
   }
 
   function scrollByPage(direction: -1 | 1) {
@@ -47,7 +51,18 @@ export function MediaCarousel({
     element.scrollBy({ left: direction * distance, behavior: "smooth" });
   }
 
-  const slides = Children.toArray(children);
+  // Same children, same slides: showing or hiding the scroll buttons redraws no cards.
+  const slides = useMemo(() => Children.toArray(children), [children]);
+
+  // Slides have fixed widths, so only their number and the row's own width change what fits. The
+  // observer reports after layout (first on observing), so measuring here never forces one.
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(updateScrollButtons);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [slides.length]);
 
   return (
     <section className={cn("flex flex-col gap-y-4", className)}>
@@ -83,16 +98,8 @@ export function MediaCarousel({
         </div>
       ) : null}
       <div
-        ref={(node) => {
-          scrollRef.current = node;
-          if (node) {
-            const next = getScrollButtonState(node);
-            setCanGoToPrev(next.canGoToPrev);
-            setCanGoToNext(next.canGoToNext);
-          }
-        }}
-        onScroll={handleScroll}
-        onLoadCapture={updateScrollButtons}
+        ref={scrollRef}
+        onScroll={updateScrollButtons}
         className={cn(
           "scrollbar-hide flex w-full max-w-full overflow-x-auto overscroll-x-contain px-4 pb-4 [-webkit-overflow-scrolling:touch] md:px-8",
           gapClassName,
