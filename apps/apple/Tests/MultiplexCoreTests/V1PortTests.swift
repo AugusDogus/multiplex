@@ -290,7 +290,9 @@ struct LibraryBrowseTests {
         #expect(sent["sort"] == "addedAt:desc" && sent["type"] == "1" && sent["X-Plex-Container-Start"] == "0")
     }
 
-    @Test func openingPrefersTheLastLibraryThenPinsThenTheActiveServer() throws {
+    /// Opening a library on another server makes that server current, which stops playback and leaves
+    /// the room, so the current server's own libraries always come first.
+    @Test func openingStaysOnTheActiveServerThenPrefersTheLastLibraryThenPins() throws {
         func section(_ key: String) throws -> LibrarySection {
             try JSONDecoder().decode(LibrarySection.self, from: Data(#"{"key":"\#(key)","type":"movie","title":"L\#(key)"}"#.utf8))
         }
@@ -302,14 +304,31 @@ struct LibraryBrowseTests {
         func open(_ last: LibraryRef?, pins: [PinnedSource] = [], active: String? = "machine-1") -> LibraryRef? {
             LibraryRef.opening(last: last, pins: pins, servers: servers, activeServer: active)
         }
-        #expect(open(.section(server: "machine-2", key: "7"), pins: [pin]) == .section(server: "machine-2", key: "7"))
+        let elsewhere = LibraryRef.section(server: "machine-2", key: "7")
+        #expect(open(elsewhere) == .section(server: "machine-1", key: "1"))
+        #expect(open(nil, pins: [pin]) == .section(server: "machine-1", key: "1"))
+        #expect(open(elsewhere, pins: [pin], active: "machine-2") == elsewhere)
         #expect(open(.liveTV(server: "machine-1")) == .liveTV(server: "machine-1"))
-        #expect(open(gone, pins: [pin]) == .section(server: "machine-2", key: "8"))
+        #expect(open(.downloads) == .downloads)
+        #expect(open(gone, pins: [pin], active: "machine-2") == .section(server: "machine-2", key: "8"))
         #expect(open(gone) == .section(server: "machine-1", key: "1"))
         #expect(open(nil, active: "machine-2") == .section(server: "machine-2", key: "7"))
         #expect(LibraryRef.opening(last: nil, pins: [], servers: [ServerLibraries(server: archive, load: .failed)], activeServer: nil) == nil)
         let saved = try JSONEncoder().encode(LibraryRef.section(server: "a", key: "1"))
         #expect(try JSONDecoder().decode(LibraryRef.self, from: saved) == .section(server: "a", key: "1"))
+    }
+
+    @Test func openingLeavesAServerWithoutLibrariesOnlyWhenNothingUsesIt() throws {
+        let section = try JSONDecoder().decode(LibrarySection.self, from: Data(#"{"key":"7","type":"movie","title":"L7"}"#.utf8))
+        let other = ServerLibraries(server: archive, load: .loaded(sections: [section], hasLiveTV: false))
+        let there = LibraryRef.section(server: "machine-2", key: "7")
+        func open(_ load: ServerLibraries.Load, isInUse: Bool = false) -> LibraryRef? {
+            LibraryRef.opening(last: there, pins: [], servers: [ServerLibraries(server: Fixtures.server, load: load), other], activeServer: "machine-1", isInUse: isInUse)
+        }
+        #expect(open(.loading) == nil)
+        #expect(open(.failed) == there)
+        #expect(open(.failed, isInUse: true) == nil)
+        #expect(open(.loaded(sections: [], hasLiveTV: false), isInUse: true) == nil)
     }
 
     @Test func shareLinksPointAtTheItemInPlex() throws {

@@ -456,15 +456,20 @@ public final class AppModel {
             ?? (machine == server?.machineIdentifier ? libraries.first { $0.section.key == key }?.section : nil)
     }
 
-    /// The library the Library tab shows: the last one used, else the first pinned one.
+    /// The library the Library tab shows: the last one used on the current server, else its first
+    /// pinned one.
     var currentLibrary: LibraryRef? {
         LibraryRef.opening(
             last: lastLibrary,
             pins: pinnedSources,
             servers: serverLibraries,
-            activeServer: server?.machineIdentifier
+            activeServer: server?.machineIdentifier,
+            isInUse: isServerInUse
         )
     }
+
+    /// Whether leaving the current server would stop playback or leave a room.
+    var isServerInUse: Bool { room.isActive || player.current != nil }
 
     private var lastLibrary: LibraryRef? = UserDefaults.standard.data(forKey: AppModel.lastLibraryDefaultsKey)
         .flatMap { try? JSONDecoder().decode(LibraryRef.self, from: $0) }

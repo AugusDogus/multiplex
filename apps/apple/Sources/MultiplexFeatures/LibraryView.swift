@@ -17,7 +17,7 @@ struct LibraryView: View {
                     .safeAreaInset(edge: .top, spacing: 0) { LibraryHeader(title: "Downloads", subtitle: "On this device") }
             } else if let ref, let server = app.servers.first(where: { $0.machineIdentifier == ref.server }) {
                 if server.machineIdentifier != app.server?.machineIdentifier {
-                    // Its server is not the current one yet (a library remembered from last time).
+                    // The current server has no libraries, so another one's open instead.
                     SkeletonGrid().task { app.openLibrary(ref) }
                 } else if case .liveTV = ref {
                     LiveTVView(embedded: true)
@@ -38,6 +38,11 @@ struct LibraryView: View {
     @ViewBuilder private var noLibraries: some View {
         if app.serverLibraries.contains(where: { $0.load == .loading }) {
             SkeletonGrid().padding(.top, theme.gap)
+        } else if app.isServerInUse, let server = app.server {
+            Text("No libraries could be listed on \(server.name). Stop what is playing, or leave the room, to browse your other servers.")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .padding(theme.edgeInset)
         } else {
             Text("No libraries on your Plex servers yet. Add one in Plex and it shows up here.")
                 .font(theme.font(.caption))

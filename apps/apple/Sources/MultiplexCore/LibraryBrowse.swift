@@ -301,19 +301,29 @@ public struct ServerLibraries: Sendable, Equatable, Identifiable {
 }
 
 extension LibraryRef {
-    /// The library to open: the last one used while it still exists, then the first pinned one,
-    /// then the first on the active server, then any other.
+    /// The library to open: the last one used while it still exists, then the first pinned one, then
+    /// the first. The active server's come before any other's, because opening one elsewhere stops
+    /// playback and leaves the room. `nil` while the active server's are still loading, and when it
+    /// has none but `isInUse` by a room or the player.
     public static func opening(
         last: LibraryRef?,
         pins: [PinnedSource],
         servers: [ServerLibraries],
-        activeServer: String?
+        activeServer: String?,
+        isInUse: Bool = false
     ) -> LibraryRef? {
-        if let last, last == .downloads || servers.contains(where: { $0.contains(last) }) { return last }
+        if last == .downloads { return last }
+        let active = servers.filter { $0.id == activeServer }
+        if let here = preferred(last: last, pins: pins, in: active) { return here }
+        if isInUse || active.contains(where: { $0.load == .loading }) { return nil }
+        return preferred(last: last, pins: pins, in: servers)
+    }
+
+    private static func preferred(last: LibraryRef?, pins: [PinnedSource], in servers: [ServerLibraries]) -> LibraryRef? {
+        if let last, servers.contains(where: { $0.contains(last) }) { return last }
         let pinned = pins.lazy.compactMap(LibraryRef.init(pin:)).first { ref in servers.contains { $0.contains(ref) } }
         if let pinned { return pinned }
-        let ordered = servers.filter { $0.id == activeServer } + servers.filter { $0.id != activeServer }
-        for libraries in ordered {
+        for libraries in servers {
             if let section = libraries.sections.first { return .section(server: libraries.id, key: section.key) }
             if libraries.hasLiveTV { return .liveTV(server: libraries.id) }
         }
