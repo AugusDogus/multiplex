@@ -207,7 +207,10 @@ export function Home(props: HomeProps) {
             rooms={rooms}
             thumbOf={(room) => {
               const parsed = room.sourceUri ? Together.parseSourceUri(room.sourceUri) : undefined;
-              return parsed ? itemByKey.get(parsed.key)?.thumb : undefined;
+              // Keys repeat across servers, so another server's room never borrows a poster here.
+              return parsed?.machineIdentifier === catalog.server.machineIdentifier
+                ? itemByKey.get(parsed.key)?.thumb
+                : undefined;
             }}
             onOpenRoom={props.onOpenRoom}
           />
