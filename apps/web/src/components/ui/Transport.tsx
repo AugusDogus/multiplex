@@ -98,11 +98,12 @@ export const UpNext = {
       (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
   /**
    * Whether the autoplay countdown runs: only for prompts that autoplay, and only once the
-   * credits marker is reached or the media has ended, so no episode is cut short.
+   * credits marker is reached or the media has ended, so no episode is cut short. Pausing the
+   * credits holds it.
    */
-  countdownDue: (prompt: UpNextPrompt, currentSeconds: number, ended: boolean) =>
+  countdownDue: (prompt: UpNextPrompt, currentSeconds: number, ended: boolean, paused = false) =>
     prompt.autoplaySeconds !== undefined &&
-    (ended || (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
+    (ended || (!paused && prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
 } as const;
 
 /** A client-rendered WebVTT subtitle (zero transcode), shown as the video's native `<track>`. */
@@ -533,7 +534,7 @@ export function Transport(props: TransportProps) {
     upNext !== undefined &&
     upNextShown &&
     autoplaySeconds !== undefined &&
-    UpNext.countdownDue(upNext, time.current, ended);
+    UpNext.countdownDue(upNext, time.current, ended, time.paused);
   const playNext = useRef(upNext?.onPlay);
   playNext.current = upNext?.onPlay;
   useEffect(() => {
