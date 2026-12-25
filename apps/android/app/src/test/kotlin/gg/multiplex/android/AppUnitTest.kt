@@ -22,6 +22,7 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.net.Endpoints
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
@@ -78,6 +79,14 @@ class AppUnitTest {
     fun `credentials are scoped per environment`() {
         assertEquals("plexToken:live", CredentialStore.tokenKey(Endpoints.Live))
         assertEquals("plexToken:emulator:http://10.0.2.2:32401", CredentialStore.tokenKey(Endpoints.Emulator("http://10.0.2.2:32401/")))
+    }
+
+    @Test
+    fun `only a refused token asks for a new sign-in, so an outage at Plex still offers Retry and downloads`() {
+        fun http(status: Int) = PlexError.Http("Load Plex account", "https://plex.tv/api/v2/user", status, "HTTP $status")
+        assertEquals(Retry.SignIn, Retry.afterSignIn(http(401)))
+        listOf(429, 500, 503).forEach { assertEquals("HTTP $it", Retry.Connect, Retry.afterSignIn(http(it))) }
+        assertEquals(Retry.Connect, Retry.afterSignIn(PlexError.Network("Load Plex account", "https://plex.tv/api/v2/user", "unreachable")))
     }
 
     @Test

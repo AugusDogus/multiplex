@@ -121,7 +121,15 @@ sealed interface SignInStep {
     data class Code(val code: String, val linkUrl: String) : SignInStep
 }
 
-enum class Retry { SignIn, Connect }
+enum class Retry {
+    SignIn,
+    Connect;
+
+    companion object {
+        /** Only plex.tv refusing the token itself means the saved sign-in is dead. In an outage it still works. */
+        fun afterSignIn(error: PlexError): Retry = if (error is PlexError.Http && error.status == 401) SignIn else Connect
+    }
+}
 
 sealed interface Phase {
     data object Starting : Phase
@@ -462,7 +470,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         connectJob = viewModelScope.launch {
             _phase.value = Phase.Connecting("Signing in to Plex")
             val session = when (val signedIn = graph.auth.signIn(token)) {
-                is PlexResult.Err -> return@launch fail(signedIn.error, if (signedIn.error is PlexError.Http) Retry.SignIn else Retry.Connect)
+                is PlexResult.Err -> return@launch fail(signedIn.error, Retry.afterSignIn(signedIn.error))
                 is PlexResult.Ok -> signedIn.value
             }
             graph.credentials.saveIdentity(token, session.user.uuid)
