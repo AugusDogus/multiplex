@@ -84,12 +84,16 @@ export function rowFilter(q: URLSearchParams) {
   const year = q.get("year");
   const contentRating = q.get("contentRating");
   const unwatched = q.get("unwatched") === "1" || q.get("unwatchedLeaves") === "1";
-  return (entry: Entry & { readonly viewCount?: number }) =>
+  type Watched = { viewCount?: number; leafCount?: number; viewedLeafCount?: number };
+  /** A show or season is watched through its episodes; it carries no view count of its own. */
+  const watched = ({ viewCount = 0, leafCount, viewedLeafCount = 0 }: Watched) =>
+    leafCount === undefined ? viewCount > 0 : viewedLeafCount >= leafCount;
+  return (entry: Entry & Readonly<Watched>) =>
     (type === undefined || entry.type === type) &&
     (genre === null || genresOf(entry).some((g) => String(g.id) === genre)) &&
     (year === null || String(entry.year) === year) &&
     (contentRating === null || contentRatingOf(entry) === contentRating) &&
-    (!unwatched || !entry.viewCount);
+    (!unwatched || !watched(entry));
 }
 
 const sorts = [

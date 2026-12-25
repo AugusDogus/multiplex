@@ -167,6 +167,7 @@ function page(
       year?: number;
       rating?: number;
       duration?: number;
+      originallyAvailableAt?: string;
     }
   >,
   extra: object = {},
@@ -188,6 +189,8 @@ function page(
         case "title":
         case "titleSort":
           return sign * a.title.localeCompare(b.title);
+        case "originallyAvailableAt":
+          return sign * (a[field] ?? "").localeCompare(b[field] ?? "");
         case "year":
         case "rating":
         case "duration":
