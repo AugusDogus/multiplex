@@ -51,9 +51,10 @@ $(BUILD_DIR)/multiplex.elf32: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-libxenon $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-libxenon make -C apps/consoles/xbox360
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-libxenon make -C apps/consoles/xbox360 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

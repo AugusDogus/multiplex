@@ -63,9 +63,10 @@ $(BUILD_DIR)/multiplex.elf: $(OBJS)
 $(BUILD_DIR)/eboot.bin: $(BUILD_DIR)/multiplex.elf
 	$(OO_PS4_TOOLCHAIN)/bin/linux/create-fself -in=$< -out=$(BUILD_DIR)/eboot.oelf --eboot=$@ --paid 0x3800000000000011
 
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-openorbis $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-openorbis make -C apps/consoles/ps4
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-openorbis make -C apps/consoles/ps4 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

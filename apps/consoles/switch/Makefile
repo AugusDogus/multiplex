@@ -73,9 +73,10 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS) $(TLS_OBJ) $(CURDIR)/switch_hal.h $(CURDIR)/
 $(BUILD_DIR)/multiplex.nro: $(BUILD_DIR)/multiplex.elf
 	$(ELF2NRO) $< $@
 
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS ENABLE_CODECS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-devkita64 $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkita64 make -C apps/consoles/switch
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkita64 make -C apps/consoles/switch $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -65,9 +65,10 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS) $(CURDIR)/ps2_hal.h
 	@mkdir -p $(BUILD_DIR)
 	$(EE_CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-ps2dev $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps2dev make -C apps/consoles/ps2
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps2dev make -C apps/consoles/ps2 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

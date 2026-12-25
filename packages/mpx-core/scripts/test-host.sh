@@ -177,3 +177,5 @@ $CC $CFLAGS -fsanitize=address,undefined -DMPX_HOST_CONTRACT_CHECK \
   -o "$BUILD_DIR/test_console_hals"
 
 "$BUILD_DIR/test_console_hals"
+
+sh "$CONSOLES_DIR/scripts/test-scripts.sh"

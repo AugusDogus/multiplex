@@ -56,6 +56,7 @@ all:
 	@exit 1
 endif
 
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-nxdk $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-nxdk make -C apps/consoles/xbox
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-nxdk make -C apps/consoles/xbox $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
