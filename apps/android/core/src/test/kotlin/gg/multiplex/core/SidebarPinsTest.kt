@@ -121,10 +121,9 @@ class SidebarPinsTest {
             plex.enqueue(json(userBody(experience)))
             val pins = ok(client(plex).read(session))
             assertEquals(listOf("Anime", "Movies", "TV Shows"), pins.pinned.map { it.title })
-            assertEquals(listOf("tv", "movies", "tv"), pins.pinned.map { it.sourceType })
+            assertEquals(listOf("tv", "movies", "tv"), pins.pinned.map { it.raw["sourceType"]?.jsonPrimitive?.content })
             assertEquals(PinnedSource.Identity("machine-den", PinnedSource.LIBRARY_PROVIDER, "7"), pins.pinned.first().identity)
             assertEquals(JsonPrimitive("kept"), pins.pinned.first().raw["futureField"])
-            assertEquals(1, pins.indexOf(PinnedSource.Identity("machine-den", PinnedSource.LIBRARY_PROVIDER, "1")))
 
             val request = plex.takeRequest()
             assertEquals("GET", request.method)
@@ -253,8 +252,6 @@ class SidebarPinsTest {
         expected.forEach { (sectionType, sourceType) ->
             val source = PinnedSource.of(den, Section("4", sectionType, "Library"))
             val key = "source--$sourceType--machine-den--com.plexapp.plugins.library--4"
-            assertEquals(sourceType, source.sourceType)
-            assertEquals(key, source.key)
             assertEquals(JsonPrimitive(sourceType), source.raw["sourceType"])
             assertEquals(JsonPrimitive(key), source.raw["key"])
         }

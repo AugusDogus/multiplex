@@ -60,7 +60,7 @@ data class Resource(
 enum class SchemePolicy { HttpsOnly, AllowExplicitLanHttp }
 
 sealed interface Candidate {
-    data class Try(val connection: Connection, val priorityTier: Int) : Candidate
+    data class Try(val connection: Connection) : Candidate
     data class Refused(val uri: String, val reason: String) : Candidate
 }
 
@@ -116,14 +116,11 @@ object ConnectionRanking {
                             (connection.local && !connection.relay && connection.isHttp)
                 }
                 if (eligible) {
-                    Candidate.Try(connection, priorityTier(connection))
+                    Candidate.Try(connection)
                 } else {
                     Candidate.Refused(connection.uri, "refused: plain HTTP is not allowed under $policy")
                 }
             }
-
-    /** Verifies an observed `/identity` against the expected machine ID. */
-    fun verify(expected: String, observed: String): Boolean = expected == observed
 
     /**
      * The server to use now, or null to keep waiting. [outcomes] are the probes of [ordered], null
@@ -144,7 +141,7 @@ object ConnectionRanking {
 
     /** A refused candidate is never probed, so it settles at once and its tier never matters. */
     private fun tierOf(candidate: Candidate): Int = when (candidate) {
-        is Candidate.Try -> candidate.priorityTier
+        is Candidate.Try -> priorityTier(candidate.connection)
         is Candidate.Refused -> Int.MAX_VALUE
     }
 }
@@ -218,24 +215,12 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
             is PlexResult.Err -> return failed(connection.uri, "unreachable: ${identity.error.message}", identity.error.message)
             is PlexResult.Ok -> identity.value.container.machineIdentifier
         }
-        if (!ConnectionRanking.verify(resource.clientIdentifier, observed)) {
+        if (observed != resource.clientIdentifier) {
             return failed(connection.uri, "machine ID mismatch: expected ${resource.clientIdentifier}, got $observed")
         }
         return PlexResult.ok(
             VerifiedServer(resource.name, resource.clientIdentifier, connection.uri, accessToken, connection.local, connection.relay, resource.owned),
         )
-    }
-
-    /** The first advertised media server that verifies, trying each server in order. */
-    suspend fun firstServer(token: String): PlexResult<VerifiedServer> = resources(token).flatMap { servers ->
-        val failures = mutableListOf<PlexError.ServerUnreachable>()
-        for (server in servers) {
-            when (val connected = connect(server, token)) {
-                is PlexResult.Ok -> return@flatMap connected
-                is PlexResult.Err -> (connected.error as? PlexError.ServerUnreachable)?.let(failures::add) ?: return@flatMap connected
-            }
-        }
-        PlexResult.err(noneVerified(failures))
     }
 
     /**

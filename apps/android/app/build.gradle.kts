@@ -96,11 +96,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.tv.material)
     implementation(libs.compose.material.icons.extended)
-    implementation(libs.compose.ui.tooling.preview)
-    debugImplementation(libs.compose.ui.tooling)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.media3.exoplayer)
@@ -110,7 +107,6 @@ dependencies {
 
     implementation(libs.haze)
     implementation(libs.haze.blur)
-    implementation(libs.haze.blur.materials)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

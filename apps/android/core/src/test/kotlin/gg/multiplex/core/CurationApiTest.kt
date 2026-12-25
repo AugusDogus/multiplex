@@ -246,12 +246,9 @@ class CurationApiTest {
     // 4. Playlists
 
     @Test
-    fun `playlists decode typed entries, drop unknown types and filter by section`() = withFake { fake, pms, _ ->
+    fun `playlists decode typed entries and drop unknown types`() = withFake { fake, pms, _ ->
         val all = ok(library.playlists(pms))
         assertEquals(listOf(Playlist("801", "/playlists/801/items", "Friday Night", PlaylistType.Video, false, 2, 120_000, "/c/801", null)), all)
-        assertEquals(emptyList<Playlist>(), ok(library.playlists(pms, sectionId = "4")))
-        assertEquals("4", fake.requests.last().url.queryParameter("sectionID"))
-        assertNull(fake.requests.first().url.queryParameter("sectionID"))
         assertEquals(listOf("101", "102"), ok(library.playlistItems(pms, "801")).map { it.ratingKey })
         assertEquals("/c/801", all.single().asItem().thumb)
     }

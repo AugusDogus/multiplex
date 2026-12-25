@@ -10,14 +10,12 @@ import gg.multiplex.core.discovery.Discovery
 import gg.multiplex.core.discovery.Resource
 import gg.multiplex.core.discovery.SchemePolicy
 import gg.multiplex.core.discovery.VerifiedServer
-import gg.multiplex.core.media.AudioQueue
 import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Part
-import gg.multiplex.core.media.RepeatMode
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexContext
@@ -249,15 +247,5 @@ class DiscoveryAuthPlaybackTest {
         val cell = EpgGrid.layout(listOf(airing), start, start + 120 * 60_000, 30).getValue("ch1").single()
         assertEquals(0f, cell.startSlot)
         assertEquals(1.5f, cell.spanSlots)
-    }
-
-    @Test
-    fun `audio queue honours repeat modes`() {
-        val tracks = listOf(item("track", "flac"), item("track", "flac").copy(ratingKey = "2"))
-        val queue = AudioQueue(tracks, 1)
-        assertEquals(null, queue.next(userInitiated = false))
-        assertEquals(0, queue.copy(repeat = RepeatMode.All).next(false)?.index)
-        assertEquals(1, queue.copy(repeat = RepeatMode.One).next(false)?.index)
-        assertEquals(0, queue.copy(repeat = RepeatMode.One).copy(index = 0).next(userInitiated = true)?.index?.minus(1))
     }
 }

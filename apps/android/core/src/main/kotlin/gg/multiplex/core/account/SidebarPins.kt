@@ -18,7 +18,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -30,11 +29,7 @@ import java.util.UUID
  */
 data class PinnedSource(
     val identity: Identity,
-    val key: String?,
-    val sourceType: String?,
     val title: String?,
-    val serverFriendlyName: String?,
-    val isFullOwnedServer: Boolean?,
     val raw: JsonObject,
 ) {
     /** How Plex tells pins apart: the server, the provider on it, and the directory in that provider. */
@@ -59,7 +54,7 @@ data class PinnedSource(
                 put("serverFriendlyName", server.name)
                 put("isFullOwnedServer", server.owned)
             }
-            return PinnedSource(identity, key, sourceType, section.title, server.name, server.owned, raw)
+            return PinnedSource(identity, section.title, raw)
         }
 
         /** Plex Web's `sourceType` for a library section `type`; types it does not rename pass through. */
@@ -78,15 +73,7 @@ data class PinnedSource(
                 raw.text("providerIdentifier") ?: return null,
                 raw.text("directoryID") ?: return null,
             )
-            return PinnedSource(
-                identity,
-                key = raw.text("key"),
-                sourceType = raw.text("sourceType"),
-                title = raw.text("title"),
-                serverFriendlyName = raw.text("serverFriendlyName"),
-                isFullOwnedServer = (raw["isFullOwnedServer"] as? JsonPrimitive)?.booleanOrNull,
-                raw = raw,
-            )
+            return PinnedSource(identity, title = raw.text("title"), raw = raw)
         }
 
         /** A string or number primitive's text; Plex has sent `directoryID` as both. */
@@ -109,9 +96,6 @@ data class SidebarPins private constructor(val experience: JsonObject) {
     val pinned: List<PinnedSource> = entries.mapNotNull(PinnedSource::parse)
 
     fun isPinned(identity: PinnedSource.Identity): Boolean = pinned.any { it.identity == identity }
-
-    /** Position of [identity] among [pinned], or null when it is not pinned. */
-    fun indexOf(identity: PinnedSource.Identity): Int? = pinned.indexOfFirst { it.identity == identity }.takeIf { it >= 0 }
 
     /** Appends [source] when it is not pinned yet; otherwise unchanged. */
     fun pin(source: PinnedSource): SidebarPins = if (isPinned(source.identity)) this else withEntries(entries + source.raw)

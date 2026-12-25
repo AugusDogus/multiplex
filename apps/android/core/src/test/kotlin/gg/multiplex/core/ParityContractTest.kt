@@ -135,7 +135,6 @@ class ParityContractTest {
         assertEquals(PlexResult.ok(Unit), connecting.await())
         assertEquals(LinkState.Open, peer.session.state.value.link)
         peer.session.setReady(true)
-        peer.session.refreshSeats()
         peer.session.seek(30_000)
         peer.session.setPaused(false, 30_000)
         peer.session.setPaused(true, 45_000)

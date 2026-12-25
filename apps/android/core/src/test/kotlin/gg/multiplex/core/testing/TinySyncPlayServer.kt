@@ -13,7 +13,6 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * A raw-socket WebSocket server for SyncPlay integration tests. It completes the real RFC 6455
@@ -48,7 +47,6 @@ class TinySyncPlayServer(private val behaviour: (index: Int, Connection) -> Unit
 
     class Connection(private val socket: Socket) {
         private val output: OutputStream = socket.getOutputStream()
-        private val inbox = java.util.concurrent.LinkedBlockingQueue<String>()
 
         /** Every text frame the client sent, in order. */
         val received = CopyOnWriteArrayList<String>()
@@ -79,9 +77,6 @@ class TinySyncPlayServer(private val behaviour: (index: Int, Connection) -> Unit
             output.flush()
         }
 
-        /** The next text frame, or null after [timeoutMs]. */
-        fun next(timeoutMs: Long = 5_000): String? = inbox.poll(timeoutMs, TimeUnit.MILLISECONDS)
-
         internal fun serve(configure: () -> Unit) {
             try {
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
@@ -102,7 +97,6 @@ class TinySyncPlayServer(private val behaviour: (index: Int, Connection) -> Unit
                         0x1 -> {
                             val text = String(payload, Charsets.UTF_8)
                             received += text
-                            inbox += text
                             onText(text)
                         }
                         0x8 -> break
