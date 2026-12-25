@@ -7,7 +7,8 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -145,9 +146,13 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
                 }
             }
         }
-        items(home.hubs, key = { it.hubIdentifier ?: it.title }) { hub -> HubShelf(hub, viewModel) }
+        hubShelves(home.hubs) { HubShelf(it, viewModel) }
     }
 }
+
+/** [hubs] as rows of this list. A server can send the same identifier twice, and a row's key must be its own. */
+internal fun LazyListScope.hubShelves(hubs: List<Hub>, shelf: @Composable (Hub) -> Unit) =
+    itemsIndexed(hubs, key = { index, hub -> "${hub.hubIdentifier ?: hub.title}#$index" }) { _, hub -> shelf(hub) }
 
 /** A server row under its Plex title, which opens the full grid when there is more to see. */
 @Composable

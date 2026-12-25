@@ -22,7 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import gg.multiplex.android.ui.theme.Multiplex
 
-/** Titled horizontal row of tiles; the gutter matches the tier's poster gap token. */
+/** Titled horizontal row of tiles; the gutter matches the tier's poster gap token. A server can list an item twice, and Compose stops the app over a repeated [key]. */
 @Composable
 fun <T> MultiplexShelf(
     title: String,
@@ -67,7 +67,7 @@ fun <T> MultiplexShelf(
             contentPadding = PaddingValues(horizontal = spacing.gutter, vertical = spacing.quarter),
             horizontalArrangement = Arrangement.spacedBy(spacing.half),
         ) {
-            items(items, key = key) { tile(it) }
+            items(items.distinctBy(key), key = key) { tile(it) }
         }
     }
 }

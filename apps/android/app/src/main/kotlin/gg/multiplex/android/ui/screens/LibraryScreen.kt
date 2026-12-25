@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -182,7 +181,7 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
             Message("Nothing to recommend in ${browser.section.title} yet.")
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding(horizontal = 0.dp), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter + Multiplex.spacing.half)) {
-                items(h.value, key = { it.hubIdentifier ?: it.title }) { hub -> HubShelf(hub, viewModel) }
+                hubShelves(h.value) { HubShelf(it, viewModel) }
             }
         }
     }
