@@ -354,11 +354,9 @@ public final class PlayerModel {
         activeDownloadKey = resolvedDownloadKey
         let targetServer = targetServer(for: resolvedDownloadKey)
 
-        // Offline downloaded file takes priority when no server transcode/burn-in is required,
-        // and always works without network connectivity or when playing a download from another server.
-        let allowLocalFile = (targetServer == nil)
-            || (!isBurningSubtitles && subtitleDeliveryMode == nil && !forceHLSAudioRemux && !quality.forceTranscode)
-        if allowLocalFile,
+        // A downloaded title starts from its file, and moves to the server only for a track or quality
+        // the viewer picks while it plays.
+        if trackSession.playsDownloadedFile(isReload: preserveTrackSelection, hasServer: targetServer != nil),
            let key = resolvedDownloadKey,
            let localURL = downloads?.localFileURL(for: key) {
             let mediaKind: PlaybackMedia = item.playable == .audio ? .audio : .video

@@ -84,6 +84,8 @@ public final class PlayerTrackSession: Sendable {
 
     public private(set) var quality: PlaybackQuality
     public private(set) var loadedQuality: PlaybackQuality
+    /// The quality picked for streams, set aside while a downloaded file plays at its own.
+    private var streamQuality: PlaybackQuality?
     public private(set) var lastNotice: PlayerTrackNotice?
 
     public var onVisibleStateChanged: (@MainActor (PlayerVisibleTrackState) -> Void)?
@@ -132,6 +134,8 @@ public final class PlayerTrackSession: Sendable {
     public func reset(to state: TrackSwitchState = TrackSwitchState()) {
         subtitleFallback.reset()
         pendingQualityState = nil
+        if let streamQuality { quality = streamQuality }
+        streamQuality = nil
         coordinator.reset(to: state)
         notifyVisibleStateChanged(applying: state)
     }
@@ -145,6 +149,10 @@ public final class PlayerTrackSession: Sendable {
     ) {
         subtitleFallback.reset()
         pendingQualityState = nil
+        if isLocalFile, quality != .original {
+            streamQuality = quality
+            quality = .original
+        }
         let audioID = MediaStream.effectiveAudio(in: item.audioStreams)?.id
         let subtitleID = item.subtitleStreams.first(where: \.selected)?.id
         var next = TrackSwitchState(
@@ -165,6 +173,13 @@ public final class PlayerTrackSession: Sendable {
         }
         coordinator.reset(to: next)
         notifyVisibleStateChanged(applying: next)
+    }
+
+    /// Whether a downloaded title plays from its file rather than its server.
+    /// - Parameter isReload: The title was already playing, and the viewer changed its tracks or quality.
+    public func playsDownloadedFile(isReload: Bool, hasServer: Bool) -> Bool {
+        if !hasServer || !isReload { return true }
+        return !isBurningSubtitles && subtitleDeliveryMode == nil && !forceHLSAudioRemux && !quality.forceTranscode
     }
 
     /// Records the quality level actually loaded into the playback engine.
@@ -296,6 +311,7 @@ public final class PlayerTrackSession: Sendable {
         else {
             pendingQualityState = nil
             quality = next
+            streamQuality = nil
             notifyVisibleStateChanged()
             return nil
         }
@@ -325,6 +341,7 @@ public final class PlayerTrackSession: Sendable {
                 switch outcome {
                 case let .executed(state, snapshot):
                     self.quality = targetQuality
+                    self.streamQuality = nil
                     self.notifyVisibleStateChanged(applying: state)
                     onReload(state, snapshot)
                 case let .reconciliationFailed(rolledBackTo, error):
