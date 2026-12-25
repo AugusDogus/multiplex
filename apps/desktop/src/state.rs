@@ -1948,6 +1948,13 @@ impl DesktopState {
             self.close_local();
             return;
         }
+        // The next stream plays at the level set on a download.
+        if self.local.is_some()
+            && self.server_name.is_some()
+            && let Command::Audio { volume, muted } = cmd
+        {
+            self.send_online(Command::Audio { volume, muted });
+        }
         if let Some(local) = &mut self.local {
             let player = &mut local.player;
             let t = player.telemetry();

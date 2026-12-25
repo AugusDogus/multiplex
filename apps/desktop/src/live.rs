@@ -713,6 +713,9 @@ struct Worker {
     /// Titles the viewer lined up, ahead of the following episode.
     queue: VecDeque<MediaItem>,
     auto_play: bool,
+    /// The viewer's level. Every title gets a new player, which starts at full volume.
+    volume: u8,
+    muted: bool,
     /// The speed to return to when a press and hold ends.
     held_rate: Option<f64>,
     send: Notify,
@@ -750,6 +753,8 @@ impl Worker {
             syncing: None,
             queue: VecDeque::new(),
             auto_play: true,
+            volume: 100,
+            muted: false,
             held_rate: None,
         }
     }
@@ -1330,6 +1335,7 @@ impl Worker {
             } else {
                 Box::new(InWindowPlayer::new(surface.clone())?)
             };
+        player.volume(self.volume, self.muted)?;
         let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
         self.missing_audio = None;
         self.server_tracks = ServerTracks::from_details(&details);
@@ -1892,11 +1898,12 @@ impl Worker {
                 }
             }
             Command::Ready(value) => self.room_mut()?.ready(value)?,
-            Command::Audio { volume, muted } => self
-                .player
-                .as_mut()
-                .ok_or(Error::Media)?
-                .volume(volume, muted)?,
+            Command::Audio { volume, muted } => {
+                (self.volume, self.muted) = (volume, muted);
+                if let Some(player) = &mut self.player {
+                    player.volume(volume, muted)?;
+                }
+            }
             Command::Configure(setting) => {
                 match setting {
                     Setting::Speed(_) if self.room.is_some() => return Err(Error::RoomSpeed),
@@ -2891,6 +2898,37 @@ mod tests {
             })?;
         }
         Ok(())
+    }
+
+    /// The fixture's two films, the first with the only key its timeline accepts.
+    fn films(worker: &Worker) -> std::result::Result<[MediaItem; 2], &'static str> {
+        let shelves = worker.catalog.shelves.iter();
+        let films: Vec<_> = shelves.flat_map(|s| s.items.clone()).take(2).collect();
+        films
+            .try_into()
+            .map_err(|_| "the fixture catalog needs two titles")
+    }
+
+    #[test]
+    fn the_next_title_keeps_the_volume() -> TestResult {
+        with_fixture(|worker, _| {
+            let [film, _] = films(worker)?;
+            let level = |worker: &Worker| {
+                let tel = worker.player.as_ref().map(|p| p.telemetry());
+                tel.map(|tel| (tel.volume, tel.muted))
+            };
+            let (volume, muted) = (30, true);
+            worker.handle(Command::Audio { volume, muted })?;
+            worker.load(&film, false)?;
+            assert_eq!(level(worker), Some((30, true)));
+            // The slider also moves while nothing plays here, as with a download.
+            worker.stop();
+            let (volume, muted) = (55, false);
+            worker.handle(Command::Audio { volume, muted })?;
+            worker.load(&film, false)?;
+            assert_eq!(level(worker), Some((55, false)));
+            Ok(())
+        })
     }
 
     #[test]

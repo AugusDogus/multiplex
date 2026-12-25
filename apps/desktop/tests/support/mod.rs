@@ -171,13 +171,23 @@ pub fn serve_catalog(
         }
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
-        reader.read_line(&mut line)?;
+        // A player that was closed at once can hang up before it asks for anything.
+        if reader.read_line(&mut line)? == 0 {
+            continue;
+        }
         let mut words = line.split_whitespace();
         let method = words.next().ok_or("method")?;
         let target = words.next().ok_or("path")?;
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let mut headers = String::new();
         while reader.read_line(&mut headers)? > 0 && !headers.ends_with("\r\n\r\n") {}
+        // GStreamer asks for the stream itself, without Plex headers.
+        if path == "/movie.m3u8" {
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            continue;
+        }
         let headers = headers.to_ascii_lowercase();
         let header = |key: &str| {
             headers

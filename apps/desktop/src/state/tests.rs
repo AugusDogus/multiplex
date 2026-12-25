@@ -1723,3 +1723,25 @@ fn a_pin_is_typed_into_its_dialog_and_never_read_out() -> TestResult {
     assert!(matches!(rt.state.panel, Panel::Closed));
     Ok(())
 }
+
+/// Any readable file: it starts loading like a saved video, and the test never waits for it.
+fn start_download(state: &mut DesktopState, saved: Option<Saved>) -> TestResult {
+    let file = std::env::current_exe()?;
+    let url = url::Url::from_file_path(file).map_err(|()| "file URL")?;
+    state.start_local("Heat".into(), url, saved)?;
+    Ok(())
+}
+
+#[test]
+fn the_volume_set_on_a_download_reaches_the_next_stream() -> TestResult {
+    let (mut rt, commands, _updates) = online()?;
+    rt.state.server_name = Some("Haus".into());
+    start_download(&mut rt.state, None)?;
+    rt.state.set_volume(30);
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Audio { volume: 30, .. }))
+    );
+    Ok(())
+}
