@@ -9,6 +9,7 @@ import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.playback.ProgressTracker
 import kotlinx.serialization.Serializable
 
 /**
@@ -37,7 +38,10 @@ data class PendingProgress(
     val positionMs: Long,
     val durationMs: Long?,
     val scrobbled: Boolean,
-)
+) {
+    /** Where to start playing: [positionMs], or the beginning again once it is far enough in to count as watched. */
+    val startMs: Long get() = if (durationMs != null && durationMs > 0 && positionMs >= durationMs * ProgressTracker.SCROBBLE_FRACTION) 0 else positionMs
+}
 
 /**
  * Offline watch progress waiting for connectivity: the newest position per item, and a scrobble

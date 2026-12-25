@@ -1016,8 +1016,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val scope = scopeOn(server) ?: return playbackRequests.cancel()
         val key = scope.key(item.ratingKey)
-        val resume = offlineProgress.value.of(key)?.positionMs
-            ?: offlineProgress.value.resume(key)?.positionMs?.takeIf { graph.downloads.local(key)?.item == item }
+        val resume = offlineProgress.value.of(key)?.startMs
+            ?: offlineProgress.value.resume(key)?.startMs?.takeIf { graph.downloads.local(key)?.item == item }
         playbackRequests.open { opening(Opening.Title(item.ratingKey)) { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0, server = server) } }
     }
 
@@ -1034,7 +1034,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun openOffline(key: DownloadKey) {
         if ((_phase.value as? Phase.Failed)?.offlineProfile != key.profileUuid) return
         val local = graph.downloads.local(key) ?: return
-        val resume = offlineProgress.value.resume(key)?.positionMs ?: local.item.viewOffset ?: 0
+        val resume = offlineProgress.value.resume(key)?.startMs ?: local.item.viewOffset ?: 0
         val entry = localEntry(local)
         startPlayback(key.scope, null, listOf(entry), 0, resume, true)
         if (entry.nowPlaying.track == MediaTrack.Video) switcher.track(VideoPlayback(null, local.item, entry, _quality.value))
