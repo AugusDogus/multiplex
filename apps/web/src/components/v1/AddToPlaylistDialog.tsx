@@ -57,7 +57,7 @@ export function AddToPlaylistDialog({
       if (cancelled) return;
       setLoading(false);
       if (Result.isSuccess(result)) {
-        setPlaylists(result.success.filter((p) => p.playlistType === expectedType));
+        setPlaylists(Playlists.accepting(result.success, item));
       } else {
         setError(describe(result.failure));
       }
