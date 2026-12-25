@@ -1695,6 +1695,35 @@ fn a_quiet_banner_shows_only_while_the_device_has_no_network() -> TestResult {
 }
 
 #[test]
+fn a_new_room_above_the_selected_one_does_not_take_its_place() -> TestResult {
+    let (mut rt, commands, _updates) = online()?;
+    rt.state.open_rooms();
+    let rooms = |ids: &[&str]| -> serde_json::Result<Vec<crate::net::Room>> {
+        let rooms = ids
+            .iter()
+            .map(|id| serde_json::json!({"id": id, "title": id}));
+        serde_json::from_value(rooms.collect())
+    };
+    rt.state.show_invitations(rooms(&["one", "two", "three"])?);
+    rt.state.handle_key(&Key::Down);
+    rt.state
+        .show_invitations(rooms(&["new", "one", "two", "three"])?);
+    let joined = |state: &mut DesktopState| {
+        state.joining = None;
+        state.handle_key(&Key::Enter);
+        commands.try_iter().find_map(|cmd| match cmd {
+            Command::Join(id) => Some(id),
+            _ => None,
+        })
+    };
+    assert_eq!(joined(&mut rt.state).as_deref(), Some("two"));
+    // Once the room is gone, the selection stays in the list.
+    rt.state.show_invitations(rooms(&["one"])?);
+    assert_eq!(joined(&mut rt.state).as_deref(), Some("one"));
+    Ok(())
+}
+
+#[test]
 fn a_pin_is_typed_into_its_dialog_and_never_read_out() -> TestResult {
     let (mut rt, commands, _updates) = online()?;
     let profile = Profile {
