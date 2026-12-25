@@ -1184,7 +1184,10 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     len += (size_t)snprintf(text + len, cap - len, "]}}");
     resp->body_len = len;
     return MPX_OK;
-  } else if (!strncmp(path, "/rooms", 6)) {
+  } else if (!strncmp(path, "/hubs/search?", 13))
+    json = "{\"MediaContainer\":{\"Hub\":[{\"type\":\"movie\",\"Metadata\":["
+           "{\"ratingKey\":\"41\",\"type\":\"movie\",\"title\":\"Alpha\"}]}]}}";
+  else if (!strncmp(path, "/rooms", 6)) {
     if (server->together_down)
       return MPX_ERR_TIMEOUT;
     json = "{\"rooms\":[{\"id\":\"r1\",\"title\":\"Tideline\",\"sourceUri\":"
@@ -1390,6 +1393,34 @@ static void test_loader_tune(void) {
          "a tuned channel plays its live session");
 }
 
+static void test_loader_search(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_SEARCH);
+  press(MPX_BTN_ACCEPT); /* a */
+  wait_ms(500u);
+  settle(&server);
+  render("search results");
+  EXPECT(says("Alpha"), "a search shows what it found");
+
+  /* What is listed answers the query above it, or nothing is listed. */
+  press(MPX_BTN_ACCEPT); /* aa */
+  wait_ms(500u);
+  server.down = true;
+  MpxLoaderEvent event;
+  EXPECT(step(&server, &event) == MPX_OK && app.message[0] != '\0',
+         "a failed search is said");
+  render("failed search");
+  EXPECT(!says("Alpha") && !says("Nothing on this server"),
+         "a failed search shows neither old results nor none");
+  server.down = false;
+  wait_ms(6000u);
+  settle(&server);
+  render("search again");
+  EXPECT(says("Alpha"), "it is asked again when the server is back");
+}
+
 static void test_loader_history(void) {
   Server server = {0};
   connect_loader(&server, MPX_TIER_4);
@@ -1438,6 +1469,7 @@ int main(void) {
   test_artwork_budget();
   test_loader_home();
   test_loader_pages();
+  test_loader_search();
   test_loader_tune();
   test_loader_history();
   if (g_failures != 0) {

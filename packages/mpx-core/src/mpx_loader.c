@@ -906,8 +906,15 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     if (app->shelves_load != MPX_LOAD_WANTED)
       return false;
     if (c != NULL) {
-      *st = failed(ld, app, mpx_plex_search(c, app));
-      app->shelves_load = MPX_LOAD_READY;
+      *st = mpx_plex_search(c, app);
+      if (*st == MPX_OK) {
+        app->shelves_load = MPX_LOAD_READY;
+      } else {
+        /* What is listed answers an earlier query. */
+        app->shelf_count = 0u;
+        app->row = 0u;
+      }
+      *st = failed(ld, app, *st);
     }
     return true;
   case MPX_SCREEN_GUIDE: {
