@@ -639,6 +639,14 @@ export function Transport(props: TransportProps) {
         if (onSlider) return;
         skip(Player.skipSeconds);
         break;
+      case "j":
+      case "J":
+        skip(-Player.skipSeconds);
+        break;
+      case "l":
+      case "L":
+        skip(Player.skipSeconds);
+        break;
       case "m":
       case "M":
         toggleMute();
