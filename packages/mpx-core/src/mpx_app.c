@@ -29,7 +29,6 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
   app->now_ms = now_ms;
   (void)mpx_sync_init(&app->sync, device, 0u, true, 0u, now_ms,
                       mpx_drift_config_default());
-  (void)mpx_hls_ring_init(&app->hls_ring);
   app->player_kind = MPX_MEDIA_MOVIE;
   app->player_paused = true;
   mpx_copy_text(app->perf.platform, sizeof(app->perf.platform),
@@ -541,7 +540,6 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
   app->perf.draw_cmd_count = (uint32_t)list->cmd_count;
   app->perf.mem_used_bytes = sizeof(MpxApp) + sizeof(MpxDrawList);
   app->perf.drift_ms = app->last_drift_ms;
-  app->perf.buffer_health_ms = mpx_hls_ring_buffer_health_ms(&app->hls_ring);
   const MpxCatalogItem *item = mpx_app_focused_item(app);
   app->perf.active_media_kind = app->screen == MPX_SCREEN_PLAYER
                                     ? app->player_kind

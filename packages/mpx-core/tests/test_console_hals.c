@@ -1228,6 +1228,9 @@ static void verify_playback_waits_for_the_server(void) {
   play_for(&hal, 3000u);
   CHECK(player.position_ms > 2500u && !s->app.player_waiting,
         "the channel plays");
+  mpx_console_draw(s);
+  CHECK(s->app.perf.buffer_health_ms == 4000u - player.position_ms,
+        "telemetry says how much is buffered");
   play_for(&hal, 5000u);
   CHECK(s->app.screen == MPX_SCREEN_PLAYER &&
             player.state == MPX_PLAYER_PLAYING && player.position_ms == 4000u &&

@@ -475,7 +475,6 @@ typedef struct MpxApp {
   } scrobble;
   MpxMarker markers[MPX_APP_MAX_MARKERS];
   size_t marker_count;
-  MpxHlsSegmentRing hls_ring;
 
   /* Watch Together (SyncPlay 1.6.4). in_room lasts from the lobby to the
    * player and back until the viewer leaves. */

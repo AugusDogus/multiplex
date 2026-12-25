@@ -997,6 +997,12 @@ static inline void mpx_console_draw(MpxConsoleAppState *s) {
 #ifdef MPX_CONSOLE_APP_BEFORE_RENDER
   MPX_CONSOLE_APP_BEFORE_RENDER(&s->app);
 #endif
+  const MpxMediaPlayer *player = s->player;
+  s->app.perf.buffer_health_ms =
+      player->segment_end_ms > player->position_ms &&
+              player->state != MPX_PLAYER_IDLE
+          ? (uint32_t)(player->segment_end_ms - player->position_ms)
+          : 0u;
   if (mpx_app_render(&s->app, &s->drawlist, s->frame_time_us) == MPX_OK) {
     (void)hal->gfx.submit_drawlist(hal->gfx.ctx, &s->drawlist);
   }
