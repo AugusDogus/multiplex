@@ -10,6 +10,8 @@ import { useProgressRevision } from "./posterActions";
 import { describe, runResult } from "./run";
 
 const pageSize = 60;
+/** The page scrolls in its own container, which only `scrollMargin` reaches. */
+const pageAhead = { rootMargin: "800px", scrollMargin: "800px" };
 
 export type GridShape = "poster" | "square" | "photo";
 
@@ -114,12 +116,9 @@ export function PagedGrid(props: {
   useEffect(() => {
     const target = end.current;
     if (!waiting || target === null) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) void loadMore();
-      },
-      { rootMargin: "800px" },
-    );
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadMore();
+    }, pageAhead);
     observer.observe(target);
     return () => observer.disconnect();
   }, [waiting, loadMore]);

@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { type MouseEvent, useState } from "react";
+import { memo, type MouseEvent, useState } from "react";
 import { Skelly } from "use-skelly/react";
 import type { HomeHub } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
@@ -80,7 +80,8 @@ function itemSubtitle(item: MediaItem): string | undefined {
 export const canWatchTogether = (item: MediaItem) =>
   Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type);
 
-export function ItemTile(props: {
+/** Memoized, so a grid that grows by a page only draws the new page. */
+export const ItemTile = memo(function ItemTile(props: {
   readonly item: MediaItem;
   readonly priority?: boolean;
   readonly onSelect: (item: MediaItem) => void;
@@ -138,7 +139,7 @@ export function ItemTile(props: {
       onGetInfo={actions && Library.isPlayable(item) ? () => actions.onGetInfo(item) : undefined}
     />
   );
-}
+});
 
 export interface HomeProps {
   readonly catalog: Catalog;
