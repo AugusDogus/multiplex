@@ -46,7 +46,7 @@ static int psa_rng(void *ctx, unsigned char *out, size_t len) {
 }
 #endif
 
-static int bio_result(MpxStatus st, size_t n, int want) {
+static int bio_result(MpxMbedTlsSession *s, MpxStatus st, size_t n, int want) {
   switch (st) {
   case MPX_OK:
     return (int)n;
@@ -55,6 +55,7 @@ static int bio_result(MpxStatus st, size_t n, int want) {
   case MPX_ERR_TIMEOUT:
     return MBEDTLS_ERR_SSL_TIMEOUT;
   default:
+    s->transport = st;
     return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
   }
 }
@@ -63,23 +64,25 @@ static int bio_send(void *v, const unsigned char *buf, size_t len) {
   MpxMbedTlsSession *s = v;
   size_t n = 0;
   MpxStatus st = mpx_sock_write(s->fd, buf, len, s->deadline, &n);
-  return bio_result(st, n, MBEDTLS_ERR_SSL_WANT_WRITE);
+  return bio_result(s, st, n, MBEDTLS_ERR_SSL_WANT_WRITE);
 }
 
 static int bio_recv(void *v, unsigned char *buf, size_t cap) {
   MpxMbedTlsSession *s = v;
   size_t n = 0;
   MpxStatus st = mpx_sock_read(s->fd, buf, cap, s->deadline, &n);
-  return bio_result(st, n, MBEDTLS_ERR_SSL_WANT_READ);
+  return bio_result(s, st, n, MBEDTLS_ERR_SSL_WANT_READ);
 }
 
 static bool retry(int rc) {
   return rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE;
 }
 
-static MpxStatus tls_error(int rc) {
+static MpxStatus tls_error(const MpxMbedTlsSession *s, int rc) {
   if (retry(rc))
     return MPX_ERR_INCOMPLETE;
+  if (rc == MBEDTLS_ERR_SSL_INTERNAL_ERROR && s->transport != MPX_OK)
+    return s->transport;
   return rc == MBEDTLS_ERR_SSL_TIMEOUT ? MPX_ERR_TIMEOUT : MPX_ERR_PROTOCOL;
 }
 
@@ -94,6 +97,7 @@ static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
   *out = NULL;
   s->deadline = mpx_sock_now_ms() + ms;
   s->fd = fd;
+  s->transport = MPX_OK;
   mbedtls_ssl_init(&s->ssl);
   int rc = mbedtls_ssl_setup(&s->ssl, &ctx->config);
   if (!rc)
@@ -106,7 +110,7 @@ static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
   }
   if (rc || mbedtls_ssl_get_verify_result(&s->ssl) != 0) {
     mbedtls_ssl_free(&s->ssl);
-    return tls_error(rc);
+    return tls_error(s, rc);
   }
   s->active = true;
   *out = s;
@@ -123,7 +127,7 @@ static MpxStatus tls_send(void *ctx, void *session, const uint8_t *buf,
     rc = mbedtls_ssl_write(&s->ssl, buf, len);
   } while (ms && retry(rc));
   if (rc <= 0)
-    return tls_error(rc);
+    return tls_error(s, rc);
   *sent = (size_t)rc;
   return MPX_OK;
 }
@@ -144,7 +148,7 @@ static MpxStatus tls_recv(void *ctx, void *session, uint8_t *buf, size_t cap,
   }
   /* A bare TCP EOF is not an authenticated end of a close-delimited body. */
   if (rc <= 0)
-    return tls_error(rc);
+    return tls_error(s, rc);
   *got = (size_t)rc;
   return MPX_OK;
 }

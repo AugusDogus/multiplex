@@ -20,6 +20,7 @@ typedef struct MpxMbedTlsSession {
   mbedtls_ssl_context ssl;
   intptr_t fd;
   uint64_t deadline;
+  MpxStatus transport; /* Why the socket failed. Mbed TLS cannot carry it. */
   bool active;
 } MpxMbedTlsSession;
 

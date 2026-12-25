@@ -1988,6 +1988,49 @@ static void reject_tls(MpxNetHal *net, const char *host, unsigned port) {
   assert(net->ws_connect(net->ctx, url, &handle) == MPX_ERR_PROTOCOL);
 }
 
+static MpxStatus call_off(void *ctx) {
+  (void)ctx;
+  return MPX_ERR_CANCELLED;
+}
+
+/* What happened to the connection, not that TLS stopped because of it. */
+static void test_tls_transport(MpxNetHal *net) {
+  unsigned port;
+  char url[128];
+  uint8_t buf[256];
+  MpxHttpResponse resp;
+  int listener = listen_local(&port);
+  snprintf(url, sizeof(url), "https://127.0.0.1:%u/identity", port);
+  mpx_sock_set_idle(call_off, NULL);
+  MpxStatus st = net->http_request(net->ctx, "GET", url, NULL, NULL, 0, buf,
+                                   sizeof(buf), &resp);
+  mpx_sock_set_idle(NULL, NULL);
+  assert(st == MPX_ERR_CANCELLED);
+  close(listener);
+
+  listener = listen_local(&port);
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    alarm(15);
+    int fd = accept(listener, NULL, NULL);
+    const struct linger reset = {1, 0};
+    char hello;
+    if (fd < 0 || recv(fd, &hello, 1, MSG_PEEK) != 1 ||
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)))
+      _exit(1);
+    close(fd);
+    _exit(0);
+  }
+  close(listener);
+  snprintf(url, sizeof(url), "https://127.0.0.1:%u/identity", port);
+  assert(net->http_request(net->ctx, "GET", url, NULL, NULL, 0, buf,
+                           sizeof(buf), &resp) == MPX_ERR_IO);
+  int status;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
+}
+
 static void test_tls(const char *ca_file, const char *cert, const char *key) {
   unsigned port;
   pid_t child = tls_server(&port, cert, key);
@@ -2036,6 +2079,7 @@ static void test_tls(const char *ca_file, const char *cert, const char *key) {
   OK(poll_frame(&net, handle, buf, sizeof(buf), &n));
   assert(n == 2 && !memcmp(buf, "ok", n));
   OK(net.ws_close(&ctx, handle));
+  test_tls_transport(&net);
   reject_tls(&net, "wrong.test", port);
   mpx_tls_mbedtls_free(&tls);
   OK(mpx_tls_mbedtls_init(&tls, NULL, 0, &ops));
