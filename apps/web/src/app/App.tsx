@@ -388,6 +388,7 @@ export function App() {
   const [roomLinks] = useState(() => RoomLinks.make<Joined>());
   /** Bumped when this account's rooms may have changed, so room lists read them again. */
   const [roomsRevision, setRoomsRevision] = useState(0);
+  const [progressRevision, setProgressRevision] = useState(0);
   /** Items seen this session by rating key, so Back/Forward reopen them without a fetch. */
   const known = useRef(new Map<string, MediaItem>());
   /** Applies an address to the Ready app; set during render so it always sees the latest state. */
@@ -1255,6 +1256,7 @@ export function App() {
 
   /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
   async function refresh() {
+    setProgressRevision((n) => n + 1);
     const owner = ownerOf(current);
     const { server } = catalog;
     const result = await runResult(
@@ -1558,6 +1560,7 @@ export function App() {
     onToggleWatchlist: (item: MediaItem, on: boolean) => void setOnWatchlist(item, on),
     onAddToPlaylist: (item: MediaItem) => setModal({ kind: "Playlist", item }),
     onGetInfo: (item: MediaItem) => setModal({ kind: "Info", item }),
+    revision: progressRevision,
   };
 
   return (

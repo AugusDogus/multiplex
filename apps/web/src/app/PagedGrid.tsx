@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button";
 import { Spinner as ButtonSpinner } from "../components/ui/spinner";
 import { ItemTile } from "./Home";
 import { GridSkelly } from "./Loading";
+import { useProgressRevision } from "./posterActions";
 import { describe, runResult } from "./run";
 
 const pageSize = 60;
@@ -58,22 +59,35 @@ export function PagedGrid(props: {
   latest.current = props;
   /** Which list an answer belongs to, so a late page never lands in another one. */
   const run = useRef(0);
+  /** Rows this list has read, so rereading it keeps every page and the scroll position. */
+  const read = useRef(0);
+  const revision = useProgressRevision();
+
+  useEffect(() => {
+    read.current = 0;
+    setPages({ kind: "Loading" });
+  }, [listKey, attempt]);
 
   useEffect(() => {
     const id = ++run.current;
-    setPages({ kind: "Loading" });
-    void runResult(latest.current.load({ start: 0, size: pageSize })).then((result) => {
+    const size = Math.max(pageSize, read.current);
+    void runResult(latest.current.load({ start: 0, size })).then((result) => {
       if (id !== run.current) return;
-      if (Result.isFailure(result))
-        return setPages({ kind: "Failed", message: describe(result.failure) });
+      if (Result.isFailure(result)) {
+        const message = describe(result.failure);
+        return setPages((now) =>
+          now.kind === "Loaded" ? { ...now, more: "Idle" } : { kind: "Failed", message },
+        );
+      }
       const { items, received, totalSize } = result.success;
+      read.current = received;
       setPages({ kind: "Loaded", items, next: received, totalSize, more: "Idle" });
       latest.current.onTotal?.(totalSize);
     });
     return () => {
       run.current += 1;
     };
-  }, [listKey, attempt]);
+  }, [listKey, attempt, revision]);
 
   const loadMore = useCallback(async () => {
     if (pages.kind !== "Loaded" || pages.more === "Loading") return;
@@ -84,6 +98,7 @@ export function PagedGrid(props: {
     if (Result.isFailure(result))
       return setPages({ ...pages, more: { failed: describe(result.failure) } });
     const { items, received, totalSize } = result.success;
+    read.current = pages.next + received;
     setPages({
       kind: "Loaded",
       items: merged(pages.items, items),
