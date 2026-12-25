@@ -881,6 +881,11 @@ impl DesktopState {
         if self.downloads.verifying.is_some() {
             return;
         }
+        let playing = self.local.as_ref().and_then(|l| l.saved.as_ref());
+        if playing.is_some_and(|saved| saved.key == key) {
+            self.status = "Close this video before deleting it.".into();
+            return;
+        }
         if let Some(index) = self.downloads.rows.iter().position(|s| s.key == key) {
             match self.downloads.rows[index].delete() {
                 Ok(()) => {
@@ -919,6 +924,7 @@ impl DesktopState {
             saved,
             checkpoint: std::time::Instant::now(),
         }));
+        self.docked = false;
         self.show_transport_overlay = true;
         self.status.clear();
         self.panel = Panel::Closed;

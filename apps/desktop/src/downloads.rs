@@ -232,6 +232,15 @@ pub struct Saved {
     watched: bool,
 }
 impl Saved {
+    #[cfg(test)]
+    pub(crate) fn for_tests(key: &str, title: &str) -> serde_json::Result<Self> {
+        let file = format!("{}-{}.video", identifier(&[key]), "0".repeat(64));
+        serde_json::from_value(serde_json::json!({
+            "scope": {"profile": "viewer", "server": "pms", "origin": "plex.tv"},
+            "key": key, "title": title, "kind": "movie", "file": file,
+            "duration": 120_000, "offset": 0, "pending": false, "watched": false
+        }))
+    }
     fn manifest(&self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.json", identifier(&[&self.key])))
     }

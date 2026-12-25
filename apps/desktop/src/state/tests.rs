@@ -1739,6 +1739,30 @@ fn start_download(state: &mut DesktopState, saved: Option<Saved>) -> TestResult 
 }
 
 #[test]
+fn a_download_opens_its_player_after_one_was_closed_from_the_bar() -> TestResult {
+    let (mut rt, _commands, updates) = online()?;
+    rt.state.player = Some(("Dune".into(), rt.state.video.telemetry()));
+    rt.state.minimize_player();
+    updates.send(Update::Stopped)?;
+    rt.frame(0.);
+    start_download(&mut rt.state, None)?;
+    assert!(rt.state.player_open());
+    Ok(())
+}
+
+#[test]
+fn a_download_that_is_playing_is_not_deleted() -> TestResult {
+    let (mut rt, _commands, _updates) = online()?;
+    let saved = Saved::for_tests("101", "Heat")?;
+    rt.state.downloads.rows = vec![saved.clone(), Saved::for_tests("102", "Dune")?];
+    start_download(&mut rt.state, Some(saved))?;
+    rt.state.delete_download("101");
+    assert_eq!(rt.state.downloads.rows.len(), 2);
+    assert_eq!(rt.state.status, "Close this video before deleting it.");
+    Ok(())
+}
+
+#[test]
 fn the_volume_set_on_a_download_reaches_the_next_stream() -> TestResult {
     let (mut rt, commands, _updates) = online()?;
     rt.state.server_name = Some("Haus".into());
