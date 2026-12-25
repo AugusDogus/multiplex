@@ -249,6 +249,19 @@ describe("Player settings, skips and up next", () => {
     expect(UpNext.countdownDue({ ...auto, fromMs: 90_000 }, 90, false)).toBe(true);
   });
 
+  test("a pause during the credits holds the countdown; one that ended goes on", () => {
+    const credits = {
+      title: "S02E01 · Orbit 3",
+      onPlay: noop,
+      autoplaySeconds: UpNext.autoplaySeconds,
+      fromMs: 90_000,
+    };
+    expect(UpNext.countdownDue(credits, 95, false, true)).toBe(false);
+    expect(UpNext.countdownDue(credits, 95, false, false)).toBe(true);
+    // An ended element reports itself paused too.
+    expect(UpNext.countdownDue(credits, 120, true, true)).toBe(true);
+  });
+
   test("the full-bleed player hides the page scrollbar and restores it on close", () => {
     const style = { overflow: "auto" };
     const release = ScrollLock.hold(style);
