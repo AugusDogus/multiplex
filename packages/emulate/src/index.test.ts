@@ -136,6 +136,26 @@ test("library browsing offers filters, sorts and categories, and only a full ite
   });
 });
 
+test("release dates sort rows, and a show leaves Unwatched once every episode is watched", async () => {
+  const token = await approve();
+  const keys = async (path: string) =>
+    metadata(await (await request(path, token)).json()).MediaContainer.Metadata.map(
+      (row) => row.ratingKey,
+    );
+  expect(await keys("/library/sections/1/all?type=1&sort=originallyAvailableAt:desc")).toEqual([
+    "102",
+    "101",
+  ]);
+
+  const unwatchedShows = "/library/sections/2/all?type=2&unwatchedLeaves=1";
+  const scrobble = (key: string) =>
+    request(`/:/scrobble?key=${key}&identifier=com.plexapp.plugins.library`, token);
+  await Promise.all(["203", "204", "206"].map(scrobble));
+  expect(await keys(unwatchedShows)).toEqual(["201"]);
+  await scrobble("207");
+  expect(await keys(unwatchedShows)).toEqual([]);
+});
+
 test("literal-colon EPG grid and on-now hub include the live program", async () => {
   const token = await approve();
   const provider = "/tv.plex.providers.epg.xmltv:73";
