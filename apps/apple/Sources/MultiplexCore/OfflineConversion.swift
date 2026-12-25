@@ -97,6 +97,43 @@ public struct OfflineConversion: Sendable, Equatable {
         }
     }
 
+    public enum Outcome: Sendable, Equatable {
+        case ready
+        case failed(reason: String?)
+    }
+
+    /// Waits for the server to finish the copy, which can take many minutes. A check that goes
+    /// unanswered is made again, until none has been answered for `patience`.
+    public func outcome(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        interval: Duration = .seconds(1),
+        patience: Duration = .seconds(60),
+        onProgress: @MainActor (Double) -> Void
+    ) async throws(PlexError) -> Outcome {
+        let clock = ContinuousClock()
+        var unansweredSince: ContinuousClock.Instant?
+        while true {
+            do throws(PlexError) {
+                switch try await status(ctx, server) {
+                case .ready: return .ready
+                case let .failed(reason): return .failed(reason: reason)
+                case let .preparing(progress): await onProgress(progress)
+                }
+                unansweredSince = nil
+            } catch where error.isTransient {
+                let since = unansweredSince ?? clock.now
+                guard clock.now - since < patience else { throw error }
+                unansweredSince = since
+            }
+            do {
+                try await clock.sleep(for: interval)
+            } catch {
+                throw .cancelled(operation: "Check the offline copy")
+            }
+        }
+    }
+
     /// The finished file. The queue belongs to this device, so its identity travels with the request.
     public func fileURL(_ ctx: PlexContext, _ server: VerifiedServer) throws(PlexError) -> URL {
         try PlexURL.server(

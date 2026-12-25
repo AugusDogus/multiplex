@@ -198,16 +198,8 @@ public final class DownloadsManager {
         server: VerifiedServer,
         onProgress: @MainActor (Double) -> Void
     ) async throws {
-        while true {
-            switch try await copy.status(context, server) {
-            case .ready:
-                return
-            case let .preparing(progress):
-                onProgress(progress)
-            case let .failed(reason):
-                throw ConversionFailed(server: server.name, reason: reason)
-            }
-            try await Task.sleep(for: .seconds(1))
+        if case let .failed(reason) = try await copy.outcome(context, server, onProgress: onProgress) {
+            throw ConversionFailed(server: server.name, reason: reason)
         }
     }
 

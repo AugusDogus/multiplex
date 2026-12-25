@@ -87,6 +87,35 @@ struct ResilienceTests {
         #expect(await task.value == .cancelled(operation: "Check Plex PIN"))
     }
 
+    private static func queued(_ entry: String) -> Result<HTTPResponse, PlexError> {
+        ok(#"{"MediaContainer":{"DownloadQueueItem":[\#(entry)]}}"#)
+    }
+
+    @Test @MainActor func aDownloadOutlivesAMissedCheckWhileTheServerConvertsIt() async throws {
+        let http = ScriptedHTTP([
+            Self.queued(#"{"id":20,"status":"processing","TranscodeSession":{"progress":40.0}}"#),
+            .success(HTTPResponse(status: 503, body: Data())),
+            .failure(.transport(operation: "Check the offline copy", url: "https://plex", reason: "timed out")),
+            Self.queued(#"{"id":20,"status":"available"}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        var progress: [Double] = []
+        let outcome = try await OfflineConversion(queue: 2, id: 20, isAudio: false)
+            .outcome(ctx, Fixtures.server, interval: .milliseconds(1)) { progress.append($0) }
+        #expect(outcome == .ready)
+        #expect(progress == [0.4])
+    }
+
+    @Test func aDownloadStopsWaitingForAServerThatIsGone() async {
+        let http = ScriptedHTTP([.success(HTTPResponse(status: 503, body: Data()))])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        await #expect(throws: PlexError.self) {
+            try await OfflineConversion(queue: 2, id: 20, isAudio: false)
+                .outcome(ctx, Fixtures.server, interval: .milliseconds(1), patience: .milliseconds(20)) { _ in }
+        }
+        #expect(await http.count > 1)
+    }
+
     /// SwiftUI cancels what a page was loading when the viewer goes back.
     @Test func leavingAPageBeforeItLoadsShowsNoBanner() {
         #expect(PlexError.cancelled(operation: "Load item 7").notice() == nil)
