@@ -12,6 +12,7 @@ import {
 import {
   CAP_FIELDS,
   GENERATED_NOTICE,
+  chunk,
   quotedList,
   float,
   hex,
@@ -46,11 +47,6 @@ const caps = (m: Multiplex, tier: Tier): string => {
   });
   return `pub const ${screaming(tier)}: TierCapabilities = TierCapabilities {\n${fields.join("\n")}\n    safe_rect: Rect { x: ${int(safe.x)}, y: ${int(safe.y)}, w: ${int(safe.w)}, h: ${int(safe.h)} },\n};`;
 };
-
-const chunk = <T>(xs: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> =>
-  Array.from({ length: Math.ceil(xs.length / size) }, (_, i) =>
-    xs.slice(i * size, i * size + size),
-  );
 
 const stringLiteralList = (xs: ReadonlyArray<string>): string => `[${quotedList(xs)}]`;
 

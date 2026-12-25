@@ -4,13 +4,8 @@
   "private": true,
   "description": "Multiplex design tokens: DTCG spec validator and CSS/Swift/Kotlin/Rust/C11 compiler.",
   "type": "module",
-  "exports": {
-    ".": "./src/index.ts",
-    "./multiplex.css": "./generated/multiplex.css"
-  },
   "scripts": {
     "build": "bun src/cli.ts",
-    "check:generated": "bun src/cli.ts --check",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   }
