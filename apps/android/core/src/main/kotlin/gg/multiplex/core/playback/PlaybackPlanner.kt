@@ -226,6 +226,13 @@ object PlaybackPlanner {
             if (needsAudio) builder.setQueryParameter("directStreamAudio", "0")
             if (cap == null && burned == null && !needsVideo) {
                 builder.setQueryParameter("directStream", "1")
+                val profile = if (track == MediaTrack.Video) copyProfile(media, audioCodec.takeUnless { needsAudio }) else null
+                if (profile != null) {
+                    // PMS's own Android profile copies only H.264 up to 1080p: HEVC, 4K and HDR would be
+                    // encoded down, and surround mixed to stereo.
+                    builder.setQueryParameter("X-Plex-Client-Profile-Name", "Generic")
+                    builder.setQueryParameter("X-Plex-Client-Profile-Extra", profile)
+                }
             } else {
                 // Bitrate caps, burned subtitles and video no decoder takes all require encoding the video.
                 builder.setQueryParameter("directStream", "0")
@@ -248,6 +255,23 @@ object PlaybackPlanner {
                 burnedSubtitleStreamId = burned?.id,
             ),
         )
+    }
+
+    /**
+     * Codecs a stream may keep. PMS converts any other audio to AAC, up to 5.1. Null for video HLS
+     * cannot carry, which PMS encodes: its own profile then holds the size to 1080p. Dolby Vision
+     * profile 5 is encoded too, as an HEVC decoder shows it in the wrong colors.
+     */
+    private fun copyProfile(media: MediaInfo, playableAudio: String?): String? {
+        if (media.dolbyVisionProfile == 5) return null
+        val video = when (media.videoCodec?.lowercase()) {
+            "h264" -> "h264"
+            "hevc" -> "h264,hevc"
+            else -> return null
+        }
+        val audio = listOfNotNull("aac", playableAudio?.lowercase()?.takeIf { it == "ac3" || it == "eac3" })
+        return "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts" +
+            "&videoCodec=$video&audioCodec=${audio.joinToString(",")}&replace=true)"
     }
 
     /**

@@ -102,6 +102,40 @@ class AccountQualityTest {
     }
 
     @Test
+    fun `Original asks PMS to copy the video when only the container or audio needs converting`() {
+        fun profile(videoCodec: String, audioCodec: String, decoders: DecoderSupport, quality: PlaybackQuality = PlaybackQuality.Original, dolbyVision: Int? = null, vararg subtitles: Stream): Pair<String?, String?> {
+            val source = movie(listOf(Stream(id = 1, streamType = 1, codec = videoCodec, dolbyVisionProfile = dolbyVision), Stream(id = 5, streamType = 2, codec = audioCodec)) + subtitles)
+            val item = source.copy(media = listOf(source.media.single().copy(videoCodec = videoCodec, audioCodec = audioCodec)))
+            val hls = ok(PlaybackPlanner.plan(identity, server, item, decoders, 0, Viewport(1f, 1f), quality)) as? PlaybackIntent.Hls
+                ?: throw AssertionError("Expected HLS for $videoCodec and $audioCodec")
+            // The decision has to describe the same stream as the playlist.
+            val query = (PlaybackPlanner.decisionUrl(hls.url) ?: throw AssertionError("Expected a decision")).toHttpUrl()
+            return query.queryParameter("X-Plex-Client-Profile-Name") to query.queryParameter("X-Plex-Client-Profile-Extra")
+        }
+        fun target(video: String, audio: String) =
+            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=$video&audioCodec=$audio&replace=true)"
+        val noContainer = DecoderSupport { _, _, _ -> false }
+
+        assertEquals("Generic" to target("h264,hevc", "aac"), profile("hevc", "truehd", canDirectPlay))
+        assertEquals("Generic" to target("h264", "aac"), profile("h264", "dca", canDirectPlay))
+        assertEquals("Generic" to target("h264,hevc", "aac,eac3"), profile("hevc", "eac3", noContainer))
+        // A device without the codec must never be sent it.
+        assertEquals("Generic" to target("h264,hevc", "aac"), profile("hevc", "eac3", aacOnly))
+
+        val noVideo = object : DecoderSupport {
+            override fun supportsVideo(media: MediaInfo) = false
+            override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo) = false
+        }
+        val none = null to null
+        assertEquals(none, profile("hevc", "aac", noVideo))
+        assertEquals(none, profile("av1", "truehd", canDirectPlay))
+        assertEquals(none, profile("hevc", "truehd", canDirectPlay, dolbyVision = 5))
+        assertEquals("Generic" to target("h264,hevc", "aac"), profile("hevc", "truehd", canDirectPlay, dolbyVision = 8))
+        assertEquals(none, profile("hevc", "aac", canDirectPlay, PlaybackQuality.P720))
+        assertEquals(none, profile("hevc", "truehd", canDirectPlay, subtitles = arrayOf(Stream(id = 9, streamType = 3, codec = "pgs", selected = true))))
+    }
+
+    @Test
     fun `video no decoder takes is encoded again instead of copied, and playable audio is kept`() {
         val noTenBit = object : DecoderSupport {
             override fun supportsVideo(media: MediaInfo) = media.bitDepth != 10

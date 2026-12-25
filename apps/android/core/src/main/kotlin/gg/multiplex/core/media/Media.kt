@@ -82,6 +82,8 @@ data class Stream(
     val width: Int? = null,
     val height: Int? = null,
     val bitDepth: Int? = null,
+    /** Dolby Vision profile; null when the video is not Dolby Vision. */
+    @SerialName("DOVIProfile") val dolbyVisionProfile: Int? = null,
     val frameRate: Double? = null,
     val profile: String? = null,
     /** Kilobits per second. */
@@ -156,7 +158,12 @@ data class MediaInfo(
     @SerialName("Part") val parts: List<Part> = emptyList(),
 ) {
     /** Bits per color of the video; null when PMS does not list the file's streams. */
-    val bitDepth: Int? get() = parts.firstOrNull()?.streams(StreamKind.Video)?.firstOrNull()?.bitDepth
+    val bitDepth: Int? get() = videoStream?.bitDepth
+
+    /** Null for video that is not Dolby Vision, or when PMS does not list the file's streams. */
+    val dolbyVisionProfile: Int? get() = videoStream?.dolbyVisionProfile
+
+    private val videoStream: Stream? get() = parts.firstOrNull()?.streams(StreamKind.Video)?.firstOrNull()
 }
 
 /** A Plex tag: a genre, a director, or a cast member with the [role] they play. */
