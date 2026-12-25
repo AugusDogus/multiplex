@@ -173,6 +173,7 @@ enum Fixtures {
         title: String = "Test Movie",
         container: String = "mp4",
         videoCodec: String = "h264",
+        videoProfile: String? = nil,
         audioCodec: String = "aac",
         width: Int = 1920,
         height: Int = 1080,
@@ -187,19 +188,21 @@ enum Fixtures {
         if let streams {
             part["Stream"] = streams
         }
+        var media: [String: Any] = [
+            "videoCodec": videoCodec,
+            "audioCodec": audioCodec,
+            "width": width,
+            "height": height,
+            "Part": [part],
+        ]
+        if let videoProfile { media["videoProfile"] = videoProfile }
         let json: [String: Any] = [
             "ratingKey": ratingKey,
             "key": "/library/metadata/\(ratingKey)",
             "type": "movie",
             "title": title,
             "duration": duration,
-            "Media": [[
-                "videoCodec": videoCodec,
-                "audioCodec": audioCodec,
-                "width": width,
-                "height": height,
-                "Part": [part],
-            ]],
+            "Media": [media],
         ]
         return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
     }
