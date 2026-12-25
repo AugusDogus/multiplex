@@ -69,9 +69,12 @@ export const Auth = {
     Effect.gen(function* () {
       const deadline = Date.now() + options.timeoutMs;
       for (;;) {
-        const pin = yield* Auth.checkPin(ctx, pinId, options.code);
-        if (pin.authToken) return pin.authToken;
-        if (isExpired(pin, Date.now()) || Date.now() >= deadline)
+        // A poll the network dropped (a phone asleep) says nothing about the PIN: ask again.
+        const pin = yield* Auth.checkPin(ctx, pinId, options.code).pipe(
+          Effect.catchTag("NetworkError", () => Effect.succeed(undefined)),
+        );
+        if (pin?.authToken) return pin.authToken;
+        if ((pin !== undefined && isExpired(pin, Date.now())) || Date.now() >= deadline)
           return yield* new PinExpired({
             pinId,
             message:
