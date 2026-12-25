@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -31,14 +32,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
+import gg.multiplex.android.Opening
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.Channel
@@ -90,6 +96,8 @@ private fun GuideGrid(tv: LiveTv, viewModel: AppViewModel) {
     val headerHeight = spacing.gutter * 2
     val slots = ((tv.windowEndMs - tv.windowStartMs) / (slotMinutes * 60_000L)).toInt()
     val cells = remember(tv) { EpgGrid.layout(tv.guide, tv.windowStartMs, tv.windowEndMs, slotMinutes) }
+    val opening by viewModel.opening.collectAsStateWithLifecycle()
+    val tuning = (opening as? Opening.Channel)?.airing
     val channels = tv.channels.ifEmpty { cells.keys.map { Channel(it, it) } }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -130,7 +138,7 @@ private fun GuideGrid(tv: LiveTv, viewModel: AppViewModel) {
                                 Text("No programming scheduled", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, modifier = Modifier.align(Alignment.CenterStart).padding(start = spacing.half))
                             }
                             airing.forEach { cell ->
-                                ProgramCell(cell, slotWidth, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs) {
+                                ProgramCell(cell, slotWidth, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs, tuning = cell.airing == tuning) {
                                     viewModel.tune(server, tv.dvr, cell.airing, channel)
                                     nav.playerOpen = true
                                 }
@@ -154,7 +162,7 @@ private fun ChannelCell(channel: Channel, height: Dp) {
 }
 
 @Composable
-private fun ProgramCell(cell: EpgCell, slotWidth: Dp, live: Boolean, onTune: () -> Unit) {
+private fun ProgramCell(cell: EpgCell, slotWidth: Dp, live: Boolean, tuning: Boolean, onTune: () -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Box(
@@ -169,6 +177,7 @@ private fun ProgramCell(cell: EpgCell, slotWidth: Dp, live: Boolean, onTune: () 
             .padding(spacing.half),
     ) {
         Text(cell.airing.title, style = MaterialTheme.typography.titleSmall, color = if (live) palette.textPrimary else palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (tuning) BusySpinner(Modifier.align(Alignment.BottomEnd).size(spacing.gutter).semantics { contentDescription = "Tuning ${cell.airing.title}" })
     }
 }
 

@@ -177,19 +177,29 @@ sealed interface Remote<out T> {
     data class Failed(val error: PlexError) : Remote<Nothing>
 }
 
-/** Opening an item and switching its quality share one job. The player keeps its current quality until reload. */
+/** Opening an item, tuning a channel and switching quality share one job, so the newest wins. The player keeps its current quality until reload. */
 internal class PlaybackRequests(private val scope: CoroutineScope) {
     private var job: Job? = null
     private var target: PlaybackQuality? = null
+    private val _opening = MutableStateFlow<Opening?>(null)
+
+    val opening: StateFlow<Opening?> = _opening.asStateFlow()
 
     fun cancel() {
         job?.cancel()
         target = null
+        _opening.value = null
     }
 
-    fun open(block: suspend () -> Unit) {
+    fun open(what: Opening, block: suspend () -> Unit) {
+        // Each tune can take another of the server's tuners, so one is waited for.
+        if (what is Opening.Channel && _opening.value is Opening.Channel) return
         cancel()
-        job = scope.launch { block() }
+        job = scope.launch {
+            _opening.value = what
+            block()
+            _opening.value = null
+        }
     }
 
     fun changeQuality(current: PlaybackQuality, requested: PlaybackQuality, block: suspend () -> Unit) {
@@ -294,8 +304,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** What is on its way to the player; null once it plays or could not. */
-    private val _opening = MutableStateFlow<Opening?>(null)
-    val opening: StateFlow<Opening?> = _opening.asStateFlow()
+    val opening: StateFlow<Opening?> get() = playbackRequests.opening
 
     /** Bumps whenever watch state may have changed on the server, so open lists can reload. */
     private val _progressVersion = MutableStateFlow(0)
@@ -1018,16 +1027,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val key = scope.key(item.ratingKey)
         val resume = offlineProgress.value.of(key)?.startMs
             ?: offlineProgress.value.resume(key)?.startMs?.takeIf { graph.downloads.local(key)?.item == item }
-        playbackRequests.open { opening(Opening.Title(item.ratingKey)) { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0, server = server) } }
-    }
-
-    private suspend fun opening(what: Opening, block: suspend () -> Unit) {
-        _opening.value = what
-        try {
-            block()
-        } finally {
-            _opening.compareAndSet(what, null)
-        }
+        playbackRequests.open(Opening.Title(item.ratingKey)) { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0, server = server) }
     }
 
     /** Only a verified, persisted identity may play its own copies after a cold-start failure. */
@@ -1322,31 +1322,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun tune(server: VerifiedServer, dvr: Dvr, airing: EpgAiring, channel: Channel?) {
         val scope = scopeOn(server) ?: return
         if (graph.plex.endpoints is Endpoints.Emulator || airing.channelIdentifier.isBlank()) {
-            airing.partKey?.let { playChannel(server, airing, channel, it, it) }
+            airing.partKey?.let { open(server, channelItem(airing, channel, it, it)) }
             return
         }
-        viewModelScope.launch {
-            opening(Opening.Channel(airing)) {
-                val tuned = graph.library.tune(server, dvr, airing.channelIdentifier)
-                if (scopeOn(server) != scope) return@opening
-                when (tuned) {
-                    is PlexResult.Ok -> playChannel(server, airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
-                    is PlexResult.Err -> _notice.value = tuned.error.message
+        playbackRequests.open(Opening.Channel(airing)) {
+            val tuned = graph.library.tune(server, dvr, airing.channelIdentifier)
+            if (scopeOn(server) != scope) return@open
+            when (tuned) {
+                is PlexResult.Ok -> {
+                    videoQueue.value = emptyList()
+                    val item = channelItem(airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
+                    play(item, listOf(item), autoPlay = true, startMs = 0, server = server)
                 }
+                is PlexResult.Err -> _notice.value = tuned.error.message
             }
         }
     }
 
-    private fun playChannel(server: VerifiedServer, airing: EpgAiring, channel: Channel?, key: String, part: String) {
-        val item = MediaItem(
-            ratingKey = airing.ratingKey,
-            key = key,
-            type = "channel",
-            title = channel?.title ?: airing.title,
-            media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part(part, "m3u8")))),
-        )
-        open(server, item)
-    }
+    private fun channelItem(airing: EpgAiring, channel: Channel?, key: String, part: String) = MediaItem(
+        ratingKey = airing.ratingKey,
+        key = key,
+        type = "channel",
+        title = channel?.title ?: airing.title,
+        media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part(part, "m3u8")))),
+    )
 
     private fun entry(h: Home, item: MediaItem): QueueEntry? {
         val local = graph.downloads.local(h.scope.key(item.ratingKey))
@@ -1409,7 +1408,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val details = _playing.value?.takeIf { it.item.ratingKey == active.nowPlaying.ratingKey } ?: return
         if (active.nowPlaying.live || active.nowPlaying.track != MediaTrack.Video || active.nowPlaying.local) return
         val position = active.positionAt(SystemClock.elapsedRealtime())
-        playbackRequests.open {
+        playbackRequests.open(Opening.Title(details.item.ratingKey)) {
             play(details.item, listOf(details.item), autoPlay = !active.paused, startMs = position, resolved = details.item, server = playbackServer)
         }
     }
@@ -1617,7 +1616,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val media = _roomMedia.value[room.room.id] ?: return
         if (isPlayingRoomMedia(room)) return
         videoQueue.value = emptyList()
-        playbackRequests.open {
+        playbackRequests.open(Opening.Title(media.item.ratingKey)) {
             val machine = room.session.state.value.machine
             val position = if (room.session.hasAuthoritativeState) machine.projectedPositionMs(System.currentTimeMillis()) else 0L
             play(media.item, listOf(media.item), autoPlay = false, startMs = position, server = media.server)
