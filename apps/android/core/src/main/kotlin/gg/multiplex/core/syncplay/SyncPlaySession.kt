@@ -177,6 +177,9 @@ class SyncPlaySession(
 
     @Volatile private var authoritative = false
 
+    /** Set by [close], under [lock]. The caller has left the room, so a connect it still had on the way opens nothing. */
+    private var left = false
+
     /**
      * Whether the room has an authoritative timeline: a numbered command, or a live counter-only
      * State (which never carries `commandId`) that is already playing or past the start.
@@ -187,6 +190,7 @@ class SyncPlaySession(
     suspend fun connect(timeoutMs: Long = 8_000): PlexResult<Unit> {
         val ready = CompletableDeferred<PlexResult<Unit>>()
         val mine = synchronized(lock) {
+            if (left) return notJoined(1000, "the room was left")
             val next = generation.incrementAndGet()
             disarm()
             pending.set(ready)
@@ -232,13 +236,15 @@ class SyncPlaySession(
 
     fun refreshSeats(): PlexResult<Unit> = send(Frames.list())
 
-    /** Leaves the room. No [SyncPlayEvent.Closed] follows: the caller asked for it. */
+    /** Leaves the room for good and ends a [connect] still waiting. No [SyncPlayEvent.Closed] follows: the caller asked for it. */
     fun close() {
         synchronized(lock) {
+            left = true
             generation.incrementAndGet()
             disarm()
             link.getAndSet(null)?.socket?.close(1000, "Left room")
             _state.update { recover(it).copy(link = LinkState.Closed) }
+            pending.getAndSet(null)?.complete(notJoined(1000, "the room was left"))
         }
     }
 

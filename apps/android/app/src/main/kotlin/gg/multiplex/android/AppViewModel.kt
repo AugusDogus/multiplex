@@ -69,6 +69,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -312,7 +313,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val reporting = Mutex()
     private var playbackScope: OfflineScope? = null
 
-    private var roomJob: Job? = null
+    private var roomScope: CoroutineScope? = null
     private var roomsJob: Job? = null
     private var resumeJob: Job? = null
     private var nudgeReset: Job? = null
@@ -1615,9 +1616,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hostUsername)
         if (media != null) _roomMedia.value += room.id to media
         _together.value = inRoom
-        roomJob = viewModelScope.launch {
-            launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
-            launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
+        // Leaving cancels all of this: a video still loading must not open, nor its room be joined, afterwards.
+        val inside = CoroutineScope(viewModelScope.coroutineContext + Job(viewModelScope.coroutineContext[Job]))
+        roomScope = inside
+        inside.launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
+        inside.launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
+        inside.launch {
             session.events.collect { event ->
                 when (event) {
                     // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
@@ -1632,17 +1636,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
-        if (media != null) {
-            playbackRequests.cancel()
-            play(media.item, listOf(media.item), autoPlay = false, startMs = 0, server = media.server)
-        }
-        // The room is open; connecting to SyncPlay shows in the room itself.
-        _roomRequest.value = null
-        when (val connected = session.connect()) {
-            is PlexResult.Err -> _notice.value = connected.error.message
-            is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
-        }
+        inside.launch {
+            // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
+            if (media != null) {
+                playbackRequests.cancel()
+                play(media.item, listOf(media.item), autoPlay = false, startMs = 0, server = media.server)
+            }
+            // The room is open; connecting to SyncPlay shows in the room itself.
+            _roomRequest.value = null
+            when (val connected = session.connect()) {
+                is PlexResult.Err -> _notice.value = connected.error.message
+                is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
+            }
+        }.join()
     }
 
     /** The lobby's Reconnect, for a link that dropped and did not come back by itself. */
@@ -1732,7 +1738,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun leaveRoom() {
         val current = _together.value as? TogetherState.InRoom ?: return
-        roomJob?.cancel()
+        roomScope?.cancel()
         nudgeReset?.cancel()
         current.session.close()
         if (isPlayingRoomMedia(current)) stopPlayback()

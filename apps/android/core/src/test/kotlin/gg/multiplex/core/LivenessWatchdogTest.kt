@@ -14,6 +14,7 @@ import gg.multiplex.core.syncplay.SyncPlaySocketListener
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.testing.VirtualTime
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -165,6 +166,26 @@ class LivenessWatchdogTest {
         assertEquals(7L, h.session.state.value.machine.commandId)
         assertEquals(Authority.Confirmed, h.session.state.value.machine.authority)
         assertEquals(0, h.time.scheduled)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `leaving ends a connect that is still waiting`() = runTest {
+        val h = Harness()
+        val connecting = async(start = CoroutineStart.UNDISPATCHED) { h.session.connect() }
+        h.session.close()
+        assertTrue(connecting.await() is PlexResult.Err)
+        assertEquals("answered at once, not by the 8 second timeout", 0L, testScheduler.currentTime)
+        assertEquals(1000, h.socket.closed)
+    }
+
+    @Test
+    fun `a room that was left while its video loaded is never joined`() = runTest {
+        val h = Harness()
+        h.session.close()
+        assertTrue(h.session.connect(timeoutMs = 100) is PlexResult.Err)
+        assertEquals("no socket keeps a seat nobody is in", 0, h.sockets.size)
+        assertEquals(LinkState.Closed, h.session.state.value.link)
     }
 
     @Test
