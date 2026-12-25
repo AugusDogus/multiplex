@@ -1128,6 +1128,8 @@ impl Session {
         if let Some(id) = subtitle_stream_id {
             query.append_pair("subtitleStreamID", &id.to_string());
         }
+        // A title split over several files has one part for each.
+        query.append_pair("allParts", "1");
         self.client.request(
             "PUT",
             &self.endpoint.connection.uri,

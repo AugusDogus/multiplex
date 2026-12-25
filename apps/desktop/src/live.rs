@@ -2302,7 +2302,10 @@ mod tests {
                 assert!(requests.try_recv().is_err());
 
                 worker.change_quality(Quality::P720, false)?;
-                assert_eq!(requests.try_recv()?, format!("/library/parts/42?{query}"));
+                assert_eq!(
+                    requests.try_recv()?,
+                    format!("/library/parts/42?{query}&allParts=1")
+                );
                 let tel = worker.player.as_ref().ok_or("player")?.telemetry();
                 let url = url::Url::parse(&tel.media_key)?;
                 assert_eq!(url.path(), "/video/:/transcode/universal/start.m3u8");
@@ -2324,7 +2327,10 @@ mod tests {
         with_direct_play(|worker, requests| {
             worker.switch_track(Setting::Subtitle(Some(0)))?;
             let burn = worker.transcode.ok_or("missing burn session")?;
-            assert_eq!(requests.try_recv()?, "/library/parts/42?subtitleStreamID=8");
+            assert_eq!(
+                requests.try_recv()?,
+                "/library/parts/42?subtitleStreamID=8&allParts=1"
+            );
 
             worker.switch_track(Setting::Subtitle(None))?;
             worker.restore_tracks()?;
@@ -2334,7 +2340,10 @@ mod tests {
                 "/library/parts/42/video.mp4"
             );
             assert!(worker.transcode.is_none());
-            assert_eq!(requests.try_recv()?, "/library/parts/42?subtitleStreamID=0");
+            assert_eq!(
+                requests.try_recv()?,
+                "/library/parts/42?subtitleStreamID=0&allParts=1"
+            );
             assert_eq!(
                 requests.try_recv()?,
                 format!("/video/:/transcode/universal/stop?session={burn}")
@@ -2362,8 +2371,14 @@ mod tests {
                     ..
                 }
             ));
-            assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=7");
-            assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                requests.try_recv()?,
+                "/library/parts/42?audioStreamID=7&allParts=1"
+            );
+            assert_eq!(
+                requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert_eq!(audio(worker), Some(6));
             assert_eq!(worker.server_tracks, confirmed(6, None));
             assert!(worker.player.is_some());
@@ -2374,7 +2389,10 @@ mod tests {
             worker.server_tracks = confirmed(7, None);
             let old_session = worker.transcode.ok_or("missing HLS session")?;
             worker.change_quality(Quality::P480, false)?;
-            assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert_eq!(
                 requests.try_recv()?,
                 format!("/video/:/transcode/universal/stop?session={old_session}")
@@ -2519,11 +2537,11 @@ mod tests {
                 ));
                 assert_eq!(
                     fx.requests.try_recv()?,
-                    format!("/library/parts/42?audioStreamID={other}")
+                    format!("/library/parts/42?audioStreamID={other}&allParts=1")
                 );
                 assert_eq!(
                     fx.requests.try_recv()?,
-                    format!("/library/parts/42?audioStreamID={id}")
+                    format!("/library/parts/42?audioStreamID={id}&allParts=1")
                 );
                 assert_eq!(worker.server_tracks, confirmed(id, None));
                 Ok(())
@@ -2550,8 +2568,14 @@ mod tests {
                     ..
                 })
             ));
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=7&allParts=1"
+            );
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert_eq!(worker.details.selected_index(2), Some(1));
             worker.switch_track(Setting::Audio(2))?;
             assert_eq!(worker.details.selected_index(2), Some(2));
@@ -2573,8 +2597,14 @@ mod tests {
                     ..
                 })
             ));
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=7&allParts=1"
+            );
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert!(fx.requests.try_recv().is_err());
             assert_eq!(worker.server_tracks, confirmed(6, None));
             assert_eq!(worker.details.selected(3).map(|s| s.id), Some(10));
@@ -2600,8 +2630,11 @@ mod tests {
                     worker.switch_track(Setting::Audio(2)),
                     Err(Error::TrackSwitch { .. })
                 ));
-                assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
-                let restore = "/library/parts/42?audioStreamID=5";
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    "/library/parts/42?audioStreamID=7&allParts=1"
+                );
+                let restore = "/library/parts/42?audioStreamID=5&allParts=1";
                 assert_eq!(fx.requests.try_recv()?, restore);
                 assert_eq!(
                     worker.server_tracks,
@@ -2647,8 +2680,14 @@ mod tests {
             };
             assert!(matches!(*cause, Error::Transport(_)));
             assert_eq!((playback, plex), (TrackPlayback::Kept, PlexTracks::Drifted));
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=7&allParts=1"
+            );
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert_eq!(
                 worker.server_tracks,
                 ServerTracks {
@@ -2660,7 +2699,10 @@ mod tests {
 
             let stop = stop_request(worker)?;
             worker.change_quality(Quality::P720, false)?;
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert_eq!(fx.requests.try_recv()?, stop);
             assert_eq!(worker.server_tracks, confirmed(6, None));
 
@@ -2686,11 +2728,11 @@ mod tests {
             assert_eq!((playback, plex), (TrackPlayback::Kept, PlexTracks::Drifted));
             assert_eq!(
                 fx.requests.try_recv()?,
-                "/library/parts/42?subtitleStreamID=8"
+                "/library/parts/42?subtitleStreamID=8&allParts=1"
             );
             assert_eq!(
                 fx.requests.try_recv()?,
-                "/library/parts/42?subtitleStreamID=0"
+                "/library/parts/42?subtitleStreamID=0&allParts=1"
             );
             assert_eq!(
                 worker.server_tracks,
@@ -2705,7 +2747,7 @@ mod tests {
             worker.change_quality(Quality::P720, false)?;
             assert_eq!(
                 fx.requests.try_recv()?,
-                "/library/parts/42?subtitleStreamID=0"
+                "/library/parts/42?subtitleStreamID=0&allParts=1"
             );
             assert_eq!(worker.server_tracks, confirmed(6, None));
 
@@ -2817,7 +2859,10 @@ mod tests {
         let preroll = async_transcode(worker, fx)?;
         let stop = stop_request(worker)?;
         worker.handle(Command::Configure(Setting::Audio(2)))?;
-        assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+        assert_eq!(
+            fx.requests.try_recv()?,
+            "/library/parts/42?audioStreamID=7&allParts=1"
+        );
         assert_eq!(fx.requests.try_recv()?, stop);
         worker.tick()?;
         assert_eq!(preroll.get(), Preroll::Loading);
@@ -2870,7 +2915,7 @@ mod tests {
                 let result = worker.handle(Command::Configure(Setting::Subtitle(Some(0))));
                 assert_eq!(
                     fx.requests.try_recv()?,
-                    "/library/parts/42?audioStreamID=7&subtitleStreamID=8"
+                    "/library/parts/42?audioStreamID=7&subtitleStreamID=8&allParts=1"
                 );
                 if refused {
                     assert!(matches!(
@@ -2883,7 +2928,7 @@ mod tests {
                     ));
                     assert_eq!(
                         fx.requests.try_recv()?,
-                        "/library/parts/42?audioStreamID=7&subtitleStreamID=0"
+                        "/library/parts/42?audioStreamID=7&subtitleStreamID=0&allParts=1"
                     );
                 } else {
                     result?;
@@ -3090,8 +3135,14 @@ mod tests {
                     return Err("the second pick should fail without replacing audio 7".into());
                 };
                 assert!(matches!(*cause, Error::Status(_, 503)));
-                assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=5");
-                assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    "/library/parts/42?audioStreamID=5&allParts=1"
+                );
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    "/library/parts/42?audioStreamID=7&allParts=1"
+                );
                 assert_eq!(worker.server_tracks, confirmed(7, None));
                 assert_eq!(audio(worker), Some(6));
 
@@ -3104,7 +3155,10 @@ mod tests {
                 } else {
                     assert!(matches!(worker.tick(), Err(Error::TrackSwitch { .. })));
                     assert_eq!(fx.requests.try_recv()?, stop);
-                    assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+                    assert_eq!(
+                        fx.requests.try_recv()?,
+                        "/library/parts/42?audioStreamID=6&allParts=1"
+                    );
                     assert_eq!(audio(worker), Some(6));
                     assert_eq!(worker.server_tracks, confirmed(6, None));
                 }
@@ -3162,7 +3216,10 @@ mod tests {
                 worker.handle(Command::Configure(Setting::Audio(2))),
                 Err(Error::Status(_, 404))
             ));
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=7&allParts=1"
+            );
             assert_eq!(audio(worker), Some(7));
             assert!(worker.details.selected(3).is_none());
             let mut settings = fx
@@ -3287,7 +3344,10 @@ mod tests {
                     .try_recv()?
                     .starts_with("/video/:/transcode/universal/stop?session=")
             );
-            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                fx.requests.try_recv()?,
+                "/library/parts/42?audioStreamID=6&allParts=1"
+            );
             assert!(fx.requests.try_recv().is_err());
             assert_eq!(worker.server_tracks, confirmed(6, None));
             assert!(worker.player.is_none());
@@ -3332,7 +3392,10 @@ mod tests {
                 ));
                 assert_eq!((playback, plex), (TrackPlayback::Stopped, expected_plex));
                 assert_eq!(fx.requests.try_recv()?, stop);
-                assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    "/library/parts/42?audioStreamID=6&allParts=1"
+                );
                 assert_eq!(worker.server_tracks, expected_server);
                 assert_eq!(audio(worker), Some(6));
                 assert!(worker.player.is_none());

@@ -680,11 +680,11 @@ pub fn serve_catalog(
                         selections,
                         [
                             // The first transcode already selected the default audio.
-                            "audioStreamID=7&subtitleStreamID=9",
-                            "subtitleStreamID=0",
-                            "subtitleStreamID=8",
-                            "subtitleStreamID=9",
-                            "subtitleStreamID=0"
+                            "audioStreamID=7&subtitleStreamID=9&allParts=1",
+                            "subtitleStreamID=0&allParts=1",
+                            "subtitleStreamID=8&allParts=1",
+                            "subtitleStreamID=9&allParts=1",
+                            "subtitleStreamID=0&allParts=1"
                         ]
                     );
                     assert_eq!(stopped.len(), 5);
