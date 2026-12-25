@@ -80,6 +80,8 @@ export function useServerImage(
   path: string | undefined,
   width = 320,
   height = 480,
+  /** Off, artwork that is already loaded still shows but nothing is fetched. */
+  enabled = true,
 ): string | undefined {
   const server = useContext(ActiveServerContext);
   const source = useContext(ImageSourceContext);
@@ -112,6 +114,7 @@ export function useServerImage(
       setShown({ key: resolved, url: resolved });
       return;
     }
+    if (!enabled) return;
     let live = true;
     setShown({ key: resolved, url: source.peek(resolved) });
     void source.acquire(resolved).then((url) => {
@@ -121,9 +124,9 @@ export function useServerImage(
       live = false;
       source.release(resolved);
     };
-  }, [source, resolved, isExternalHttps]);
+  }, [source, resolved, isExternalHttps, enabled]);
 
   if (resolved === undefined) return undefined;
-  if (isExternalHttps) return resolved;
+  if (isExternalHttps) return enabled ? resolved : undefined;
   return shown.key === resolved ? shown.url : source.peek(resolved);
 }

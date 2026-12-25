@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
+import { useNearViewport } from "~/app/nearViewport";
 import { useServerImage } from "~/app/serverImages";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
@@ -99,7 +100,9 @@ export function MediaPosterCard({
   onGetInfo,
   onRemoveFromContinueWatching,
 }: MediaPosterCardProps) {
-  const imageSrc = useServerImage(thumb);
+  // Off-screen cards keep their title and link but load no artwork and mount no menu.
+  const [tile, near] = useNearViewport<HTMLDivElement>();
+  const imageSrc = useServerImage(thumb, 320, 480, near);
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
   const artworkSrc = imageSrc !== failedSrc ? imageSrc : undefined;
@@ -108,16 +111,18 @@ export function MediaPosterCard({
   const progressPercent =
     progress !== undefined && progress > 0 ? Math.min(progress * 100, 100) : 0;
   const showWatched = watched && progressPercent === 0;
-  const hasMenu = Boolean(
-    onWatchTogether ||
-    onRemoveFromContinueWatching ||
-    onPlay ||
-    onMarkWatched ||
-    onMarkUnwatched ||
-    onToggleWatchlist ||
-    onAddToPlaylist ||
-    onGetInfo,
-  );
+  const hasMenu =
+    near &&
+    Boolean(
+      onWatchTogether ||
+      onRemoveFromContinueWatching ||
+      onPlay ||
+      onMarkWatched ||
+      onMarkUnwatched ||
+      onToggleWatchlist ||
+      onAddToPlaylist ||
+      onGetInfo,
+    );
 
   const openAriaLabel = subtitle ? `${title}, ${subtitle}` : `View details for ${title}`;
 
@@ -219,6 +224,7 @@ export function MediaPosterCard({
 
   return (
     <div
+      ref={tile}
       className={cn(
         "mpx-tile relative flex shrink-0 flex-col gap-2",
         WIDTH_CLASSES[shape],
@@ -344,7 +350,7 @@ export function MediaPosterCard({
           </div>
         ) : null}
 
-        {onPlay ? (
+        {near && onPlay ? (
           <div className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-md bg-black/60 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:flex">
             <Button
               type="button"
