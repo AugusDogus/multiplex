@@ -135,9 +135,6 @@ class LibraryClient(private val http: PlexHttp) {
     private suspend fun pmsAction(server: VerifiedServer, operation: String, path: String, method: HttpMethod = HttpMethod.GET): PlexResult<Unit> =
         resolveUrl(operation, server.uri, path).flatMap { url -> http.empty(operation, url, token = server.accessToken, method = method) }
 
-    suspend fun items(server: VerifiedServer, sectionKey: String): PlexResult<List<MediaItem>> =
-        pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all", MetadataBody.serializer()).map { it.metadata }
-
     /** One [page] of a section, optionally sorted server-side, with the reported total for infinite scroll. */
     suspend fun items(server: VerifiedServer, sectionKey: String, page: Page, sort: LibrarySort? = null): PlexResult<ItemsPage> {
         val query = buildList {
@@ -317,14 +314,39 @@ class LibraryClient(private val http: PlexHttp) {
             }
         }
 
-    /** Every section Multiplex knows how to present, with its items, fetched concurrently. */
-    suspend fun all(server: VerifiedServer): PlexResult<List<Library>> = sections(server).flatMap { sections ->
-        val known = sections.mapNotNull { section -> MediaKind.fromSectionType(section.type)?.let { it to section } }
+    /** Every section Multiplex knows how to present. Their items stay on the server until something asks for them. */
+    suspend fun libraries(server: VerifiedServer): PlexResult<List<Library>> = sections(server).map { sections ->
+        sections.mapNotNull { section -> MediaKind.fromSectionType(section.type)?.let { Library(it, section, emptyList()) } }
+    }
+
+    /**
+     * [libraries] holding the movies and shows that carry one of [guids], looked up by guid rather
+     * than by listing whole libraries.
+     */
+    suspend fun withTitles(server: VerifiedServer, libraries: List<Library>, guids: Set<String>): PlexResult<List<Library>> {
         val loaded = coroutineScope {
-            known.map { (kind, section) -> async { items(server, section.key).map { Library(kind, section, it) } } }.awaitAll()
+            libraries.map { library ->
+                async {
+                    if (library.kind != MediaKind.Movies && library.kind != MediaKind.Tv) return@async PlexResult.ok(library)
+                    titles(server, library.section, guids).map { library.copy(items = it) }
+                }
+            }.awaitAll()
         }
-        loaded.filterIsInstance<PlexResult.Err>().firstOrNull()
-            ?: PlexResult.ok(loaded.mapNotNull { it.valueOrNull() })
+        return loaded.filterIsInstance<PlexResult.Err>().firstOrNull() ?: PlexResult.ok(loaded.mapNotNull { it.valueOrNull() })
+    }
+
+    private suspend fun titles(server: VerifiedServer, section: Section, guids: Set<String>): PlexResult<List<MediaItem>> {
+        val found = mutableListOf<MediaItem>()
+        for (batch in guids.chunked(GUIDS_PER_REQUEST)) {
+            // Plex reads a comma as "or".
+            val path = "/library/sections/${encode(section.key)}/all?guid=${encode(batch.joinToString(","))}"
+            when (val answer = pms(server, "Find Watchlist titles in ${section.title}", path, MetadataBody.serializer())) {
+                is PlexResult.Err -> return answer
+                // Matched again here: a server that ignores the filter answers with the whole section.
+                is PlexResult.Ok -> found += answer.value.metadata.filter { it.guid in batch }
+            }
+        }
+        return PlexResult.ok(found)
     }
 
     suspend fun dvrs(server: VerifiedServer): PlexResult<List<Dvr>> =
@@ -404,6 +426,9 @@ class LibraryClient(private val http: PlexHttp) {
         private const val SEARCH_LIMIT = 20
         private const val SECTION_HUB_COUNT = 12
         private const val HTTP_NOT_FOUND = 404
+
+        /** Keeps a lookup's URL near 3 KB, well under what servers accept. */
+        private const val GUIDS_PER_REQUEST = 50
 
         /** PMS answers a tune once the tuner delivers, which can take well over ten seconds. */
         private const val TUNE_TIMEOUT_MS = 30_000L

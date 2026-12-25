@@ -34,6 +34,10 @@ data class Watchlist(val saved: List<WatchlistItem>, val pending: List<Watchlist
     fun fail(change: WatchlistChange): Watchlist = copy(pending = pending - change)
 
     companion object {
+        /** The guids of the titles on [watchlist], to look up on a server; none until it loads. */
+        fun guids(watchlist: Remote<Watchlist>): Set<String> =
+            (watchlist as? Remote.Loaded)?.value?.visible.orEmpty().mapNotNull { it.guid }.toSet()
+
         /** The item in [libraries] that is [entry], matched by Plex guid; null when this server does not have it. */
         fun match(entry: WatchlistItem, libraries: List<Library>): MediaItem? {
             val guid = entry.guid ?: return null

@@ -267,7 +267,7 @@ data class MediaItem(
     }
 }
 
-/** A presented library: one Plex section mapped to a Multiplex media kind. */
+/** A presented library: one Plex section mapped to a Multiplex media kind, with whichever of its [items] have been looked up. */
 data class Library(val kind: MediaKind, val section: Section, val items: List<MediaItem>)
 
 /** Someone search found. [key] lists what they are in. */
