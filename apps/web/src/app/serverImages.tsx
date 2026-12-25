@@ -84,7 +84,7 @@ export function useServerImage(
   path: string | undefined,
   width = 320,
   height = 480,
-  /** Off, artwork that is already loaded still shows but nothing is fetched. */
+  /** Off, nothing is fetched from the server; artwork already loaded, or not on it, still shows. */
   enabled = true,
 ): string | undefined {
   const server = useContext(ActiveServerContext);
@@ -131,6 +131,6 @@ export function useServerImage(
   }, [source, resolved, isExternalHttps, enabled]);
 
   if (resolved === undefined) return undefined;
-  if (isExternalHttps) return enabled ? resolved : undefined;
+  if (isExternalHttps) return resolved;
   return shown.key === resolved ? shown.url : source.peek(resolved);
 }

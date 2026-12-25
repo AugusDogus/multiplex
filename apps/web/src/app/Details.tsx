@@ -34,6 +34,7 @@ import { cn } from "../lib/utils";
 import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
+import { useNearViewport } from "./nearViewport";
 import { usePosterActions, useProgressRevision } from "./posterActions";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
@@ -895,7 +896,8 @@ function EpisodeCard(props: {
   readonly onPlay: (item: MediaItem) => void;
 }) {
   const { episode } = props;
-  const still = useServerImage(episode.thumb ?? episode.art, 480, 270);
+  const [card, near] = useNearViewport<HTMLElement>();
+  const still = useServerImage(episode.thumb ?? episode.art, 480, 270, near);
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const progress = Library.progress(episode);
   const watched = Library.isWatched(episode);
@@ -903,7 +905,7 @@ function EpisodeCard(props: {
   const open = (event: Parameters<typeof InAppLink.follow>[0]) =>
     InAppLink.follow(event, () => props.onSelect(episode));
   return (
-    <article className="group flex min-w-0 gap-3 sm:flex-col">
+    <article ref={card} className="group flex min-w-0 gap-3 sm:flex-col">
       <div className="relative aspect-video w-[132px] shrink-0 self-start overflow-hidden rounded-lg shadow-md sm:w-full sm:rounded-xl sm:shadow-lg">
         <a
           href={href}
