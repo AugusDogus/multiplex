@@ -84,3 +84,40 @@ test("a channel's listings come from its own grid; one broken lineup hides no ot
     code: "S1 · E2",
   });
 });
+
+test("a channel the lineup gives no key or number lists only its own programs", async () => {
+  const beginsAt = start / 1000;
+  const half = 1800;
+  const mine = { beginsAt, endsAt: beginsAt + half, channelIdentifier: "One" };
+  const theirs = { beginsAt: mine.endsAt, endsAt: mine.endsAt + half, channelIdentifier: "Two" };
+  const pms = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        MediaContainer: {
+          Metadata: [
+            { title: "Mine", Media: [mine] },
+            { title: "Theirs", Media: [theirs] },
+          ],
+        },
+      }),
+  });
+  const { origin } = pms.url;
+  const guides = await Effect.runPromise(
+    Guide.load(
+      { endpoints: Endpoints.emulator(origin), identity: ClientIdentity.make("guide") },
+      {
+        name: "Local",
+        machineIdentifier: "local",
+        uri: origin,
+        accessToken: "token",
+        local: true,
+        relay: false,
+      },
+      [channel("One")],
+      window,
+    ),
+  );
+  await pms.stop(true);
+  expect(guides[0]?.programs.map((program) => program.title)).toEqual(["Mine"]);
+});

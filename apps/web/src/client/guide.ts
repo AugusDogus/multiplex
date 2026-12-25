@@ -64,7 +64,7 @@ function programsOf(raw: readonly unknown[], channel: Channel): readonly Program
           airing.channelIdentifier !== undefined &&
           airing.channelIdentifier !== channel.id &&
           airing.channelIdentifier !== channel.tuning?.channelIdentifier &&
-          airing.channelVcn !== channel.vcn;
+          (channel.vcn === undefined || airing.channelVcn !== channel.vcn);
         if (elsewhere || airing.beginsAt === undefined || airing.endsAt === undefined) return [];
         return [
           {
