@@ -50,7 +50,7 @@ import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
 import { Route } from "./router";
-import { describe, runResult } from "./run";
+import { describe, runCancellable, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
 import { StreamRecovery } from "./streamRecovery";
@@ -586,7 +586,7 @@ function PlayerNotice(props: { readonly message: string | null; readonly onDismi
 
 /** Lays a notice over the picture, under the title, so it never takes room from the video. */
 const OverPicture = (props: { readonly children: ReactNode }) => (
-  <div className="absolute inset-x-[max(1.5rem,var(--edge-x))] top-36 z-30 max-w-md">
+  <div className="absolute inset-x-[max(1.5rem,var(--edge-x))] top-36 z-30 flex max-w-md flex-col gap-3">
     {props.children}
   </div>
 );
@@ -784,6 +784,7 @@ export function TogetherSession(props: {
   }, [planned, client, server, props.item]);
 
   const ready = useReadyPublisher(sync, view.connected, setNotice);
+  const rejoin = useReconnect(sync, setNotice);
 
   const act = (effect: ReturnType<SyncPlaySession["seek"]>) =>
     runResult(effect).then((result) =>
@@ -795,13 +796,28 @@ export function TogetherSession(props: {
     then();
   }
 
-  const banner = notice ? (
-    <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
-  ) : !view.connected ? (
+  const disconnected = view.connected ? null : (
     <div className={noticeCard} role="status">
-      Disconnected from the room. Playback continues locally; leave and rejoin to resync.
+      <span>
+        Disconnected from the room. Playback continues locally; reconnect to sync with it again.
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        loading={rejoin.reconnecting}
+        onClick={() => void rejoin.reconnect()}
+      >
+        Reconnect
+      </Button>
     </div>
-  ) : null;
+  );
+  const banner = (
+    <>
+      <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
+      {disconnected}
+    </>
+  );
 
   const roomUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
   const link = { url: roomUrl, copy: () => copyText(roomUrl) };
@@ -898,6 +914,28 @@ export function TogetherSession(props: {
       {lobby}
     </>
   );
+}
+
+/**
+ * Rejoins a room whose link dropped; the room's replayed state then moves the player. Leaving the
+ * page abandons an attempt still under way, so it never takes a seat nobody is in.
+ */
+function useReconnect(sync: SyncPlaySession, onNotice: (message: string | null) => void) {
+  const [reconnecting, setReconnecting] = useState(false);
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => () => leaving.current?.abort(), [sync]);
+  async function reconnect() {
+    const abort = new AbortController();
+    leaving.current = abort;
+    setReconnecting(true);
+    onNotice(null);
+    const result = await runCancellable(sync.reconnect(), abort.signal);
+    if (result === undefined) return;
+    setReconnecting(false);
+    if (Result.isFailure(result))
+      onNotice(`${describe(result.failure)} Playback continues here without the room.`);
+  }
+  return { reconnecting, reconnect };
 }
 
 /**
