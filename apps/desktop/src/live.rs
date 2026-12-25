@@ -876,11 +876,29 @@ impl Worker {
         if self.room.is_some() {
             return Err(Error::Media);
         }
-        let next = match self.queue.pop_front() {
-            Some(queued) => queued,
-            None => *self.details.next.take().ok_or(Error::Media)?,
-        };
-        self.load(&next, false)
+        if self.queue.is_empty() {
+            let next = self.details.next.clone().ok_or(Error::Media)?;
+            self.load(&next, false)
+        } else {
+            self.load_queued(0)
+        }
+    }
+    /// Loads a queued title, passing over the ones before it. If it cannot start, the queue stays
+    /// as it was.
+    fn load_queued(&mut self, place: usize) -> Result<()> {
+        let item = self.queue.get(place).cloned().ok_or(Error::Media)?;
+        let mut rest = self.queue.clone();
+        rest.drain(..=place);
+        self.load_from(&item, rest)
+    }
+    /// Loads a title with `queue` behind it.
+    fn load_from(&mut self, item: &MediaItem, queue: VecDeque<MediaItem>) -> Result<()> {
+        let before = std::mem::replace(&mut self.queue, queue);
+        let result = self.load(item, false);
+        if result.is_err() {
+            self.queue = before;
+        }
+        result
     }
     fn enqueue(&mut self, item: MediaItem, end: QueueEnd) -> Result<()> {
         if self.player.is_none() || self.room.is_some() {
@@ -911,8 +929,7 @@ impl Worker {
         if self.room.is_some() || !self.queued(place, key) {
             return Err(Error::Media);
         }
-        self.queue.drain(..place);
-        self.play_next()
+        self.load_queued(place)
     }
     fn hold(&mut self, on: bool) -> Result<()> {
         if self.room.is_some() {
@@ -1874,8 +1891,7 @@ impl Worker {
                     }
                     return self.handle(Command::Pause(false));
                 }
-                self.queue.clear();
-                self.load(&item, false)?
+                self.load_from(&item, VecDeque::new())?
             }
             Command::Create(item, users) => {
                 if self.room.is_some() || !matches!(*item, MediaItem::Movie(_) | MediaItem::Tv(_)) {
@@ -2934,6 +2950,39 @@ mod tests {
             worker.handle(Command::Audio { volume, muted })?;
             worker.load(&film, false)?;
             assert_eq!(level(worker), Some((55, false)));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_title_that_cannot_start_leaves_the_queue_alone() -> TestResult {
+        with_fixture(|worker, _| {
+            let [first, mut broken] = films(worker)?;
+            if let MediaItem::Movie(movie) = &mut broken {
+                movie.server_machine_id = "a server that is not connected".into();
+            }
+            worker.queue = [first.clone(), broken.clone()].into();
+            let waiting = |worker: &Worker| -> Vec<String> {
+                worker.queue.iter().map(|i| i.key().to_owned()).collect()
+            };
+            let before = waiting(worker);
+            assert!(
+                worker
+                    .handle(Command::PlayQueued(1, before[1].clone()))
+                    .is_err()
+            );
+            assert_eq!(waiting(worker), before);
+            let play = Command::Play(Box::new(broken.clone()));
+            assert!(worker.handle(play).is_err());
+            assert_eq!(waiting(worker), before);
+            worker.queue = [broken.clone(), first].into();
+            assert!(worker.handle(Command::Next).is_err());
+            assert_eq!(worker.queue.len(), 2);
+            worker.queue.clear();
+            worker.details.next = Some(Box::new(broken));
+            assert!(worker.handle(Command::Next).is_err());
+            assert!(worker.details.next.is_some());
+            assert!(worker.player.is_some());
             Ok(())
         })
     }
