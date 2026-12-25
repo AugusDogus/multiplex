@@ -55,6 +55,8 @@ sealed interface PlaybackIntent {
         val transcodeSession: String? = null,
         /** The subtitle stream the transcoder draws into the video (`subtitles=burn`); null when none is. */
         val burnedSubtitleStreamId: Long? = null,
+        /** Whether the server was told to send the video as it is, which this device then has to decode. */
+        val copiesVideo: Boolean = false,
     ) : PlaybackIntent
 
     data class Image(val url: String) : PlaybackIntent
@@ -143,8 +145,8 @@ object PlaybackPlanner {
          * [requiresBurnOnDirectPlay] is burned regardless.
          */
         burnSubtitles: Boolean = false,
-        /** Media3 rejected the selected audio profile despite nominal codec support. */
-        transcodeAudio: Boolean = false,
+        /** What the player failed on or rejected despite nominal support, so the server converts it. */
+        convert: Set<Conversion> = emptySet(),
         /** The name a channel was tuned under. */
         tunedId: String? = null,
         newSession: () -> String = { UUID.randomUUID().toString() },
@@ -208,9 +210,9 @@ object PlaybackPlanner {
         val audioCodec = if (audioId == null) media.audioCodec else part.streams(StreamKind.Audio).firstOrNull { it.id == audioId }?.codec
         // A listed stream with no codec is unsafe to copy. An item with no audio needs no conversion.
         val audioSupported = audioCodec?.let(decoders::supportsAudio) ?: (audioId == null)
-        val needsAudio = transcodeAudio || !audioSupported
-        val needsVideo = track == MediaTrack.Video && !decoders.supportsVideo(media)
-        if (cap == null && !burnAtOriginal && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
+        val needsAudio = Conversion.Audio in convert || !audioSupported
+        val needsVideo = track == MediaTrack.Video && (Conversion.Video in convert || !decoders.supportsVideo(media))
+        if (cap == null && !burnAtOriginal && convert.isEmpty() && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, BAD_ADDRESS)
@@ -220,6 +222,8 @@ object PlaybackPlanner {
         val path = if (track == MediaTrack.Video) "/video/:/transcode/universal/start.m3u8" else "/music/:/transcode/universal/start.m3u8"
         // A fresh id per plan, so replacing a session (quality change, next item) can stop the old one.
         val transcodeSession = newSession()
+        val copies = track == MediaTrack.Video && cap == null && burned == null && !needsVideo
+        val copyProfile = if (copies) copyProfile(media, audioCodec.takeUnless { needsAudio }) else null
         val url = session(identity, server, path) { builder ->
             builder.setQueryParameter("session", transcodeSession)
             builder.setQueryParameter("X-Plex-Session-Identifier", transcodeSession)
@@ -235,15 +239,14 @@ object PlaybackPlanner {
             if (needsAudio) builder.setQueryParameter("directStreamAudio", "0")
             if (cap == null && burned == null && !needsVideo) {
                 builder.setQueryParameter("directStream", "1")
-                val profile = if (track == MediaTrack.Video) copyProfile(media, audioCodec.takeUnless { needsAudio }) else null
-                if (profile != null) {
+                if (copyProfile != null) {
                     // PMS's own Android profile copies only H.264 up to 1080p: HEVC, 4K and HDR would be
                     // encoded down, and surround mixed to stereo.
                     builder.setQueryParameter("X-Plex-Client-Profile-Name", "Generic")
-                    builder.setQueryParameter("X-Plex-Client-Profile-Extra", profile)
+                    builder.setQueryParameter("X-Plex-Client-Profile-Extra", copyProfile)
                 }
             } else {
-                // Bitrate caps, burned subtitles and video no decoder takes all require encoding the video.
+                // Bitrate caps, burned subtitles and video the device cannot decode all require encoding the video.
                 builder.setQueryParameter("directStream", "0")
                 if (!needsAudio) builder.setQueryParameter("directStreamAudio", "1")
             }
@@ -262,6 +265,7 @@ object PlaybackPlanner {
                 subtitles = subtitles,
                 transcodeSession = transcodeSession,
                 burnedSubtitleStreamId = burned?.id,
+                copiesVideo = copyProfile != null,
             ),
         )
     }
