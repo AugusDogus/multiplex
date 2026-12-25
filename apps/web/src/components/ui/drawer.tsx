@@ -1,18 +1,12 @@
-"use client";
-
-import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
 import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
-import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { RadioGroup as RadioGroupPrimitive } from "@base-ui/react/radio-group";
 import { useRender } from "@base-ui/react/use-render";
-import { ChevronRightIcon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
 import type React from "react";
 import { createContext, useContext } from "react";
 import { drawerPopupVariants } from "./drawer-variants";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
-import { ScrollArea } from "~/components/ui/scroll-area";
 
 type DrawerPosition = "right" | "left" | "top" | "bottom";
 
@@ -43,43 +37,9 @@ export function Drawer({
   );
 }
 
-export const DrawerPortal: typeof DrawerPrimitive.Portal = DrawerPrimitive.Portal;
+const DrawerPortal: typeof DrawerPrimitive.Portal = DrawerPrimitive.Portal;
 
-export function DrawerTrigger(props: DrawerPrimitive.Trigger.Props): React.ReactElement {
-  return <DrawerPrimitive.Trigger data-slot="drawer-trigger" {...props} />;
-}
-
-export function DrawerClose(props: DrawerPrimitive.Close.Props): React.ReactElement {
-  return <DrawerPrimitive.Close data-slot="drawer-close" {...props} />;
-}
-
-export function DrawerSwipeArea({
-  className,
-  position: positionProp,
-  ...props
-}: DrawerPrimitive.SwipeArea.Props & {
-  position?: DrawerPosition;
-}): React.ReactElement {
-  const { position: contextPosition } = useContext(DrawerContext);
-  const position = positionProp ?? contextPosition;
-
-  return (
-    <DrawerPrimitive.SwipeArea
-      className={cn(
-        "fixed z-50 touch-none",
-        position === "bottom" && "inset-x-0 bottom-0 h-8",
-        position === "top" && "inset-x-0 top-0 h-8",
-        position === "left" && "inset-y-0 left-0 w-8",
-        position === "right" && "inset-y-0 right-0 w-8",
-        className,
-      )}
-      data-slot="drawer-swipe-area"
-      {...props}
-    />
-  );
-}
-
-export function DrawerBackdrop({
+function DrawerBackdrop({
   className,
   ...props
 }: DrawerPrimitive.Backdrop.Props): React.ReactElement {
@@ -95,7 +55,7 @@ export function DrawerBackdrop({
   );
 }
 
-export function DrawerViewport({
+function DrawerViewport({
   className,
   position,
   variant = "default",
@@ -254,45 +214,7 @@ export function DrawerDescription({
   );
 }
 
-export function DrawerPanel({
-  className,
-  scrollFade = true,
-  scrollable = true,
-  allowSelection = true,
-  render,
-  ...props
-}: useRender.ComponentProps<"div"> & {
-  scrollFade?: boolean;
-  scrollable?: boolean;
-  allowSelection?: boolean;
-}): React.ReactElement {
-  const defaultProps = {
-    className: cn(
-      "p-6 in-[[data-slot=drawer-popup]:has([data-slot=drawer-header])]:pt-1 in-[[data-slot=drawer-popup]:has([data-slot=drawer-footer]:not(.border-t))]:pb-1",
-      !allowSelection && "cursor-default",
-      className,
-    ),
-    "data-slot": "drawer-panel",
-  };
-
-  const content = useRender({
-    defaultTagName: "div",
-    props: mergeProps<"div">(defaultProps, props),
-    render: allowSelection ? <DrawerContent render={render} /> : render,
-  });
-
-  if (scrollable) {
-    return (
-      <ScrollArea className="touch-auto" scrollFade={scrollFade}>
-        {content}
-      </ScrollArea>
-    );
-  }
-
-  return content;
-}
-
-export function DrawerBar({
+function DrawerBar({
   className,
   position: positionProp,
   render,
@@ -324,238 +246,4 @@ export function DrawerBar({
   });
 }
 
-export const DrawerContent: typeof DrawerPrimitive.Content = DrawerPrimitive.Content;
-
-export function DrawerMenu({
-  className,
-  render,
-  ...props
-}: useRender.ComponentProps<"nav">): React.ReactElement {
-  const defaultProps = {
-    className: cn("-m-2 flex flex-col", className),
-    "data-slot": "drawer-menu",
-  };
-
-  return useRender({
-    defaultTagName: "nav",
-    props: mergeProps<"nav">(defaultProps, props),
-    render,
-  });
-}
-
-export function DrawerMenuItem({
-  className,
-  variant = "default",
-  render,
-  disabled,
-  ...props
-}: useRender.ComponentProps<"button"> & {
-  variant?: "default" | "destructive";
-}): React.ReactElement {
-  const defaultProps = {
-    className: cn(
-      "flex min-h-9 w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-64 data-[variant=destructive]:text-destructive-foreground sm:min-h-8 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg]:pointer-events-none [&>svg]:-mx-0.5 [&>svg]:shrink-0",
-      className,
-    ),
-    "data-slot": "drawer-menu-item",
-    "data-variant": variant,
-    disabled,
-    type: "button" as const,
-  };
-
-  return useRender({
-    defaultTagName: "button",
-    props: mergeProps<"button">(defaultProps, props),
-    render,
-  });
-}
-
-export function DrawerMenuSeparator({
-  className,
-  render,
-  ...props
-}: useRender.ComponentProps<"div">): React.ReactElement {
-  const defaultProps = {
-    className: cn("mx-2 my-1 h-px bg-border", className),
-    "data-slot": "drawer-menu-separator",
-  };
-
-  return useRender({
-    defaultTagName: "div",
-    props: mergeProps<"div">(defaultProps, props),
-    render,
-  });
-}
-
-export function DrawerMenuGroup({
-  className,
-  render,
-  ...props
-}: useRender.ComponentProps<"div">): React.ReactElement {
-  const defaultProps = {
-    className: cn("flex flex-col", className),
-    "data-slot": "drawer-menu-group",
-  };
-
-  return useRender({
-    defaultTagName: "div",
-    props: mergeProps<"div">(defaultProps, props),
-    render,
-  });
-}
-
-export function DrawerMenuGroupLabel({
-  className,
-  render,
-  ...props
-}: useRender.ComponentProps<"div">): React.ReactElement {
-  const defaultProps = {
-    className: cn("px-2 py-1.5 font-medium text-muted-foreground text-xs", className),
-    "data-slot": "drawer-menu-group-label",
-  };
-
-  return useRender({
-    defaultTagName: "div",
-    props: mergeProps<"div">(defaultProps, props),
-    render,
-  });
-}
-
-export function DrawerMenuTrigger({
-  className,
-  children,
-  ...props
-}: DrawerPrimitive.Trigger.Props): React.ReactElement {
-  return (
-    <DrawerTrigger
-      className={cn(
-        "text-foreground hover:bg-accent hover:text-accent-foreground flex min-h-9 w-full cursor-default items-center gap-2 rounded-sm px-2 py-1 text-base outline-none select-none sm:min-h-8 sm:text-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not(:last-child)]:-mx-0.5 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4",
-        className,
-      )}
-      data-slot="drawer-menu-trigger"
-      {...props}
-    >
-      {children}
-      <ChevronRightIcon className="ms-auto -me-0.5 opacity-80" />
-    </DrawerTrigger>
-  );
-}
-
-export function DrawerMenuCheckboxItem({
-  className,
-  children,
-  checked,
-  defaultChecked,
-  onCheckedChange,
-  variant = "default",
-  disabled,
-  render,
-  ...props
-}: CheckboxPrimitive.Root.Props & {
-  variant?: "default" | "switch";
-  render?: React.ReactElement;
-}): React.ReactElement {
-  return (
-    <CheckboxPrimitive.Root
-      checked={checked}
-      className={cn(
-        "text-foreground hover:bg-accent hover:text-accent-foreground grid min-h-9 w-full cursor-default items-center gap-2 rounded-sm px-2 py-1 text-base outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-64 sm:min-h-8 sm:text-sm [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0 [&_svg:not([class*='opacity-'])]:opacity-80 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4",
-        variant === "switch" ? "grid-cols-[1fr_auto] gap-4 pe-1.5" : "grid-cols-[1rem_1fr] pe-4",
-        className,
-      )}
-      data-slot="drawer-menu-checkbox-item"
-      defaultChecked={defaultChecked}
-      disabled={disabled}
-      onCheckedChange={onCheckedChange}
-      render={render}
-      {...props}
-    >
-      {variant === "switch" ? (
-        <>
-          <span className="col-start-1">{children}</span>
-          <CheckboxPrimitive.Indicator
-            className="focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary data-unchecked:bg-input col-start-2 inline-flex h-[calc(var(--thumb-size)+2px)] w-[calc(var(--thumb-size)*2-2px)] shrink-0 items-center rounded-full p-px inset-shadow-[0_1px_--theme(--color-black/4%)] transition-[background-color,box-shadow] duration-200 outline-none [--thumb-size:--spacing(4)] focus-visible:ring-2 focus-visible:ring-offset-1 data-disabled:opacity-64 sm:[--thumb-size:--spacing(3)]"
-            keepMounted
-          >
-            <span className="bg-background pointer-events-none block aspect-square h-full origin-left rounded-(--thumb-size) shadow-sm/5 [transition:translate_.15s,border-radius_.15s,scale_.1s_.1s,transform-origin_.15s] in-[[data-slot=drawer-menu-checkbox-item]:active]:rounded-[var(--thumb-size)/calc(var(--thumb-size)*1.10)] in-[[data-slot=drawer-menu-checkbox-item]:active]:not-data-disabled:scale-x-110 in-[[data-slot=drawer-menu-checkbox-item][data-checked]]:origin-[var(--thumb-size)_50%] in-[[data-slot=drawer-menu-checkbox-item][data-checked]]:translate-x-[calc(var(--thumb-size)-4px)]" />
-          </CheckboxPrimitive.Indicator>
-        </>
-      ) : (
-        <>
-          <CheckboxPrimitive.Indicator className="col-start-1">
-            <svg
-              aria-hidden="true"
-              fill="none"
-              height="24"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              viewBox="0 0 24 24"
-              width="24"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path d="M5.252 12.7 10.2 18.63 18.748 5.37" />
-            </svg>
-          </CheckboxPrimitive.Indicator>
-          <span className="col-start-2">{children}</span>
-        </>
-      )}
-    </CheckboxPrimitive.Root>
-  );
-}
-
-export function DrawerMenuRadioGroup({
-  className,
-  ...props
-}: RadioGroupPrimitive.Props): React.ReactElement {
-  return (
-    <RadioGroupPrimitive
-      className={cn("flex flex-col", className)}
-      data-slot="drawer-menu-radio-group"
-      {...props}
-    />
-  );
-}
-
-export function DrawerMenuRadioItem({
-  className,
-  children,
-  value,
-  disabled,
-  ...props
-}: Omit<RadioPrimitive.Root.Props, "value"> & {
-  value: string;
-}): React.ReactElement {
-  return (
-    <RadioPrimitive.Root
-      className={cn(
-        "text-foreground hover:bg-accent hover:text-accent-foreground grid min-h-9 w-full cursor-default items-center gap-2 rounded-sm px-2 py-1 text-base outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-64 sm:min-h-8 sm:text-sm [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0 [&_svg:not([class*='opacity-'])]:opacity-80 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4",
-        "grid-cols-[1rem_1fr] items-center pe-4",
-        className,
-      )}
-      data-slot="drawer-menu-radio-item"
-      disabled={disabled}
-      value={value}
-      {...props}
-    >
-      <RadioPrimitive.Indicator className="col-start-1">
-        <svg
-          aria-hidden="true"
-          fill="none"
-          height="24"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          viewBox="0 0 24 24"
-          width="24"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path d="M5.252 12.7 10.2 18.63 18.748 5.37" />
-        </svg>
-      </RadioPrimitive.Indicator>
-      <span className="col-start-2">{children}</span>
-    </RadioPrimitive.Root>
-  );
-}
+const DrawerContent: typeof DrawerPrimitive.Content = DrawerPrimitive.Content;

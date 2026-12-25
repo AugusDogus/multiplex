@@ -15,9 +15,6 @@
     },
     "packages/tear": {
       "entry": ["src/*.tear.ts", "src/*.system.ts"]
-    },
-    "apps/web": {
-      "entry": ["src/components/ui/[a-z]*.tsx"]
     }
   }
 }

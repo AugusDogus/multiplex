@@ -1,5 +1,4 @@
 export { type ImageSource, ImageSourceContext } from "./Img";
-export { MultiplexLogo, multiplexLogoPath } from "./MultiplexLogo";
 export { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
 export {
   Room,

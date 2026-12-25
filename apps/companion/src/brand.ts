@@ -1,6 +1,6 @@
 import tokens from "../../../spec/tokens/multiplex.tokens.json";
 
-/** Path of the Multiplex looped-square `⌘` mark in a 24x24 viewBox. Mirrors apps/web MultiplexLogo. */
+/** Path of the Multiplex looped-square `⌘` mark in a 24x24 viewBox. */
 export const logoPath = "M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3";
 
 const dark = tokens.color.dark;

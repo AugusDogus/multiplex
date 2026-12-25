@@ -3,7 +3,6 @@ import "./styles/globals.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
-import { ToastProvider } from "./components/ui/toast";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ThemeProvider } from "./lib/themes/use-theme";
 
@@ -12,11 +11,9 @@ if (!root) throw new Error('index.html is missing <div id="root">; the app canno
 createRoot(root).render(
   <StrictMode>
     <ThemeProvider>
-      <ToastProvider>
-        <TooltipProvider>
-          <App />
-        </TooltipProvider>
-      </ToastProvider>
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>
     </ThemeProvider>
   </StrictMode>,
 );
