@@ -191,6 +191,18 @@ test("discovery fails closed when the advertised server is offline", async () =>
   );
 });
 
+test("PIN polling goes on after a poll the network dropped", async () => {
+  const client = createWebClient({ endpoints, identity: ClientIdentity.make("dozing-browser") });
+  const pin = await run(client.createPin());
+  await run(Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id));
+  const fetchSpy = spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("offline"));
+  const result = await run(
+    Effect.result(client.waitForToken(pin.id, { intervalMs: 10, timeoutMs: 2000 })),
+  );
+  fetchSpy.mockRestore();
+  expect(result).toMatchObject({ _tag: "Success", success: expect.any(String) });
+});
+
 test("PIN polling reports expiry instead of hanging", async () => {
   const client = createWebClient({ endpoints, identity: ClientIdentity.make("slow-browser") });
   const pin = await run(client.createPin());
