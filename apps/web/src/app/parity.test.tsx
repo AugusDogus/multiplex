@@ -460,6 +460,7 @@ const env = {
   decodingInfo: () => Promise.resolve({ supported: true, smooth: true }),
   canPlayNativeHls: false,
   mseSupported: true,
+  hdrScreen: true,
 };
 
 async function planned(item: MediaItem): Promise<Planned> {

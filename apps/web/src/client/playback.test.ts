@@ -39,6 +39,7 @@ function env(
     },
     canPlayNativeHls: false,
     mseSupported: true,
+    hdrScreen: true,
     ...overrides,
   };
 }
@@ -325,6 +326,7 @@ const rejecting = (audio: (codecs: string) => boolean): MediaEnvironment => ({
   },
   canPlayNativeHls: false,
   mseSupported: true,
+  hdrScreen: true,
 });
 
 const planWith = (
@@ -405,6 +407,7 @@ const mseRejecting = (
     },
     canPlayNativeHls: false,
     mseSupported: true,
+    hdrScreen: true,
     ...overrides,
   };
 };
@@ -450,6 +453,172 @@ test("audio hls.js's MSE accepts (AAC) is copied when transcoding", async () => 
     type: "media-source",
     audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' },
   });
+});
+
+/** An MKV (never direct played) with the given video, and DTS audio unless told otherwise. */
+const mkv = (
+  videoCodec: string,
+  bitDepth?: number,
+  extra: readonly Stream[] = [],
+  video: Partial<Stream> = {},
+): MediaItem => ({
+  ...movie,
+  Media: [
+    {
+      container: "mkv",
+      videoCodec,
+      width: 3840,
+      height: 2160,
+      Part: [
+        {
+          key: "/library/parts/9/file.mkv",
+          container: "mkv",
+          Stream: [
+            { id: 1, streamType: 1, ...(bitDepth === undefined ? {} : { bitDepth }), ...video },
+            { id: 5, streamType: 2, codec: "dts", selected: true },
+            ...extra,
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+/** A browser that decodes exactly these codecs, however it is asked. */
+const decoding = (
+  codecs: readonly string[],
+  overrides: Partial<MediaEnvironment> = {},
+): MediaEnvironment & { readonly asked: MediaDecodingConfiguration[] } => {
+  const asked: MediaDecodingConfiguration[] = [];
+  return {
+    asked,
+    decodingInfo: (config) => {
+      asked.push(config);
+      const supported = [config.video, config.audio].every((track) => {
+        const codec = /codecs="([^"]*)"/.exec(track?.contentType ?? "")?.[1];
+        return codec === undefined || codecs.includes(codec);
+      });
+      return Promise.resolve({ supported, smooth: supported });
+    },
+    canPlayNativeHls: false,
+    mseSupported: true,
+    hdrScreen: true,
+    ...overrides,
+  };
+};
+
+const avc = "avc1.640028";
+const main = "hvc1.1.6.L120.90";
+const main10 = "hvc1.2.4.L153.B0";
+const aac = "mp4a.40.2";
+
+const profile = (intent: PlaybackIntent) => {
+  if (intent.kind !== "Hls") throw new Error(`expected HLS, got ${intent.kind}`);
+  const params = new URL(intent.url).searchParams;
+  return {
+    name: params.get("X-Plex-Client-Profile-Name"),
+    extra: params.get("X-Plex-Client-Profile-Extra"),
+  };
+};
+const keeps = (videoCodec: string, audioCodec: string) => ({
+  name: "Generic",
+  extra: `add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=${videoCodec}&audioCodec=${audioCodec}&replace=true)`,
+});
+const unchanged = { name: null, extra: null };
+
+test("Original quality asks PMS to copy video the browser decodes, converting only the audio", async () => {
+  const chrome = decoding([avc, main, main10, aac]);
+  const hdr = await planWith(mkv("hevc", 10), chrome);
+  expect(profile(hdr)).toEqual(keeps("h264,hevc", "aac"));
+  expect(audioParams(hdr)).toEqual({ directPlay: "0", directStreamAudio: "0" });
+  // hls.js feeds MSE, so that is what must decode the copied video.
+  expect(chrome.asked).toContainEqual({
+    type: "media-source",
+    video: {
+      contentType: `video/mp4; codecs="${main10}"`,
+      width: 3840,
+      height: 2160,
+      bitrate: 8_000_000,
+      framerate: 24,
+    },
+  });
+  expect(profile(await planWith(mkv("hevc", 8), chrome))).toEqual(keeps("h264,hevc", "aac"));
+  expect(profile(await planWith(mkv("h264", 8), chrome))).toEqual(keeps("h264", "aac"));
+  expect(profile(await planTracks("off", mkv("h264")))).toEqual(keeps("h264", "aac,ac3,eac3"));
+});
+
+test("native HLS is asked about the file, and Dolby audio it decodes is listed after AAC", async () => {
+  const safari = decoding([avc, main, main10, aac, "ac-3", "ec-3"], {
+    mseSupported: false,
+    canPlayNativeHls: true,
+  });
+  expect(profile(await planWith(mkv("hevc", 10), safari))).toEqual(
+    keeps("h264,hevc", "aac,ac3,eac3"),
+  );
+  expect(safari.asked.some((config) => config.type === "media-source")).toBe(false);
+});
+
+test("native HLS on a screen without HDR gets HDR video converted, since it refuses to play it", async () => {
+  const native = { mseSupported: false, canPlayNativeHls: true, hdrScreen: false };
+  const sdrScreen = decoding([avc, main, main10, aac], native);
+  const hdr = mkv("hevc", 10, [], { colorTrc: "smpte2084" });
+  expect(profile(await planWith(hdr, sdrScreen))).toEqual(unchanged);
+  expect(profile(await planWith(mkv("hevc", 10), sdrScreen))).toEqual(keeps("h264,hevc", "aac"));
+  // hls.js hands the browser the frames, which it tone maps.
+  const chrome = decoding([avc, main, main10, aac], { hdrScreen: false });
+  expect(profile(await planWith(hdr, chrome))).toEqual(keeps("h264,hevc", "aac"));
+});
+
+test("video the browser cannot decode as it is keeps the server's own profile", async () => {
+  const noHevc = decoding([avc, aac]);
+  const mainOnly = decoding([avc, main, aac]);
+  const all = decoding([avc, main, main10, aac]);
+  const intents = await Promise.all([
+    planWith(mkv("hevc", 8), noHevc),
+    // Decoding Main does not mean decoding Main 10.
+    planWith(mkv("hevc", 10), mainOnly),
+    // Nor does it when Plex reports no bit depth.
+    planWith(mkv("hevc"), mainOnly),
+    planWith(mkv("hevc", 12), all),
+    // Dolby Vision profile 5 decodes as Main 10, in the wrong colours.
+    planWith(mkv("hevc", 10, [], { DOVIProfile: 5 }), all),
+    planWith(mkv("h264", 10), all),
+    planWith(mkv("mpeg2video", 8), all),
+  ]);
+  for (const intent of intents) expect(profile(intent)).toEqual(unchanged);
+  // Profile 8 carries an ordinary Main 10 picture.
+  const compatible = await planWith(mkv("hevc", 10, [], { DOVIProfile: 8 }), all);
+  expect(profile(compatible)).toEqual(keeps("h264,hevc", "aac"));
+});
+
+test("the copy profile is never sent when PMS must encode the video", async () => {
+  const capped = Quality.presets.find((q) => Quality.id(q) === "1080p");
+  if (!capped) throw new Error("1080p preset");
+  const all = env(true);
+  const srt: Stream = { id: 8, streamType: 3, codec: "srt", key: "/s/8", selected: true };
+  const track: MediaItem = {
+    ratingKey: "7",
+    key: "/library/metadata/7",
+    type: "track",
+    title: "Song",
+    Media: [{ container: "ogg", Part: [{ key: "/library/parts/7/file.wma", container: "wma" }] }],
+  };
+  const intents = await Promise.all([
+    planWith(mkv("hevc", 10), all, { quality: capped }),
+    planWith(mkv("hevc", 10), all, { burn: true }),
+    // A subtitle selected on the part and not refused may be burned by PMS.
+    planWith(mkv("hevc", 10, [srt]), all),
+    planWith(channel("/livetv/sessions/abc", "/livetv/sessions/abc/1/index.m3u8"), all),
+    planWith(track, all),
+  ]);
+  for (const intent of intents) expect(profile(intent)).toEqual(unchanged);
+  // Encoded, so PMS reads the profile as one parameter value.
+  const kept = await planWith(mkv("hevc", 10), all);
+  if (kept.kind !== "Hls") throw new Error("expected HLS");
+  expect(kept.url).toContain("%28type%3DvideoProfile%26context%3Dstreaming%26");
+  expect(kept.url).toContain("%26videoCodec%3Dh264%2Chevc%26audioCodec%3Daac%2Cac3%2Ceac3%26");
+  // Refusing it (`subtitles=none`) keeps the video as it is.
+  expect(profile(await planTracks("off", mkv("hevc", 10, [srt]))).name).toBe("Generic");
 });
 
 /** Plans the AAC movie with Plex's `videoCodec` spelled as given; returns its intent and probes. */
