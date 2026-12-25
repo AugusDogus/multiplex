@@ -277,6 +277,27 @@ class FeatureUnitTest {
     }
 
     @Test
+    fun `a partial file left by a killed app is removed at the next start, but not one still downloading`() = runTest {
+        val root = Files.createTempDirectory("orphans").toFile()
+        try {
+            MockWebServer().use { pms ->
+                pms.start()
+                pms.stall()
+                val orphan = File(root, "owner/server-a/7.mkv.part").apply { parentFile?.mkdirs() }.apply { writeText("half a film") }
+                val manager = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
+                manager.start(key, "Den", episode, pms.url("/part").toString())
+                manager.untilStalled(key)
+                manager.restore().join()
+                assertFalse("the orphan", orphan.exists())
+                assertTrue("the running download", File(root, "owner/server-a/42.mkv.part").exists())
+                manager.delete(key)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `same rating key on two profiles and two servers restores and deletes in isolation`() = runTest {
         val root = Files.createTempDirectory("scoped").toFile()
         try {

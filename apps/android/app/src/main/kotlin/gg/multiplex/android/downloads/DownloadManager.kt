@@ -73,10 +73,13 @@ class DownloadManager(
 
     /**
      * Finds completed downloads from earlier sessions. Copies from before profile scoping cannot
-     * be attributed to a profile and stay hidden.
+     * be attributed to a profile and stay hidden. A partial file whose download died with the app
+     * cannot be resumed, and may hold gigabytes, so it goes.
      */
     fun restore(): Job = scope.launch(io) {
-        val found = root.walkTopDown().maxDepth(SCOPED_DEPTH).filter { it.isFile && it.extension == METADATA }.mapNotNull { meta ->
+        val files = root.walkTopDown().maxDepth(SCOPED_DEPTH).filter { it.isFile }.toList()
+        files.filter { it.extension == PART && !isDownloading(it) }.forEach(File::delete)
+        val found = files.filter { it.extension == METADATA }.mapNotNull { meta ->
             val record = try {
                 PlexJson.decodeFromString(DownloadRecord.serializer(), meta.readText())
             } catch (_: SerializationException) {
@@ -90,8 +93,14 @@ class DownloadManager(
             val media = mediaFile(record.key, record.item)
             // A record only counts where its own key says it lives, so a moved file never changes owner.
             if (media.isFile && metadataFile(record.key) == meta) record.key to DownloadState.Done(record, media) else null
-        }.toList()
+        }
         _states.update { current -> found.toMap() + current }
+    }
+
+    /** Whether [part] belongs to a download of this session; its state is there before its file. */
+    private fun isDownloading(part: File): Boolean = _states.value.any { (key, state) ->
+        (state is DownloadState.Preparing || state is DownloadState.Running) &&
+            part.parentFile == scopeDir(key.scope) && part.name.startsWith("${stem(key.ratingKey)}.")
     }
 
     /** The completed offline copy for [key], if there is one. */
@@ -229,12 +238,13 @@ class DownloadManager(
 
     private fun mediaFile(key: DownloadKey, item: MediaItem): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.${extension(item)}")
 
-    private fun partFile(key: DownloadKey, item: MediaItem): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.${extension(item)}.part")
+    private fun partFile(key: DownloadKey, item: MediaItem): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.${extension(item)}.$PART")
 
     private fun metadataFile(key: DownloadKey): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.$METADATA")
 
     companion object {
         private const val METADATA = "json"
+        private const val PART = "part"
         private const val BUFFER_BYTES = 64 * 1024
         private const val PROGRESS_STEP_BYTES = 512 * 1024L
         private const val MAX_STEM = 64
