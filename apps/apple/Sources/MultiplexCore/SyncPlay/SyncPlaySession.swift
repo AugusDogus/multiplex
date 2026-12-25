@@ -83,6 +83,8 @@ public actor SyncPlaySession {
     private var seatsByName: [String: Seat] = [:]
     private var link: Link = .idle
     private var connectionID: UInt64 = 0
+    /// Bumped by every disconnect, so a handshake still running then cannot reopen the room.
+    private var generation: UInt64 = 0
     private var receiveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var authoritative = false
@@ -128,6 +130,7 @@ public actor SyncPlaySession {
             operation: "Open SyncPlay socket"
         )
         latency = Latency()
+        let started = generation
         let connection = try await transport.connect(url: url, headers: [:])
         let timeout = options.timeout
         let result = await withTaskGroup(of: Handshake.self) { group in
@@ -140,6 +143,10 @@ public actor SyncPlaySession {
             if case .timedOut = first { await connection.close() }
             group.cancelAll()
             return first
+        }
+        guard generation == started else {
+            await connection.close()
+            throw .cancelled(operation: "Join SyncPlay room \(options.room)")
         }
         switch result {
         case .joined:
@@ -307,6 +314,7 @@ public actor SyncPlaySession {
             activeConnection = nil
         }
         link = .closed
+        generation += 1
         receiveTask?.cancel()
         receiveTask = nil
         watchdogTask?.cancel()
