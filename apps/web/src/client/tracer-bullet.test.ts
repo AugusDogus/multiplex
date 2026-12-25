@@ -26,6 +26,7 @@ const browser: MediaEnvironment = {
   decodingInfo: () => Promise.resolve({ supported: true, smooth: true }),
   canPlayNativeHls: false,
   mseSupported: true,
+  hdrScreen: true,
 };
 
 /** A human at plex.tv/link stands between PIN creation and polling; the emulator plays that part. */

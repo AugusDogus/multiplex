@@ -13,5 +13,6 @@ export function browserMediaEnvironment(): MediaEnvironment {
         : Promise.resolve({ supported: false, smooth: false }),
     canPlayNativeHls: probe.canPlayType("application/vnd.apple.mpegurl") !== "",
     mseSupported: mse,
+    hdrScreen: matchMedia("(dynamic-range: high)").matches,
   };
 }

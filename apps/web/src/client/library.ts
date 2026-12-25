@@ -61,6 +61,8 @@ const Stream = S.Struct({
   profile: S.optionalKey(S.String),
   colorSpace: S.optionalKey(S.String),
   colorTrc: S.optionalKey(S.String),
+  /** Dolby Vision profile. Profile 5 has no picture an ordinary HEVC decoder shows correctly. */
+  DOVIProfile: S.optionalKey(S.Int),
   displayTitle: S.optionalKey(S.String),
   extendedDisplayTitle: S.optionalKey(S.String),
   title: S.optionalKey(S.String),
