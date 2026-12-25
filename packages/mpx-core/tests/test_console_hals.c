@@ -1134,7 +1134,7 @@ static struct {
   unsigned segments; /* Listed so far. */
   bool live;         /* More may follow. */
   unsigned timeouts; /* How many segment requests time out from here on. */
-  unsigned playlists, stops;
+  unsigned playlists, stops, rooms;
 } plays;
 
 static MpxStatus plays_http(void *ctx, const char *method, const char *url,
@@ -1150,6 +1150,9 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
   *resp = (MpxHttpResponse){.status_code = 200u};
   if (strstr(url, "/stop?") != NULL) {
     ++plays.stops;
+  } else if (strstr(url, "/rooms") != NULL) {
+    ++plays.rooms;
+    resp->status_code = 500u;
   } else if (strstr(url, ".ts") != NULL && plays.timeouts > 0u) {
     --plays.timeouts;
     return MPX_ERR_TIMEOUT;
@@ -1249,6 +1252,34 @@ static void verify_playback_waits_for_the_server(void) {
         "one slow segment does not end a title");
 }
 
+/* The link to a room dropped, and the room service refuses at once. */
+static void verify_rejoin_is_paced(void) {
+  static MpxMediaPlayer player;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_runner(&hal, &player);
+  memset(&plays, 0, sizeof(plays));
+  strcpy(s->plex.account_token, "token");
+  strcpy(s->plex.machine_id, "pms");
+  mpx_loader_reset(&s->loader, &s->app, "http://together.test");
+  s->app.playing = film;
+  s->app.in_room = true;
+  strcpy(s->app.room.code, "r1");
+  (void)mpx_app_set_screen(&s->app, MPX_SCREEN_ROOM);
+  for (unsigned frame = 0u; frame < 60u; ++frame) {
+    s->now_ms += 16u;
+    (void)mpx_app_tick(&s->app, NULL, s->now_ms);
+    mpx_console_update_room(s, &hal.media);
+    s->app.request.shown = true;
+    mpx_console_browse(s);
+  }
+  CHECK(s->app.in_room && plays.rooms == 1u,
+        "a room that cannot be found again is not asked for every frame");
+  s->now_ms += MPX_CONSOLE_WS_RETRY_MS;
+  mpx_console_update_room(s, &hal.media);
+  CHECK(s->app.request.kind == MPX_REQUEST_ROOM, "but asked for again later");
+}
+
 int main(void) {
   verify_explicit_server();
   verify_opening_can_be_called_off();
@@ -1260,6 +1291,7 @@ int main(void) {
   build_ts_clip();
   verify_refused_title_is_closed();
   verify_playback_waits_for_the_server();
+  verify_rejoin_is_paced();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
                     "127.0.0.1 (socket/bind/listen/pthread_create). No HAL "

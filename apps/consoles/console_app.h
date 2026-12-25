@@ -882,12 +882,15 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
   }
   if (!s->plex.ws_connected) {
     app->room_linked = false;
-    if (s->now_ms < s->next_ws_retry_ms || app->request.kind != MPX_REQUEST_NONE) {
+    if (app->request.kind != MPX_REQUEST_NONE) {
       return;
     }
     if (app->room_code[0] == '\0') {
       /* The last join failed, so the room may be gone: find it again. */
-      mpx_app_rejoin_room(app);
+      if (s->now_ms >= s->next_ws_retry_ms) {
+        s->next_ws_retry_ms = s->now_ms + MPX_CONSOLE_WS_RETRY_MS;
+        mpx_app_rejoin_room(app);
+      }
       return;
     }
     MpxStatus st = mpx_console_join_room(s);
@@ -900,6 +903,7 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
       }
       return;
     }
+    s->next_ws_retry_ms = 0u;
   }
   app->room_linked = true;
   const MpxMediaPlayer *player = s->player;
