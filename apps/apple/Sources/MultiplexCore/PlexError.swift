@@ -138,6 +138,13 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         }
     }
 
+    /// What a banner says about this failure, after `context`. `nil` for a cancelled request: the
+    /// viewer left the page that wanted it, so nothing went wrong.
+    public func notice(after context: String? = nil) -> String? {
+        if case .cancelled = self { return nil }
+        return [context, userFacingMessage].compactMap { $0 }.joined(separator: " ")
+    }
+
     /// Removes raw `plex.direct` hostnames and IP addresses from any string shown to users.
     public static func sanitizeUserMessage(_ text: String) -> String {
         var output = text

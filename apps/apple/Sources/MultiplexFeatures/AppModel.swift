@@ -565,7 +565,7 @@ public final class AppModel {
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             return
         } catch {
-            if serverScope == scope { presentNotice(error.userFacingMessage) }
+            if serverScope == scope { present(error) }
             return
         }
         await refreshGuide()
@@ -582,7 +582,7 @@ public final class AppModel {
         do throws(PlexError) {
             try await reload()
         } catch {
-            presentNotice(error.userFacingMessage)
+            present(error)
         }
         await rooms.value
     }
@@ -596,7 +596,7 @@ public final class AppModel {
         } catch let .httpStatus(_, _, status) where status == 404 {
             if serverScope == scope { continueWatching = [] }
         } catch {
-            if serverScope == scope { presentNotice(error.userFacingMessage) }
+            if serverScope == scope { present(error) }
         }
     }
 
@@ -616,7 +616,7 @@ public final class AppModel {
         case .failure(.httpStatus(_, _, 404)):
             homeHubs = []
         case let .failure(error):
-            presentNotice("Some of Home could not be loaded. \(error.userFacingMessage)")
+            present(error, after: "Some of Home could not be loaded.")
         }
     }
 
@@ -653,7 +653,7 @@ public final class AppModel {
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             if serverScope == scope { guide = [] }
         } catch {
-            if serverScope == scope { presentNotice(error.userFacingMessage) }
+            if serverScope == scope { present(error) }
         }
     }
 
@@ -933,7 +933,7 @@ public final class AppModel {
                 return nil
             }
         } catch {
-            presentNotice("Could not find an episode of \"\(item.title)\" to play. \(error.userFacingMessage)")
+            present(error, after: "Could not find an episode of \"\(item.title)\" to play.")
             return nil
         }
     }
@@ -943,7 +943,7 @@ public final class AppModel {
         do throws(PlexError) {
             return try await LibraryClient.children(context, server, of: item.ratingKey)
         } catch {
-            presentNotice(error.userFacingMessage)
+            present(error)
             return []
         }
     }
@@ -976,7 +976,7 @@ public final class AppModel {
         do throws(PlexError) {
             return try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
         } catch {
-            presentNotice(error.userFacingMessage)
+            present(error)
             return nil
         }
     }
@@ -1053,6 +1053,11 @@ public final class AppModel {
         if !sanitized.isEmpty {
             notice = sanitized
         }
+    }
+
+    /// Shows a failed load, but not one that only stopped because the viewer left its page.
+    private func present(_ error: PlexError, after context: String? = nil) {
+        if let message = error.notice(after: context) { presentNotice(message) }
     }
 
     public func dismissNotice() {
