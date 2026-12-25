@@ -1,4 +1,5 @@
 import type { SyncPlaySession } from "../apps/web/src/client/syncplay/session";
+import { BrowseQuery } from "../apps/web/src/client/browse";
 import { Together } from "../apps/web/src/client/together";
 import { startEmulator } from "../packages/emulate/src/index";
 import { run, signIn } from "./viewer";
@@ -9,6 +10,11 @@ const host = await signIn(origin, "host");
 const guests = await Promise.all(["guest-1", "guest-2"].map((name) => signIn(origin, name)));
 const server = await run(host.client.discover(host.session));
 const movie = { ratingKey: "101", key: "/library/metadata/101", durationMs: 120_000 };
+const recentlyAdded = BrowseQuery.withSort(BrowseQuery.empty, {
+  key: "addedAt",
+  title: "Date Added",
+  defaultDirection: "desc",
+});
 const bursts = 192;
 
 export function start() {
@@ -16,37 +22,25 @@ export function start() {
 }
 
 function observe(peer: SyncPlaySession) {
-  let chats = 0;
-  let reactions = 0;
-  peer.subscribe((event) => {
-    if (event.kind === "Chat") chats++;
-    if (event.kind === "Reaction") reactions++;
-  });
   return () =>
     run(
-      peer.waitUntil("playback and social fan-out", () => {
+      peer.waitUntil("playback fan-out", () => {
         const state = peer.state();
         return (
-          chats === bursts &&
-          reactions === bursts &&
-          state.paused &&
-          state.commandId === 3 * bursts &&
-          state.authority.kind === "Confirmed"
+          state.paused && state.commandId === 3 * bursts && state.authority.kind === "Confirmed"
         );
       }),
     );
 }
 
-async function burst(leader: SyncPlaySession, author: SyncPlaySession, index: number) {
+async function burst(leader: SyncPlaySession, index: number) {
   const position = 1000 + index * 500;
   await run(leader.setPaused(false, position));
   await run(leader.seek(position + 250));
   await run(leader.setPaused(true, position + 250));
-  await run(author.sendChat(`Scene ${index}`));
-  await run(author.react("popcorn"));
   if (index % 8 === 0) {
     await Promise.all([
-      run(host.client.page(server, "1", { start: 0, size: 60, sort: "addedAt:desc" })),
+      run(host.client.page(server, "1", { start: 0, size: 60, query: recentlyAdded })),
       run(host.client.timeline(server, { ...movie, state: "paused", timeMs: position + 250 })),
     ]);
   }
@@ -62,25 +56,23 @@ async function roomStorm() {
   );
   const peers: SyncPlaySession[] = [];
   try {
-    const leader = await run(client.syncplay(session, room, { chatMax: 64 }));
+    const leader = await run(client.syncplay(session, room));
     peers.push(leader);
     await Promise.all(
       guests.map(async (guest) => {
         const joined = await run(guest.client.rooms.join(guest.session, room.id));
-        peers.push(await run(guest.client.syncplay(guest.session, joined, { chatMax: 64 })));
+        peers.push(await run(guest.client.syncplay(guest.session, joined)));
       }),
     );
 
     const observers = peers.map(observe);
     let frames = 0;
     for (let i = 0; i < bursts; i++) {
-      const author = peers[i % peers.length];
-      if (!author) throw new Error("Missing SyncPlay peer");
       // Each play/seek/pause must advance the previous command ID in this room.
       // oxlint-disable-next-line no-await-in-loop
-      await burst(leader, author, i);
+      await burst(leader, i);
       // Count application sends only. Heartbeats and server fan-out are independent.
-      frames += 5;
+      frames += 3;
     }
     await Promise.all(observers.map((wait) => wait()));
     return frames;
