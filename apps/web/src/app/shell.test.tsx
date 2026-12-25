@@ -5,6 +5,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { Channel, Library, MediaItem, MediaKind } from "../client/library";
 import { type PinnedSource, SidebarPins } from "../client/pinnedSources";
+import { type Room, Together } from "../client/together";
 import { type Catalog, Home, homeRows, ItemTile } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { type LibraryRoute, LibraryTabs, LibraryView } from "./LibraryView";
@@ -228,10 +229,12 @@ describe("Library", () => {
   });
 });
 
-const renderHome = (data: Catalog) =>
+const renderHome = (data: Catalog, rooms: readonly Room[] = []) =>
   renderToStaticMarkup(
     <Home
       catalog={data}
+      rooms={rooms}
+      onOpenRoom={noop}
       watchlist={{ kind: "Unknown" }}
       onSelectWatchlist={noop}
       onSelect={noop}
@@ -241,6 +244,13 @@ const renderHome = (data: Catalog) =>
       onOpenWatchlist={noop}
     />,
   );
+/** A room playing Movie m1 from the named server. */
+const roomOn = (machineIdentifier: string): Room => ({
+  id: "r1",
+  title: "Movie night",
+  sourceUri: Together.sourceUri(machineIdentifier, "/library/metadata/m1"),
+  users: [],
+});
 const rowTitles = (html: string) =>
   Array.from(html.matchAll(/<h2[^>]*>(?:<a[^>]*>)?([^<]+)/g), (m) => m[1]);
 
@@ -266,6 +276,16 @@ describe("Home", () => {
     expect(html).toContain(
       'href="/hub?key=%2Flibrary%2Fsections%2F1%2Fall%3Fsort%3DaddedAt%3Adesc&amp;title=Recently+Added+Movies"',
     );
+  });
+
+  test("a room's poster comes only from the server its item is on", () => {
+    const poster = "https://image.example/m1.jpg";
+    const data = catalog({
+      libraries: [library("1", "movies", [movie("m1", { thumb: poster })])],
+      hubs: [{ ...hub, items: [movie("m2")] }],
+    });
+    expect(renderHome(data, [roomOn("haus")])).toContain(poster);
+    expect(renderHome(data, [roomOn("cabin")])).not.toContain(poster);
   });
 
   test("a server without Home rows shows what each movie and show library added last", () => {
