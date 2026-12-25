@@ -98,9 +98,8 @@ export const Watchlist = {
   },
 
   /**
-   * The whole watchlist, up to 500 titles; entries that do not decode are skipped. The first page
-   * says how many follow, and those are read together. Any page that fails fails the read, so
-   * membership is never judged from a part.
+   * The whole watchlist, page by page, up to 500 titles; entries that do not decode are
+   * skipped. Any page that fails fails the read, so membership is never judged from a part.
    */
   list: (ctx: PlexContext, token: string) =>
     Effect.gen(function* () {
@@ -117,17 +116,30 @@ export const Watchlist = {
           WatchlistPage,
           { identity: ctx.identity, token },
         );
-      const first = yield* read(0);
-      // Plex may send smaller pages than asked for, so the first one sets the pace.
-      const received = first.MediaContainer.Metadata?.length ?? 0;
-      const total = first.MediaContainer.totalSize ?? (received < pageSize ? received : Infinity);
-      const pages = received === 0 ? 0 : Math.min(maxPages, Math.ceil(total / received));
-      const rest = yield* Effect.forEach(
-        Array.from({ length: Math.max(0, pages - 1) }, (_, i) => (i + 1) * received),
-        read,
-        { concurrency: 5 },
-      );
-      return [first, ...rest].flatMap((page) => decodeEach(decodeEntry, page));
+      const entries: WatchlistEntry[] = [];
+      let offset = 0;
+      /** Pages read together, by where they start; a page of another length leads past them. */
+      let ahead = new Map<number, typeof WatchlistPage.Type>();
+      for (let page = 0; page < maxPages; page++) {
+        const r = ahead.get(offset) ?? (yield* read(offset));
+        const raw = r.MediaContainer.Metadata ?? [];
+        entries.push(...decodeEach(decodeEntry, r));
+        offset += raw.length;
+        const total = r.MediaContainer.totalSize;
+        if (raw.length === 0 || (total === undefined ? raw.length < pageSize : offset >= total))
+          break;
+        if (page > 0 || total === undefined) continue;
+        const pages = Math.min(maxPages, Math.ceil(total / raw.length));
+        const starts = Array.from({ length: pages - 1 }, (_, i) => (i + 1) * raw.length);
+        ahead = new Map(
+          yield* Effect.forEach(
+            starts,
+            (start) => read(start).pipe(Effect.map((body) => [start, body] as const)),
+            { concurrency: 5 },
+          ),
+        );
+      }
+      return entries;
     }),
 
   set: (ctx: PlexContext, token: string, key: string, on: boolean) =>

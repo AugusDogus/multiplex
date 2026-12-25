@@ -189,6 +189,29 @@ describe("Discover requests", () => {
     expect(list.map((e) => e.ratingKey)).toEqual(Array.from({ length: 150 }, (_, i) => `k${i}`));
   });
 
+  test.each([
+    ["a short page in the middle", [50, 45, 50, 50]],
+    ["a short first page", [49, 50, 50, 50]],
+  ])("%s loses and repeats nothing", async (_name, lengths) => {
+    let served = 0;
+    stub((url) => {
+      const start = Number(url.searchParams.get("X-Plex-Container-Start"));
+      const length = lengths[served++] ?? 50;
+      return Response.json({
+        MediaContainer: {
+          totalSize: 150,
+          Metadata: Array.from({ length: Math.min(length, 150 - start) }, (_entry, i) =>
+            entry(`k${start + i}`),
+          ),
+        },
+      });
+    });
+    const list = Result.getOrThrow(await run(Watchlist.list(live, "t")));
+    expect(list.map((e) => e.ratingKey)).toEqual(
+      Array.from({ length: 150 }, (_entry, i) => `k${i}`),
+    );
+  });
+
   test("paging stops after 500 titles even if the server claims more", async () => {
     const calls = stub((url) => {
       const start = Number(url.searchParams.get("X-Plex-Container-Start"));
