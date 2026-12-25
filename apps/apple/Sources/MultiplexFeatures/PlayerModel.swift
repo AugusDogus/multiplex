@@ -959,7 +959,8 @@ public final class PlayerModel {
                     return
                 }
                 guard !Task.isCancelled, let self else { return }
-                guard !self.isRoomActive, !self.upNextDismissed, self.upNextItem != nil else {
+                // Seeking back from the end resumes this video, so the next one no longer follows.
+                guard !self.isRoomActive, !self.upNextDismissed, self.upNextItem != nil, self.controller.state.status == .ended else {
                     self.upNextPostEndRemaining = nil
                     return
                 }

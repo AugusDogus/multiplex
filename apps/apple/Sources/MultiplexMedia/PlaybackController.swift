@@ -48,14 +48,7 @@ public struct MediaTrackOption: Sendable, Hashable, Identifiable {
 
 /// Observable player state shared by every backend.
 public struct PlaybackState: Sendable, Equatable {
-    public enum Status: Sendable, Equatable {
-        case idle
-        case loading
-        case playing
-        case paused
-        case ended
-        case failed(String)
-    }
+    public typealias Status = PlaybackStatus
 
     public var status: Status = .idle
     public var positionMs: UInt64 = 0

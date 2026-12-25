@@ -50,6 +50,20 @@ public enum PlaybackMedia: Sendable, Equatable {
     case audio
 }
 
+/// What a playback engine is doing.
+public enum PlaybackStatus: Sendable, Equatable {
+    case idle
+    case loading
+    case playing
+    case paused
+    case ended
+    case failed(String)
+
+    /// The status once the viewer seeks. An engine that reached the end reports nothing more by
+    /// itself, so seeking is what makes the video one that can play and pause again.
+    public var afterSeek: PlaybackStatus { self == .ended ? .paused : self }
+}
+
 /// Video quality selection for Direct Play vs server-side HLS transcode.
 public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable, Identifiable {
     case original

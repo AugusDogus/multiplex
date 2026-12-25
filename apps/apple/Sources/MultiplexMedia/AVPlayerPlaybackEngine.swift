@@ -347,6 +347,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 self.seekTargetMs = nil
             }
         }
+        state.status = state.status.afterSeek
         state.positionMs = positionMs
         state.sampledAtMs = PlaybackState.clockMs()
     }
