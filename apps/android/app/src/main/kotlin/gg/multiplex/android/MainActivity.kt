@@ -23,6 +23,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.android.ui.tv.TvApp
@@ -40,6 +41,10 @@ class MainActivity : ComponentActivity() {
 
     /** Downloads run whatever the answer is. */
     private val noticePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { viewModel.askedForNotices() }
+
+    private val localNetworkRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.localNetworkGranted()
+    }
 
     internal var inPictureInPicture by mutableStateOf(false)
         private set
@@ -105,6 +110,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        askForLocalNetwork()
         val television = isTelevision(this)
         // A television shows no notices.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !television) {
@@ -112,6 +118,21 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             if (television) TvTheme { TvApp(viewModel) } else MultiplexTheme { MultiplexApp(viewModel) }
+        }
+    }
+
+    private fun askForLocalNetwork() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.phase.collect { phase ->
+                    val granted = checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+                    if (LocalNetwork.shouldAsk(Build.VERSION.SDK_INT, granted, viewModel.localNetworkAsked, phase)) {
+                        viewModel.localNetworkAsked = true
+                        localNetworkRequest.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                    }
+                }
+            }
         }
     }
 
