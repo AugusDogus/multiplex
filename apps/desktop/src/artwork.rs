@@ -603,9 +603,9 @@ impl Artwork {
     }
 }
 
-/// Images kept before the least recently drawn ones are dropped. Scrolling a library of thousands
-/// must not hold every poster it passed.
-const MAX_IMAGES: usize = 600;
+/// Bytes of images kept before the least recently drawn ones are dropped: over 600 posters, or 30
+/// backdrops. Scrolling a library of thousands must not hold every poster it passed.
+const MAX_BYTES: usize = 256 << 20;
 
 /// How long a tile whose image failed to load waits before asking for it again.
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -613,6 +613,12 @@ pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
 struct Image {
     pixels: Pixels,
     drawn: Cell<u64>,
+}
+
+impl Image {
+    fn bytes(&self) -> usize {
+        self.pixels.rgba().len()
+    }
 }
 
 /// Per-session artwork cache keyed by rating key and slot.
@@ -691,17 +697,21 @@ impl ArtworkCache {
     /// Drops the images drawn longest ago. One that is needed again is asked for again.
     fn trim(&self, limit: usize) {
         let mut images = self.images.borrow_mut();
-        let Some(excess) = images.len().checked_sub(limit).filter(|n| *n > 0) else {
+        let mut held: usize = images.values().map(Image::bytes).sum();
+        if held <= limit {
             return;
-        };
+        }
         let mut ages: Vec<_> = images
             .iter()
             .map(|(key, image)| (image.drawn.get(), key.clone()))
             .collect();
         ages.sort_unstable_by_key(|(drawn, _)| *drawn);
         let mut asked = self.asked.borrow_mut();
-        for (_, key) in ages.into_iter().take(excess) {
-            images.remove(&key);
+        for (_, key) in ages {
+            if held <= limit {
+                break;
+            }
+            held -= images.remove(&key).map_or(0, |image| image.bytes());
             asked.remove(&key);
         }
     }
@@ -726,7 +736,7 @@ impl ArtworkCache {
         self.images.borrow_mut().extend(arrived);
         // `other` was never drawn from, so all it asked for are its failures.
         self.asked.borrow_mut().extend(other.asked.into_inner());
-        self.trim(MAX_IMAGES);
+        self.trim(MAX_BYTES);
     }
     pub(crate) fn by_key(&self, key: &str, kind: MediaKind, slot: ArtSlot) -> Pixels {
         let cache_key = (key.to_owned(), slot);
@@ -1044,13 +1054,35 @@ mod tests {
         cache.want(poster("3"));
         assert!(cache.want(poster("1")).is_some());
         cache.take_wanted();
-        cache.trim(1);
+        // Room for one of these 2 by 3 images.
+        cache.trim(2 * 3 * 4);
         assert!(cache.loaded("1", ArtSlot::Tile).is_some());
         assert!(cache.loaded("3", ArtSlot::Tile).is_none());
         // A dropped image can be asked for again.
         cache.want(poster("3"));
         assert_eq!(cache.take_wanted(), [poster("3")]);
         Ok(())
+    }
+
+    #[test]
+    fn backdrops_are_bounded_by_the_memory_they_take() {
+        let cache = ArtworkCache::default();
+        let pixels = Pixels::from_rgba(1920, 1080, vec![0; 1920 * 1080 * 4]);
+        for key in 0..100_u32 {
+            let arrived = ArtworkCache::default();
+            let image = Image {
+                pixels: pixels.clone(),
+                drawn: Cell::new(0),
+            };
+            let key = (key.to_string(), ArtSlot::Backdrop);
+            arrived.images.borrow_mut().insert(key, image);
+            cache.extend(arrived);
+            // Each title page draws its own.
+            cache.clock.set(cache.clock.get() + 1);
+        }
+        let kept = cache.images.borrow().len();
+        assert!(kept * 1920 * 1080 * 4 <= 256 << 20, "{kept} backdrops kept");
+        assert!(cache.loaded("99", ArtSlot::Backdrop).is_some());
     }
 
     #[test]
