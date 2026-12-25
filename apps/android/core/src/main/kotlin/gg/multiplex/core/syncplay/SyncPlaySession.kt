@@ -57,6 +57,12 @@ class OkHttpSyncPlayTransport(client: OkHttpClient) : SyncPlayTransport {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) = listener.onOpen()
                 override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
+
+                // OkHttp waits for our half of the closing handshake before it calls onClosed; without it a closed room looks connected.
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    listener.onClosed(code, reason)
+                    webSocket.close(1000, null)
+                }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(code, reason)
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
                     listener.onFailure(t.message ?: t.javaClass.simpleName)

@@ -73,6 +73,12 @@ class TinySyncPlayServer(private val behaviour: (index: Int, Connection) -> Unit
             output.flush()
         }
 
+        /** Starts the closing handshake with [code] and leaves the TCP stream open for the client's half. */
+        fun sendClose(code: Int) = synchronized(output) {
+            output.write(byteArrayOf(0x88.toByte(), 2, (code shr 8).toByte(), code.toByte()))
+            output.flush()
+        }
+
         /** The next text frame, or null after [timeoutMs]. */
         fun next(timeoutMs: Long = 5_000): String? = inbox.poll(timeoutMs, TimeUnit.MILLISECONDS)
 
