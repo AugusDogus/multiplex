@@ -3,9 +3,10 @@ import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { type HttpStatusError, type NetworkError, PlaybackUnsupported } from "./errors";
 import { RequestFailure, requestJson } from "./http";
-import type { MediaItem } from "./library";
+import type { MediaItem, Stream } from "./library";
 import { ServerPath } from "./serverPath";
 import { Streams } from "./streams";
+import { Subtitles } from "./subtitles";
 
 /** What the browser can do, injected so planning stays testable outside a DOM. */
 export type MediaEnvironment = {
@@ -14,6 +15,8 @@ export type MediaEnvironment = {
   ) => Promise<{ readonly supported: boolean; readonly smooth: boolean }>;
   readonly canPlayNativeHls: boolean;
   readonly mseSupported: boolean;
+  /** Whether the screen shows HDR. Native HLS refuses an HDR stream outright when it does not. */
+  readonly hdrScreen: boolean;
 };
 
 type HlsEngine = "native" | "hls.js";
@@ -91,6 +94,16 @@ type AudioDelivery = "Copy" | "Convert";
 const musicProfile =
   "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)";
 
+/** The codecs PMS may put in the stream when it copies the video, in PMS's own names. */
+type CopyTarget = { readonly video: readonly string[]; readonly audio: readonly string[] };
+
+/**
+ * Without a client profile PMS only streams H.264 up to 1080p with stereo audio, so it re-encodes
+ * everything else. This one has it copy the video, and convert audio not listed to the first codec.
+ */
+const copyProfile = (target: CopyTarget) =>
+  `add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=${target.video.join(",")}&audioCodec=${target.audio.join(",")}&replace=true)`;
+
 const transcoderRoot = (media: "video" | "audio") =>
   media === "video" ? "/video/:/transcode/universal" : "/music/:/transcode/universal";
 
@@ -130,6 +143,13 @@ const videoCodecs: Record<string, string> = {
   vp9: "vp09.00.10.08",
   av1: "av01.0.08M.08",
 };
+/** Browsers that decode HEVC Main may still reject Main 10. */
+const hevcMain10 = "hvc1.2.4.L153.B0";
+/** Dolby audio the transcoder may deliver besides AAC, to browsers that decode it. */
+const dolbyCodecs = [
+  ["ac3", "ac-3"],
+  ["eac3", "ec-3"],
+] as const;
 const audioCodecs: Record<string, string> = {
   aac: "mp4a.40.2",
   mp3: "mp3",
@@ -164,6 +184,25 @@ function hlsEngine(env: MediaEnvironment): HlsEngine | undefined {
   return undefined;
 }
 
+/**
+ * The codec to probe before PMS may copy this video into MP4 segments. Undefined for video it has
+ * to encode anyway, for bit depths no browser plays (10-bit H.264, 12-bit HEVC), and for Dolby
+ * Vision profile 5, which decodes as Main 10 in the wrong colours. HEVC of unknown depth is probed
+ * as Main 10, whose decoders play Main too.
+ */
+function copiedVideoCodec(name: string | undefined, stream: Stream | undefined) {
+  const bitDepth = stream?.bitDepth;
+  if (stream?.DOVIProfile === 5) return undefined;
+  if (name === "h264" && (bitDepth ?? 8) === 8) return videoCodecs[name];
+  if (name === "hevc" && (bitDepth ?? 10) <= 10)
+    return bitDepth === 8 ? videoCodecs[name] : hevcMain10;
+  return undefined;
+}
+
+/** Whether Plex lists the video as HDR10, HLG or Dolby Vision. */
+const isHdr = (stream: Stream | undefined) =>
+  stream?.colorTrc === "smpte2084" || stream?.colorTrc === "arib-std-b67";
+
 function sessionParams(url: URL, ctx: PlexContext, server: VerifiedServer) {
   for (const [name, value] of Object.entries(ClientIdentity.headers(ctx.identity)))
     url.searchParams.set(name, value);
@@ -186,6 +225,8 @@ function transcodeUrl(
     readonly tracks?: TrackDelivery;
     readonly audio: AudioDelivery;
     readonly tunedId?: string;
+    /** Set only when PMS should copy the video: the profile lifts its 1080p limit on encoding. */
+    readonly copy?: CopyTarget;
   },
 ): { readonly url: string; readonly session: TranscodeSession } {
   const session: TranscodeSession = { id: crypto.randomUUID(), media };
@@ -198,7 +239,7 @@ function transcodeUrl(
   url.searchParams.set("directStream", "1");
   url.searchParams.set("offset", String(offsetSeconds));
   url.searchParams.set("waitForSegments", "1");
-  const { quality, tracks, audio, tunedId } = options;
+  const { quality, tracks, audio, tunedId, copy } = options;
   if (tunedId !== undefined) url.searchParams.set("X-Plex-Session-Identifier", tunedId);
   if (media === "audio") url.searchParams.set("X-Plex-Client-Profile-Extra", musicProfile);
   if (media === "video") url.searchParams.set("directStreamAudio", audio === "Copy" ? "1" : "0");
@@ -221,6 +262,10 @@ function transcodeUrl(
         url.searchParams.set("subtitles", "none");
         break;
     }
+  }
+  if (copy !== undefined) {
+    url.searchParams.set("X-Plex-Client-Profile-Name", "Generic");
+    url.searchParams.set("X-Plex-Client-Profile-Extra", copyProfile(copy));
   }
   sessionParams(url, ctx, server);
   return { url: url.href, session };
@@ -411,6 +456,14 @@ export function planPlayback(
     const mime = isAudio ? audioMime[container] : videoMime[container];
     const videoName = media.videoCodec?.trim().toLowerCase();
     const videoCodec = videoName ? videoCodecs[videoName] : undefined;
+    // MediaCapabilities takes one codec per configuration: audio is checked on its own.
+    const videoConfig = (contentType: string) => ({
+      contentType,
+      width: media.width ?? 1920,
+      height: media.height ?? 1080,
+      bitrate: (media.bitrate ?? 8000) * 1000,
+      framerate: 24,
+    });
     const config: MediaDecodingConfiguration | undefined = !mime
       ? undefined
       : isAudio
@@ -418,14 +471,7 @@ export function planPlayback(
         : videoCodec
           ? {
               type: "file",
-              // MediaCapabilities takes one codec per configuration: audio is checked on its own.
-              video: {
-                contentType: `${mime}; codecs="${videoCodec}"`,
-                width: media.width ?? 1920,
-                height: media.height ?? 1080,
-                bitrate: (media.bitrate ?? 8000) * 1000,
-                framerate: 24,
-              },
+              video: videoConfig(`${mime}; codecs="${videoCodec}"`),
               ...(audioCodec === undefined
                 ? {}
                 : {
@@ -464,10 +510,45 @@ export function planPlayback(
             })).supported
           ? "Copy"
           : "Convert";
+    // The player draws a subtitle file itself, so the server need not put it into the picture too.
+    const delivery: TrackDelivery =
+      tracks.kind === "ServerDefault" &&
+      Subtitles.plan(Streams.selectedSubtitle(item)).kind === "Client"
+        ? { kind: "Transcoded", subtitles: "off" }
+        : tracks;
+    // Another subtitle selected on the part and not refused may be burned, which encodes the video.
+    const mayBurn =
+      delivery.kind === "Transcoded"
+        ? delivery.subtitles === "burn"
+        : Streams.selectedSubtitle(item) !== undefined;
+    const videoStream = Streams.all(item).find((stream) => stream.streamType === 1);
+    const refusesHdr = engine === "native" && !env.hdrScreen && isHdr(videoStream);
+    const copyCodec =
+      isAudio || live || quality.kind === "Capped" || mayBurn || refusesHdr
+        ? undefined
+        : copiedVideoCodec(videoName, videoStream);
+    const type = engine === "hls.js" ? "media-source" : "file";
+    const copied =
+      copyCodec === undefined
+        ? undefined
+        : yield* probe({ type, video: videoConfig(`video/mp4; codecs="${copyCodec}"`) });
+    let copy: CopyTarget | undefined;
+    if (copied?.supported && copied.smooth) {
+      const dolby = yield* Effect.filter(dolbyCodecs, ([, codec]) =>
+        probe({ type, audio: { contentType: `audio/mp4; codecs="${codec}"` } }).pipe(
+          Effect.map((info) => info.supported),
+        ),
+      );
+      copy = {
+        video: videoName === "hevc" ? ["h264", "hevc"] : ["h264"],
+        audio: ["aac", ...dolby.map(([name]) => name)],
+      };
+    }
     const transcode = transcodeUrl(ctx, server, item, kind, offsetSeconds, {
       quality,
-      tracks,
+      tracks: delivery,
       audio,
+      ...(copy === undefined ? {} : { copy }),
     });
     return {
       kind: "Hls",

@@ -56,6 +56,7 @@ describe("ServerPath", () => {
       decodingInfo: () => Promise.resolve({ supported: true, smooth: true }),
       canPlayNativeHls: false,
       mseSupported: true,
+      hdrScreen: true,
     };
     const result = await Effect.runPromise(
       Effect.result(
