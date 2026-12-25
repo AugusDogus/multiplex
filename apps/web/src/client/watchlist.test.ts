@@ -161,6 +161,34 @@ describe("Discover requests", () => {
     ]);
   });
 
+  test("pages after the first are asked for together, and keep their order", async () => {
+    const waiting: (() => void)[] = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: RequestInfo | URL) => {
+          const { searchParams } = new URL(input instanceof Request ? input.url : String(input));
+          const start = Number(searchParams.get("X-Plex-Container-Start"));
+          // The second and third pages only answer once both have been asked for.
+          if (start > 0)
+            await new Promise<void>((resolve) => {
+              waiting.push(resolve);
+              if (waiting.length === 2) for (const answer of waiting.toReversed()) answer();
+            });
+          return Response.json({
+            MediaContainer: {
+              totalSize: 150,
+              Metadata: Array.from({ length: 50 }, (_, i) => entry(`k${start + i}`)),
+            },
+          });
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    const list = Result.getOrThrow(await run(Watchlist.list(live, "t")));
+    spy.mockRestore();
+    expect(list.map((e) => e.ratingKey)).toEqual(Array.from({ length: 150 }, (_, i) => `k${i}`));
+  });
+
   test("paging stops after 500 titles even if the server claims more", async () => {
     const calls = stub((url) => {
       const start = Number(url.searchParams.get("X-Plex-Container-Start"));
