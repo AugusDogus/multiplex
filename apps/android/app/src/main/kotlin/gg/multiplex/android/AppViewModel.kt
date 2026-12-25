@@ -29,7 +29,6 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.EpgAiring
-import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.LibraryClient
@@ -42,6 +41,7 @@ import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.OfflineConversions
@@ -69,10 +69,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -343,6 +341,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val shelves: StateFlow<List<ServerShelf>> = _shelves.asStateFlow()
     private var unreachable: List<UnreachableServer> = emptyList()
 
+    private val homeLoader = HomeLoader(graph.library, graph.sidebarPins)
+
+    /** Watch changes a server confirmed, also while Home is still loading and has nothing to refresh. */
+    private var watchChanges = 0
+
     /** Libraries, grids and items opened so far. */
     val catalog = Catalog(graph.library, viewModelScope)
 
@@ -543,32 +546,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _phase.value = Phase.Connecting("Loading ${server.name}")
         catalog.clear()
         loadWatchlist(session)
-        // Pins belong to the account, not the server; they load next to the libraries they order.
-        val (loadedLibraries, loadedPins, loadedHubs) = coroutineScope {
-            val pins = async { graph.sidebarPins.read(session) }
-            val hubs = async { graph.library.homeHubs(server) }
-            Triple(graph.library.libraries(server), pins.await(), hubs.await())
+        val parts = when (val loaded = homeLoader.load(session, server) { watchChanges }) {
+            is PlexResult.Err -> return fail(loaded.error, Retry.Connect)
+            is PlexResult.Ok -> loaded.value
         }
-        val libraries = when (loadedLibraries) {
-            is PlexResult.Err -> return fail(loadedLibraries.error, Retry.Connect)
-            is PlexResult.Ok -> loadedLibraries.value
-        }
-        _pinnedLibraries.value = when (val loaded = loadedPins) {
+        _pinnedLibraries.value = when (val loaded = parts.pins) {
             is PlexResult.Ok -> PinnedLibraries(loaded.value)
             is PlexResult.Err -> {
                 _notice.value = "Pinned libraries are unavailable: ${loaded.error.message}"
                 PinnedLibraries.None
             }
         }
-        val resume = when (val loaded = graph.library.continueWatching(server)) {
+        val resume = when (val loaded = parts.continueWatching) {
             is PlexResult.Ok -> loaded.value
             is PlexResult.Err -> {
                 _notice.value = "Continue Watching is unavailable: ${loaded.error.message}"
                 emptyList()
             }
         }
-        if (loadedHubs is PlexResult.Err) _notice.value = "Some of Home is unavailable: ${loadedHubs.error.message}"
-        _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, loadLiveTv(server), loadedHubs.valueOrNull().orEmpty()))
+        parts.hubs.errorOrNull()?.let { _notice.value = "Some of Home is unavailable: ${it.message}" }
+        _phase.value = Phase.Ready(Home(session, server, servers, parts.libraries, resume, shown(parts.liveTv), parts.hubs.valueOrNull().orEmpty()))
         loadPlaylists(server)
         loadShelves()
         loadProfiles()
@@ -917,27 +914,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Live TV is optional: servers without a DVR simply have no guide. */
-    private suspend fun loadLiveTv(server: VerifiedServer): LiveTv? {
-        val dvr = (graph.library.dvrs(server) as? PlexResult.Ok)?.value?.firstOrNull() ?: return null
-        val channels = (graph.library.channels(server, dvr) as? PlexResult.Ok)?.value.orEmpty()
-        val start = EpgGrid.slotStart(System.currentTimeMillis(), MultiplexTokens.Primitive.EpgSlotMinutes)
-        val end = start + GUIDE_HOURS * 3_600_000L
-        val guide = when (val loaded = graph.library.guide(server, dvr, start, end)) {
-            is PlexResult.Ok -> loaded.value
-            is PlexResult.Err -> {
-                _notice.value = loaded.error.message
-                emptyList()
-            }
-        }
-        return LiveTv(dvr, channels, guide, start, end)
+    /** What loaded of Live TV; a guide that did not says why. */
+    private fun shown(loaded: LiveTvLoad): LiveTv? {
+        loaded.guideError?.let { _notice.value = it.message }
+        return loaded.liveTv
     }
 
     private val home: Home? get() = (_phase.value as? Phase.Ready)?.home
 
     /** The guide of [server]: the current server's is already loaded. */
     suspend fun liveTv(server: VerifiedServer): LiveTv? =
-        home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }?.liveTv?.takeIf { it.isCurrent(System.currentTimeMillis()) } ?: loadLiveTv(server)
+        home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }?.liveTv?.takeIf { it.isCurrent(System.currentTimeMillis()) } ?: shown(homeLoader.liveTv(server))
 
     /** Loads everything [item]'s page shows. */
     suspend fun loadDetails(server: VerifiedServer, item: MediaItem) = catalog.load(server, item)
@@ -951,6 +938,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val result = if (watched) graph.library.scrobble(server, item.ratingKey) else graph.library.unscrobble(server, item.ratingKey)
         return when (result) {
             is PlexResult.Ok -> {
+                watchChanges++
                 home?.takeIf { it.scope == scope }?.let { current -> _phase.value = Phase.Ready(current.withWatched(item, watched)) }
                 catalog.change(server) { it.after(item, watched) }
                 resetLocalProgress(scope, item)
@@ -987,6 +975,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         taken?.let { (remaining, _) -> _phase.value = Phase.Ready(h.copy(continueWatching = remaining)) }
         viewModelScope.launch {
             val removed = graph.library.removeFromContinueWatching(server, item.ratingKey)
+            if (removed is PlexResult.Ok) watchChanges++
             val current = home ?: return@launch
             if (current.scope != h.scope) return@launch
             when (removed) {
@@ -1278,6 +1267,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is PlexResult.Ok -> {
                 saveProgress { it.acknowledge(key, action) }
                 val settled = action is ProgressAction.Scrobble || (action is ProgressAction.Timeline && action.state == TimelineState.Stopped)
+                if (settled) watchChanges++
                 if (settled && home?.scope == key.scope) refreshContinueWatching()
             }
         }
@@ -1815,7 +1805,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val SYNC_RETRY_MS = 30_000L
         const val PIN_POLL_MS = 2_000L
         const val PIN_TIMEOUT_MS = 15 * 60_000L
-        const val GUIDE_HOURS = 4
         const val ART_PX = 512f
         const val PROGRESS_TICK_MS = 1_000L
         const val SEARCH_DEBOUNCE_MS = 300L
