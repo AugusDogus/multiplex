@@ -1366,6 +1366,26 @@ static void test_live_sync(void) {
   live.frame = "{\"Ping\":42}";
   assert(mpx_plex_ws_poll(&c, 1000, &event) == MPX_ERR_INCOMPLETE);
   assert(!strcmp(live.sent, "{\"Pong\":42}") && event.position_ms == 75000);
+  /* Servers print a double just off zero, or a long one, with an exponent. */
+  static const struct {
+    const char *position;
+    uint64_t ms;
+  } doubles[] = {{"9.5367431640625e-07", 0},  {"-0.0", 0},
+                 {"-1.5e-3", 0},              {"1.25e2", 125000},
+                 {"7.5E+01", 75000},          {"12.3456e0", 12345},
+                 {"1.5e-1", 150}};
+  for (size_t i = 0; i < sizeof(doubles) / sizeof(doubles[0]); ++i) {
+    char frame[160];
+    snprintf(frame, sizeof(frame),
+             "{\"State\":{\"playstate\":{\"paused\":false,\"position\":%s,"
+             "\"setBy\":\"sam\"}}}",
+             doubles[i].position);
+    live.frame = frame;
+    OK(mpx_plex_ws_poll(&c, 1000, &event));
+    assert(event.position_ms == doubles[i].ms);
+  }
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":1e99}}}";
+  assert(mpx_plex_ws_poll(&c, 1000, &event) == MPX_ERR_PARSE);
   live.frame = "{\"State\":{\"playstate\":{\"position\":30,\"paused\":true},"
                "\"ignoringOnTheFly\":{\"client\":2}}}";
   assert(mpx_plex_ws_poll(&c, 1500, &event) == MPX_ERR_INCOMPLETE);

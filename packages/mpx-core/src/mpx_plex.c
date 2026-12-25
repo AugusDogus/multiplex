@@ -1269,30 +1269,62 @@ MpxStatus mpx_plex_ws_send_state_ex(MpxPlexClient *c, uint64_t command,
   return st;
 }
 
-/* Decode decimal seconds directly so position never depends on locale. */
+/* Decode JSON seconds without strtod, so position never depends on locale.
+ * Servers print a double just off zero as 9.5e-07 or -0.0. */
 static MpxStatus milliseconds(MpxStrSlice value, uint64_t *out) {
-  uint64_t n = 0;
   size_t i = 0;
-  while (i < value.len && value.ptr[i] >= '0' && value.ptr[i] <= '9') {
-    unsigned d = (unsigned)(value.ptr[i++] - '0');
-    if (n > (UINT64_MAX - d) / 10)
-      return MPX_ERR_PARSE;
-    n = n * 10 + d;
-  }
-  if (!i || n > UINT64_MAX / 1000)
-    return MPX_ERR_PARSE;
-  n *= 1000;
-  if (i < value.len) {
-    if (value.ptr[i++] != '.' || i == value.len)
-      return MPX_ERR_PARSE;
-    for (unsigned scale = 100; i < value.len; i++, scale /= 10) {
-      unsigned d = (unsigned)(value.ptr[i] - '0');
-      if (d > 9 || n > UINT64_MAX - d * scale)
+  bool negative = i < value.len && value.ptr[i] == '-';
+  i += negative;
+  uint64_t n = 0;
+  int32_t scale = 3; /* n * 10^scale is the time in milliseconds. */
+  bool digits = false, fraction = false;
+  for (; i < value.len; i++) {
+    char ch = value.ptr[i];
+    if (ch == '.' && !fraction) {
+      if (!digits || i + 1 == value.len)
         return MPX_ERR_PARSE;
-      n += d * scale;
+      fraction = true;
+      continue;
     }
+    if (ch < '0' || ch > '9')
+      break;
+    digits = true;
+    unsigned d = (unsigned)(ch - '0');
+    if (n > (UINT64_MAX - d) / 10) {
+      if (!fraction)
+        return MPX_ERR_PARSE;
+      continue; /* Past the precision of a double. */
+    }
+    n = n * 10 + d;
+    scale -= fraction;
   }
-  *out = n;
+  if (!digits)
+    return MPX_ERR_PARSE;
+  if (i < value.len) {
+    if (value.ptr[i] != 'e' && value.ptr[i] != 'E')
+      return MPX_ERR_PARSE;
+    i++;
+    bool down = i < value.len && value.ptr[i] == '-';
+    i += i < value.len && (value.ptr[i] == '-' || value.ptr[i] == '+');
+    int32_t exponent = 0;
+    if (i == value.len)
+      return MPX_ERR_PARSE;
+    for (; i < value.len; i++) {
+      if (value.ptr[i] < '0' || value.ptr[i] > '9')
+        return MPX_ERR_PARSE;
+      if (exponent < 1000)
+        exponent = exponent * 10 + (value.ptr[i] - '0');
+    }
+    scale += down ? -exponent : exponent;
+  }
+  for (; scale < 0 && n; scale++)
+    n /= 10;
+  for (; scale > 0 && n; scale--) {
+    if (n > UINT64_MAX / 10)
+      return MPX_ERR_PARSE;
+    n *= 10;
+  }
+  *out = negative ? 0 : n;
   return MPX_OK;
 }
 
