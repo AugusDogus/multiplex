@@ -105,6 +105,23 @@ class SyncPlayBlackholeTest {
     }
 
     @Test
+    fun `a server that closes the socket politely is noticed at once`() = runBlocking {
+        server().use { server ->
+            val session = session(server.url)
+            assertEquals(PlexResult.ok(Unit), session.connect(timeoutMs = 5_000))
+            val waiting = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                session.events.filterIsInstance<SyncPlayEvent.Closed>().first()
+            }
+            server.connection(0).sendClose(1001)
+            // Not 4000: the watchdog must not be what finds out.
+            assertEquals(1001, withTimeout(5_000) { waiting.await() }.code)
+            assertEquals(LinkState.Closed, session.state.value.link)
+            assertTrue("the client answers with its own close", server.connection(0).ended.await(5, TimeUnit.SECONDS))
+            session.close()
+        }
+    }
+
+    @Test
     fun `a stale claim kept across the blackhole makes the replayed room state look stale`() = runBlocking {
         server().use { server ->
             val session = session(server.url, ClaimRecovery.KeepStale)
