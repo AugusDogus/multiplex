@@ -220,16 +220,17 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     var chrome by remember(status.nowPlaying) { mutableStateOf(true) }
     var scrubbing by remember(status.nowPlaying) { mutableStateOf(false) }
     val pinned = !running || scrubbing || panelOpen
+    KeepAwake(status)
     DisposableEffect(activity) {
         activity?.fullscreen(true)
         activity?.landscape(true)
         onDispose {
-            activity?.updatePip(false)
+            activity?.updatePip(false, null)
             activity?.landscape(false)
             activity?.fullscreen(false)
         }
     }
-    LaunchedEffect(activity, running) { activity?.updatePip(running) }
+    LaunchedEffect(activity, running, videoAspectRatio) { activity?.updatePip(running, videoAspectRatio) }
     LaunchedEffect(pip) {
         closePanels()
         scrubbing = false
@@ -403,7 +404,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         Fading(controls, Modifier.align(Alignment.TopEnd)) {
             // The last glyph is as far from the top as from the side, on the same margin as the title.
             Row(Modifier.safeDrawingPadding().padding((spacing.gutter - IconMargin).coerceAtLeast(0.dp))) {
-                if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running) }
+                if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running, videoAspectRatio) }
                 if (room != null) {
                     PlayerIcon(Icons.Default.Groups, ROOM) {
                         settingsOpen = false

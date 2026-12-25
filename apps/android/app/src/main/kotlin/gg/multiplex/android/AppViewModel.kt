@@ -1500,7 +1500,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         switcher.track(null)
         follower?.end()
         graph.transcodes.replace(server, entries, start)
-        engine.load(entries, start, startMs, autoPlay)
+        // What follows a video that was left would play with nobody watching.
+        val isUnseen = away && entries.getOrNull(start)?.nowPlaying?.track == MediaTrack.Video
+        engine.load(entries, start, startMs, autoPlay && !isUnseen)
     }
 
     // Auto Play
@@ -1890,6 +1892,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         follower?.end()
     }
 
+    /** Whether a video was paused by leaving it. The room plays on without this device until [returnToVideo]. */
+    private var away = false
+
+    /** Pauses a video nobody is watching here any more. A room is not told, and cannot start it again. */
+    fun leaveVideo() {
+        // A channel left open would keep a tuner from everyone else.
+        if ((engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.live == true) return stopPlayback()
+        away = true
+        engine.pause()
+        follower?.end()
+    }
+
+    /** The app is on screen again: a room's video left by [leaveVideo] catches up; a solo one stays paused. */
+    fun returnToVideo() {
+        if (!away) return
+        away = false
+        val room = _together.value as? TogetherState.InRoom ?: return
+        if (isPlayingRoomMedia(room)) rejoinTimeline(room.session)
+    }
+
     fun seek(positionMs: Long) {
         val room = _together.value as? TogetherState.InRoom
         if (room != null && isPlayingRoomMedia(room)) {
@@ -2160,7 +2182,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             session.events.collect { event ->
                 when (event) {
                     is SyncPlayEvent.Playback -> {
-                        if (isPlayingRoomMedia(inRoom)) following.follow(event.step)
+                        if (!away && isPlayingRoomMedia(inRoom)) following.follow(event.step)
                     }
                     is SyncPlayEvent.ProtocolError -> _notice.value = AppNotice("The room sent something Multiplex did not understand. Your video goes on. If you drift apart, leave the room and join it again.", event.details)
                     else -> Unit
@@ -2272,7 +2294,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * With Auto Play on, goes along when somebody goes on while Up Next is up here too, and when the room has
-     * played out while this player still loads.
+     * played out while this player still loads. Not while the video was left: nobody here would see where it
+     * goes, one episode after another.
      */
     private suspend fun goAlong(room: TogetherState.InRoom, media: RoomMedia) {
         while (true) {
@@ -2280,7 +2303,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val details = _playing.value?.takeIf { it.item.ratingKey == room.itemRatingKey } ?: continue
             val next = details.next ?: continue
             val dismissed = autoPlaySettled == details.item.ratingKey && _goingOn.value !is GoingOn.Failed
-            if (dismissed || !playerShown.value || !autoPlayEnabled.value || goingOnJob?.isActive == true) continue
+            if (dismissed || away || !playerShown.value || !autoPlayEnabled.value || goingOnJob?.isActive == true) continue
             val machine = room.session.state.value.machine
             val durationMs = (engine.status.value as? PlaybackStatus.Active)?.durationMs ?: details.item.duration
             val roomMs = machine.projectedPositionMs(System.currentTimeMillis())
@@ -2325,7 +2348,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Moves the player to the latest authoritative room state once connected. */
     private fun rejoinTimeline(session: SyncPlaySession) {
         // Live rooms send counter-only State frames, so `commandId` can be 0 for a room already playing.
-        if (!session.hasAuthoritativeState) return
+        if (away || !session.hasAuthoritativeState) return
         follower?.rejoin(session.state.value.machine)
     }
 
@@ -2368,7 +2391,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun play(room: TogetherState.InRoom, positionMs: Long) {
         when (val sent = room.session.setPaused(false, positionMs)) {
             is PlexResult.Err -> notify(sent.error)
-            is PlexResult.Ok -> if (isPlayingRoomMedia(room)) engine.play()
+            is PlexResult.Ok -> if (!away && isPlayingRoomMedia(room)) engine.play()
         }
     }
 
