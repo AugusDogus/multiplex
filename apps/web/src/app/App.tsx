@@ -100,6 +100,9 @@ type PinSaving =
   /** Section keys repeat across servers, so the whole pin says which library is saving. */
   | { readonly kind: "Saving"; readonly source: PinnedSource };
 
+/** Settles once the latest transition has drawn its page, which is after its address changed. */
+let pageDrawn: Promise<void> = Promise.resolve();
+
 function runViewTransition(update: () => void) {
   if (
     typeof document === "undefined" ||
@@ -110,9 +113,10 @@ function runViewTransition(update: () => void) {
     return;
   }
   try {
-    document.startViewTransition(() => {
+    const transition = document.startViewTransition(() => {
       flushSync(update);
     });
+    pageDrawn = transition.updateCallbackDone.catch(() => undefined);
   } catch {
     update();
   }
@@ -421,7 +425,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const listener = () => onRoute.current(currentRoute(), "none");
+    // A page still being drawn would otherwise land on top of the one Back returned to.
+    const listener = () => void pageDrawn.then(() => onRoute.current(currentRoute(), "none"));
     window.addEventListener("popstate", listener);
     return () => window.removeEventListener("popstate", listener);
   }, []);
