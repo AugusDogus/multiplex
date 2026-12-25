@@ -68,8 +68,10 @@ import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -199,6 +201,17 @@ internal class PlaybackRequests(private val scope: CoroutineScope) {
         target = requested
         job = scope.launch { block() }
     }
+}
+
+/** Loads made with one account's tokens. Another account ends them, so a late answer never lands in the next profile. */
+internal class AccountLoads(scope: CoroutineScope) {
+    private val loads = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+
+    fun launch(block: suspend () -> Unit) {
+        loads.launch { block() }
+    }
+
+    fun cancel() = loads.coroutineContext.cancelChildren()
 }
 
 /** A soft nudge holds its rate for a bounded time, then playback returns to 1.0x. */
@@ -350,6 +363,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
     private val playbackRequests = PlaybackRequests(viewModelScope)
+    private val accountLoads = AccountLoads(viewModelScope)
     private val nudge = NudgeHold(viewModelScope, exo)
 
     /** A room link that arrived before sign-in, or while another room was opening; joined next. */
@@ -465,6 +479,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resetAccountLists() {
+        accountLoads.cancel()
         _notice.value = null
         _friendPicker.value = null
         _profiles.value = Remote.Idle
@@ -666,7 +681,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _shelves.value = listOf(ServerShelf(h.server.machineIdentifier, h.server.name, Remote.Loaded(current))) +
             others.map { ServerShelf(it.machineIdentifier, it.name, Remote.Loading) } +
             unreachable.map { ServerShelf.failed(it.resource.clientIdentifier, it.resource.name, it.error) }
-        others.forEach { server -> viewModelScope.launch { loadShelf(server) } }
+        others.forEach { server -> accountLoads.launch { loadShelf(server) } }
     }
 
     private fun setShelf(shelf: ServerShelf) {
@@ -689,7 +704,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val h = home ?: return
         val shelf = _shelves.value.firstOrNull { it.id == id } ?: return
         setShelf(shelf.copy(libraries = Remote.Loading))
-        viewModelScope.launch {
+        accountLoads.launch {
             h.servers.firstOrNull { it.machineIdentifier == id }?.let { return@launch loadShelf(it) }
             val resource = unreachable.firstOrNull { it.resource.clientIdentifier == id }?.resource ?: return@launch
             when (val connected = graph.discovery.connect(resource, h.session.token)) {
@@ -729,7 +744,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun loadProfiles() {
         val h = home ?: return
         _profiles.value = Remote.Loading
-        viewModelScope.launch {
+        accountLoads.launch {
             _profiles.value = when (val users = graph.plexHome.users(h.session)) {
                 is PlexResult.Ok -> Remote.Loaded(users.value)
                 is PlexResult.Err -> Remote.Failed(users.error)
@@ -779,7 +794,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val h = home ?: return
         if (_friends.value is Remote.Loading || _friends.value is Remote.Loaded) return
         _friends.value = Remote.Loading
-        viewModelScope.launch {
+        accountLoads.launch {
             _friends.value = when (val found = graph.friends.friends(h.session)) {
                 is PlexResult.Ok -> Remote.Loaded(found.value.sortedBy { it.displayName.lowercase() })
                 is PlexResult.Err -> Remote.Failed(found.error)

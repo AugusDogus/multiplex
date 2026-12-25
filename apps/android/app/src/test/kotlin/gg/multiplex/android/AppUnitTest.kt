@@ -28,6 +28,7 @@ import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.tokens.MultiplexTier
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,6 +108,21 @@ class AppUnitTest {
         assertEquals(Retry.SignIn, Retry.afterSignIn(http(401)))
         listOf(429, 500, 503).forEach { assertEquals("HTTP $it", Retry.Connect, Retry.afterSignIn(http(it))) }
         assertEquals(Retry.Connect, Retry.afterSignIn(PlexError.Network("Load Plex account", "https://plex.tv/api/v2/user", "unreachable")))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an answer for the last profile never lands in the next one, which loads its own`() = runTest {
+        val loads = AccountLoads(backgroundScope)
+        val shown = mutableListOf<String>()
+        val slow = CompletableDeferred<String>()
+        loads.launch { shown += slow.await() }
+        runCurrent()
+        loads.cancel()
+        loads.launch { shown += "the next profile's friends" }
+        slow.complete("the last profile's friends")
+        runCurrent()
+        assertEquals(listOf("the next profile's friends"), shown)
     }
 
     @Test
