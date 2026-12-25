@@ -113,16 +113,23 @@ const probeUntilWon = (
     ).pipe(Effect.forkScoped);
 
     const outcomes = ordered.map((): ProbeOutcome | undefined => undefined);
+    let graceEnds: number | undefined;
     while (outcomes.includes(undefined)) {
       const best = ordered.find((_, index) => outcomes[index]?.ok);
       const settled =
         best !== undefined &&
         !ordered.some((c, index) => outcomes[index] === undefined && rankOf(c) < rankOf(best));
       if (settled) break;
+      if (best !== undefined && rankOf(best) < relayRank) graceEnds ??= Date.now() + graceMs;
       const next = Queue.take(answers).pipe(Effect.map(Option.some));
-      const answer = yield* best !== undefined && rankOf(best) < relayRank
-        ? next.pipe(Effect.timeoutOrElse({ duration: graceMs, orElse: () => Effect.succeedNone }))
-        : next;
+      const answer = yield* graceEnds === undefined
+        ? next
+        : next.pipe(
+            Effect.timeoutOrElse({
+              duration: Math.max(0, graceEnds - Date.now()),
+              orElse: () => Effect.succeedNone,
+            }),
+          );
       if (Option.isNone(answer)) break;
       const [index, outcome] = answer.value;
       outcomes[index] = outcome;

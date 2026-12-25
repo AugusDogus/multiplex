@@ -165,6 +165,30 @@ describe("choosing a connection", () => {
     expect((await connect({ lan: 120, wan: 5 })).chosen).toBe("lan.plex.direct");
   });
 
+  test("addresses failing one after another do not extend the wait", async () => {
+    const lan = ["a", "b", "c", "d", "e"];
+    const fake = async (input: RequestInfo | URL) => {
+      const { hostname } = new URL(input instanceof Request ? input.url : String(input));
+      const index = lan.indexOf(hostname.split(".")[0] ?? "");
+      await Bun.sleep(index === -1 ? 5 : 200 * (index + 1));
+      if (index !== -1) throw new TypeError("connection refused");
+      return Response.json({ MediaContainer: { machineIdentifier: "haus" } });
+    };
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(fake, { preconnect: globalThis.fetch.preconnect }),
+    );
+    const connections = [
+      connection("wan"),
+      ...lan.map((name) => ({ ...connection("lan"), uri: `https://${name}.plex.direct:32400` })),
+    ];
+    const started = performance.now();
+    await run(
+      Discovery.connect(ctx, { ...resource("Haus", "haus", true), connections }, "account-token"),
+    );
+    spy.mockRestore();
+    expect(performance.now() - started).toBeLessThan(700);
+  });
+
   test("a relay waits for a direct address however long it takes", async () => {
     expect((await connect({ wan: 700, relay: 5 })).chosen).toBe("wan.plex.direct");
   });
