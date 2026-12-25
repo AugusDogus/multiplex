@@ -10,9 +10,14 @@ import gg.multiplex.core.net.map
 import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.resolveUrl
 import gg.multiplex.core.net.valueOrNull
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -119,6 +124,29 @@ object ConnectionRanking {
 
     /** Verifies an observed `/identity` against the expected machine ID. */
     fun verify(expected: String, observed: String): Boolean = expected == observed
+
+    /**
+     * The server to use now, or null to keep waiting. [outcomes] are the probes of [ordered], null
+     * while pending. The best verified probe wins at once when nothing ranked above it is pending,
+     * and otherwise once [graceOver]. A relay (bandwidth-capped) or plain HTTP never wins that way
+     * over a pending probe of a better tier.
+     */
+    fun settle(ordered: List<Candidate>, outcomes: List<PlexResult<VerifiedServer>?>, graceOver: Boolean): VerifiedServer? {
+        val best = outcomes.indexOfFirst { it is PlexResult.Ok }
+        val server = outcomes.getOrNull(best)?.valueOrNull() ?: return null
+        val tier = tierOf(ordered[best])
+        val pending = ordered.take(best).filterIndexed { index, _ -> outcomes[index] == null }
+        val wins = pending.isEmpty() || (graceOver && (tier <= REMOTE_HTTPS_TIER || pending.all { tierOf(it) == tier }))
+        return server.takeIf { wins }
+    }
+
+    private const val REMOTE_HTTPS_TIER = 1
+
+    /** A refused candidate is never probed, so it settles at once and its tier never matters. */
+    private fun tierOf(candidate: Candidate): Int = when (candidate) {
+        is Candidate.Try -> candidate.priorityTier
+        is Candidate.Refused -> Int.MAX_VALUE
+    }
 }
 
 /** Client-direct PMS discovery: plex.tv resources, then machine-ID-verified connection probing. */
@@ -128,55 +156,42 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
             .flatMap { http.json("List Plex resources", it, ListSerializer(Resource.serializer()), token = token) }
             .map { all -> all.filter(Resource::isServer) }
 
+    /**
+     * Probes every eligible connection at once and returns the best one that verifies, without
+     * waiting out dead addresses: see [ConnectionRanking.settle] for when a probe wins. The
+     * probes that lose are cancelled.
+     */
     suspend fun connect(resource: Resource, token: String): PlexResult<VerifiedServer> {
         val accessToken = resource.accessToken ?: token
         val ordered = ConnectionRanking.candidates(resource, ConnectionRanking.policyFor(context, resource))
-        val outcomes = coroutineScope {
-            ordered.map { candidate ->
-                async {
-                    when (candidate) {
-                        is Candidate.Refused -> PlexResult.err(
-                            PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(candidate.uri, candidate.reason)), candidate.reason),
-                        )
-                        is Candidate.Try -> {
-                            val uri = candidate.connection.uri
-                            // Probe unauthenticated: no token goes anywhere until the machine ID is verified.
-                            val identity = resolveUrl("Verify Plex Media Server identity", uri, "/identity").flatMap {
-                                http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = 4_000)
-                            }
-                            when (identity) {
-                                is PlexResult.Err -> PlexResult.err(
-                                    PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(uri, "unreachable: ${identity.error.message}")), identity.error.message),
-                                )
-                                is PlexResult.Ok -> {
-                                    val observed = identity.value.container.machineIdentifier
-                                    if (!ConnectionRanking.verify(resource.clientIdentifier, observed)) {
-                                        val msg = "machine ID mismatch: expected ${resource.clientIdentifier}, got $observed"
-                                        PlexResult.err(
-                                            PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(uri, msg)), msg),
-                                        )
-                                    } else {
-                                        PlexResult.ok(
-                                            VerifiedServer(
-                                                resource.name,
-                                                resource.clientIdentifier,
-                                                uri,
-                                                accessToken,
-                                                candidate.connection.local,
-                                                candidate.connection.relay,
-                                                resource.owned,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
+        val outcomes = MutableList<PlexResult<VerifiedServer>?>(ordered.size) { null }
+        val winner = coroutineScope {
+            // A null event is the end of the grace that starts with the first verified probe.
+            val events = Channel<IndexedValue<PlexResult<VerifiedServer>>?>(Channel.UNLIMITED)
+            ordered.forEachIndexed { index, candidate ->
+                launch { events.send(IndexedValue(index, probe(resource, candidate, accessToken))) }
+            }
+            var grace: Job? = null
+            var graceOver = false
+            while (outcomes.any { it == null }) {
+                val event = events.receive()
+                if (event == null) graceOver = true else outcomes[event.index] = event.value
+                val settled = ConnectionRanking.settle(ordered, outcomes, graceOver)
+                if (settled != null) {
+                    coroutineContext.cancelChildren()
+                    return@coroutineScope settled
+                }
+                if (grace == null && outcomes.any { it is PlexResult.Ok }) {
+                    grace = launch {
+                        delay(GRACE_MS)
+                        events.send(null)
                     }
                 }
-            }.awaitAll()
+            }
+            null
         }
-        outcomes.firstNotNullOfOrNull { it.valueOrNull() }?.let { return PlexResult.ok(it) }
-        val attempts = outcomes.flatMap { (it.errorOrNull() as? PlexError.ServerUnreachable)?.attempts.orEmpty() }
+        if (winner != null) return PlexResult.ok(winner)
+        val attempts = outcomes.flatMap { (it?.errorOrNull() as? PlexError.ServerUnreachable)?.attempts.orEmpty() }
         return PlexResult.err(
             PlexError.ServerUnreachable(
                 resource.name,
@@ -185,6 +200,29 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                 "Could not verify \"${resource.name}\" on any of ${attempts.size} advertised connections. " +
                     "Your account and libraries are unchanged; check the server is online, then retry.",
             ),
+        )
+    }
+
+    private suspend fun probe(resource: Resource, candidate: Candidate, accessToken: String): PlexResult<VerifiedServer> {
+        fun failed(uri: String, outcome: String, message: String = outcome) =
+            PlexResult.err(PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(uri, outcome)), message))
+        val connection = when (candidate) {
+            is Candidate.Refused -> return failed(candidate.uri, candidate.reason)
+            is Candidate.Try -> candidate.connection
+        }
+        // Probe unauthenticated: no token goes anywhere until the machine ID is verified.
+        val identity = resolveUrl("Verify Plex Media Server identity", connection.uri, "/identity").flatMap {
+            http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = 4_000)
+        }
+        val observed = when (identity) {
+            is PlexResult.Err -> return failed(connection.uri, "unreachable: ${identity.error.message}", identity.error.message)
+            is PlexResult.Ok -> identity.value.container.machineIdentifier
+        }
+        if (!ConnectionRanking.verify(resource.clientIdentifier, observed)) {
+            return failed(connection.uri, "machine ID mismatch: expected ${resource.clientIdentifier}, got $observed")
+        }
+        return PlexResult.ok(
+            VerifiedServer(resource.name, resource.clientIdentifier, connection.uri, accessToken, connection.local, connection.relay, resource.owned),
         )
     }
 
@@ -232,5 +270,10 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                     "Your account and libraries are unchanged; check a server is online, then retry.",
             )
         }
+    }
+
+    private companion object {
+        /** How long a verified connection waits for better-ranked ones still being probed. */
+        const val GRACE_MS = 300L
     }
 }
