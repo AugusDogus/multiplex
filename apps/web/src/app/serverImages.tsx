@@ -64,7 +64,11 @@ export function ServerImages(props: {
   readonly children: ReactNode;
 }) {
   const { client, server } = props;
-  const source = useMemo(() => serverImages(client, server), [client, server]);
+  // A refreshed catalog brings an equal server object; images loaded from it are still good.
+  const source = useMemo(
+    () => serverImages(client, server),
+    [client, server.uri, server.accessToken],
+  );
   return (
     <ActiveServerContext.Provider value={server}>
       <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>
