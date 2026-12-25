@@ -12,12 +12,12 @@ import gg.multiplex.core.net.resolveUrl
 import gg.multiplex.core.net.valueOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -76,8 +76,8 @@ data class VerifiedServer(
     val owned: Boolean = false,
 )
 
-/** A server plex.tv advertises that did not answer, and why. */
-data class UnreachableServer(val resource: Resource, val error: PlexError)
+/** A server plex.tv advertises that did not answer, and why. A [late] one had not failed yet: it is worth asking again. */
+data class UnreachableServer(val resource: Resource, val error: PlexError, val late: Boolean = false)
 
 data class ServerSurvey(val verified: List<VerifiedServer>, val unreachable: List<UnreachableServer>)
 
@@ -245,15 +245,35 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
      */
     suspend fun allServers(token: String): PlexResult<List<VerifiedServer>> = survey(token).map { it.verified }
 
-    /** [allServers], and which advertised servers did not answer. */
-    suspend fun survey(token: String): PlexResult<ServerSurvey> = resources(token).flatMap { servers ->
-        val results = coroutineScope { servers.map { async { it to connect(it, token) } }.awaitAll() }
-        val verified = results.mapNotNull { (_, result) -> result.valueOrNull() }.sortedByDescending { it.owned }
-        if (verified.isNotEmpty()) {
-            PlexResult.ok(ServerSurvey(verified, results.mapNotNull { (resource, result) -> result.errorOrNull()?.let { UnreachableServer(resource, it) } }))
-        } else {
-            PlexResult.err(noneVerified(results.mapNotNull { (_, result) -> result.errorOrNull() as? PlexError.ServerUnreachable }))
+    /**
+     * [allServers], and which advertised servers did not answer. With [hurry], it stops waiting
+     * [LATE_MS] after the server to open is certain: the [preferred] one, else the first in
+     * [allServers] order. Servers still being probed then come back as late.
+     */
+    suspend fun survey(token: String, preferred: String? = null, hurry: Boolean = false): PlexResult<ServerSurvey> = resources(token).flatMap { servers ->
+        val results = coroutineScope {
+            val probes = servers.map { it to async { connect(it, token) } }
+            if (hurry) {
+                // Asked in the order they would be opened, so a better one that is still pending is waited for.
+                probes.sortedWith(compareBy({ (server, _) -> server.clientIdentifier != preferred }, { (server, _) -> !server.owned }))
+                    .firstOrNull { (_, probe) -> probe.await() is PlexResult.Ok }
+                withTimeoutOrNull(LATE_MS) { probes.forEach { (_, probe) -> probe.join() } }
+            } else {
+                probes.forEach { (_, probe) -> probe.join() }
+            }
+            probes.map { (server, probe) -> server to if (probe.isCompleted) probe.await() else null.also { probe.cancel() } }
         }
+        val verified = results.mapNotNull { (_, result) -> result?.valueOrNull() }.sortedByDescending { it.owned }
+        if (verified.isNotEmpty()) {
+            PlexResult.ok(ServerSurvey(verified, results.mapNotNull { (resource, result) -> if (result == null) late(resource) else result.errorOrNull()?.let { UnreachableServer(resource, it) } }))
+        } else {
+            PlexResult.err(noneVerified(results.mapNotNull { (_, result) -> result?.errorOrNull() as? PlexError.ServerUnreachable }))
+        }
+    }
+
+    private fun late(resource: Resource): UnreachableServer {
+        val message = "\"${resource.name}\" has not answered yet. Your other servers work; retry it in a moment."
+        return UnreachableServer(resource, PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, emptyList(), message), late = true)
     }
 
     private fun noneVerified(failures: List<PlexError.ServerUnreachable>): PlexError {
@@ -275,5 +295,7 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
     private companion object {
         /** How long a verified connection waits for better-ranked ones still being probed. */
         const val GRACE_MS = 300L
+        /** Long enough for a healthy remote server to answer; a dead one takes four seconds to give up on. */
+        const val LATE_MS = 1_000L
     }
 }
