@@ -10,7 +10,9 @@ import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.errorOrNull
+import gg.multiplex.core.playback.Conversion
 import gg.multiplex.core.playback.DecoderSupport
+import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.TrackSwitchCoordinator
@@ -86,14 +88,21 @@ class TrackSwitcher(
      * side-load need no entry: the planner always burns them.
      */
     private var burnRequired: Set<Long> = emptySet()
-    /** Media3 can reject a specific stream even when the device advertises its codec. */
-    private var audioTranscodeRequired: Set<Long> = emptySet()
+    /** Media3 can reject a specific stream even when the device advertises its codec. Null is audio Plex lists no stream for. */
+    private var audioTranscodeRequired: Set<Long?> = emptySet()
+    /** What the server converts since the tracked item failed to play as it is; null until it does. */
+    private var recovery: Conversion? = null
+
+    init {
+        scope.launch { engine.failures.collect(::recover) }
+    }
 
     /** Tracks [playback], which was just loaded (null when no on-demand video plays). Picks in flight go stale. */
     fun track(playback: VideoPlayback?) {
         order.track(playback?.selection)
         burnRequired = emptySet()
         audioTranscodeRequired = emptySet()
+        recovery = null
         loaded(playback)
     }
 
@@ -111,7 +120,16 @@ class TrackSwitcher(
             val server = current.server
             val partId = part?.id
             val canSave = online && server != null && partId != null && !current.entry.nowPlaying.local
-            fun decide() = TrackSwitching.decide(request, current.transport, part, engine.tracks.value, canSave)
+            // Audio that already stopped the player needs a new stream, even if the player lists it as playable.
+            val failed = recovery == Conversion.Audio && request is TrackRequest.Audio && request.streamId in audioTranscodeRequired
+            fun decide(): TrackSwitch {
+                val decision = TrackSwitching.decide(request, current.transport, part, engine.tracks.value, canSave)
+                return when {
+                    !failed || decision !is TrackSwitch.Native -> decision
+                    canSave -> TrackSwitch.Replan(burnSubtitles = false)
+                    else -> TrackSwitch.Unavailable(TrackSwitching.NEEDS_SERVER)
+                }
+            }
             val decision = decide()
             val next = TrackSwitching.selection(request, current.selection) ?: return@withLock null
             // A quality barrier waits for an in-place pick already saving. A newer track pick
@@ -175,14 +193,37 @@ class TrackSwitcher(
         }
     }
 
+    /**
+     * Has the server convert the playing file after it failed on this device. When that is not
+     * possible, the player keeps its own error, and a retry that fails again lands here again.
+     * Nothing is sent to a Watch Together room: only this device's stream changes.
+     */
+    private suspend fun recover(failure: StreamFailure) = saving.withLock {
+        val mine = order.current()
+        val now = _video.value ?: return@withLock
+        val intent = now.entry.intent
+        if ((intent as? PlaybackIntent.Direct)?.url != failure.url || now.entry.nowPlaying.local || !isOnline()) return@withLock
+        val conversion = Conversion.after(failure.fault, intent, recovery) ?: return@withLock
+        if (reconcile(now) != null || !order.isCurrent(mine)) return@withLock
+        // Only the track that failed: another one may still play as it is.
+        if (conversion == Conversion.Audio) audioTranscodeRequired = audioTranscodeRequired + now.selection.audioStreamId
+        recovery = conversion
+        reload(now, burnSubtitles = false, mine)
+        // The file is still loaded, so the attempt was not used.
+        if (_video.value?.entry == now.entry) recovery = null
+    }
+
     /** Plan off the player thread. Only a current plan can replace the playing session. */
     private suspend fun reload(playback: VideoPlayback, burnSubtitles: Boolean, mine: Ticket): String? {
         val server = playback.server ?: return TrackSwitching.NEEDS_SERVER
-        val transcodeAudio = playback.selection.audioStreamId in audioTranscodeRequired
+        val convert = setOfNotNull(
+            Conversion.Audio.takeIf { playback.selection.audioStreamId in audioTranscodeRequired },
+            recovery.takeUnless { it == Conversion.Audio },
+        )
         val planned = withContext(planDispatcher) {
             PlaybackPlanner.plan(
                 identity, server, playback.item, decoders, 0, Viewport(1f, 1f), playback.quality,
-                burnSubtitles = burnSubtitles, transcodeAudio = transcodeAudio, newSession = newSession,
+                burnSubtitles = burnSubtitles, convert = convert, newSession = newSession,
             )
         }
         if (!order.isCurrent(mine)) return null

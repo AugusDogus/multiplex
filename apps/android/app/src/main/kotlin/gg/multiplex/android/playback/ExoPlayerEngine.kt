@@ -36,6 +36,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +63,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     override val cues: StateFlow<List<SubtitleCue>> = PlaybackCueBridge.cues
 
     override val videoAspectRatio: StateFlow<Float?> = PlaybackCueBridge.videoAspectRatio
+
+    override val failures: Flow<StreamFailure> = PlaybackCueBridge.failures
 
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
