@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Children, isValidElement, type ReactNode, type UIEvent, useRef, useState } from "react";
+import { Children, isValidElement, type ReactNode, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 
@@ -7,7 +7,6 @@ interface MediaCarouselProps {
   readonly children: ReactNode;
   readonly header?: ReactNode;
   readonly className?: string;
-  readonly gapClassName?: string;
 }
 
 function getScrollButtonState(element: HTMLElement) {
@@ -18,12 +17,7 @@ function getScrollButtonState(element: HTMLElement) {
   };
 }
 
-export function MediaCarousel({
-  children,
-  header,
-  className,
-  gapClassName = "gap-4",
-}: MediaCarouselProps) {
+export function MediaCarousel({ children, header, className }: MediaCarouselProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canGoToPrev, setCanGoToPrev] = useState(false);
   const [canGoToNext, setCanGoToNext] = useState(false);
@@ -32,12 +26,8 @@ export function MediaCarousel({
     const element = scrollRef.current;
     if (!element) return;
     const next = getScrollButtonState(element);
-    setCanGoToPrev((current) => (current === next.canGoToPrev ? current : next.canGoToPrev));
-    setCanGoToNext((current) => (current === next.canGoToNext ? current : next.canGoToNext));
-  }
-
-  function handleScroll(_event: UIEvent<HTMLDivElement>) {
-    updateScrollButtons();
+    setCanGoToPrev(next.canGoToPrev);
+    setCanGoToNext(next.canGoToNext);
   }
 
   function scrollByPage(direction: -1 | 1) {
@@ -91,12 +81,9 @@ export function MediaCarousel({
             setCanGoToNext(next.canGoToNext);
           }
         }}
-        onScroll={handleScroll}
+        onScroll={updateScrollButtons}
         onLoadCapture={updateScrollButtons}
-        className={cn(
-          "scrollbar-hide flex w-full max-w-full overflow-x-auto overscroll-x-contain px-4 pb-4 [-webkit-overflow-scrolling:touch] md:px-8",
-          gapClassName,
-        )}
+        className="scrollbar-hide flex w-full max-w-full gap-4 overflow-x-auto overscroll-x-contain px-4 pb-4 [-webkit-overflow-scrolling:touch] md:px-8"
       >
         {slides.map((slide) => (
           <div key={isValidElement(slide) ? slide.key : undefined} className="min-w-0 shrink-0">

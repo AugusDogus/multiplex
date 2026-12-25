@@ -13,7 +13,6 @@ import {
   Play,
   Radio,
   Trash2,
-  Tv,
   Users,
 } from "lucide-react";
 import { type MouseEvent, useState } from "react";
@@ -24,7 +23,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/compone
 import { cn } from "~/lib/utils";
 import { MediaProgressBar } from "./MediaProgressBar";
 
-export type PosterCardShape = "poster" | "square" | "still" | "channel";
+export type PosterCardShape = "poster" | "square" | "channel";
 
 export interface MediaPosterCardProps {
   readonly title: string;
@@ -34,11 +33,8 @@ export interface MediaPosterCardProps {
   readonly href?: string | undefined;
   readonly progress?: number | undefined;
   readonly watched?: boolean | undefined;
-  readonly badge?: string | undefined;
-  readonly live?: boolean;
   readonly priority?: boolean;
   readonly skeleton?: boolean;
-  readonly className?: string;
   readonly onOpen: () => void;
   readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
   readonly onPlay?: (() => void) | undefined;
@@ -56,21 +52,18 @@ export interface MediaPosterCardProps {
 const ART_CLASSES: Record<PosterCardShape, string> = {
   poster: "aspect-[160/240]",
   square: "aspect-square",
-  still: "aspect-[260/146]",
   channel: "aspect-[240/136]",
 };
 
 const WIDTH_CLASSES: Record<PosterCardShape, string> = {
   poster: "w-[160px]",
   square: "w-[160px]",
-  still: "w-[260px]",
   channel: "w-[240px]",
 };
 
 const PLACEHOLDER_ICONS: Record<PosterCardShape, LucideIcon> = {
   poster: Film,
   square: Music,
-  still: Tv,
   channel: Radio,
 };
 
@@ -82,11 +75,8 @@ export function MediaPosterCard({
   href,
   progress,
   watched = false,
-  badge,
-  live = false,
   priority = false,
   skeleton = false,
-  className,
   onOpen,
   onNavigateClick,
   onPlay,
@@ -160,13 +150,6 @@ export function MediaPosterCard({
         </div>
       )}
 
-      {badge ? (
-        <div className="absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
-          {live ? <span className="size-1.5 rounded-full bg-red-500" aria-hidden="true" /> : null}
-          <span>{badge}</span>
-        </div>
-      ) : null}
-
       {progressPercent > 0 ? (
         <>
           {artworkSrc ? (
@@ -219,11 +202,7 @@ export function MediaPosterCard({
 
   return (
     <div
-      className={cn(
-        "mpx-tile relative flex shrink-0 flex-col gap-2",
-        WIDTH_CLASSES[shape],
-        className,
-      )}
+      className={cn("mpx-tile relative flex shrink-0 flex-col gap-2", WIDTH_CLASSES[shape])}
       data-shape={shape}
     >
       <div className={cn("group relative w-full", ART_CLASSES[shape])}>

@@ -116,9 +116,7 @@ describe("playlist requests", () => {
       ["802", 3],
     ]);
     expect(calls[0]?.url.href).toBe(`${server.uri}/playlists`);
-    await run(Playlists.list(ctx, server, "4"));
-    expect(calls[1]?.url.searchParams.get("sectionID")).toBe("4");
-    expect(new Headers(calls[1]?.init?.headers).get("X-Plex-Token")).toBe("server-token");
+    expect(new Headers(calls[0]?.init?.headers).get("X-Plex-Token")).toBe("server-token");
   });
 
   test("real PMS wire shapes decode: smart as a bit or bit string, counts as strings", async () => {

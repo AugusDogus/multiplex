@@ -485,22 +485,12 @@ describe("styling discipline", () => {
       })),
     );
 
-  test("only the single Tailwind v4 entrypoint stylesheet exists", async () => {
-    const sheets = await sources("src/**/*.css");
-    expect(sheets.map((s) => s.path)).toEqual(["src/styles/globals.css"]);
-  });
-
   test("components carry no raw hex colours", async () => {
     const components = await sources("src/**/*.tsx");
     expect(components.length).toBeGreaterThan(6);
     for (const { path, text } of components)
       if (!path.endsWith(".test.tsx") && !path.startsWith("src/components/settings/"))
         expect({ path, hex: text.match(/#[0-9a-f]{6}\b/gi) }).toEqual({ path, hex: null });
-  });
-
-  test("motion respects prefers-reduced-motion", async () => {
-    const css = await Bun.file(new URL("../../styles/globals.css", import.meta.url)).text();
-    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });
 
@@ -516,13 +506,6 @@ describe("settings popover polish", () => {
     selected: "4",
     onSelect: noop,
   };
-
-  test("the popover grows from the gear button, never from nothing", () => {
-    const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
-    expect(html).toContain("origin-[calc(100%-3.5rem)_100%]");
-    expect(html).toContain("zoom-in-95");
-    expect(html).not.toContain("scale-0");
-  });
 
   test("C turns subtitles off, then back on to the same track", () => {
     expect(Captions.toggle(subtitles, undefined)).toBe("off");

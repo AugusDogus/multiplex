@@ -72,7 +72,6 @@ test("section hubs, collections and their items decode from the emulator", async
 test("playlists: list, create, add, read back and delete", async () => {
   const lists = await run(client.playlists(server));
   expect(lists).toMatchObject([{ ratingKey: "801", title: "Friday Night", playlistType: "video" }]);
-  expect(await run(client.playlists(server, "4"))).toEqual([]);
 
   const first = await movie("101");
   const second = await movie("102");
