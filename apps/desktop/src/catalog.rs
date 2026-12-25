@@ -9,7 +9,10 @@ use crate::{
 use mpx_core_rs::{EpisodeProgress, LibraryMeta, LibraryQuery, episode_to_play};
 use mpx_protocol::{ArtworkRef, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind};
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -613,6 +616,70 @@ pub(crate) fn item_type(source: &PinnedSource) -> Option<u32> {
     }
 }
 
+/// Titles asked for at a time when reading a whole library.
+const SECTION_LIMIT: usize = 120;
+
+/// Requests a library load keeps in flight. More would crowd out a small server.
+const IN_FLIGHT: usize = 4;
+
+/// Runs `read` over `jobs`, a few at a time, and returns the answers in order. The first failure
+/// ends it.
+fn in_parallel<T: Sync, R: Send>(
+    jobs: &[T],
+    read: impl Fn(&T) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut answers = vec![];
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(index) else {
+                return Ok(answers);
+            };
+            match read(job) {
+                Ok(answer) => answers.push((index, answer)),
+                Err(error) => {
+                    next.store(jobs.len(), Ordering::Relaxed);
+                    return Err(error);
+                }
+            }
+        }
+    };
+    let mut answers = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..IN_FLIGHT.min(jobs.len()))
+            .map(|_| scope.spawn(work))
+            .collect();
+        let mut answers = vec![];
+        for worker in workers {
+            answers.extend(
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err(Error::Invalid("library".into())))?,
+            );
+        }
+        Ok::<_, Error>(answers)
+    })?;
+    answers.sort_unstable_by_key(|(index, _)| *index);
+    Ok(answers.into_iter().map(|(_, answer)| answer).collect())
+}
+
+/// A library section to read into the shelf at `slot`.
+struct SectionRead {
+    key: String,
+    number: u64,
+    filter: u8,
+    slot: usize,
+}
+
+impl SectionRead {
+    fn path(&self, start: usize) -> String {
+        let Self { number, filter, .. } = self;
+        format!(
+            "/library/sections/{number}/all?type={filter}&sort=addedAt:desc&X-Plex-Container-Start={start}&X-Plex-Container-Size={SECTION_LIMIT}"
+        )
+    }
+}
+
 impl Catalog {
     pub(crate) fn set_tuners(
         &mut self,
@@ -733,6 +800,7 @@ impl Session {
         let mut tuners = HashMap::new();
         let mut watched = HashSet::new();
         let mut totals = vec![0; TABS.len()];
+        let mut reads = vec![];
         for section in directories {
             let Some((slot, filter)) = section_slot(&section.kind) else {
                 continue;
@@ -768,28 +836,31 @@ impl Session {
                 section.key.clone(),
                 Arc::new(self.library_source(section.key.clone(), &section.kind, title)),
             );
-            const SECTION_LIMIT: usize = 120;
-            let mut start = 0;
-            let mut seen = HashSet::new();
-            loop {
-                let path = format!(
-                    "/library/sections/{key}/all?type={filter}&sort=addedAt:desc&X-Plex-Container-Start={start}&X-Plex-Container-Size={SECTION_LIMIT}"
-                );
-                let page = self.pms::<Response>(&path)?.data;
-                let count = page.metadata.len();
-                let Some(first) = page.metadata.first() else {
-                    break;
-                };
-                // A PMS ignoring the offset must not cause an unbounded request loop.
-                if page.offset.is_some_and(|offset| offset != start)
-                    || !seen.insert(first.rating_key.clone())
-                {
-                    return Err(Error::Invalid(path));
-                }
-                if start == 0 {
-                    totals[slot] += page.total_size.unwrap_or(count);
-                }
-                for item in page.metadata {
+            reads.push(SectionRead {
+                key: section.key,
+                number: key,
+                filter,
+                slot,
+            });
+        }
+        // Live TV and Continue Watching need nothing from the libraries, so all three load at once.
+        let (loaded, live, recent) = std::thread::scope(|scope| {
+            let live = scope.spawn(|| self.live_tv());
+            let recent = scope.spawn(|| self.continue_watching());
+            Ok::<_, Error>((
+                self.section_pages(&reads)?,
+                live.join()
+                    .unwrap_or_else(|_| Err(Error::Invalid("live TV".into()))),
+                recent
+                    .join()
+                    .unwrap_or_else(|_| Err(Error::Invalid("hubs".into()))),
+            ))
+        })?;
+        for (section, (total, pages)) in reads.iter().zip(loaded) {
+            let SectionRead { filter, slot, .. } = *section;
+            totals[slot] += total;
+            for page in pages {
+                for item in page {
                     if let Some(id) = item.guid.as_deref().and_then(discover_id) {
                         discover_ids.insert(item.rating_key.clone(), id.to_owned());
                     }
@@ -819,19 +890,15 @@ impl Session {
                         shelves[slot].items.push(media);
                     }
                 }
-                start += count;
-                if page.total_size.is_none_or(|total| start >= total) {
-                    break;
-                }
             }
         }
         // The libraries open without these two. A failure is kept, so neither looks empty.
-        let (live, live_error) = optional(self.live_tv());
+        let (live, live_error) = optional(live);
         shelves[2].items.extend(live.channels);
         channels.extend(live.parts);
         tuners.extend(live.tuners);
         let guide = live.guide;
-        let (recent, recent_error) = optional(self.continue_watching());
+        let (recent, recent_error) = optional(recent);
         shelves.extend(recent);
         Ok(Catalog {
             id: uuid::Uuid::new_v4(),
@@ -852,6 +919,65 @@ impl Session {
             channels,
             tuners,
         })
+    }
+
+    /// How many titles each section has, and all of them, in pages. The first page of a section
+    /// says how much the server sends at a time, and the rest are then read side by side.
+    fn section_pages(&self, sections: &[SectionRead]) -> Result<Vec<(usize, Vec<Vec<Metadata>>)>> {
+        let mut loaded = in_parallel(sections, |section| {
+            let page = self.section_page(section, 0)?;
+            let count = page.metadata.len();
+            Ok((page.total_size.unwrap_or(count), vec![page.metadata]))
+        })?;
+        let mut ranges = vec![];
+        for (index, (total, pages)) in loaded.iter_mut().enumerate() {
+            let step = pages.iter().map(Vec::len).sum();
+            if step == 0 {
+                // Nothing here that Multiplex can list, whatever the server counts.
+                *total = 0;
+                continue;
+            }
+            ranges.extend(
+                (step..*total)
+                    .step_by(step)
+                    .map(|start| (index, start..(start + step).min(*total))),
+            );
+        }
+        let rest = in_parallel(&ranges, |(index, range)| {
+            let mut pages = vec![];
+            let mut start = range.start;
+            while start < range.end {
+                let mut page = self.section_page(&sections[*index], start)?.metadata;
+                if page.is_empty() {
+                    break;
+                }
+                page.truncate(range.end - start);
+                start += page.len();
+                pages.push(page);
+            }
+            Ok(pages)
+        })?;
+        for ((index, _), pages) in ranges.iter().zip(rest) {
+            loaded[*index].1.extend(pages);
+        }
+        for (section, (_, pages)) in sections.iter().zip(&loaded) {
+            // A PMS that ignores the offset without saying so sends the same page again.
+            let mut seen = HashSet::new();
+            let mut first = pages.iter().filter_map(|page| page.first());
+            if !first.all(|item| seen.insert(&item.rating_key)) {
+                return Err(Error::Invalid(section.path(0)));
+            }
+        }
+        Ok(loaded)
+    }
+
+    fn section_page(&self, section: &SectionRead, start: usize) -> Result<Container> {
+        let path = section.path(start);
+        let page = self.pms::<Response>(&path)?.data;
+        if !page.metadata.is_empty() && page.offset.is_some_and(|offset| offset != start) {
+            return Err(Error::Invalid(path));
+        }
+        Ok(page)
     }
 
     /// Tuner channels and their programs. A server without a DVR has neither.
@@ -1606,5 +1732,87 @@ mod tests {
         ] {
             assert_eq!(discover_id(guid), None);
         }
+    }
+
+    /// A server holding `total` movies that sends at most 50 at a time, and answers requests side
+    /// by side. Returns the catalog it leads to and the most page requests it saw at once.
+    fn read_library(
+        total: usize,
+        honest: bool,
+    ) -> std::result::Result<(Result<Catalog>, usize), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let (uri, port) = (origin.clone(), listener.local_addr()?.port());
+        let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let seen = most.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().map_while(std::result::Result::ok) {
+                let (uri, open, seen) = (uri.clone(), open.clone(), seen.clone());
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    let mut stream = stream;
+                    let mut lines = BufReader::new(stream.try_clone()?).lines();
+                    let request = lines.next().transpose()?.unwrap_or_default();
+                    while lines.next().transpose()?.is_some_and(|l| !l.is_empty()) {}
+                    let target = request.split(' ').nth(1).unwrap_or_default();
+                    let page = target.starts_with("/library/sections/1/all");
+                    let body = if page {
+                        seen.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        let start = target
+                            .split_once("Start=")
+                            .and_then(|(_, rest)| rest.split('&').next()?.parse().ok())
+                            .filter(|_| honest)
+                            .unwrap_or(0);
+                        let items: Vec<_> = (start..total)
+                            .take(50)
+                            .map(|i| json!({"ratingKey":i.to_string(),"type":"movie","title":"M",
+                                "Media":[{"Part":[{"key":"/m.mp4"}]}]}))
+                            .collect();
+                        json!({"MediaContainer":{"totalSize":total,"Metadata":items}})
+                    } else if target.starts_with("/api/v2/resources") {
+                        json!([{"name":"PMS","provides":"server","clientIdentifier":"pms","connections":[
+                            {"uri":uri,"protocol":"http","address":"127.0.0.1","port":port,"local":true,"relay":false}]}])
+                    } else if target.starts_with("/api/v2/user") {
+                        json!({"id":1})
+                    } else {
+                        json!({"MediaContainer":{"machineIdentifier":"pms",
+                            "Directory":[{"key":"1","type":"movie"}]}})
+                    }
+                    .to_string();
+                    let size = body.len();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{body}"
+                    )
+                });
+            }
+        });
+        let session = crate::net::Client::new(Some(&origin))?.connect_with_token("account")?;
+        Ok((session.catalog(), most.load(Ordering::SeqCst)))
+    }
+
+    #[test]
+    fn a_large_library_is_read_side_by_side_and_stays_in_order()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (catalog, at_once) = read_library(620, true)?;
+        let catalog = catalog?;
+        let keys: Vec<_> = catalog.shelves[0]
+            .items
+            .iter()
+            .map(MediaItem::key)
+            .collect();
+        let expected: Vec<_> = (0..620).map(|i| i.to_string()).collect();
+        assert_eq!(keys, expected);
+        assert_eq!(catalog.totals[0], 620);
+        assert!((2..=IN_FLIGHT).contains(&at_once), "{at_once} at once");
+        // One that sends its first page whatever was asked for is an error, not a longer library.
+        assert!(matches!(
+            read_library(620, false)?.0,
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(read_library(0, true)?.0?.totals[0], 0);
+        Ok(())
     }
 }
