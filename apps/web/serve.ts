@@ -22,6 +22,37 @@ const resolveSafePath = (pathname: string): string | null => {
   return candidate;
 };
 
+/** What `precompress.ts` wrote, smallest first. Browsers offer Brotli over HTTPS only. */
+const encodings = [
+  { name: "br", extension: ".br" },
+  { name: "gzip", extension: ".gz" },
+] as const;
+
+const accepts = (header: string, encoding: string) =>
+  header.split(",").some((offer) => {
+    const [name, ...params] = offer.split(";").map((part) => part.trim());
+    return name === encoding && !params.some((param) => /^q=0(?:\.0*)?$/.test(param));
+  });
+
+/** A file from the build, in the smallest form the browser takes. */
+async function send(request: Request, path: string, cacheControl: string) {
+  const file = Bun.file(path);
+  const headers = {
+    "cache-control": cacheControl,
+    "content-type": file.type,
+    vary: "accept-encoding",
+    ...securityHeaders,
+  };
+  const offered = request.headers.get("accept-encoding") ?? "";
+  for (const { name, extension } of encodings) {
+    if (!accepts(offered, name)) continue;
+    const compressed = Bun.file(path + extension);
+    if (await compressed.exists())
+      return new Response(compressed, { headers: { ...headers, "content-encoding": name } });
+  }
+  return new Response(file, { headers });
+}
+
 const port = await Effect.runPromise(Config.Port("PORT").pipe(Config.withDefault(3000)));
 const hostname = await Effect.runPromise(Config.String("HOST").pipe(Config.withDefault("::")));
 
@@ -41,22 +72,17 @@ const server = Bun.serve({
     if (target === null) {
       return new Response("Bad Request", { status: 400, headers: securityHeaders });
     }
-    const file = Bun.file(target);
-    if (await file.exists()) {
+    if (await Bun.file(target).exists()) {
       const cacheControl = pathname.startsWith("/assets/")
         ? "public, max-age=31536000, immutable"
         : "no-cache";
-      return new Response(file, {
-        headers: { "cache-control": cacheControl, ...securityHeaders },
-      });
+      return send(request, target, cacheControl);
     }
     // A page here would tell iOS and Android the app-link files exist but are broken.
     if (extname(pathname) !== "" || pathname.startsWith("/.well-known/")) {
       return new Response("Not Found", { status: 404, headers: securityHeaders });
     }
-    return new Response(Bun.file(indexPath), {
-      headers: { "cache-control": "no-cache", ...securityHeaders },
-    });
+    return send(request, indexPath, "no-cache");
   },
 });
 
