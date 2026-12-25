@@ -259,6 +259,14 @@ export const Listing = S.Struct({
   MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(S.Unknown)) }),
 });
 
+const collectionPageSize = 50;
+const CollectionPage = S.Struct({
+  MediaContainer: S.Struct({
+    Metadata: S.optionalKey(S.Array(S.Unknown)),
+    totalSize: S.optionalKey(PlexCount),
+  }),
+});
+
 /** Entries of a listing that decode; one odd entry never hides the rest. */
 export function decodeEach<A>(
   decode: (entry: unknown) => Result.Result<A, unknown>,
@@ -615,18 +623,28 @@ export const Library = {
       ),
     ),
 
-  /** The first page of a section's collections. */
+  /** All of a section's collections, page by page. */
   collections: (ctx: PlexContext, server: VerifiedServer, sectionKey: string) =>
-    pms(
-      ctx,
-      server,
-      `List collections in library section ${sectionKey}`,
-      `/library/sections/${encodeURIComponent(sectionKey)}/collections?${query({
-        "X-Plex-Container-Start": 0,
-        "X-Plex-Container-Size": 50,
-      })}`,
-      Listing,
-    ).pipe(Effect.map((r) => decodeEach(decodeCollection, r))),
+    Effect.gen(function* () {
+      const collections: Collection[] = [];
+      let offset = 0;
+      while (true) {
+        const r = yield* pms(
+          ctx,
+          server,
+          `List collections in library section ${sectionKey}`,
+          `/library/sections/${encodeURIComponent(sectionKey)}/collections?${query({
+            "X-Plex-Container-Start": offset,
+            "X-Plex-Container-Size": collectionPageSize,
+          })}`,
+          CollectionPage,
+        );
+        collections.push(...decodeEach(decodeCollection, r));
+        const received = r.MediaContainer.Metadata?.length ?? 0;
+        offset += received;
+        if (received === 0 || offset >= (r.MediaContainer.totalSize ?? 0)) return collections;
+      }
+    }),
 
   /** The items in one collection. */
   collectionItems: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
