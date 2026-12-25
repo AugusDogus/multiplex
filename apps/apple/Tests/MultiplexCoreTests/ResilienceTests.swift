@@ -1,0 +1,138 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import Testing
+@testable import MultiplexCore
+
+/// Answers each request with the next scripted response, then repeats the last one.
+private actor ScriptedHTTP: HTTPTransport {
+    private var responses: [Result<HTTPResponse, PlexError>]
+    private(set) var count = 0
+
+    init(_ responses: [Result<HTTPResponse, PlexError>]) {
+        self.responses = responses
+    }
+
+    func send(_ request: HTTPRequest, operation: String) async throws(PlexError) -> HTTPResponse {
+        count += 1
+        let next = responses.count > 1 ? responses.removeFirst() : responses[0]
+        return try next.get()
+    }
+}
+
+/// Accepts a request and never answers it.
+private final class SilentProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
+}
+
+@Suite("Recovering from one failure")
+struct ResilienceTests {
+    private static func ok(_ json: String) -> Result<HTTPResponse, PlexError> {
+        .success(HTTPResponse(status: 200, body: Data(json.utf8)))
+    }
+
+    private static let pending = #"{"id":42,"code":"WXYZ","authToken":null,"expiresAt":"2999-01-01T00:00:00Z"}"#
+    private static let claimed = #"{"id":42,"code":"WXYZ","authToken":"user-token","expiresAt":"2999-01-01T00:00:00Z"}"#
+    private static let pin = Pin(id: 42, code: "WXYZ", authToken: nil, expiresAt: nil)
+
+    @Test func aLostOrFailedPollKeepsTheSameSignInCode() async throws {
+        let http = ScriptedHTTP([
+            Self.ok(Self.pending),
+            .failure(.transport(operation: "Check Plex PIN", url: "https://plex.tv", reason: "connection lost")),
+            .success(HTTPResponse(status: 503, body: Data())),
+            Self.ok(Self.claimed),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let token = try await PlexAuth.waitForToken(ctx, pin: Self.pin, interval: .milliseconds(1))
+        #expect(token == "user-token")
+        #expect(await http.count == 4)
+    }
+
+    @Test func aRefusedPollStillEndsSignIn() async {
+        let http = ScriptedHTTP([.success(HTTPResponse(status: 404, body: Data()))])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        await #expect(throws: PlexError.self) {
+            try await PlexAuth.waitForToken(ctx, pin: Self.pin, interval: .milliseconds(1))
+        }
+        #expect(await http.count == 1)
+    }
+
+    @Test func pollsThatNeverRecoverFailAtTheDeadline() async {
+        let http = ScriptedHTTP([.success(HTTPResponse(status: 503, body: Data()))])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        await #expect(throws: PlexError.self) {
+            try await PlexAuth.waitForToken(ctx, pin: Self.pin, interval: .milliseconds(1), timeout: .milliseconds(20))
+        }
+    }
+
+    @Test func cancellingARequestInFlightIsNotANetworkFailure() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SilentProtocol.self]
+        let transport = URLSessionHTTPTransport(session: URLSession(configuration: configuration))
+        let request = HTTPRequest(method: .get, url: try #require(URL(string: "https://plex.tv/api/v2/pins/1")))
+        let task = Task { () -> PlexError? in
+            do throws(PlexError) {
+                _ = try await transport.send(request, operation: "Check Plex PIN")
+                return nil
+            } catch {
+                return error
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        #expect(await task.value == .cancelled(operation: "Check Plex PIN"))
+    }
+
+    @Test func leavingDuringAReconnectClosesTheNewSocket() async throws {
+        let state = #"{"State":{"commandId":1,"playstate":{"paused":true,"position":0}}}"#
+        let transport = ScriptedSocketTransport { index in
+            FakeSocket { frame in
+                guard frame.contains("\"Hello\"") else { return [] }
+                let hello = #"{"Hello":{"username":"augie","version":"1.6.4","room":{"name":"room-1"}}}"#
+                return index == 0 ? [hello, state] : [hello]
+            }
+        }
+        let session = SyncPlaySession(
+            options: .init(url: try #require(URL(string: "ws://fake/ws")), token: "t", room: "room-1", username: "augie"),
+            transport: transport
+        )
+        try await session.connect()
+        let rejoining = Task { try? await session.reconnect() }
+        while await transport.connections.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        let second = await transport.connections[1]
+        while await second.sent.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+
+        await session.close()
+        await second.deliver(state)
+        _ = await rejoining.value
+        #expect(await !session.isOpen)
+        #expect(await second.isClosed)
+    }
+
+    @Test func anItemMultiplexCannotReadDoesNotHideItsLibrary() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/library/sections/1/all": FakeHTTP.json(#"""
+            {"MediaContainer":{"Metadata":[{"ratingKey":"1","key":"/k/1","type":"movie"},{"ratingKey":"2","key":"/k/2","type":"movie","title":"Heat"}]}}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        #expect(try await LibraryClient.items(ctx, Fixtures.server, section: "1").map(\.title) == ["Heat"])
+    }
+
+    @Test func aTrackChangeCoversEveryPartOfTheFile() async throws {
+        let http = FakeHTTP(["10-0-0-2.abc.plex.direct/library/parts/55": FakeHTTP.json("{}")])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        try await LibraryClient.selectStreams(ctx, Fixtures.server, partID: 55, audioStreamID: 3)
+        #expect(await http.requests.first?.url.query?.contains("allParts=1") == true)
+    }
+
+    @Test(arguments: ["00:01:, --> 00:02:00", "00:01:. --> 00:02:00", "18446744073709551615:00:01 --> 18446744073709551615:00:02"])
+    func aMalformedSubtitleTimeIsSkipped(line: String) {
+        let cues = SubtitleParser.parse("1\n\(line)\nLost\n\n2\n00:00:05,000 --> 00:00:07,000\nKept\n")
+        #expect(cues.map(\.text) == ["Kept"])
+    }
+}

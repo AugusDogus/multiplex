@@ -970,7 +970,7 @@ struct DailyDriverLibraryTests {
         try await PlexLibrary.selectStreams(ctx, Fixtures.server, partID: 55, audioStreamID: 3, subtitleStreamID: 0)
         let req = try #require(await http.requests.first)
         #expect(req.method == .put)
-        #expect(query(req.url) == ["audioStreamID": "3", "subtitleStreamID": "0"])
+        #expect(query(req.url) == ["audioStreamID": "3", "subtitleStreamID": "0", "allParts": "1"])
     }
 
     @Test func stopTranscodeCallsUniversalStopEndpointWithSessionID() async throws {

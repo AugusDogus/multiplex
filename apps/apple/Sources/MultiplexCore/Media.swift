@@ -2032,6 +2032,12 @@ public enum LibraryClient {
         let MediaContainer: Container
     }
 
+    /// A section's items. One that cannot be read must not hide the rest of the library.
+    private struct SectionItems: Decodable {
+        struct Container: Decodable { let Metadata: LossyArray<MediaItem>? }
+        let MediaContainer: Container
+    }
+
     private struct HubMetadata: Decodable {
         struct Container: Decodable {
             let Metadata: [MediaItem]?
@@ -2097,8 +2103,8 @@ public enum LibraryClient {
     public static func items(_ ctx: PlexContext, _ server: VerifiedServer, section: String) async throws(PlexError) -> [MediaItem] {
         try await get(
             ctx, server, "List library section \(section)",
-            path: "/library/sections/\(PlexURL.encodePathSegment(section))/all", as: Metadata.self
-        ).MediaContainer.Metadata ?? []
+            path: "/library/sections/\(PlexURL.encodePathSegment(section))/all", as: SectionItems.self
+        ).MediaContainer.Metadata?.elements ?? []
     }
 
     public static func children(
@@ -2274,6 +2280,8 @@ public enum LibraryClient {
         if let audioStreamID { items.append(("audioStreamID", String(audioStreamID))) }
         if let subtitleStreamID { items.append(("subtitleStreamID", String(subtitleStreamID))) }
         guard !items.isEmpty else { return }
+        // A file split into parts keeps one choice for all of them.
+        items.append(("allParts", "1"))
         let op = "Select media streams for part \(partID)"
         let url = try PlexURL.server(
             server.uri,
