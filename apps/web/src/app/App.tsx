@@ -43,6 +43,7 @@ import type { Found, PaletteAction } from "./palette";
 import { gridClass, PagedGrid } from "./PagedGrid";
 import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
+import { preloadEngine } from "./preloadEngine";
 import { type Destination, Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
 import { RoomLinks } from "./roomLinks";
@@ -942,6 +943,7 @@ export function App() {
     const seq = ++navSeq.current;
     // A tuner can take over ten seconds to deliver.
     setStatus(`Tuning ${channel.title}`);
+    preloadEngine("channel");
     const result = await runResult(
       client
         .liveStream(catalog.server, channel)
