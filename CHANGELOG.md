@@ -88,6 +88,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android 17: the app asks to reach your home network, so servers at home stay reachable.
 - Android phones and TV: the screen stays on while a video plays, the notification opens the app, and closing the picture-in-picture window pauses the video instead of leaving its sound on. In a room the others go on, and you catch up when you come back.
 - Android TV: Back takes back a jump you have not finished, and holding Fast Forward or Rewind keeps going, as holding Left or Right does.
+- iPhone, iPad and Apple TV: Original quality keeps HEVC, 4K and HDR video and surround sound when only the file format or the sound has to be converted.
 - iPhone, iPad and Apple TV: a film or an episode that goes on in the middle shows its captions, Skip Intro and place at the right time, and stays in step in a room, also when the server sends its video as it is.
 - Web: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. That happened when the server sent the picture as it is, and jumping about in such a film now asks for the right piece at once.
 - Web: 4K and HEVC films stay as they are if the browser can show them. "Original" had the server make them anew, with sound in two channels, when only the sound or the kind of file did not fit.
