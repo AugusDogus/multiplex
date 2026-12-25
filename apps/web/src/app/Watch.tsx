@@ -1,5 +1,13 @@
 import { Effect, Result } from "effect";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { Session } from "../client/auth";
 import { browserMediaEnvironment } from "../client/browser";
 import { Facts } from "../client/facts";
@@ -14,6 +22,7 @@ import { type SubtitlePlan, Subtitles } from "../client/subtitles";
 import { ReadyPublisher } from "../client/syncplay/readiness";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
+import { Button } from "../components/ui/button";
 import {
   Dialog,
   DialogDescription,
@@ -561,16 +570,26 @@ function useTrackSettings(args: {
   return { groups, textTrack, restore, reopen };
 }
 
+const noticeCard =
+  "bg-popover text-popover-foreground flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg";
+
 function PlayerNotice(props: { readonly message: string | null; readonly onDismiss: () => void }) {
   return props.message ? (
-    <p className="web-notice" role="alert">
-      {props.message}{" "}
-      <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onDismiss}>
+    <div className={noticeCard} role="alert">
+      <span>{props.message}</span>
+      <Button type="button" variant="ghost" size="sm" onClick={props.onDismiss}>
         Dismiss
-      </button>
-    </p>
+      </Button>
+    </div>
   ) : null;
 }
+
+/** Lays a notice over the picture, under the title, so it never takes room from the video. */
+const OverPicture = (props: { readonly children: ReactNode }) => (
+  <div className="absolute inset-x-[max(1.5rem,var(--edge-x))] top-36 z-30 max-w-md">
+    {props.children}
+  </div>
+);
 
 export function SoloPlayer(props: {
   readonly client: WebClient;
@@ -683,7 +702,9 @@ export function SoloPlayer(props: {
       onPlayPause={() => {}}
       onClose={() => leave(props.onClose)}
     >
-      <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
+      <OverPicture>
+        <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
+      </OverPicture>
     </Transport>
   );
 }
@@ -777,9 +798,9 @@ export function TogetherSession(props: {
   const banner = notice ? (
     <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
   ) : !view.connected ? (
-    <p className="web-notice" role="status">
+    <div className={noticeCard} role="status">
       Disconnected from the room. Playback continues locally; leave and rejoin to resync.
-    </p>
+    </div>
   ) : null;
 
   const roomUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
@@ -872,7 +893,7 @@ export function TogetherSession(props: {
         onClose={() => exit(props.onClose)}
         hidden={lobby !== null}
       >
-        {lobby ? null : banner}
+        {lobby ? null : <OverPicture>{banner}</OverPicture>}
       </Transport>
       {lobby}
     </>
