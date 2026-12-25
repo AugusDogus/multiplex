@@ -5,7 +5,7 @@ int main(void) {
   static MpxApp app;
   static MpxDrawList list;
   const MpxAppConfig config = {"gamecube", "strobe", MPX_TIER_4,
-                               UINT64_C(24) * 1024u * 1024u};
+                               UINT64_C(24) * 1024u * 1024u, MPX_PAD_GAMECUBE};
   if (mpx_app_init(&app, &config, 0) != MPX_OK ||
       mpx_app_seed_demo(&app) != MPX_OK) {
     fputs("Could not seed the C11 host catalog.\n", stderr);
