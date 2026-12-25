@@ -2,15 +2,23 @@ package gg.multiplex.android
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import gg.multiplex.android.ui.primitives.MultiplexShelf
+import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.hubShelves
+import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.MultiplexTheme
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaItem
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,9 +41,35 @@ class PhoneScreensTest {
     }
 
     @Test
+    fun `a guide left open is loaded again once its first hour has passed`() {
+        val server = VerifiedServer("Den", "machine-den", "https://den.plex.direct:32400", "t", local = true, relay = false, owned = true)
+        var now by mutableLongStateOf(0L)
+        var shown: Guide = Guide.Loading
+        var loads = 0
+        compose.setContent {
+            shown = rememberGuide(server, now) {
+                loads++
+                LiveTv(Dvr("dvr-1", lineup = "lineup"), emptyList(), emptyList(), windowStartMs = now, windowEndMs = now + 4 * HOUR_MS)
+            }
+        }
+        compose.waitForIdle()
+        now = HOUR_MS - 1
+        compose.waitForIdle()
+        assertEquals("still current", 1, loads)
+        now = 5 * HOUR_MS
+        compose.waitForIdle()
+        assertEquals(2, loads)
+        assertEquals("programs can be tuned again", 5 * HOUR_MS, (shown as? Guide.Ready)?.tv?.windowStartMs)
+    }
+
+    @Test
     fun `two hubs with one identifier are both shown`() {
         val hubs = listOf("Top Rated", "More Top Rated").map { Hub("movie.toprated", it, items = listOf(movie("1", "Heat"))) }
         compose.setContent { MultiplexTheme { LazyColumn { hubShelves(hubs) { Text(it.title) } } } }
         hubs.forEach { compose.onNodeWithText(it.title).assertExists() }
+    }
+
+    private companion object {
+        const val HOUR_MS = 3_600_000L
     }
 }
