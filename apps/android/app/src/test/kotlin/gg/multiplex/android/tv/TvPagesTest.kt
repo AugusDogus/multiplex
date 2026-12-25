@@ -217,7 +217,6 @@ class TvPagesTest {
         val items = (0 until 20).map { movie.copy(ratingKey = "$it") }
         val grid = TvGridModel.of(cardsOf(den, items), prefix = "browse:")
         assertEquals(6, grid.columns)
-        assertEquals(FocusSpot("browse:2", "13"), grid.spot(13))
         assertEquals(13, grid.position(FocusSpot("browse:2", "13")))
         assertNull(grid.position(FocusSpot("tabs", "Library")))
         assertEquals(listOf(6, 6, 6, 2), grid.rows.map { it.items.size })

@@ -57,7 +57,7 @@ cd apps/android
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-- `:core:test` loads `spec/conformance/syncplay.vectors.json` (path passed by Gradle as the `multiplex.vectors` system property) and requires every SyncPlay and leader-election vector to pass. It also covers PIN status, HTTPS-only ranking, machine-ID mismatch rejection (MockWebServer), the playback planner, EPG layout and audio queue repeat modes.
+- `:core:test` loads `spec/conformance/syncplay.vectors.json` (path passed by Gradle as the `multiplex.vectors` system property) and requires every SyncPlay and leader-election vector to pass. It also covers PIN status, HTTPS-only ranking, machine-ID mismatch rejection (MockWebServer), the playback planner and EPG layout.
 - `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting, room deep links, track label disambiguation, the navigation bar's items and selector geometry, Home's row order, item menus, the library switcher and pins, paged listings, player settings, lobby copy, watched-state updates across screens, and the download manager (MockWebServer).
 - The APK lands in `app/build/outputs/apk/debug/multiplex-debug.apk`.
 

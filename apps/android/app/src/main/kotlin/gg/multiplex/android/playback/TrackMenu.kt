@@ -15,9 +15,6 @@ data class TrackChoice(val label: String, val selected: Boolean, val request: Tr
 data class TrackMenu(val audio: List<TrackChoice>, val subtitles: List<TrackChoice>) {
     val subtitlesOff: Boolean get() = subtitles.none { it.selected }
 
-    /** Worth offering: a real audio choice, or any subtitles. */
-    val hasChoices: Boolean get() = audio.size > 1 || subtitles.isNotEmpty()
-
     companion object {
         fun of(part: Part?, tracks: PlayerTracks, transport: Transport? = null): TrackMenu {
             val player = TrackLabels.withPlex(tracks, part)

@@ -83,11 +83,6 @@ class FeatureUnitTest {
     // Navigation
 
     @Test
-    fun `a room's copied link opens that room`() {
-        assertEquals("abc-123", RoomDeepLink.parse(RoomDeepLink.of("abc-123")))
-    }
-
-    @Test
     fun `Home has rooms, Continue Watching and the Watchlist above the server's rows, and nothing empty`() {
         val movie = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat")
         val entry = WatchlistItem("2", "movie", "Ronin")

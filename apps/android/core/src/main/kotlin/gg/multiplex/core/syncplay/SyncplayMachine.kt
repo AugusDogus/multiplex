@@ -82,7 +82,6 @@ data class SyncplayMachine(
     val lastUpdateMs: Long,
     val playbackRate: Double = 1.0,
     val authority: Authority = Authority.Confirmed,
-    val lastSenderDeviceId: String? = null,
     val drift: DriftConfig = DriftConfig(),
 ) {
     /** Shared timeline position at [nowMs] without mutating state. */
@@ -119,7 +118,6 @@ data class SyncplayMachine(
             lastUpdateMs = event.nowMs,
             playbackRate = (action as? SyncplayAction.SoftNudge)?.playbackRate ?: 1.0,
             authority = Authority.Confirmed,
-            lastSenderDeviceId = event.fromDeviceId,
         )
         return SyncplayStep(next, accepted = true, rejectReason = null, action = action)
     }
@@ -149,7 +147,6 @@ data class SyncplayMachine(
             lastUpdateMs = nowMs,
             playbackRate = 1.0,
             authority = Authority.Claimed,
-            lastSenderDeviceId = localDeviceId,
         )
         return SyncplayStep(next, true, null, SyncplayAction.Broadcast(next.commandId, paused, positionMs))
     }

@@ -107,7 +107,6 @@ data class RoomSnapshot(
 internal enum class ClaimRecovery { RollBack, KeepStale }
 
 sealed interface SyncPlayEvent {
-    data class Welcome(val username: String) : SyncPlayEvent
     data class Playback(val step: SyncplayStep, val setBy: String?) : SyncPlayEvent
     data class ProtocolError(val message: String) : SyncPlayEvent
     data class Closed(val code: Int, val reason: String) : SyncPlayEvent
@@ -229,8 +228,6 @@ class SyncPlaySession(
         command(if (paused) SyncplayEvent.LocalPause(clock(), positionMs) else SyncplayEvent.LocalPlay(clock(), positionMs))
 
     fun setReady(isReady: Boolean): PlexResult<Unit> = send(Frames.ready(isReady))
-
-    fun refreshSeats(): PlexResult<Unit> = send(Frames.list())
 
     /** Leaves the room. No [SyncPlayEvent.Closed] follows: the caller asked for it. */
     fun close() {
@@ -368,7 +365,6 @@ class SyncPlaySession(
                 val socket = link.get()?.socket
                 if (wire == SyncPlayWire.Live) socket?.send(Frames.list())
                 options.sourceUri?.let { socket?.send(Frames.file(it)) }
-                _events.tryEmit(SyncPlayEvent.Welcome(frame.username))
             }
             is InboundFrame.State -> {
                 val now = clock()

@@ -144,15 +144,12 @@ data class MediaInfo(
     val height: Int? = null,
     /** Kilobits per second. */
     val bitrate: Long? = null,
-    val videoDynamicRange: String? = null,
     /** `1080`, `4k`, `sd`. */
     val videoResolution: String? = null,
     /** `24p`, `NTSC`. */
     val videoFrameRate: String? = null,
     val audioChannels: Int? = null,
     val channelIdentifier: String? = null,
-    val channelCallSign: String? = null,
-    val channelTitle: String? = null,
     val beginsAt: Long? = null,
     val endsAt: Long? = null,
     val onAir: Boolean? = null,
@@ -210,10 +207,6 @@ data class MediaItem(
     val viewCount: Int? = null,
     @Serializable(with = LenientInt::class) val leafCount: Int? = null,
     val viewedLeafCount: Int? = null,
-    /** Unix seconds the item joined its library; drives Recently Added ordering. */
-    val addedAt: Long? = null,
-    /** Plex's sort key for titles (articles moved, for example `Matrix, The`). */
-    val titleSort: String? = null,
     val contentRating: String? = null,
     /** Critic and audience scores, 0 to 10. */
     val rating: Double? = null,
@@ -413,34 +406,5 @@ object EpgGrid {
     fun slotStart(nowMs: Long, slotMinutes: Int): Long {
         val slotMs = slotMinutes * 60_000L
         return nowMs - Math.floorMod(nowMs, slotMs)
-    }
-}
-
-// Music
-
-enum class RepeatMode { Off, One, All }
-
-/** Ordered audio queue. Pure transitions keep the mini-player and background service in agreement. */
-data class AudioQueue(
-    val tracks: List<MediaItem>,
-    val index: Int,
-    val repeat: RepeatMode = RepeatMode.Off,
-) {
-    val current: MediaItem? get() = tracks.getOrNull(index)
-
-    /** Next queue state after the current track ends or the user skips; null when the queue is done. */
-    fun next(userInitiated: Boolean): AudioQueue? = when {
-        tracks.isEmpty() -> null
-        repeat == RepeatMode.One && !userInitiated -> this
-        index + 1 < tracks.size -> copy(index = index + 1)
-        repeat == RepeatMode.All -> copy(index = 0)
-        else -> null
-    }
-
-    fun previous(): AudioQueue = copy(index = maxOf(0, index - 1))
-
-    companion object {
-        fun of(tracks: List<MediaItem>, startAt: MediaItem): AudioQueue =
-            AudioQueue(tracks, maxOf(0, tracks.indexOfFirst { it.ratingKey == startAt.ratingKey }))
     }
 }

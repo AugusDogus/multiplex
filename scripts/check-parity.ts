@@ -29,7 +29,7 @@ const SOURCE_ROOTS = [
   "apps/consoles",
 ] as const;
 
-const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".rs", ".kt", ".swift", ".c", ".h"]);
+const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".rs", ".kt", ".swift", ".c", ".h", ".xml"]);
 
 const SKIP_PATH_SUBSTRINGS = [
   ".test.",

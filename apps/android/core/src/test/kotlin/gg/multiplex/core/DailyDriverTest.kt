@@ -3,11 +3,9 @@ package gg.multiplex.core
 import gg.multiplex.core.discovery.Discovery
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
-import gg.multiplex.core.media.LibrarySort
 import gg.multiplex.core.media.Marker
 import gg.multiplex.core.media.MarkerKind
 import gg.multiplex.core.media.MediaItem
-import gg.multiplex.core.media.Page
 import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.ClientIdentity
@@ -126,22 +124,6 @@ class DailyDriverTest {
             val search = server.takeRequest()
             assertEquals("/hubs/search", search.path())
             assertEquals("heat & dust", search.url.queryParameter("query"))
-        }
-    }
-
-    @Test
-    fun `paged section listings send container window and sort and report the total`() = runTest {
-        MockWebServer().use { server ->
-            server.start()
-            server.enqueue(json("""{"MediaContainer":{"totalSize":120,"offset":50,"Metadata":[{"ratingKey":"9","key":"/library/metadata/9","type":"movie","title":"Alien"}]}}"""))
-            val page = ok(library.items(server.verified(), "3", Page(50, 50), LibrarySort("addedAt", descending = true)))
-            assertEquals(120, page.totalSize)
-            assertTrue(page.hasMore)
-            val request = server.takeRequest()
-            assertEquals("/library/sections/3/all", request.path())
-            assertEquals("50", request.url.queryParameter("X-Plex-Container-Start"))
-            assertEquals("50", request.url.queryParameter("X-Plex-Container-Size"))
-            assertEquals("addedAt:desc", request.url.queryParameter("sort"))
         }
     }
 

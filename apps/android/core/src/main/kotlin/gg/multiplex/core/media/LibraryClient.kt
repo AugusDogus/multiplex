@@ -138,16 +138,6 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun items(server: VerifiedServer, sectionKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all", MetadataBody.serializer()).map { it.metadata }
 
-    /** One [page] of a section, optionally sorted server-side, with the reported total for infinite scroll. */
-    suspend fun items(server: VerifiedServer, sectionKey: String, page: Page, sort: LibrarySort? = null): PlexResult<ItemsPage> {
-        val query = buildList {
-            add(page.query)
-            sort?.let { add("sort=${encode(it.wire)}") }
-        }.joinToString("&")
-        return pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all?$query", PagedMetadataBody.serializer())
-            .map { ItemsPage(it.metadata, it.offset ?: page.start, it.totalSize) }
-    }
-
     /** Full metadata for one item, including `Media.Part.Stream` tracks and intro / credits markers. */
     suspend fun metadata(server: VerifiedServer, ratingKey: String): PlexResult<MediaItem> =
         item(server, "/library/metadata/${encode(ratingKey)}?includeMarkers=1&includeChapters=1")
@@ -233,12 +223,10 @@ class LibraryClient(private val http: PlexHttp) {
         pms(server, "List collection $collectionRatingKey", "/library/collections/${encode(collectionRatingKey)}/children", MetadataBody.serializer())
             .map { it.metadata }
 
-    /** Every playlist on the server, or only those of library section [sectionId]. */
-    suspend fun playlists(server: VerifiedServer, sectionId: String? = null): PlexResult<List<Playlist>> {
-        val query = sectionId?.let { "?sectionID=${encode(it)}" } ?: ""
-        return pms(server, "List playlists on ${server.name}", "/playlists$query", PlaylistsBody.serializer())
+    /** Every playlist on the server. */
+    suspend fun playlists(server: VerifiedServer): PlexResult<List<Playlist>> =
+        pms(server, "List playlists on ${server.name}", "/playlists", PlaylistsBody.serializer())
             .map { body -> body.metadata.mapNotNull { it.toPlaylist() } }
-    }
 
     /** The items of one playlist, in playlist order. */
     suspend fun playlistItems(server: VerifiedServer, playlistRatingKey: String): PlexResult<List<MediaItem>> =

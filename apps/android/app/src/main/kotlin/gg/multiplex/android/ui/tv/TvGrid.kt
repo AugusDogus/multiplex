@@ -37,9 +37,6 @@ internal data class TvLine(val key: String, val cards: List<TvCardModel>)
 internal data class TvGridModel(val lines: List<TvLine>, val columns: Int) {
     val rows: List<FocusRow> get() = lines.mapIndexed { index, line -> FocusRow(line.key, line.cards.map { it.key }, start = index == 0, line = true) }
 
-    /** Where the card at [position] in the listing is. */
-    fun spot(position: Int): FocusSpot? = lines.getOrNull(position / columns)?.let { line -> line.cards.getOrNull(position % columns)?.let { FocusSpot(line.key, it.key) } }
-
     /** The position in the listing of the card at [spot]. */
     fun position(spot: FocusSpot?): Int? {
         val line = lines.indexOfFirst { it.key == spot?.row }.takeIf { it >= 0 } ?: return null

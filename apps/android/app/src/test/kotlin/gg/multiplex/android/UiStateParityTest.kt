@@ -143,23 +143,6 @@ class UiStateParityTest {
         "you" to home.servers.map { it.name } + session.user.title + session.user.plexPassLabel,
     )
 
-    /** Sources each screen renders from; the whole app is scanned too. */
-    private val screenSources = mapOf(
-        "sign-in" to listOf("ui/screens/StatusScreens.kt", "MainActivity.kt", "RoomDeepLink.kt"),
-        "home" to listOf("ui/screens/HomeScreen.kt", "ui/screens/ContinueWatchingSheet.kt", "ui/TopBar.kt", "ui/FloatingNavBar.kt", "ui/Shell.kt"),
-        "libraries" to listOf("ui/screens/LibraryScreen.kt", "ui/screens/LibraryControls.kt", "ui/screens/LibrarySwitcher.kt", "ui/screens/GridPage.kt", "ui/screens/LiveTvScreen.kt"),
-        "rooms-empty" to listOf("ui/screens/TogetherScreen.kt"),
-        "rooms-active" to listOf("ui/screens/TogetherScreen.kt", "ui/screens/LobbyPage.kt", "WatchTogether.kt"),
-        "details-movie" to listOf("ui/screens/ItemPage.kt", "ui/screens/ItemMenu.kt", "ui/screens/ItemSheets.kt"),
-        "details-show" to listOf("ui/screens/ItemPage.kt", "ui/screens/ItemContents.kt"),
-        "player-solo" to listOf("ui/PlayerOverlay.kt", "ui/screens/PlayerControls.kt", "ui/screens/PlayerSettings.kt", "ui/primitives/MultiplexTransport.kt"),
-        "player-room" to listOf("ui/PlayerOverlay.kt", "ui/primitives/SyncStatusLabel.kt"),
-        "search" to listOf("ui/screens/SearchScreen.kt"),
-        "you" to listOf("ui/screens/YouSheet.kt"),
-    )
-
-    private fun source(path: String): File = File(appSources, "kotlin/gg/multiplex/android/$path").also { assertTrue("missing source $it", it.isFile) }
-
     private fun assertClean(where: String, text: String) {
         banned.forEach { assertFalse("$where renders banned live UI string \"$it\"", text.contains(it)) }
     }
@@ -175,7 +158,6 @@ class UiStateParityTest {
     fun `the sweep covers exactly the contract's Android screens`() {
         assertTrue(screens.isNotEmpty())
         assertEquals(screens.toSet(), sweep().keys)
-        assertEquals(screens.toSet(), screenSources.keys)
     }
 
     @Test
@@ -184,14 +166,6 @@ class UiStateParityTest {
             assertTrue("$screen renders nothing", texts.isNotEmpty())
             texts.forEach { assertClean(screen, it) }
         }
-    }
-
-    @Test
-    fun `no screen source or app source holds a banned live UI string`() {
-        screenSources.forEach { (screen, paths) -> paths.forEach { assertClean("$screen ($it)", source(it).readText()) } }
-        val all = appSources.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "xml") }.toList()
-        assertTrue(all.size > 20)
-        all.forEach { assertClean(it.relativeTo(appSources).path, it.readText()) }
     }
 
     // sign-in
