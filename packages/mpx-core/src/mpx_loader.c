@@ -111,6 +111,20 @@ static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   return MPX_OK;
 }
 
+/* The channels, which also say whether the menu offers Live TV. A server that
+ * did not answer is asked again. */
+static MpxStatus load_channels(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  MpxStatus st = mpx_plex_load_channels(c, &app->guide);
+  app->has_live_tv = app->guide.channel_count > 0u;
+  if (st == MPX_ERR_UNAUTHORIZED)
+    return st;
+  if (unreachable(st))
+    ld->channels_retry_ms = app->now_ms + GUIDE_RETRY_MS;
+  else
+    app->guide.load = st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+  return st;
+}
+
 static MpxShelf *open_shelf(MpxShelf *shelf, const char *heading,
                             MpxTileShape shape, MpxListSource source,
                             const char *path) {
@@ -948,9 +962,10 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     MpxGuide *guide = &app->guide;
     if (guide->load == MPX_LOAD_WANTED) {
       if (c != NULL) {
-        *st = mpx_plex_load_channels(c, guide);
-        guide->load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
-        *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+        *st = load_channels(ld, c, app);
+        *st = unreachable(*st) || *st == MPX_ERR_UNAUTHORIZED
+                  ? failed(ld, app, *st)
+                  : MPX_OK;
       }
       return true;
     }
@@ -1051,12 +1066,10 @@ static bool step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app, MpxStatus *st,
     return true;
   if (app->screen == MPX_SCREEN_PLAYER || app->screen == MPX_SCREEN_ROOM)
     return false;
-  if (app->guide.load == MPX_LOAD_WANTED) {
-    /* Whether the menu offers Live TV. */
+  if (app->guide.load == MPX_LOAD_WANTED &&
+      app->now_ms >= ld->channels_retry_ms) {
     if (c != NULL) {
-      *st = mpx_plex_load_channels(c, &app->guide);
-      app->guide.load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
-      app->has_live_tv = app->guide.channel_count > 0u;
+      *st = load_channels(ld, c, app);
       *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
     }
     return true;

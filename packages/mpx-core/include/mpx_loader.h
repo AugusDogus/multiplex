@@ -35,7 +35,7 @@ typedef struct MpxLoader {
   bool refreshing; /* Home is on screen and keeps its shelves meanwhile. */
   MpxPlexHub hubs[MPX_APP_HOME_SHELVES];
   size_t hub_count, hub_next;
-  uint64_t retry_ms;
+  uint64_t retry_ms, channels_retry_ms;
   MpxCatalogItem rows[MPX_APP_GRID_PAGE];
 } MpxLoader;
 

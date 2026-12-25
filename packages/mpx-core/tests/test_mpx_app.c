@@ -1100,7 +1100,7 @@ typedef struct Server {
   unsigned rows_asked_max;
   const char *tune;    /* Body of a tune's answer. */
   bool unauthorized, down, together_down, resources_down;
-  bool grid_down;
+  bool grid_down, dvrs_down;
   bool clips; /* Title 3 and the third page are clips nothing here can show. */
   char last[768];
   char log[64][160]; /* METHOD path */
@@ -1229,6 +1229,8 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     json = "[]";
   } else if (!strncmp(path, "/livetv/dvrs", 12) && strstr(path, "/tune"))
     json = server->tune;
+  else if (!strncmp(path, "/livetv/dvrs", 12) && server->dvrs_down)
+    return MPX_ERR_TIMEOUT;
   else if (!strncmp(path, "/livetv/dvrs", 12))
     json = "{\"MediaContainer\":{\"Dvr\":[{\"key\":\"12\",\"epgIdentifier\":"
            "\"tv.plex.providers.epg.xmltv:12\",\"lineup\":\"lineup://x\"}]}}";
@@ -1479,6 +1481,34 @@ static void test_loader_guide(void) {
   settle(&server);
   render("listings");
   EXPECT(says("Reef"), "it is asked for again");
+
+  /* One slow answer at the start does not take Live TV away. */
+  server = (Server){.dvrs_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  EXPECT(!app.has_live_tv && app.home_load == MPX_LOAD_READY &&
+             app.message[0] == '\0',
+         "Home does not wait for the tuner");
+  server.logged = 0u;
+  settle(&server);
+  EXPECT(server.logged == 0u, "nor hammers it");
+  server.dvrs_down = false;
+  wait_ms(30000u);
+  settle(&server);
+  EXPECT(app.has_live_tv, "Live TV arrives when the tuner answers");
+
+  server = (Server){.dvrs_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  MpxLoaderEvent event;
+  (void)step(&server, &event);
+  render("a guide that did not load");
+  EXPECT(!says("No channels"), "a guide that failed to load is not empty");
+  server.dvrs_down = false;
+  wait_ms(30000u);
+  settle(&server);
+  EXPECT(app.guide.channel_count == 1u, "and is asked for again");
 }
 
 static void test_loader_tune(void) {
