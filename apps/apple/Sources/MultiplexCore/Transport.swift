@@ -87,6 +87,9 @@ public struct URLSessionHTTPTransport: HTTPTransport {
             (data, response) = try await session.data(for: urlRequest)
         } catch is CancellationError {
             throw .cancelled(operation: operation)
+        } catch let error as URLError where error.code == .cancelled {
+            // What URLSession throws when the task is cancelled with the request in flight.
+            throw .cancelled(operation: operation)
         } catch {
             throw .transport(operation: operation, url: request.url.absoluteString, reason: error.localizedDescription)
         }
