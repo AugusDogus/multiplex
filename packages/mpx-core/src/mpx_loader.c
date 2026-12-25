@@ -88,7 +88,7 @@ static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
   /* Rows with long summaries can overflow the buffer; ask for fewer. */
   for (; size > 0u && st == MPX_ERR_BUFFER_TOO_SMALL; size /= 2u)
-    st = mpx_plex_fetch_rows(c, list->source, list->path, list->assume, start,
+    st = mpx_plex_fetch_page(c, list->source, list->path, list->assume, start,
                              size, ld->rows, MPX_APP_GRID_PAGE, &count, &total);
   if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
     return st;
@@ -97,7 +97,7 @@ static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     return failed(ld, app, st);
   }
   if (count == 0u && start < total)
-    total = start; /* The listing shrank, or ends in rows nothing can show. */
+    total = start; /* The listing shrank, or holds nothing to show. */
   for (size_t i = 0u; i < count; ++i)
     mpx_list_put(list, items, start + (uint32_t)i, &ld->rows[i]);
   list->total = total;
@@ -295,7 +295,7 @@ static MpxStatus refresh_continue(MpxLoader *ld, MpxPlexClient *c,
     uint32_t focus = shelf->list.focus;
     size_t count = 0u;
     uint32_t total = 0u;
-    MpxStatus st = mpx_plex_fetch_rows(
+    MpxStatus st = mpx_plex_fetch_page(
         c, MPX_SOURCE_SERVER, continue_path, MPX_ITEM_UNKNOWN, 0u,
         MPX_APP_SHELF_PAGE, ld->rows, MPX_APP_GRID_PAGE, &count, &total);
     if (st != MPX_OK)

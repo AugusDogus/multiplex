@@ -31,8 +31,12 @@ static const MpxCatalogItem *next_episode(const MpxApp *app) {
   const MpxShelf *shelf = &app->episodes;
   for (uint32_t i = 0u; i < shelf->list.total; ++i) {
     const MpxCatalogItem *item = mpx_list_at(&shelf->list, shelf->items, i);
-    if (item != NULL && !strcmp(item->rating_key, app->playing.rating_key))
-      return mpx_list_at(&shelf->list, shelf->items, i + 1u);
+    if (item == NULL || strcmp(item->rating_key, app->playing.rating_key))
+      continue;
+    do
+      item = mpx_list_at(&shelf->list, shelf->items, ++i);
+    while (item != NULL && item->type == MPX_ITEM_UNKNOWN);
+    return item;
   }
   return NULL;
 }
@@ -179,7 +183,8 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
     else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
       const MpxCatalogItem *item = mpx_list_at(
           &app->episodes.list, app->episodes.items, app->episodes.list.focus);
-      if (item != NULL && strcmp(item->rating_key, app->playing.rating_key)) {
+      if (item != NULL && item->type != MPX_ITEM_UNKNOWN &&
+          strcmp(item->rating_key, app->playing.rating_key)) {
         const MpxCatalogItem picked = *item;
         mpx_app_play(app, &picked, UINT32_MAX);
       }

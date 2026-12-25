@@ -78,7 +78,7 @@ typedef enum MpxPad {
 } MpxPad;
 
 typedef enum MpxItemType {
-  MPX_ITEM_UNKNOWN = 0,
+  MPX_ITEM_UNKNOWN = 0, /* Only holds its place in a list. */
   MPX_ITEM_MOVIE,
   MPX_ITEM_SHOW,
   MPX_ITEM_SEASON,

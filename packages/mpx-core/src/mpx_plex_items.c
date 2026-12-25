@@ -162,8 +162,11 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   return MPX_OK;
 }
 
+/* With in_place, a row nothing here can show keeps its place as an item of
+ * unknown type, so that offsets go on matching the server's. */
 static MpxStatus read_rows(CatalogCollection rows, MpxItemType assume,
-                           MpxCatalogItem *out, size_t cap, size_t *count) {
+                           bool in_place, MpxCatalogItem *out, size_t cap,
+                           size_t *count) {
   *count = 0;
   while (*count < cap) {
     MpxStrSlice obj;
@@ -174,17 +177,26 @@ static MpxStatus read_rows(CatalogCollection rows, MpxItemType assume,
       return st;
     /* XML rows hold nested Media and Genre tags, which are not rows. */
     if (mpx_px_read_item(rows.xml, obj, rows.xml ? MPX_ITEM_UNKNOWN : assume,
-                         &out[*count]) == MPX_OK)
+                         &out[*count]) == MPX_OK) {
       ++*count;
+    } else if (in_place && !rows.xml) {
+      MpxCatalogItem item = {.type = MPX_ITEM_UNKNOWN, .kind = MPX_MEDIA_MOVIE};
+      read_text(false, obj, "title", item.title, sizeof(item.title));
+      if (!item.title[0])
+        mpx_copy_text(item.title, sizeof(item.title), "Unavailable");
+      mpx_copy_text(item.metadata, sizeof(item.metadata),
+                    "Multiplex cannot open this item here.");
+      out[(*count)++] = item;
+    }
   }
   return MPX_OK;
 }
 
-MpxStatus mpx_plex_fetch_rows(MpxPlexClient *c, MpxListSource source,
-                              const char *path, MpxItemType assume,
-                              uint32_t start, uint32_t size,
-                              MpxCatalogItem *out, size_t cap,
-                              size_t *out_count, uint32_t *out_total) {
+static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
+                            const char *path, MpxItemType assume, bool in_place,
+                            uint32_t start, uint32_t size, MpxCatalogItem *out,
+                            size_t cap, size_t *out_count,
+                            uint32_t *out_total) {
   if (!c || !path || path[0] != '/' || !size || !out || !out_count ||
       !out_total)
     return MPX_ERR_INVALID_ARG;
@@ -239,12 +251,38 @@ MpxStatus mpx_plex_fetch_rows(MpxPlexClient *c, MpxListSource source,
       rows.first = true;
     }
   }
-  st = read_rows(rows, assume, out, size, out_count);
+  st = read_rows(rows, assume, in_place, out, size, out_count);
   if (st != MPX_OK)
     return st;
   if (*out_count && start >= total)
     total = start + (uint32_t)*out_count;
   *out_total = total;
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_fetch_rows(MpxPlexClient *c, MpxListSource source,
+                              const char *path, MpxItemType assume,
+                              uint32_t start, uint32_t size,
+                              MpxCatalogItem *out, size_t cap,
+                              size_t *out_count, uint32_t *out_total) {
+  return fetch_rows(c, source, path, assume, false, start, size, out, cap,
+                    out_count, out_total);
+}
+
+MpxStatus mpx_plex_fetch_page(MpxPlexClient *c, MpxListSource source,
+                              const char *path, MpxItemType assume,
+                              uint32_t start, uint32_t size,
+                              MpxCatalogItem *out, size_t cap,
+                              size_t *out_count, uint32_t *out_total) {
+  MpxStatus st = fetch_rows(c, source, path, assume, true, start, size, out,
+                            cap, out_count, out_total);
+  if (st != MPX_OK || start)
+    return st;
+  /* A listing that begins with nothing to show is as good as empty. */
+  for (size_t i = 0; i < *out_count; ++i)
+    if (out[i].type != MPX_ITEM_UNKNOWN)
+      return MPX_OK;
+  *out_count = 0;
   return MPX_OK;
 }
 
@@ -687,7 +725,8 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
                     MPX_APP_SHELF_PAGE, groups[g].shape, groups[g].heading);
       size_t count = 0;
       st = read_rows((CatalogCollection){.cursor = rows, .first = true},
-                     groups[g].item, shelf->items, MPX_APP_SHELF_ITEMS, &count);
+                     groups[g].item, false, shelf->items, MPX_APP_SHELF_ITEMS,
+                     &count);
       if (st != MPX_OK)
         return st;
       for (size_t i = 0; i < count; ++i)

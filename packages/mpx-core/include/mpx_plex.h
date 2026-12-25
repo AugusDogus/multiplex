@@ -84,6 +84,13 @@ MpxStatus mpx_plex_fetch_rows(MpxPlexClient *client, MpxListSource source,
                               uint32_t start, uint32_t size,
                               MpxCatalogItem *out, size_t cap,
                               size_t *out_count, uint32_t *out_total);
+/* The same for a list that is paged by offset: a row nothing here can show
+ * keeps its place as an item of type MPX_ITEM_UNKNOWN. */
+MpxStatus mpx_plex_fetch_page(MpxPlexClient *client, MpxListSource source,
+                              const char *path, MpxItemType assume,
+                              uint32_t start, uint32_t size,
+                              MpxCatalogItem *out, size_t cap,
+                              size_t *out_count, uint32_t *out_total);
 /* How many rows a listing has. A missing listing has none. */
 MpxStatus mpx_plex_count_rows(MpxPlexClient *client, const char *path,
                               uint32_t *out_total);

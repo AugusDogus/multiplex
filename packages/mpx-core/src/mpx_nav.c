@@ -581,7 +581,7 @@ void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item) {
 size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
                        MpxItemAction out[5]) {
   size_t n = 0u;
-  if (item == NULL)
+  if (item == NULL || item->type == MPX_ITEM_UNKNOWN)
     return 0u;
   out[n++] = MPX_ACTION_PLAY;
   out[n++] = MPX_ACTION_ROOM;
@@ -614,7 +614,7 @@ const char *mpx_nav_action_label(const MpxApp *app, const MpxCatalogItem *item,
 
 void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
                  MpxItemAction action) {
-  if (item == NULL)
+  if (item == NULL || item->type == MPX_ITEM_UNKNOWN)
     return;
   switch (action) {
   case MPX_ACTION_PLAY:

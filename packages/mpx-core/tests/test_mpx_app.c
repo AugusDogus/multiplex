@@ -585,6 +585,17 @@ static void test_next_episode(void) {
   press(MPX_BTN_BACK);
   EXPECT(app.screen == MPX_SCREEN_HOME,
          "back leaves the player, not the first episode");
+
+  /* One that cannot be opened here is passed over. */
+  season[1].type = MPX_ITEM_UNKNOWN;
+  mpx_app_play(&app, &season[0], 0u);
+  fill(&app.episodes, "Episodes", app.episodes.list.path, season, 3u);
+  app.marker_count = 1u;
+  app.markers[0] = (MpxMarker){MPX_MARKER_CREDITS, 5400000u, 6000000u};
+  app.player_pos_ms = 5500000u;
+  press(MPX_BTN_ACCEPT);
+  EXPECT(!strcmp(app.playing.rating_key, "703"), "the next one plays, not %s",
+         app.playing.rating_key);
 }
 
 static void test_player_settings(void) {
@@ -1089,6 +1100,7 @@ typedef struct Server {
   unsigned rows_asked_max;
   const char *tune;    /* Body of a tune's answer. */
   bool unauthorized, down, together_down, resources_down;
+  bool clips; /* Title 3 and the third page are clips nothing here can show. */
   char last[768];
   char log[64][160]; /* METHOD path */
   size_t logged;
@@ -1108,6 +1120,10 @@ static void put_row(char *body, size_t cap, size_t *len, const char *type,
                    "%u\",\"duration\":6000000,\"thumb\":\"/t/%u\"}",
                    body[*len - 1u] == '[' ? "" : ",", key, type, name, key, key);
   *len += n > 0 ? (size_t)n : 0u;
+}
+
+static bool is_clip(const Server *server, unsigned index) {
+  return server->clips && (index == 2u || index / MPX_APP_GRID_PAGE == 2u);
 }
 
 /* A server with a 900-title library, one friend's room and a tuner. */
@@ -1156,7 +1172,8 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     size_t len = (size_t)snprintf(
         text, cap, "{\"MediaContainer\":{\"totalSize\":900,\"Metadata\":[");
     for (unsigned i = from; i < from + count && i < 900u; ++i)
-      put_row(text, cap, &len, "movie", i + 1u, "Movie");
+      put_row(text, cap, &len, is_clip(server, i) ? "clip" : "movie", i + 1u,
+              "Movie");
     len += (size_t)snprintf(text + len, cap - len, "]}}");
     resp->body_len = len;
     return MPX_OK;
@@ -1364,6 +1381,62 @@ static void test_loader_pages(void) {
          "back to the same title");
 }
 
+/* Rows nothing here can show keep their place, so paging by the server's
+ * offsets shows every other title once. */
+static void test_loader_clips(void) {
+  Server server = {.clips = true};
+  connect_loader(&server, MPX_TIER_2);
+  settle(&server);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_R1);
+  settle(&server);
+  const MpxGrid *grid = &app.grid;
+  bool seen[60] = {false};
+  for (int row = 0; row < 12; ++row) {
+    for (size_t at = 0u; at < grid->list.cap; ++at) {
+      const MpxCatalogItem *item = &grid->items[at];
+      if (item->slot == 0u)
+        continue;
+      char name[24];
+      snprintf(name, sizeof(name), "Movie %" PRIu32, item->slot);
+      EXPECT(!strcmp(item->title, name) &&
+                 (item->type == MPX_ITEM_UNKNOWN) ==
+                     is_clip(&server, item->slot - 1u),
+             "place %" PRIu32 " holds %s", item->slot, item->title);
+      if (item->slot <= 60u)
+        seen[item->slot - 1u] = true;
+    }
+    press(MPX_BTN_DOWN);
+    settle(&server);
+  }
+  size_t missing = 0u;
+  for (size_t i = 0u; i < 60u; ++i)
+    missing += !seen[i];
+  EXPECT(missing == 0u && grid->list.total == 900u,
+         "%zu places stay empty, %" PRIu32 " titles", missing,
+         grid->list.total);
+  for (int row = 0; row < 12; ++row)
+    press(MPX_BTN_UP);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  for (int row = 0; row < 3 && grid->list.focus >= 6u; ++row)
+    press(MPX_BTN_UP);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_RIGHT);
+  settle(&server);
+  render("a title that cannot be shown");
+  EXPECT(grid->list.focus == 2u, "on the clip, not %" PRIu32, grid->list.focus);
+  const uint32_t buttons[] = {MPX_BTN_ACCEPT, MPX_BTN_PLAY_PAUSE, MPX_BTN_MENU};
+  for (size_t i = 0u; i < 3u; ++i) {
+    press(buttons[i]);
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.panel_depth == 0u &&
+               app.request.kind == MPX_REQUEST_NONE,
+           "a title that cannot be shown does nothing");
+  }
+}
+
 static void test_loader_tune(void) {
   Server server = {.tune = "{\"MediaContainer\":{\"message\":\"Could not tune "
                            "channel. No free tuner.\"}}"};
@@ -1499,6 +1572,7 @@ int main(void) {
   test_artwork_budget();
   test_loader_home();
   test_loader_pages();
+  test_loader_clips();
   test_loader_search();
   test_loader_switch();
   test_loader_tune();

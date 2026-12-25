@@ -93,10 +93,10 @@ void mpx_page_home_render(MpxUi *ui) {
   mpx_ui_rail(ui);
   /* Only titles on this server have options. */
   const MpxCatalogItem *item = mpx_app_focused_item(app);
-  const bool options = item != NULL && item->type != MPX_ITEM_ROOM &&
-                       item->type != MPX_ITEM_CHANNEL &&
-                       app->home[app->home_row].list.source !=
-                           MPX_SOURCE_DISCOVER;
+  const bool options =
+      item != NULL && item->type != MPX_ITEM_ROOM &&
+      item->type != MPX_ITEM_UNKNOWN && item->type != MPX_ITEM_CHANNEL &&
+      app->home[app->home_row].list.source != MPX_SOURCE_DISCOVER;
   mpx_ui_hints(ui, browse_hints, options ? 2u : 1u);
 }
 

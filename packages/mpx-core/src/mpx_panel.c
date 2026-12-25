@@ -243,7 +243,8 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
 }
 
 void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
-  if (app->panel_depth == MPX_APP_PANEL_DEPTH)
+  if (app->panel_depth == MPX_APP_PANEL_DEPTH ||
+      (kind == MPX_PANEL_ITEM && app->panel_item.type == MPX_ITEM_UNKNOWN))
     return;
   if (app->panel_depth == 0u)
     app->panel_ms = app->now_ms;
