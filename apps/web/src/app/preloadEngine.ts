@@ -2,7 +2,7 @@ import { browserMediaEnvironment } from "../client/browser";
 
 const videoTypes = new Set(["movie", "show", "season", "episode", "clip", "channel"]);
 
-/** One download per page; a failed one may be tried again. */
+/** One download per page; one the network dropped may be tried again. */
 let requested = false;
 
 /**

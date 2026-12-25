@@ -59,11 +59,12 @@ export function MediaCarousel({ children, header, className }: MediaCarouselProp
   }, [slides.length]);
 
   return (
-    // Rows out of view are not styled, laid out or painted; 20rem is about what a poster row takes
-    // until it has been seen, and its real height after that.
+    // Rows out of view are not styled, laid out or painted; 22rem is about what a poster row takes
+    // until it has been seen, and its real height after that. The browser also clips a row to its
+    // box, so the margin keeps focus rings whole and lets `nearViewport` see cards 600px past it.
     <section
       className={cn(
-        "flex flex-col gap-y-4 [contain-intrinsic-block-size:auto_20rem] [content-visibility:auto]",
+        "flex flex-col gap-y-4 [contain-intrinsic-block-size:auto_22rem] [content-visibility:auto] [overflow-clip-margin:600px]",
         className,
       )}
     >
