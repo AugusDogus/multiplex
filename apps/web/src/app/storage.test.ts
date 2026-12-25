@@ -178,6 +178,30 @@ describe("CatalogCache", () => {
     },
   });
 
+  test("the live catalog keeps pin and Continue Watching changes made while it loaded", () => {
+    const { catalog } = ready(token);
+    const [first] = catalog.libraries.flatMap((l) => l.items);
+    if (first === undefined) throw new Error("the snapshot fixture lists no items");
+    const loaded = { ...catalog, continueWatching: [first, { ...first, ratingKey: "kept" }] };
+    const shown = { ...catalog, continueWatching: [], pinned: [] };
+    const none = new Set<string>();
+    expect(
+      CatalogCache.refreshed(shown, loaded, {
+        pinsChanged: false,
+        watchlistChanged: false,
+        removed: none,
+      }),
+    ).toEqual(loaded);
+    const merged = CatalogCache.refreshed(shown, loaded, {
+      pinsChanged: true,
+      watchlistChanged: true,
+      removed: new Set([first.ratingKey]),
+    });
+    expect(merged.pinned).toEqual([]);
+    expect(merged.watchlist).toEqual(shown.watchlist);
+    expect(merged.continueWatching.map((i) => i.ratingKey)).toEqual(["kept"]);
+  });
+
   test("snapshots display data only: no account or server token", () => {
     const taken = CatalogCache.snapshot(ready(token));
     expect(taken).toEqual(snapshot);

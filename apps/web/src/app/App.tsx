@@ -443,10 +443,12 @@ export function App() {
     };
   }, [watchlistClient, watchlistSession?.token, catalogWatchlist]);
 
-  // Counts pin changes, so a server switch never restores pins it read before the latest one.
+  // Counts pin changes, so a catalog read before the latest one never restores older pins.
   const pinEdits = useRef(0);
   /** Likewise for watchlist changes and a reload still under way. */
   const watchlistEdits = useRef(0);
+  /** Rating keys removed from Continue Watching, for the same reason. */
+  const removedKeys = useRef(new Set<string>());
   const serverLibraries = useServerLibraries(
     signedIn?.client,
     signedIn?.session.token,
@@ -550,12 +552,11 @@ export function App() {
       setScreen((current) => {
         if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
         // What was read before the viewer's latest change must not undo it.
-        const shown = current.ready.catalog;
-        const catalog: Catalog = {
-          ...ready.catalog,
-          ...(pinEdits.current === pinEdit ? {} : { pinned: shown.pinned }),
-          ...(watchlistEdits.current === watchlistEdit ? {} : { watchlist: shown.watchlist }),
-        };
+        const catalog = CatalogCache.refreshed(current.ready.catalog, ready.catalog, {
+          pinsChanged: pinEdits.current !== pinEdit,
+          watchlistChanged: watchlistEdits.current !== watchlistEdit,
+          removed: removedKeys.current,
+        });
         return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
       });
       addServers(token, result.success.everyServer);
@@ -1122,11 +1123,13 @@ export function App() {
   async function removeFromContinueWatching(item: MediaItem) {
     const owner = ownerOf(current);
     const index = catalog.continueWatching.findIndex((i) => i.ratingKey === item.ratingKey);
+    removedKeys.current.add(item.ratingKey);
     updateContinueWatching(owner, (row) => row.filter((i) => i.ratingKey !== item.ratingKey));
     const result = await runResult(
       client.removeFromContinueWatching(catalog.server, item.ratingKey),
     );
     if (Result.isSuccess(result)) return true;
+    removedKeys.current.delete(item.ratingKey);
     if (!owns(readyRef.current, owner)) return false;
     if (index !== -1) updateContinueWatching(owner, (row) => reinsert(row, item, index));
     setNotice(
