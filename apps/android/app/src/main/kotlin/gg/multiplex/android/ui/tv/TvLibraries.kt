@@ -148,7 +148,7 @@ internal fun TvOfflineLibrary(copies: List<DownloadState.Done>, viewModel: AppVi
                     val key = copy.file.absolutePath
                     item(key = key) {
                         val item = copy.record.item
-                        val position = progress.resume(copy.record.key)?.positionMs ?: item.viewOffset
+                        val position = progress.resume(copy.record.key)?.startMs ?: item.viewOffset
                         TvRowItem(
                             FocusSpot(key, key),
                             listOfNotNull(item.grandparentTitle, item.title).joinToString(" · "),

@@ -282,6 +282,18 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
+    fun `a download watched to the end starts over, and a half-watched one goes on`() {
+        val key = kid.key("42")
+        fun start(positionMs: Long, durationMs: Long?) =
+            ProgressQueue.Empty.record(key, ProgressAction.Timeline("42", TimelineState.Stopped, positionMs, durationMs), downloaded = true)
+                .let { it.without(it.entries) }.resume(key)?.startMs
+        assertEquals("the end", 0L, start(100_000, 100_000))
+        assertEquals("the credits, where Plex counts it watched", 0L, start(90_000, 100_000))
+        assertEquals(89_999L, start(89_999, 100_000))
+        assertEquals("an unknown length keeps the place", 95_000L, start(95_000, null))
+    }
+
+    @Test
     fun `marking an item forgets its saved position, and a downloaded copy restarts from zero`() {
         val key = DownloadKey("uuid", "server", "1")
         val other = PendingProgress(DownloadKey("uuid", "server", "2"), 9_000, 60_000, scrobbled = false)

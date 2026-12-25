@@ -36,7 +36,7 @@ fun OfflineLibrary(viewModel: AppViewModel, copies: List<DownloadState.Done>, on
                 val record = copy.record
                 val item = record.item
                 val resume = progress.resume(record.key)
-                val position = resume?.positionMs ?: item.viewOffset
+                val position = resume?.startMs ?: item.viewOffset
                 val subtitle = listOfNotNull(
                     record.serverName, episodeNumber(item), position?.let { timeLeft(item.copy(viewOffset = it)) },
                 ).joinToString(" · ")
