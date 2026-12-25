@@ -191,6 +191,7 @@ impl Palette {
             return;
         };
         self.answered = true;
+        let selected = self.rows().get(self.cursor).copied();
         let titles = page.items.into_iter().map(|i| Found::Title(Box::new(i)));
         let people = page.people.into_iter().map(Found::Person);
         self.hits.extend(titles.chain(people).map(|what| Hit {
@@ -198,6 +199,10 @@ impl Palette {
             server: server.to_owned(),
             what,
         }));
+        // Results can land above the selected row, which must stay the one Enter opens.
+        if let Some(place) = self.rows().iter().position(|row| Some(*row) == selected) {
+            self.cursor = place;
+        }
     }
 }
 
@@ -395,6 +400,21 @@ mod tests {
         assert_eq!(palette.cursor, 3);
         palette.step(false);
         assert_eq!(palette.cursor, 2);
+    }
+
+    #[test]
+    fn results_that_arrive_above_the_selected_one_do_not_take_its_place() {
+        let mut palette = Palette {
+            edit: TextEdit::new("orbit"),
+            ..Default::default()
+        };
+        let shows = page(&[("show", "Orbit"), ("show", "Orbital")]);
+        palette.found("a", "Local", Ok(shows));
+        palette.step(true);
+        let chosen = |palette: &Palette| palette.rows().get(palette.cursor).copied();
+        assert_eq!(chosen(&palette), Some(Row::Hit(1)));
+        palette.found("b", "Archive", Ok(page(&[("movie", "First Orbit")])));
+        assert_eq!(chosen(&palette), Some(Row::Hit(1)));
     }
 
     #[test]
