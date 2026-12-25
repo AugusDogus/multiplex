@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -126,6 +127,17 @@ internal fun playerRows(controls: Boolean, prompt: List<String>, buttons: List<S
     else -> listOf(FocusRow(VIDEO, listOf(VIDEO), start = true))
 }
 
+internal enum class PlayerBack { CancelScrub, LeaveBelow, HideControls, CancelCountdown, Close }
+
+/** What Back does over a video. A scrub the player has not been told about goes first, so nothing is sent. */
+internal fun playerBack(scrub: Scrub?, onBelow: Boolean, canHide: Boolean, countdown: Boolean): PlayerBack = when {
+    scrub != null && !scrub.sent -> PlayerBack.CancelScrub
+    onBelow -> PlayerBack.LeaveBelow
+    canHide -> PlayerBack.HideControls
+    countdown -> PlayerBack.CancelCountdown
+    else -> PlayerBack.Close
+}
+
 /** A chapter of the film, or an episode that comes after it: what is under the player's controls. */
 private data class Below(val key: String, val title: String, val line: String?, val image: String?, val onOpen: () -> Unit)
 
@@ -180,7 +192,8 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     val running = !status.paused && !status.buffering && status.error == null
     var controls by remember(status.nowPlaying.ratingKey) { mutableStateOf(true) }
     var activity by remember { mutableIntStateOf(0) }
-    var scrub by remember(status.nowPlaying.ratingKey) { mutableStateOf<Scrub?>(null) }
+    val scrubbing = remember(status.nowPlaying.ratingKey) { mutableStateOf<Scrub?>(null) }
+    var scrub by scrubbing
     val latest by rememberUpdatedState(status)
 
     val goingOn by viewModel.goingOn.collectAsStateWithLifecycle()
@@ -201,7 +214,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     // Leaving the app stops a video here: nobody is watching it. In a room only this screen pauses. A
     // channel left open would keep a tuner from everyone else.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (live) onClose() else viewModel.leaveVideo() }
-    SettleScrub(scrub, status, viewModel::seek) { scrub = null }
+    SettleScrub(scrubbing, status, viewModel::seek)
     // The credits are over and nothing follows: back to the page it came from, rather than a frozen last frame.
     val finished = duration != null && status.paused && status.error == null && status.positionMs >= duration - FINISHED_SLACK_MS && scrub == null && countdown == null && !synced
     LaunchedEffect(finished) {
@@ -226,13 +239,24 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         latest.skipTarget(direction, SystemClock.elapsedRealtime())?.let(viewModel::seek)
         show()
     }
+    fun scrubBy(event: KeyEvent, forward: Boolean) {
+        val key = event.nativeKeyEvent
+        if (live) {
+            // A channel has no end to scrub to, so a press skips; held, it goes on at a pace one can follow.
+            if (key.repeatCount % LIVE_SKIP_REPEATS == 0) skip(if (forward) Skip.Forward else Skip.Back)
+        } else if (duration != null) {
+            scrub = Scrub.step(scrub, latest.positionAt(SystemClock.elapsedRealtime()), duration, forward, key.eventTime, repeat = key.repeatCount > 0)
+        }
+    }
 
     BackHandler(enabled = active) {
-        when {
-            onBelow -> focus.go(FocusSpot(SCRUBBER, SCRUBBER))
-            controls && running -> controls = false
-            countdown != null -> viewModel.cancelAutoPlay()
-            else -> onClose()
+        // On its way to a new place the video is loading, but a Back that came too late to take the jump back is no wish to leave.
+        when (playerBack(scrub, onBelow, controls && (running || scrub != null), countdown != null)) {
+            PlayerBack.CancelScrub -> scrub = null
+            PlayerBack.LeaveBelow -> focus.go(FocusSpot(SCRUBBER, SCRUBBER))
+            PlayerBack.HideControls -> controls = false
+            PlayerBack.CancelCountdown -> viewModel.cancelAutoPlay()
+            PlayerBack.Close -> onClose()
         }
     }
     val rows = playerRows(controls, prompts, playerButtons(synced), below.map { it.key }, failed)
@@ -249,8 +273,11 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                 Key.MediaPlay -> { if (first && latest.paused) togglePause(); return@TvFocusScope true }
                 Key.MediaPause -> { if (first && !latest.paused) { togglePause(); show() }; return@TvFocusScope true }
                 Key.MediaStop -> { if (first) onClose(); return@TvFocusScope true }
-                Key.MediaFastForward -> { if (first) skip(Skip.Forward); return@TvFocusScope true }
-                Key.MediaRewind -> { if (first) skip(Skip.Back); return@TvFocusScope true }
+                Key.MediaFastForward, Key.MediaRewind -> {
+                    if (first) show()
+                    if (down) scrubBy(event, event.key == Key.MediaFastForward)
+                    return@TvFocusScope true
+                }
                 Key.MediaNext -> { if (first) playing?.next?.takeUnless { synced }?.let(viewModel::playNext); return@TvFocusScope true }
                 Key.Captions -> { if (first) nav.openPanel(TvPanel.PlayerSetting(SettingsPane.Subtitles)); return@TvFocusScope true }
                 Key.Menu -> { if (event.type == KeyEventType.KeyUp) nav.openPanel(TvPanel.PlayerSettings); return@TvFocusScope true }
@@ -265,10 +292,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             }
             val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
             if (sideways && focus.current?.row == SCRUBBER) {
-                // A channel has no end to scrub to, so a press skips; held, it goes on at a pace one can follow.
-                if (down && live) {
-                    if (event.nativeKeyEvent.repeatCount % LIVE_SKIP_REPEATS == 0) skip(if (event.key == Key.DirectionRight) Skip.Forward else Skip.Back)
-                } else if (down && duration != null) scrub = Scrub.step(scrub, latest.positionAt(SystemClock.elapsedRealtime()), duration, event.key == Key.DirectionRight, event.nativeKeyEvent.repeatCount)
+                if (down) scrubBy(event, event.key == Key.DirectionRight)
                 return@TvFocusScope true
             }
             false
@@ -299,7 +323,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                     } else {
                         PlayerButtons(playerButtons(synced), nav, Modifier.padding(horizontal = Tv.inset))
                         Scrubber(status, liveView, scrub, duration, togglePause, onCommit = {
-                            scrub?.let { viewModel.seek(it.targetMs) }
+                            scrub?.takeUnless { it.sent }?.let { viewModel.seek(it.targetMs) }
                             scrub = null
                         }, Modifier.padding(horizontal = Tv.inset))
                         // Says there is more below, and holds its place when there is not.
@@ -401,17 +425,24 @@ private fun PlayerButtons(buttons: List<String>, nav: TvNavigator, modifier: Mod
 /** The part of the bar not played yet, over any video. */
 private const val TRACK_ALPHA = 0.32f
 
-/** Goes to where the arrows have moved the bar once they rest, and lets go of it on arrival. */
+/** Goes to where the keys have moved the bar once they rest, and lets go of it on arrival. */
 @Composable
-internal fun SettleScrub(scrub: Scrub?, status: PlaybackStatus.Active?, onSeek: (Long) -> Unit, onArrived: () -> Unit) {
+internal fun SettleScrub(scrubbing: MutableState<Scrub?>, status: PlaybackStatus.Active?, onSeek: (Long) -> Unit) {
     val latest by rememberUpdatedState(status)
-    LaunchedEffect(scrub) {
-        val target = scrub?.targetMs ?: return@LaunchedEffect
-        delay(Scrub.SETTLE_MS)
-        onSeek(target)
-        // The player reports where it was until it gets there. A press meanwhile goes on from the target.
-        withTimeoutOrNull(Scrub.ARRIVE_MS) { snapshotFlow { latest?.positionMs }.first { it != null && Scrub.arrived(target, it) } }
-        onArrived()
+    val current = scrubbing.value
+    LaunchedEffect(current) {
+        if (current == null) return@LaunchedEffect
+        if (!current.sent) {
+            delay(Scrub.SETTLE_MS)
+            // Back or another press can come before this effect restarts; only the scrub on screen is sent.
+            if (scrubbing.value != current) return@LaunchedEffect
+            onSeek(current.targetMs)
+            scrubbing.value = current.copy(sent = true)
+            return@LaunchedEffect
+        }
+        // The player loads until it gets there. A press meanwhile goes on from the target.
+        withTimeoutOrNull(Scrub.ARRIVE_MS) { snapshotFlow { latest?.takeUnless { it.buffering }?.positionMs }.first { it != null && Scrub.arrived(current.targetMs, it) } }
+        if (scrubbing.value == current) scrubbing.value = null
     }
 }
 

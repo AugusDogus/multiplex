@@ -78,8 +78,11 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
     }
     val items = listOfNotNull("previous", "play", "next".takeIf { song?.hasNext == true })
     LaunchedEffect(Unit) { focus.remember(FocusSpot(TRANSPORT, "play")) }
-    var scrub by remember(song?.nowPlaying) { mutableStateOf<Scrub?>(null) }
-    SettleScrub(scrub, song, viewModel::seek) { scrub = null }
+    val scrubbing = remember(song?.nowPlaying) { mutableStateOf<Scrub?>(null) }
+    var scrub by scrubbing
+    SettleScrub(scrubbing, song, viewModel::seek)
+    // One the player has not been told about yet is taken back before Back leaves the page.
+    BackHandler(enabled = active && scrub?.sent == false) { scrub = null }
     TvFocusScope(
         focus,
         listOfNotNull(FocusRow(SCRUBBER, listOf(SCRUBBER)).takeIf { song?.durationMs != null }, FocusRow(TRANSPORT, items, start = true)),
@@ -89,7 +92,7 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
             val duration = song?.durationMs
             val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
             if (duration == null || !sideways || focus.current?.row != SCRUBBER) return@TvFocusScope false
-            if (event.type == KeyEventType.KeyDown) scrub = Scrub.step(scrub, song.positionAt(SystemClock.elapsedRealtime()), duration, event.key == Key.DirectionRight, event.nativeKeyEvent.repeatCount)
+            if (event.type == KeyEventType.KeyDown) scrub = Scrub.step(scrub, song.positionAt(SystemClock.elapsedRealtime()), duration, event.key == Key.DirectionRight, event.nativeKeyEvent.eventTime, repeat = event.nativeKeyEvent.repeatCount > 0)
             true
         },
     ) {
@@ -105,7 +108,7 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
                 Box(Modifier.fillMaxWidth().height(Tv.railItem)) {
                     if (song != null) {
                         Scrubber(song, null, scrub, song.durationMs, onToggle = { viewModel.setPaused(!song.paused, song.positionMs) }, onCommit = {
-                            scrub?.let { viewModel.seek(it.targetMs) }
+                            scrub?.takeUnless { it.sent }?.let { viewModel.seek(it.targetMs) }
                             scrub = null
                         }, Modifier, showsState = false)
                     }
