@@ -1,5 +1,6 @@
 //! Plex account, server discovery and Watch Together REST. Tokens stay scoped to
 //! either the account services or the identity-verified PMS.
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mpx_core_rs::{rank_connections, verify_endpoint};
@@ -491,6 +492,91 @@ pub struct VerifiedServerCandidate {
     token: String,
 }
 
+/// Servers still being probed when sign-in finished, by their place in the account's list. One
+/// that could not be verified arrives as `None`.
+pub(crate) type LateServers = Receiver<(usize, Option<VerifiedServerCandidate>)>;
+
+/// How long a verified address waits for a better-ranked one that is still being probed.
+const BETTER_ADDRESS_GRACE: Duration = Duration::from_millis(300);
+
+/// What an address costs to use: direct HTTPS, then a bandwidth-capped relay, then plain HTTP.
+fn address_class(connection: &ServerConnection) -> u8 {
+    match (connection.is_https(), connection.relay) {
+        (true, false) => 0,
+        (true, true) => 1,
+        (false, _) => 2,
+    }
+}
+
+/// The address to use out of `ranked`, best first, as each probe answers with its rank. A verified
+/// address wins once nothing better is pending, or after `grace` when what is pending is only
+/// ranked higher within its own class. A relay or plain HTTP never wins over a pending better class.
+fn best_address<T>(
+    ranked: &[ServerConnection],
+    probes: &Receiver<(usize, Option<T>)>,
+    grace: Duration,
+) -> Option<T> {
+    let mut pending = vec![true; ranked.len()];
+    let mut best: Option<(usize, T, Instant)> = None;
+    loop {
+        let wait = match &best {
+            None => None,
+            Some((rank, _, since)) => {
+                let class = address_class(&ranked[*rank]);
+                let mut better = (0..*rank).filter(|i| pending[*i]).peekable();
+                if better.peek().is_none() {
+                    break;
+                }
+                better
+                    .all(|i| address_class(&ranked[i]) == class)
+                    .then(|| grace.saturating_sub(since.elapsed()))
+            }
+        };
+        let answer = match wait {
+            Some(left) => probes.recv_timeout(left),
+            None => probes.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let Ok((rank, verified)) = answer else {
+            break;
+        };
+        pending[rank] = false;
+        if let Some(verified) = verified
+            && best.as_ref().is_none_or(|(current, ..)| rank < *current)
+        {
+            // Moving up within a class keeps the time already waited.
+            let since = best
+                .as_ref()
+                .filter(|(i, ..)| address_class(&ranked[*i]) == address_class(&ranked[rank]))
+                .map_or_else(Instant::now, |(.., since)| *since);
+            best = Some((rank, verified, since));
+        }
+    }
+    best.map(|(_, verified, _)| verified)
+}
+
+/// Waits until it is known which of `count` servers opens, and returns those verified by then.
+/// They are in order of preference, so only the ones ahead of the first that answered still matter,
+/// and `last_used`, which opens again when it can.
+fn first_servers<T>(
+    answers: &Receiver<(usize, Option<T>)>,
+    count: usize,
+    last_used: Option<usize>,
+) -> Vec<T> {
+    let mut known: Vec<Option<Option<T>>> = (0..count).map(|_| None).collect();
+    while last_used.is_some_and(|index| known[index].is_none())
+        || known
+            .iter()
+            .find(|answer| !matches!(answer, Some(None)))
+            .is_some_and(Option::is_none)
+    {
+        let Ok((index, server)) = answers.recv() else {
+            break;
+        };
+        known[index] = Some(server);
+    }
+    known.into_iter().flatten().flatten().collect()
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub servers: Vec<VerifiedServerCandidate>,
@@ -677,7 +763,20 @@ impl Client {
         Ok(Some(token))
     }
 
+    /// Signs in and waits for every server the account can reach.
     pub fn connect_with_token(&self, token: &str) -> Result<Session> {
+        let (mut session, late) = self.connect(token, None)?;
+        session.wait_for_servers(&late);
+        Ok(session)
+    }
+
+    /// Signs in as soon as the first server in the account's list that can be reached is known,
+    /// and `last_used` too when the account still lists it. The rest arrive as they are verified.
+    pub(crate) fn connect(
+        &self,
+        token: &str,
+        last_used: Option<&str>,
+    ) -> Result<(Session, LateServers)> {
         let user = self.get(
             self.base("https://clients.plex.tv"),
             "/api/v2/user",
@@ -713,87 +812,86 @@ impl Client {
                 connections: resource.connections,
             });
         }
-        // Probe all ranked connections across every server concurrently so unreachable
-        // LAN/remote candidates on shared servers never stall discovery.
-        let servers: Vec<VerifiedServerCandidate> = std::thread::scope(|scope| {
-            let handles: Vec<_> = unique_servers
-                .iter()
-                .map(|server| {
-                    scope.spawn(move || {
-                        let expected = &server.machine_identifier;
-                        let Ok(candidates) = rank_connections(server, expected, policy) else {
-                            return None;
-                        };
-                        let valid: Vec<_> = candidates
-                            .into_iter()
-                            .filter_map(|candidate| {
-                                let mut conn = candidate.connection;
-                                conn.uri = conn.uri.trim_end_matches('/').to_owned();
-                                if self
-                                    .emulator
-                                    .as_ref()
-                                    .is_some_and(|origin| origin != &conn.uri)
-                                    || !Url::parse(&conn.uri)
-                                        .is_ok_and(|u| u.origin().ascii_serialization() == conn.uri)
-                                {
-                                    return None;
-                                }
-                                Some(conn)
-                            })
-                            .collect();
-                        std::thread::scope(|inner| {
-                            let probes: Vec<_> = valid
-                                .into_iter()
-                                .map(|conn| {
-                                    inner.spawn(move || {
-                                        let start = Instant::now();
-                                        let identity =
-                                            self.get::<Value>(&conn.uri, "/identity", None).ok()?;
-                                        let observed =
-                                            identity["MediaContainer"]["machineIdentifier"]
-                                                .as_str()?;
-                                        verify_endpoint(
-                                            &server.name,
-                                            conn,
-                                            observed,
-                                            expected,
-                                            policy,
-                                            start.elapsed().as_millis() as u32,
-                                            now_ms(),
-                                        )
-                                        .ok()
-                                    })
-                                })
-                                .collect();
-                            probes
-                                .into_iter()
-                                .find_map(|h| h.join().ok().flatten())
-                                .map(|endpoint| VerifiedServerCandidate {
-                                    endpoint,
-                                    owned: server.owned,
-                                    token: server
-                                        .access_token
-                                        .clone()
-                                        .unwrap_or_else(|| token.to_owned()),
-                                })
-                        })
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .filter_map(|h| h.join().ok().flatten())
-                .collect()
-        });
+        // Probe every server at once, off this thread, so an unreachable one never stalls sign-in.
+        let last_used = unique_servers
+            .iter()
+            .position(|server| Some(server.machine_identifier.as_str()) == last_used);
+        let count = unique_servers.len();
+        let (found, late) = channel();
+        for (index, server) in unique_servers.into_iter().enumerate() {
+            let (client, token, found) = (self.clone(), token.to_owned(), found.clone());
+            std::thread::spawn(move || {
+                let _ = found.send((index, client.verify_server(server, policy, token)));
+            });
+        }
+        drop(found);
+        let servers = first_servers(&late, count, last_used);
         let first = servers.first().ok_or(Error::Discovery)?;
-        Ok(Session {
+        let session = Session {
             client: self.clone(),
             user,
             endpoint: first.endpoint.clone(),
             server_token: first.token.clone(),
             account_token: token.to_owned(),
             servers,
+        };
+        Ok((session, late))
+    }
+
+    /// Probes a server's addresses at once and settles on one whose machine ID matches. Probes left
+    /// behind end on their own timeout.
+    fn verify_server(
+        &self,
+        server: PlexServerResource,
+        policy: ConnectionSchemePolicy,
+        account_token: String,
+    ) -> Option<VerifiedServerCandidate> {
+        let ranked: Vec<_> = rank_connections(&server, &server.machine_identifier, policy)
+            .ok()?
+            .into_iter()
+            .filter_map(|candidate| {
+                let mut conn = candidate.connection;
+                conn.uri = conn.uri.trim_end_matches('/').to_owned();
+                if self
+                    .emulator
+                    .as_ref()
+                    .is_some_and(|origin| origin != &conn.uri)
+                    || !Url::parse(&conn.uri)
+                        .is_ok_and(|u| u.origin().ascii_serialization() == conn.uri)
+                {
+                    return None;
+                }
+                Some(conn)
+            })
+            .collect();
+        let (verified, probes) = channel();
+        for (rank, conn) in ranked.iter().cloned().enumerate() {
+            let (client, verified) = (self.clone(), verified.clone());
+            let (name, expected) = (server.name.clone(), server.machine_identifier.clone());
+            std::thread::spawn(move || {
+                let _ = verified.send((rank, client.probe(name, conn, &expected, policy)));
+            });
+        }
+        drop(verified);
+        Some(VerifiedServerCandidate {
+            endpoint: best_address(&ranked, &probes, BETTER_ADDRESS_GRACE)?,
+            owned: server.owned,
+            token: server.access_token.unwrap_or(account_token),
         })
+    }
+
+    fn probe(
+        &self,
+        name: String,
+        conn: ServerConnection,
+        expected: &str,
+        policy: ConnectionSchemePolicy,
+    ) -> Option<VerifiedEndpoint> {
+        let start = Instant::now();
+        let identity = self.get::<Value>(&conn.uri, "/identity", None).ok()?;
+        let observed = identity["MediaContainer"]["machineIdentifier"].as_str()?;
+        let latency = start.elapsed().as_millis() as u32;
+        verify_endpoint(name, conn, observed, expected, policy, latency, now_ms()).ok()
     }
 
     pub fn with_credentials(self) -> Result<Self> {
@@ -838,6 +936,14 @@ fn syncplay_host_allowed(host: &str) -> bool {
 }
 
 impl Session {
+    /// Adds every server that was still being probed when sign-in finished.
+    pub(crate) fn wait_for_servers(&mut self, late: &LateServers) {
+        let mut found: Vec<_> = late.iter().collect();
+        found.sort_by_key(|(index, _)| *index);
+        self.servers
+            .extend(found.into_iter().filter_map(|(_, server)| server));
+    }
+
     /// Resolve media exclusively against previously verified servers and their own tokens.
     pub(crate) fn room_source<'a>(&self, uri: &'a str) -> Result<(usize, &'a str)> {
         self.servers
@@ -957,6 +1063,20 @@ impl Session {
     }
 
     pub fn switch_profile(&self, uuid: &str, pin: Option<&str>) -> Result<Self> {
+        self.client
+            .connect_with_token(&self.profile_token(uuid, pin)?)
+    }
+
+    /// Signs in to another Plex Home profile without waiting for every server.
+    pub(crate) fn connect_profile(
+        &self,
+        uuid: &str,
+        pin: Option<&str>,
+    ) -> Result<(Self, LateServers)> {
+        self.client.connect(&self.profile_token(uuid, pin)?, None)
+    }
+
+    fn profile_token(&self, uuid: &str, pin: Option<&str>) -> Result<String> {
         if uuid.is_empty()
             || !uuid
                 .bytes()
@@ -991,7 +1111,7 @@ impl Session {
         if login.token.is_empty() {
             return Err(Error::Invalid("profile token".into()));
         }
-        self.client.connect_with_token(&login.token)
+        Ok(login.token)
     }
 
     pub fn friends(&self) -> Result<Vec<User>> {
@@ -1735,6 +1855,85 @@ mod tests {
         );
         assert!(merge_friends(failed(), failed(), &home).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn an_unanswered_address_only_holds_up_a_worse_class()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let address = |name: &str, protocol: &str, relay: bool| {
+            serde_json::from_value::<ServerConnection>(json!({
+                "uri":format!("{protocol}://{name}"), "protocol":protocol, "address":name,
+                "port":1, "local":protocol == "http", "relay":relay
+            }))
+        };
+        let ranked = [
+            address("lan", "https", false)?,
+            address("remote", "https", false)?,
+            address("relay", "https", true)?,
+            address("plain", "http", false)?,
+        ];
+        let (none, long) = (Duration::ZERO, Duration::from_secs(60));
+        // The answers in order, with every other probe left hanging unless `ended`.
+        let pick = |answers: &[(usize, bool)], grace: Duration, ended: bool| {
+            let (tx, probes) = channel();
+            for &(rank, verified) in answers {
+                let _ = tx.send((rank, verified.then_some(rank)));
+            }
+            let hanging = (!ended).then_some(tx);
+            let picked = best_address(&ranked, &probes, grace);
+            drop(hanging);
+            picked
+        };
+        // Nothing better is pending: no wait at all.
+        assert_eq!(pick(&[(0, true)], long, false), Some(0));
+        assert_eq!(pick(&[(0, false), (1, true)], long, false), Some(1));
+        // A dead LAN address costs the grace, not its timeout. One that answers in time still wins.
+        assert_eq!(pick(&[(1, true)], none, false), Some(1));
+        assert_eq!(pick(&[(1, true), (0, true)], long, false), Some(0));
+        // The relay and plain HTTP outlast any grace while something better may still answer.
+        for (worse, better) in [(2, 1), (3, 1), (3, 2)] {
+            let (tx, probes) = channel();
+            tx.send((worse, Some(worse)))?;
+            let late = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                (0..better).try_for_each(|rank| tx.send((rank, None)))?;
+                tx.send((better, Some(better)))
+            });
+            assert_eq!(best_address(&ranked, &probes, none), Some(better));
+            late.join().map_err(|_| "late probe")??;
+        }
+        // They still win when everything better failed, and nothing wins when all did.
+        assert_eq!(
+            pick(&[(2, true), (0, false), (1, false)], long, false),
+            Some(2)
+        );
+        assert_eq!(
+            pick(&[(0, false), (1, false), (2, false)], long, true),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sign_in_waits_only_for_servers_that_could_open_first() {
+        let first = |answers: &[(usize, bool)], last_used: Option<usize>| {
+            let (tx, late) = channel();
+            for &(index, verified) in answers {
+                let _ = tx.send((index, verified.then_some(index)));
+            }
+            // The third server never answers.
+            let servers = first_servers(&late, 3, last_used);
+            drop(tx);
+            (servers, late.try_iter().count())
+        };
+        // The preferred server is enough. The next one is still there to collect later.
+        assert_eq!(first(&[(0, true), (1, true)], None), (vec![0], 1));
+        // One that answers sooner does not take its place.
+        assert_eq!(first(&[(1, true), (0, true)], None), (vec![0, 1], 0));
+        assert_eq!(first(&[(0, false), (1, true)], None), (vec![1], 0));
+        // The server used last is waited for, reachable or not.
+        assert_eq!(first(&[(0, true), (1, true)], Some(1)), (vec![0, 1], 0));
+        assert_eq!(first(&[(0, true), (1, false)], Some(1)), (vec![0], 0));
     }
 
     #[test]

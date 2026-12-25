@@ -1311,6 +1311,11 @@ impl DesktopState {
                         self.send(Command::Join(id));
                     }
                 }
+                Update::Server(server) => {
+                    let machine = server.machine_id.clone();
+                    self.servers.push(server);
+                    self.list_libraries(machine);
+                }
                 Update::ServerLibraries(request, machine, result) => {
                     if request.upgrade().is_some()
                         && let Some(server) =

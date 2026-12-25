@@ -10,8 +10,8 @@ use crate::{
     in_window::{InWindowPlayer, LivePlayer, Setting},
     metadata::Metadata,
     net::{
-        Account, Client, Error, PinnedSource, PlexTracks, Result, Room, Session, TrackPlayback,
-        room_rating_key,
+        Account, Client, Error, LateServers, PinnedSource, PlexTracks, Result, Room, Session,
+        TrackPlayback, VerifiedServerCandidate, room_rating_key,
     },
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     quality::{Quality, Subtitles},
@@ -205,6 +205,8 @@ pub(crate) enum Update {
     Friends(Vec<crate::net::User>),
     Dismissed,
     Library(Box<Installed>),
+    /// A server verified after the library was already on screen.
+    Server(Server),
     /// Libraries of the server with this machine identifier.
     ServerLibraries(Weak<()>, String, Result<Vec<ServerLibrary>>),
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
@@ -384,10 +386,11 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             Err(e) => send(Update::Status(e.to_string())),
         }
     }
-    let mut connect = || -> Result<Option<(Session, Catalog)>> {
-        let mut session = match token
+    let last_used = remembered.as_ref().map(|scope| scope.server.as_str());
+    let mut connect = || -> Result<Option<(Session, Catalog, LateServers)>> {
+        let (mut session, late) = match token
             .as_deref()
-            .map(|t| client.connect_with_token(t))
+            .map(|t| client.connect(t, last_used))
             .transpose()
         {
             Ok(Some(s)) => s,
@@ -398,7 +401,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 client.persist(&linked)?;
                 send(Update::SignIn(SignIn::Connecting));
                 // The next attempt starts from this token: its PIN cannot be used again.
-                client.connect_with_token(token.insert(linked))?
+                client.connect(token.insert(linked), last_used)?
             }
             Ok(None) => return Err(Error::Credentials),
             Err(e) => return Err(e),
@@ -414,11 +417,11 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         }
         send(Update::SignIn(SignIn::Connecting));
         let catalog = session.catalog()?;
-        Ok(Some((session, catalog)))
+        Ok(Some((session, catalog, late)))
     };
-    let (session, catalog) = loop {
+    let (session, catalog, late) = loop {
         match connect() {
-            Ok(Some(pair)) => break pair,
+            Ok(Some(connected)) => break connected,
             Ok(None) => return Ok(()),
             Err(e @ (Error::PinExpired | Error::PinCanceled)) => {
                 send(Update::SignIn(if matches!(e, Error::PinExpired) {
@@ -456,6 +459,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         None,
     ))));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
+    worker.late = late;
     let mut retry = Instant::now();
     let mut last = Instant::now();
     // The room list on screen, while someone still wants it.
@@ -481,6 +485,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         } else {
             Duration::from_millis(250)
         };
+        while let Ok((_, server)) = worker.late.try_recv() {
+            worker.add_server(server);
+        }
         let mut changed = false;
         match rx.recv_timeout(delay) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -712,6 +719,8 @@ struct Worker {
     muted: bool,
     /// The speed to return to when a press and hold ends.
     held_rate: Option<f64>,
+    /// Servers the account lists that had not answered yet when it signed in.
+    late: LateServers,
     send: Notify,
 }
 impl Worker {
@@ -751,6 +760,16 @@ impl Worker {
             volume: 100,
             muted: false,
             held_rate: None,
+            late: mpsc::channel().1,
+        }
+    }
+    fn add_server(&mut self, server: Option<VerifiedServerCandidate>) {
+        if let Some(server) = server {
+            let endpoint = &server.endpoint;
+            let listed = Server::new(&endpoint.server_name, &endpoint.machine_identifier);
+            // Listed first, so the UI's request for its libraries finds it here.
+            self.session.servers.push(server);
+            (self.send)(Update::Server(listed));
         }
     }
     fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
@@ -1398,6 +1417,12 @@ impl Worker {
         Ok(())
     }
     fn enter(&mut self, room: Room) -> Result<()> {
+        // The room may be on a server that has not answered yet.
+        while self.session.room_source(&room.source_uri).is_err()
+            && let Ok((_, server)) = self.late.recv()
+        {
+            self.add_server(server);
+        }
         let (index, key) = self.session.room_source(&room.source_uri)?;
         if self.session.servers[index].endpoint.machine_identifier
             != self.session.endpoint.machine_identifier
@@ -1722,11 +1747,11 @@ impl Worker {
                     }
                 });
             }
-            Command::Profile(id, pin) => self.install(
-                self.session.switch_profile(&id, pin.as_deref())?,
-                true,
-                None,
-            )?,
+            Command::Profile(id, pin) => {
+                let (session, late) = self.session.connect_profile(&id, pin.as_deref())?;
+                self.install(session, true, None)?;
+                self.late = late;
+            }
             // Home refreshes rooms on every visit, so a slow reply must not hold up playback.
             Command::Rooms(request) => {
                 let session = self.session.clone();
@@ -2322,6 +2347,46 @@ mod tests {
                     .try_iter()
                     .any(|update| matches!(update, Update::PlaylistsChanged(_)))
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_room_waits_for_its_server_and_the_ui_hears_of_every_late_one() -> TestResult {
+        with_fixture(|worker, fixture| {
+            let late = |id: &str| {
+                let mut server = worker.session.servers[0].clone();
+                server.endpoint.machine_identifier = id.into();
+                // Nothing listens here, so entering the room stops once its server is chosen.
+                server.endpoint.connection.uri = "http://127.0.0.1:1".into();
+                Some(server)
+            };
+            let (found, servers) = mpsc::channel();
+            for answer in [(1, None), (2, late("cabin")), (3, late("lodge"))] {
+                found.send(answer)?;
+            }
+            worker.late = servers;
+            let room = |uri: &str| {
+                serde_json::from_value::<Room>(serde_json::json!({
+                    "id":"r", "title":"Late", "users":[], "sourceUri":uri
+                }))
+            };
+            let error = worker.enter(room("server://cabin/library/metadata/9")?);
+            assert!(matches!(error, Err(Error::Transport(_))));
+            assert!(worker.session.server_index("cabin").is_some());
+            assert!(worker.session.server_index("lodge").is_none());
+            drop(found);
+            let error = worker.enter(room("server://nowhere/library/metadata/9")?);
+            assert!(matches!(error, Err(Error::Media)));
+            let listed: Vec<_> = fixture
+                .updates
+                .try_iter()
+                .filter_map(|update| match update {
+                    Update::Server(server) => Some(server.machine_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(listed, ["cabin", "lodge"]);
             Ok(())
         })
     }
