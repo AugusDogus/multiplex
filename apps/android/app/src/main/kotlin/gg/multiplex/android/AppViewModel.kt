@@ -201,6 +201,27 @@ internal class PlaybackRequests(private val scope: CoroutineScope) {
     }
 }
 
+/** A soft nudge holds its rate for a bounded time, then playback returns to 1.0x. */
+internal class NudgeHold(private val scope: CoroutineScope, private val engine: PlaybackEngine) {
+    private var job: Job? = null
+
+    /** Follows each room step the player applied; any other step settles the rate itself. */
+    fun follow(action: SyncplayAction) {
+        job?.cancel()
+        if (action !is SyncplayAction.SoftNudge) return
+        job = scope.launch {
+            delay(action.holdMs)
+            engine.setRate(1.0)
+        }
+    }
+
+    /** The room is over, so its nudge must not stay on whatever plays next. */
+    fun release() {
+        if (job?.isActive == true) engine.setRate(1.0)
+        job?.cancel()
+    }
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MultiplexApplication).graph
     private val exo = ExoPlayerEngine(application)
@@ -324,12 +345,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var roomScope: CoroutineScope? = null
     private var roomsJob: Job? = null
     private var resumeJob: Job? = null
-    private var nudgeReset: Job? = null
     private var connectJob: Job? = null
     private var linkJob: Job? = null
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
     private val playbackRequests = PlaybackRequests(viewModelScope)
+    private val nudge = NudgeHold(viewModelScope, exo)
 
     /** A room link that arrived before sign-in, or while another room was opening; joined next. */
     private var pendingRoomId: String? = null
@@ -1636,7 +1657,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     is SyncPlayEvent.Playback -> {
                         if (isPlayingRoomMedia(inRoom)) {
                             engine.apply(event.step)
-                            resetNudge(event.step.action)
+                            nudge.follow(event.step.action)
                         }
                     }
                     is SyncPlayEvent.ProtocolError -> _notice.value = event.message
@@ -1690,16 +1711,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (machine.paused) engine.pause() else engine.play()
     }
 
-    /** A soft nudge holds its rate for a bounded time, then playback returns to 1.0x. */
-    private fun resetNudge(action: SyncplayAction) {
-        nudgeReset?.cancel()
-        if (action !is SyncplayAction.SoftNudge) return
-        nudgeReset = viewModelScope.launch {
-            delay(action.holdMs)
-            engine.setRate(1.0)
-        }
-    }
-
     /**
      * Invites [users] (plex.tv friend ids) to the room you are in: `POST /rooms/{id}/invite`.
      * Returns whether Plex accepted the invites; a refusal is shown and nobody is invited.
@@ -1747,7 +1758,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun leaveRoom() {
         val current = _together.value as? TogetherState.InRoom ?: return
         roomScope?.cancel()
-        nudgeReset?.cancel()
+        nudge.release()
         current.session.close()
         if (isPlayingRoomMedia(current)) stopPlayback()
         _together.value = TogetherState.Lobby(emptyList())
