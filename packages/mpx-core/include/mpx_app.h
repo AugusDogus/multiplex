@@ -227,7 +227,7 @@ typedef struct MpxProgram {
 typedef struct MpxGuideRow {
   uint16_t channel; /* Index plus one; 0 is empty. */
   uint32_t window_s;
-  bool failed;
+  uint64_t retry_ms; /* When to ask again for one that did not load, or 0. */
   uint8_t count;
   MpxProgram programs[MPX_APP_GUIDE_PROGRAMS];
 } MpxGuideRow;

@@ -140,7 +140,6 @@ MpxStatus mpx_plex_load_programs(MpxPlexClient *c, const MpxGuide *guide,
   CatalogCollection arr;
   MpxStatus st = grid(c, guide, guide->channels[channel].key, guide->window_s,
                       end, 2 * MPX_APP_GUIDE_PROGRAMS, &arr);
-  row->failed = st != MPX_OK;
   if (st != MPX_OK)
     return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
   MpxStrSlice obj, medias, media;

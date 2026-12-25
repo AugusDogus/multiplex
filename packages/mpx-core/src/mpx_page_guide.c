@@ -251,7 +251,7 @@ void mpx_page_guide_render(MpxUi *ui) {
                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xC0u),
                   (int16_t)(ui->radius / 2));
       now_line(ui, cell, now_x, gap);
-      if (row != NULL)
+      if (row != NULL && row->retry_ms == 0u)
         mpx_ui_text(ui,
                     (MpxRect){(int16_t)(cell.x + pad), y,
                               (int16_t)(cell.w - 2 * pad), row_h},

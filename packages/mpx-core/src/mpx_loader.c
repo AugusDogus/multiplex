@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { RETRY_MS = 5000, HOME_REFRESH_MS = 20000 };
+enum { RETRY_MS = 5000, GUIDE_RETRY_MS = 20000, HOME_REFRESH_MS = 20000 };
 
 void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
   if (ld == NULL || app == NULL)
@@ -27,12 +27,16 @@ void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
   app->query[0] = '\0';
 }
 
+static bool unreachable(MpxStatus st) {
+  return st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT;
+}
+
 /* Says what failed once, then waits before asking again. */
 static MpxStatus failed(MpxLoader *ld, MpxApp *app, MpxStatus st) {
   if (st == MPX_OK || st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
     return st;
   ld->retry_ms = app->now_ms + RETRY_MS;
-  mpx_app_say(app, st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT
+  mpx_app_say(app, unreachable(st)
                        ? "The server is not answering. Trying again."
                        : "The server sent something unexpected. Trying again.");
   return MPX_OK;
@@ -957,14 +961,22 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       int at = (int)guide->focus + i - (i > 0 ? 1 : 0);
       if (i == 1)
         at = (int)guide->focus - 1;
-      if (at < 0 || at >= (int)guide->channel_count ||
-          mpx_guide_row(app, (uint16_t)at) != NULL)
+      if (at < 0 || at >= (int)guide->channel_count)
+        continue;
+      const MpxGuideRow *loaded = mpx_guide_row(app, (uint16_t)at);
+      if (loaded != NULL &&
+          (loaded->retry_ms == 0u || app->now_ms < loaded->retry_ms))
         continue;
       if (c != NULL) {
-        *st = mpx_plex_load_programs(
-            c, guide, (uint16_t)at,
-            &guide->rows[(size_t)at % MPX_APP_GUIDE_ROWS]);
-        *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+        MpxGuideRow *row = &guide->rows[(size_t)at % MPX_APP_GUIDE_ROWS];
+        *st = mpx_plex_load_programs(c, guide, (uint16_t)at, row);
+        /* Later than the others, so that one bad channel does not hold them
+         * up. */
+        if (*st != MPX_OK)
+          row->retry_ms = app->now_ms + GUIDE_RETRY_MS;
+        *st = unreachable(*st) || *st == MPX_ERR_UNAUTHORIZED
+                  ? failed(ld, app, *st)
+                  : MPX_OK;
       }
       return true;
     }

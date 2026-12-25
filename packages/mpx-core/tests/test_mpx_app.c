@@ -1100,6 +1100,7 @@ typedef struct Server {
   unsigned rows_asked_max;
   const char *tune;    /* Body of a tune's answer. */
   bool unauthorized, down, together_down, resources_down;
+  bool grid_down;
   bool clips; /* Title 3 and the third page are clips nothing here can show. */
   char last[768];
   char log[64][160]; /* METHOD path */
@@ -1234,9 +1235,16 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
   else if (!strncmp(path, "/livetv/epg/channels", 20))
     json = "{\"MediaContainer\":{\"Channel\":[{\"key\":\"ch-1\",\"title\":"
            "\"Open Ocean\",\"channelVcn\":\"11.4\"}]}}";
-  else if (strstr(path, "/grid?") != NULL)
-    json = "{\"MediaContainer\":{\"Metadata\":[]}}";
-  else if (!strncmp(path, "/:/scrobble", 11)) {
+  else if (strstr(path, "/grid?") != NULL &&
+           strstr(path, "&channelGridKey=") == NULL)
+    json = "{\"MediaContainer\":{\"Metadata\":[]}}"; /* Nothing for Home. */
+  else if (strstr(path, "/grid?") != NULL) {
+    if (server->grid_down)
+      return MPX_ERR_TIMEOUT;
+    json = "{\"MediaContainer\":{\"Metadata\":[{\"type\":\"movie\",\"title\":"
+           "\"Reef\",\"Media\":[{\"beginsAt\":1798056000,\"endsAt\":"
+           "1798069000}]}]}}";
+  } else if (!strncmp(path, "/:/scrobble", 11)) {
     resp->status_code = server->tune != NULL ? 200u : 500u;
     return MPX_OK;
   } else {
@@ -1455,6 +1463,24 @@ static void test_loader_clips(void) {
   }
 }
 
+static void test_loader_guide(void) {
+  Server server = {.grid_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  settle(&server);
+  render("listings that did not load");
+  EXPECT(!says("No listings"), "a row that failed to load is not empty");
+  server.logged = 0u;
+  settle(&server);
+  EXPECT(count_requests(&server, "/grid?") == 0u, "and is not hammered");
+  server.grid_down = false;
+  wait_ms(30000u);
+  settle(&server);
+  render("listings");
+  EXPECT(says("Reef"), "it is asked for again");
+}
+
 static void test_loader_tune(void) {
   Server server = {.tune = "{\"MediaContainer\":{\"message\":\"Could not tune "
                            "channel. No free tuner.\"}}"};
@@ -1593,6 +1619,7 @@ int main(void) {
   test_loader_clips();
   test_loader_search();
   test_loader_switch();
+  test_loader_guide();
   test_loader_tune();
   test_loader_history();
   if (g_failures != 0) {
