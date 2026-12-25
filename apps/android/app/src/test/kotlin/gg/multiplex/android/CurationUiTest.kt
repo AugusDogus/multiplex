@@ -282,6 +282,8 @@ class CurationUiTest {
         assertEquals(emptyList<WatchlistItem>(), watchlistShelf(Remote.Idle))
         assertEquals(emptyList<WatchlistItem>(), watchlistShelf(Remote.Failed(PlexError.NoServerFound("x"))))
         assertEquals(listOf(entry), watchlistShelf(Remote.Loaded(Watchlist(listOf(entry)))))
+        assertEquals(setOf(entry.guid), Watchlist.guids(Remote.Loaded(Watchlist(listOf(entry, entry.copy(ratingKey = "x", guid = null))))))
+        assertEquals(emptySet<String>(), Watchlist.guids(Remote.Loading))
         assertEquals(other, Watchlist.match(entry, listOf(movies)))
         assertNull(Watchlist.match(entry.copy(guid = "plex://movie/999"), listOf(movies)))
         assertNull(Watchlist.match(entry.copy(guid = null), listOf(movies)))

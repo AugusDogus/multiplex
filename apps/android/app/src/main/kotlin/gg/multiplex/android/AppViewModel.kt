@@ -408,6 +408,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 delay(PROGRESS_TICK_MS)
             }
         }
+        viewModelScope.launch {
+            combine(_phase, _watchlist) { phase, watchlist -> (phase as? Phase.Ready)?.home?.scope to Watchlist.guids(watchlist) }
+                .distinctUntilChanged()
+                .collectLatest { (scope, guids) -> if (scope != null) findWatchlistTitles(guids) }
+        }
         val token = graph.credentials.token
         if (token == null) _phase.value = Phase.SignIn(SignInStep.Idle) else connect(token)
         // Each newly failed download is announced once; the details sheet keeps showing the reason.
@@ -542,7 +547,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val (loadedLibraries, loadedPins, loadedHubs) = coroutineScope {
             val pins = async { graph.sidebarPins.read(session) }
             val hubs = async { graph.library.homeHubs(server) }
-            Triple(graph.library.all(server), pins.await(), hubs.await())
+            Triple(graph.library.libraries(server), pins.await(), hubs.await())
         }
         val libraries = when (loadedLibraries) {
             is PlexResult.Err -> return fail(loadedLibraries.error, Retry.Connect)
@@ -584,6 +589,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Ok -> Remote.Loaded(Watchlist(loaded.value))
                 is PlexResult.Err -> Remote.Failed(loaded.error)
             }
+        }
+    }
+
+    /** Finds which Watchlist titles the current server has, so their tiles open them. Home is already on screen. */
+    private suspend fun findWatchlistTitles(guids: Set<String>) {
+        val h = home ?: return
+        if (guids.isEmpty()) return
+        val found = graph.library.withTitles(h.server, h.libraries, guids)
+        val current = home?.takeIf { it.scope == h.scope } ?: return
+        when (found) {
+            is PlexResult.Ok -> _phase.value = Phase.Ready(current.copy(libraries = found.value))
+            is PlexResult.Err -> notify("Watchlist titles on ${h.server.name} could not be looked up: ${found.error.message}")
         }
     }
 
