@@ -33,6 +33,8 @@ printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$TMP/ext"
 openssl x509 -req -in "$TMP/server.csr" -CA "$TMP/ca.pem" -CAkey "$TMP/ca.key" \
   -days 1 -extfile "$TMP/ext" -out "$TMP/server.pem" 2>/dev/null
 
+# The loop below may read it before the emulator's shell has made it.
+: > "$TMP/emulate.log"
 (cd "$ROOT_DIR" && exec bun -e '
   import { startEmulator } from "./packages/emulate/src/index.ts";
   const server = startEmulator(0);
