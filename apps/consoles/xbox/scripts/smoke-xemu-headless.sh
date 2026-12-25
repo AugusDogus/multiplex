@@ -18,8 +18,20 @@ if [ ! -s "$ISO" ]; then
 fi
 
 mkdir -p "$(dirname "$LOG")"
+rm -f "$LOG"
+# xemu takes these from its settings file only.
+CONFIG=$(mktemp "${TMPDIR:-/tmp}/xemu.XXXXXX")
+trap 'rm -f "$CONFIG"' EXIT
+cat > "$CONFIG" <<EOF
+[general]
+show_welcome = false
+[sys.files]
+bootrom_path = '$XEMU_MCPX_PATH'
+flashrom_path = '$XEMU_BIOS_PATH'
+hdd_path = '$XEMU_HDD_PATH'
+EOF
 timeout "$TIMEOUT_SEC" xvfb-run -a "$XEMU_BIN" \
-  -dvd_path "$ISO" -serial "file:$LOG" || status=$?
+  -config_path "$CONFIG" -dvd_path "$ISO" -serial "file:$LOG" || status=$?
 status=${status:-0}
 if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
   echo "xemu exited with status $status (log: $LOG)" >&2

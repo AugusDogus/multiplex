@@ -85,6 +85,53 @@ for console in gamecube wii; do
     fail "$console keeps the old gx_hal.o when the design tokens change"
 done
 
+# ---- Emulator smoke tests ----
+
+# An emulator that starts, says nothing and leaves.
+printf '#!/usr/bin/env sh\nexit 0\n' > "$TMP/bin/silent"
+# One where the app runs: it prints, and logs where it is told to.
+cat > "$TMP/bin/works" <<'STUB'
+#!/usr/bin/env sh
+printf '%s\n' "$*" >> "$CALLS"
+echo 'MPX_PERF {}'
+while [ $# -gt 0 ]; do
+  case "$1" in
+  -logfile) echo 'MPX_PERF {}' > "$2" ;;
+  -serial) echo 'MPX_PERF {}' > "${2#file:}" ;;
+  -config_path) cat "$2" >> "$CALLS" ;;
+  esac
+  shift
+done
+STUB
+# Both take one argument before the command. macOS has neither.
+printf '#!/usr/bin/env sh\nshift\nexec "$@"\n' > "$TMP/bin/xvfb-run"
+cp "$TMP/bin/xvfb-run" "$TMP/bin/timeout"
+chmod +x "$TMP/bin/silent" "$TMP/bin/works" "$TMP/bin/xvfb-run" \
+  "$TMP/bin/timeout"
+echo app > "$TMP/app"
+smoke() {
+  PATH="$TMP/bin:$PATH" PCSX2_BIN=$2 XEMU_BIN=$2 \
+    XEMU_MCPX_PATH=/dumps/mcpx.bin XEMU_BIOS_PATH=/dumps/bios.bin \
+    XEMU_HDD_PATH=/dumps/hdd.qcow2 \
+    sh "$CONSOLES/$1" "$TMP/app" "$TMP/smoke.log" > "$TMP/smoke.out" 2>&1
+}
+for script in ps2/scripts/smoke-pcsx2-headless.sh \
+  xbox/scripts/smoke-xemu-headless.sh; do
+  rm -f "$TMP/smoke.log"
+  : > "$CALLS"
+  smoke "$script" works || {
+    cat "$TMP/smoke.out" >&2
+    fail "$script fails although the app ran"
+  }
+  # The log of that run is still there.
+  if smoke "$script" silent; then
+    fail "$script passes on the log of an earlier run"
+  fi
+done
+for path in mcpx.bin bios.bin hdd.qcow2; do
+  grep -q "/dumps/$path" "$CALLS" || fail "xemu is not told about $path"
+done
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures console script check(s) failed" >&2
   exit 1

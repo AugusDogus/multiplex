@@ -14,6 +14,7 @@ if [ ! -s "$ELF" ]; then
 fi
 
 mkdir -p "$(dirname "$LOG")"
+rm -f "$LOG"
 env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb \
   timeout "$TIMEOUT_SEC" xvfb-run -a "$PCSX2_BIN" \
     -portable -nogui -fastboot -elf "$ELF" -logfile "$LOG" -earlyconsolelog || status=$?
