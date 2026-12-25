@@ -556,6 +556,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         browserSignIn?.prepare()
     }
 
+    /** Whether this launch already asked for the home network. Kept here so turning the phone does not ask again. */
+    var localNetworkAsked = false
+
+    /** Looks for servers again: those at home could not answer before. */
+    fun localNetworkGranted() {
+        val token = graph.credentials.token ?: return
+        // A try under way can be waiting for an address that was blocked when it began.
+        val h = home ?: return reconnect?.again(restart = true) ?: Unit
+        val isBusy = _together.value is TogetherState.InRoom || _roomRequest.value != null || engine.status.value !is PlaybackStatus.Idle
+        if (h.server.local || isBusy) {
+            unreachable.forEach { retryShelf(it.resource.clientIdentifier) }
+        } else {
+            // It was reached the long way round. One still being tried while blocked would fail late, over the answer it gives now.
+            accountLoads.cancel()
+            connect(token)
+        }
+    }
+
     /** Opens Plex's own sign-in page; elsewhere shows the short code, and polls until the user links it at plex.tv/link. */
     fun startLink() {
         if (browserSignIn != null) return browserSignIn.start()

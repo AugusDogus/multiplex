@@ -85,6 +85,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android phones and TV: a video this device fails to play goes on by itself, converted by your server, instead of stopping with an error.
 - Android phones and TV: Original quality keeps HEVC, 4K and HDR video and surround sound when only the file format or the sound has to be converted.
 - Android phones and TV: a film or an episode that goes on in the middle shows its captions, Skip Intro and place at the right time, and stays in step in a room, also when the server sends its video as it is.
+- Android 17: the app asks to reach your home network, so servers at home stay reachable.
 - Web: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. That happened when the server sent the picture as it is, and jumping about in such a film now asks for the right piece at once.
 - Web: 4K and HEVC films stay as they are if the browser can show them. "Original" had the server make them anew, with sound in two channels, when only the sound or the kind of file did not fit.
 - Desktop: after going on in the middle of a film that the server sends in pieces with the picture as it is, or jumping in it, subtitles, the saved place and rooms are no longer some seconds off.
