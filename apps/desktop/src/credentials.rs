@@ -41,7 +41,25 @@ impl Store {
     pub fn token(&self) -> Result<Option<String>> {
         Ok(self.read()?.remove(&self.scope))
     }
-    pub fn update(&self, token: Option<&str>) -> Result<()> {
+    /// This computer's ID, made on the first launch. Plex lists a device for every ID it sees, and
+    /// ties a sign-in to the one that asked for it.
+    pub fn device(&self) -> Result<String> {
+        let _lock = self.lock()?;
+        let path = self.dir.join("device");
+        let known = match fs::read_to_string(&path) {
+            Ok(id) => uuid::Uuid::parse_str(id.trim()).ok(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Error::Credentials),
+        };
+        if let Some(id) = known {
+            return Ok(id.to_string());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        fs::write(path, &id).map_err(|_| Error::Credentials)?;
+        Ok(id)
+    }
+    /// Held until dropped, so two copies of the app never write at once.
+    fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.dir).map_err(|_| Error::Credentials)?;
         let lock = File::options()
             .create(true)
@@ -50,6 +68,10 @@ impl Store {
             .open(self.dir.join("session.lock"))
             .map_err(|_| Error::Credentials)?;
         lock.lock().map_err(|_| Error::Credentials)?;
+        Ok(lock)
+    }
+    pub fn update(&self, token: Option<&str>) -> Result<()> {
+        let _lock = self.lock()?;
         let mut map = self.read()?;
         if let Some(t) = token {
             map.insert(self.scope.clone(), t.to_owned());
@@ -101,6 +123,27 @@ mod tests {
                 0o600
             );
         }
+        Ok(())
+    }
+    #[test]
+    fn every_launch_is_the_same_device() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store {
+            dir: dir.path().join("multiplex"),
+            scope: "live".into(),
+        };
+        let launch = || Ok::<_, Error>(crate::net::Client::new(None)?.with_store(store.clone()));
+        let first = launch()?.device;
+        assert_eq!(launch()?.device, first);
+        // Signing out forgets the account, not the computer.
+        store.update(Some("token"))?;
+        store.update(None)?;
+        assert_eq!(launch()?.device, first);
+        // A damaged ID is replaced, and the new one kept.
+        fs::write(store.dir.join("device"), "")?;
+        let replaced = launch()?.device;
+        assert!(uuid::Uuid::parse_str(&replaced).is_ok_and(|_| replaced != first));
+        assert_eq!(launch()?.device, replaced);
         Ok(())
     }
 }
