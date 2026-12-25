@@ -781,6 +781,13 @@ export function Transport(props: TransportProps) {
       setEnded(true);
     },
     onError: () => {
+      // A browser that plays HLS itself names no status, so its first failure may be a dropped
+      // session; `onStreamLost` refuses when the reopened stream fails too.
+      if (intent.kind === "Hls" && intent.engine === "native" && !intent.live && lost.current?.()) {
+        setWaiting(true);
+        onReadiness.current?.(false);
+        return;
+      }
       setWaiting(false);
       setFailure("The browser could not decode this media. Try another item or browser.");
       // The element has nothing playable left until a new stream loads.
