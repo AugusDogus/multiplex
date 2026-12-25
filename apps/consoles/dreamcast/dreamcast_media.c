@@ -434,12 +434,16 @@ static void mix_stereo(const AVFrame *f, int i, float out[2]) {
   }
 }
 
-/* Appends one decoded frame as 48 kHz stereo, linearly interpolated. */
+/* Appends one decoded frame as 48 kHz stereo, linearly interpolated. What does
+ * not fit is dropped, and the phase still moves past it. */
 static void queue_pcm(MpxDcMedia *m, const AVFrame *f) {
   for (int i = 0; i < f->nb_samples; ++i) {
     float now[2];
     mix_stereo(f, i, now);
-    while (m->resample_phase < PCM_RATE && m->pcm_count < MPX_DC_PCM_FRAMES) {
+    for (; m->resample_phase < PCM_RATE;
+         m->resample_phase += (uint32_t)f->sample_rate) {
+      if (m->pcm_count == MPX_DC_PCM_FRAMES)
+        continue;
       float t = (float)m->resample_phase / (float)PCM_RATE;
       size_t at = (m->pcm_head + m->pcm_count++) % MPX_DC_PCM_FRAMES;
       for (int c = 0; c < 2; ++c) {
@@ -448,7 +452,6 @@ static void queue_pcm(MpxDcMedia *m, const AVFrame *f) {
         m->stats.pcm_nonzero += m->pcm[at * 2u + (size_t)c] != 0;
       }
       m->stats.pcm_frames++;
-      m->resample_phase += (uint32_t)f->sample_rate;
     }
     m->resample_phase -= PCM_RATE;
     m->resample_last[0] = now[0];

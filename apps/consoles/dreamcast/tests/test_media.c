@@ -81,6 +81,43 @@ static void open_at(uint64_t start) {
   assert(hal.play(&player) == MPX_OK);
 }
 
+/* Silent AAC frames are so small that one unit holds more of them than fit in
+ * the PCM ring. What follows them is still heard. */
+static void silence_then_tone(void) {
+  enum { FRAMES = 17, FRAME_MS = 1024 / 48 };
+  static const uint8_t frame[] = {0xff, 0xf1, 0x4c, 0x80, 0x01, 0xbf, 0xfc,
+                                  0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c};
+  static uint8_t tone[MPX_DC_AUDIO_FIFO_BYTES];
+  uint8_t silence[FRAMES * sizeof(frame)];
+  for (size_t i = 0; i < FRAMES; ++i)
+    memcpy(silence + i * sizeof(frame), frame, sizeof(frame));
+
+  open_at(0);
+  const MpxDcFifo queued = media.audio_fifo;
+  memcpy(tone, media.audio_bytes, queued.used);
+  const uint64_t start = player.segment_end_ms;
+  player.on_seek(&media, start);
+  player.ts.audio_pes_count++;
+  player.ts.on_pes(&media, 0x101, false, 0, silence, sizeof(silence));
+  for (size_t i = 0, at = 0; i < queued.unit_count; ++i) {
+    const MpxDcUnit *unit = &queued.units[i];
+    player.ts.audio_pes_count++;
+    player.ts.on_pes(&media, 0x101, false,
+                     FRAMES * FRAME_MS + (uint64_t)unit->time_ms, tone + at,
+                     unit->bytes);
+    at += unit->bytes;
+  }
+  size_t heard = 0, frames = 0;
+  for (uint64_t pos = 0; pos < 1000; pos += 5) {
+    int16_t pcm[480];
+    assert(player.read_pcm(&media, start + pos, pcm, 240) == MPX_OK);
+    for (size_t i = 0; i < 480 && pos >= 500; i += 2, ++frames)
+      heard += pcm[i] != 0;
+  }
+  printf("after silence: heard %zu of %zu\n", heard, frames);
+  assert(heard > frames / 2);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   MpxNetHal net = {.http_request = fetch};
@@ -159,6 +196,8 @@ int main(void) {
                  .bytes;
   assert(media.video_fifo.dropped_units > 0 && total == media.video_fifo.used &&
          total > used && total <= MPX_DC_VIDEO_FIFO_BYTES);
+
+  silence_then_tone();
 
   char url[256];
   assert(mpx_dc_media_cap_url("https://s/start.m3u8?maxVideoBitrate=1&protocol="
