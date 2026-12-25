@@ -1686,6 +1686,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         roomScope = inside
         inside.launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
         inside.launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
+        inside.launch { WatchTogether.rejoinOnline(session, graph.network.online) { rejoin(inRoom) } }
         inside.launch {
             session.events.collect { event ->
                 when (event) {

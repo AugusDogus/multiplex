@@ -214,6 +214,25 @@ class WatchTogetherTest {
     }
 
     @Test
+    fun `a room dropped with the network is rejoined when the network is back`() = runTest {
+        val room = Room()
+        val online = MutableStateFlow(true)
+        var rejoins = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            WatchTogether.rejoinOnline(room.session, online) { rejoins++ }
+        }
+        with(room) { connect() }
+        online.value = false
+        online.value = true
+        assertEquals("a link that outlived the gap is left alone", 0, rejoins)
+        online.value = false
+        room.listener.onClosed(1006, "network lost")
+        assertEquals("nothing to try while offline", 0, rejoins)
+        online.value = true
+        assertEquals(1, rejoins)
+    }
+
+    @Test
     fun `home rooms shelf surfaces lobby or active rooms and hides when empty`() {
         val roomA = TogetherRoom("room-a", "Heat", sourceUri = SourceUri("machine-den", "/library/metadata/1").toString())
         val roomB = TogetherRoom("room-b", "Pilot", sourceUri = SourceUri("machine-den", "/library/metadata/2").toString())

@@ -13,6 +13,7 @@ import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
@@ -113,6 +114,10 @@ object WatchTogether {
             rejoin()
         }
     }
+
+    /** Calls [rejoin] when the device is [online] again and the room's link is still closed: the rejoin made while offline could not work. */
+    suspend fun rejoinOnline(session: SyncPlaySession, online: Flow<Boolean>, rejoin: () -> Unit) =
+        online.distinctUntilChanged().drop(1).collect { if (it && session.state.value.link == LinkState.Closed) rejoin() }
 
     /** Buffer ahead of the playhead a seat needs before SyncPlay calls it ready. */
     const val READY_BUFFER_MS = 10_000L
