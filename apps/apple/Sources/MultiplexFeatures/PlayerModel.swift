@@ -228,6 +228,7 @@ public final class PlayerModel {
         sidecarSubtitles = nil
         start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
         isFullScreen = presenting
+        updateRemoteControls(for: item)
     }
 
     /// Plans and starts `item`. Tracks start a queue (`queue` defaults to just this track).
@@ -247,7 +248,6 @@ public final class PlayerModel {
             let all = tracks.isEmpty ? [item] : tracks
             queue = PlayQueue(items: all, startAt: all.firstIndex { $0.ratingKey == item.ratingKey } ?? 0)
             start(item, presentation: .music(item))
-            nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
         } else {
             queue = PlayQueue(items: [item])
             episodeQueue = episodes
@@ -257,6 +257,7 @@ public final class PlayerModel {
             start(item, presentation: .video(item))
             isFullScreen = true
         }
+        updateRemoteControls(for: item)
     }
 
     /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,
@@ -290,7 +291,6 @@ public final class PlayerModel {
                 initialScrobbled: alreadyScrobbled,
                 downloadKey: entry.key
             )
-            nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
         } else {
             queue = PlayQueue(items: [item])
             start(
@@ -304,6 +304,13 @@ public final class PlayerModel {
             )
             isFullScreen = true
         }
+        updateRemoteControls(for: item)
+    }
+
+    /// Hands the lock screen's buttons to what plays now, or takes them from the last song.
+    private func updateRemoteControls(for item: MediaItem) {
+        guard RemoteControls.areAvailable(for: item, isInRoom: isRoomActive) else { return nowPlaying.detach() }
+        nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
     }
 
     private func start(_ item: MediaItem, presentation: Presentation) {

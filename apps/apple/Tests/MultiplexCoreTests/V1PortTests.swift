@@ -490,4 +490,10 @@ struct AccountAndQueueTests {
         #expect(!offers(first, while: playing) && !offers(album, while: first))
         #expect(!offers(show, while: first, inRoom: true))
     }
+
+    @Test func onlyMusicOutsideARoomHasTheLockScreenControls() throws {
+        #expect(RemoteControls.areAvailable(for: try track("1"), isInRoom: false))
+        #expect(!RemoteControls.areAvailable(for: try episode("2"), isInRoom: false))
+        #expect(!RemoteControls.areAvailable(for: try track("1"), isInRoom: true))
+    }
 }

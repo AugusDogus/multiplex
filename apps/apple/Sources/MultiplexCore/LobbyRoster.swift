@@ -104,3 +104,12 @@ public enum QueueAction {
         }
     }
 }
+
+/// The lock screen, Control Center and headphone buttons. They drive this device's player directly.
+public enum RemoteControls {
+    /// Only music outside a room has them. In a room they would move this viewer alone, and Next
+    /// steps through a music queue a video does not have.
+    public static func areAvailable(for item: MediaItem, isInRoom: Bool) -> Bool {
+        item.playable == .audio && !isInRoom
+    }
+}
