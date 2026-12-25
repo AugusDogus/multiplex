@@ -477,6 +477,9 @@ struct Resource {
     connections: Vec<ServerConnection>,
 }
 
+/// How many requests the app sends one server at once.
+pub(crate) const PARALLEL_REQUESTS: usize = 4;
+
 #[derive(Clone)]
 pub struct Client {
     agent: Agent,
@@ -610,6 +613,8 @@ impl Client {
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(10)))
+            // Fewer, and every round of parallel requests opens a connection again.
+            .max_idle_connections_per_host(PARALLEL_REQUESTS)
             .build()
             .into();
         Ok(Self {

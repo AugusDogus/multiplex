@@ -25,7 +25,7 @@ use rune::Waker;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -1597,21 +1597,24 @@ impl Worker {
             send(Update::SearchDone(request));
         });
     }
-    /// Loads images off the worker, a few at a time, until the server they are for is left.
+    /// Loads images off the worker, a few at a time, until the server they are for is left. Each is
+    /// shown as it arrives, so a slow one holds up no other.
     fn fetch_artwork(&self, request: Weak<()>, wanted: Vec<ArtRequest>) {
-        let session = self.session.clone();
-        let send = self.send.clone();
-        thread::spawn(move || {
-            for batch in wanted.chunks(4) {
-                if request.strong_count() == 0 {
-                    break;
+        let lanes = crate::net::PARALLEL_REQUESTS.min(wanted.len());
+        let wanted = Arc::new(Mutex::new(wanted.into_iter()));
+        for _ in 0..lanes {
+            let (session, send) = (self.session.clone(), self.send.clone());
+            let (request, wanted) = (request.clone(), wanted.clone());
+            thread::spawn(move || {
+                while request.strong_count() > 0 {
+                    let Some(image) = wanted.lock().ok().and_then(|mut left| left.next()) else {
+                        break;
+                    };
+                    let art = crate::artwork::fetch(&session, &[image]);
+                    send(Update::Artwork(request.clone(), art));
                 }
-                send(Update::Artwork(
-                    request.clone(),
-                    crate::artwork::fetch(&session, batch),
-                ));
-            }
-        });
+            });
+        }
     }
     fn cancel_download(&mut self) {
         if let Some(cancel) = self.download.take() {
@@ -2362,6 +2365,70 @@ mod tests {
             let told = Error::Frame.to_string();
             let mut updates = fixture.updates.try_iter();
             assert!(updates.any(|u| matches!(u, Update::Status(status) if status == told)));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_stuck_image_holds_up_no_other() -> TestResult {
+        use std::io::{BufRead, BufReader, Write};
+        with_fixture(|worker, fixture| {
+            // Answers every image but the first one asked for, which stays open until the end.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            worker.session.endpoint.connection.uri = format!("http://{}", listener.local_addr()?);
+            let mut png = std::io::Cursor::new(vec![]);
+            image::DynamicImage::new_rgb8(2, 3).write_to(&mut png, image::ImageFormat::Png)?;
+            let server = thread::spawn(move || -> std::io::Result<()> {
+                let mut stuck = vec![];
+                for _ in 0..9 {
+                    let (mut stream, _) = listener.accept()?;
+                    let mut lines = BufReader::new(stream.try_clone()?).lines();
+                    let request = lines.next().transpose()?.unwrap_or_default();
+                    while lines
+                        .next()
+                        .transpose()?
+                        .is_some_and(|line| !line.is_empty())
+                    {}
+                    if request.contains("stuck") {
+                        stuck.push(stream);
+                        continue;
+                    }
+                    let body = png.get_ref();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )?;
+                    stream.write_all(body)?;
+                }
+                Ok(())
+            });
+            let image = |key: String| ArtRequest {
+                path: format!("/{key}"),
+                key,
+                kind: MediaKind::Movie,
+                slot: crate::artwork::ArtSlot::Tile,
+                source: crate::artwork::ArtSource::Server,
+            };
+            let mut wanted = vec![image("stuck".into())];
+            wanted.extend((0..8).map(|i| image(format!("poster-{i}"))));
+            let request = Arc::new(());
+            worker.fetch_artwork(Arc::downgrade(&request), wanted);
+            // The server hangs up on the stuck one only after it has answered all the others.
+            server.join().map_err(|_| "image server")??;
+            let shown = ArtworkCache::default();
+            let arrived = |i: i32| {
+                let poster = shown.loaded(&format!("poster-{i}"), crate::artwork::ArtSlot::Tile);
+                poster.is_some()
+            };
+            // The stuck one ends as an update without an image, in no particular place.
+            while !(0..8).all(arrived) {
+                if let Update::Artwork(_, art) =
+                    fixture.updates.recv_timeout(Duration::from_secs(5))?
+                {
+                    shown.extend(art);
+                }
+            }
             Ok(())
         })
     }
