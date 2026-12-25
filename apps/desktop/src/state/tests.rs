@@ -1763,6 +1763,27 @@ fn a_download_that_is_playing_is_not_deleted() -> TestResult {
 }
 
 #[test]
+fn playing_a_download_says_what_is_in_the_way() -> TestResult {
+    let (mut rt, _commands, _updates) = online()?;
+    rt.state.downloads.rows = vec![Saved::for_tests("101", "Heat")?];
+    rt.state.player = Some(("Dune".into(), rt.state.video.telemetry()));
+    rt.state.minimize_player();
+    rt.state.play_download("101");
+    assert_eq!(
+        rt.state.status,
+        "Close the player before playing a download."
+    );
+    rt.state.room.room_id = "room-1".into();
+    rt.state.play_download("101");
+    assert_eq!(
+        rt.state.status,
+        "Leave Watch Together before playing a download."
+    );
+    assert!(rt.state.downloads.verifying.is_none());
+    Ok(())
+}
+
+#[test]
 fn the_volume_set_on_a_download_reaches_the_next_stream() -> TestResult {
     let (mut rt, commands, _updates) = online()?;
     rt.state.server_name = Some("Haus".into());

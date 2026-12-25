@@ -855,7 +855,7 @@ impl DesktopState {
         self.local.is_some() || matches!(self.mode, Mode::Offline)
     }
     pub(crate) fn play_download(&mut self, key: &str) {
-        if self.downloads.verifying.is_some() || self.player.is_some() {
+        if self.downloads.verifying.is_some() {
             return;
         }
         let Some(saved) = self.downloads.rows.iter().find(|s| s.key == key).cloned() else {
@@ -863,6 +863,10 @@ impl DesktopState {
         };
         if !self.room.room_id.is_empty() {
             self.status = "Leave Watch Together before playing a download.".into();
+            return;
+        }
+        if self.player.is_some() {
+            self.status = "Close the player before playing a download.".into();
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
