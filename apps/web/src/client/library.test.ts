@@ -860,6 +860,21 @@ describe("section extras and Continue Watching removal", () => {
     ]);
   });
 
+  test("a section with more collections than one page lists them all", async () => {
+    stub((url) => {
+      const start = Number(url.searchParams.get("X-Plex-Container-Start"));
+      const size = Number(url.searchParams.get("X-Plex-Container-Size"));
+      const Metadata = Array.from({ length: Math.min(size, 120 - start) }, (_, index) => ({
+        ratingKey: String(start + index),
+        key: `/library/collections/${start + index}/children`,
+        title: `Collection ${start + index}`,
+      }));
+      return Response.json({ MediaContainer: { totalSize: 120, offset: start, Metadata } });
+    });
+    const collections = Result.getOrThrow(await run(Library.collections(ctx, server, "1")));
+    expect(new Set(collections.map((c) => c.ratingKey)).size).toBe(120);
+  });
+
   test("collection items come from the collection's children", async () => {
     const calls = stub(() =>
       Response.json({ MediaContainer: { Metadata: [movie("101"), movie("102"), movie("101")] } }),
