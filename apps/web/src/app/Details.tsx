@@ -35,6 +35,7 @@ import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } 
 import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
 import { usePosterActions } from "./posterActions";
+import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
@@ -120,6 +121,8 @@ export function Details(
   const children = useChildren(client, server, item);
   const { onLoaded } = props;
   useEffect(() => onLoaded?.(item), [onLoaded, item]);
+  // Play is the likely next step.
+  useEffect(() => preloadEngine(props.item), [props.item]);
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:pt-4 lg:gap-8 lg:pb-8">

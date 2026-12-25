@@ -41,6 +41,7 @@ import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
 import { Route } from "./router";
+import { preloadEngine } from "./preloadEngine";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
@@ -104,7 +105,9 @@ export function prepare(client: WebClient, server: VerifiedServer, item: MediaIt
   const full = Library.tracksProgress(item)
     ? client.details(server, item.ratingKey)
     : Effect.succeed(item);
-  return full.pipe(
+  // While the server plans, rather than after.
+  return Effect.sync(() => preloadEngine(item)).pipe(
+    Effect.andThen(full),
     Effect.flatMap((loaded) => {
       const prefs = initialPrefs(loaded);
       return planFor(client, server, loaded, prefs).pipe(
