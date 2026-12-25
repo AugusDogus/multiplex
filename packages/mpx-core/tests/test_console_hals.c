@@ -1080,38 +1080,45 @@ static MpxStatus slow_http(void *ctx, const char *method, const char *url,
   return MPX_ERR_TIMEOUT;
 }
 
-static void verify_opening_can_be_called_off(void) {
-  static MpxMediaPlayer player;
+/* Puts the runner on Home, signed in to pms.test. */
+static void start_runner(MpxPlatformHal *hal, MpxMediaPlayer *player) {
   static uint8_t buf[4096];
   MpxConsoleAppState *s = &mpx_console_state;
   memset(s, 0, sizeof(*s));
-  MpxPlatformHal hal = {.net = {.ctx = s, .http_request = slow_http},
-                        .input = {.poll = slow_input},
-                        .gfx = {.begin_frame = slow_begin,
-                                .submit_drawlist = slow_draw,
-                                .end_frame = slow_end}};
-  CHECK(mpx_player_init(&player, hal.net, NULL, buf, sizeof(buf), &hal.media) ==
-            MPX_OK,
+  hal->input.poll = slow_input;
+  hal->gfx.begin_frame = slow_begin;
+  hal->gfx.submit_drawlist = slow_draw;
+  hal->gfx.end_frame = slow_end;
+  CHECK(mpx_player_init(player, hal->net, NULL, buf, sizeof(buf),
+                        &hal->media) == MPX_OK,
         "slow player");
-  s->hal = &hal;
-  s->player = &player;
+  s->hal = hal;
+  s->player = player;
   s->hooks.now_us = slow_now;
   s->link = MPX_CONSOLE_LINK_ONLINE;
   const MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u,
                             MPX_PAD_XBOX};
   CHECK(mpx_app_init(&s->app, &cfg, 0u) == MPX_OK &&
-            mpx_plex_init(&s->plex, hal.net, (MpxStorageHal){0},
+            mpx_plex_init(&s->plex, hal->net, (MpxStorageHal){0},
                           "http://pms.test", "console", s->plex_io,
                           sizeof(s->plex_io)) == MPX_OK &&
             mpx_app_set_screen(&s->app, MPX_SCREEN_HOME) == MPX_OK,
         "slow runner");
   strcpy(s->plex.token, "token");
-  const MpxCatalogItem item = {.type = MPX_ITEM_MOVIE,
-                               .kind = MPX_MEDIA_MOVIE,
-                               .duration_ms = 60000u,
-                               .rating_key = "1",
-                               .title = "One"};
-  mpx_app_play(&s->app, &item, 0u);
+}
+
+static const MpxCatalogItem film = {.type = MPX_ITEM_MOVIE,
+                                    .kind = MPX_MEDIA_MOVIE,
+                                    .duration_ms = 60000u,
+                                    .rating_key = "1",
+                                    .title = "One"};
+
+static void verify_opening_can_be_called_off(void) {
+  static MpxMediaPlayer player;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.ctx = s, .http_request = slow_http}};
+  start_runner(&hal, &player);
+  mpx_app_play(&s->app, &film, 0u);
   CHECK(s->app.screen == MPX_SCREEN_PLAYER && s->app.player_waiting,
         "a chosen title waits for its picture");
   mpx_console_update_media(s, &hal.media, 16u);
@@ -1120,6 +1127,62 @@ static void verify_opening_can_be_called_off(void) {
             player.state == MPX_PLAYER_IDLE && !s->app.player_waiting &&
             slow.stops == 1u,
         "Back returns at once, says nothing and stops the transcode");
+}
+
+/* A server that plays: two-second segments of the test clip. */
+static struct {
+  unsigned stops;
+} plays;
+
+static MpxStatus plays_http(void *ctx, const char *method, const char *url,
+                            const char *headers, const uint8_t *body,
+                            size_t len, uint8_t *buf, size_t cap,
+                            MpxHttpResponse *resp) {
+  (void)ctx;
+  (void)method;
+  (void)headers;
+  (void)body;
+  (void)len;
+  size_t n = 0u;
+  *resp = (MpxHttpResponse){.status_code = 200u};
+  if (strstr(url, "/stop?") != NULL) {
+    ++plays.stops;
+  } else if (strstr(url, "/start.m3u8?") != NULL) {
+    n = (size_t)snprintf((char *)buf, cap,
+                         "#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
+    for (unsigned i = 0u; i < 30u; ++i)
+      n +=
+          (size_t)snprintf((char *)buf + n, cap - n, "#EXTINF:2,\n/%u.ts\n", i);
+    n += (size_t)snprintf((char *)buf + n, cap - n, "#EXT-X-ENDLIST\n");
+  } else if (strstr(url, ".ts") != NULL) {
+    memcpy(buf, g_ts_clip, n = sizeof(g_ts_clip));
+  } else if (strstr(url, "/transcode/") == NULL &&
+             strstr(url, "/:/timeline") == NULL) {
+    resp->status_code = 404u;
+  }
+  resp->body_len = n;
+  return MPX_OK;
+}
+
+static MpxStatus refuse_picture(void *ctx) {
+  (void)ctx;
+  return MPX_ERR_UNSUPPORTED;
+}
+
+static void verify_refused_title_is_closed(void) {
+  static MpxMediaPlayer player;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_runner(&hal, &player);
+  s->hooks.decoder_status = refuse_picture;
+  plays.stops = 0u;
+  mpx_app_play(&s->app, &film, 0u);
+  mpx_console_update_media(s, &hal.media, 16u);
+  CHECK(player.segments_fetched == 1u, "the refused title did open");
+  CHECK(s->app.screen == MPX_SCREEN_HOME && s->playing_key[0] == '\0',
+        "a title the decoder refuses goes back");
+  CHECK(plays.stops == 1u && player.state == MPX_PLAYER_IDLE,
+        "a title the decoder refuses is closed and its transcode stopped");
 }
 
 int main(void) {
@@ -1131,6 +1194,7 @@ int main(void) {
   alarm(60);
   signal(SIGPIPE, SIG_IGN);
   build_ts_clip();
+  verify_refused_title_is_closed();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
                     "127.0.0.1 (socket/bind/listen/pthread_create). No HAL "

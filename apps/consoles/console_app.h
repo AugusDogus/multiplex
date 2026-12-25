@@ -574,6 +574,10 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
   MpxStatus st = mpx_plex_open_stream(&s->plex, media, &stream);
   if (st == MPX_OK) {
     st = mpx_console_decoder_status(s);
+    if (st != MPX_OK) {
+      /* The stream opened, and nobody else knows of it yet. */
+      (void)media->close(media->ctx);
+    }
   }
   printf("MPX_MEDIA open=%d key=%s kbps=%u\n", (int)st, live ? "live" : key,
          (unsigned)quality.kbps);
