@@ -598,7 +598,8 @@ export function SoloPlayer(props: {
   readonly server: VerifiedServer;
   readonly planned: Planned;
   readonly onClose: () => void;
-  readonly onPlayNext: (item: MediaItem) => void;
+  /** Resolves to why the item could not start; `leaving` runs right before it replaces this one. */
+  readonly onPlayNext: (item: MediaItem, leaving: () => void) => Promise<string | undefined>;
   /** After the final `stopped` report lands, so Continue Watching reflects this session. */
   readonly onProgressSaved: () => void;
 }) {
@@ -653,9 +654,12 @@ export function SoloPlayer(props: {
     };
   }, [client, server, opened]);
 
-  function leave(then: () => void) {
-    void progress.stop().then(props.onProgressSaved);
-    then();
+  const finish = () => void progress.stop().then(props.onProgressSaved);
+
+  async function playNext(following: MediaItem) {
+    const failure = await props.onPlayNext(following, finish);
+    if (failure !== undefined)
+      setNotice(`Could not start ${following.title}: ${failure} Choose Play Now to try again.`);
   }
 
   const credits = Markers.of(item).find((m) => m.kind === "credits");
@@ -666,7 +670,7 @@ export function SoloPlayer(props: {
         ...(next.grandparentTitle ? { detail: next.grandparentTitle } : {}),
         ...(credits ? { fromMs: credits.startMs } : {}),
         ...(autoPlay ? { autoplaySeconds: UpNext.autoplaySeconds } : {}),
-        onPlay: () => leave(() => props.onPlayNext(next)),
+        onPlay: () => void playNext(next),
       }
     : undefined;
 
@@ -702,7 +706,10 @@ export function SoloPlayer(props: {
       onStreamLost={settings.reopen}
       onSeek={() => {}}
       onPlayPause={() => {}}
-      onClose={() => leave(props.onClose)}
+      onClose={() => {
+        finish();
+        props.onClose();
+      }}
     >
       <OverPicture>
         <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />

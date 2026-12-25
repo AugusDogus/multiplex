@@ -547,6 +547,8 @@ export function Transport(props: TransportProps) {
       const left = autoplaySeconds - Math.floor((Date.now() - startedAt) / 1000);
       if (left > 0) return setCountdown(left);
       clearInterval(timer);
+      // The card stays up without a count while the next item loads, or if it cannot start.
+      setCountdown(null);
       playNext.current?.();
     }, Player.countdownTickMs);
     return () => clearInterval(timer);

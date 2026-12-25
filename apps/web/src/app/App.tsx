@@ -973,18 +973,27 @@ export function App() {
     return result;
   }
 
-  async function playItem(item: MediaItem, mode: "push" | "replace") {
+  /**
+   * Resolves to why the item could not start, if it could not. `leaving` runs only once it can,
+   * right before the page changes.
+   */
+  async function playItem(item: MediaItem, mode: "push" | "replace", leaving = () => {}) {
     remember(item);
     const seq = ++navSeq.current;
     setStatus(`Starting ${item.title}`);
     const result = await runResult(prepare(client, catalog.server, item));
-    if (seq !== navSeq.current) return;
+    if (seq !== navSeq.current) return undefined;
     setStatus(null);
-    if (Result.isFailure(result)) return setNotice(describe(result.failure));
+    if (Result.isFailure(result)) return describe(result.failure);
+    leaving();
     go(view, { kind: "Playing", planned: result.success }, mode);
+    return undefined;
   }
 
-  const play = (item: MediaItem) => playItem(item, "push");
+  async function play(item: MediaItem) {
+    const failure = await playItem(item, "push");
+    if (failure !== undefined) setNotice(failure);
+  }
 
   async function tune(channel: Channel) {
     const seq = ++navSeq.current;
@@ -1782,7 +1791,7 @@ export function App() {
               server={catalog.server}
               planned={stage.planned}
               onClose={() => back()}
-              onPlayNext={(item) => playItem(item, "replace")}
+              onPlayNext={(item, leaving) => playItem(item, "replace", leaving)}
               onProgressSaved={refresh}
             />
           ) : null}

@@ -606,7 +606,7 @@ const screens: readonly Screen[] = [
         server={server}
         planned={await planned(movie("m1"))}
         onClose={noop}
-        onPlayNext={noop}
+        onPlayNext={() => Promise.resolve(undefined)}
         onProgressSaved={noop}
       />
     ),
@@ -620,7 +620,7 @@ const screens: readonly Screen[] = [
         server={server}
         planned={await planned(photo)}
         onClose={noop}
-        onPlayNext={noop}
+        onPlayNext={() => Promise.resolve(undefined)}
         onProgressSaved={noop}
       />
     ),
