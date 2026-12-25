@@ -264,8 +264,11 @@ public struct DirectPlaySubtitleFallback: Sendable, Equatable {
             && quality == .original
             && !forceHLSAudioRemux
 
+        // Nothing burns this one in, so the running transcode was started without it.
+        let isMissingFromTranscode = hasActiveTranscodeSession
+
         if stream.isImageSubtitle {
-            if isDirectPlayOriginal, canTriggerBurnFallback,
+            if isDirectPlayOriginal || isMissingFromTranscode, canTriggerBurnFallback,
                attemptedBurnFallbackIDs.insert(stream.id).inserted {
                 return .triggerBurnFallback(subtitleID: stream.id)
             }
@@ -283,11 +286,10 @@ public struct DirectPlaySubtitleFallback: Sendable, Equatable {
                 : .selectNativeSubtitle(trackID: matched.id)
         }
 
-        if isDirectPlayOriginal {
-            unmatchedEmbeddedSubtitleIDs.insert(stream.id)
-            if canTriggerBurnFallback, attemptedBurnFallbackIDs.insert(stream.id).inserted {
-                return .triggerBurnFallback(subtitleID: stream.id)
-            }
+        if isDirectPlayOriginal { unmatchedEmbeddedSubtitleIDs.insert(stream.id) }
+        if isDirectPlayOriginal || isMissingFromTranscode, canTriggerBurnFallback,
+           attemptedBurnFallbackIDs.insert(stream.id).inserted {
+            return .triggerBurnFallback(subtitleID: stream.id)
         }
 
         return .none

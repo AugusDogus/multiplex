@@ -41,4 +41,30 @@ struct PlaybackRulesTests {
         session.reset()
         #expect(session.quality == .p720)
     }
+
+    /// A season list names no streams, so an MKV started from one is converted without subtitles
+    /// before the full item says which are on.
+    @Test(arguments: ["srt", "pgs"]) @MainActor func aSubtitleFoundAfterATranscodeStartedIsBurnedIn(codec: String) throws {
+        let row = try Fixtures.makeTestItem(container: "mkv")
+        let full = try Fixtures.makeTestItem(container: "mkv", streams: [
+            ["id": 2, "streamType": 2, "codec": "aac", "selected": true],
+            ["id": 3, "streamType": 3, "codec": codec, "languageCode": "eng", "selected": true],
+        ])
+        let session = PlayerTrackSession()
+        session.resetForItem(row, hasActiveTranscodeSession: true)
+        #expect(session.syncMetadataStreamsIfUnchanged(from: full, expectedGeneration: session.generation))
+        #expect(session.selectedSubtitleID == 3)
+        func evaluate() -> DirectPlaySubtitleAction {
+            session.evaluateSubtitleTracks(
+                plexSubtitleStreams: full.subtitleStreams,
+                nativeSubtitleTracks: [],
+                selectedNativeSubtitleIDs: [],
+                hasActiveTranscodeSession: true,
+                canTriggerBurnFallback: true
+            )
+        }
+        #expect(evaluate() == .triggerBurnFallback(subtitleID: 3))
+        // Once is enough: a server that cannot burn it in is not asked again and again.
+        #expect(evaluate() == .none)
+    }
 }
