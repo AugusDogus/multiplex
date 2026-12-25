@@ -1,4 +1,4 @@
-import { Effect, Option, Result } from "effect";
+import { Effect, Fiber, Option, Result } from "effect";
 import { Command, Copy, Play, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -132,14 +132,25 @@ function makeClient(endpoints: Endpoints) {
 const endpointsOf = (saved: SavedSession) =>
   saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
 
+/** What the account keeps on plex.tv, whichever server it browses: its pins and watchlist. */
+const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
+  Effect.all(
+    [
+      Effect.result(client.getPinnedSources(session)),
+      client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
+    ],
+    { concurrency: 2 },
+  );
+
 /**
  * Libraries are required; Live TV, Continue Watching and the account's synced pins are
  * optional, so a server or plex.tv hiccup there never blocks browsing.
  */
 function loadCatalog(
   client: WebClient,
-  session: Session,
   server: VerifiedServer,
+  /** {@link loadAccount}, perhaps already under way. */
+  account: ReturnType<typeof loadAccount>,
   /** Pins are account-wide, so what is already shown outlives a failed re-read. */
   knownPins: readonly PinnedSource[] = [],
 ) {
@@ -148,13 +159,12 @@ function loadCatalog(
       client.libraries(server),
       Effect.result(client.channels(server)),
       Effect.result(client.continueWatching(server)),
-      Effect.result(client.getPinnedSources(session)),
-      client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
       Effect.result(client.homeHubs(server)),
+      account,
     ],
-    { concurrency: 6 },
+    { concurrency: 5 },
   ).pipe(
-    Effect.map(([libraries, channels, resume, pins, wl, hubs]) => {
+    Effect.map(([libraries, channels, resume, hubs, [pins, wl]]) => {
       const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
       const catalog: Catalog = {
         server,
@@ -191,7 +201,7 @@ const unavailable = (error: { readonly message: string }): LoadFailure => ({
 });
 
 function load(client: WebClient, token: string) {
-  return client.signIn(token).pipe(
+  const account = client.signIn(token).pipe(
     // Only plex.tv refusing the token itself (401) means the saved sign-in is dead.
     Effect.catchTag("HttpStatusError", (error) =>
       Effect.fail<LoadFailure>({
@@ -203,16 +213,26 @@ function load(client: WebClient, token: string) {
       NetworkError: (e) => Effect.fail(unavailable(e)),
       DecodeError: (e) => Effect.fail(unavailable(e)),
     }),
-    Effect.flatMap((session) =>
-      Effect.gen(function* () {
-        const { server, servers } = yield* client.openServer(session, Storage.server());
-        const everyServer = Effect.runPromise(servers);
-        const { catalog, notice } = yield* loadCatalog(client, session, server);
-        // Usually all have answered by now; an offline one is not worth waiting for.
-        const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
-        const ready: Ready = { client, session, servers: answered, catalog };
-        return { ready, notice, everyServer };
-      }).pipe(Effect.mapError(unavailable)),
+  );
+  const library = Effect.gen(function* () {
+    const saved = yield* Effect.forkChild(loadAccount(client, { token }));
+    const { server, servers } = yield* client.openServer({ token }, Storage.server());
+    const everyServer = Effect.runPromise(servers);
+    const { catalog, notice } = yield* loadCatalog(client, server, Fiber.join(saved));
+    // Usually all have answered by now; an offline one is not worth waiting for.
+    const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
+    return { catalog, notice, answered, everyServer };
+  }).pipe(Effect.mapError(unavailable));
+  // Both only need the token, so neither waits for the other. A failed library is held back until
+  // the account has answered, which alone says whether the sign-in is dead.
+  return Effect.all([account, Effect.result(library)], { concurrency: 2 }).pipe(
+    Effect.flatMap(([session, opened]) =>
+      Effect.fromResult(opened).pipe(
+        Effect.map(({ catalog, notice, answered, everyServer }) => {
+          const ready: Ready = { client, session, servers: answered, catalog };
+          return { ready, notice, everyServer };
+        }),
+      ),
     ),
   );
 }
@@ -1262,7 +1282,9 @@ export function App() {
     const pinEdit = pinEdits.current;
     const label = `Opening ${server.name}`;
     setStatus(label);
-    const result = await runResult(loadCatalog(client, session, server, catalog.pinned));
+    const result = await runResult(
+      loadCatalog(client, server, loadAccount(client, session), catalog.pinned),
+    );
     if (readyRef.current?.session.token !== token) return;
     setStatus((now) => (now === label ? null : now));
     // Opening anything else meanwhile, such as a library on a third server, wins.
