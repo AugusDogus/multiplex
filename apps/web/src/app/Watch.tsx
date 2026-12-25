@@ -115,7 +115,7 @@ export function prepare(client: WebClient, server: VerifiedServer, item: MediaIt
     ? client.details(server, item.ratingKey)
     : Effect.succeed(item);
   // While the server plans, rather than after.
-  return Effect.sync(() => preloadEngine(item)).pipe(
+  return Effect.sync(() => preloadEngine(item.type)).pipe(
     Effect.andThen(full),
     Effect.flatMap((loaded) => {
       const prefs = initialPrefs(loaded);

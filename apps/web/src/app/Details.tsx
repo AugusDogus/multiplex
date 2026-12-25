@@ -127,7 +127,7 @@ export function Details(
   const { onLoaded } = props;
   useEffect(() => onLoaded?.(item), [onLoaded, item]);
   // Play is the likely next step.
-  useEffect(() => preloadEngine(props.item), [props.item]);
+  useEffect(() => preloadEngine(props.item.type), [props.item.type]);
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:pt-4 lg:gap-8 lg:pb-8">
