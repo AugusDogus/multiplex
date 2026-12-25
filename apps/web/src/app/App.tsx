@@ -1146,12 +1146,13 @@ export function App() {
     const sync = await runResult(
       client.syncplay(session, room, { localPositionMs: () => probe.current() }),
     );
-    if (Result.isFailure(sync)) {
-      setNotice(describe(sync.failure));
+    if (seq !== navSeq.current) {
+      if (Result.isSuccess(sync)) sync.success.close();
       return false;
     }
-    if (seq !== navSeq.current) {
-      sync.success.close();
+    if (Result.isFailure(sync)) {
+      setStatus(null);
+      setNotice(describe(sync.failure));
       return false;
     }
     go(view, { kind: "Together", joined: { room, sync: sync.success, item, probe, server } }, mode);
