@@ -43,7 +43,7 @@ sealed interface PlaybackStatus {
     ) : PlaybackStatus {
         /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
         fun positionAt(nowMs: Long): Long =
-            if (paused || buffering) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()
+            if (paused || buffering || error != null) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()
 
         /** Where [skip] lands from the playhead at [nowMs]; null for live or unknown-length streams, which cannot skip. */
         fun skipTarget(skip: Skip, nowMs: Long): Long? =

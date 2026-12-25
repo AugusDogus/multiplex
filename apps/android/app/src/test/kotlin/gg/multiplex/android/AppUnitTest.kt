@@ -159,6 +159,7 @@ class AppUnitTest {
         assertEquals(10_250L, status.positionAt(1_250))
         assertEquals(10_000L, status.copy(paused = true).positionAt(1_250))
         assertEquals(10_000L, status.copy(buffering = true).positionAt(1_250))
+        assertEquals("stopped by an error", 10_000L, status.copy(error = "Playback stopped").positionAt(1_250))
     }
 
     private fun option(type: TrackType, index: Int, label: String, selected: Boolean = false) =

@@ -1219,7 +1219,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun progressSample(): ProgressSample? {
         val active = engine.status.value as? PlaybackStatus.Active ?: return null
         if (active.nowPlaying.live) return null
-        val state = if (active.paused) TimelineState.Paused else TimelineState.Playing
+        val state = if (active.paused || active.error != null) TimelineState.Paused else TimelineState.Playing
         val now = SystemClock.elapsedRealtime()
         return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now)
     }
