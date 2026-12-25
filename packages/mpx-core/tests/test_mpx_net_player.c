@@ -820,6 +820,7 @@ static void test_two_pending_stops(void) {
 typedef struct RealServer {
   unsigned starts, stubs, playlists;
   uint64_t from_ms;
+  bool dropped; /* The transcode is gone until the next start. */
 } RealServer;
 
 static MpxStatus real_request(void *ctx, const char *method, const char *url,
@@ -834,6 +835,13 @@ static MpxStatus real_request(void *ctx, const char *method, const char *url,
   RealServer *real = ctx;
   size_t n = 0;
   *resp = (MpxHttpResponse){.status_code = 200};
+  if (strstr(url, "/start.m3u8?"))
+    real->dropped = false;
+  if (real->dropped &&
+      (strstr(url, "/index.m3u8") || strstr(url, ".ts"))) {
+    resp->status_code = 404;
+    return MPX_OK;
+  }
   if (strstr(url, "/start.m3u8?")) {
     const char *offset = strstr(url, "&offset=");
     ++real->starts;
@@ -906,6 +914,58 @@ static void test_real_resume(void) {
   OK(media.seek_ms(&player, 0));
   assert(real.starts == 4 && !real.from_ms && !strstr(player.url, "&offset=") &&
          player.position_ms == 0);
+  OK(media.close(&player));
+}
+
+/* PMS drops a transcode that was paused long enough. */
+static void test_dropped_transcode(void) {
+  RealServer real = {0};
+  MpxNetHal net = {.ctx = &real, .http_request = real_request};
+  static MpxMediaPlayer player;
+  static MpxPlayerBuffer work;
+  MpxMediaHal media;
+  Counts counts = {0};
+  OK(mpx_player_init(&player, net, NULL, work.net_buf, sizeof(work.net_buf),
+                     &media));
+  player.on_seek = reset_decoder;
+  player.on_seek_ctx = &counts;
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE,
+                       "https://pms/video/:/transcode/universal/start.m3u8?"
+                       "waitForSegments=1&session=s&X-Plex-Token=t",
+                       0));
+  OK(media.play(&player));
+  OK(mpx_player_step(&player, 1000));
+  OK(media.pause(&player));
+  real.dropped = true;
+  OK(media.play(&player));
+  OK(mpx_player_step(&player, 1500));
+  assert(real.starts == 2 && real.from_ms == 2000 && !real.stubs &&
+         player.position_ms == 2500 && player.segment_start_ms == 2000 &&
+         player.state == MPX_PLAYER_PLAYING);
+  assert(counts.seeks == 1 && counts.target == 2000);
+
+  /* One that is dropped again right away has another problem. */
+  real.dropped = true;
+  assert(mpx_player_step(&player, 2000) == MPX_ERR_NOT_FOUND);
+  assert(real.starts == 2);
+  real.dropped = false;
+  for (int i = 0; i < 20; ++i)
+    OK(mpx_player_step(&player, 2000));
+  real.dropped = true;
+  OK(mpx_player_step(&player, 2000));
+  assert(real.starts == 3);
+  OK(media.close(&player));
+
+  /* Live segments that have scrolled away are gone for good. */
+  real = (RealServer){0};
+  OK(media.open_stream(&player, MPX_MEDIA_LIVE_TV,
+                       "https://pms/video/:/transcode/universal/start.m3u8?"
+                       "waitForSegments=1&session=l&X-Plex-Token=t",
+                       0));
+  OK(media.play(&player));
+  real.dropped = true;
+  assert(mpx_player_step(&player, 2500) == MPX_ERR_NOT_FOUND);
+  assert(real.starts == 1);
   OK(media.close(&player));
 }
 
@@ -2299,6 +2359,7 @@ int main(int argc, char **argv) {
   test_pending_stop_and_catchup();
   test_two_pending_stops();
   test_real_resume();
+  test_dropped_transcode();
   test_live_sync();
   test_live_ticks();
   test_liveness();

@@ -63,6 +63,7 @@ typedef struct MpxMediaPlayer {
   uint64_t segment_start_ms, segment_end_ms, origin_ms, transcode_from_ms;
   int32_t rate_milli;
   uint32_t fraction;
+  uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool has_net_buf, full_window;
   uint8_t *net_buf;
   size_t net_buf_cap, media_len, wav_frames;

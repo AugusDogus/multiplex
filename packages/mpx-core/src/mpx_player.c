@@ -59,6 +59,7 @@ static MpxStatus transcode_headers(const char *source, const char *url,
 }
 
 typedef enum BodyKind { PLAYLIST, DIRECT, TRANSPORT_STREAM } BodyKind;
+enum { REOPEN_MS = 30000 };
 typedef struct MediaSink {
   MpxMediaPlayer *player;
   BodyKind kind;
@@ -120,6 +121,8 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
     return MPX_ERR_UNAUTHORIZED;
   if (st != MPX_OK)
     return st;
+  if (response.status_code == 404 || response.status_code == 410)
+    return MPX_ERR_NOT_FOUND;
   if (response.status_code != 200 && response.status_code != 206)
     return MPX_ERR_PROTOCOL;
   if (sink.received != response.body_len)
@@ -429,6 +432,7 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   p->audio_frames_decoded = p->video_frames_decoded = 0;
   p->origin_ms = p->position_ms = p->segment_end_ms = start;
   p->transcode_from_ms = start;
+  p->since_reopen_ms = REOPEN_MS;
   mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
   mpx_hls_ring_init(&p->hls);
   p->hls.resume_ms = start;
@@ -499,6 +503,20 @@ static MpxStatus restart(MpxMediaPlayer *p, uint64_t target) {
                                             ? target
                                             : p->segment_end_ms)
                       : st;
+}
+
+/* PMS drops a transcode that was left paused, and its next segment is gone.
+ * Start it again there, but a title that loses it again within REOPEN_MS of
+ * playing has another problem. Old live segments are meant to disappear. */
+static MpxStatus reopen_dropped(MpxMediaPlayer *p) {
+  if (!p->stop_url[0] || p->kind == MPX_MEDIA_LIVE_TV ||
+      p->since_reopen_ms < REOPEN_MS)
+    return MPX_ERR_NOT_FOUND;
+  p->since_reopen_ms = 0;
+  if (p->on_seek)
+    p->on_seek(p->on_seek_ctx, p->position_ms);
+  drop_partial_packets(p);
+  return restart(p, p->position_ms);
 }
 
 /* Plays on within what this transcode has made or is about to. */
@@ -624,6 +642,8 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     return MPX_ERR_INVALID_ARG;
   if (p->state != MPX_PLAYER_PLAYING)
     return MPX_OK;
+  if (p->since_reopen_ms < REOPEN_MS)
+    p->since_reopen_ms += delta;
   uint64_t scaled = (uint64_t)delta * (unsigned)p->rate_milli + p->fraction;
   if (UINT64_MAX - p->position_ms < scaled / 1000)
     return MPX_ERR_CAPACITY;
@@ -643,6 +663,8 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
       return st;
     p->position_ms = p->segment_end_ms;
     st = next_segment(p, p->segment_end_ms);
+    if (st == MPX_ERR_NOT_FOUND)
+      st = reopen_dropped(p);
     if (st != MPX_OK || p->state == MPX_PLAYER_ENDED)
       return st;
   }
