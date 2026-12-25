@@ -812,6 +812,15 @@ uint32_t mpx_utf8_next(const char **p, const char *end) {
     return (((uint32_t)(b0 & 0x0Fu)) << 12) |
            (((uint32_t)(b1 & 0x3Fu)) << 6) | (uint32_t)(b2 & 0x3Fu);
   }
+  if ((b0 & 0xF8u) == 0xF0u && (*p + 2) < end) {
+    unsigned char b1 = (unsigned char)(*p)[0];
+    unsigned char b2 = (unsigned char)(*p)[1];
+    unsigned char b3 = (unsigned char)(*p)[2];
+    (*p) += 3;
+    return (((uint32_t)(b0 & 0x07u)) << 18) |
+           (((uint32_t)(b1 & 0x3Fu)) << 12) |
+           (((uint32_t)(b2 & 0x3Fu)) << 6) | (uint32_t)(b3 & 0x3Fu);
+  }
   return (uint32_t)'?';
 }
 

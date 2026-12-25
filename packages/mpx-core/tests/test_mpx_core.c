@@ -1105,6 +1105,20 @@ static void run_hls_tests(void) {
 }
 
 static void run_atlas_tests(void) {
+  {
+    /* An emoji is one character the font does not have, not four. */
+    static const char text[] = "\xF0\x9F\x8E\x84x";
+    const char *p = text, *end = text + sizeof(text) - 1u;
+    uint32_t tree = mpx_utf8_next(&p, end), x = mpx_utf8_next(&p, end);
+    EXPECT(tree == 0x1F384u && x == 'x' && p == end,
+           "decode an emoji (U+%04" PRIX32 ", then U+%04" PRIX32 ")", tree, x);
+    EXPECT(mpx_font_measure_text_px(text, 4u, 20u, 0u) ==
+               mpx_font_measure_text_px("?", 1u, 20u, 0u),
+           "an emoji takes one place");
+    p = text;
+    EXPECT(mpx_utf8_next(&p, text + 3) == '?' && p <= text + 3,
+           "a cut character stays inside the text");
+  }
   const uint8_t hd[] = {20, 23, 26, 28, 39, 43, 65};
   for (unsigned px = 0; px <= UINT8_MAX; ++px) {
     EXPECT(!mpx_font_atlas_select((uint8_t)px, 0u, NULL)->deflicker_480i,
