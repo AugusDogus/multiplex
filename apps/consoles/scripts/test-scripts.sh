@@ -135,6 +135,22 @@ for path in mcpx.bin bios.bin hdd.qcow2; do
   grep -q "/dumps/$path" "$CALLS" || fail "xemu is not told about $path"
 done
 
+# ---- Deploy ----
+
+# Answers like curl does when the server refuses a sign-in.
+cat > "$TMP/bin/curl" <<'STUB'
+#!/usr/bin/env sh
+case " $* " in
+*' --fail'*) exit 22 ;;
+esac
+STUB
+chmod +x "$TMP/bin/curl"
+if PATH="$TMP/bin:$PATH" XBOX_IP=192.0.2.1 XBOX_USER=u XBOX_PASS=p \
+  sh "$CONSOLES/xbox-one/scripts/deploy-xbox-device-portal.sh" "$TMP/app" \
+  > "$TMP/deploy.out" 2>&1; then
+  fail "a refused Xbox One upload is reported as uploaded"
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures console script check(s) failed" >&2
   exit 1
