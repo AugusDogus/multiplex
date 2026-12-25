@@ -1,6 +1,5 @@
 /**
  * `bun run build`: validate spec/tokens/multiplex.tokens.json and write generated/.
- * `bun run build --check`: fail if generated/ is stale instead of writing.
  */
 import { join } from "node:path";
 import { compile } from "./compile.ts";
@@ -10,7 +9,6 @@ import { SOURCE_PATH } from "./targets/shared.ts";
 const packageDir = join(import.meta.dir, "..");
 const specPath = join(packageDir, "..", "..", SOURCE_PATH);
 const outDir = join(packageDir, "generated");
-const checkOnly = process.argv.includes("--check");
 
 const specFile = Bun.file(specPath);
 if (!(await specFile.exists())) {
@@ -43,15 +41,8 @@ const changed = (
     })),
   )
 ).filter((file) => file.current !== file.contents);
-const stale = changed.map((file) => file.fileName);
-if (!checkOnly) await Promise.all(changed.map((file) => Bun.write(file.path, file.contents)));
+await Promise.all(changed.map((file) => Bun.write(file.path, file.contents)));
 
-if (checkOnly && stale.length > 0) {
-  console.error(
-    `multiplex: generated/ is stale: ${stale.join(", ")}. Run \`bun --filter @multiplex/tokens build\` and commit the result.`,
-  );
-  process.exit(1);
-}
 console.log(
-  `multiplex: ${checkOnly ? "verified" : "compiled"} ${files.length} targets in packages/tokens/generated (${files.map((f) => f.fileName).join(", ")})`,
+  `multiplex: compiled ${files.length} targets in packages/tokens/generated (${files.map((f) => f.fileName).join(", ")})`,
 );

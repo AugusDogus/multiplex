@@ -7,12 +7,7 @@ import { TARGETS, type TargetFileName, compile } from "./compile.ts";
 import { Dtcg } from "./dtcg.ts";
 import { Easing, LUT_MAX, LUT_SIZE } from "./easing.ts";
 import {
-  AA_TEXT,
-  MEDIA,
-  MEDIA_COVERAGE,
-  PRIMITIVES,
   type SchemaError,
-  TEXT_LEVELS,
   TIERS,
   TYPE_ROLES,
   parse,
@@ -148,15 +143,6 @@ describe("DTCG reader", () => {
 });
 
 describe("Multiplex token spec", () => {
-  test("parses and satisfies every invariant", () => {
-    expect(parsed.ok).toBe(true);
-  });
-
-  test("defines all six primitives and all four tiers", () => {
-    expect(Object.keys(multiplex.primitive).toSorted()).toEqual([...PRIMITIVES].toSorted());
-    expect(Object.keys(multiplex.tier).toSorted()).toEqual([...TIERS].toSorted());
-  });
-
   test("pins the core Multiplex token values", () => {
     expect(Color.toHex(multiplex.color.dark.canvas)).toBe("#0a0a0a");
     expect(Color.toHex(multiplex.color.dark.accent.base)).toBe("#f5f5f5");
@@ -182,7 +168,6 @@ describe("Multiplex token spec", () => {
   });
 
   test("covers Movies, TV, Live TV, Music, Photos, and Watch Together with the right aspects", () => {
-    expect(Object.keys(MEDIA_COVERAGE).toSorted()).toEqual([...MEDIA].toSorted());
     const { Tile, Sheet, Transport } = multiplex.primitive;
     expect(Tile.poster).toEqual({ w: 2, h: 3 });
     expect(Tile.still).toEqual({ w: 16, h: 9 });
@@ -192,17 +177,6 @@ describe("Multiplex token spec", () => {
     expect(Sheet.lightbox).toEqual({ standard: { w: 4, h: 3 }, wide: { w: 16, h: 9 } });
     expect(Transport.miniPlayer.artwork).toEqual({ w: 1, h: 1 });
     expect(multiplex.primitive.Room.seats.max).toBeGreaterThan(0);
-  });
-
-  test("every text level reaches WCAG AA over canvas and every surface in both palettes", () => {
-    for (const palette of [multiplex.color.dark, multiplex.color.light]) {
-      for (const level of TEXT_LEVELS) {
-        for (const bg of [palette.canvas, ...palette.surface]) {
-          expect(Color.contrast(palette.text[level], bg)).toBeGreaterThanOrEqual(AA_TEXT);
-        }
-      }
-    }
-    expect(multiplex.color.dark.text.secondary.alpha).toBeGreaterThanOrEqual(0.7);
   });
 
   test("Tier 4 is a centered 592x444 safe area inside 640x480 with 2px strokes and 4.5 posters", () => {

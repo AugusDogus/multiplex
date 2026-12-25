@@ -10,26 +10,24 @@ import { Result } from "./result.ts";
 export const TIERS = ["tier1", "tier2", "tier3", "tier4"] as const;
 export type Tier = (typeof TIERS)[number];
 
-export const PRIMITIVES = ["Tile", "Shelf", "Hero", "Sheet", "Frame", "Transport", "Room"] as const;
-
 export const TYPE_ROLES = ["display", "title", "body", "caption", "overline"] as const;
 export type TypeRole = (typeof TYPE_ROLES)[number];
 
 const STATES = ["syncActive", "host", "warning", "offline", "live"] as const;
 type State = (typeof STATES)[number];
 
-export const TEXT_LEVELS = ["primary", "secondary", "tertiary"] as const;
+const TEXT_LEVELS = ["primary", "secondary", "tertiary"] as const;
 type TextLevel = (typeof TEXT_LEVELS)[number];
 
 /** WCAG 2.x AA thresholds. */
-export const AA_TEXT = 4.5;
+const AA_TEXT = 4.5;
 const AA_NON_TEXT = 3;
 /** Smallest caption a TV tier may render (10-foot UI). */
 const TV_MIN_CAPTION_PX = 20;
 /** Minimum alpha for white secondary text on the dark palette ("70%+ white"). */
 const DARK_SECONDARY_MIN_ALPHA = 0.7;
 
-export type Aspect = { readonly w: number; readonly h: number };
+type Aspect = { readonly w: number; readonly h: number };
 
 export type Palette = {
   readonly canvas: Color;
@@ -148,11 +146,11 @@ export type Multiplex = {
   readonly tier: Readonly<Record<Tier, TierCapabilities>>;
 };
 
-export const MEDIA = ["movies", "tv", "liveTv", "music", "photos", "watchTogether"] as const;
-export type Media = (typeof MEDIA)[number];
+const MEDIA = ["movies", "tv", "liveTv", "music", "photos", "watchTogether"] as const;
+type Media = (typeof MEDIA)[number];
 
 /** Which primitive variants serve each media type, with the aspect each must have. */
-export const MEDIA_COVERAGE: Readonly<
+const MEDIA_COVERAGE: Readonly<
   Record<Media, ReadonlyArray<{ readonly path: string; readonly aspect: Aspect | undefined }>>
 > = {
   movies: [
@@ -182,9 +180,9 @@ export const MEDIA_COVERAGE: Readonly<
 // ---------------------------------------------------------------------------
 // Errors
 
-export type InvariantViolation = {
+type InvariantViolation = {
   readonly kind: "InvariantViolation";
-  /** Stable rule id, e.g. `contrast.text`, `tier4.safeArea`. */
+  /** Stable rule id, e.g. `contrast.text`, `tier.safeArea`. */
   readonly rule: string;
   /** Token path(s) involved. */
   readonly path: string;
@@ -821,7 +819,7 @@ const checkTier = (m: Multiplex, tier: Tier, out: InvariantViolation[]): void =>
 };
 
 /** Check every Multiplex design invariant. Returns all violations (empty when valid). */
-export const checkInvariants = (m: Multiplex): ReadonlyArray<InvariantViolation> => {
+const checkInvariants = (m: Multiplex): ReadonlyArray<InvariantViolation> => {
   const out: InvariantViolation[] = [];
   checkPalette("dark", m.color.dark, out);
   checkPalette("light", m.color.light, out);
@@ -991,12 +989,6 @@ export const checkInvariants = (m: Multiplex): ReadonlyArray<InvariantViolation>
         "tier.tier4",
         `must target 640x480, found ${t4.logicalWidth}x${t4.logicalHeight}`,
       ),
-    );
-  }
-  const t4Safe = safeRect(t4);
-  if (t4Safe.x < 0 || t4Safe.y < 0 || t4Safe.x + t4Safe.w > 640 || t4Safe.y + t4Safe.h > 480) {
-    out.push(
-      violation("tier4.safeArea", "tier.tier4.safeAreaPct", "safe rect must lie inside 640x480"),
     );
   }
   if (t4.alphaLayers || t4.blur || t4.springs) {

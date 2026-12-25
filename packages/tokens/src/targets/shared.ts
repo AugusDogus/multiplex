@@ -27,6 +27,11 @@ export const int = (n: number): string => {
 export const hex = (n: number, digits: number): string =>
   `0x${n.toString(16).toUpperCase().padStart(digits, "0")}`;
 
+export const chunk = <T>(xs: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> =>
+  Array.from({ length: Math.ceil(xs.length / size) }, (_, i) =>
+    xs.slice(i * size, i * size + size),
+  );
+
 /** Comma-separated double-quoted string literals (valid in Swift, Kotlin, and Rust). */
 export const quotedList = (xs: ReadonlyArray<string>): string =>
   xs.map((x) => JSON.stringify(x)).join(", ");

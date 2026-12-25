@@ -3,6 +3,7 @@ import { Easing, LUT_SIZE } from "../easing.ts";
 import { type Multiplex, TYPE_ROLES, type Tier, resolvedTextPx, safeRect } from "../schema.ts";
 import {
   GENERATED_NOTICE,
+  chunk,
   hex,
   int,
   paletteEntries,
@@ -17,11 +18,6 @@ const C_TIERS = ["tier2", "tier3", "tier4"] as const satisfies ReadonlyArray<Tie
 const q16 = (n: number): string => `UINT32_C(${Math.round(n * 65536)})`;
 
 const define = (name: string, value: string): string => `#define ${name.padEnd(44)} ${value}`;
-
-const chunk = <T>(xs: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> =>
-  Array.from({ length: Math.ceil(xs.length / size) }, (_, i) =>
-    xs.slice(i * size, i * size + size),
-  );
 
 const tierBlock = (m: Multiplex, tier: Tier): string => {
   const c = m.tier[tier];
