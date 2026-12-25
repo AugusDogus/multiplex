@@ -28,8 +28,11 @@ import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.tokens.MultiplexTier
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,6 +69,23 @@ class AppUnitTest {
         val engine = RecordingEngine()
         engine.apply(machine.step(SyncplayEvent.RemoteState(0, "peer", 6, false, 60_200)))
         assertEquals(1.015, engine.calls.single().removePrefix("rate:").toDouble(), 1e-9)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `leaving a room during a nudge returns the player to normal speed`() = runTest {
+        val engine = RecordingEngine()
+        val nudge = NudgeHold(backgroundScope, engine)
+        nudge.release()
+        assertEquals("no nudge, nothing to undo", emptyList<String>(), engine.calls)
+
+        val step = machine.step(SyncplayEvent.RemoteState(0, "peer", 6, false, 60_200))
+        engine.apply(step)
+        nudge.follow(step.action)
+        runCurrent()
+        nudge.release()
+        assertEquals("the nudge, then its end", 2, engine.calls.size)
+        assertEquals("rate:1.0", engine.calls.last())
     }
 
     @Test
