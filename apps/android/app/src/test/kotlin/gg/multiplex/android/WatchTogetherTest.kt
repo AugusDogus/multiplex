@@ -186,6 +186,33 @@ class WatchTogetherTest {
         assertEquals(listOf(notReady, ready, notReady, ready, ready), room.readyFrames)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `any dropped link is rejoined, at most once per half minute`() = runTest {
+        val room = Room()
+        var now = 0L
+        var rejoins = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            WatchTogether.rejoinDropped(room.session, { now }) { rejoins++ }
+        }
+        // 1001: the server restarts. 1006: Wi-Fi to mobile, a TCP reset or a missed ping. 4000: the watchdog.
+        listOf(1001, 1006, 4000).forEachIndexed { index, code ->
+            with(room) { connect() }
+            now += WatchTogether.REJOIN_SPACING_MS
+            room.listener.onClosed(code, "dropped")
+            assertEquals("close code $code", index + 1, rejoins)
+        }
+        with(room) { connect() }
+        now += WatchTogether.REJOIN_SPACING_MS - 1
+        room.listener.onClosed(1006, "dropped again")
+        assertEquals("a server that keeps closing is left to the Reconnect button", 3, rejoins)
+        now += WatchTogether.REJOIN_SPACING_MS
+        val connecting = async(start = CoroutineStart.UNDISPATCHED) { room.session.connect(timeoutMs = 5_000) }
+        room.listener.onClosed(1006, "refused")
+        assertTrue(connecting.await() is PlexResult.Err)
+        assertEquals("a connect that never opened answers for itself", 3, rejoins)
+    }
+
     @Test
     fun `home rooms shelf surfaces lobby or active rooms and hides when empty`() {
         val roomA = TogetherRoom("room-a", "Heat", sourceUri = SourceUri("machine-den", "/library/metadata/1").toString())

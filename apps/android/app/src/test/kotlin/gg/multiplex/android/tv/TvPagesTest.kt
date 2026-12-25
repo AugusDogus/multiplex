@@ -297,6 +297,7 @@ class TvPagesTest {
         assertEquals(listOf("Open Player", "Invite", "Leave"), lobbyActions(RoomStart.WaitingForHost, playing = false, hasVideo = true))
         assertEquals(listOf("Join", "Invite", "Leave"), lobbyActions(RoomStart.WaitingForHost, playing = true, hasVideo = true))
         assertEquals(listOf("Invite", "Leave"), lobbyActions(RoomStart.Ready, playing = false, hasVideo = false))
+        assertEquals(listOf("Reconnect", "Invite", "Leave"), lobbyActions(RoomStart.Reconnect, playing = false, hasVideo = false))
     }
 
     @Test

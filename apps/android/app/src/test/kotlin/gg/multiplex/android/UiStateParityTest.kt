@@ -120,7 +120,7 @@ class UiStateParityTest {
         link = link,
     )
 
-    private fun lobbyHints(): List<String> = listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost).flatMap { start ->
+    private fun lobbyHints(): List<String> = listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost, RoomStart.Reconnect).flatMap { start ->
         listOf(true, false).flatMap { a -> listOf(true, false).flatMap { b -> listOf(true, false).map { c -> WatchTogether.lobbyHint(start, alone = a, everyoneHere = b, playing = c) } } }
     }
 
@@ -267,6 +267,7 @@ class UiStateParityTest {
         assertEquals("Getting the stream ready.", hint(RoomStart.WaitingForReady))
         assertEquals("Waiting for the host to start.", hint(RoomStart.WaitingForHost, here = false))
         assertEquals("Playing now. Join to catch up.", hint(RoomStart.WaitingForHost, playing = true))
+        assertEquals("Lost the connection to the room. Reconnect to sync again.", hint(RoomStart.Reconnect, alone = true))
     }
 
     @Test
@@ -295,6 +296,7 @@ class UiStateParityTest {
         assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to null), host))
         assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Connecting, host to true, "sam" to true), host))
         assertEquals(RoomStart.Ready, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), host))
+        listOf(host, null).forEach { assertEquals("a dropped link offers Reconnect to everyone", RoomStart.Reconnect, WatchTogether.start(snapshot(LinkState.Closed, host to true), it)) }
     }
 
     // player-solo vs player-room

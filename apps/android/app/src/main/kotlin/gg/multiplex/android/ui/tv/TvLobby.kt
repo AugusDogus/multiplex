@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,9 +47,10 @@ internal data class Seat(val participant: Participant, val ready: Boolean) {
     val line: String get() = if (participant.status == ParticipantStatus.InLobby) (if (ready) "Ready" else "Getting ready") else participant.status.label
 }
 
-/** The lobby's actions in order: Start is the host's, and only a room with a video can be opened. */
+/** The lobby's actions in order: a dropped room is rejoined first, Start is the host's, and only a room with a video can be opened. */
 internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean): List<String> = listOfNotNull(
     when {
+        start == RoomStart.Reconnect -> "Reconnect"
         !hasVideo -> null
         playing -> "Join"
         // Anyone may open the room's video while it waits, as from any other Plex app.
@@ -96,6 +98,7 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
                     when (action) {
                         "Invite" -> TvButton(spot, action, { nav.openPanel(TvPanel.Invite) }, icon = Icons.Default.PersonAdd)
                         "Leave" -> TvButton(spot, action, viewModel::leaveRoom, icon = Icons.AutoMirrored.Filled.Logout)
+                        "Reconnect" -> TvButton(spot, action, viewModel::reconnectRoom, icon = Icons.Default.Refresh)
                         "Start" -> TvButton(spot, action, viewModel::startRoom, icon = Icons.Default.PlayArrow, busy = start == RoomStart.WaitingForReady)
                         else -> TvButton(spot, action, openPlayer, icon = Icons.Default.PlayArrow)
                     }

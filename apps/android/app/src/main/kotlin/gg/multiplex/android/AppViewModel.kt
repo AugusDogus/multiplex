@@ -57,7 +57,7 @@ import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
 import gg.multiplex.core.playback.QueueKind
 import gg.multiplex.core.playback.Viewport
-import gg.multiplex.core.syncplay.LivenessWatchdog
+import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncPlayOptions
@@ -1617,6 +1617,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _together.value = inRoom
         roomJob = viewModelScope.launch {
             launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
+            launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
             session.events.collect { event ->
                 when (event) {
                     // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
@@ -1627,7 +1628,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is SyncPlayEvent.ProtocolError -> _notice.value = event.message
-                    is SyncPlayEvent.Closed -> if (event.code == LivenessWatchdog.HEARTBEAT_TIMEOUT_CODE) rejoin(inRoom, item)
                     else -> Unit
                 }
             }
@@ -1645,17 +1645,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** The lobby's Reconnect, for a link that dropped and did not come back by itself. */
+    fun reconnectRoom() {
+        val room = _together.value as? TogetherState.InRoom ?: return
+        if (room.session.state.value.link == LinkState.Closed) rejoin(room)
+    }
+
     /**
-     * The liveness watchdog dropped a silent socket and rolled back unacknowledged claims, so the
-     * room's replayed state is accepted on reconnect. One attempt; a failure is shown, not retried.
+     * The session rolled back unacknowledged claims when its link dropped, so the room's replayed
+     * state is accepted on reconnect. One attempt; a failure is shown, not retried.
      */
-    private fun rejoin(inRoom: TogetherState.InRoom, item: MediaItem?) {
+    private fun rejoin(inRoom: TogetherState.InRoom) {
         viewModelScope.launch {
             if (!isIn(inRoom)) return@launch
             _notice.value = "Lost the Watch Together connection. Reconnecting to the room."
             when (val connected = inRoom.session.connect()) {
                 is PlexResult.Err -> if (isIn(inRoom)) _notice.value = connected.error.message
-                is PlexResult.Ok -> if (item != null && isIn(inRoom)) applyRoomSnapshot(inRoom.session)
+                // Something else may be playing by now; only the room's video follows the room.
+                is PlexResult.Ok -> if (isIn(inRoom) && isPlayingRoomMedia(inRoom)) applyRoomSnapshot(inRoom.session)
             }
         }
     }
