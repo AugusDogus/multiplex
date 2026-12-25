@@ -125,7 +125,8 @@ public enum PlexAuth {
         return try await ctx.json(op, url: url, as: Pin.self)
     }
 
-    /// Polls until the PIN is linked, expires, or `timeout` passes.
+    /// Polls until the PIN is linked, expires, or `timeout` passes. One failed check must not cost
+    /// the viewer their code: approving it in Safari suspends the app with a request in flight.
     public static func waitForToken(
         _ ctx: PlexContext,
         pin: Pin,
@@ -135,20 +136,24 @@ public enum PlexAuth {
     ) async throws(PlexError) -> String {
         let deadline = clock.now.advanced(by: timeout)
         while true {
-            let current = try await checkPin(ctx, id: pin.id)
-            switch current.status(at: Date()) {
-            case let .claimed(token):
-                return token
-            case .expired:
-                throw .pinExpired(pinID: pin.id, code: pin.code)
-            case .pending where clock.now >= deadline:
-                throw .pinExpired(pinID: pin.id, code: pin.code)
-            case .pending:
-                do {
-                    try await clock.sleep(for: interval)
-                } catch {
-                    throw .cancelled(operation: "Wait for Plex PIN \(pin.code)")
+            do throws(PlexError) {
+                switch try await checkPin(ctx, id: pin.id).status(at: Date()) {
+                case let .claimed(token):
+                    return token
+                case .expired:
+                    throw .pinExpired(pinID: pin.id, code: pin.code)
+                case .pending where clock.now >= deadline:
+                    throw .pinExpired(pinID: pin.id, code: pin.code)
+                case .pending:
+                    break
                 }
+            } catch where error.isTransient && clock.now < deadline {
+                // Check again after the usual wait.
+            }
+            do {
+                try await clock.sleep(for: interval)
+            } catch {
+                throw .cancelled(operation: "Wait for Plex PIN \(pin.code)")
             }
         }
     }

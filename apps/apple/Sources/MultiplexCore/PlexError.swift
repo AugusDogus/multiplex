@@ -52,6 +52,15 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
     case tuneRefused(channel: String, server: String, reason: String?)
     case syncPlay(SyncPlayFailure)
 
+    /// The same request may succeed later: the connection failed, or the server had a problem.
+    var isTransient: Bool {
+        switch self {
+        case .transport: true
+        case let .httpStatus(_, _, status): status >= 500 || status == 429
+        default: false
+        }
+    }
+
     public var description: String {
         switch self {
         case let .invalidURL(operation, value):
