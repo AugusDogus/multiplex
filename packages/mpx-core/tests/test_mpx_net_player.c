@@ -821,6 +821,7 @@ typedef struct RealServer {
   unsigned starts, stubs, playlists;
   uint64_t from_ms;
   bool dropped; /* The transcode is gone until the next start. */
+  bool slow;    /* The next segment asked for takes too long. */
 } RealServer;
 
 static MpxStatus real_request(void *ctx, const char *method, const char *url,
@@ -837,6 +838,10 @@ static MpxStatus real_request(void *ctx, const char *method, const char *url,
   *resp = (MpxHttpResponse){.status_code = 200};
   if (strstr(url, "/start.m3u8?"))
     real->dropped = false;
+  if (real->slow && !real->dropped && strstr(url, ".ts")) {
+    real->slow = false;
+    return MPX_ERR_TIMEOUT;
+  }
   if (real->dropped &&
       (strstr(url, "/index.m3u8") || strstr(url, ".ts"))) {
     resp->status_code = 404;
@@ -954,6 +959,17 @@ static void test_dropped_transcode(void) {
   real.dropped = true;
   OK(mpx_player_step(&player, 2000));
   assert(real.starts == 3);
+
+  /* A new start may take longer than one request. Asking again goes on. */
+  for (int i = 0; i < 20; ++i)
+    OK(mpx_player_step(&player, 2000));
+  const uint64_t at = player.segment_end_ms;
+  real.dropped = real.slow = true;
+  assert(mpx_player_step(&player, 2000) == MPX_ERR_TIMEOUT);
+  assert(real.starts == 4 && player.position_ms == at);
+  OK(mpx_player_step(&player, 100));
+  assert(real.starts == 5 && real.from_ms == at && !real.stubs &&
+         player.position_ms == at + 100 && player.segment_start_ms == at);
   OK(media.close(&player));
 
   /* Live segments that have scrolled away are gone for good. */

@@ -93,6 +93,9 @@ enum {
   /* A server that starts by converting 4K takes a while to its first segment.
    * Back calls it off sooner. */
   MPX_CONSOLE_OPEN_TIMEOUT_MS = 20000,
+  /* A segment that is late: how often to ask, and when to stop asking. */
+  MPX_CONSOLE_STALL_RETRY_MS = 1000,
+  MPX_CONSOLE_STALL_MAX_MS = 30000,
   MPX_CONSOLE_WS_RETRY_MS = 5000,
   MPX_CONSOLE_STOP_RETRY_MS = 5000,
   MPX_CONSOLE_CA_PEM_MAX = 16384
@@ -143,8 +146,10 @@ typedef struct MpxConsoleAppState {
   char playing_key[96];
   uint64_t playing_dur_ms, next_timeline_ms, next_ws_retry_ms;
   uint64_t next_stop_retry_ms;
+  /* Playback waits for the server until stall_end_ms. 0 while it plays. */
+  uint64_t stall_end_ms, next_stall_retry_ms;
   bool timeline_paused;
-  bool opening; /* A title is on its way, and Back calls it off. */
+  bool opening; /* A picture is on its way, and Back calls it off. */
   /* Monotonic clock: origin, previous frame, app time and last frame time. */
   uint64_t clock_origin_us, last_frame_us, now_ms;
   uint32_t frame_time_us;
@@ -585,6 +590,7 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
     snprintf(s->playing_key, sizeof(s->playing_key), "%s", key);
     s->playing_dur_ms = 0u;
     s->next_timeline_ms = s->now_ms;
+    s->stall_end_ms = 0u;
   }
   return st;
 }
@@ -600,6 +606,39 @@ static inline void mpx_console_wait(MpxConsoleAppState *s, bool begin) {
   if (net->set_timeout != NULL) {
     net->set_timeout(net->ctx, begin ? MPX_CONSOLE_OPEN_TIMEOUT_MS : 0u);
   }
+}
+
+/* Plays on by step_ms. At the live edge there may be nothing new yet, and any
+ * segment can be late: hold the position and ask again for a while. */
+static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
+                                               uint32_t step_ms) {
+  const bool stalled = s->stall_end_ms != 0u;
+  if (stalled && s->now_ms < s->next_stall_retry_ms) {
+    return MPX_OK;
+  }
+  if (stalled) {
+    s->opening = s->app.screen == MPX_SCREEN_PLAYER;
+    mpx_console_wait(s, true);
+  }
+  MpxStatus st = s->hooks.step_media != NULL
+                     ? s->hooks.step_media(s->hooks.ctx, step_ms)
+                     : mpx_player_step(s->player, step_ms);
+  if (stalled) {
+    mpx_console_wait(s, false);
+    s->opening = false;
+  }
+  if (st != MPX_ERR_INCOMPLETE && st != MPX_ERR_TIMEOUT && st != MPX_ERR_IO) {
+    s->stall_end_ms = 0u;
+    return st;
+  }
+  if (!stalled) {
+    s->stall_end_ms = s->now_ms + MPX_CONSOLE_STALL_MAX_MS;
+  } else if (s->now_ms >= s->stall_end_ms) {
+    return st;
+  }
+  printf("MPX_MEDIA waiting=%d\n", (int)st);
+  s->next_stall_retry_ms = s->now_ms + MPX_CONSOLE_STALL_RETRY_MS;
+  return MPX_OK;
 }
 
 static inline void mpx_console_update_media(MpxConsoleAppState *s,
@@ -640,6 +679,7 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
     mpx_console_wait(s, true);
     st = media->seek_ms(media->ctx, app->player_pos_ms);
     mpx_console_wait(s, false);
+    s->stall_end_ms = 0u;
     if (st == MPX_OK) {
       st = mpx_console_decoder_status(s);
     }
@@ -665,15 +705,15 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
   }
   if (st == MPX_OK && (player->state == MPX_PLAYER_PLAYING ||
                        player->state == MPX_PLAYER_OPEN)) {
-    st = s->hooks.step_media != NULL
-             ? s->hooks.step_media(s->hooks.ctx, step_ms)
-             : mpx_player_step(player, step_ms);
+    st = mpx_console_step_media(s, step_ms);
+  } else {
+    s->stall_end_ms = 0u;
   }
   if (st == MPX_OK) {
     st = mpx_console_decoder_status(s);
   }
   if (st == MPX_OK && watching) {
-    app->player_waiting = false;
+    app->player_waiting = s->stall_end_ms != 0u;
     st = media->get_position_ms(media->ctx, &app->player_pos_ms);
   }
   if (st == MPX_OK && watching && !live) {
@@ -732,6 +772,7 @@ static inline MpxStatus mpx_console_apply_remote(MpxConsoleAppState *s,
   if (out.action == MPX_SYNC_ACTION_HARD_SEEK) {
     s->sync_hard_seeks++;
     st = media->seek_ms(media->ctx, out.position_ms);
+    s->stall_end_ms = 0u;
     if (st == MPX_OK) {
       st = mpx_console_decoder_status(s);
     }

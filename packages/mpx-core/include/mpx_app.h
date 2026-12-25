@@ -458,7 +458,7 @@ typedef struct MpxApp {
   MpxMediaKind player_kind;
   uint64_t player_pos_ms, player_dur_ms;
   bool player_paused, player_in_room, player_reopen;
-  bool player_waiting; /* For a picture: opening, or after a seek. */
+  bool player_waiting; /* For a picture: opening, after a seek, or late. */
   bool player_seek; /* player_pos_ms was changed by the viewer this tick. */
   /* Skips add up here and seek once, shortly after the last press. */
   bool scrubbing;

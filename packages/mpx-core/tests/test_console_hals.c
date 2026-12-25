@@ -1131,7 +1131,10 @@ static void verify_opening_can_be_called_off(void) {
 
 /* A server that plays: two-second segments of the test clip. */
 static struct {
-  unsigned stops;
+  unsigned segments; /* Listed so far. */
+  bool live;         /* More may follow. */
+  unsigned timeouts; /* How many segment requests time out from here on. */
+  unsigned playlists, stops;
 } plays;
 
 static MpxStatus plays_http(void *ctx, const char *method, const char *url,
@@ -1147,13 +1150,18 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
   *resp = (MpxHttpResponse){.status_code = 200u};
   if (strstr(url, "/stop?") != NULL) {
     ++plays.stops;
+  } else if (strstr(url, ".ts") != NULL && plays.timeouts > 0u) {
+    --plays.timeouts;
+    return MPX_ERR_TIMEOUT;
   } else if (strstr(url, "/start.m3u8?") != NULL) {
+    ++plays.playlists;
     n = (size_t)snprintf((char *)buf, cap,
                          "#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
-    for (unsigned i = 0u; i < 30u; ++i)
+    for (unsigned i = 0u; i < plays.segments; ++i)
       n +=
           (size_t)snprintf((char *)buf + n, cap - n, "#EXTINF:2,\n/%u.ts\n", i);
-    n += (size_t)snprintf((char *)buf + n, cap - n, "#EXT-X-ENDLIST\n");
+    if (!plays.live)
+      n += (size_t)snprintf((char *)buf + n, cap - n, "#EXT-X-ENDLIST\n");
   } else if (strstr(url, ".ts") != NULL) {
     memcpy(buf, g_ts_clip, n = sizeof(g_ts_clip));
   } else if (strstr(url, "/transcode/") == NULL &&
@@ -1175,7 +1183,8 @@ static void verify_refused_title_is_closed(void) {
   MpxPlatformHal hal = {.net = {.http_request = plays_http}};
   start_runner(&hal, &player);
   s->hooks.decoder_status = refuse_picture;
-  plays.stops = 0u;
+  memset(&plays, 0, sizeof(plays));
+  plays.segments = 30u;
   mpx_app_play(&s->app, &film, 0u);
   mpx_console_update_media(s, &hal.media, 16u);
   CHECK(player.segments_fetched == 1u, "the refused title did open");
@@ -1183,6 +1192,61 @@ static void verify_refused_title_is_closed(void) {
         "a title the decoder refuses goes back");
   CHECK(plays.stops == 1u && player.state == MPX_PLAYER_IDLE,
         "a title the decoder refuses is closed and its transcode stopped");
+}
+
+static void play_for(MpxPlatformHal *hal, uint32_t ms) {
+  MpxConsoleAppState *s = &mpx_console_state;
+  for (uint32_t at = 0u; at < ms; at += 50u) {
+    s->now_ms += 50u;
+    (void)mpx_app_tick(&s->app, NULL, s->now_ms);
+    mpx_console_update_media(s, &hal->media, 50u);
+  }
+}
+
+/* A tuner that has nothing new yet, or a segment that is slow, is a wait and
+ * not the end. */
+static void verify_playback_waits_for_the_server(void) {
+  static MpxMediaPlayer player;
+  MpxConsoleAppState *s = &mpx_console_state;
+  const MpxCatalogItem channel = {.type = MPX_ITEM_CHANNEL,
+                                  .kind = MPX_MEDIA_LIVE_TV,
+                                  .rating_key = "live",
+                                  .title = "News"};
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_runner(&hal, &player);
+  memset(&plays, 0, sizeof(plays));
+  plays.live = true;
+  plays.segments = 2u;
+  mpx_app_play(&s->app, &channel, 0u);
+  strcpy(s->app.stream_path, "/livetv/sessions/x");
+  play_for(&hal, 3000u);
+  CHECK(player.position_ms > 2500u && !s->app.player_waiting,
+        "the channel plays");
+  play_for(&hal, 5000u);
+  CHECK(s->app.screen == MPX_SCREEN_PLAYER &&
+            player.state == MPX_PLAYER_PLAYING && player.position_ms == 4000u &&
+            s->app.player_waiting,
+        "at the live edge the channel waits where it is");
+  CHECK(plays.playlists <= 7u, "the playlist is not asked for every frame");
+  plays.segments = 4u;
+  play_for(&hal, 2000u);
+  CHECK(player.position_ms > 4000u && !s->app.player_waiting,
+        "it plays on when the playlist grows");
+  play_for(&hal, 60000u);
+  CHECK(s->app.screen == MPX_SCREEN_HOME && plays.stops == 1u &&
+            s->app.message[0] != '\0',
+        "a channel that never comes back ends");
+
+  start_runner(&hal, &player);
+  memset(&plays, 0, sizeof(plays));
+  plays.segments = 30u;
+  mpx_app_play(&s->app, &film, 0u);
+  play_for(&hal, 1000u);
+  plays.timeouts = 2u;
+  play_for(&hal, 5000u);
+  CHECK(s->app.screen == MPX_SCREEN_PLAYER && plays.timeouts == 0u &&
+            player.position_ms > 3000u && !s->app.player_waiting,
+        "one slow segment does not end a title");
 }
 
 int main(void) {
@@ -1195,6 +1259,7 @@ int main(void) {
   signal(SIGPIPE, SIG_IGN);
   build_ts_clip();
   verify_refused_title_is_closed();
+  verify_playback_waits_for_the_server();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
                     "127.0.0.1 (socket/bind/listen/pthread_create). No HAL "

@@ -433,6 +433,7 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   p->origin_ms = p->position_ms = p->segment_end_ms = start;
   p->transcode_from_ms = start;
   p->since_reopen_ms = REOPEN_MS;
+  p->restarting = false;
   mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
   mpx_hls_ring_init(&p->hls);
   p->hls.resume_ms = start;
@@ -499,10 +500,11 @@ static MpxStatus restart(MpxMediaPlayer *p, uint64_t target) {
   mpx_hls_ring_init(&p->hls);
   p->hls.resume_ms = p->transcode_from_ms = target;
   MpxStatus st = playlist(p, true);
-  return st == MPX_OK ? next_segment(p, target > p->segment_end_ms
-                                            ? target
-                                            : p->segment_end_ms)
-                      : st;
+  if (st == MPX_OK)
+    st = next_segment(p,
+                      target > p->segment_end_ms ? target : p->segment_end_ms);
+  p->restarting = st != MPX_OK;
+  return st;
 }
 
 /* PMS drops a transcode that was left paused, and its next segment is gone.
@@ -546,6 +548,7 @@ static MpxStatus seek(void *v, uint64_t target) {
       p->on_seek(p->on_seek_ctx, target);
     /* Drop partial packets and PES data, retaining cumulative statistics. */
     drop_partial_packets(p);
+    p->restarting = false;
     const bool transcode = p->stop_url[0] != 0;
     const bool reachable = target >= p->origin_ms &&
                            target >= p->transcode_from_ms &&
@@ -644,6 +647,11 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     return MPX_OK;
   if (p->since_reopen_ms < REOPEN_MS)
     p->since_reopen_ms += delta;
+  if (p->restarting) {
+    MpxStatus st = restart(p, p->position_ms);
+    if (st != MPX_OK)
+      return st;
+  }
   uint64_t scaled = (uint64_t)delta * (unsigned)p->rate_milli + p->fraction;
   if (UINT64_MAX - p->position_ms < scaled / 1000)
     return MPX_ERR_CAPACITY;
