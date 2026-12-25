@@ -1,4 +1,4 @@
-import { Effect, Result, Schema as S } from "effect";
+import { Effect, Fiber, Option, Queue, Result, Schema as S } from "effect";
 import { Endpoints, type PlexContext } from "./config";
 import { type ConnectionAttempt, NoServerFound, ServerUnreachable } from "./errors";
 import { requestJson } from "./http";
@@ -48,6 +48,10 @@ function scheme(c: Connection) {
 }
 
 const rank = (c: Connection) => (scheme(c) === "https:" ? 0 : 3) + (c.relay ? 2 : c.local ? 0 : 1);
+/** Ranks below this are direct HTTPS. */
+const relayRank = 2;
+/** Refused candidates are settled without a request, so nothing ever waits on them. */
+const rankOf = (c: Candidate) => (c.kind === "Try" ? rank(c.connection) : Infinity);
 
 /**
  * Order connections https-first (local, remote, relay) and refuse plain HTTP unless the
@@ -82,6 +86,50 @@ export function candidates(resource: Resource, endpoints: Endpoints): readonly C
     });
 }
 
+type ProbeOutcome =
+  | { readonly ok: true; readonly server: VerifiedServer }
+  | { readonly ok: false; readonly attempt: ConnectionAttempt };
+
+/** How long a verified direct HTTPS connection waits for a better-ranked one still to answer. */
+const graceMs = 300;
+
+/**
+ * Probe every candidate at once and stop when the winner is known, so an address that never
+ * answers does not hold up one that did. The best verified candidate wins once nothing ranked
+ * above it is pending, or after {@link graceMs} if it is direct HTTPS; a relay (slow) or plain
+ * HTTP (insecure) one always waits. Leaving cancels the probes still running.
+ */
+const probeUntilWon = (
+  ordered: readonly Candidate[],
+  probe: (candidate: Candidate) => Effect.Effect<ProbeOutcome>,
+) =>
+  Effect.gen(function* () {
+    const answers = yield* Queue.unbounded<readonly [index: number, outcome: ProbeOutcome]>();
+    yield* Effect.forEach(
+      ordered,
+      (candidate, index) =>
+        probe(candidate).pipe(Effect.flatMap((outcome) => Queue.offer(answers, [index, outcome]))),
+      { concurrency: "unbounded", discard: true },
+    ).pipe(Effect.forkScoped);
+
+    const outcomes = ordered.map((): ProbeOutcome | undefined => undefined);
+    while (outcomes.includes(undefined)) {
+      const best = ordered.find((_, index) => outcomes[index]?.ok);
+      const settled =
+        best !== undefined &&
+        !ordered.some((c, index) => outcomes[index] === undefined && rankOf(c) < rankOf(best));
+      if (settled) break;
+      const next = Queue.take(answers).pipe(Effect.map(Option.some));
+      const answer = yield* best !== undefined && rankOf(best) < relayRank
+        ? next.pipe(Effect.timeoutOrElse({ duration: graceMs, orElse: () => Effect.succeedNone }))
+        : next;
+      if (Option.isNone(answer)) break;
+      const [index, outcome] = answer.value;
+      outcomes[index] = outcome;
+    }
+    return outcomes.filter((outcome) => outcome !== undefined);
+  }).pipe(Effect.scoped);
+
 function verify(ctx: PlexContext, resource: Resource, connection: Connection, token: string) {
   // Plex Media Server varies Access-Control-Allow-Origin on X-Plex-Token: unauthenticated
   // /identity returns "https://app.plex.tv" for non-localhost origins, while an authenticated
@@ -110,56 +158,49 @@ export const Discovery = {
     }).pipe(Effect.map((all) => all.filter((r) => r.provides.split(",").includes("server"))));
   },
 
-  /** Probe candidates concurrently and pick the highest-ranked one that verifies. */
+  /** Probe candidates concurrently and pick the winner, as {@link probeUntilWon} decides. */
   connect: (ctx: PlexContext, resource: Resource, token: string) =>
     Effect.gen(function* () {
-      type ProbeOutcome =
-        | { readonly ok: true; readonly server: VerifiedServer }
-        | { readonly ok: false; readonly attempt: ConnectionAttempt };
       const ordered = candidates(resource, ctx.endpoints);
-      const probed = yield* Effect.forEach(
-        ordered,
-        (candidate): Effect.Effect<ProbeOutcome> => {
-          if (candidate.kind === "Refused")
-            return Effect.succeed({
-              ok: false,
-              attempt: { uri: candidate.uri, outcome: candidate.outcome },
-            });
-          const { connection } = candidate;
-          return verify(ctx, resource, connection, token).pipe(
-            Effect.map((result): ProbeOutcome => {
-              if (Result.isFailure(result))
-                return {
-                  ok: false,
-                  attempt: {
-                    uri: connection.uri,
-                    outcome: `unreachable: ${result.failure.message}`,
-                  },
-                };
-              if (result.success !== resource.clientIdentifier)
-                return {
-                  ok: false,
-                  attempt: {
-                    uri: connection.uri,
-                    outcome: `machine ID mismatch: expected ${resource.clientIdentifier}, got ${result.success}`,
-                  },
-                };
+      const probed = yield* probeUntilWon(ordered, (candidate): Effect.Effect<ProbeOutcome> => {
+        if (candidate.kind === "Refused")
+          return Effect.succeed({
+            ok: false,
+            attempt: { uri: candidate.uri, outcome: candidate.outcome },
+          });
+        const { connection } = candidate;
+        return verify(ctx, resource, connection, token).pipe(
+          Effect.map((result): ProbeOutcome => {
+            if (Result.isFailure(result))
               return {
-                ok: true,
-                server: {
-                  name: resource.name,
-                  machineIdentifier: resource.clientIdentifier,
-                  uri: new URL(connection.uri).origin,
-                  accessToken: resource.accessToken ?? token,
-                  local: connection.local,
-                  relay: connection.relay,
+                ok: false,
+                attempt: {
+                  uri: connection.uri,
+                  outcome: `unreachable: ${result.failure.message}`,
                 },
               };
-            }),
-          );
-        },
-        { concurrency: "unbounded" },
-      );
+            if (result.success !== resource.clientIdentifier)
+              return {
+                ok: false,
+                attempt: {
+                  uri: connection.uri,
+                  outcome: `machine ID mismatch: expected ${resource.clientIdentifier}, got ${result.success}`,
+                },
+              };
+            return {
+              ok: true,
+              server: {
+                name: resource.name,
+                machineIdentifier: resource.clientIdentifier,
+                uri: new URL(connection.uri).origin,
+                accessToken: resource.accessToken ?? token,
+                local: connection.local,
+                relay: connection.relay,
+              },
+            };
+          }),
+        );
+      });
       const winner = probed.find((entry) => entry.ok);
       if (winner) return winner.server;
       const attempts: ConnectionAttempt[] = probed.flatMap((entry) =>
@@ -187,23 +228,37 @@ export const Discovery = {
     }),
 
   /**
-   * Every media server that verifies, probed concurrently. Owned servers come first, then
-   * shared ones, each group in plex.tv order. Fails only when none verify.
+   * Probe every media server at once and open the first that verifies: `preferred` (a machine
+   * identifier), then owned ones, then shared ones, each group in plex.tv order. `servers` is all
+   * that verify, owned first, once each has answered or timed out; one that is offline only holds
+   * up that list. Fails only when none verify.
    */
-  allServers: (ctx: PlexContext, token: string) =>
+  open: (ctx: PlexContext, token: string, preferred?: string) =>
     Effect.gen(function* () {
       const resources = yield* Discovery.resources(ctx, token);
       const ordered = resources.toSorted(
         (a, b) => Number(b.owned === true) - Number(a.owned === true),
       );
-      const results = yield* Effect.forEach(
-        ordered,
-        (resource) => Effect.result(Discovery.connect(ctx, resource, token)),
-        { concurrency: 4 },
+      const probes = yield* Effect.forEach(ordered, (resource) =>
+        Discovery.connect(ctx, resource, token).pipe(
+          Effect.result,
+          // Outlives this effect; each probe ends by its own timeout.
+          Effect.forkDetach,
+          Effect.map((fiber) => ({ id: resource.clientIdentifier, result: Fiber.join(fiber) })),
+        ),
       );
-      const [first, ...rest] = results.flatMap((r) => (Result.isSuccess(r) ? [r.success] : []));
-      if (first) return [first, ...rest] satisfies readonly [VerifiedServer, ...VerifiedServer[]];
-      return yield* noneVerified(results.flatMap((r) => (Result.isFailure(r) ? [r.failure] : [])));
+      const servers = Effect.all(probes.map((probe) => probe.result)).pipe(
+        Effect.map((results) => results.flatMap((r) => (Result.isSuccess(r) ? [r.success] : []))),
+      );
+      const failures: ServerUnreachable[] = [];
+      for (const probe of probes.toSorted(
+        (a, b) => Number(b.id === preferred) - Number(a.id === preferred),
+      )) {
+        const result = yield* probe.result;
+        if (Result.isSuccess(result)) return { server: result.success, servers };
+        failures.push(result.failure);
+      }
+      return yield* noneVerified(failures);
     }),
 } as const;
 

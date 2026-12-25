@@ -205,12 +205,13 @@ function load(client: WebClient, token: string) {
     }),
     Effect.flatMap((session) =>
       Effect.gen(function* () {
-        const servers = yield* client.servers(session);
-        const saved = Storage.server();
-        const server = servers.find((s) => s.machineIdentifier === saved) ?? servers[0];
+        const { server, servers } = yield* client.openServer(session, Storage.server());
+        const everyServer = Effect.runPromise(servers);
         const { catalog, notice } = yield* loadCatalog(client, session, server);
-        const ready: Ready = { client, session, servers, catalog };
-        return { ready, notice };
+        // Usually all have answered by now; an offline one is not worth waiting for.
+        const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
+        const ready: Ready = { client, session, servers: answered, catalog };
+        return { ready, notice, everyServer };
       }).pipe(Effect.mapError(unavailable)),
     ),
   );
@@ -472,6 +473,20 @@ export function App() {
     });
   }, [isConnect]);
 
+  /** Every server of the account, once the slowest has answered or timed out. */
+  const everyServer = useRef<Promise<readonly VerifiedServer[]>>(Promise.resolve([]));
+  /** Browse now on one server; the account's others join the list when they have answered. */
+  const addServers = useCallback((token: string, servers: Promise<readonly VerifiedServer[]>) => {
+    everyServer.current = servers;
+    void servers.then((all) =>
+      setScreen((now) =>
+        now.kind === "Ready" && now.ready.session.token === token && now.ready.servers !== all
+          ? { ...now, ready: { ...now.ready, servers: all } }
+          : now,
+      ),
+    );
+  }, []);
+
   const finish = useCallback(async (client: WebClient, token: string) => {
     setScreen({ kind: "Loading", label: "Loading your Plex library" });
     const result = await runResult(load(client, token));
@@ -491,6 +506,7 @@ export function App() {
     if (result.success.ready.catalog.watchlist !== undefined)
       setWatchlist({ kind: "Known", entries: result.success.ready.catalog.watchlist });
     setScreen({ kind: "Ready", ready: result.success.ready, freshness: "Live" });
+    addServers(token, result.success.everyServer);
   }, []);
 
   /** Behind a cached first frame: load the live catalog silently and swap it in. */
@@ -504,6 +520,7 @@ export function App() {
           ? { kind: "Ready", ready: result.success.ready, freshness: "Live" }
           : current,
       );
+      addServers(token, result.success.everyServer);
       return;
     }
     if (readyRef.current?.session.token !== token) return;
@@ -1123,9 +1140,9 @@ export function App() {
     const source = room.success.sourceUri
       ? Together.parseSourceUri(room.success.sourceUri)
       : undefined;
-    const server = source
-      ? servers.find((s) => s.machineIdentifier === source.machineIdentifier)
-      : undefined;
+    const isSource = (s: VerifiedServer) => s.machineIdentifier === source?.machineIdentifier;
+    // Not connected (yet): it may be one that is still answering.
+    const server = servers.find(isSource) ?? (await everyServer.current).find(isSource);
     if (!source || !server)
       return fail(
         "This Watch Together room plays from a server this browser is not connected to. Ask the host which server it is on.",
