@@ -650,6 +650,14 @@ impl Client {
     }
 
     pub fn poll(&self, pin: &Pin) -> Result<Option<Session>> {
+        self.poll_token(pin)?
+            .map(|token| self.connect_with_token(&token))
+            .transpose()
+    }
+
+    /// The account token, once the PIN is approved. Plex hands it over only here, so keep it
+    /// before anything else can fail.
+    pub(crate) fn poll_token(&self, pin: &Pin) -> Result<Option<String>> {
         let plex = self.base("https://plex.tv");
         let response: Pin = match self.get(plex, &format!("/api/v2/pins/{}", pin.id), None) {
             Err(Error::Status(_, 404 | 410)) => return Err(Error::PinExpired),
@@ -664,7 +672,7 @@ impl Client {
             }
             return Ok(None);
         };
-        self.connect_with_token(&token).map(Some)
+        Ok(Some(token))
     }
 
     pub fn connect_with_token(&self, token: &str) -> Result<Session> {
@@ -791,6 +799,13 @@ impl Client {
         Ok(self)
     }
 
+    pub(crate) fn persist(&self, token: &str) -> Result<()> {
+        if let Some(store) = &self.credentials {
+            store.update(Some(token))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn origin(&self) -> &str {
         self.emulator.as_deref().unwrap_or("plex.tv")
     }
@@ -832,10 +847,7 @@ impl Session {
         Ok(())
     }
     pub(crate) fn persist(&self) -> Result<()> {
-        if let Some(store) = &self.client.credentials {
-            store.update(Some(&self.account_token))?;
-        }
-        Ok(())
+        self.client.persist(&self.account_token)
     }
     pub(crate) fn sign_out(&self) -> Result<()> {
         if let Some(store) = &self.client.credentials {
