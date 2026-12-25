@@ -1724,6 +1724,49 @@ fn a_new_room_above_the_selected_one_does_not_take_its_place() -> TestResult {
 }
 
 #[test]
+fn a_playlist_that_fails_to_reload_keeps_its_rows() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let playlist = serde_json::from_value(serde_json::json!(
+        {"ratingKey":"31","playlistType":"video","title":"Films"}
+    ))?;
+    rt.state.open_playlist(playlist);
+    let request = || {
+        commands.try_iter().find_map(|cmd| match cmd {
+            Command::List(request, _) => Some(request),
+            _ => None,
+        })
+    };
+    let page = |title: &str| crate::catalog::Page {
+        items: vec![Metadata::named(crate::metadata::Kind::Movie, title, title)],
+        total: 1,
+    };
+    let titles = |rt: &rune::Runtime<DesktopState>| -> Vec<String> {
+        match rt.state.pages.last() {
+            Some(Page::Playlist { list, .. }) => {
+                list.items.iter().map(|item| item.title.clone()).collect()
+            }
+            _ => vec![],
+        }
+    };
+    let first = request().ok_or("no request")?;
+    deliver(&mut rt, &updates, Update::List(first, Ok(page("Heat"))))?;
+    deliver(
+        &mut rt,
+        &updates,
+        Update::PlaylistsChanged("Renamed.".into()),
+    )?;
+    let failed = Update::List(request().ok_or("no reload")?, Err(crate::net::Error::Media));
+    deliver(&mut rt, &updates, failed)?;
+    assert_eq!(titles(&rt), ["Heat"]);
+    assert_eq!(rt.state.status, crate::net::Error::Media.to_string());
+    deliver(&mut rt, &updates, Update::PlaylistsChanged(String::new()))?;
+    let reload = request().ok_or("no second reload")?;
+    deliver(&mut rt, &updates, Update::List(reload, Ok(page("Dune"))))?;
+    assert_eq!(titles(&rt), ["Dune"]);
+    Ok(())
+}
+
+#[test]
 fn live_tv_and_continue_watching_that_failed_say_so_and_can_be_read_again() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     let mut update = installed(0, 1, None);

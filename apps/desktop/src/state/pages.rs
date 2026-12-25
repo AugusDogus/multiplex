@@ -276,7 +276,12 @@ impl DesktopState {
         if let Some(list) = list {
             // A reloaded playlist replaces its rows with the first page.
             if list.load == Load::Loading {
-                list.items.clear();
+                match &page {
+                    Ok(_) => list.items.clear(),
+                    // The rows hide the list's own message.
+                    Err(error) if !list.items.is_empty() => self.status = error.to_string(),
+                    Err(_) => {}
+                }
             }
             list.extend(page);
         }
