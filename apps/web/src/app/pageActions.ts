@@ -2,7 +2,7 @@ import type { RefObject } from "react";
 import type { HomeProps } from "./Home";
 import type { PosterActionsContextValue } from "./posterActions";
 
-/** What Home and its cards can do. All of it changes nothing they show until state does. */
+/** What Home and its cards can do. */
 export type PageActions = Pick<
   HomeProps,
   "onSelect" | "onSelectWatchlist" | "onPlay" | "onWatchTogether" | "onOpenHub" | "onOpenWatchlist"
