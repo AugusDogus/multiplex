@@ -32,7 +32,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,7 +49,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +60,7 @@ import gg.multiplex.android.GoingOn
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.ui.KeepAwake
 import gg.multiplex.android.ui.LiveView
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.DETAILS
@@ -198,10 +197,10 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     val failed = if (status.error == null) emptyList() else listOfNotNull("retry", "lower".takeIf { canLower }, "details".takeIf { status.errorDetails != null })
     val onBelow = focus.current?.row == BELOW && controls
 
-    KeepAwake(running)
+    KeepAwake(status)
     // Leaving the app stops a video here: nobody is watching it. In a room only this screen pauses. A
     // channel left open would keep a tuner from everyone else.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (live) onClose() else if (synced) viewModel.engine.pause() else viewModel.setPaused(true, latest.positionAt(SystemClock.elapsedRealtime())) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (live) onClose() else viewModel.leaveVideo() }
     SettleScrub(scrub, status, viewModel::seek) { scrub = null }
     // The credits are over and nothing follows: back to the page it came from, rather than a frozen last frame.
     val finished = duration != null && status.paused && status.error == null && status.positionMs >= duration - FINISHED_SLACK_MS && scrub == null && countdown == null && !synced
@@ -345,16 +344,6 @@ private fun belowPlayer(item: MediaItem?, server: VerifiedServer?, synced: Boole
             nav.play(server, next)
             onPick()
         }
-    }
-}
-
-/** The screen stays on while something plays, and may sleep once it is paused. */
-@Composable
-private fun KeepAwake(on: Boolean) {
-    val view = LocalView.current
-    DisposableEffect(view, on) {
-        view.keepScreenOn = on
-        onDispose { view.keepScreenOn = false }
     }
 }
 

@@ -1,5 +1,6 @@
 package gg.multiplex.android.playback
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -31,6 +32,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import gg.multiplex.android.MainActivity
 import gg.multiplex.android.MultiplexApplication
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.StreamRecovery
@@ -161,7 +163,9 @@ class PlaybackService : MediaSessionService() {
             }
         })
         PlaybackCueBridge.bufferedPositionMs = player::getBufferedPosition
-        session = MediaSession.Builder(this, player).setCallback(Holds(player)).build()
+        // Tapping the media notification brings back the one activity, wherever it was left.
+        val app = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        session = MediaSession.Builder(this, player).setSessionActivity(app).setCallback(Holds(player)).build()
     }
 
     /**
