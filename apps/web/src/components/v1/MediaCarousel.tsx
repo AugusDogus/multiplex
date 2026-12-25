@@ -59,7 +59,14 @@ export function MediaCarousel({ children, header, className }: MediaCarouselProp
   }, [slides.length]);
 
   return (
-    <section className={cn("flex flex-col gap-y-4", className)}>
+    // Rows out of view are not styled, laid out or painted; 20rem is about what a poster row takes
+    // until it has been seen, and its real height after that.
+    <section
+      className={cn(
+        "flex flex-col gap-y-4 [contain-intrinsic-block-size:auto_20rem] [content-visibility:auto]",
+        className,
+      )}
+    >
       {header ? (
         <div className="flex items-center justify-between gap-4 px-4 md:px-8">
           <div className="min-w-0 flex-1">{header}</div>

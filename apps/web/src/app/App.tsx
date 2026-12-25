@@ -1,6 +1,6 @@
 import { Effect, Fiber, Option, Result } from "effect";
 import { Command, Copy, Play, Users } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
@@ -40,6 +40,7 @@ import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile 
 import { LibraryTabs, LibraryView } from "./LibraryView";
 import { GridSkelly, ListSkelly, LoadingShell, Spinner } from "./Loading";
 import type { Found, PaletteAction } from "./palette";
+import { PageActions } from "./pageActions";
 import { gridClass, PagedGrid } from "./PagedGrid";
 import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
@@ -394,6 +395,22 @@ export function App() {
   const known = useRef(new Map<string, MediaItem>());
   /** Applies an address to the Ready app; set during render so it always sees the latest state. */
   const onRoute = useRef<(route: Route | undefined, mode: "replace" | "none") => void>(() => {});
+  /** What the page can do, as of the latest render, behind functions that never change. */
+  const latestActions = useRef<PageActions | null>(null);
+  const [pageActions] = useState(() => PageActions.through(latestActions));
+  const posterActions = useMemo(
+    () => ({
+      isWatched: Library.isWatched,
+      hasWatchProgress: Library.hasWatchProgress,
+      isOnWatchlist: (item: MediaItem) => isListed(watchlist, item),
+      onSetWatched: pageActions.onSetWatched,
+      onToggleWatchlist: pageActions.onToggleWatchlist,
+      onAddToPlaylist: pageActions.onAddToPlaylist,
+      onGetInfo: pageActions.onGetInfo,
+      revision: progressRevision,
+    }),
+    [pageActions, watchlist, progressRevision],
+  );
   const routed = useRef(false);
   const booted = useRef(false);
   onRoute.current = () => {};
@@ -1570,15 +1587,21 @@ export function App() {
     refresh();
   }
 
-  const posterActions = {
-    isWatched: (item: MediaItem) => Library.isWatched(item),
-    hasWatchProgress: (item: MediaItem) => Library.hasWatchProgress(item),
-    onSetWatched: (item: MediaItem, watched: boolean) => void setWatched(item, watched),
-    isOnWatchlist: (item: MediaItem) => isListed(watchlist, item),
-    onToggleWatchlist: (item: MediaItem, on: boolean) => void setOnWatchlist(item, on),
-    onAddToPlaylist: (item: MediaItem) => setModal({ kind: "Playlist", item }),
-    onGetInfo: (item: MediaItem) => setModal({ kind: "Info", item }),
-    revision: progressRevision,
+  latestActions.current = {
+    onSelect: openDetails,
+    onSelectWatchlist: (entry) => void openWatchlisted(entry),
+    onPlay: play,
+    onWatchTogether: (item) => setModal({ kind: "Invite", item }),
+    onOpenHub: ({ key, title }) => {
+      if (key !== undefined) open({ kind: "Hub", key, title });
+    },
+    onOpenWatchlist: () => open({ kind: "Watchlist" }),
+    onOpenRoom: (id) => void openRoom(id, "push"),
+    onRemoveFromContinueWatching: (item) => void removeFromContinueWatching(item),
+    onSetWatched: (item, watched) => void setWatched(item, watched),
+    onToggleWatchlist: (item, on) => void setOnWatchlist(item, on),
+    onAddToPlaylist: (item) => setModal({ kind: "Playlist", item }),
+    onGetInfo: (item) => setModal({ kind: "Info", item }),
   };
 
   return (
@@ -1726,16 +1749,14 @@ export function App() {
                   revision={roomsRevision}
                   catalog={catalog}
                   watchlist={watchlist}
-                  onOpenRoom={(id) => void openRoom(id, "push")}
-                  onSelect={openDetails}
-                  onSelectWatchlist={(entry) => void openWatchlisted(entry)}
-                  onPlay={play}
-                  onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-                  onRemoveFromContinueWatching={(item) => void removeFromContinueWatching(item)}
-                  onOpenHub={({ key, title }) => {
-                    if (key !== undefined) open({ kind: "Hub", key, title });
-                  }}
-                  onOpenWatchlist={() => open({ kind: "Watchlist" })}
+                  onOpenRoom={pageActions.onOpenRoom}
+                  onSelect={pageActions.onSelect}
+                  onSelectWatchlist={pageActions.onSelectWatchlist}
+                  onPlay={pageActions.onPlay}
+                  onWatchTogether={pageActions.onWatchTogether}
+                  onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
+                  onOpenHub={pageActions.onOpenHub}
+                  onOpenWatchlist={pageActions.onOpenWatchlist}
                 />
               )}
             </SidebarInset>
@@ -1832,7 +1853,8 @@ export function App() {
   );
 }
 
-function HomeWithRooms({
+/** Memoized, so a dialog or notice over Home does not redraw it. */
+const HomeWithRooms = memo(function HomeWithRooms({
   client,
   session,
   revision,
@@ -1852,7 +1874,7 @@ function HomeWithRooms({
     [client, session, revision],
   );
   return <Home {...props} rooms={rooms} />;
-}
+});
 
 /** How often a room list on screen is read again. */
 const roomRefreshMs = 10_000;
