@@ -4,14 +4,6 @@ import MultiplexCore
 import Observation
 import os
 
-public enum DownloadStatus: Codable, Sendable, Equatable {
-    /// The server is repackaging the file into one this device plays.
-    case preparing(progress: Double)
-    case downloading(progress: Double)
-    case completed(fileName: String, byteCount: Int64)
-    case failed(message: String)
-}
-
 public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
     public let key: DownloadKey
     public let serverName: String?
@@ -269,6 +261,8 @@ public final class DownloadsManager {
             task.cancel()
         }
         activeTasks.removeAll()
+        for index in allEntries.indices { allEntries[index].status = allEntries[index].status.stopped }
+        saveManifest()
     }
 
     // MARK: Offline Resume & Scrobble Persistence
@@ -385,16 +379,14 @@ public final class DownloadsManager {
                 case let .completed(fileName, _):
                     let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
                     return FileManager.default.fileExists(atPath: fileURL.path) ? entry : nil
-                case .preparing, .downloading:
+                case .preparing, .downloading, .failed:
                     return Entry(
                         key: entry.key,
                         serverName: entry.serverName,
                         item: entry.item,
-                        status: .failed(message: "Download interrupted. Tap retry to resume."),
+                        status: entry.status.stopped,
                         addedAt: entry.addedAt
                     )
-                case .failed:
-                    return entry
                 }
             }
         } catch {

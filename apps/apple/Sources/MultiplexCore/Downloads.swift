@@ -1,5 +1,22 @@
 import Foundation
 
+public enum DownloadStatus: Codable, Sendable, Equatable {
+    /// The server is repackaging the file into one this device plays.
+    case preparing(progress: Double)
+    case downloading(progress: Double)
+    case completed(fileName: String, byteCount: Int64)
+    case failed(message: String)
+
+    /// The status once nothing is working on the download any more: the app quit, or the viewer
+    /// signed out. One still under way can only be started again.
+    public var stopped: DownloadStatus {
+        switch self {
+        case .preparing, .downloading: .failed(message: "Download interrupted. Tap retry to resume.")
+        case .completed, .failed: self
+        }
+    }
+}
+
 /// Collision-free download key scoped by Plex Home profile, PMS machine identifier,
 /// and item rating key. Switching profiles never exposes another profile's downloads,
 /// and colliding rating keys across different servers never resolve to the wrong file.

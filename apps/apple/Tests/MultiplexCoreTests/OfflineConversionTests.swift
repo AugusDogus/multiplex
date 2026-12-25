@@ -39,6 +39,15 @@ import Testing
         #expect(sent == ["POST /downloadQueue", "POST /downloadQueue/2/add", "GET /downloadQueue/2/items/20", "DELETE /downloadQueue/2/items/20"])
     }
 
+    @Test func aDownloadNobodyIsWorkingOnCanBeRetried() {
+        let interrupted = DownloadStatus.failed(message: "Download interrupted. Tap retry to resume.")
+        #expect(DownloadStatus.downloading(progress: 0.37).stopped == interrupted)
+        #expect(DownloadStatus.preparing(progress: 0).stopped == interrupted)
+        for status in [DownloadStatus.completed(fileName: "a.mp4", byteCount: 9), .failed(message: "No space left.")] {
+            #expect(status.stopped == status)
+        }
+    }
+
     @Test func hevcIsRetaggedOnlyInItsSampleEntry() throws {
         func box(_ type: String, _ body: Data) -> Data {
             let size = UInt32(body.count + 8)
