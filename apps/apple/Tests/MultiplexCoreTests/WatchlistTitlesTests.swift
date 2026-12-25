@@ -79,7 +79,7 @@ import Testing
         #expect(try await LibraryClient.libraries(ctx, server, keeping: found) == found)
     }
 
-    @Test func aFailedLookupThrows() async throws {
+    @Test func aFailedLookupIsReported() async throws {
         let http = FakeHTTP(["pms.test/library/sections": Self.sections, "pms.test/library/sections/1/all": Self.items("movie", count: 1)])
         let ctx = context(http), server = try Self.server()
         let libraries = try await LibraryClient.libraries(ctx, server)
