@@ -2,56 +2,6 @@
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Native sheet with Multiplex detents. On iOS 26 the system sheet is already Liquid Glass with
-/// corners concentric to the display; an opaque surface with the token radius is only supplied
-/// when the glass gate is closed.
-private struct MultiplexSheetModifier<Sheet: View>: ViewModifier {
-    @Binding var isPresented: Bool
-    let sheet: () -> Sheet
-    @Environment(\.multiplexTheme) private var theme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
-            sheet()
-                .environment(\.multiplexTheme, theme)
-                #if os(iOS)
-                .presentationDetents([.medium, .fraction(MultiplexTokens.Primitive.sheetMaxHeightPct / 100)])
-                .presentationDragIndicator(.visible)
-                .modifier(OpaqueSheetBackground(
-                    enabled: !MultiplexDesignTokens.Glass.isAvailable(on: theme.tier) || reduceTransparency,
-                    color: theme.palette.surface1.color,
-                    cornerRadius: theme.sheetRadius
-                ))
-                #endif
-        }
-    }
-}
-
-#if os(iOS)
-private struct OpaqueSheetBackground: ViewModifier {
-    let enabled: Bool
-    let color: Color
-    let cornerRadius: CGFloat
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .presentationBackground(color)
-                .presentationCornerRadius(cornerRadius)
-        } else {
-            content
-        }
-    }
-}
-#endif
-
-extension View {
-    public func multiplexSheet<Sheet: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Sheet) -> some View {
-        modifier(MultiplexSheetModifier(isPresented: isPresented, sheet: content))
-    }
-}
-
 /// Tactile selectable row for track pickers and settings sheets: crisp SF Symbol `checkmark`,
 /// optional clean metadata subtitle, and consistent `0.97` ease-out press feedback.
 public struct MultiplexSheetRow: View {

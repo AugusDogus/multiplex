@@ -166,9 +166,6 @@ public final class AppModel {
         player.onNotice = { [weak self] message in
             self?.presentNotice(message)
         }
-        player.onSeek = { [weak self] positionMs in
-            self?.seek(to: positionMs)
-        }
         room.onRoomServer = { [weak self] server in
             await self?.switchServer(server)
         }
@@ -656,10 +653,6 @@ public final class AppModel {
     /// Guide width, in `epgSlotMinutes` slots.
     public static let guideSlots = 8
 
-    public func libraries(of kind: MediaKind) -> [Library] {
-        libraries.filter { $0.kind == kind }
-    }
-
     // MARK: Pinned libraries (Plex-synced sidebar pins)
 
     /// Pins in exact Plex order, across every server on the account.
@@ -888,16 +881,6 @@ public final class AppModel {
         }
     }
 
-    public func search(_ query: String) async -> [SearchHub] {
-        guard let server else { return [] }
-        do throws(PlexError) {
-            return try await PlexLibrary.search(context, server, query: query)
-        } catch {
-            presentNotice(error.userFacingMessage)
-            return []
-        }
-    }
-
     /// Searches every connected server.
     func searchEverywhere(_ query: String) async -> Result<SearchResults, PlexError> {
         do throws(PlexError) {
@@ -967,16 +950,6 @@ public final class AppModel {
         guard let server else { return nil }
         do throws(PlexError) {
             return try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
-        } catch {
-            presentNotice(error.userFacingMessage)
-            return nil
-        }
-    }
-
-    public func item(forKey key: String) async -> MediaItem? {
-        guard let server else { return nil }
-        do throws(PlexError) {
-            return try await LibraryClient.item(context, server, key: key)
         } catch {
             presentNotice(error.userFacingMessage)
             return nil

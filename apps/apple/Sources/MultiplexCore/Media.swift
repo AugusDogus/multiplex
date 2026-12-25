@@ -158,58 +158,6 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
-    /// Disambiguates duplicate stream labels across a track list while suppressing noisy
-    /// raw container codec strings like `MOV_TEXT` / `TX3G` unless genuinely needed.
-    public static func disambiguatedLabels(for streams: [MediaStream]) -> [Int: String] {
-        var groups: [String: [MediaStream]] = [:]
-        for stream in streams {
-            groups[stream.label, default: []].append(stream)
-        }
-        var candidates: [Int: String] = [:]
-        var candidateCounts: [String: Int] = [:]
-        for stream in streams {
-            let base = stream.label
-            let peers = groups[base] ?? [stream]
-            let candidate: String
-            if peers.count <= 1 {
-                candidate = base
-            } else if stream.kind == .subtitle {
-                candidate = subtitleDisambiguatedLabel(for: stream, base: base, peers: peers)
-            } else {
-                candidate = nonSubtitleDisambiguatedLabel(for: stream, base: base, peers: peers)
-            }
-            candidates[stream.id] = candidate
-            candidateCounts[candidate, default: 0] += 1
-        }
-
-        // Second pass: if two peers still collide, disambiguate with `Default` when only a subset
-        // of colliding streams are marked default before falling back to an ordinal suffix.
-        var refined: [Int: String] = [:]
-        for stream in streams {
-            var candidate = candidates[stream.id] ?? stream.label
-            if (candidateCounts[candidate] ?? 0) > 1 {
-                let colliding = streams.filter { candidates[$0.id] == candidate }
-                let hasDefault = colliding.contains(where: \.isDefault)
-                let hasNonDefault = colliding.contains { !$0.isDefault }
-                if hasDefault && hasNonDefault && stream.isDefault,
-                   !candidate.localizedCaseInsensitiveContains("default") {
-                    candidate = "\(candidate) (Default)"
-                }
-            }
-            refined[stream.id] = candidate
-        }
-
-        var seen: [String: Int] = [:]
-        var result: [Int: String] = [:]
-        for stream in streams {
-            let candidate = refined[stream.id] ?? stream.label
-            let occurrence = (seen[candidate] ?? 0) + 1
-            seen[candidate] = occurrence
-            result[stream.id] = occurrence > 1 ? "\(candidate) #\(occurrence)" : candidate
-        }
-        return result
-    }
-
     /// Builds structured `(title, detail)` rows for track picker sheets so codec, channel layout,
     /// track title, region/script, SDH/Forced, and subtitle format disambiguate cleanly without
     /// noisy `#1`/`#2` labels whenever real metadata differentiates tracks.
@@ -371,107 +319,6 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
             title: base,
             detail: metadata.isEmpty ? nil : metadata.joined(separator: " · ")
         )
-    }
-
-    private static func subtitleDisambiguatedLabel(
-        for stream: MediaStream,
-        base: String,
-        peers: [MediaStream]
-    ) -> String {
-        var extras: [String] = []
-        var workingBase = base
-
-        if let rawTitle = stream.title {
-            let cleanTitle = stripRawSubtitleCodecTags(rawTitle)
-            if !cleanTitle.isEmpty,
-               cleanTitle.localizedCaseInsensitiveCompare(workingBase) != .orderedSame,
-               !workingBase.localizedCaseInsensitiveContains(cleanTitle) {
-                if cleanTitle.lowercased().hasPrefix(workingBase.lowercased()) {
-                    workingBase = cleanTitle
-                } else {
-                    extras.append(cleanTitle)
-                }
-            }
-        }
-
-        let peerQualifiers = Set(peers.compactMap { friendlyLanguageQualifier(for: $0.languageCode) })
-        if peerQualifiers.count > 1,
-           let qualifier = friendlyLanguageQualifier(for: stream.languageCode),
-           !workingBase.localizedCaseInsensitiveContains(qualifier),
-           !extras.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
-            extras.append(qualifier)
-        }
-
-        if stream.isSDH, !mentionsSDH(workingBase), !extras.contains(where: { mentionsSDH($0) }) {
-            extras.append("SDH")
-        }
-
-        if stream.forced,
-           !workingBase.localizedCaseInsensitiveContains("forced"),
-           !extras.contains(where: { $0.localizedCaseInsensitiveContains("forced") }) {
-            extras.append("Forced")
-        }
-
-        let peerCodecs = Set(peers.compactMap { friendlySubtitleCodec($0.codec) })
-        if let codecName = friendlySubtitleCodec(stream.codec),
-           !workingBase.localizedCaseInsensitiveContains(codecName),
-           !extras.contains(where: { $0.localizedCaseInsensitiveContains(codecName) }) {
-            // Always show bitmap formats (PGS/VobSub) when disambiguating, and only show text
-            // formats (SRT/ASS/VTT) when peers actually differ in codec.
-            if stream.isImageSubtitle || peerCodecs.count > 1 {
-                extras.append(codecName)
-            }
-        }
-
-        let hasExternalPeers = peers.contains { $0.key != nil }
-        let hasEmbeddedPeers = peers.contains { $0.key == nil }
-        if stream.key != nil,
-           hasExternalPeers && hasEmbeddedPeers,
-           !workingBase.localizedCaseInsensitiveContains("external"),
-           !extras.contains(where: { $0.localizedCaseInsensitiveContains("external") }) {
-            extras.append("External")
-        }
-
-        return extras.isEmpty ? workingBase : "\(workingBase) (\(extras.joined(separator: ", ")))"
-    }
-
-    private static func nonSubtitleDisambiguatedLabel(
-        for stream: MediaStream,
-        base: String,
-        peers: [MediaStream]
-    ) -> String {
-        var extras: [String] = []
-        if let title = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !title.isEmpty,
-           !base.localizedCaseInsensitiveContains(title) {
-            extras.append(title)
-        }
-
-        let peerQualifiers = Set(peers.compactMap { friendlyLanguageQualifier(for: $0.languageCode) })
-        if peerQualifiers.count > 1,
-           let qualifier = friendlyLanguageQualifier(for: stream.languageCode),
-           !base.localizedCaseInsensitiveContains(qualifier),
-           !extras.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
-            extras.append(qualifier)
-        }
-
-        if let codecName = friendlyAudioCodec(stream.codec),
-           !containsAudioCodec(base, codec: stream.codec, friendly: codecName),
-           !extras.contains(where: { containsAudioCodec($0, codec: stream.codec, friendly: codecName) }) {
-            extras.append(codecName)
-        }
-
-        if let channels = stream.channels, stream.kind == .audio,
-           let channelText = friendlyChannelLayout(channels),
-           !containsChannelLayout(base, channels: channels, friendly: channelText),
-           !extras.contains(where: { containsChannelLayout($0, channels: channels, friendly: channelText) }) {
-            extras.append(channelText)
-        }
-
-        if stream.forced, !base.localizedCaseInsensitiveContains("forced") {
-            extras.append("Forced")
-        }
-        return extras.isEmpty ? base : "\(base) (\(extras.joined(separator: ", ")))"
     }
 
     /// Clean human-readable audio codec label (e.g. `dca` -> `DTS`, `eac3` -> `EAC3`, `truehd` -> `TrueHD`).
@@ -2252,34 +2099,6 @@ public enum LibraryClient {
             ctx, server, "List library section \(section)",
             path: "/library/sections/\(PlexURL.encodePathSegment(section))/all", as: Metadata.self
         ).MediaContainer.Metadata ?? []
-    }
-
-    /// Paginated slice of a library section with optional Plex `sort` (e.g. `"titleSort:asc"`, `"addedAt:desc"`).
-    public static func itemsPage(
-        _ ctx: PlexContext,
-        _ server: VerifiedServer,
-        sectionKey: String,
-        start: Int = 0,
-        size: Int = 50,
-        sort: String? = nil
-    ) async throws(PlexError) -> LibraryPage {
-        var query: [(String, String)] = [
-            ("X-Plex-Container-Start", String(max(0, start))),
-            ("X-Plex-Container-Size", String(max(0, size))),
-        ]
-        if let sort, !sort.isEmpty {
-            query.append(("sort", sort))
-        }
-        let container = try await get(
-            ctx, server, "List library section \(sectionKey) page",
-            path: "/library/sections/\(PlexURL.encodePathSegment(sectionKey))/all",
-            query: query,
-            as: Metadata.self
-        ).MediaContainer
-        let items = container.Metadata ?? []
-        let offset = container.offset ?? max(0, start)
-        let total = container.totalSize ?? (offset + items.count)
-        return LibraryPage(items: items, offset: offset, totalSize: total)
     }
 
     public static func children(

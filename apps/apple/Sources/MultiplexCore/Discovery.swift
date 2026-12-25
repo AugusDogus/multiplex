@@ -315,27 +315,4 @@ public enum Discovery {
             attempts: failures.flatMap(\.attempts)
         )
     }
-
-    /// Discovers and verifies the first media server on the account, trying each in order.
-    public static func firstServer(_ ctx: PlexContext, token: String) async throws(PlexError) -> VerifiedServer {
-        let servers = try await resources(ctx, token: token)
-        let ordered = servers.filter { $0.owned == true } + servers.filter { $0.owned != true }
-        var failures: [(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])] = []
-        for resource in ordered {
-            do throws(PlexError) {
-                return try await connect(ctx, resource: resource, token: token)
-            } catch let .serverUnreachable(name, machineIdentifier, attempts) {
-                failures.append((name, machineIdentifier, attempts))
-            }
-        }
-        guard let first = failures.first else { throw .noServerFound }
-        if failures.count == 1 {
-            throw .serverUnreachable(name: first.name, machineIdentifier: first.machineIdentifier, attempts: first.attempts)
-        }
-        throw .serverUnreachable(
-            name: failures.map(\.name).joined(separator: ", "),
-            machineIdentifier: first.machineIdentifier,
-            attempts: failures.flatMap(\.attempts)
-        )
-    }
 }

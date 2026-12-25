@@ -93,20 +93,6 @@ public final class DownloadsManager {
         }
     }
 
-    /// Completed download entries scoped to both the active profile and a specific server.
-    public func completedEntries(forServer serverMachineIdentifier: String?) -> [Entry] {
-        guard let activeProfileUUID, let serverMachineIdentifier, !serverMachineIdentifier.isEmpty else {
-            return []
-        }
-        return allEntries.filter { entry in
-            guard entry.key.belongsTo(profileUUID: activeProfileUUID, serverMachineIdentifier: serverMachineIdentifier) else {
-                return false
-            }
-            if case .completed = entry.status { return true }
-            return false
-        }
-    }
-
     public func entry(for key: DownloadKey) -> Entry? {
         guard key.belongsTo(profileUUID: activeProfileUUID) else { return nil }
         return allEntries.first { $0.key == key }
@@ -125,10 +111,6 @@ public final class DownloadsManager {
         return entry(for: key)
     }
 
-    public func isDownloaded(_ ratingKey: String, serverMachineIdentifier: String? = nil) -> Bool {
-        localFileURL(for: ratingKey, serverMachineIdentifier: serverMachineIdentifier) != nil
-    }
-
     /// Returns the local `file://` URL when the exact scoped download completed and still exists on disk.
     public func localFileURL(for key: DownloadKey) -> URL? {
         guard let entry = entry(for: key),
@@ -137,20 +119,6 @@ public final class DownloadsManager {
         let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         return fileURL
-    }
-
-    /// Returns the local `file://` URL scoped by `(activeProfileUUID, serverMachineIdentifier, ratingKey)`.
-    public func localFileURL(for ratingKey: String, serverMachineIdentifier: String? = nil) -> URL? {
-        guard let activeProfileUUID,
-              let serverID = serverMachineIdentifier ?? activeServerMachineIdentifier,
-              !serverID.isEmpty
-        else { return nil }
-        let key = DownloadKey(
-            profileUUID: activeProfileUUID,
-            serverMachineIdentifier: serverID,
-            ratingKey: ratingKey
-        )
-        return localFileURL(for: key)
     }
 
     public func startDownload(_ item: MediaItem, server: VerifiedServer, context: PlexContext, profileUUID: String? = nil) {

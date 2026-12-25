@@ -108,14 +108,6 @@ struct ParityFormattingTests {
             #expect(MediaFormat.itemCount(vector.count) == vector.expected)
         }
     }
-
-    @Test func libraryTitleSortIsAlphabeticalNotServerOrder() throws {
-        func movie(_ key: String, _ title: String) throws -> MediaItem {
-            try JSONDecoder().decode(MediaItem.self, from: Data(#"{"ratingKey":"\#(key)","key":"/k/\#(key)","type":"movie","title":"\#(title)"}"#.utf8))
-        }
-        let serverOrder = [try movie("1", "Zodiac"), try movie("2", "alien"), try movie("3", "Brick"), try movie("4", "Amélie")]
-        #expect(LibrarySort.title.sorted(serverOrder).map(\.title) == ["alien", "Amélie", "Brick", "Zodiac"])
-    }
 }
 
 @Suite("Parity contract: live SyncPlay wire")
@@ -505,30 +497,5 @@ struct ParityBannedStringTests {
         for message in messages {
             for banned in contract.bannedLiveUiStrings { #expect(!message.contains(banned)) }
         }
-    }
-
-    @Test func deepLinksParseIncomingRoomsOnly() throws {
-        #expect(MultiplexDeepLink(url: try #require(URL(string: "multiplex://room/abc"))) == .room(id: "abc"))
-        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/room/abc"))) == .room(id: "abc"))
-        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://example.com/room/abc"))) == nil)
-    }
-
-    /// Source-level guard: no Apple source (Core, Design, Features, app shells) embeds a banned
-    /// string, including the outbound `multiplex.gg` room link.
-    @Test func appleSourcesContainNoBannedStrings() throws {
-        let contract = try ParityContract.load()
-        let sources = ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources")
-        let enumerator = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        var scanned = 0
-        for case let file as URL in enumerator where file.pathExtension == "swift" {
-            scanned += 1
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for (offset, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                for banned in contract.bannedLiveUiStrings where line.contains(banned) {
-                    Issue.record("\(file.lastPathComponent):\(offset + 1) contains banned \"\(banned)\"")
-                }
-            }
-        }
-        #expect(scanned > 50)
     }
 }

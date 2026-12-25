@@ -171,7 +171,7 @@ public enum AppleScreenCopy {
             ]
         case .library:
             ["Favorite Libraries", MediaFormat.itemCount(0), MediaFormat.itemCount(1), MediaFormat.itemCount(42)]
-                + LibraryTab.allCases.flatMap { [$0.label, $0.emptyMessage] } + LibrarySort.allCases.map(\.label)
+                + LibraryTab.allCases.flatMap { [$0.label, $0.emptyMessage] }
         case .roomsEmpty:
             [WatchTogetherCopy.noRooms, WatchTogetherCopy.noFriends]
         case .roomsActive:
