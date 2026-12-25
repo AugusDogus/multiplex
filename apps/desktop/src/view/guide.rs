@@ -364,9 +364,11 @@ fn unavailable(s: &DesktopState) -> El {
                     .font(font(TypeRole::Body, 100.0))
                     .color(c(p().text_primary)),
                 )
-                .child(note(
-                    "Channels still play. Your Plex server refreshes its guide on its own schedule.",
-                )),
+                .child(note(if s.live_unread {
+                    "Your Plex server did not answer. Refresh the guide to ask it again."
+                } else {
+                    "Channels still play. Your Plex server refreshes its guide on its own schedule."
+                })),
         )
         .children((!reading).then_some(refresh))
 }

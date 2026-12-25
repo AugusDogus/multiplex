@@ -445,6 +445,7 @@ pub struct Person {
 }
 
 /// Channels and what they air, read together because each names the other.
+#[derive(Default)]
 pub(crate) struct LiveTv {
     pub channels: Vec<MediaItem>,
     pub guide: Vec<EpgAiring>,
@@ -565,6 +566,9 @@ pub struct Catalog {
     /// Server-reported item count per library shelf (PMS `totalSize`), which can exceed the
     /// items loaded into the shelf.
     pub totals: Vec<usize>,
+    /// Why Live TV or Continue Watching could not be read. The libraries open without them.
+    pub(crate) live_error: Option<String>,
+    pub(crate) recent_error: Option<String>,
     channels: HashMap<String, String>,
     tuners: HashMap<String, String>,
 }
@@ -666,6 +670,8 @@ impl Catalog {
             guide: vec![],
             watched: HashSet::new(),
             totals: vec![0; sections.len()],
+            live_error: None,
+            recent_error: None,
             channels: HashMap::new(),
             tuners: HashMap::new(),
         }
@@ -823,12 +829,13 @@ impl Session {
                 }
             }
         }
-        let live = self.live_tv()?;
+        // The libraries open without these two. A failure is kept, so neither looks empty.
+        let (live, live_error) = optional(self.live_tv());
         shelves[2].items.extend(live.channels);
         channels.extend(live.parts);
         tuners.extend(live.tuners);
         let guide = live.guide;
-        let recent = self.continue_watching()?;
+        let (recent, recent_error) = optional(self.continue_watching());
         shelves.extend(recent);
         Ok(Catalog {
             id: uuid::Uuid::new_v4(),
@@ -838,6 +845,8 @@ impl Session {
             pinned_sources: None,
             watched,
             totals,
+            live_error,
+            recent_error,
             shows,
             hubs: vec![],
             server_name: Some(self.endpoint.server_name.clone()),
@@ -1375,6 +1384,14 @@ impl Session {
             }
         };
         self.stream(key)
+    }
+}
+
+/// What was read, or nothing and why.
+fn optional<T: Default>(result: Result<T>) -> (T, Option<String>) {
+    match result {
+        Ok(value) => (value, None),
+        Err(error) => (T::default(), Some(error.to_string())),
     }
 }
 
