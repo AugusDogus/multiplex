@@ -24,6 +24,7 @@ import gg.multiplex.android.playback.Transport
 import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
@@ -1112,6 +1113,46 @@ class TrackSwitcherTest {
             }
             assertEquals(0, pms.requestCount)
         }
+    }
+
+    @Test
+    fun `a channel still tuning gives way to a movie, and a second tap does not tune again`() = runTest {
+        val requests = PlaybackRequests(backgroundScope)
+        val played = mutableListOf<String>()
+        val tuner = CompletableDeferred<Unit>()
+        var tunes = 0
+        fun tune(number: String) = requests.open(Opening.Channel(EpgAiring(number, number, "News", 0, 1, onAir = true, partKey = null))) {
+            tunes++
+            tuner.await()
+            played += number
+        }
+        tune("4")
+        runCurrent()
+        assertTrue(requests.opening.value is Opening.Channel)
+        tune("4")
+        tune("5")
+        runCurrent()
+        assertEquals("one tuner", 1, tunes)
+
+        requests.open(Opening.Title("1")) { played += "Heat" }
+        tuner.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Heat"), played)
+        assertNull(requests.opening.value)
+    }
+
+    @Test
+    fun `a title shows as opening until it plays, so a slow server does not look like nothing is playing`() = runTest {
+        val requests = PlaybackRequests(backgroundScope)
+        val metadata = CompletableDeferred<Unit>()
+        requests.open(Opening.Title("1")) { metadata.await() }
+        // The same title pressed twice: the first press ending must not end the second.
+        requests.open(Opening.Title("1")) { metadata.await() }
+        runCurrent()
+        assertEquals(Opening.Title("1"), requests.opening.value)
+        metadata.complete(Unit)
+        runCurrent()
+        assertNull(requests.opening.value)
     }
 
     @Test
