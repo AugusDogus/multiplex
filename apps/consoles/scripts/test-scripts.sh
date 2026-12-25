@@ -87,7 +87,7 @@ done
 
 # ---- Emulator smoke tests ----
 
-# An emulator that starts, says nothing and leaves.
+# An emulator that starts, says nothing and exits.
 printf '#!/usr/bin/env sh\nexit 0\n' > "$TMP/bin/silent"
 # One where the app runs: it prints, and logs where it is told to.
 cat > "$TMP/bin/works" <<'STUB'
@@ -110,13 +110,15 @@ chmod +x "$TMP/bin/silent" "$TMP/bin/works" "$TMP/bin/xvfb-run" \
   "$TMP/bin/timeout"
 echo app > "$TMP/app"
 smoke() {
-  PATH="$TMP/bin:$PATH" PCSX2_BIN=$2 XEMU_BIN=$2 \
+  PATH="$TMP/bin:$PATH" PCSX2_BIN=$2 XEMU_BIN=$2 RPCS3_BIN=$2 \
+    SHADPS4_BIN=$2 RYUJINX_BIN=$2 \
     XEMU_MCPX_PATH=/dumps/mcpx.bin XEMU_BIOS_PATH=/dumps/bios.bin \
     XEMU_HDD_PATH=/dumps/hdd.qcow2 \
     sh "$CONSOLES/$1" "$TMP/app" "$TMP/smoke.log" > "$TMP/smoke.out" 2>&1
 }
 for script in ps2/scripts/smoke-pcsx2-headless.sh \
-  xbox/scripts/smoke-xemu-headless.sh; do
+  xbox/scripts/smoke-xemu-headless.sh ps3/scripts/smoke-rpcs3.sh \
+  ps4/scripts/smoke-shadps4.sh switch/scripts/smoke-ryujinx.sh; do
   rm -f "$TMP/smoke.log"
   : > "$CALLS"
   smoke "$script" works || {
@@ -125,9 +127,10 @@ for script in ps2/scripts/smoke-pcsx2-headless.sh \
   }
   # The log of that run is still there.
   if smoke "$script" silent; then
-    fail "$script passes on the log of an earlier run"
+    fail "$script passes although the app did not run"
   fi
 done
+smoke xbox/scripts/smoke-xemu-headless.sh works || true
 for path in mcpx.bin bios.bin hdd.qcow2; do
   grep -q "/dumps/$path" "$CALLS" || fail "xemu is not told about $path"
 done
