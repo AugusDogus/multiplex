@@ -121,10 +121,11 @@ pub(crate) enum Command {
     /// Streams and tuners for the channels a refreshed guide lists.
     Tuners(HashMap<String, String>, HashMap<String, String>),
     Queue(Box<MediaItem>, QueueEnd),
-    /// Plays the title this many places into the queue, passing over the ones before it.
-    PlayQueued(usize),
-    /// Takes the title this many places into the queue out of it.
-    Unqueue(usize),
+    /// Plays the title this many places into the queue, passing over the ones before it. Its key
+    /// says which title was pressed: the list on screen can be a step behind the queue.
+    PlayQueued(usize, String),
+    /// Takes the title this many places into the queue out of it, if it is still there.
+    Unqueue(usize, String),
     AutoPlay(bool),
     /// Plays at double speed while the video is pressed.
     Hold(bool),
@@ -902,8 +903,12 @@ impl Worker {
     fn show_queue(&self) {
         (self.send)(Update::Queue(self.queue.iter().cloned().collect()));
     }
-    fn play_queued(&mut self, place: usize) -> Result<()> {
-        if self.room.is_some() || place >= self.queue.len() {
+    /// Whether the title at this place in the queue is the one with this key.
+    fn queued(&self, place: usize, key: &str) -> bool {
+        self.queue.get(place).is_some_and(|item| item.key() == key)
+    }
+    fn play_queued(&mut self, place: usize, key: &str) -> Result<()> {
+        if self.room.is_some() || !self.queued(place, key) {
             return Err(Error::Media);
         }
         self.queue.drain(..place);
@@ -1728,9 +1733,11 @@ impl Worker {
             }),
             Command::Tuners(parts, tuners) => self.catalog.set_tuners(parts, tuners),
             Command::Queue(item, end) => self.enqueue(*item, end)?,
-            Command::PlayQueued(place) => self.play_queued(place)?,
-            Command::Unqueue(place) => {
-                self.queue.remove(place);
+            Command::PlayQueued(place, key) => self.play_queued(place, &key)?,
+            Command::Unqueue(place, key) => {
+                if self.queued(place, &key) {
+                    self.queue.remove(place);
+                }
                 self.show_queue();
             }
             Command::AutoPlay(on) => self.auto_play = on,
@@ -2932,6 +2939,24 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_queued_title_twice_keeps_the_one_after_it() -> TestResult {
+        with_fixture(|worker, _| {
+            let [first, second] = films(worker)?;
+            worker.queue = [first.clone(), second.clone()].into();
+            // Both clicks land before the first answer redraws the list.
+            worker.handle(Command::Unqueue(0, first.key().into()))?;
+            worker.handle(Command::Unqueue(0, first.key().into()))?;
+            assert_eq!(worker.queue.len(), 1);
+            assert_eq!(worker.queue[0].key(), second.key());
+            // Nor does a late press play the title that moved up into its place.
+            let late = Command::PlayQueued(0, first.key().into());
+            assert!(worker.handle(late).is_err());
+            assert_eq!(worker.queue.len(), 1);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn the_queue_keeps_its_order_and_gives_way_to_the_following_episode() -> TestResult {
         with_fixture(|worker, _fx| {
             let shelves = &worker.catalog.shelves;
@@ -2947,10 +2972,14 @@ mod tests {
             worker.handle(queue(first, QueueEnd::Last))?;
             worker.handle(queue(second, QueueEnd::Next))?;
             assert_eq!(keys(worker), [second.key(), first.key()]);
-            assert!(worker.handle(Command::PlayQueued(2)).is_err());
-            worker.handle(Command::Unqueue(0))?;
+            assert!(
+                worker
+                    .handle(Command::PlayQueued(2, first.key().into()))
+                    .is_err()
+            );
+            worker.handle(Command::Unqueue(0, second.key().into()))?;
             assert_eq!(keys(worker), [first.key()]);
-            worker.handle(Command::Unqueue(0))?;
+            worker.handle(Command::Unqueue(0, first.key().into()))?;
             assert!(keys(worker).is_empty() && worker.details.next.is_some());
             Ok(())
         })

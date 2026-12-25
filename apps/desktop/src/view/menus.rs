@@ -747,13 +747,14 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
 /// A queued title. Pressing it plays it; its button takes it out.
 fn queue_row((place, item): (usize, &MediaItem)) -> El {
     let title = up_next_line(&Metadata::from(item));
+    let (play, remove) = (item.key().to_owned(), item.key().to_owned());
     row()
         .w_full()
         .items_center()
         .child(
             menu_item(format!("queue-{place}"), None, title.clone(), move |s| {
                 s.panel = Panel::Closed;
-                s.send(Command::PlayQueued(place));
+                s.send(Command::PlayQueued(place, play.clone()));
             })
             .grow(1.0)
             .min_w(0.0),
@@ -762,7 +763,7 @@ fn queue_row((place, item): (usize, &MediaItem)) -> El {
             format!("unqueue-{place}"),
             format!("Remove {title} from the queue"),
             &ICON_CLOSE,
-            move |s| s.send(Command::Unqueue(place)),
+            move |s| s.send(Command::Unqueue(place, remove.clone())),
         ))
 }
 

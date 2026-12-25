@@ -1024,8 +1024,14 @@ fn the_queue_opens_from_the_player_and_closes_when_it_empties() -> TestResult {
     rt.click("unqueue-1");
     rt.click("queue-0");
     let sent: Vec<_> = commands.try_iter().collect();
-    assert!(sent.iter().any(|cmd| matches!(cmd, Command::Unqueue(1))));
-    assert!(sent.iter().any(|cmd| matches!(cmd, Command::PlayQueued(0))));
+    assert!(
+        sent.iter()
+            .any(|cmd| matches!(cmd, Command::Unqueue(1, key) if key == movie.key()))
+    );
+    assert!(
+        sent.iter()
+            .any(|cmd| matches!(cmd, Command::PlayQueued(0, key) if key == movie.key()))
+    );
 
     rt.state.panel = Panel::Menu(Menu::Player(PlayerPane::Queue));
     updates.send(Update::Queue(vec![]))?;
