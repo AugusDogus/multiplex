@@ -636,9 +636,6 @@ static void run_drawlist_and_layout_tests(void) {
              t4.poster_h == (int16_t)mpx_tier4_caps.poster_h &&
              t4.poster_gap == (int16_t)mpx_tier4_caps.poster_gap,
          "Tier 4 poster dims from mpx_tokens.h");
-  EXPECT(t4.posters_visible_tenths ==
-             (uint8_t)(mpx_tier4_caps.posters_per_shelf_x2 * 5u),
-         "Tier 4 4.5 posters per shelf");
   EXPECT(t4.min_stroke_px == mpx_tier4_caps.min_stroke_px &&
              t4.min_stroke_px >= 2u,
          "Tier 4 min stroke >= 2px");
@@ -663,114 +660,74 @@ static void run_drawlist_and_layout_tests(void) {
     prev = cur;
   }
 
-  /* Emit all 6 UI primitives across all 5 media kinds on Tier 4, Tier 3, Tier 2 */
   static MpxDrawList list;
   const MpxTier tiers[3] = {MPX_TIER_4, MPX_TIER_3, MPX_TIER_2};
-  const MpxMediaKind kinds[5] = {MPX_MEDIA_MOVIE, MPX_MEDIA_TV,
-                                 MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
-                                 MPX_MEDIA_PHOTO};
-
-  MpxParticipant parts[2] = {
-      {100u, "gc-livingroom", false, true},
-      {200u, "rune-desk", true, true},
-  };
-
   size_t total_cmds_validated = 0;
   for (size_t ti = 0; ti < 3; ++ti) {
-    for (size_t ki = 0; ki < 5; ++ki) {
-      EXPECT(mpx_drawlist_reset(&list, tiers[ti]) == MPX_OK, "reset drawlist");
+    EXPECT(mpx_drawlist_reset(&list, tiers[ti]) == MPX_OK, "reset drawlist");
 
-      MpxHeroSpec hero = {kinds[ki], "Multiplex Feature", "4K HDR | Watch Together",
-                          "Play", 1001u, true};
-      EXPECT(mpx_ui_emit_hero(&list, &hero, 0u) == MPX_OK, "emit hero");
+    /* Deliberately request a 1px stroke & overscanned rect; engine MUST clamp/promote */
+    MpxRect overscan = {0, 0, 700, 500};
+    EXPECT(mpx_draw_fill_rect(&list, overscan, MPX_COLOR_CANVAS_RGBA8,
+                              MPX_FOCUS_OUTLINE_RGBA8, 1u, 25u) == MPX_OK,
+           "overscan clamped draw");
 
-      MpxTileSpec tiles[6] = {
-          {kinds[ki], "Item 1", "2026", 1u, 35u, true},
-          {kinds[ki], "Item 2", "2025", 2u, 0u, false},
-          {kinds[ki], "Item 3", "2024", 3u, 80u, false},
-          {kinds[ki], "Item 4", "2023", 4u, 10u, false},
-          {kinds[ki], "Item 5 (Peek)", "2022", 5u, 50u, false},
-          {kinds[ki], "Item 6 (Off)", "2021", 6u, 0u, false},
-      };
-      MpxShelfSpec shelf = {kinds[ki], "Continue Watching", tiles, 6u, 210, 0,
-                            0, MPX_Q16_ONE};
-      EXPECT(mpx_ui_emit_shelf(&list, &shelf, 4u) == MPX_OK, "emit shelf");
+    /* Exercise hardware depth primitives: gradient quad + feathered shadow */
+    MpxRect grad_r = {40, 40, 200, 80};
+    EXPECT(mpx_draw_gradient_quad(&list, grad_r, MPX_COLOR_CANVAS_RGBA8,
+                                  MPX_COLOR_CANVAS_RGBA8,
+                                  MPX_COLOR_SURFACE2_RGBA8,
+                                  MPX_COLOR_SURFACE2_RGBA8, 8u,
+                                  MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE,
+                                  26u) == MPX_OK,
+           "gradient quad draw");
+    EXPECT(mpx_draw_shadow_rect(&list, grad_r, MPX_COLOR_CANVAS_RGBA8, 8u, 8u,
+                                0, 2, 25u) == MPX_OK,
+           "shadow rect draw");
 
-      const char *opts[3] = {"Direct Play", "HLS 8 Mbps", "Subtitles: ASS"};
-      MpxSheetSpec sheet = {kinds[ki], "Playback Options", opts, 3u, 0u};
-      EXPECT(mpx_ui_emit_sheet(&list, &sheet, 10u) == MPX_OK, "emit sheet");
+    EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+           "drawlist safe area / stroke / even scanline validation");
 
-      MpxTransportSpec transport = {kinds[ki], "Now Playing", NULL, 60000u,
-                                    180000u, false, 0u};
-      EXPECT(mpx_ui_emit_transport(&list, &transport, 14u) == MPX_OK,
-             "emit transport");
-
-      MpxRoomSpec room = {kinds[ki], "Watch Together", parts, 2u, 14, true};
-      EXPECT(mpx_ui_emit_room(&list, &room, 20u) == MPX_OK, "emit room");
-
-      /* Deliberately request a 1px stroke & overscanned rect; engine MUST clamp/promote */
-      MpxRect overscan = {0, 0, 700, 500};
-      EXPECT(mpx_draw_fill_rect(&list, overscan, MPX_COLOR_CANVAS_RGBA8,
-                                MPX_FOCUS_OUTLINE_RGBA8, 1u, 25u) == MPX_OK,
-             "overscan clamped draw");
-
-      /* Exercise hardware depth primitives: gradient quad + feathered shadow */
-      MpxRect grad_r = {40, 40, 200, 80};
-      EXPECT(mpx_draw_gradient_quad(&list, grad_r, MPX_COLOR_CANVAS_RGBA8,
-                                    MPX_COLOR_CANVAS_RGBA8,
-                                    MPX_COLOR_SURFACE2_RGBA8,
-                                    MPX_COLOR_SURFACE2_RGBA8, 8u,
-                                    MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE,
-                                    26u) == MPX_OK,
-             "gradient quad draw");
-      EXPECT(mpx_draw_shadow_rect(&list, grad_r, MPX_COLOR_CANVAS_RGBA8, 8u, 8u,
-                                  0, 2, 25u) == MPX_OK,
-             "shadow rect draw");
-
-      EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
-             "drawlist safe area / stroke / even scanline validation");
-
-      /* Explicitly assert every UI command in Tier 4 is strictly inside the 576x432 action-safe rect */
-      if (tiers[ti] == MPX_TIER_4) {
-        for (size_t ci = 0; ci < list.cmd_count; ++ci) {
-          const MpxDrawCmd *c = &list.cmds[ci];
-          if (c->type == (uint8_t)MPX_DRAW_CLIP_POP) {
-            continue;
-          }
-          if ((c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u) {
-            EXPECT(c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD ||
-                       c->type == (uint8_t)MPX_DRAW_GRADIENT_QUAD ||
-                       c->type == (uint8_t)MPX_DRAW_VIDEO_PLANE,
-                   "Tier 4 full-bleed only allowed on video, backdrop or scrim");
-            EXPECT(c->rect.x >= 0 && c->rect.y >= 0 &&
-                       (c->rect.x + c->rect.w) <= (int16_t)MPX_TIER4_LOGICAL_W &&
-                       (c->rect.y + c->rect.h) <= (int16_t)MPX_TIER4_LOGICAL_H,
-                   "Tier 4 full-bleed cmd %zu out of 640x480 viewport", ci);
-          } else {
-            EXPECT(c->rect.x >= (int16_t)MPX_TIER4_ACTION_SAFE_X &&
-                       c->rect.y >= (int16_t)MPX_TIER4_ACTION_SAFE_Y &&
-                       (c->rect.x + c->rect.w) <=
-                           (int16_t)(MPX_TIER4_ACTION_SAFE_X +
-                                     MPX_TIER4_ACTION_SAFE_W) &&
-                       (c->rect.y + c->rect.h) <=
-                           (int16_t)(MPX_TIER4_ACTION_SAFE_Y +
-                                     MPX_TIER4_ACTION_SAFE_H),
-                   "Tier 4 cmd %zu out of 576x432 action-safe rect: (%d,%d,%d,%d)", ci,
-                   c->rect.x, c->rect.y, c->rect.w, c->rect.h);
-          }
-          if (c->stroke_px > 0u) {
-            EXPECT(c->stroke_px >= MPX_TIER4_MIN_STROKE_PX,
-                   "Tier 4 cmd %zu stroke < 2px", ci);
-          }
-          EXPECT((c->rect.y & 1) == 0 && (c->rect.h & 1) == 0,
-                 "Tier 4 cmd %zu not on even scanline", ci);
+    /* Explicitly assert every UI command in Tier 4 is strictly inside the 576x432 action-safe rect */
+    if (tiers[ti] == MPX_TIER_4) {
+      for (size_t ci = 0; ci < list.cmd_count; ++ci) {
+        const MpxDrawCmd *c = &list.cmds[ci];
+        if (c->type == (uint8_t)MPX_DRAW_CLIP_POP) {
+          continue;
         }
+        if ((c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u) {
+          EXPECT(c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD ||
+                     c->type == (uint8_t)MPX_DRAW_GRADIENT_QUAD ||
+                     c->type == (uint8_t)MPX_DRAW_VIDEO_PLANE,
+                 "Tier 4 full-bleed only allowed on video, backdrop or scrim");
+          EXPECT(c->rect.x >= 0 && c->rect.y >= 0 &&
+                     (c->rect.x + c->rect.w) <= (int16_t)MPX_TIER4_LOGICAL_W &&
+                     (c->rect.y + c->rect.h) <= (int16_t)MPX_TIER4_LOGICAL_H,
+                 "Tier 4 full-bleed cmd %zu out of 640x480 viewport", ci);
+        } else {
+          EXPECT(c->rect.x >= (int16_t)MPX_TIER4_ACTION_SAFE_X &&
+                     c->rect.y >= (int16_t)MPX_TIER4_ACTION_SAFE_Y &&
+                     (c->rect.x + c->rect.w) <=
+                         (int16_t)(MPX_TIER4_ACTION_SAFE_X +
+                                   MPX_TIER4_ACTION_SAFE_W) &&
+                     (c->rect.y + c->rect.h) <=
+                         (int16_t)(MPX_TIER4_ACTION_SAFE_Y +
+                                   MPX_TIER4_ACTION_SAFE_H),
+                 "Tier 4 cmd %zu out of 576x432 action-safe rect: (%d,%d,%d,%d)", ci,
+                 c->rect.x, c->rect.y, c->rect.w, c->rect.h);
+        }
+        if (c->stroke_px > 0u) {
+          EXPECT(c->stroke_px >= MPX_TIER4_MIN_STROKE_PX,
+                 "Tier 4 cmd %zu stroke < 2px", ci);
+        }
+        EXPECT((c->rect.y & 1) == 0 && (c->rect.h & 1) == 0,
+               "Tier 4 cmd %zu not on even scanline", ci);
       }
-      total_cmds_validated += list.cmd_count;
     }
+    total_cmds_validated += list.cmd_count;
   }
 
-  printf("  [PASS] drawlist + 6 primitives x 5 media kinds x 3 tiers (%zu cmds "
+  printf("  [PASS] drawlist x 3 tiers (%zu cmds "
          "validated)\n",
          total_cmds_validated);
 }

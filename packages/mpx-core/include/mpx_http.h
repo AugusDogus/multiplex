@@ -100,8 +100,6 @@ MpxStatus mpx_json_find_str(MpxStrSlice obj, const char *key, char *out,
 MpxStatus mpx_json_decode_object(MpxStrSlice value, char *out, size_t cap,
                                  MpxStrSlice *object);
 
-MpxStatus mpx_json_find_i64(MpxStrSlice obj, const char *key, int64_t *out);
-
 MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out);
 
 MpxStatus mpx_json_find_u64_or_string(MpxStrSlice obj, const char *key,

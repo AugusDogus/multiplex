@@ -32,24 +32,6 @@ MpxMultiplexPalette mpx_multiplex_palette(void) {
   return p;
 }
 
-MpxColor mpx_media_kind_accent(MpxMediaKind kind) {
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  switch (kind) {
-  case MPX_MEDIA_MOVIE:
-    return p.accent_movie;
-  case MPX_MEDIA_TV:
-    return p.accent_tv;
-  case MPX_MEDIA_LIVE_TV:
-    return p.accent_live_tv;
-  case MPX_MEDIA_MUSIC:
-    return p.accent_music;
-  case MPX_MEDIA_PHOTO:
-    return p.accent_photo;
-  default:
-    return p.accent_focus;
-  }
-}
-
 const char *mpx_media_kind_label(MpxMediaKind kind) {
   switch (kind) {
   case MPX_MEDIA_MOVIE:
@@ -110,24 +92,18 @@ MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
   m.tier = tier;
 
   const mpx_tier_caps *caps = &mpx_tier2_caps;
-  uint8_t title_px = (uint8_t)MPX_TIER2_FONT_PX_TITLE;
-  uint8_t body_px = (uint8_t)MPX_TIER2_FONT_PX_BODY;
   bool even_scanlines = false;
 
   switch (tier) {
   case MPX_TIER_4:
     /* SD 480i/480p (GameCube, Wii, PS2, Original Xbox) - 5% CRT action-safe */
     caps = &mpx_tier4_caps;
-    title_px = (uint8_t)MPX_TIER4_FONT_PX_TITLE;
-    body_px = (uint8_t)MPX_TIER4_FONT_PX_BODY;
     even_scanlines = true;
     break;
 
   case MPX_TIER_3:
     /* 720p HD (PS3, Xbox 360, Switch handheld) - 5% title-safe */
     caps = &mpx_tier3_caps;
-    title_px = (uint8_t)MPX_TIER3_FONT_PX_TITLE;
-    body_px = (uint8_t)MPX_TIER3_FONT_PX_BODY;
     break;
 
   case MPX_TIER_2:
@@ -135,8 +111,6 @@ MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
   default:
     /* 1080p/4K60 logical canvas (PS4, PS5, Xbox One/X, Desktop) - 5% safe */
     caps = &mpx_tier2_caps;
-    title_px = (uint8_t)MPX_TIER2_FONT_PX_TITLE;
-    body_px = (uint8_t)MPX_TIER2_FONT_PX_BODY;
     break;
   }
 
@@ -151,11 +125,7 @@ MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
   m.poster_w = (int16_t)caps->poster_w;
   m.poster_h = (int16_t)caps->poster_h;
   m.poster_gap = (int16_t)caps->poster_gap;
-  m.posters_visible_tenths = (uint8_t)(caps->posters_per_shelf_x2 * 5u);
   m.min_stroke_px = caps->min_stroke_px;
-  m.radius_px = (uint8_t)MPX_TILE_RADIUS_PX;
-  m.font_title_px = title_px;
-  m.font_body_px = body_px;
   m.even_scanlines = even_scanlines;
 
   return m;
@@ -367,13 +337,6 @@ static MpxStatus emit_texture_quad_internal(MpxDrawList *list, MpxRect rect,
   return push_cmd(list, &cmd);
 }
 
-MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
-                                uint32_t texture_id, MpxColor tint,
-                                uint8_t layer) {
-  return emit_texture_quad_internal(list, rect, texture_id, tint, 0u,
-                                    (uint8_t)MPX_DRAW_FLAG_NONE, layer);
-}
-
 MpxStatus mpx_draw_texture_quad_rounded(MpxDrawList *list, MpxRect rect,
                                         uint32_t texture_id, MpxColor tint,
                                         uint16_t radius_px, uint8_t layer) {
@@ -465,18 +428,6 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
   cmd.data.shadow_rect.offset_x = offset_x;
   cmd.data.shadow_rect.offset_y = offset_y;
   return push_cmd(list, &cmd);
-}
-
-uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px) {
-  int32_t adv = mpx_font_measure_text_px("n", 1u, font_size_px,
-                                         tier == MPX_TIER_4 ? 1u : 0u);
-  if (adv < 4) {
-    adv = 4;
-  }
-  if (adv > 64) {
-    adv = 64;
-  }
-  return (uint8_t)adv;
 }
 
 int32_t mpx_measure_text_px(MpxTier tier, const char *text,
@@ -642,23 +593,6 @@ MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
                           letterbox_color, 0u, MPX_DRAW_FLAG_FULL_BLEED, layer);
 }
 
-MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
-                                       uint16_t plane_id, uint16_t aspect_num,
-                                       uint16_t aspect_den,
-                                       MpxColor letterbox_color,
-                                       uint16_t radius_px, uint8_t layer) {
-  return emit_video_plane(list, rect, plane_id, aspect_num, aspect_den,
-                          letterbox_color, radius_px, MPX_DRAW_FLAG_NONE, layer);
-}
-
-MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
-                               uint16_t plane_id, uint16_t aspect_num,
-                               uint16_t aspect_den, MpxColor letterbox_color,
-                               uint8_t layer) {
-  return mpx_draw_video_plane_rounded(list, rect, plane_id, aspect_num,
-                                      aspect_den, letterbox_color, 0u, layer);
-}
-
 MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer) {
   if (list == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -749,405 +683,6 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
       return MPX_ERR_OUT_OF_SAFE_AREA;
     }
   }
-  return MPX_OK;
-}
-
-/* ============================================================================
- * 6 Multiplex UI Primitives (Tile, Shelf, Hero, Sheet, Transport, Room)
- * ============================================================================ */
-
-MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
-                           const MpxTileSpec *tile, uint8_t layer) {
-  if (list == NULL || tile == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  MpxColor accent = mpx_media_kind_accent(tile->media_kind);
-  MpxColor border = tile->focused ? p.accent_focus : p.border_subtle;
-  uint8_t stroke = tile->focused ? (uint8_t)MPX_FOCUS_OUTLINE_WIDTH_PX
-                                 : list->layout.min_stroke_px;
-
-  MpxStatus st = mpx_draw_round_rect(list, bounds, p.surface_card, border,
-                                     stroke, list->layout.radius_px, 8u, layer);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  int16_t inset = (int16_t)normalize_stroke(stroke, &list->layout);
-  int16_t art_h = (int16_t)(((bounds.h * 3) / 4) & ~1);
-  MpxRect art_rect = {(int16_t)(bounds.x + inset), (int16_t)(bounds.y + inset),
-                      (int16_t)(bounds.w - inset * 2),
-                      (int16_t)(art_h - inset * 2)};
-  st = mpx_draw_texture_quad(list, art_rect, tile->texture_id,
-                             MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                             (uint8_t)(layer + 1u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Media-kind pill indicator */
-  MpxRect badge_rect = {(int16_t)(bounds.x + 4), (int16_t)(bounds.y + 4),
-                        (int16_t)(bounds.w > 64 ? 56 : bounds.w - 8), 16};
-  st = mpx_draw_fill_rect(list, badge_rect, accent, p.bg_canvas,
-                          list->layout.min_stroke_px, (uint8_t)(layer + 2u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Progress / Live / Audio bar */
-  if (tile->progress_pct > 0u) {
-    uint8_t pct = tile->progress_pct > 100u ? 100u : tile->progress_pct;
-    int16_t bar_w = (int16_t)(((int32_t)(bounds.w - 8) * (int32_t)pct) / 100);
-    if (bar_w >= 2) {
-      MpxRect bar_rect = {(int16_t)(bounds.x + 4),
-                          (int16_t)(bounds.y + art_h - 6), bar_w, 4};
-      st = mpx_draw_fill_rect(list, bar_rect, accent, accent,
-                              list->layout.min_stroke_px, (uint8_t)(layer + 2u));
-      if (st != MPX_OK) {
-        return st;
-      }
-    }
-  }
-
-  if (tile->title != NULL) {
-    MpxRect title_rect = {(int16_t)(bounds.x + inset + 2),
-                          (int16_t)(bounds.y + art_h + 2),
-                          (int16_t)(bounds.w - (inset + 2) * 2), 18};
-    st = mpx_draw_glyph_run_ellipsized(
-        list, title_rect, tile->title, p.text_primary,
-        list->layout.font_body_px, MPX_ALIGN_LEFT, (uint8_t)(layer + 2u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  if (tile->subtitle != NULL) {
-    MpxRect sub_rect = {(int16_t)(bounds.x + inset + 2),
-                        (int16_t)(bounds.y + art_h + 20),
-                        (int16_t)(bounds.w - (inset + 2) * 2), 16};
-    st = mpx_draw_glyph_run_ellipsized(
-        list, sub_rect, tile->subtitle, p.text_muted, list->layout.font_body_px,
-        MPX_ALIGN_LEFT, (uint8_t)(layer + 2u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  return MPX_OK;
-}
-
-MpxStatus mpx_ui_emit_shelf(MpxDrawList *list, const MpxShelfSpec *shelf,
-                            uint8_t layer) {
-  if (list == NULL || shelf == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  const MpxRect safe = list->layout.safe_rect;
-  int16_t y_base = (int16_t)(safe.y + shelf->row_y_offset);
-
-  if (shelf->heading != NULL) {
-    MpxRect head_rect = {safe.x, y_base, safe.w, 24};
-    MpxStatus st = mpx_draw_glyph_run(
-        list, head_rect, shelf->heading, p.text_primary,
-        list->layout.font_title_px, MPX_ALIGN_LEFT, layer);
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  MpxRect row_clip = {safe.x, (int16_t)(y_base + 28), safe.w,
-                      (int16_t)(list->layout.poster_h + 4)};
-  MpxStatus st = mpx_draw_clip_push(list, row_clip, layer);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  mpx_q16_t eased_t = mpx_ease_out_cubic_q16(shelf->scroll_t_q16);
-  int32_t scroll_px =
-      mpx_lerp_i32_q16(shelf->scroll_from_px, shelf->scroll_to_px, eased_t);
-
-  int32_t step = (int32_t)list->layout.poster_w + (int32_t)list->layout.poster_gap;
-  for (size_t i = 0; i < shelf->tile_count; ++i) {
-    int32_t tile_x = (int32_t)safe.x + (int32_t)i * step - scroll_px;
-    if (tile_x + list->layout.poster_w <= safe.x ||
-        tile_x >= safe.x + safe.w) {
-      continue;
-    }
-    MpxRect tile_rect = {(int16_t)tile_x, (int16_t)(y_base + 28),
-                         list->layout.poster_w, list->layout.poster_h};
-    st = mpx_ui_emit_tile(list, tile_rect, &shelf->tiles[i],
-                          (uint8_t)(layer + 1u));
-    if (st != MPX_OK) {
-      (void)mpx_draw_clip_pop(list, layer);
-      return st;
-    }
-  }
-
-  return mpx_draw_clip_pop(list, layer);
-}
-
-MpxStatus mpx_ui_emit_hero(MpxDrawList *list, const MpxHeroSpec *hero,
-                           uint8_t layer) {
-  if (list == NULL || hero == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  const MpxRect safe = list->layout.safe_rect;
-  int16_t hero_h = (int16_t)((safe.h * 45) / 100);
-  MpxRect hero_rect = {safe.x, safe.y, safe.w, hero_h};
-
-  MpxStatus st =
-      mpx_draw_texture_quad(list, hero_rect, hero->backdrop_texture_id,
-                            MPX_COLOR_TEXT_PRIMARY_RGBA8, layer);
-  if (st != MPX_OK) {
-    return st;
-  }
-  st = mpx_draw_fill_rect(list, hero_rect, p.scrim_overlay, p.border_subtle,
-                          list->layout.min_stroke_px, (uint8_t)(layer + 1u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  if (hero->title != NULL) {
-    MpxRect title_rect = {(int16_t)(safe.x + 16), (int16_t)(safe.y + 18),
-                          (int16_t)(safe.w - 32), 28};
-    st = mpx_draw_glyph_run(list, title_rect, hero->title, p.text_primary,
-                            list->layout.font_title_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 2u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  if (hero->metadata != NULL) {
-    MpxRect meta_rect = {(int16_t)(safe.x + 16), (int16_t)(safe.y + 52),
-                         (int16_t)(safe.w - 32), 20};
-    st = mpx_draw_glyph_run(list, meta_rect, hero->metadata, p.text_muted,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 2u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  MpxColor cta_fill =
-      hero->cta_focused ? mpx_media_kind_accent(hero->media_kind)
-                        : p.surface_elevated;
-  MpxRect cta_rect = {(int16_t)(safe.x + 16), (int16_t)(safe.y + hero_h - 44),
-                      148, 32};
-  st = mpx_draw_round_rect(
-      list, cta_rect, cta_fill,
-      hero->cta_focused ? p.text_primary : p.border_subtle,
-      list->layout.min_stroke_px, list->layout.radius_px, 8u,
-      (uint8_t)(layer + 2u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  if (hero->cta_label != NULL) {
-    MpxColor cta_text =
-        hero->cta_focused ? MPX_COLOR_ON_ACCENT_RGBA8 : p.text_primary;
-    st = mpx_draw_glyph_run(list, cta_rect, hero->cta_label, cta_text,
-                            list->layout.font_body_px, MPX_ALIGN_CENTER,
-                            (uint8_t)(layer + 3u));
-  }
-  return st;
-}
-
-MpxStatus mpx_ui_emit_sheet(MpxDrawList *list, const MpxSheetSpec *sheet,
-                            uint8_t layer) {
-  if (list == NULL || sheet == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  const MpxRect safe = list->layout.safe_rect;
-  int16_t sheet_w = (int16_t)((safe.w * 60) / 100);
-  int16_t sheet_h = (int16_t)((safe.h * 70) / 100);
-  MpxRect panel = {(int16_t)(safe.x + (safe.w - sheet_w) / 2),
-                   (int16_t)(safe.y + (safe.h - sheet_h) / 2), sheet_w,
-                   sheet_h};
-
-  MpxStatus st = mpx_draw_round_rect(
-      list, panel, p.surface_elevated,
-      mpx_media_kind_accent(sheet->media_kind), list->layout.min_stroke_px,
-      (uint16_t)MPX_SHEET_RADIUS_PX, 8u, layer);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  if (sheet->title != NULL) {
-    MpxRect title_rect = {(int16_t)(panel.x + 12), (int16_t)(panel.y + 12),
-                          (int16_t)(panel.w - 24), 24};
-    st = mpx_draw_glyph_run(list, title_rect, sheet->title, p.text_primary,
-                            list->layout.font_title_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 1u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  for (size_t i = 0; i < sheet->option_count; ++i) {
-    int16_t row_y = (int16_t)(panel.y + 44 + (int16_t)(i * 32u));
-    if (row_y + 28 > panel.y + panel.h - 8) {
-      break;
-    }
-    MpxRect row_rect = {(int16_t)(panel.x + 12), row_y, (int16_t)(panel.w - 24),
-                        28};
-    bool selected = i == sheet->selected_index;
-    st = mpx_draw_round_rect(
-        list, row_rect, selected ? p.accent_focus : p.surface_card,
-        selected ? p.text_primary : p.border_subtle, list->layout.min_stroke_px,
-        4u, 4u, (uint8_t)(layer + 1u));
-    if (st != MPX_OK) {
-      return st;
-    }
-    if (sheet->options != NULL && sheet->options[i] != NULL) {
-      MpxColor row_text = selected ? MPX_COLOR_ON_ACCENT_RGBA8 : p.text_primary;
-      st = mpx_draw_glyph_run(list, row_rect, sheet->options[i], row_text,
-                              list->layout.font_body_px, MPX_ALIGN_LEFT,
-                              (uint8_t)(layer + 2u));
-      if (st != MPX_OK) {
-        return st;
-      }
-    }
-  }
-  return MPX_OK;
-}
-
-MpxStatus mpx_ui_emit_transport(MpxDrawList *list,
-                                const MpxTransportSpec *transport,
-                                uint8_t layer) {
-  if (list == NULL || transport == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  const MpxRect safe = list->layout.safe_rect;
-  MpxColor accent = mpx_media_kind_accent(transport->media_kind);
-
-  /* Hardware video / photo plane inside safe bounds */
-  MpxStatus st = mpx_draw_video_plane(list, safe, transport->video_plane_id,
-                                      16u, 9u, p.bg_canvas, layer);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  int16_t hud_h = 76;
-  MpxRect hud = {safe.x, (int16_t)(safe.y + safe.h - hud_h), safe.w, hud_h};
-  st = mpx_draw_round_rect(list, hud, p.scrim_overlay, p.border_subtle,
-                           list->layout.min_stroke_px, list->layout.radius_px,
-                           8u, (uint8_t)(layer + 1u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  if (transport->title != NULL) {
-    MpxRect title_rect = {(int16_t)(hud.x + 12), (int16_t)(hud.y + 8),
-                          (int16_t)(hud.w - 120), 22};
-    st = mpx_draw_glyph_run(list, title_rect, transport->title, p.text_primary,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 2u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  const char *state_label = transport->paused ? "PAUSED" : "PLAYING";
-  if (transport->media_kind == MPX_MEDIA_LIVE_TV) {
-    state_label = "LIVE";
-  } else if (transport->media_kind == MPX_MEDIA_PHOTO) {
-    state_label = "SLIDE";
-  }
-  MpxRect badge = {(int16_t)(hud.x + hud.w - 96), (int16_t)(hud.y + 8), 84, 22};
-  st = mpx_draw_glyph_run(
-      list, badge,
-      transport->status_text != NULL ? transport->status_text : state_label,
-      accent, list->layout.font_body_px, MPX_ALIGN_RIGHT,
-      (uint8_t)(layer + 2u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Scrubber track + progress fill (stroke >= 2px) */
-  MpxRect track = {(int16_t)(hud.x + 12), (int16_t)(hud.y + 44),
-                   (int16_t)(hud.w - 24),
-                   (int16_t)(MPX_TRANSPORT_SCRUBBER_HEIGHT_PX + 6u)};
-  st = mpx_draw_fill_rect(list, track, p.surface_card, p.border_subtle,
-                          list->layout.min_stroke_px, (uint8_t)(layer + 2u));
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  if (transport->duration_ms > 0u) {
-    uint64_t clamped = transport->position_ms > transport->duration_ms
-                           ? transport->duration_ms
-                           : transport->position_ms;
-    int16_t fill_w =
-        (int16_t)((clamped * (uint64_t)track.w) / transport->duration_ms);
-    if (fill_w >= 2) {
-      MpxRect fill_rect = {track.x, track.y, fill_w, track.h};
-      st = mpx_draw_fill_rect(list, fill_rect, accent, accent,
-                              list->layout.min_stroke_px,
-                              (uint8_t)(layer + 3u));
-    }
-  }
-
-  return st;
-}
-
-MpxStatus mpx_ui_emit_room(MpxDrawList *list, const MpxRoomSpec *room,
-                           uint8_t layer) {
-  if (list == NULL || room == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  MpxMultiplexPalette p = mpx_multiplex_palette();
-  const MpxRect safe = list->layout.safe_rect;
-  int16_t panel_w = (int16_t)((safe.w * 38) / 100);
-  MpxRect panel = {(int16_t)(safe.x + safe.w - panel_w), safe.y, panel_w,
-                   safe.h};
-
-  MpxColor status_color =
-      room->synced ? mpx_media_kind_accent(room->media_kind) : p.accent_live_tv;
-
-  MpxStatus st = mpx_draw_round_rect(list, panel, p.scrim_overlay, status_color,
-                                     list->layout.min_stroke_px,
-                                     list->layout.radius_px, 8u, layer);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  if (room->room_name != NULL) {
-    MpxRect head = {(int16_t)(panel.x + 8), (int16_t)(panel.y + 8),
-                    (int16_t)(panel.w - 16), 24};
-    st = mpx_draw_glyph_run(list, head, room->room_name, p.text_primary,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 1u));
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  /* Participant presence pills */
-  int16_t cursor_y = (int16_t)(panel.y + 38);
-  for (size_t i = 0; i < room->participant_count && i < 4u; ++i) {
-    const MpxParticipant *pt = &room->participants[i];
-    MpxRect row = {(int16_t)(panel.x + 8), cursor_y, (int16_t)(panel.w - 16),
-                   22};
-    st = mpx_draw_fill_rect(
-        list, row, p.surface_card,
-        pt->is_present ? status_color : p.border_subtle,
-        list->layout.min_stroke_px, (uint8_t)(layer + 1u));
-    if (st != MPX_OK) {
-      return st;
-    }
-    st = mpx_draw_glyph_run(list, row, pt->device_id, p.text_primary,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 2u));
-    if (st != MPX_OK) {
-      return st;
-    }
-    cursor_y = (int16_t)(cursor_y + 26);
-  }
-
   return MPX_OK;
 }
 

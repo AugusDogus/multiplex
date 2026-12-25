@@ -146,13 +146,6 @@ void mpx_ui_fill(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius) {
                                  (uint16_t)radius, 4u, ui->layer));
 }
 
-void mpx_ui_stroke(MpxUi *ui, MpxRect r, MpxColor color, int16_t width,
-                   int16_t radius) {
-  if (ui->status == MPX_OK && r.w > 0 && r.h > 0)
-    keep(ui, mpx_draw_round_rect(ui->list, r, 0u, color, (uint8_t)width,
-                                 (uint16_t)radius, 4u, ui->layer));
-}
-
 void mpx_ui_fade(MpxUi *ui, MpxRect r, MpxColor tl, MpxColor tr, MpxColor bl,
                  MpxColor br) {
   if (ui->status == MPX_OK && r.w > 0 && r.h > 0)
@@ -320,10 +313,6 @@ static bool image(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
                (uint16_t)radius, MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE,
                ui->layer));
   return false;
-}
-
-bool mpx_ui_image(MpxUi *ui, MpxRect r, const char *path, int16_t radius) {
-  return image(ui, r, path, radius, r);
 }
 
 /* The artwork's color, dark enough that every text color keeps its contrast. */
