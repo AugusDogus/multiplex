@@ -1999,7 +1999,7 @@ public struct LibraryPage: Sendable, Equatable {
     }
 }
 
-/// A section the app presents, with its items.
+/// A section the app presents, with whichever of its items have been looked up.
 public struct Library: Sendable, Equatable, Identifiable {
     public let kind: MediaKind
     public let section: LibrarySection
@@ -2098,13 +2098,6 @@ public enum LibraryClient {
     public static func sections(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [LibrarySection] {
         try await get(ctx, server, "List library sections", path: "/library/sections", as: Sections.self)
             .MediaContainer.Directory ?? []
-    }
-
-    public static func items(_ ctx: PlexContext, _ server: VerifiedServer, section: String) async throws(PlexError) -> [MediaItem] {
-        try await get(
-            ctx, server, "List library section \(section)",
-            path: "/library/sections/\(PlexURL.encodePathSegment(section))/all", as: SectionItems.self
-        ).MediaContainer.Metadata?.elements ?? []
     }
 
     public static func children(
@@ -2310,17 +2303,27 @@ public enum LibraryClient {
         _ = try await ctx.send(op, .get, url: url, token: server.accessToken)
     }
 
-    /// Every section Multiplex presents, with its items, fetched concurrently in section order.
-    public static func all(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [Library] {
-        let presented = try await sections(ctx, server).compactMap { section in
-            MediaKind(sectionType: section.type).map { (kind: $0, section: section) }
+    /// Every section Multiplex presents. Their items stay on the server until something asks for
+    /// them; ones already looked up in `known` are kept.
+    public static func libraries(_ ctx: PlexContext, _ server: VerifiedServer, keeping known: [Library] = []) async throws(PlexError) -> [Library] {
+        try await sections(ctx, server).compactMap { section in
+            guard let kind = MediaKind(sectionType: section.type) else { return nil }
+            return Library(kind: kind, section: section, items: known.first { $0.id == section.key }?.items ?? [])
         }
+    }
+
+    /// Guids per lookup, which keeps its URL near 3 KB, well under what servers accept.
+    private static let guidsPerRequest = 50
+
+    /// `libraries` holding the movies and shows that carry one of `guids`, looked up by guid
+    /// rather than by listing whole libraries.
+    public static func withTitles(_ ctx: PlexContext, _ server: VerifiedServer, _ libraries: [Library], guids: Set<String>) async throws(PlexError) -> [Library] {
         let results = await withTaskGroup(of: (Int, Result<Library, PlexError>).self) { group in
-            for (offset, entry) in presented.enumerated() {
+            for (offset, library) in libraries.enumerated() where library.kind == .movies || library.kind == .tv {
                 group.addTask {
                     do throws(PlexError) {
-                        let loaded = try await Self.items(ctx, server, section: entry.section.key)
-                        return (offset, .success(Library(kind: entry.kind, section: entry.section, items: loaded)))
+                        let found = try await titles(ctx, server, in: library.section, guids: guids)
+                        return (offset, .success(Library(kind: library.kind, section: library.section, items: found)))
                     } catch {
                         return (offset, .failure(error))
                     }
@@ -2328,16 +2331,29 @@ public enum LibraryClient {
             }
             var collected: [(Int, Result<Library, PlexError>)] = []
             for await result in group { collected.append(result) }
-            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            return collected
         }
-        var libraries: [Library] = []
-        for result in results {
-            switch result {
-            case let .success(library): libraries.append(library)
-            case let .failure(error): throw error
-            }
+        var updated = libraries
+        for (offset, result) in results { updated[offset] = try result.get() }
+        return updated
+    }
+
+    private static func titles(_ ctx: PlexContext, _ server: VerifiedServer, in section: LibrarySection, guids: Set<String>) async throws(PlexError) -> [MediaItem] {
+        let wanted = guids.sorted()
+        var found: [MediaItem] = []
+        for start in stride(from: 0, to: wanted.count, by: guidsPerRequest) {
+            let batch = wanted[start..<min(start + guidsPerRequest, wanted.count)]
+            let answer = try await get(
+                ctx, server, "Find Watchlist titles in \(section.title)",
+                path: "/library/sections/\(PlexURL.encodePathSegment(section.key))/all",
+                // Plex reads a comma as "or".
+                query: [("guid", batch.joined(separator: ","))],
+                as: SectionItems.self
+            ).MediaContainer.Metadata?.elements ?? []
+            // Matched again here: a server that ignores the filter answers with the whole section.
+            found += answer.filter { item in item.guid.map(batch.contains) ?? false }
         }
-        return libraries
+        return found
     }
 
     public static func dvrs(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [DVR] {

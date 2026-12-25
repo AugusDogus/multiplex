@@ -113,14 +113,16 @@ struct ResilienceTests {
         #expect(await second.isClosed)
     }
 
-    @Test func anItemMultiplexCannotReadDoesNotHideItsLibrary() async throws {
+    @Test func anItemMultiplexCannotReadDoesNotHideTheOthers() async throws {
         let http = FakeHTTP([
             "10-0-0-2.abc.plex.direct/library/sections/1/all": FakeHTTP.json(#"""
-            {"MediaContainer":{"Metadata":[{"ratingKey":"1","key":"/k/1","type":"movie"},{"ratingKey":"2","key":"/k/2","type":"movie","title":"Heat"}]}}
+            {"MediaContainer":{"Metadata":[{"ratingKey":"1","key":"/k/1","type":"movie","guid":"plex://movie/1"},{"ratingKey":"2","key":"/k/2","type":"movie","guid":"plex://movie/2","title":"Heat"}]}}
             """#),
         ])
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
-        #expect(try await LibraryClient.items(ctx, Fixtures.server, section: "1").map(\.title) == ["Heat"])
+        let movies = Library(kind: .movies, section: LibrarySection(key: "1", type: "movie", title: "Movies"), items: [])
+        let found = try await LibraryClient.withTitles(ctx, Fixtures.server, [movies], guids: ["plex://movie/1", "plex://movie/2"])
+        #expect(found.flatMap(\.items).map(\.title) == ["Heat"])
     }
 
     @Test func aTrackChangeCoversEveryPartOfTheFile() async throws {
