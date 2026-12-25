@@ -40,8 +40,6 @@ int16_t mpx_ui_line(uint8_t font_px);
 MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape);
 
 void mpx_ui_fill(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius);
-void mpx_ui_stroke(MpxUi *ui, MpxRect r, MpxColor color, int16_t width,
-                   int16_t radius);
 void mpx_ui_fade(MpxUi *ui, MpxRect r, MpxColor tl, MpxColor tr, MpxColor bl,
                  MpxColor br);
 int16_t mpx_ui_width(const MpxUi *ui, const char *text, uint8_t font_px);
@@ -55,7 +53,6 @@ void mpx_ui_icon(MpxUi *ui, MpxRect r, const char *icon, MpxColor color);
 void mpx_ui_spinner(MpxUi *ui, MpxRect r, MpxColor color);
 /* Artwork, or a skeleton of the same shape while it loads. False if it has not
  * loaded. */
-bool mpx_ui_image(MpxUi *ui, MpxRect r, const char *path, int16_t radius);
 MpxColor mpx_ui_alpha(MpxColor color, uint8_t alpha);
 MpxColor mpx_ui_mix(MpxColor from, MpxColor to, uint32_t t_q16);
 /* Raised and floating surfaces: glass on Tier 2, opaque below. */
@@ -141,7 +138,6 @@ int mpx_nav_grid_columns(const MpxApp *app);
 
 /* Side panel */
 void mpx_panel_open(MpxApp *app, MpxPanelKind kind);
-void mpx_panel_close(MpxApp *app);
 MpxPanelKind mpx_panel_top(const MpxApp *app);
 void mpx_panel_tick(MpxApp *app, uint32_t pressed);
 

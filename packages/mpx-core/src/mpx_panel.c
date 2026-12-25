@@ -266,8 +266,6 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
       level->focus = (uint8_t)i;
 }
 
-void mpx_panel_close(MpxApp *app) { app->panel_depth = 0u; }
-
 static void open_related(MpxApp *app, bool season) {
   const MpxCatalogItem from = app->panel_item;
   MpxCatalogItem item = {.type = season ? MPX_ITEM_SEASON : MPX_ITEM_SHOW,

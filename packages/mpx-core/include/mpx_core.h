@@ -182,7 +182,6 @@ typedef struct MpxMultiplexPalette {
 } MpxMultiplexPalette;
 
 MpxMultiplexPalette mpx_multiplex_palette(void);
-MpxColor mpx_media_kind_accent(MpxMediaKind kind);
 const char *mpx_media_kind_label(MpxMediaKind kind);
 
 /* Fixed-point Q16.16 eased motion */
@@ -213,11 +212,7 @@ typedef struct MpxLayoutMetrics {
   int16_t poster_w;
   int16_t poster_h;
   int16_t poster_gap;
-  uint8_t posters_visible_tenths; /* e.g. 45 = 4.5 posters on Tier 4 */
   uint8_t min_stroke_px;          /* >= 2px on Tier 4 */
-  uint8_t radius_px;
-  uint8_t font_title_px;
-  uint8_t font_body_px;
   bool even_scanlines;
 } MpxLayoutMetrics;
 
@@ -329,10 +324,6 @@ MpxStatus mpx_draw_round_rect(MpxDrawList *list, MpxRect rect, MpxColor fill,
                               uint16_t radius_px, uint16_t slice_px,
                               uint8_t layer);
 
-MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
-                                uint32_t texture_id, MpxColor tint,
-                                uint8_t layer);
-
 MpxStatus mpx_draw_texture_quad_rounded(MpxDrawList *list, MpxRect rect,
                                         uint32_t texture_id, MpxColor tint,
                                         uint16_t radius_px, uint8_t layer);
@@ -381,8 +372,6 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_SORT "\xEE\x80\x99"
 #define MPX_ICON_PLAY "\xE2\x96\xB6"
 
-uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px);
-
 int32_t mpx_measure_text_px(MpxTier tier, const char *text,
                             uint8_t font_size_px);
 
@@ -395,108 +384,17 @@ MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
                                         uint8_t font_size_px,
                                         MpxTextAlign align, uint8_t layer);
 
-MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
-                               uint16_t plane_id, uint16_t aspect_num,
-                               uint16_t aspect_den, MpxColor letterbox_color,
-                               uint8_t layer);
-
 MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
                                           uint16_t aspect_num,
                                           uint16_t aspect_den,
                                           MpxColor letterbox_color,
                                           uint8_t layer);
 
-MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
-                                       uint16_t plane_id, uint16_t aspect_num,
-                                       uint16_t aspect_den,
-                                       MpxColor letterbox_color,
-                                       uint16_t radius_px, uint8_t layer);
-
 MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer);
 
 MpxStatus mpx_draw_clip_pop(MpxDrawList *list, uint8_t layer);
 
 MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list);
-
-/* ============================================================================
- * 6 Multiplex UI Primitives (Tile, Shelf, Hero, Sheet, Transport, Room)
- * supporting all 5 Media Kinds (Movie, TV, Live TV, Music, Photo)
- * ============================================================================ */
-
-typedef struct MpxTileSpec {
-  MpxMediaKind media_kind;
-  const char *title;
-  const char *subtitle;
-  uint32_t texture_id;
-  uint8_t progress_pct; /* 0..100 */
-  bool focused;
-} MpxTileSpec;
-
-typedef struct MpxShelfSpec {
-  MpxMediaKind media_kind;
-  const char *heading;
-  const MpxTileSpec *tiles;
-  size_t tile_count;
-  int16_t row_y_offset;    /* Offset inside safe_rect */
-  int16_t scroll_from_px;
-  int16_t scroll_to_px;
-  mpx_q16_t scroll_t_q16;  /* Eased with mpx_ease_out_cubic_q16 */
-} MpxShelfSpec;
-
-typedef struct MpxHeroSpec {
-  MpxMediaKind media_kind;
-  const char *title;
-  const char *metadata;
-  const char *cta_label;
-  uint32_t backdrop_texture_id;
-  bool cta_focused;
-} MpxHeroSpec;
-
-typedef struct MpxSheetSpec {
-  MpxMediaKind media_kind;
-  const char *title;
-  const char *const *options;
-  size_t option_count;
-  size_t selected_index;
-} MpxSheetSpec;
-
-typedef struct MpxTransportSpec {
-  MpxMediaKind media_kind;
-  const char *title;
-  const char *status_text;
-  uint64_t position_ms;
-  uint64_t duration_ms;
-  bool paused;
-  uint16_t video_plane_id;
-} MpxTransportSpec;
-
-typedef struct MpxRoomSpec {
-  MpxMediaKind media_kind;
-  const char *room_name;
-  const MpxParticipant *participants;
-  size_t participant_count;
-  int32_t drift_ms;
-  bool synced;
-} MpxRoomSpec;
-
-MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
-                           const MpxTileSpec *tile, uint8_t layer);
-
-MpxStatus mpx_ui_emit_shelf(MpxDrawList *list, const MpxShelfSpec *shelf,
-                            uint8_t layer);
-
-MpxStatus mpx_ui_emit_hero(MpxDrawList *list, const MpxHeroSpec *hero,
-                           uint8_t layer);
-
-MpxStatus mpx_ui_emit_sheet(MpxDrawList *list, const MpxSheetSpec *sheet,
-                            uint8_t layer);
-
-MpxStatus mpx_ui_emit_transport(MpxDrawList *list,
-                                const MpxTransportSpec *transport,
-                                uint8_t layer);
-
-MpxStatus mpx_ui_emit_room(MpxDrawList *list, const MpxRoomSpec *room,
-                           uint8_t layer);
 
 #ifdef __cplusplus
 }
