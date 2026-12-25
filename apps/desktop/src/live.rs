@@ -292,7 +292,7 @@ fn link_pin(
     client: &Client,
     rx: &Receiver<Command>,
     send: &dyn Fn(Update),
-) -> Result<Option<Session>> {
+) -> Result<Option<String>> {
     send(Update::SignIn(SignIn::RequestingPin));
     let pin = client.pin()?;
     let issued = Instant::now();
@@ -308,8 +308,11 @@ fn link_pin(
         {
             return Err(Error::PinExpired);
         }
-        if let Some(session) = client.poll(&pin)? {
-            return Ok(Some(session));
+        match client.poll_token(&pin) {
+            Ok(Some(token)) => return Ok(Some(token)),
+            // The code on screen is still good when one check of it gets lost.
+            Ok(None) | Err(Error::Transport(_) | Error::Status(_, 500..=599)) => {}
+            Err(error) => return Err(error),
         }
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
@@ -361,7 +364,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     } else {
         None
     };
-    let token = token.or(cached);
+    let mut token = token.or(cached);
     let mut remembered = None;
     if client.credentials.is_some()
         && let Some(t) = &token
@@ -378,7 +381,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             Err(e) => send(Update::Status(e.to_string())),
         }
     }
-    let connect = || -> Result<Option<(Session, Catalog)>> {
+    let mut connect = || -> Result<Option<(Session, Catalog)>> {
         let mut session = match token
             .as_deref()
             .map(|t| client.connect_with_token(t))
@@ -386,11 +389,13 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         {
             Ok(Some(s)) => s,
             Ok(None) | Err(Error::Status(_, 401 | 403)) if persist_profile => {
-                let Some(s) = link_pin(&client, rx, send.as_ref())? else {
+                let Some(linked) = link_pin(&client, rx, send.as_ref())? else {
                     return Ok(None);
                 };
-                s.persist()?;
-                s
+                client.persist(&linked)?;
+                send(Update::SignIn(SignIn::Connecting));
+                // The next attempt starts from this token: its PIN cannot be used again.
+                client.connect_with_token(token.insert(linked))?
             }
             Ok(None) => return Err(Error::Credentials),
             Err(e) => return Err(e),
@@ -2117,6 +2122,108 @@ mod tests {
         assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
         commands.send(Command::RetryPin)?;
         next(&SignIn::RequestingPin)?;
+        commands.send(Command::Stop)?;
+        worker.join().map_err(|_| "worker")??;
+        Ok(())
+    }
+
+    /// An account with one empty server, except where `reply` answers a method and path itself.
+    /// Serves until the process ends.
+    fn plex(
+        mut reply: impl FnMut(&str, &str) -> Option<(u16, serde_json::Value)> + Send + 'static,
+    ) -> std::io::Result<String> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let origin = format!("http://{addr}");
+        let uri = origin.clone();
+        thread::spawn(move || -> std::io::Result<()> {
+            for stream in listener.incoming() {
+                let mut stream = stream?;
+                let mut reader = BufReader::new(&stream);
+                let mut head = String::new();
+                while reader.read_line(&mut head)? > 0 && !head.ends_with("\r\n\r\n") {}
+                let length = head.to_ascii_lowercase();
+                let length = length
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"));
+                let length = length.and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+                reader.read_exact(&mut vec![0; length])?;
+                let mut words = head.split_whitespace();
+                let (method, target) = (words.next(), words.next());
+                let path = target.and_then(|t| t.split('?').next()).unwrap_or_default();
+                let answer = reply(method.unwrap_or_default(), path);
+                let (status, body) = answer.unwrap_or_else(|| match path {
+                    "/api/v2/user" => (200, serde_json::json!({"id":1,"title":"Viewer"})),
+                    "/api/v2/resources" => (
+                        200,
+                        serde_json::json!([{
+                            "name":"Den","provides":"server","clientIdentifier":"den","owned":true,
+                            "connections":[{"uri":uri,"protocol":"http","address":"127.0.0.1",
+                                "port":addr.port(),"local":true,"relay":false}]
+                        }]),
+                    ),
+                    "/identity" => (
+                        200,
+                        serde_json::json!({
+                            "MediaContainer":{"machineIdentifier":"den"}
+                        }),
+                    ),
+                    "/livetv/dvrs" => (404, serde_json::json!({})),
+                    _ => (200, serde_json::json!({"MediaContainer":{}})),
+                });
+                let body = body.to_string();
+                let length = body.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Reply\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                )?;
+            }
+            Ok(())
+        });
+        Ok(origin)
+    }
+
+    #[test]
+    fn an_approved_pin_survives_a_server_that_cannot_be_reached() -> TestResult {
+        use serde_json::json;
+        // plex.tv drops one check of the PIN. Then no server is listed, then the one that is
+        // cannot list its libraries, then all is well.
+        let (mut checks, mut servers, mut libraries) = (0, 0, 0);
+        let nth = |count: &mut i32| {
+            *count += 1;
+            *count
+        };
+        let origin = plex(move |method, path| match (method, path) {
+            ("POST", "/api/v2/pins") => Some((200, json!({"id":7,"code":"ABCD"}))),
+            ("GET", "/api/v2/pins/7") if nth(&mut checks) == 1 => Some((503, json!({}))),
+            ("GET", "/api/v2/pins/7") => {
+                Some((200, json!({"id":7,"code":"ABCD","authToken":"account"})))
+            }
+            (_, "/api/v2/resources") if nth(&mut servers) == 1 => Some((200, json!([]))),
+            (_, "/library/sections") if nth(&mut libraries) == 1 => Some((503, json!({}))),
+            _ => None,
+        })?;
+        let client = Client::new(Some(&origin))?;
+        let (commands, rx) = mpsc::channel();
+        let (tx, updates) = mpsc::channel();
+        let send: Notify = Arc::new(move |update| {
+            let _ = tx.send(update);
+        });
+        let worker = thread::spawn(move || run(client, None, &rx, send));
+        let mut pins = 0;
+        loop {
+            match updates.recv_timeout(Duration::from_secs(8))? {
+                Update::SignIn(SignIn::RequestingPin) => pins += 1,
+                // Any command ends the wait before the next attempt.
+                Update::Status(status) if status.starts_with("Offline") => {
+                    commands.send(Command::RetryPin)?
+                }
+                Update::Library(_) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(pins, 1, "asked for another PIN");
         commands.send(Command::Stop)?;
         worker.join().map_err(|_| "worker")??;
         Ok(())
