@@ -5,8 +5,9 @@
 //! all show distinct cinema art without network artwork or raw hex values.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Cursor;
+use std::time::{Duration, Instant};
 
 use crate::{catalog::Catalog, net::Session};
 use mpx_protocol::{ArtworkRef, LibraryShelf, MediaItem, MediaKind};
@@ -606,6 +607,9 @@ impl Artwork {
 /// must not hold every poster it passed.
 const MAX_IMAGES: usize = 600;
 
+/// How long a tile whose image failed to load waits before asking for it again.
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
+
 struct Image {
     pixels: Pixels,
     drawn: Cell<u64>,
@@ -619,7 +623,8 @@ pub struct ArtworkCache {
     painted: RefCell<HashMap<(String, ArtSlot), Pixels>>,
     /// Images a view drew without, and every key ever asked for, so each is fetched once.
     wanted: RefCell<Vec<ArtRequest>>,
-    asked: RefCell<HashSet<(String, ArtSlot)>>,
+    /// When each fetch failed, or `None` for one under way or done.
+    asked: RefCell<HashMap<(String, ArtSlot), Option<Instant>>>,
     clock: Cell<u64>,
     wake: Option<rune::Waker>,
 }
@@ -650,13 +655,18 @@ impl ArtworkCache {
     /// The image for `request`, or `None` while it is fetched. A view asks by drawing, so only
     /// what is on screen is ever loaded.
     pub(crate) fn want(&self, request: ArtRequest) -> Option<Pixels> {
+        self.want_at(request, Instant::now())
+    }
+
+    pub(crate) fn want_at(&self, request: ArtRequest, now: Instant) -> Option<Pixels> {
         let found = self.loaded(&request.key, request.slot);
-        if found.is_none()
-            && self
-                .asked
-                .borrow_mut()
-                .insert((request.key.clone(), request.slot))
-        {
+        let key = (request.key.clone(), request.slot);
+        let mut asked = self.asked.borrow_mut();
+        let due = asked.get(&key).is_none_or(|failed| {
+            failed.is_some_and(|at| now.saturating_duration_since(at) >= RETRY_AFTER)
+        });
+        if found.is_none() && due {
+            asked.insert(key, None);
             let mut wanted = self.wanted.borrow_mut();
             wanted.push(request);
             // One wake is enough for everything a frame asks for.
@@ -714,6 +724,8 @@ impl ArtworkCache {
             image.drawn.set(self.clock.get());
         }
         self.images.borrow_mut().extend(arrived);
+        // `other` was never drawn from, so all it asked for are its failures.
+        self.asked.borrow_mut().extend(other.asked.into_inner());
         self.trim(MAX_IMAGES);
     }
     pub(crate) fn by_key(&self, key: &str, kind: MediaKind, slot: ArtSlot) -> Pixels {
@@ -859,8 +871,9 @@ pub(crate) fn discover_key(id: &str) -> String {
     format!("discover:{id}")
 }
 
-/// Loads a few images at a time. Failures are skipped, and those tiles keep their icon.
+/// Loads a few images at a time. Failures keep their icon until they are asked for again.
 pub(crate) fn fetch(session: &Session, requests: &[ArtRequest]) -> ArtworkCache {
+    let mut failed = HashMap::new();
     std::thread::scope(|scope| {
         let downloads: Vec<_> = requests
             .iter()
@@ -883,12 +896,19 @@ pub(crate) fn fetch(session: &Session, requests: &[ArtRequest]) -> ArtworkCache 
             })
             .collect();
         for (request, download) in downloads {
-            if let Ok(Ok(bytes)) = download.join() {
-                insert_encoded(&request.key, request.slot, &bytes);
+            let stored = matches!(
+                download.join(),
+                Ok(Ok(bytes)) if insert_encoded(&request.key, request.slot, &bytes)
+            );
+            if !stored {
+                failed.insert((request.key.clone(), request.slot), Some(Instant::now()));
             }
         }
     });
-    take_staged()
+    ArtworkCache {
+        asked: RefCell::new(failed),
+        ..take_staged()
+    }
 }
 
 fn fetch_batch(session: &Session, requests: &[(&str, MediaKind, ArtSlot, &String)]) {

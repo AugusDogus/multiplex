@@ -2957,6 +2957,30 @@ mod tests {
     }
 
     #[test]
+    fn a_poster_that_failed_is_asked_for_again_later() -> TestResult {
+        use crate::artwork::{ArtSlot, ArtSource, RETRY_AFTER, fetch};
+        with_fixture(|worker, _| {
+            // The fixture refuses this one.
+            let poster = ArtRequest {
+                key: "102".into(),
+                kind: MediaKind::Movie,
+                slot: ArtSlot::Tile,
+                path: "/thumb/1".into(),
+                source: ArtSource::Server,
+            };
+            let cache = ArtworkCache::default();
+            let now = Instant::now();
+            assert!(cache.want_at(poster.clone(), now).is_none());
+            cache.extend(fetch(&worker.session, &cache.take_wanted()));
+            cache.want_at(poster.clone(), now + RETRY_AFTER / 2);
+            assert_eq!(cache.take_wanted(), []);
+            cache.want_at(poster.clone(), now + RETRY_AFTER * 2);
+            assert_eq!(cache.take_wanted(), [poster]);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn the_queue_keeps_its_order_and_gives_way_to_the_following_episode() -> TestResult {
         with_fixture(|worker, _fx| {
             let shelves = &worker.catalog.shelves;
