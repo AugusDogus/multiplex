@@ -81,6 +81,10 @@ function streamRows(stream: Stream): readonly InfoRow[] {
   return rows;
 }
 
+/** List entries usually name no streams, so the dialog reads the whole item. */
+export const loadMediaInfo = (client: WebClient, server: VerifiedServer, item: MediaItem) =>
+  client.details(server, item.ratingKey);
+
 export function MediaInfoDialog({
   client,
   server,
@@ -103,7 +107,7 @@ export function MediaInfoDialog({
     }
     let cancelled = false;
     setLoading(true);
-    runResult(client.item(server, item.ratingKey)).then((result) => {
+    runResult(loadMediaInfo(client, server, item)).then((result) => {
       if (cancelled) return;
       setLoading(false);
       if (Result.isSuccess(result)) setDetailed(result.success);
