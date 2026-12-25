@@ -112,6 +112,8 @@ pub(crate) enum Command {
     Grid(Weak<()>, Arc<PinnedSource>, Option<LibraryQuery>),
     FilterValues(Weak<()>, String),
     HomeHubs(Weak<()>),
+    /// Reads Continue Watching again.
+    Recent,
     /// One title with its credits and what is inside it.
     Item(Weak<()>, String),
     List(Weak<()>, ListSource),
@@ -1600,6 +1602,7 @@ impl Worker {
                 | Command::Grid(..)
                 | Command::FilterValues(..)
                 | Command::HomeHubs(_)
+                | Command::Recent
                 | Command::Item(..)
                 | Command::List(..)
                 | Command::Guide(_)
@@ -1705,6 +1708,7 @@ impl Worker {
                 let values = session.filter_values(&key);
                 Update::FilterValues(request, key, values)
             }),
+            Command::Recent => self.refresh_recent()?,
             Command::HomeHubs(request) => self.ask(request, |session, request| {
                 Update::HomeHubs(request, session.home_hubs())
             }),
@@ -2226,6 +2230,21 @@ mod tests {
         assert_eq!(pins, 1, "asked for another PIN");
         commands.send(Command::Stop)?;
         worker.join().map_err(|_| "worker")??;
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_opens_without_live_tv_or_continue_watching() -> TestResult {
+        let origin = plex(|_, path| match path {
+            "/livetv/dvrs" => Some((503, serde_json::json!({}))),
+            "/hubs/continueWatching" => Some((500, serde_json::json!({}))),
+            _ => None,
+        })?;
+        let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        let catalog = session.catalog()?;
+        // Neither looks like a server that has none.
+        assert!(catalog.live_error.is_some_and(|e| e.contains("503")));
+        assert!(catalog.recent_error.is_some_and(|e| e.contains("500")));
         Ok(())
     }
 

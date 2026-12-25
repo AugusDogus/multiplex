@@ -531,6 +531,7 @@ impl DesktopState {
     pub(super) fn guide_arrived(&mut self, live: crate::net::Result<crate::catalog::LiveTv>) {
         match live {
             Ok(live) => {
+                self.live_unread = false;
                 self.guide = live.guide;
                 if let Some(shelf) = self
                     .shelves

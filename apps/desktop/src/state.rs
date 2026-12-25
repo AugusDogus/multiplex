@@ -583,6 +583,9 @@ pub struct DesktopState {
     pages: Vec<Page>,
     /// Titles opened, prefetched or asked about on this server, by rating key.
     item_views: HashMap<String, ItemView>,
+    /// Whether the last read of Live TV or Continue Watching failed, so what is missing may exist.
+    pub(crate) live_unread: bool,
+    recent_unread: bool,
     /// The guide request in flight or last answered, and when it was sent.
     guide_read: Option<(Arc<()>, std::time::Instant)>,
     discover_ids: HashMap<String, String>,
@@ -690,6 +693,8 @@ impl DesktopState {
             hubs_request: Arc::new(()),
             pages: vec![],
             item_views: HashMap::new(),
+            live_unread: false,
+            recent_unread: false,
             guide_read: None,
             discover_ids: HashMap::new(),
             watchlist_request: Arc::new(()),
@@ -1438,6 +1443,7 @@ impl DesktopState {
                     self.apply_watched(&key, watched);
                 }
                 Update::Recent(shelf, art) => {
+                    self.recent_unread = false;
                     self.art.extend(art);
                     self.shelves.truncate(self.library_shelf_count);
                     if let Some(shelf) = shelf {
@@ -1663,7 +1669,16 @@ impl DesktopState {
         self.guide = catalog.guide;
         self.library_shelf_count = catalog.totals.len();
         self.screen = Screen::Home;
-        self.status.clear();
+        self.live_unread = catalog.live_error.is_some();
+        self.recent_unread = catalog.recent_error.is_some();
+        let live = catalog
+            .live_error
+            .map(|e| format!("Live TV could not be read. {e} Open Live TV to try again."));
+        let recent = catalog
+            .recent_error
+            .map(|e| format!("Continue Watching could not be read. {e} Open Home to try again."));
+        let failures: Vec<_> = live.into_iter().chain(recent).collect();
+        self.status = failures.join(" ");
         let first = self
             .shelves
             .iter()
@@ -1685,6 +1700,8 @@ impl DesktopState {
         self.hubs.clear();
         self.pages.clear();
         self.item_views.clear();
+        self.live_unread = false;
+        self.recent_unread = false;
         self.guide_read = None;
         self.shared_key = None;
     }
@@ -2329,7 +2346,9 @@ impl DesktopState {
                 let shelf = &self.shelves[i];
                 shelf.shelf_id != "recent"
                     && !tabs.contains(&i)
-                    && (!shelf.items.is_empty() || self.section(i).is_some())
+                    && (!shelf.items.is_empty()
+                        || self.section(i).is_some()
+                        || (self.live_unread && shelf.kind == MediaKind::LiveTv))
             })
             .collect();
         remaining.sort_by_key(|&i| library_rank(self.shelves[i].kind));
@@ -2354,6 +2373,10 @@ impl DesktopState {
         self.focus = FocusTarget::HeroCta;
         if !self.in_room() {
             self.refresh_rooms();
+        }
+        // This read waits its turn on the worker, so it must not hold up a player.
+        if self.recent_unread && self.player.is_none() {
+            self.send_online(Command::Recent);
         }
         self.load_hubs();
     }

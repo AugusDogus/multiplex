@@ -1724,6 +1724,63 @@ fn a_new_room_above_the_selected_one_does_not_take_its_place() -> TestResult {
 }
 
 #[test]
+fn live_tv_and_continue_watching_that_failed_say_so_and_can_be_read_again() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let mut update = installed(0, 1, None);
+    if let Update::Library(installed) = &mut update {
+        let catalog = &mut installed.catalog;
+        catalog.shelves.push(mpx_protocol::LibraryShelf {
+            shelf_id: "Live TV".into(),
+            title: "Live TV".into(),
+            kind: MediaKind::LiveTv,
+            items: vec![],
+        });
+        catalog.totals.push(0);
+        catalog.live_error = Some("The tuner is busy.".into());
+        catalog.recent_error = Some("The server is busy.".into());
+    }
+    deliver(&mut rt, &updates, update)?;
+    assert!(
+        rt.state.status.contains("The tuner is busy."),
+        "{}",
+        rt.state.status
+    );
+    assert!(
+        rt.state.status.contains("The server is busy."),
+        "{}",
+        rt.state.status
+    );
+
+    // Live TV stays in the sidebar, and opening it asks again.
+    assert!(rt.state.library_shelves().contains(&2));
+    commands.try_iter().for_each(drop);
+    rt.state.open_library(Some(2));
+    let asked = commands.try_iter().find_map(|cmd| match cmd {
+        Command::Guide(request) => Some(request),
+        _ => None,
+    });
+    let live = crate::catalog::LiveTv::default();
+    deliver(
+        &mut rt,
+        &updates,
+        Update::Guide(asked.ok_or("no guide")?, Ok(live)),
+    )?;
+    // The server answered: it has no channels.
+    assert!(!rt.state.library_shelves().contains(&2));
+
+    let asks = |rt: &mut rune::Runtime<DesktopState>| {
+        rt.state.open_home();
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Recent))
+    };
+    assert!(asks(&mut rt));
+    deliver(&mut rt, &updates, Update::Recent(None, Default::default()))?;
+    assert!(!asks(&mut rt));
+    Ok(())
+}
+
+#[test]
 fn a_pin_is_typed_into_its_dialog_and_never_read_out() -> TestResult {
     let (mut rt, commands, _updates) = online()?;
     let profile = Profile {
