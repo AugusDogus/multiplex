@@ -444,6 +444,8 @@ export function App() {
 
   // Counts pin changes, so a server switch never restores pins it read before the latest one.
   const pinEdits = useRef(0);
+  /** Likewise for watchlist changes and a reload still under way. */
+  const watchlistEdits = useRef(0);
   const serverLibraries = useServerLibraries(
     signedIn?.client,
     signedIn?.session.token,
@@ -531,15 +533,24 @@ export function App() {
 
   /** Behind a cached first frame: load the live catalog silently and swap it in. */
   const revalidate = useCallback(async (client: WebClient, token: string) => {
+    const pinEdit = pinEdits.current;
+    const watchlistEdit = watchlistEdits.current;
     const result = await runResult(load(client, token));
     if (Result.isSuccess(result)) {
       if (readyRef.current?.session.token !== token) return;
+      const { ready } = result.success;
       setNotice(result.success.notice);
-      setScreen((current) =>
-        current.kind === "Ready" && current.ready.session.token === token
-          ? { kind: "Ready", ready: result.success.ready, freshness: "Live" }
-          : current,
-      );
+      setScreen((current) => {
+        if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
+        // What was read before the viewer's latest change must not undo it.
+        const shown = current.ready.catalog;
+        const catalog: Catalog = {
+          ...ready.catalog,
+          ...(pinEdits.current === pinEdit ? {} : { pinned: shown.pinned }),
+          ...(watchlistEdits.current === watchlistEdit ? {} : { watchlist: shown.watchlist }),
+        };
+        return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
+      });
       addServers(token, result.success.everyServer);
       return;
     }
@@ -1046,6 +1057,7 @@ export function App() {
     if (key === undefined || watchlist.kind !== "Known") return false;
     const token = session.token;
     const before = watchlist.entries;
+    watchlistEdits.current += 1;
     setWatchlist({ kind: "Known", entries: Watchlist.toggled(before, item, key, on) });
     const result = await runResult(
       on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
