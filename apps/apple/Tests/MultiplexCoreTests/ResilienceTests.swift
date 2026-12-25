@@ -22,7 +22,7 @@ private actor ScriptedHTTP: HTTPTransport {
 }
 
 /// Accepts a request and never answers it.
-private final class SilentProtocol: URLProtocol, @unchecked Sendable {
+private final class SilentProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {}
