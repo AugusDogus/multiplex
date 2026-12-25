@@ -1339,6 +1339,24 @@ static void test_loader_home(void) {
   settle(&server);
   EXPECT(app.home_count == 3u, "Home arrives when the server is back");
 
+  /* A room that arrives takes the first place, and the last shelf goes. */
+  server = (Server){.together_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  while (app.home_count < MPX_APP_HOME_SHELVES) {
+    app.home[app.home_count] = app.home[app.home_count - 1u];
+    ++app.home_count;
+  }
+  app.home_row = MPX_APP_HOME_SHELVES - 1u;
+  server.together_down = false;
+  wait_ms(25000u);
+  settle(&server);
+  EXPECT(app.home_count == MPX_APP_HOME_SHELVES &&
+             app.home[0].items[0].type == MPX_ITEM_ROOM &&
+             mpx_app_focused_item(&app) != NULL,
+         "a full Home keeps focus on a shelf (row %u of %zu)", app.home_row,
+         app.home_count);
+
   server = (Server){.unauthorized = true};
   connect_loader(&server, MPX_TIER_4);
   EXPECT(step(&server, &event) == MPX_ERR_UNAUTHORIZED,

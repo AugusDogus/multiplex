@@ -142,6 +142,8 @@ static MpxShelf *insert_home(MpxApp *app, size_t index) {
       (app->home_row > 0u || app->home[index + 1u].list.focus > 0u))
     ++app->home_row;
   ++app->home_count;
+  if (app->home_row >= app->home_count) /* That shelf made room. */
+    app->home_row = (uint8_t)(app->home_count - 1u);
   return &app->home[index];
 }
 
