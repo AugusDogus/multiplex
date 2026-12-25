@@ -22,7 +22,6 @@
     ".claude",
     ".cursor",
     "packages/mpx-core/build",
-    "crates/mpx-tokens/src/generated.rs",
     "packages/tokens/generated"
   ]
 }

@@ -1,4 +1,4 @@
-use mpx_protocol::{Participant, RotationConfig};
+use mpx_protocol::RotationConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -10,17 +10,6 @@ pub struct LeaderCandidate {
     pub device_id: String,
     pub can_create_room: bool,
     pub is_present: bool,
-}
-
-impl From<&Participant> for LeaderCandidate {
-    fn from(participant: &Participant) -> Self {
-        Self {
-            plex_user_id: participant.plex_user_id,
-            device_id: participant.device_id.clone(),
-            can_create_room: participant.capabilities.can_create_room,
-            is_present: participant.is_present,
-        }
-    }
 }
 
 /// Rank-staggered authorization for a client to create the next episode room.

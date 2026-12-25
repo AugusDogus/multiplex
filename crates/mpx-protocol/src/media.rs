@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::playback::{AudioCodec, HdrProfile, SubtitleFormat, VideoCodec};
+use crate::playback::AudioCodec;
 
 /// First-class Multiplex v2 media kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -23,44 +23,6 @@ pub struct ArtworkRef {
     pub clear_logo: Option<String>,
 }
 
-/// Individual elementary stream descriptor inside a media part.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "streamType", rename_all = "snake_case")]
-pub enum MediaStreamKind {
-    Video {
-        codec: VideoCodec,
-        width: u32,
-        height: u32,
-        frame_rate_milli: u32,
-        bitrate_kbps: Option<u32>,
-        hdr: HdrProfile,
-    },
-    Audio {
-        codec: AudioCodec,
-        channels: u8,
-        sample_rate_hz: Option<u32>,
-        bitrate_kbps: Option<u32>,
-        language: Option<String>,
-    },
-    Subtitle {
-        format: SubtitleFormat,
-        language: Option<String>,
-        forced: bool,
-        embedded: bool,
-    },
-}
-
-/// Track/stream entry attached to a playable item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaStream {
-    pub id: u64,
-    pub title: Option<String>,
-    pub is_default: bool,
-    pub is_selected: bool,
-    pub kind: MediaStreamKind,
-}
-
 /// Movie catalog item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,33 +38,6 @@ pub struct MovieItem {
     pub content_rating: Option<String>,
     pub genres: Vec<String>,
     pub part_key: String,
-    pub streams: Vec<MediaStream>,
-    pub artwork: ArtworkRef,
-}
-
-/// TV Show series container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TvSeries {
-    pub rating_key: String,
-    pub server_machine_id: String,
-    pub title: String,
-    pub year: Option<u16>,
-    pub summary: Option<String>,
-    pub season_count: u32,
-    pub episode_count: u32,
-    pub artwork: ArtworkRef,
-}
-
-/// TV Show season container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TvSeason {
-    pub rating_key: String,
-    pub series_rating_key: String,
-    pub season_index: u32,
-    pub title: String,
-    pub episode_count: u32,
     pub artwork: ArtworkRef,
 }
 
@@ -122,7 +57,6 @@ pub struct TvEpisode {
     pub view_offset_ms: u64,
     pub next_episode_rating_key: Option<String>,
     pub part_key: String,
-    pub streams: Vec<MediaStream>,
     pub artwork: ArtworkRef,
 }
 
@@ -154,42 +88,6 @@ pub struct EpgAiring {
     pub episode_number: Option<u32>,
 }
 
-/// Active Live TV tuner session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TunerStream {
-    pub session_id: String,
-    pub channel_key: String,
-    pub tuner_device_id: String,
-    pub stream_url: String,
-    pub bitrate_kbps: Option<u32>,
-}
-
-/// Music artist entity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MusicArtist {
-    pub rating_key: String,
-    pub server_machine_id: String,
-    pub name: String,
-    pub summary: Option<String>,
-    pub genres: Vec<String>,
-    pub artwork: ArtworkRef,
-}
-
-/// Music album entity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MusicAlbum {
-    pub rating_key: String,
-    pub artist_rating_key: String,
-    pub artist_name: String,
-    pub title: String,
-    pub year: Option<u16>,
-    pub track_count: u32,
-    pub artwork: ArtworkRef,
-}
-
 /// Playable music track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,38 +107,6 @@ pub struct MusicTrack {
     pub sample_rate_hz: Option<u32>,
     pub bit_depth: Option<u8>,
     pub part_key: String,
-    pub artwork: ArtworkRef,
-}
-
-/// Repeat behavior for audio queues.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AudioRepeatMode {
-    #[default]
-    Off,
-    One,
-    All,
-}
-
-/// Ordered audio playback queue.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioQueue {
-    pub queue_id: String,
-    pub current_index: usize,
-    pub repeat_mode: AudioRepeatMode,
-    pub shuffled: bool,
-    pub tracks: Vec<MusicTrack>,
-}
-
-/// Photo album collection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PhotoAlbum {
-    pub rating_key: String,
-    pub server_machine_id: String,
-    pub title: String,
-    pub item_count: u32,
     pub artwork: ArtworkRef,
 }
 
@@ -295,16 +161,6 @@ impl MediaItem {
             Self::Photo(p) => &p.rating_key,
         }
     }
-}
-
-/// Library section header on a Plex Media Server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogSection {
-    pub section_key: String,
-    pub server_machine_id: String,
-    pub title: String,
-    pub kind: MediaKind,
 }
 
 /// Curated horizontal shelf returned by hub/browse queries.

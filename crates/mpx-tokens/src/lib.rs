@@ -8,35 +8,6 @@
 
 include!("../../../packages/tokens/generated/multiplex_tokens.rs");
 
-impl Rgba8 {
-    /// Returns normalized sRGB channels `(r, g, b, a)` in `0.0..=1.0`.
-    #[must_use]
-    pub fn as_f32_rgba(self) -> [f32; 4] {
-        [
-            f32::from(self.r) / 255.0,
-            f32::from(self.g) / 255.0,
-            f32::from(self.b) / 255.0,
-            f32::from(self.a) / 255.0,
-        ]
-    }
-}
-
-/// Samples the compiled 256-entry `motion::EASE_LUT` curve (`cubic-bezier(0.22, 1, 0.36, 1)`)
-/// for linear progress `t` in `0..=65535`, interpolating between adjacent LUT entries.
-#[must_use]
-pub const fn ease_sample(t: u16) -> u16 {
-    let last = motion::EASE_LUT.len() - 1;
-    let pos = (t as u32) * (last as u32);
-    let idx = (pos / 65_535) as usize;
-    let frac = pos % 65_535;
-    if idx >= last {
-        return motion::EASE_LUT[last];
-    }
-    let a = motion::EASE_LUT[idx] as u32;
-    let b = motion::EASE_LUT[idx + 1] as u32;
-    (a + ((b - a) * frac) / 65_535) as u16
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,7 +46,7 @@ mod tests {
     }
 
     #[test]
-    fn typography_and_motion_lut_invariants_hold() {
+    fn resolved_text_never_drops_below_the_tier_floor() {
         for tier in [Tier::Tier1, Tier::Tier2, Tier::Tier3, Tier::Tier4] {
             let floor = typography::min_text_px(tier);
             for role in [
@@ -87,16 +58,6 @@ mod tests {
             ] {
                 assert!(typography::resolved_px(tier, role) >= floor);
             }
-        }
-        assert_eq!(motion::EASE_LUT.len(), 256);
-        assert_eq!(ease_sample(0), 0);
-        assert_eq!(ease_sample(u16::MAX), u16::MAX);
-        let mut prev = 0u16;
-        for step in 0..=64u32 {
-            let t = ((step * u32::from(u16::MAX)) / 64) as u16;
-            let sample = ease_sample(t);
-            assert!(sample >= prev);
-            prev = sample;
         }
     }
 }

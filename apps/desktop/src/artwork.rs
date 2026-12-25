@@ -108,12 +108,6 @@ impl Artwork {
         }
     }
 
-    /// Resolves artwork for a catalog item.
-    #[must_use]
-    pub fn for_item(item: &MediaItem) -> Self {
-        Self::new(item.key(), item.media_kind())
-    }
-
     /// Native tile aspect ratio for a media kind, from `mpx_tokens::primitive`.
     #[must_use]
     pub const fn tile_aspect(kind: MediaKind) -> Aspect {

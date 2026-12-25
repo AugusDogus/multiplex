@@ -657,7 +657,6 @@ impl Metadata {
                 content_rating: self.content_rating,
                 original_title: None,
                 genres: vec![],
-                streams: vec![],
             }),
             Kind::Episode => MediaItem::Tv(TvEpisode {
                 rating_key,
@@ -677,7 +676,6 @@ impl Metadata {
                 season_index: self.parent_index.unwrap_or(1),
                 episode_index: self.index.unwrap_or_default(),
                 next_episode_rating_key: self.next_episode_rating_key,
-                streams: vec![],
             }),
             Kind::Track => {
                 let codec = match media.audio_codec.as_deref().unwrap_or(container) {

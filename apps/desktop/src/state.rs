@@ -659,7 +659,6 @@ pub struct DesktopState {
     pub sidebar_page: SidebarPage,
     pub show_transport_overlay: bool,
     pub active_title: String,
-    pub active_subtitle: String,
     pub active_kind: MediaKind,
     pub key_events_handled: u64,
     /// Server artwork and procedural fallbacks for hero backdrops and shelf tiles.
@@ -742,7 +741,6 @@ impl DesktopState {
             sidebar_page: SidebarPage::Main,
             show_transport_overlay: true,
             active_title: String::from("Blade Runner 2049"),
-            active_subtitle: String::from("4K HDR10 · Direct Play · SyncPlay Active"),
             active_kind: MediaKind::Movie,
             key_events_handled: 0,
             art: crate::artwork::ArtworkCache::default(),
@@ -781,7 +779,6 @@ impl DesktopState {
         state.shelves.clear();
         state.room = WatchTogetherState::empty("", &[]);
         state.active_title = "Multiplex".into();
-        state.active_subtitle.clear();
         state.show_transport_overlay = false;
         state
     }
@@ -846,7 +843,6 @@ impl DesktopState {
         state.room = WatchTogetherState::empty("", &[]);
         state.shelves.clear();
         state.active_title = title.clone();
-        state.active_subtitle = "Offline".into();
         state.mode = Mode::Offline;
         state.start_local(title, url, None)?;
         Ok(state)
@@ -1415,7 +1411,6 @@ impl DesktopState {
                     self.room = WatchTogetherState::empty("", &[]);
                     self.art = Default::default();
                     self.active_title = "Multiplex".into();
-                    self.active_subtitle.clear();
                     if prefetch {
                         self.begin_sign_in();
                     }
@@ -2705,24 +2700,6 @@ impl DesktopState {
         }
     }
 
-    /// Returns a concise human-readable description of the active focus target.
-    #[must_use]
-    pub fn focus_label(&self) -> String {
-        match self.focus {
-            FocusTarget::HeroCta => String::from("Hero CTA: Play Featured"),
-            FocusTarget::ShelfTile {
-                shelf_idx,
-                tile_idx,
-            } => self
-                .shelves
-                .get(shelf_idx)
-                .and_then(|s| s.items.get(tile_idx))
-                .map(|item| format!("Tile: {}", media_item_title(item)))
-                .unwrap_or_else(|| String::from("Shelf Tile")),
-            FocusTarget::Transport(ctrl) => format!("Transport: {}", ctrl.label()),
-        }
-    }
-
     /// Loads the selected media item into the playback surface and broadcasts a SyncPlay seek.
     pub fn select_tile(&mut self, shelf_idx: usize, tile_idx: usize) {
         if let Some(show) = self.shelf_shows(shelf_idx).get(tile_idx) {
@@ -2747,7 +2724,6 @@ impl DesktopState {
         let duration = media_item_duration_ms(&item);
         let kind = item.media_kind();
         self.active_title = media_item_title(&item);
-        self.active_subtitle = media_item_subtitle(&item);
         self.active_kind = kind;
         self.show_transport_overlay = true;
         let _ = self.video.load(item.key(), kind, duration);
@@ -3183,49 +3159,6 @@ pub fn media_item_title(item: &MediaItem) -> String {
     }
 }
 
-/// Human-readable subtitle metadata for any [`MediaItem`].
-#[must_use]
-pub fn media_item_subtitle(item: &MediaItem) -> String {
-    match item {
-        MediaItem::Movie(m) => format!(
-            "{} · {}",
-            m.year
-                .map_or_else(|| String::from("Movie"), |y| y.to_string()),
-            m.content_rating.as_deref().unwrap_or("Unrated")
-        ),
-        MediaItem::Tv(ep) => ep.title.clone(),
-        MediaItem::LiveTv(ch) => format!(
-            "{} · {}",
-            ch.title,
-            if ch.is_hd { "LIVE HD" } else { "LIVE" }
-        ),
-        MediaItem::Music(tr) if tr.artist_name.is_empty() => format!("{:?}", tr.codec),
-        MediaItem::Music(tr) => format!("{} - {}", tr.artist_name, tr.album_title),
-        MediaItem::Photo(ph) if ph.width == 0 => ph.mime_type.clone(),
-        MediaItem::Photo(ph) => format!(
-            "{}x{} {}",
-            ph.width,
-            ph.height,
-            ph.camera_model.as_deref().unwrap_or("RAW")
-        ),
-    }
-}
-
-/// Returns completion progress percentage `0..=100` for progress bars on tiles.
-#[must_use]
-pub fn media_item_progress_pct(item: &MediaItem) -> u8 {
-    match item {
-        MediaItem::Movie(m) if m.duration_ms > 0 => {
-            ((m.view_offset_ms.min(m.duration_ms) * 100) / m.duration_ms) as u8
-        }
-        MediaItem::Tv(ep) if ep.duration_ms > 0 => {
-            ((ep.view_offset_ms.min(ep.duration_ms) * 100) / ep.duration_ms) as u8
-        }
-        MediaItem::LiveTv(_) => 100,
-        _ => 0,
-    }
-}
-
 /// Duration in milliseconds for transport timeline display.
 #[must_use]
 pub fn media_item_duration_ms(item: &MediaItem) -> u64 {
@@ -3270,7 +3203,6 @@ fn demo_shelves() -> Vec<LibraryShelf> {
                     content_rating: Some(String::from("R")),
                     genres: vec![String::from("Sci-Fi")],
                     part_key: String::from("/library/parts/101/file.mkv"),
-                    streams: Vec::new(),
                     artwork: ArtworkRef::default(),
                 }),
                 MediaItem::Movie(MovieItem {
@@ -3285,7 +3217,6 @@ fn demo_shelves() -> Vec<LibraryShelf> {
                     content_rating: Some(String::from("PG-13")),
                     genres: vec![String::from("Sci-Fi")],
                     part_key: String::from("/library/parts/102/file.mkv"),
-                    streams: Vec::new(),
                     artwork: ArtworkRef::default(),
                 }),
                 MediaItem::Movie(MovieItem {
@@ -3300,7 +3231,6 @@ fn demo_shelves() -> Vec<LibraryShelf> {
                     content_rating: Some(String::from("R")),
                     genres: vec![String::from("Animation")],
                     part_key: String::from("/library/parts/103/file.mkv"),
-                    streams: Vec::new(),
                     artwork: ArtworkRef::default(),
                 }),
             ],
@@ -3323,7 +3253,6 @@ fn demo_shelves() -> Vec<LibraryShelf> {
                     view_offset_ms: 1_560_000,
                     next_episode_rating_key: Some(String::from("tv-severance-s02e02")),
                     part_key: String::from("/library/parts/201/file.mkv"),
-                    streams: Vec::new(),
                     artwork: ArtworkRef::default(),
                 }),
                 MediaItem::LiveTv(LiveTvChannel {

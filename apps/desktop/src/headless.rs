@@ -241,31 +241,6 @@ pub(crate) fn capture_frame(
     }
 }
 
-/// Capture the normal cinema view without updating the viewer's PMS timeline.
-pub fn snap_player(
-    session: &crate::net::Session,
-    key: Option<&str>,
-    position: u64,
-    path: &Path,
-) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
-    snap_player_with_subtitle(session, key, position, path, None)
-}
-pub fn snap_player_with_subtitle(
-    session: &crate::net::Session,
-    key: Option<&str>,
-    position: u64,
-    path: &Path,
-    subtitle_text: Option<String>,
-) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
-    capture_player(
-        session,
-        key,
-        position,
-        path,
-        subtitle_text.map(CaptureSubtitle::Text),
-    )
-}
-
 pub fn capture_player(
     session: &crate::net::Session,
     key: Option<&str>,
