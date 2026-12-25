@@ -1,6 +1,8 @@
 package gg.multiplex.core.net
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -42,8 +44,13 @@ class PlexHttp(
         headers: Map<String, String> = emptyMap(),
     ): PlexResult<T> = when (val raw = execute(operation, url, token, method, body, timeoutMs, headers = headers)) {
         is PlexResult.Err -> raw
-        is PlexResult.Ok -> try {
-            PlexResult.ok(PlexJson.decodeFromString(decoder, raw.value))
+        // Callers are often on the main thread, where decoding a Home load, slowest the first time, would drop frames.
+        is PlexResult.Ok -> withContext(Dispatchers.Default) { decode(operation, url, decoder, raw.value) }
+    }
+
+    private fun <T> decode(operation: String, url: HttpUrl, decoder: DeserializationStrategy<T>, text: String): PlexResult<T> =
+        try {
+            PlexResult.ok(PlexJson.decodeFromString(decoder, text))
         } catch (e: SerializationException) {
             PlexResult.err(
                 PlexError.Decode(
@@ -56,7 +63,6 @@ class PlexHttp(
         } catch (e: IllegalArgumentException) {
             PlexResult.err(PlexError.Decode(operation, redact(url), "$operation returned malformed JSON (${e.message})."))
         }
-    }
 
     suspend fun empty(
         operation: String,
