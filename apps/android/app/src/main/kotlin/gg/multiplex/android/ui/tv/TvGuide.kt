@@ -29,7 +29,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +50,8 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
@@ -107,19 +108,11 @@ private class ShowWhole(private val margin: Float) : BringIntoViewSpec {
     }
 }
 
-private sealed interface Guide {
-    data object Loading : Guide
-    data object None : Guide
-    data class Ready(val tv: LiveTv) : Guide
-}
-
 @Composable
 internal fun TvLiveTvPage(page: TvPage.LiveTv, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val server = page.server
-    var guide by remember(server) { mutableStateOf<Guide>(Guide.Loading) }
     val now = rememberNow()
-    val stale = (guide as? Guide.Ready)?.tv?.isCurrent(now) == false
-    LaunchedEffect(server, stale) { guide = viewModel.liveTv(server)?.takeIf { it.channels.isNotEmpty() || it.guide.isNotEmpty() }?.let(Guide::Ready) ?: Guide.None }
+    val guide = rememberGuide(server, now) { viewModel.liveTv(server)?.takeIf { it.channels.isNotEmpty() || it.guide.isNotEmpty() } }
     val focus = nav.focus(page)
     when (val g = guide) {
         is Guide.Ready -> GuideGrid(g.tv, server, now, viewModel, nav, focus, active)

@@ -47,6 +47,7 @@ import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgCell
 import gg.multiplex.core.media.EpgGrid
@@ -62,27 +63,44 @@ private const val HOUR_MINUTES = 60
 private const val SLOTS_PER_HOUR = HOUR_MINUTES / MultiplexTokens.Primitive.EpgSlotMinutes
 
 /** What the guide has loaded for the server on screen. */
-private sealed interface Guide {
+internal sealed interface Guide {
     data object Loading : Guide
     data object None : Guide
     data class Ready(val tv: LiveTv) : Guide
+}
+
+/** The guide of [server], loaded with [load], and again once it no longer starts at the present. */
+@Composable
+internal fun rememberGuide(server: VerifiedServer, now: Long, load: suspend () -> LiveTv?): Guide {
+    var guide by remember(server) { mutableStateOf<Guide>(Guide.Loading) }
+    val stale = (guide as? Guide.Ready)?.tv?.isCurrent(now) == false
+    LaunchedEffect(server, stale) {
+        // A guide just reloaded is no longer stale, which is no reason to load it once more.
+        if (stale || guide == Guide.Loading) guide = load()?.let(Guide::Ready) ?: Guide.None
+    }
+    return guide
 }
 
 /** Live TV as a time grid: channels down the side, hours across the top, and a line at the present. */
 @Composable
 internal fun LiveTvScreen(viewModel: AppViewModel) {
     val server = LocalServer.current
-    var guide by remember(server) { mutableStateOf<Guide>(Guide.Loading) }
-    LaunchedEffect(server) { guide = viewModel.liveTv(server)?.let(Guide::Ready) ?: Guide.None }
-    when (val g = guide) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(NOW_LINE_REFRESH_MS)
+            now = System.currentTimeMillis()
+        }
+    }
+    when (val g = rememberGuide(server, now) { viewModel.liveTv(server) }) {
         Guide.Loading -> Box(Modifier.fillMaxSize().padding(screenPadding())) { Skeleton(Modifier.fillMaxWidth().height(Multiplex.viewport.height / 3)) }
         Guide.None -> Message("${server.name} has no Live TV tuner or DVR set up.")
-        is Guide.Ready -> GuideGrid(g.tv, viewModel)
+        is Guide.Ready -> GuideGrid(g.tv, now, viewModel)
     }
 }
 
 @Composable
-private fun GuideGrid(tv: LiveTv, viewModel: AppViewModel) {
+private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     val nav = LocalNavigator.current
     val server = LocalServer.current
     val palette = Multiplex.palette
@@ -99,13 +117,6 @@ private fun GuideGrid(tv: LiveTv, viewModel: AppViewModel) {
     val opening by viewModel.opening.collectAsStateWithLifecycle()
     val tuning = (opening as? Opening.Channel)?.airing
     val channels = tv.channels.ifEmpty { cells.keys.map { Channel(it, it) } }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(NOW_LINE_REFRESH_MS)
-            now = System.currentTimeMillis()
-        }
-    }
     val clock = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val nowOffset: Dp = slotWidth * ((now - tv.windowStartMs).toFloat() / (slotMinutes * 60_000f))
     val edge = palette.surface4
