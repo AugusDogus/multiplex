@@ -1305,6 +1305,16 @@ static void test_rooms(void) {
 
 /* ---- Refused tokens -------------------------------------------------------- */
 
+/* Power off and on: the same storage, everything else from scratch. */
+static void restart(Client *c) {
+  mpx_console_app_finish(c->s, &c->hal);
+  c->net_ctx->tls_ops = NULL;
+  mpx_console_app_release(c->s);
+  CHECK(mpx_console_app_start(c->s, &c->hal, c->player, c->net_ctx, &c->cfg,
+                              NULL) == MPX_OK,
+        "%s starts again", c->name);
+}
+
 static void test_recovery(void) {
   /* Accounts reset: the PMS rejects the token mid-playback (401 on
    * /:/timeline) -> media closed, token cleared, PIN recovery. */
@@ -1313,7 +1323,16 @@ static void test_recovery(void) {
   CHECK(pump_until_ms(20000u, a_pin_recovery),
         "A recovered from playback 401 via PIN (link=%d screen=%d key=%s)",
         (int)g_a.s->link, (int)g_a.s->app.screen, g_a.s->playing_key);
+  /* One failed poll keeps the code on screen, and so does one failed request
+   * after it is approved. */
+  const uint64_t pin = g_a.s->plex.pin_id;
+  (void)harness_request("POST", "/emulate/fault", NULL, "{\"dropNext\":1}");
+  pump_for_ms(2500u);
+  CHECK(a_pin_recovery() && g_a.s->plex.pin_id == pin,
+        "A keeps its PIN through a failed poll (link=%d demo=%d)",
+        (int)g_a.s->link, (int)g_a.s->app.is_demo_mode);
   approve_pin(&g_a);
+  (void)harness_request("POST", "/emulate/fault", NULL, "{\"dropNext\":2}");
   CHECK(pump_until_ms(15000u, a_online), "A online after the new PIN");
   settle();
   printf("PASS: playback 401 -> media closed, token cleared, PIN %s "
@@ -1361,6 +1380,35 @@ static void test_recovery(void) {
   printf("PASS: stopped /:/timeline 401 -> PIN %s, rediscovery, clean "
          "playback\n",
          g_a.s->plex.pin_code);
+
+  /* The next boot opens the same server without asking for a PIN again. */
+  char server[sizeof(g_a.s->plex.server_base_url)];
+  memcpy(server, g_a.s->plex.server_base_url, sizeof(server));
+  restart(&g_a);
+  CHECK(g_a.s->link == MPX_CONSOLE_LINK_ONLINE &&
+            !strcmp(g_a.s->plex.server_base_url, server) &&
+            g_a.s->uses_discovery,
+        "A is signed in after a restart (link=%d server=%s)",
+        (int)g_a.s->link, g_a.s->plex.server_base_url);
+  settle();
+  printf("PASS: a restart keeps the sign-in\n");
+
+  /* A server that is off or has moved is found again through plex.tv. */
+  const char gone[] = "https://127.0.0.1:1";
+  CHECK(g_a.hal.storage.write_blob(g_a.hal.storage.ctx, MPX_KV_LAST_SERVER_KEY,
+                                   (const uint8_t *)gone,
+                                   sizeof(gone) - 1u) == MPX_OK,
+        "remember a server that is gone");
+  restart(&g_a);
+  CHECK(g_a.s->link == MPX_CONSOLE_LINK_PIN && !g_a.s->app.is_demo_mode,
+        "A asks for a PIN when its server is gone (link=%d)",
+        (int)g_a.s->link);
+  approve_pin(&g_a);
+  CHECK(pump_until_ms(15000u, a_online) &&
+            !strcmp(g_a.s->plex.server_base_url, server),
+        "A found its server again");
+  settle();
+  printf("PASS: a remembered server that is gone falls back to a PIN\n");
 }
 
 /* ---- Libraries and history -------------------------------------------------- */

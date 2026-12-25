@@ -72,46 +72,6 @@ static void log_memory(void) {
          (unsigned long)pvr_mem_available());
 }
 
-/* A live build finds its server through plex.tv, and tokens are stored per
- * server. Trying the last server first lets the next boot skip the PIN. */
-static MpxStatus start_app(MpxConsoleAppState *app, const MpxAppConfig *cfg) {
-#ifndef MPX_PLEX_SERVER_URL
-  static char last[256];
-  size_t len = 0u;
-  if (g_hal.storage.read_blob(g_hal.storage.ctx, MPX_DC_LAST_SERVER_KEY,
-                              (uint8_t *)last, sizeof(last) - 1u,
-                              &len) == MPX_OK &&
-      len > 0u) {
-    last[len] = '\0';
-    MpxStatus st = mpx_console_app_start(app, &g_hal, &g_dc.media_ctx,
-                                         &g_dc.net_ctx, cfg, last);
-    if (st == MPX_OK && app->link != MPX_CONSOLE_LINK_OFFLINE) {
-      /* From here on behave as if discovery had found it. */
-      app->uses_discovery = true;
-      app->discover_after_pin = app->link == MPX_CONSOLE_LINK_PIN;
-      printf("MPX_VMU last_server=ok link=%d\n", (int)app->link);
-      return st;
-    }
-    /* It moved or is off. Discovery can find its new address. */
-    printf("MPX_VMU last_server=unreachable\n");
-  }
-#endif
-  return mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, cfg,
-                               NULL);
-}
-
-static void remember_server(const MpxConsoleAppState *app) {
-  if (!app->uses_discovery || app->plex.token[0] == '\0')
-    return;
-  const char *url = app->plex.server_base_url;
-  MpxStatus st =
-      g_hal.storage.write_blob(g_hal.storage.ctx, MPX_DC_LAST_SERVER_KEY,
-                               (const uint8_t *)url, strlen(url));
-  if (st != MPX_OK)
-    printf("MPX_VMU last_server_save=%d: the next boot will ask for a PIN\n",
-           (int)st);
-}
-
 /* console_app.h only advances a nominal frame on targets it does not know to
  * have a monotonic clock, so this loop drives it with the SH-4 timer. */
 int main(void) {
@@ -136,24 +96,19 @@ int main(void) {
   const MpxAppConfig cfg = {"dreamcast", "dreamcast-pvr2", MPX_TIER_4,
                             MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
   MpxConsoleAppState *app = &mpx_console_state;
-  if (start_app(app, &cfg) != MPX_OK) {
+  if (mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, &cfg,
+                            NULL) != MPX_OK) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);
     return 1;
   }
   app->clock_origin_us = app->last_frame_us = timer_us_gettime64();
   int shown = -1;
-  MpxConsoleLink link = MPX_CONSOLE_LINK_OFFLINE;
   uint64_t next_stats_ms = 0u;
 #ifdef MPX_CONSOLE_APP_MAX_FRAMES
   while (g_dc.frames_presented < (uint32_t)(MPX_CONSOLE_APP_MAX_FRAMES)) {
 #else
   for (;;) {
 #endif
-    if (app->link != link) {
-      link = app->link;
-      if (link == MPX_CONSOLE_LINK_ONLINE)
-        remember_server(app);
-    }
     MpxInputState input = {0};
     if (g_hal.input.poll(g_hal.input.ctx, &input) != MPX_OK) {
       memset(&input, 0, sizeof(input));

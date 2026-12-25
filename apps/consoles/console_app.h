@@ -136,6 +136,8 @@ typedef struct MpxConsoleAppState {
   uint64_t idle_frame_ms, next_pin_ms;
   /* Configured origins; a room may advertise a trusted SyncPlay origin. */
   char auth_url[256], together_url[256], syncplay_url[256];
+  /* The server the next boot tries first. */
+  char last_server[256];
   /* What is open: a rating key, or a tuned live session. */
   char playing_key[96];
   uint64_t playing_dur_ms, next_timeline_ms, next_ws_retry_ms;
@@ -367,9 +369,16 @@ static inline MpxStatus mpx_console_connect(MpxConsoleAppState *s) {
                           : mpx_console_request_pin(s);
 }
 
+/* The connection or the server failed, so the same request may work later. */
+static inline bool mpx_console_transient(MpxStatus st) {
+  return st == MPX_ERR_TIMEOUT || st == MPX_ERR_IO || st == MPX_ERR_PROTOCOL;
+}
+
 static inline void mpx_console_poll_pin(MpxConsoleAppState *s) {
-  MpxStatus st = mpx_plex_pin_poll(&s->plex);
-  if (st == MPX_ERR_INCOMPLETE) {
+  /* A token here means the PIN was approved, but what followed failed. */
+  const bool approved = s->plex.token[0] != '\0';
+  MpxStatus st = approved ? MPX_OK : mpx_plex_pin_poll(&s->plex);
+  if (st == MPX_ERR_INCOMPLETE || mpx_console_transient(st)) {
     return;
   }
   if (st == MPX_ERR_NOT_FOUND) {
@@ -382,14 +391,15 @@ static inline void mpx_console_poll_pin(MpxConsoleAppState *s) {
     st = mpx_plex_discover_server(&s->plex);
     printf("MPX_PLEX discover=%d machine=%s\n", (int)st,
            st == MPX_OK ? s->plex.machine_id : "-");
-    s->discover_after_pin = false;
+    s->discover_after_pin = st != MPX_OK;
   }
   if (st == MPX_OK) {
     MpxStatus saved = mpx_plex_save_token(&s->plex);
     printf("MPX_PLEX approved credentials_save=%d\n", (int)saved);
     st = mpx_console_load_catalog(s);
   }
-  if (st != MPX_OK) {
+  /* The PIN page stays up and the next poll picks up where this one failed. */
+  if (st != MPX_OK && !mpx_console_transient(st)) {
     mpx_console_go_offline(s, st);
   }
 }
@@ -1047,10 +1057,20 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
   }
 }
 
-/* Initializes the app, attaches TLS (MPX_ENABLE_TLS) and connects. Network
- * failures fall back to the offline demo. Invalid configuration fails early. */
+/* Frees TLS. Call after the HAL shut down its socket context. */
+static inline void mpx_console_app_release(MpxConsoleAppState *s) {
+#ifdef MPX_CONSOLE_TLS
+  if (s->tls_ready) {
+    mpx_tls_mbedtls_free(&s->tls);
+    s->tls_ready = false;
+  }
+#else
+  (void)s;
+#endif
+}
+
 static inline MpxStatus
-mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
+mpx_console_start_on(MpxConsoleAppState *s, MpxPlatformHal *hal,
                       MpxMediaPlayer *player, MpxSockNetContext *net_ctx,
                       const MpxAppConfig *cfg, const char *server_url_opt) {
   MpxConsoleHooks hooks = s != NULL ? s->hooks : (MpxConsoleHooks){0};
@@ -1080,6 +1100,60 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   return MPX_OK;
 }
 
+/* Initializes the app, attaches TLS (MPX_ENABLE_TLS) and connects. Network
+ * failures fall back to the offline demo. Invalid configuration fails early.
+ *
+ * Without a configured server one is found through plex.tv, and tokens are
+ * stored per server. Trying the last server first lets a boot skip the PIN. */
+static inline MpxStatus
+mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
+                      MpxMediaPlayer *player, MpxSockNetContext *net_ctx,
+                      const MpxAppConfig *cfg, const char *server_url_opt) {
+#ifndef MPX_PLEX_SERVER_URL
+  if (hal != NULL && hal->storage.read_blob != NULL &&
+      (server_url_opt == NULL || server_url_opt[0] == '\0')) {
+    char last[sizeof(s->last_server)];
+    size_t len = 0u;
+    if (hal->storage.read_blob(hal->storage.ctx, MPX_KV_LAST_SERVER_KEY,
+                               (uint8_t *)last, sizeof(last) - 1u,
+                               &len) == MPX_OK &&
+        len > 0u) {
+      last[len] = '\0';
+      MpxStatus st = mpx_console_start_on(s, hal, player, net_ctx, cfg, last);
+      if (st == MPX_OK && s->link != MPX_CONSOLE_LINK_OFFLINE) {
+        /* From here on behave as if discovery had found it. */
+        s->uses_discovery = true;
+        s->discover_after_pin = s->link == MPX_CONSOLE_LINK_PIN;
+        memcpy(s->last_server, last, len + 1u);
+        printf("MPX_PLEX last_server=ok link=%d\n", (int)s->link);
+        return st;
+      }
+      /* It moved or is off. Discovery can find its new address. Starting over
+       * attaches TLS again, so let go of this one. */
+      printf("MPX_PLEX last_server=unreachable\n");
+      net_ctx->tls_ops = NULL;
+      mpx_console_app_release(s);
+    }
+  }
+#endif
+  return mpx_console_start_on(s, hal, player, net_ctx, cfg, server_url_opt);
+}
+
+/* Keeps the server in use, found by discovery or chosen in the menu, for the
+ * next boot. A failed write is not retried: it costs one more PIN. */
+static inline void mpx_console_remember_server(MpxConsoleAppState *s) {
+  const char *url = s->plex.server_base_url;
+  if (!s->uses_discovery || s->link != MPX_CONSOLE_LINK_ONLINE ||
+      s->hal->storage.write_blob == NULL || !strcmp(url, s->last_server)) {
+    return;
+  }
+  snprintf(s->last_server, sizeof(s->last_server), "%s", url);
+  MpxStatus st = s->hal->storage.write_blob(
+      s->hal->storage.ctx, MPX_KV_LAST_SERVER_KEY, (const uint8_t *)url,
+      strlen(url));
+  printf("MPX_PLEX last_server_save=%d\n", (int)st);
+}
+
 static inline void mpx_console_app_frame(MpxConsoleAppState *s,
                                          MpxPlatformHal *hal,
                                          const MpxAppConfig *cfg,
@@ -1099,6 +1173,7 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
                          : (uint32_t)delta_ms;
 
   mpx_console_tick(s, input);
+  mpx_console_remember_server(s);
   if (s->link == MPX_CONSOLE_LINK_ONLINE) {
     mpx_console_update_media(s, &hal->media, step_ms);
   }
@@ -1130,18 +1205,6 @@ static inline void mpx_console_app_finish(MpxConsoleAppState *s,
   mpx_console_close_room(s);
   printf("MPX_CONSOLE exit link=%d screen=%d frames=%" PRIu64 "\n",
          (int)s->link, (int)s->app.screen, s->app.perf.frame_index);
-}
-
-/* Frees TLS. Call after the HAL shut down its socket context. */
-static inline void mpx_console_app_release(MpxConsoleAppState *s) {
-#ifdef MPX_CONSOLE_TLS
-  if (s->tls_ready) {
-    mpx_tls_mbedtls_free(&s->tls);
-    s->tls_ready = false;
-  }
-#else
-  (void)s;
-#endif
 }
 
 static inline int mpx_console_app_run(MpxPlatformHal *hal,

@@ -20,7 +20,7 @@ static void check_vmu(void) {
   assert(mpx_dc_vmu_storage_init(&store, &hal) == MPX_OK);
   assert(put("tok_1", "server-token") == MPX_OK);
   assert(put("acc_1", "account-token") == MPX_OK);
-  assert(put(MPX_DC_LAST_SERVER_KEY, "https://a.plex.direct") == MPX_OK);
+  assert(put(MPX_KV_LAST_SERVER_KEY, "https://a.plex.direct") == MPX_OK);
 
   size_t len = mpx_dc_vmu_encode(&store.ram, payload);
   static MpxKeyValueStorage loaded;
@@ -52,10 +52,10 @@ static void check_vmu(void) {
   uint8_t out[64];
   size_t got;
   assert(hal.delete_blob(hal.ctx, "acc_1") == MPX_OK);
-  assert(hal.read_blob(hal.ctx, MPX_DC_LAST_SERVER_KEY, out, sizeof(out),
+  assert(hal.read_blob(hal.ctx, MPX_KV_LAST_SERVER_KEY, out, sizeof(out),
                        &got) == MPX_OK);
   assert(hal.delete_blob(hal.ctx, "tok_1") == MPX_OK);
-  assert(hal.read_blob(hal.ctx, MPX_DC_LAST_SERVER_KEY, out, sizeof(out),
+  assert(hal.read_blob(hal.ctx, MPX_KV_LAST_SERVER_KEY, out, sizeof(out),
                        &got) == MPX_ERR_NOT_FOUND);
 }
 

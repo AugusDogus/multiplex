@@ -226,7 +226,7 @@ static MpxStatus vmu_delete(void *ctx, const char *key) {
   for (size_t i = 0u; i < MPX_KV_SLOTS; ++i) {
     const char *name = s->ram.slots[i].key;
     credentials = credentials || (name[0] != '\0' &&
-                                  strcmp(name, MPX_DC_LAST_SERVER_KEY) != 0);
+                                  strcmp(name, MPX_KV_LAST_SERVER_KEY) != 0);
   }
   if (!credentials)
     memset(s->ram.slots, 0, sizeof(s->ram.slots));

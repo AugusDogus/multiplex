@@ -18,9 +18,6 @@ enum {
   MPX_DC_VMU_BYTES = 5 + MPX_KV_SLOTS * (3 + MPX_KV_KEY_MAX + MPX_KV_VALUE_MAX)
 };
 
-/* The last server signed in to, so the next boot can load its token. */
-#define MPX_DC_LAST_SERVER_KEY "last_server"
-
 typedef struct MpxDcVmuStorage {
   MpxKeyValueStorage ram;
   MpxStorageHal ram_hal;
