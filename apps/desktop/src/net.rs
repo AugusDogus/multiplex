@@ -478,7 +478,7 @@ struct Resource {
 pub struct Client {
     agent: Agent,
     emulator: Option<String>,
-    device: String,
+    pub(crate) device: String,
     pub(crate) credentials: Option<crate::credentials::Store>,
 }
 
@@ -794,9 +794,18 @@ impl Client {
         })
     }
 
-    pub fn with_credentials(mut self) -> Result<Self> {
-        self.credentials = Some(crate::credentials::Store::new(self.emulator.as_deref())?);
-        Ok(self)
+    pub fn with_credentials(self) -> Result<Self> {
+        let store = crate::credentials::Store::new(self.emulator.as_deref())?;
+        Ok(self.with_store(store))
+    }
+
+    pub(crate) fn with_store(mut self, store: crate::credentials::Store) -> Self {
+        // Without a folder to keep it in, this launch is a device of its own.
+        if let Ok(device) = store.device() {
+            self.device = device;
+        }
+        self.credentials = Some(store);
+        self
     }
 
     pub(crate) fn persist(&self, token: &str) -> Result<()> {
