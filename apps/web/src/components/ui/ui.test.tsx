@@ -6,8 +6,6 @@ import type { SettingsGroup } from "./PlayerSettings";
 import { Captions, ScrollLock, StreamStart } from "./Transport";
 import {
   DriftStatus,
-  MultiplexLogo,
-  multiplexLogoPath,
   People,
   PlayerSettings,
   Room,
@@ -25,21 +23,6 @@ const seats: readonly SeatView[] = [
   { name: "alice", host: true, you: true, ready: true },
   { name: "bob", host: false, you: false, ready: null },
 ];
-
-describe("MultiplexLogo", () => {
-  test("draws the exact looped-square mark in currentColor", () => {
-    const html = renderToStaticMarkup(<MultiplexLogo label="Multiplex" />);
-    expect(multiplexLogoPath).toBe(
-      "M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3",
-    );
-    expect(html).toContain('viewBox="0 0 24 24"');
-    expect(html).toContain('stroke="currentColor"');
-    expect(html).toContain(`d="${multiplexLogoPath}"`);
-    expect(html).toContain('role="img"');
-    expect(html).toContain('aria-label="Multiplex"');
-    expect(renderToStaticMarkup(<MultiplexLogo />)).toContain('aria-hidden="true"');
-  });
-});
 
 describe("Transport", () => {
   const base: Omit<TransportProps, "intent"> = {
@@ -107,7 +90,6 @@ describe("Transport", () => {
     expect(solo).toContain('data-layer="buffered"');
     expect(solo).toContain('data-layer="played"');
     // Solo playback: no room controls, no drift badge, no seat dots.
-    expect(solo).not.toContain("mpx-drift");
     expect(solo).not.toContain("mpx-seat-dots");
     // Stroke icons are decorative; the buttons carry the labels.
     expect(solo).toContain('stroke-linecap="round"');

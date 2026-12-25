@@ -1,5 +1,3 @@
-"use client";
-
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
@@ -11,17 +9,9 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 
 export const Dialog: typeof DialogPrimitive.Root = DialogPrimitive.Root;
 
-export const DialogPortal: typeof DialogPrimitive.Portal = DialogPrimitive.Portal;
+const DialogPortal: typeof DialogPrimitive.Portal = DialogPrimitive.Portal;
 
-export function DialogTrigger(props: DialogPrimitive.Trigger.Props): React.ReactElement {
-  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />;
-}
-
-export function DialogClose(props: DialogPrimitive.Close.Props): React.ReactElement {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
-}
-
-export function DialogBackdrop({
+function DialogBackdrop({
   className,
   ...props
 }: DialogPrimitive.Backdrop.Props): React.ReactElement {
@@ -37,7 +27,7 @@ export function DialogBackdrop({
   );
 }
 
-export function DialogViewport({
+function DialogViewport({
   className,
   ...props
 }: DialogPrimitive.Viewport.Props): React.ReactElement {
@@ -198,29 +188,3 @@ export function DialogPanel({
     </ScrollArea>
   );
 }
-
-export function MediaPlayerDialogContent({
-  className,
-  children,
-  ...props
-}: DialogPrimitive.Popup.Props): React.ReactElement {
-  return (
-    <DialogPortal>
-      <DialogBackdrop className="bg-black/90 backdrop-blur-none" />
-      <DialogPrimitive.Viewport className="fixed inset-0 z-50">
-        <DialogPrimitive.Popup
-          className={cn(
-            "fixed inset-0 flex max-h-screen flex-col overflow-hidden bg-black outline-none",
-            className,
-          )}
-          data-slot="dialog-popup"
-          {...props}
-        >
-          {children}
-        </DialogPrimitive.Popup>
-      </DialogPrimitive.Viewport>
-    </DialogPortal>
-  );
-}
-
-export { DialogBackdrop as DialogOverlay, DialogPopup as DialogContent };
