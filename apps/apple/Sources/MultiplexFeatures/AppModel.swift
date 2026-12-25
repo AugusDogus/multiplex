@@ -742,12 +742,11 @@ public final class AppModel {
     private func findWatchlistTitles(for entries: [WatchlistItem]) async {
         let guids = Set(entries.compactMap(\.guid))
         guard let server, let scope = serverScope, !guids.isEmpty else { return }
-        do throws(PlexError) {
-            let found = try await LibraryClient.withTitles(context, server, libraries, guids: guids)
-            guard serverScope == scope else { return }
-            libraries = libraries.map { library in found.first { $0.id == library.id } ?? library }
-        } catch {
-            Self.log.error("Watchlist titles on \(server.name, privacy: .public) not looked up: \(error.description, privacy: .public)")
+        let found = await LibraryClient.withTitles(context, server, libraries, guids: guids)
+        guard serverScope == scope else { return }
+        libraries = libraries.map { library in found.libraries.first { $0.id == library.id } ?? library }
+        for failure in found.failures {
+            Self.log.error("Watchlist titles in \(failure.title, privacy: .public) not looked up: \(failure.error.description, privacy: .public)")
         }
     }
 

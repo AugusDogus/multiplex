@@ -50,7 +50,7 @@ import Testing
 
     @Test func titlesAreFoundByGUIDInMovieAndShowLibrariesOnly() async throws {
         let http = Self.pms(), ctx = context(http), server = try Self.server()
-        let found = try await LibraryClient.withTitles(ctx, server, LibraryClient.libraries(ctx, server), guids: ["plex://movie/7", "plex://show/3", "plex://movie/999"])
+        let found = try await LibraryClient.withTitles(ctx, server, LibraryClient.libraries(ctx, server), guids: ["plex://movie/7", "plex://show/3", "plex://movie/999"]).libraries
         #expect(found.map { $0.items.map(\.ratingKey) } == [["movie/7"], ["show/3"], []])
         let lookups = await http.requests.dropFirst()
         #expect(Set(lookups.map(\.url.path)) == ["/library/sections/1/all", "/library/sections/2/all"])
@@ -60,7 +60,7 @@ import Testing
     @Test func aLongWatchlistIsLookedUpInBatchesThatKeepURLsShort() async throws {
         let http = Self.pms(), ctx = context(http), server = try Self.server()
         let movies = try await LibraryClient.libraries(ctx, server).filter { $0.kind == .movies }
-        let found = try await LibraryClient.withTitles(ctx, server, movies, guids: Set((0..<120).map { "plex://movie/\($0)" }))
+        let found = await LibraryClient.withTitles(ctx, server, movies, guids: Set((0..<120).map { "plex://movie/\($0)" })).libraries
         #expect(found.first?.items.count == 120)
         let lookups = await http.requests.dropFirst()
         #expect(lookups.map { Self.guids(in: $0).count } == [50, 50, 20])
@@ -69,13 +69,13 @@ import Testing
 
     @Test func aServerThatIgnoresTheFilterStillMatchesTheRightTitles() async throws {
         let ctx = context(Self.pms(filters: false)), server = try Self.server()
-        let found = try await LibraryClient.withTitles(ctx, server, LibraryClient.libraries(ctx, server), guids: ["plex://movie/7", "plex://show/3"])
+        let found = try await LibraryClient.withTitles(ctx, server, LibraryClient.libraries(ctx, server), guids: ["plex://movie/7", "plex://show/3"]).libraries
         #expect(found.flatMap(\.items).map(\.ratingKey) == ["movie/7", "show/3"])
     }
 
     @Test func refreshingTheLibrariesKeepsTitlesAlreadyFound() async throws {
         let ctx = context(Self.pms()), server = try Self.server()
-        let found = try await LibraryClient.withTitles(ctx, server, LibraryClient.libraries(ctx, server), guids: ["plex://movie/7"])
+        let found = try await LibraryClient.withTitles(ctx, server, LibraryClient.libraries(ctx, server), guids: ["plex://movie/7"]).libraries
         #expect(try await LibraryClient.libraries(ctx, server, keeping: found) == found)
     }
 
@@ -83,6 +83,6 @@ import Testing
         let http = FakeHTTP(["pms.test/library/sections": Self.sections, "pms.test/library/sections/1/all": Self.items("movie", count: 1)])
         let ctx = context(http), server = try Self.server()
         let libraries = try await LibraryClient.libraries(ctx, server)
-        await #expect(throws: PlexError.self) { try await LibraryClient.withTitles(ctx, server, libraries, guids: ["plex://movie/0"]) }
+        #expect(await LibraryClient.withTitles(ctx, server, libraries, guids: ["plex://movie/0"]).failures.count == 1)
     }
 }

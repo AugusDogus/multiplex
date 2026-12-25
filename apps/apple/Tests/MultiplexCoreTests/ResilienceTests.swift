@@ -174,8 +174,33 @@ struct ResilienceTests {
         ])
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
         let movies = Library(kind: .movies, section: LibrarySection(key: "1", type: "movie", title: "Movies"), items: [])
-        let found = try await LibraryClient.withTitles(ctx, Fixtures.server, [movies], guids: ["plex://movie/1", "plex://movie/2"])
+        let found = await LibraryClient.withTitles(ctx, Fixtures.server, [movies], guids: ["plex://movie/1", "plex://movie/2"]).libraries
         #expect(found.flatMap(\.items).map(\.title) == ["Heat"])
+    }
+
+    @Test func oneLibraryThatFailsLeavesTheOthers() async {
+        let pms = "10-0-0-2.abc.plex.direct"
+        func context(movies: Int) -> PlexContext {
+            PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
+                "\(pms)/library/sections/1/all": FakeHTTP.json(#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","key":"/k/1","type":"movie","title":"Heat","guid":"plex://movie/1"}]}}"#, status: movies),
+                "\(pms)/library/sections/2/all": FakeHTTP.json(#"{"MediaContainer":{"Metadata":[{"ratingKey":"2","key":"/k/2","type":"show","title":"Orbital","guid":"plex://show/2"}]}}"#),
+            ]))
+        }
+        let libraries = [
+            Library(kind: .movies, section: LibrarySection(key: "1", type: "movie", title: "Movies"), items: []),
+            Library(kind: .tv, section: LibrarySection(key: "2", type: "show", title: "TV"), items: []),
+        ]
+        let guids: Set<String> = ["plex://movie/1", "plex://show/2"]
+        let whole = await LibraryClient.withTitles(context(movies: 200), Fixtures.server, libraries, guids: guids)
+        #expect(whole.libraries.map { $0.items.map(\.title) } == [["Heat"], ["Orbital"]] && whole.failures.isEmpty)
+
+        let partial = await LibraryClient.withTitles(context(movies: 500), Fixtures.server, libraries, guids: guids)
+        #expect(partial.libraries.map { $0.items.map(\.title) } == [[], ["Orbital"]])
+        #expect(partial.failures.map(\.title) == ["Movies"])
+
+        // Looking again keeps what the failed library showed before.
+        let again = await LibraryClient.withTitles(context(movies: 500), Fixtures.server, whole.libraries, guids: guids)
+        #expect(again.libraries == whole.libraries)
     }
 
     @Test func aTrackChangeCoversEveryPartOfTheFile() async throws {

@@ -2021,6 +2021,12 @@ public struct Library: Sendable, Equatable, Identifiable {
     }
 }
 
+/// A section whose items could not be looked up.
+public struct LibraryFailure: Sendable, Equatable {
+    public let title: String
+    public let error: PlexError
+}
+
 /// Alias matching the cross-platform Plex library namespace.
 public typealias PlexLibrary = LibraryClient
 
@@ -2322,8 +2328,14 @@ public enum LibraryClient {
     private static let guidsPerRequest = 50
 
     /// `libraries` holding the movies and shows that carry one of `guids`, looked up by guid
-    /// rather than by listing whole libraries.
-    public static func withTitles(_ ctx: PlexContext, _ server: VerifiedServer, _ libraries: [Library], guids: Set<String>) async throws(PlexError) -> [Library] {
+    /// rather than by listing whole libraries. One that fails is listed in `failures` and keeps the
+    /// items it had.
+    public static func withTitles(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        _ libraries: [Library],
+        guids: Set<String>
+    ) async -> (libraries: [Library], failures: [LibraryFailure]) {
         let results = await withTaskGroup(of: (Int, Result<Library, PlexError>).self) { group in
             for (offset, library) in libraries.enumerated() where library.kind == .movies || library.kind == .tv {
                 group.addTask {
@@ -2340,8 +2352,14 @@ public enum LibraryClient {
             return collected
         }
         var updated = libraries
-        for (offset, result) in results { updated[offset] = try result.get() }
-        return updated
+        var failures: [LibraryFailure] = []
+        for (offset, result) in results {
+            switch result {
+            case let .success(library): updated[offset] = library
+            case let .failure(error): failures.append(LibraryFailure(title: libraries[offset].section.title, error: error))
+            }
+        }
+        return (updated, failures)
     }
 
     private static func titles(_ ctx: PlexContext, _ server: VerifiedServer, in section: LibrarySection, guids: Set<String>) async throws(PlexError) -> [MediaItem] {
