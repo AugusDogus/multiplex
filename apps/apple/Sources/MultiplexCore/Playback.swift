@@ -7,13 +7,16 @@ public struct DecoderProfile: Sendable, Equatable {
     public let audioCodecs: Set<String>
     public let maxWidth: Int
     public let maxHeight: Int
+    /// Whether the display takes HDR. AVPlayer refuses an HDR stream outright when it does not.
+    public let playsHDR: Bool
 
-    public init(containers: Set<String>, videoCodecs: Set<String>, audioCodecs: Set<String>, maxWidth: Int, maxHeight: Int) {
+    public init(containers: Set<String>, videoCodecs: Set<String>, audioCodecs: Set<String>, maxWidth: Int, maxHeight: Int, playsHDR: Bool = true) {
         self.containers = containers
         self.videoCodecs = videoCodecs
         self.audioCodecs = audioCodecs
         self.maxWidth = maxWidth
         self.maxHeight = maxHeight
+        self.playsHDR = playsHDR
     }
 
     /// Returns whether `codec` can be decoded natively by this profile
@@ -27,13 +30,16 @@ public struct DecoderProfile: Sendable, Equatable {
     }
 
     /// AVFoundation + VideoToolbox.
-    public static let avFoundation = DecoderProfile(
+    public static let avFoundation = avFoundation(playsHDR: true)
+
+    public static func avFoundation(playsHDR: Bool) -> DecoderProfile { DecoderProfile(
         containers: ["mp4", "mov", "m4v", "m4a", "mp3", "aac", "flac", "wav"],
         videoCodecs: ["h264", "hevc", "av1"],
         audioCodecs: ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm"],
         maxWidth: 3840,
-        maxHeight: 2160
-    )
+        maxHeight: 2160,
+        playsHDR: playsHDR
+    ) }
 
     /// libmpv + FFmpeg + VideoToolbox + libass.
     public static let mpv = DecoderProfile(
@@ -245,6 +251,10 @@ public enum PlaybackPlanner {
                 items.append(("subtitles", "none"))
             }
         }
+        if media == .video, !mustTranscode, let profile = videoCopyProfile(item: item, decoder: decoder) {
+            items.append(("X-Plex-Client-Profile-Name", "Generic"))
+            items.append(("X-Plex-Client-Profile-Extra", profile))
+        }
         // Live PMS rejects X-Plex-Platform=macOS on universal transcodes with HTTP 400;
         // iOS and tvOS are accepted natively, while macOS uses the Web HLS profile.
         let transcodeIdentity = identity.platform == "macOS"
@@ -258,6 +268,38 @@ public enum PlaybackPlanner {
             : identity
         items += sessionParams(identity: transcodeIdentity, server: server)
         return try PlexURL.make(server.uri, path: path, items: items, operation: "Build transcode URL for \(item.title)")
+    }
+
+    /// The client profile that lets PMS copy the item's video, or nil when it has to encode it.
+    /// Without one PMS re-encodes HEVC, 4K and HDR to 1080p H.264, the most its platform profiles allow.
+    /// An encode must not get this profile: it has no size limit, so PMS would encode at 4K.
+    private static func videoCopyProfile(item: MediaItem, decoder: DecoderProfile) -> String? {
+        guard item.playable == .video, let found = item.firstPart,
+              let video = found.media.videoCodec?.lowercased(), decoder.videoCodecs.contains(video),
+              (found.media.width ?? 0) <= decoder.maxWidth, (found.media.height ?? 0) <= decoder.maxHeight
+        else { return nil }
+        // What every Apple device decodes: H.264 up to 8-bit and HEVC up to 10-bit, both 4:2:0.
+        let videoCodecs: String, maxBitDepth: Int, profiles: Set<String>
+        switch video {
+        case "h264":
+            (videoCodecs, maxBitDepth, profiles) = ("h264", 8, ["baseline", "constrained baseline", "main", "high"])
+        case "hevc":
+            (videoCodecs, maxBitDepth, profiles) = ("h264,hevc", 10, ["main", "main 10"])
+        default:
+            return nil
+        }
+        // Library rows list no streams, so the bit depth is often known only from the profile's name.
+        let stream = found.part.streams?.first { $0.kind == .video }
+        if let bitDepth = stream?.bitDepth, bitDepth > maxBitDepth { return nil }
+        if let profile = found.media.videoProfile ?? stream?.profile, !profiles.contains(profile.lowercased()) { return nil }
+        // Dolby Vision profile 5 shows in the wrong colors once PMS repackages it as plain HEVC.
+        if stream?.dolbyVisionProfile == 5 { return nil }
+        // Rows without streams say only "main 10", which may be HDR.
+        if !decoder.playsHDR, video == "hevc", stream.map(\.isHDR) ?? (found.media.videoProfile?.lowercased() != "main") { return nil }
+        // PMS converts to the first audio codec and copies the others. Apple plays HEVC over HLS only in mp4.
+        let audioCodecs = (["aac"] + ["ac3", "eac3"].filter(decoder.supportsAudioCodec)).joined(separator: ",")
+        return "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4"
+            + "&videoCodec=\(videoCodecs)&audioCodec=\(audioCodecs)&replace=true)"
     }
 
     /// Resolves the PMS subtitle delivery mode for a selected subtitle stream under the active

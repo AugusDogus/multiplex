@@ -60,6 +60,10 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     public let width: Int?
     public let height: Int?
     public let bitDepth: Int?
+    /// Transfer curve: `smpte2084` (HDR10, Dolby Vision) or `arib-std-b67` (HLG) for HDR.
+    public let colorTrc: String?
+    /// Dolby Vision profile; nil when the video is not Dolby Vision.
+    public let dolbyVisionProfile: Int?
     /// Frames per second, as Plex sends it (`23.976`).
     public let frameRate: Double?
     public let profile: String?
@@ -70,6 +74,8 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     public let forced: Bool
     public let hearingImpaired: Bool
     public let isDefault: Bool
+
+    public var isHDR: Bool { colorTrc == "smpte2084" || colorTrc == "arib-std-b67" }
 
     public var kind: Kind {
         switch streamType {
@@ -473,9 +479,10 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, streamType, index, key, codec, language, languageCode, displayTitle, extendedDisplayTitle
-        case title, channels, width, height, bitDepth, frameRate, profile, bitrate, audioChannelLayout
+        case title, channels, width, height, bitDepth, colorTrc, frameRate, profile, bitrate, audioChannelLayout
         case selected, forced, hearingImpaired
         case isDefault = "default"
+        case dolbyVisionProfile = "DOVIProfile"
     }
 
     public init(
@@ -493,6 +500,8 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         width: Int? = nil,
         height: Int? = nil,
         bitDepth: Int? = nil,
+        colorTrc: String? = nil,
+        dolbyVisionProfile: Int? = nil,
         frameRate: Double? = nil,
         profile: String? = nil,
         bitrate: Double? = nil,
@@ -516,6 +525,8 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         self.width = width
         self.height = height
         self.bitDepth = bitDepth
+        self.colorTrc = colorTrc
+        self.dolbyVisionProfile = dolbyVisionProfile
         self.frameRate = frameRate
         self.profile = profile
         self.bitrate = bitrate
@@ -542,6 +553,8 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         width = try c.decodeIfPresent(Int.self, forKey: .width)
         height = try c.decodeIfPresent(Int.self, forKey: .height)
         bitDepth = c.decodeOptionalFlexibleInt(forKey: .bitDepth)
+        colorTrc = try? c.decodeIfPresent(String.self, forKey: .colorTrc)
+        dolbyVisionProfile = c.decodeOptionalFlexibleInt(forKey: .dolbyVisionProfile)
         frameRate = c.decodeOptionalFlexibleDouble(forKey: .frameRate)
         profile = try? c.decodeIfPresent(String.self, forKey: .profile)
         bitrate = c.decodeOptionalFlexibleDouble(forKey: .bitrate)
@@ -1323,6 +1336,8 @@ public struct MediaInfo: Codable, Sendable, Hashable {
     public let container: String?
     public let duration: Double?
     public let videoCodec: String?
+    /// `high 10` or `main 10`, as Plex names it.
+    public let videoProfile: String?
     public let audioCodec: String?
     public let width: Int?
     public let height: Int?
@@ -1344,7 +1359,7 @@ public struct MediaInfo: Codable, Sendable, Hashable {
     public var parts: [MediaPart] { listedParts ?? [] }
 
     enum CodingKeys: String, CodingKey {
-        case container, duration, videoCodec, audioCodec, width, height, bitrate
+        case container, duration, videoCodec, videoProfile, audioCodec, width, height, bitrate
         case videoResolution, videoFrameRate, audioChannels
         case channelIdentifier, channelTitle, channelCallSign, beginsAt, endsAt, onAir
         case listedParts = "Part"
