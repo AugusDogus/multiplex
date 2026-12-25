@@ -58,6 +58,8 @@ public final class RoomModel {
     @ObservationIgnored weak var player: PlayerModel?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private var syncPlay: SyncPlaySession?
+    /// Lets only the newest room finish joining.
+    @ObservationIgnored private let entry = RoomEntry()
     @ObservationIgnored private var events: Task<Void, Never>?
     /// True once the room's item is loaded and ready; until then outcomes are only recorded,
     /// and the latest authoritative state is applied once when the player becomes ready.
@@ -211,15 +213,19 @@ public final class RoomModel {
     /// so a room whose title cannot be played is never activated.
     private func run(_ obtain: () async throws(PlexError) -> Room) async {
         guard let session else { return }
-        if room != nil || syncPlay != nil { leave() }
+        if room != nil || syncPlay != nil || isConnecting { leave() }
+        let attempt = entry.begin()
         isConnecting = true
-        defer { isConnecting = false }
+        defer { if entry.isCurrent(attempt) { isConnecting = false } }
         do throws(PlexError) {
             let room = try await obtain()
             let (roomServer, source) = try WatchTogether.resolveSource(of: room, in: candidateServers).get()
             let item = try await loadRoomItem(room: room, source: source, from: roomServer)
+            // A replaced attempt must not switch servers under the one that replaced it.
+            try entry.check(attempt)
             if roomServer.machineIdentifier != server?.machineIdentifier {
                 await onRoomServer?(roomServer)
+                try entry.check(attempt)
             }
             guard server?.machineIdentifier == roomServer.machineIdentifier else {
                 throw .roomMediaUnavailable(room: room.title, reason: "Multiplex could not switch to \(roomServer.name)")
@@ -240,7 +246,7 @@ public final class RoomModel {
             ))
             playerReady = false
             listen(to: syncPlay)
-            try await syncPlay.connect()
+            try await entry.connect(syncPlay, for: attempt)
             self.room = room
             self.syncPlay = syncPlay
             roomItem = item
@@ -255,6 +261,7 @@ public final class RoomModel {
             }
             onJoined?()
         } catch {
+            guard entry.isCurrent(attempt) else { return }
             self.error = error
             resetLocalState()
         }
@@ -379,11 +386,14 @@ public final class RoomModel {
         apply(.hardSeek(targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()), paused: machine.paused))
     }
 
-    /// Leaves the active room: closes SyncPlay and, as host, deletes the room on Plex. The room
-    /// list reloads only once Plex has settled the departure, so a deleted room never reappears.
+    /// Leaves the active room, or stops joining one: closes SyncPlay and, as host, deletes the room on
+    /// Plex. The room list reloads only once Plex has settled the departure, so a deleted room never
+    /// reappears.
     public func leave() {
         let leaving = (syncPlay: syncPlay, room: room, session: session)
         let departure = WatchTogether.departure(isHost: isHost, isEmulator: context.endpoints.isEmulator)
+        entry.cancel()
+        isConnecting = false
         if departure == .deleteRoom, let room { rooms.removeAll { $0.id == room.id } }
         resetLocalState()
         Task {

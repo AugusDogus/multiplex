@@ -417,7 +417,8 @@ public final class AppModel {
     private func activate(_ next: VerifiedServer) -> Bool {
         guard next.machineIdentifier != server?.machineIdentifier else { return false }
         player.stop()
-        room.leave()
+        // Joining a room on `next` switches to it on the way in, and must not stop that join.
+        if room.isActive { room.leave() }
         server = next
         downloads.setScope(profileUUID: session?.user.uuid ?? downloads.activeProfileUUID, serverMachineIdentifier: next.machineIdentifier)
         player.server = next

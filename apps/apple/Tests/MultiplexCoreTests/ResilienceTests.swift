@@ -113,6 +113,50 @@ struct ResilienceTests {
         #expect(await second.isClosed)
     }
 
+    /// Opening a second room, or signing out, while the first is still connecting.
+    @Test(arguments: [true, false]) @MainActor func aRoomReplacedWhileJoiningKeepsNoSeat(byAnotherRoom: Bool) async throws {
+        let hello = #"{"Hello":{"username":"augie","version":"1.6.4","room":{"name":"room-1"}}}"#
+        let state = #"{"State":{"commandId":1,"playstate":{"paused":true,"position":0}}}"#
+        let transport = ScriptedSocketTransport { _ in FakeSocket { $0.contains("\"Hello\"") ? [hello] : [] } }
+        func session(_ room: String) throws -> SyncPlaySession {
+            SyncPlaySession(
+                options: .init(url: try #require(URL(string: "ws://fake/ws")), token: "t", room: room, username: "augie"),
+                transport: transport
+            )
+        }
+        let entry = RoomEntry()
+        let first = try session("room-1")
+        let attempt = entry.begin()
+        let joining = Task { @MainActor () async -> PlexError? in
+            do throws(PlexError) {
+                try await entry.connect(first, for: attempt)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        while await transport.connections.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        let firstSocket = await transport.connections[0]
+
+        if byAnotherRoom {
+            let second = try session("room-2")
+            let newer = entry.begin()
+            let joiningSecond = Task { @MainActor in try await entry.connect(second, for: newer) }
+            while await transport.connections.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+            await transport.connections[1].deliver(state)
+            try await joiningSecond.value
+            #expect(await second.isOpen)
+            await second.close()
+        } else {
+            entry.cancel()
+        }
+        await firstSocket.deliver(state)
+        #expect(await joining.value == .cancelled(operation: "Join Watch Together room"))
+        #expect(await !first.isOpen)
+        #expect(await firstSocket.isClosed)
+        await first.close()
+    }
+
     @Test func anItemMultiplexCannotReadDoesNotHideTheOthers() async throws {
         let http = FakeHTTP([
             "10-0-0-2.abc.plex.direct/library/sections/1/all": FakeHTTP.json(#"""
