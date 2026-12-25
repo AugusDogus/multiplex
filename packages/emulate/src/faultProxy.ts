@@ -92,6 +92,8 @@ function writer() {
   }
   return {
     attach(next: Wire) {
+      // Destroyed while still connecting: nothing else will ever close this socket.
+      if (done) return void next.terminate();
       socket = next;
       flush();
     },

@@ -183,6 +183,21 @@ test("resetAll destroys live connections", async () => {
   expect(proxy.stats()).toMatchObject({ active: 0, resets: 1 });
 });
 
+test("a reset before the target connects leaves no socket open on the target", async () => {
+  const echo = target();
+  const proxy = proxyTo(echo.port);
+  const dialing = dial(proxy);
+  while (proxy.stats().accepted === 0) {
+    // Yield one loop turn at a time: the reset must land before the target connection settles.
+    // oxlint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  proxy.resetAll();
+  await dialing;
+  await Bun.sleep(100);
+  expect(echo.seen.closes).toBe(1);
+});
+
 test("an invalid profile is refused and the previous one stays active", () => {
   const proxy = proxyTo(1);
   proxy.setFault({ delayMs: 5 });
