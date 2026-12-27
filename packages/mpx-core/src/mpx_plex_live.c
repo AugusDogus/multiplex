@@ -68,6 +68,11 @@ MpxStatus mpx_plex_load_channels(MpxPlexClient *c, MpxGuide *guide) {
                           sizeof(channel.number)) != MPX_OK)
       (void)mpx_px_catalog_id(false, obj, "vcn", channel.number,
                               sizeof(channel.number));
+    /* Never request a partial path: too long is no logo. */
+    char thumb[sizeof(channel.thumb) + 1];
+    read_text(obj, "thumb", thumb, sizeof(thumb));
+    if (strlen(thumb) < sizeof(channel.thumb))
+      memcpy(channel.thumb, thumb, strlen(thumb) + 1);
     if (channel.title[0])
       guide->channels[guide->channel_count++] = channel;
   }

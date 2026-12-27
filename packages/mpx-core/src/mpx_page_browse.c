@@ -6,19 +6,32 @@
 /* Home, a library, a list of anything (collection, playlist, category), and
  * all libraries. */
 
-static const MpxHint browse_hints[] = {{MPX_HINT_CONFIRM, "Select"},
-                                       {MPX_HINT_MENU, "Options"},
-                                       {MPX_HINT_BACK, "Back"},
-                                       {MPX_HINT_SHOULDERS, "Tabs"}};
+/* Only titles on this server have options. */
+static bool has_options(const MpxApp *app) {
+  const MpxCatalogItem *item = mpx_app_focused_item(app);
+  return item != NULL && item->type != MPX_ITEM_UNKNOWN &&
+         item->type != MPX_ITEM_ROOM && item->type != MPX_ITEM_CHANNEL &&
+         item->type != MPX_ITEM_CATEGORY && item->type != MPX_ITEM_COLLECTION &&
+         item->type != MPX_ITEM_PLAYLIST;
+}
 
 static void open_options(MpxApp *app) {
-  const MpxCatalogItem *item = mpx_app_focused_item(app);
-  if (item == NULL || item->type == MPX_ITEM_ROOM ||
-      item->type == MPX_ITEM_CHANNEL || item->type == MPX_ITEM_CATEGORY ||
-      item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST)
+  if (!has_options(app))
     return;
-  app->panel_item = *item;
+  app->panel_item = *mpx_app_focused_item(app);
   mpx_panel_open(app, MPX_PANEL_ITEM);
+}
+
+static void render_hints(MpxUi *ui, bool options, bool back, bool tabs) {
+  MpxHint hints[4] = {{MPX_HINT_CONFIRM, "Select"}};
+  size_t n = 1u;
+  if (options)
+    hints[n++] = (MpxHint){MPX_HINT_MENU, "Options"};
+  if (back)
+    hints[n++] = (MpxHint){MPX_HINT_BACK, "Back"};
+  if (tabs)
+    hints[n++] = (MpxHint){MPX_HINT_SHOULDERS, "Tabs"};
+  mpx_ui_hints(ui, hints, n);
 }
 
 /* ---- Home ---------------------------------------------------------------- */
@@ -61,14 +74,6 @@ void mpx_page_home_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
-/* The focused shelf at its fixed place, and the next one under it. */
-static void shelf_stack(MpxUi *ui, const MpxShelf *shelves, size_t count,
-                        size_t row, bool focused) {
-  if (row < count)
-    mpx_ui_shelf(ui, &shelves[row].list, shelves[row].items, ui->x, ui->w,
-                 ui->shelf_y, focused);
-}
-
 void mpx_page_home_render(MpxUi *ui) {
   MpxApp *app = ui->app;
   mpx_ui_ambient(ui, true);
@@ -76,11 +81,12 @@ void mpx_page_home_render(MpxUi *ui) {
     mpx_ui_empty(ui, "Nothing here yet",
                  "Add something to a library on this server to see it here.");
   } else {
-    /* Home has no tabs, so its title starts where they would. */
     mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->title_y,
-                       3);
-    if (app->home_count > 0u) {
-      shelf_stack(ui, app->home, app->home_count, app->home_row, true);
+                       ui->sd ? 2 : 3);
+    if (app->home_row < app->home_count) {
+      const MpxShelf *shelf = &app->home[app->home_row];
+      mpx_ui_shelf(ui, &shelf->list, shelf->items, ui->x, ui->w, ui->shelf_y,
+                   true);
     } else {
       /* Shapes that hold focus until the first shelf arrives. */
       MpxShelf *blank = &app->shelves[MPX_APP_PAGE_SHELVES - 1u];
@@ -91,13 +97,12 @@ void mpx_page_home_render(MpxUi *ui) {
     }
   }
   mpx_ui_rail(ui);
-  /* Only titles on this server have options. */
-  const MpxCatalogItem *item = mpx_app_focused_item(app);
-  const bool options =
-      item != NULL && item->type != MPX_ITEM_ROOM &&
-      item->type != MPX_ITEM_UNKNOWN && item->type != MPX_ITEM_CHANNEL &&
-      app->home[app->home_row].list.source != MPX_SOURCE_DISCOVER;
-  mpx_ui_hints(ui, browse_hints, options ? 2u : 1u);
+  render_hints(ui,
+               has_options(app) && app->home[app->home_row].list.source !=
+                                       MPX_SOURCE_DISCOVER,
+               false, false);
+  if (app->home_row + 1u < app->home_count)
+    mpx_ui_below(ui, app->home[app->home_row + 1u].list.heading);
 }
 
 /* ---- Library and lists ---------------------------------------------------- */
@@ -338,24 +343,33 @@ static void render_letters(MpxUi *ui, int16_t top) {
   const MpxApp *app = ui->app;
   const int16_t w = (int16_t)(ui->font.body + 6);
   const int16_t x = (int16_t)(ui->safe.x + ui->safe.w - w);
-  const int16_t room = (int16_t)(ui->hint_y - top - 4);
+  const int16_t room = (int16_t)(ui->hint_y - top - 8);
   const bool here = app->row == ROW_LETTERS;
+  const size_t count = app->letter_count;
   size_t at = letter_at(app, app->grid.list.focus);
   /* SD shows as many as fit at a readable size, around the current one. */
-  int16_t step = (int16_t)(room / (int16_t)app->letter_count);
-  size_t fit = app->letter_count, first = 0u;
+  int16_t step = (int16_t)(room / (int16_t)count);
+  size_t fit = count, first = 0u;
   if (step < ui->font.caption) {
     step = (int16_t)(ui->font.caption & ~1);
     fit = (size_t)(room / step);
     first = at > fit / 2u ? at - fit / 2u : 0u;
-    if (first + fit > app->letter_count)
-      first = app->letter_count - fit;
+    if (first + fit > count)
+      first = count - fit;
   }
   if (step > 2 * ui->font.caption)
     step = (int16_t)(2 * ui->font.caption);
-  for (size_t i = first; i < app->letter_count && i < first + fit; ++i) {
+  for (size_t i = first; i < count && i < first + fit; ++i) {
     MpxRect r = {x, (int16_t)((top + (int16_t)(i - first) * step) & ~1), w,
                  (int16_t)(step & ~1)};
+    const bool up = i == first && first > 0u;
+    const bool down = i + 1u == first + fit && first + fit < count;
+    if (up || down) {
+      /* More of the alphabet lies past this end. */
+      mpx_ui_icon(ui, r, up ? MPX_ICON_UP : MPX_ICON_DOWN,
+                  MPX_COLOR_TEXT_TERTIARY_RGBA8);
+      continue;
+    }
     if (i == at && here)
       mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, (int16_t)(r.h / 4));
     mpx_ui_text(ui, r, app->letters[i].label,
@@ -366,76 +380,130 @@ static void render_letters(MpxUi *ui, int16_t top) {
   }
 }
 
+/* Where each poster of a grid goes. */
+typedef struct Grid {
+  MpxRect size;
+  int16_t columns, gap, drop, pitch, top;
+  bool focused;
+} Grid;
+
+/* The name under poster i. The focused one may run on under the poster beside
+ * it, which then keeps its own name to itself. */
+static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
+                        const MpxCatalogItem *item) {
+  const MpxApp *app = ui->app;
+  const MpxList *list = &app->grid.list;
+  const uint32_t columns = (uint32_t)grid->columns, col = i % columns;
+  const int16_t own = (int16_t)(tile.w + grid->gap - 8);
+  const uint32_t focus = list->focus;
+  const bool here = grid->focused && i == focus;
+  const bool end = focus % columns + 1u == columns;
+  const MpxCatalogItem *lead = mpx_list_at(list, app->grid.items, focus);
+  const bool runs_on =
+      grid->focused && lead != NULL &&
+      mpx_ui_width(ui, mpx_ui_tile_name(list->shape, lead), ui->font.body) >
+          own;
+  if (item == NULL || (runs_on && (end ? i + 1u == focus : i == focus + 1u) &&
+                       i / columns == focus / columns))
+    return;
+  MpxRect at = {tile.x, (int16_t)(tile.y + tile.h + grid->drop),
+                col + 1u == columns ? tile.w : own, 0};
+  if (here && runs_on) {
+    at.w = (int16_t)(2 * tile.w + grid->gap);
+    if (end)
+      at.x = (int16_t)(tile.x + tile.w - at.w);
+  }
+  mpx_ui_caption(ui, at, list->shape, item, here,
+                 here && runs_on && end ? MPX_ALIGN_RIGHT : MPX_ALIGN_LEFT);
+}
+
 static void render_grid(MpxUi *ui, int16_t top, bool focused) {
   const MpxApp *app = ui->app;
   const MpxList *list = &app->grid.list;
-  const int16_t columns = (int16_t)mpx_nav_grid_columns(app);
   const int16_t letters =
       has_letters(app) ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift) : 0;
   const int16_t room = (int16_t)(ui->w - letters);
-  MpxRect size = mpx_ui_tile_size(ui, list->shape);
-  int16_t gap = ui->gap;
-  if (list->shape == MPX_SHAPE_POSTER &&
-      columns * size.w + (columns - 1) * gap > room) {
-    /* Six across is the rule; the posters give, not the columns. */
-    size.w = (int16_t)((room - (columns - 1) * gap) / columns);
-    size.h = (int16_t)((size.w * (int32_t)MPX_TILE_POSTER_ASPECT_H /
-                        (int32_t)MPX_TILE_POSTER_ASPECT_W) &
-                       ~1);
-  } else if (list->shape == MPX_SHAPE_POSTER) {
-    gap = (int16_t)((room - columns * size.w) / (columns - 1));
-  }
   const bool poster = list->shape == MPX_SHAPE_POSTER;
-  /* The name fits under every poster; on SD only the focused one says it. */
+  Grid grid = {.size = mpx_ui_tile_size(ui, list->shape),
+               .columns = (int16_t)mpx_nav_grid_columns(app),
+               .gap = ui->gap,
+               .focused = focused};
+  /* How far a lifted tile passes its place, with its glow or some air. */
+  const int16_t reach = (int16_t)(
+      (ui->rim + ui->lift * grid.size.h / grid.size.w +
+       (ui->sd      ? 5
+        : ui->glass ? (int16_t)MPX_FOCUS_GLOW_RADIUS_PX
+                    : 6)) &
+      ~1);
+  grid.top = (int16_t)((top + reach) & ~1);
+  grid.drop = mpx_ui_name_drop(ui, grid.size);
+  const int16_t end = (int16_t)((ui->hint_y - 4) & ~1);
+  /* A name under every poster, and what it is where there are lines for it. */
   const int16_t caption =
-      !poster  ? 0
-      : ui->sd ? (int16_t)(mpx_ui_line(ui->font.body) + 6)
-      : ui->glass
-          ? (int16_t)(mpx_ui_line(ui->font.body) +
-                      mpx_ui_line(ui->font.caption) + ui->rim + ui->lift + 4)
-          : (int16_t)(mpx_ui_line(ui->font.body) + ui->rim + ui->lift + 4);
-  /* How far a lifted tile passes its place, and then some air. */
-  const int16_t reach =
-      (int16_t)((ui->rim + ui->lift * size.h / size.w + (ui->sd ? 5 : 6)) & ~1);
-  /* The next row's lifted tile clears this row's captions. */
-  const int16_t pitch =
-      (int16_t)((size.h + caption + (poster ? reach : gap) + 1) & ~1);
-  top = (int16_t)((top + reach) & ~1);
-  int32_t scroll = list->scroll_to * pitch;
+      !poster ? 0
+              : (int16_t)(grid.drop + mpx_ui_line(ui->font.body) +
+                          (ui->glass ? mpx_ui_line(ui->font.caption) : 0));
+  if (poster) {
+    /* The columns are the rule, and at 1080p two whole rows with their names.
+     * The posters give. */
+    const int16_t wide =
+        (int16_t)((room - (grid.columns - 1) * grid.gap) / grid.columns);
+    const int16_t high =
+        (int16_t)((ui->hint_y - ui->hint_h / 2 - grid.top - reach) / 2 -
+                  caption);
+    if (grid.size.w > wide)
+      grid.size.w = wide;
+    if (ui->glass && grid.size.h > high)
+      grid.size.w = (int16_t)(high * (int32_t)MPX_TILE_POSTER_ASPECT_W /
+                              (int32_t)MPX_TILE_POSTER_ASPECT_H);
+    grid.size.h = (int16_t)((grid.size.w * (int32_t)MPX_TILE_POSTER_ASPECT_H /
+                             (int32_t)MPX_TILE_POSTER_ASPECT_W) &
+                            ~1);
+    grid.gap =
+        (int16_t)((room - grid.columns * grid.size.w) / (grid.columns - 1));
+  }
+  /* The next row's lifted tile clears this row's names. */
+  grid.pitch =
+      (int16_t)((grid.size.h + caption + (poster ? reach : grid.gap) + 1) & ~1);
+  int32_t scroll = list->scroll_to * grid.pitch;
   uint64_t age = app->now_ms - list->scroll_ms;
   if (ui->glass && age < MPX_MOTION_LIFT_MS)
     scroll = mpx_lerp_i32_q16(
-        list->scroll_from * pitch, scroll,
+        list->scroll_from * grid.pitch, scroll,
         mpx_ease_out_cubic_q16(
             (mpx_q16_t)(age * MPX_Q16_ONE / MPX_MOTION_LIFT_MS)));
-  MpxRect clip = {(int16_t)(ui->x - reach),
-                  (int16_t)((top - reach) & ~1), (int16_t)(room + 2 * reach),
-                  (int16_t)((ui->hint_y - 4 - top + reach) & ~1)};
+  MpxRect clip = {(int16_t)(ui->x - reach), (int16_t)(grid.top - reach),
+                  (int16_t)(room + 2 * reach),
+                  (int16_t)(end - grid.top + reach)};
   if (ui->status == MPX_OK)
     ui->status = mpx_draw_clip_push(ui->list, clip, ui->layer);
+  const uint32_t columns = (uint32_t)grid.columns;
   const uint32_t total =
-      list->load == MPX_LOAD_READY ? list->total : (uint32_t)(columns * 2);
-  uint32_t from = (uint32_t)(scroll / pitch) * (uint32_t)columns;
+      list->load == MPX_LOAD_READY ? list->total : columns * 2u;
+  const uint32_t from = (uint32_t)(scroll / grid.pitch) * columns;
+  bool cut = false;
   for (int pass = 0; pass < 2; ++pass) {
     for (uint32_t i = from; i < total; ++i) {
-      int32_t y = top + (int32_t)(i / (uint32_t)columns) * pitch - scroll;
-      if (y >= clip.y + clip.h)
+      int32_t y = grid.top + (int32_t)(i / columns) * grid.pitch - scroll;
+      if (y >= end)
         break;
       bool here = focused && i == list->focus;
       if (here != (pass == 1))
         continue;
-      MpxRect r = {
-          (int16_t)(ui->x + (int16_t)(i % (uint32_t)columns) * (size.w + gap)),
-          (int16_t)(y & ~1), size.w, size.h};
-      bool room_below = y + size.h + caption <= clip.y + clip.h;
-      mpx_ui_tile(ui, r, list->shape, mpx_list_at(list, app->grid.items, i),
-                  here, room_below && (!ui->sd || here));
+      MpxRect r = {(int16_t)(ui->x + (int16_t)(i % columns) *
+                                         (grid.size.w + grid.gap)),
+                   (int16_t)(y & ~1), grid.size.w, grid.size.h};
+      const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
+      mpx_ui_tile(ui, r, list->shape, item, here, true);
+      if (y + grid.size.h > end)
+        cut = true;
+      else if (poster && y + grid.size.h + caption <= end && y >= grid.top - reach)
+        render_name(ui, &grid, r, i, item);
     }
   }
   /* A row cut by the hints melts away instead of ending in a hard line. */
-  const int16_t end = (int16_t)(clip.y + clip.h);
-  const int16_t melt = (int16_t)((size.h / 5) & ~1);
-  if (from + 2u * (uint32_t)columns < total && ui->status == MPX_OK) {
+  const int16_t melt = (int16_t)((grid.size.h / 5) & ~1);
+  if (cut && ui->status == MPX_OK) {
     const MpxColor back = mpx_ui_backdrop_at(ui, end);
     const MpxColor clear = mpx_ui_alpha(back, 0u);
     mpx_ui_fade(ui, (MpxRect){clip.x, (int16_t)(end - melt), clip.w, melt},
@@ -468,9 +536,12 @@ void mpx_page_library_render(MpxUi *ui) {
       mpx_ui_empty(ui, "Nothing to recommend yet",
                    "Everything in this library is under Library.");
     } else {
-      mpx_ui_title_block(ui, item, ui->title_y, 3);
+      mpx_ui_title_block(ui, item, ui->title_y, ui->sd ? 2 : 3);
       if (app->shelf_count > 0u) {
-        shelf_stack(ui, app->shelves, app->shelf_count, row, app->row > 0u);
+        const MpxShelf *shelf =
+            &app->shelves[row < app->shelf_count ? row : 0u];
+        mpx_ui_shelf(ui, &shelf->list, shelf->items, ui->x, ui->w, ui->shelf_y,
+                     app->row > 0u);
       } else {
         MpxShelf *blank = &app->shelves[MPX_APP_PAGE_SHELVES - 1u];
         mpx_list_init(&blank->list, blank->items, MPX_APP_SHELF_ITEMS,
@@ -499,10 +570,15 @@ void mpx_page_library_render(MpxUi *ui) {
     else
       render_grid(ui, y, !library || app->row == ROW_GRID);
     if (has_letters(app))
-      render_letters(ui, (int16_t)(y + 8));
+      render_letters(ui, (int16_t)(y + 12));
   }
   mpx_ui_rail(ui);
-  mpx_ui_hints(ui, browse_hints, library ? 4u : 3u);
+  const bool on_tile = !library || app->row == ROW_GRID ||
+                       (app->tab == MPX_TAB_RECOMMENDED && app->row > 0u);
+  render_hints(ui, on_tile && has_options(app), true, library);
+  if (library && app->tab == MPX_TAB_RECOMMENDED && app->row > 0u &&
+      app->row < app->shelf_count)
+    mpx_ui_below(ui, app->shelves[app->row].list.heading);
 }
 
 /* ---- All libraries -------------------------------------------------------- */
@@ -528,5 +604,5 @@ void mpx_page_libraries_render(MpxUi *ui) {
               MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
   render_grid(ui, (int16_t)(ui->top + h), true);
   mpx_ui_rail(ui);
-  mpx_ui_hints(ui, browse_hints, 3u);
+  render_hints(ui, ui->app->library_count > 0u, true, false);
 }

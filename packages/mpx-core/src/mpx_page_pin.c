@@ -18,18 +18,22 @@ void mpx_page_pin_render(MpxUi *ui) {
   const int16_t line = mpx_ui_line(ui->font.body);
   const int16_t code_h = mpx_ui_px(ui, ui->sd ? 180 : 160);
   const int16_t gap = mpx_ui_px(ui, 28);
-  const int16_t total =
-      (int16_t)(title + 2 * line + code_h + ui->action + line + 5 * gap);
+  const int16_t place = mpx_ui_line(ui->font.title);
+  const int16_t total = (int16_t)(title + 3 * line + place + code_h +
+                                  ui->action + 5 * gap);
   int16_t y = (int16_t)(((ui->vp.h - total) / 2) & ~1);
   if (y < ui->top)
     y = ui->top;
   mpx_ui_text(ui, (MpxRect){x, y, w, title}, "Sign in with Plex",
               MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.display, MPX_ALIGN_CENTER);
   y = (int16_t)((y + title + gap / 2) & ~1);
-  mpx_ui_text(ui, (MpxRect){x, y, w, line},
-              "On your phone or computer, open plex.tv/link",
+  mpx_ui_text(ui, (MpxRect){x, y, w, line}, "On your phone or computer, open",
               MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_CENTER);
+  /* The one thing to carry to another screen, besides the code. */
   y = (int16_t)((y + line) & ~1);
+  mpx_ui_text(ui, (MpxRect){x, y, w, place}, "plex.tv/link",
+              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_CENTER);
+  y = (int16_t)((y + place) & ~1);
   mpx_ui_text(ui, (MpxRect){x, y, w, line}, "and enter this code",
               MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_CENTER);
   y = (int16_t)((y + line + gap) & ~1);

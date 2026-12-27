@@ -171,18 +171,23 @@ void mpx_page_item_render(MpxUi *ui) {
   mpx_ui_ambient(ui, true);
   const int16_t y = actions_y(ui);
   const int16_t line = mpx_ui_line(ui->font.body);
-  /* The credits line keeps its place above the actions; the title block takes
-   * what is left. */
-  int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
-  int16_t top = ui->top;
-  int lines = (credit_y - top - mpx_ui_line(ui->font.display) - 2 * line) / line;
-  (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
   char credit[128] = "";
   mpx_join_text(credit, sizeof(credit), detail->ratings);
   mpx_join_text(credit, sizeof(credit), detail->director);
   if (detail->ratings[0] != '\0' &&
       mpx_ui_width(ui, credit, ui->font.body) > ui->copy_w)
     mpx_copy_text(credit, sizeof(credit), detail->ratings);
+  /* The credits line keeps its place above the actions; the title block takes
+   * what is left. It starts where every page's does, so opening a title leaves
+   * the name where it was. SD needs the line above it. */
+  const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
+  const int16_t top = ui->sd ? ui->top : ui->title_y;
+  const int16_t end = credit[0] != '\0' ? credit_y : y;
+  const int lines =
+      (end - top - mpx_ui_line(ui->font.display) - line -
+       (ui->sd ? 2 : 4 + line / 4)) /
+      line;
+  (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
   mpx_ui_text(ui, (MpxRect){ui->x, credit_y, ui->copy_w, line}, credit,
               MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
   int16_t x = render_actions(ui, item, y, app->row == 0u);
@@ -193,6 +198,9 @@ void mpx_page_item_render(MpxUi *ui) {
                  ui->x, ui->w, ui->shelf_y, app->row > 0u);
   mpx_ui_rail(ui);
   mpx_ui_hints(ui, hints, 3u);
+  /* The first shelf is already in view under the actions. */
+  if (app->row > 0u && app->row < app->shelf_count)
+    mpx_ui_below(ui, app->shelves[app->row].list.heading);
 }
 
 /* ---- Season --------------------------------------------------------------- */
@@ -279,9 +287,10 @@ void mpx_page_season_render(MpxUi *ui) {
   const char *labels[16];
   size_t n = 0u, selected = 0u;
   if (app->shelf_count > 1u) {
-    /* A window of seasons around the open one. */
+    /* A window of seasons around the open one, with more before it than fit,
+     * so the tabs say that there are. */
     const MpxShelf *seasons = &app->shelves[1];
-    uint32_t at = season_at(app), first = at > 7u ? at - 7u : 0u;
+    uint32_t at = season_at(app), first = at > 9u ? at - 9u : 0u;
     for (uint32_t i = first; i < seasons->list.total && n < 16u; ++i) {
       const MpxCatalogItem *s = mpx_list_at(&seasons->list, seasons->items, i);
       if (s == NULL)
@@ -300,7 +309,7 @@ void mpx_page_season_render(MpxUi *ui) {
   if (episodes->list.load == MPX_LOAD_READY && episodes->list.total == 0u) {
     mpx_ui_empty(ui, "No episodes", "This season is empty on the server.");
   } else {
-    mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 3 : 4);
+    mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 2 : 4);
     mpx_ui_shelf(ui, &episodes->list, episodes->items, ui->x, ui->w,
                  ui->shelf_y, app->row == SEASON_EPISODES);
     if (episode != NULL) {

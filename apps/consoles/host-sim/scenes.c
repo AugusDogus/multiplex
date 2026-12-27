@@ -208,6 +208,9 @@ static void season(MpxApp *app) {
     item.episode = i + 1u;
     (void)mpx_format_episode_code(2u, i + 1u, item.subtitle,
                                   sizeof(item.subtitle));
+    item.metadata[0] = '\0';
+    mpx_join_text(item.metadata, sizeof(item.metadata), item.subtitle);
+    mpx_join_text(item.metadata, sizeof(item.metadata), "46m");
     mpx_list_put(&app->shelves[0].list, app->shelves[0].items, i, &item);
   }
   fill_shelf(&app->shelves[1], "Seasons", MPX_SHAPE_POSTER, 5u);
@@ -339,6 +342,11 @@ static void player_subtitles(MpxApp *app) {
   press(app, MPX_BTN_ACCEPT);
 }
 
+static void player_settings_off(MpxApp *app) {
+  player_settings(app);
+  app->detail.streams[2].selected = false;
+}
+
 static void player_episodes(MpxApp *app) {
   player(app);
   app->playing = *episode(app, 0u);
@@ -353,6 +361,195 @@ static void player_episodes(MpxApp *app) {
 static void message(MpxApp *app) {
   rest(app);
   mpx_app_say(app, "The server is not answering. Trying again.");
+}
+
+/* ---- What real libraries hold --------------------------------------------- */
+
+static const char *const awkward[] = {
+    "The Assassination of Jesse James by the Coward Robert Ford",
+    "Am\xC3\xA9lie \xC3\x80 Montr\xC3\xA9" "al, \xC3\x89t\xC3\xA9 S\xC3\xBCr",
+    "\xD0\xA1\xD1\x82\xD0\xB0\xD0\xBB\xD0\xBA\xD0\xB5\xD1\x80", /* Stalker. */
+    "\xE5\x8D\x83\xE3\x81\xA8\xE5\x8D\x83\xE5\xB0\x8B", /* Spirited Away. */
+    "\xF0\x9F\x8E\x84 Christmas",
+    "\xC5\x81\xC3\xB3" "d\xC5\xBA \xC5\xBB\xC3\xB3\xC5\x82ta \xC3\x98re\xC4\x9F",
+    "It",
+    "Birds of Prey (and the Fantabulous Emancipation)"};
+
+/* Titles of every kind, every other one without artwork. */
+static void library_awkward(MpxApp *app) {
+  library_grid(app);
+  for (uint32_t i = 0u; i < MPX_APP_GRID_ITEMS; ++i) {
+    MpxCatalogItem item = *movie(app, i);
+    mpx_copy_text(item.title, sizeof(item.title), awkward[i % 8u]);
+    item.watched = i % 3u == 0u;
+    if (item.watched)
+      item.progress_pct = 0u;
+    if (i % 2u == 1u)
+      item.poster[0] = item.thumb[0] = item.art[0] = '\0';
+    mpx_list_put(&app->grid.list, app->grid.items, i, &item);
+  }
+  app->grid.list.focus = 0u;
+  app->grid.list.scroll_from = app->grid.list.scroll_to = 0;
+  rest(app);
+}
+
+/* The same at the right edge, where the name has to run the other way. */
+static void library_awkward_edge(MpxApp *app) {
+  library_awkward(app);
+  MpxCatalogItem item = *movie(app, 1u);
+  mpx_copy_text(item.title, sizeof(item.title), awkward[0]);
+  const uint32_t last = app->tier == MPX_TIER_4 ? 3u : 5u;
+  mpx_list_put(&app->grid.list, app->grid.items, last, &item);
+  app->grid.list.focus = last;
+  rest(app);
+}
+
+static void library_letters_middle(MpxApp *app) {
+  library_letters(app);
+  for (int i = 0; i < 13; ++i)
+    press(app, MPX_BTN_DOWN);
+  rest(app);
+}
+
+static void library_empty(MpxApp *app) {
+  library_grid(app);
+  app->grid.list.total = 0u;
+  app->letter_count = 0u;
+  app->row = 0u;
+  rest(app);
+}
+
+static void library_loading(MpxApp *app) {
+  library_grid(app);
+  app->grid.list.load = MPX_LOAD_WANTED;
+  app->letters_load = MPX_LOAD_WANTED;
+  memset(app->grid.items, 0, sizeof(app->grid.items));
+  rest(app);
+}
+
+static void home_empty(MpxApp *app) {
+  app->home_count = 0u;
+  app->home_load = MPX_LOAD_READY;
+  app->ambient[0] = app->ambient_next[0] = '\0';
+  rest(app);
+}
+
+/* One long title alone on a shelf, with no artwork at all. */
+static void home_single(MpxApp *app) {
+  app->home_count = 1u;
+  MpxShelf *shelf = &app->home[0];
+  shelf->list.total = 1u;
+  MpxCatalogItem *item = &shelf->items[0];
+  mpx_copy_text(item->title, sizeof(item->title), awkward[0]);
+  item->art[0] = item->thumb[0] = item->poster[0] = '\0';
+  item->watched = true;
+  item->progress_pct = 0u;
+  app->ambient[0] = app->ambient_next[0] = '\0';
+  rest(app);
+}
+
+/* A film the server knows little about. */
+static void movie_bare(MpxApp *app) {
+  movie_page(app);
+  mpx_copy_text(app->item.title, sizeof(app->item.title), awkward[1]);
+  app->item.metadata[0] = app->item.summary[0] = app->item.art[0] = '\0';
+  app->detail.ratings[0] = app->detail.director[0] = '\0';
+  app->detail.picture[0] = '\0';
+  app->detail.stream_count = 0u;
+  app->shelf_count = 0u;
+  app->ambient[0] = app->ambient_next[0] = '\0';
+  rest(app);
+}
+
+/* Deep into a show with more seasons and episodes than fit anywhere. */
+static void season_long(MpxApp *app) {
+  season(app);
+  MpxShelf *seasons = &app->shelves[1];
+  seasons->list.total = 17u;
+  for (uint32_t i = 0u; i < 17u; ++i) {
+    MpxCatalogItem other = app->item;
+    snprintf(other.title, sizeof(other.title), "Season %u", (unsigned)i + 20u);
+    snprintf(other.rating_key, sizeof(other.rating_key), "%u",
+             (unsigned)i + 301u);
+    mpx_list_put(&seasons->list, seasons->items, i, &other);
+  }
+  strcpy(app->item.rating_key, "312");
+  MpxShelf *episodes = &app->shelves[0];
+  episodes->list.total = 214u;
+  for (uint32_t i = 200u; i < 214u; ++i) {
+    MpxCatalogItem item = *episode(app, i);
+    item.episode = i + 1u;
+    mpx_copy_text(item.title, sizeof(item.title), awkward[0]);
+    mpx_copy_text(item.show_title, sizeof(item.show_title),
+                  "The Neverending Chronicle of the Orbital Line");
+    if (i % 2u == 0u)
+      item.thumb[0] = '\0';
+    mpx_list_put(&episodes->list, episodes->items, i, &item);
+  }
+  episodes->list.focus = 206u;
+  press(app, MPX_BTN_LEFT);
+  rest(app);
+}
+
+static void search_nothing(MpxApp *app) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_SEARCH);
+  strcpy(app->query, "zzyzx");
+  app->shelf_count = 0u;
+  app->shelves_load = MPX_LOAD_READY;
+  rest(app);
+}
+
+static void search_start(MpxApp *app) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_SEARCH);
+  rest(app);
+}
+
+static void guide_empty(MpxApp *app) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_GUIDE);
+  app->has_live_tv = true;
+  app->guide.load = MPX_LOAD_READY;
+  rest(app);
+}
+
+static void guide_loading(MpxApp *app) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_GUIDE);
+  app->has_live_tv = true;
+  app->unix_origin_s = NOW_S - (int64_t)(app->now_ms / 1000u);
+  app->guide.load = MPX_LOAD_WANTED;
+  rest(app);
+}
+
+/* Five minutes before the hour, so what ends and what starts are slivers, and
+ * a guide with a logo for every channel. */
+static void guide_crowded(MpxApp *app) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_GUIDE);
+  guide_fixture(app);
+  app->unix_origin_s += 300;
+  for (uint16_t c = 0u; c < 9u; ++c) {
+    snprintf(app->guide.channels[c].thumb, sizeof(app->guide.channels[c].thumb),
+             "#%u", 101u + c % 6u);
+    mpx_copy_text(app->guide.channels[c].title,
+                  sizeof(app->guide.channels[c].title),
+                  c % 2u == 0u ? awkward[7] : awkward[1]);
+    for (uint8_t p = 0u; p < app->guide.rows[c].count; ++p)
+      mpx_copy_text(app->guide.rows[c].programs[p].title,
+                    sizeof(app->guide.rows[c].programs[p].title),
+                    awkward[(c + p) % 8u]);
+  }
+  press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_RIGHT);
+  rest(app);
+}
+
+static void message_long(MpxApp *app) {
+  rest(app);
+  mpx_app_say(app, "This server could not convert the file for your console. "
+                   "Try a lower quality, or play it on another device.");
+}
+
+static void pin_no_code(MpxApp *app) {
+  app->screen = MPX_SCREEN_PIN_AUTH;
+  app->ambient[0] = app->ambient_next[0] = app->pin_code[0] = '\0';
 }
 
 static void pin(MpxApp *app) {
@@ -384,8 +581,25 @@ const Scene scenes[] = {
     {"player-room", player_room},
     {"player-skip", player_skip},
     {"player-settings", player_settings},
+    {"player-settings-off", player_settings_off},
     {"player-subtitles", player_subtitles},
     {"player-episodes", player_episodes},
     {"message", message},
+    {"pin-no-code", pin_no_code},
+    {"home-empty", home_empty},
+    {"home-single", home_single},
+    {"library-awkward", library_awkward},
+    {"library-awkward-edge", library_awkward_edge},
+    {"library-letters-middle", library_letters_middle},
+    {"library-empty", library_empty},
+    {"library-loading", library_loading},
+    {"movie-bare", movie_bare},
+    {"season-long", season_long},
+    {"search-start", search_start},
+    {"search-nothing", search_nothing},
+    {"guide-empty", guide_empty},
+    {"guide-loading", guide_loading},
+    {"guide-crowded", guide_crowded},
+    {"message-long", message_long},
 };
 const size_t scene_count = sizeof(scenes) / sizeof(scenes[0]);

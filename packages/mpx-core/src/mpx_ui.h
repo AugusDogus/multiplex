@@ -31,6 +31,7 @@ typedef struct MpxUi {
   int16_t tab_h, title_y, shelf_y, tile_y, hint_y, hint_h;
   int16_t gap, rim, lift, radius, stroke;
   int16_t copy_w, action, menu_w, menu_row, panel_w;
+  int16_t hint_end; /* Where the drawn button hints stop. */
 } MpxUi;
 
 MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);
@@ -73,8 +74,20 @@ void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
 int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
                       const char *icon, const char *label, bool focused,
                       bool busy);
+/* A tile the edge of its row cuts is not whole, and shows only its picture. */
 void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
-                 const MpxCatalogItem *item, bool focused, bool caption);
+                 const MpxCatalogItem *item, bool focused, bool whole);
+/* From a tile's bottom to the name under it, past the outline when lifted. */
+int16_t mpx_ui_name_drop(const MpxUi *ui, MpxRect size);
+const char *mpx_ui_tile_name(MpxTileShape shape, const MpxCatalogItem *item);
+/* The name under a tile, from at.y and as wide as at.w, and what it is. */
+void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
+                    const MpxCatalogItem *item, bool focused,
+                    MpxTextAlign align);
+/* A server's picture, asked for at one size. False, and nothing drawn, until it
+ * has loaded. */
+bool mpx_ui_picture(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
+                    MpxRect ask);
 /* A header and one row of tiles, across [x, x + w). */
 void mpx_ui_shelf(MpxUi *ui, const MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused);
@@ -93,6 +106,8 @@ typedef struct MpxHint {
   const char *label;
 } MpxHint;
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count);
+/* What Down leads to, at the other end of the hint line. Call it after them. */
+void mpx_ui_below(MpxUi *ui, const char *heading);
 void mpx_ui_rail(MpxUi *ui);
 void mpx_ui_menu(MpxUi *ui);
 void mpx_ui_panel(MpxUi *ui);

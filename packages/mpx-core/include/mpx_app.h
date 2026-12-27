@@ -216,6 +216,7 @@ typedef struct MpxDetail {
 typedef struct MpxChannel {
   char key[64]; /* Guide key; it also tunes the channel. */
   char title[32], number[10];
+  char thumb[MPX_APP_PATH_MAX]; /* Its logo. */
 } MpxChannel;
 
 typedef struct MpxProgram {

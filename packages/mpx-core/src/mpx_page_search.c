@@ -166,7 +166,10 @@ void mpx_page_search_render(MpxUi *ui) {
   const int16_t y = (int16_t)((ui->top + field_h + (ui->sd ? 8 : 20)) & ~1);
   const int16_t keys = render_keyboard(ui, y);
   const bool empty = app->query[0] == '\0';
-  mpx_ui_text(ui, (MpxRect){ui->x, ui->top, keys, field_h},
+  /* Past the caret, which stands where the first letter will. */
+  const int16_t hint = empty ? 10 : 0;
+  mpx_ui_text(ui, (MpxRect){(int16_t)(ui->x + hint), ui->top,
+                            (int16_t)(keys - hint), field_h},
               empty ? "Search" : app->query,
               empty ? MPX_COLOR_TEXT_TERTIARY_RGBA8
                     : MPX_COLOR_TEXT_PRIMARY_RGBA8,
@@ -191,8 +194,11 @@ void mpx_page_search_render(MpxUi *ui) {
     /* The next group, as far as it fits. */
     const MpxRect tile = mpx_ui_tile_size(ui, shelf->list.shape);
     int16_t below = (int16_t)(ui->top + ui->tile_y - ui->shelf_y + tile.h +
-                              2 * mpx_ui_line(ui->font.body) + ui->rim +
-                              ui->lift + (ui->sd ? -28 : 28));
+                              mpx_ui_name_drop(ui, tile) +
+                              mpx_ui_line(ui->font.body) +
+                              (ui->sd ? 10
+                                      : mpx_ui_line(ui->font.caption) +
+                                            mpx_ui_px(ui, 20)));
     if (row + 1u < app->shelf_count &&
         below + mpx_ui_line(ui->font.title) < ui->hint_y)
       mpx_ui_shelf(ui, &app->shelves[row + 1u].list,
