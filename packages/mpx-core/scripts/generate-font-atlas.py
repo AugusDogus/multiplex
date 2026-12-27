@@ -4,7 +4,8 @@ Generate packages/mpx-core/include/mpx_font_atlas.h from system Inter fonts.
 
 Rasterizes Inter Display / Inter into compact 8-bit alpha (I8) tight-packed
 bitmaps with proportional glyph metrics, clean baselines, and descenders.
-Budget: 600 KiB of GameCube's 24 MiB MEM1, including glyph metrics.
+Budget: 640 KiB, including glyph metrics. GameCube, Wii and Dreamcast only take
+the CRT sizes, less than a sixth of it.
 
 Usage:
   python3 packages/mpx-core/scripts/generate-font-atlas.py
@@ -60,16 +61,40 @@ ICONS = [
 ICON_BASE = 0xE000
 
 # Letters no other glyph can stand in for.
-EXTRA_LETTERS = "\u0131ßÆæŒœÞþðÐĐđØøŁł\u2014"
+EXTRA_LETTERS = "\u0131ßÆæŒœÞþðÐĐđØøŁł\u2014ƠơƯư"
 
 # Accented letters are drawn as their plain letter and then its accent, so a
 # hundred of them cost a handful of small bitmaps and their metrics.
 ACCENTED = (
     "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿ"
     "ĀāĂăĄąĆćČčĎďĒēĖėĘęĚěĞğĢģĪīĮįİĶķĹĺĻļĽľŃńŅņŇňŌōŐőŔŕŘřŚśŞşŠšŢţŤťŪūŮůŰűŲųŴŵŶŷŸŹźŻżŽž"
+    # Vietnamese.
+    "ĨĩŨũẢảẺẻỈỉỎỏỦủỶỷẼẽỸỹẠạẸẹỊịỌọỤụỴỵỲỳỚớỜờỞởỠỡỢợỨứỪừỬửỮữỰự"
+    "ẤấẦầẨẩẪẫẮắẰằẲẳẴẵẾếỀềỂểỄễỐốỒồỔổỖỗ"
+    # Welsh, and Chinese in Latin letters.
+    "ẀẁẂẃẄẅǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜ"
 )
-CLEAR = "\u0300\u0301\u0302\u0303\u0304\u0306\u0307\u0308\u030a\u030b\u030c"
+CLEAR = "\u0300\u0301\u0302\u0303\u0304\u0306\u0307\u0308\u0309\u030a\u030b\u030c"
 ATTACHED = "\u0327\u0328"
+HORN, DOT_BELOW = "\u031b", "\u0323"
+
+
+def stacked() -> dict[int, tuple[str, str, str]]:
+    """Vietnamese letters with an accent above and a dot below, as a plain letter
+    and the two accented ones that have them."""
+    out = {}
+    for cp in range(0x1EA0, 0x1EFA):
+        ch = chr(cp)
+        if ch in ACCENTED:
+            continue
+        plain, *marks = unicodedata.normalize("NFD", ch)
+        assert marks[0] == DOT_BELOW, ch
+        first, second = (unicodedata.normalize("NFC", plain + m) for m in marks)
+        out[cp] = (plain, first, second)
+    return out
+
+
+STACKED = stacked()
 MARK_BASE = 0xE100
 GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS) + len(ICONS) + len(EXTRA_LETTERS) + len(ACCENTED)
 
@@ -77,32 +102,14 @@ GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS) + len(ICONS) + len(EXTRA_LETTERS) + l
 def base_letter(ch: str) -> str:
     """The plain letter under an accent. An i gives up its dot for one."""
     base = unicodedata.normalize("NFKD", ch)[0]
-    return "\u0131" if base == "i" and ch != "į" else base
+    if HORN in unicodedata.normalize("NFD", ch):
+        return unicodedata.normalize("NFC", base + HORN)
+    return "\u0131" if base == "i" and ch not in "įị" else base
 
 
-# Other alphabets are spelled out in Latin letters, as a library's own sort
-# titles are. Lower case first letters give the upper case ones.
-CYRILLIC = dict(
-    zip(
-        "абвгдежзийклмнопрстуфхцчшщъыьэюяѐёђѓєѕіїјљњћќѝўџґ",
-        "a b v g d e zh z i y k l m n o p r s t u f kh ts ch sh shch - y - e yu ya "
-        "e yo dj g ye dz i yi j lj nj c k i u dz g".split(),
-        strict=True,
-    )
-)
-GREEK = dict(
-    zip(
-        "αβγδεζηθικλμνξοπρςστυφχψωάέήίόύώϊϋΐΰ",
-        "a v g d e z i th i k l m n x o p r s s t y f ch ps o a e i i o y o i y i y".split(),
-        strict=True,
-    )
-)
-
-
-def spelling(cp: int) -> str:
-    ch = chr(cp)
-    latin = {**CYRILLIC, **GREEK}.get(ch.lower(), "")
-    return "" if latin == "-" else latin.capitalize() if ch != ch.lower() else latin
+def marks_of(ch: str) -> str:
+    """Its accents. A horn is part of the letter."""
+    return unicodedata.normalize("NFKD", ch)[1:].replace(HORN, "")
 
 
 def draw_icon(name: str, px: int) -> Image.Image:
@@ -559,7 +566,10 @@ def rasterize_accent(
         min(255, (c - b) * 255 // (255 - b)) if c > b + 12 else 0 for c, b in zip(*layers)
     ]
     rows = [cover[y * size : (y + 1) * size] for y in range(size)]
-    clear = ch not in "ďťľĽ" and unicodedata.normalize("NFKD", ch)[1] in CLEAR
+    marks = marks_of(ch)
+    clear = ch not in "ďťľĽ" and marks[0] in CLEAR
+    if marks == DOT_BELOW:
+        rows[: origin[1]] = [[0] * size] * origin[1]
     if clear:
         # Below that, only the letter's own edges differ.
         letter_top = next(y for y in range(size) if max(layers[1][y * size : (y + 1) * size]) > 24)
@@ -570,7 +580,7 @@ def rasterize_accent(
     ink = [row[x0:x1] for row in rows[y0:y1]]
     left, top = x0 - origin[0], y0 - origin[1]
     advance = base[4]
-    if deflicker and unicodedata.normalize("NFKD", ch)[1] in ATTACHED and ch != "ģ":
+    if deflicker and marks[0] in ATTACHED and ch != "ģ":
         # Filtered as one with its letter: what that has over the plain one.
         w, h, bx, by, _, data = rasterize_glyph(font, ord(ch), px_size, px_size, 0, True, False)
         pw, ph, px, py, _, letter = base
@@ -589,8 +599,8 @@ def rasterize_accent(
         rows = [list(ink[y * w : (y + 1) * w]) for y in range(skip, h)]
         rows, top = settle(base, rows, bx, by + skip)
         return (w, len(rows), bx - advance, top, 0, bytes(v for row in rows for v in row))
-    if clear:
-        first = drawn.setdefault((unicodedata.normalize("NFKD", ch)[1], ch.isupper()), ink)
+    if clear or marks == DOT_BELOW:
+        first = drawn.setdefault((marks, ch.isupper()), ink)
         left += (len(ink[0]) - len(first[0])) // 2
         ink = first
     if deflicker:
@@ -808,6 +818,13 @@ def rasterize_face(face: Tuple[int, int, bool, bool]) -> Tuple[dict, list]:
             ink = [list(data[y * w : (y + 1) * w]) for y in range(h)]
             if flickers(base, ink, bx + base[4], by):
                 print(f"  WARNING: {ch} at {px_size}px keeps a lone scanline")
+        for cp, (letter, first, second) in STACKED.items():
+            base = plain[letter]
+            for ch in (first, second):
+                w, h, bx, by, _, data = accents[ACCENTED.index(ch)]
+                ink = [list(data[y * w : (y + 1) * w]) for y in range(h)]
+                if flickers(base, ink, bx + base[4], by):
+                    print(f"  WARNING: {ch} in {chr(cp)} at {px_size}px keeps a lone scanline")
     metrics = {
         "ascent": ascent,
         "descent": descent,
@@ -842,7 +859,7 @@ def main() -> int:
         shared: dict = {}
         for w, h, bx, by, adv, pixels in rasters:
             # Accented letters share their accents. The rest keep their own.
-            key = (w, h, pixels) if adv == 0 and pixels else len(glyphs)
+            key = (w, h, pixels) if len(glyphs) >= len(codepoints()) else len(glyphs)
             if key not in shared:
                 shared[key] = len(alpha_blob)
                 alpha_blob.extend(pixels)
@@ -855,7 +872,7 @@ def main() -> int:
 
     # Include padded glyph structs and face pointers on a 64-bit host.
     footprint = len(alpha_blob) + len(FACES) * (GLYPH_COUNT * 12 + 16)
-    assert footprint <= 600 * 1024, f"Atlas exceeds 600 KiB: {footprint} bytes"
+    assert footprint <= 640 * 1024, f"Atlas exceeds 640 KiB: {footprint} bytes"
     total_kb = len(alpha_blob) / 1024.0
     print(f"  Atlas with metrics: {footprint} bytes ({footprint / 1024:.1f} KiB)")
     print(f"  TOTAL alpha atlas: {len(alpha_blob)} bytes ({total_kb:.1f} KiB)")
@@ -920,12 +937,21 @@ def main() -> int:
     lines.append("/* Maps a Unicode codepoint to a glyph slot [0..MPX_FONT_GLYPH_COUNT-1]. */")
     lines.append("size_t mpx_font_atlas_slot(uint32_t codepoint);")
     lines.append("")
-    lines.append("/* What to draw for one character of a text: a letter, a letter and its accent,")
-    lines.append(" * or a few letters for one of another alphabet. A Chinese, Japanese or Korean")
-    lines.append(" * one is itself, and drawn by mpx_cjk.h. Nothing for an emoji, and a box for a")
-    lines.append(" * script the fonts do not have. Returns how many. */")
-    lines.append("enum { MPX_FONT_SPELLING_MAX = 4 };")
+    lines.append("/* What to draw for one character of a text: a letter, a letter and its accents,")
+    lines.append(" * or a letter of another alphabet as itself, drawn by mpx_cjk.h. Nothing for an")
+    lines.append(" * emoji, and a box for a script the fonts do not have. Returns how many. */")
+    lines.append("enum { MPX_FONT_SPELLING_MAX = 3 };")
     lines.append("size_t mpx_font_spell(uint32_t codepoint, uint32_t out[MPX_FONT_SPELLING_MAX]);")
+    lines.append("")
+    lines.append("/* The one character that a letter and a combining accent after it make, or 0. */")
+    lines.append("uint32_t mpx_font_compose(uint32_t letter, uint32_t accent);")
+    lines.append("")
+    lines.append("/* How many pixels more than its room a text needs above and below, on a line")
+    lines.append(" * of height h: a Vietnamese capital with two accents is taller than most, and")
+    lines.append(" * Georgian goes deeper. Negative when there is room to spare. */")
+    lines.append("void mpx_font_outgrows(const char *text, size_t len, uint8_t requested_px,")
+    lines.append("                       uint8_t is_tier4, int32_t h, int32_t *over,")
+    lines.append("                       int32_t *under);")
     lines.append("")
     lines.append("/* Decodes one UTF-8 codepoint, advancing *p up to end. */")
     lines.append("uint32_t mpx_utf8_next(const char **p, const char *end);")
@@ -1004,14 +1030,37 @@ def main() -> int:
         lines.append("    " + " ".join(f"{{{l}u, {m}u}}," for l, m in accents[i : i + 8]))
     lines.append("};")
     lines.append("")
-    for name, first, last in (("greek", 0x386, 0x3CE), ("cyrillic", 0x400, 0x491)):
-        lines.append(f"/* U+{first:04X}..U+{last:04X}, spelled out; not always terminated. */")
-        lines.append(f"static const char mpx_font_{name}[][MPX_FONT_SPELLING_MAX + 1] = {{")
-        words = [spelling(cp) for cp in range(first, last + 1)]
-        for i in range(0, len(words), 10):
-            lines.append("    " + " ".join(f'"{w}",' for w in words[i : i + 10]))
-        lines.append("};")
-        lines.append("")
+    lines.append("/* Those past them, by codepoint, with up to two accents. */")
+    lines.append("static const struct {")
+    lines.append("  uint16_t codepoint, letter;")
+    lines.append("  uint8_t accents[2]; /* The same. */")
+    lines.append("} mpx_font_more[] = {")
+    more = {ord(ch): (base_letter(ch), ch, "") for ch in ACCENTED if ord(ch) >= 0x180} | STACKED
+    more |= {ord(ch): (ch, "", "") for ch in EXTRA_LETTERS if 0x180 <= ord(ch) < 0x2000}
+    rows = [
+        f"{{0x{cp:04X}u, {ord(letter)}u, {{{', '.join(f'{ACCENTED.index(c) + 1}u' if c else '0u' for c in taken)}}}}},"
+        for cp, (letter, *taken) in sorted(more.items())
+    ]
+    for i in range(0, len(rows), 3):
+        lines.append("    " + " ".join(rows[i : i + 3]))
+    lines.append("};")
+    lines.append("")
+    lines.append("/* Letter, accent and what they make, in order. */")
+    lines.append("static const uint16_t mpx_font_composed[][3] = {")
+    pairs = []
+    for cp in [*range(0xC0, 0x250), *range(0x370, 0x530), *range(0x1E00, 0x1F00)]:
+        parts = unicodedata.decomposition(chr(cp)).split()
+        if len(parts) == 2 and "<" not in parts[0]:
+            pairs.append((int(parts[0], 16), int(parts[1], 16), cp))
+        # Older Vietnamese text has the dot after the other accent.
+        plain, *marks = unicodedata.normalize("NFD", chr(cp))
+        if len(marks) == 2 and marks[0] == DOT_BELOW and marks[1] in "\u0302\u0306":
+            pairs.append((ord(unicodedata.normalize("NFC", plain + marks[1])), ord(DOT_BELOW), cp))
+    pairs.sort()
+    for i in range(0, len(pairs), 4):
+        lines.append("    " + " ".join(f"{{{a}u, {b}u, {c}u}}," for a, b, c in pairs[i : i + 4]))
+    lines.append("};")
+    lines.append("")
     first_extra = 95 + len(SPECIAL_CODEPOINTS) + len(ICONS)
     lines.append("enum {")
     lines.append(f"  MPX_FONT_ICONS = {len(ICONS)},")
@@ -1067,6 +1116,10 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
       cp == 0x2014u || (cp >= 0xE000u && cp < 0xE200u) || mpx_cjk_has(cp)) {
     return 1u;
   }
+  if (cp >= 0x1C90u && cp <= 0x1CBFu) { /* Georgian for headlines. */
+    out[0] = cp - 0x1C90u + 0x10D0u;
+    return 1u;
+  }
   if (cp == 0x2015u || cp == 0x2500u) { /* Other codes for the same dash. */
     out[0] = 0x2014u;
     return 1u;
@@ -1077,19 +1130,21 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
     out[1] = 0xE100u + accent - 1u;
     return accent != 0u ? 2u : 1u;
   }
-  const char *word = NULL;
-  if (cp >= 0x386u && cp <= 0x3CEu) {
-    word = mpx_font_greek[cp - 0x386u];
-  } else if (cp >= 0x400u && cp <= 0x491u) {
-    word = mpx_font_cyrillic[cp - 0x400u];
+  size_t low = 0u, high = sizeof(mpx_font_more) / sizeof(mpx_font_more[0]);
+  while (low < high) {
+    const size_t mid = (low + high) / 2u;
+    if (mpx_font_more[mid].codepoint < cp) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
   }
-  /* The hard and soft signs have no sound of their own. */
-  if (word != NULL &&
-      (word[0] != 0 || cp == 0x42Au || cp == 0x44Au || cp == 0x42Cu ||
-       cp == 0x44Cu)) {
-    size_t n = 0u;
-    for (; word[n] != 0; ++n) {
-      out[n] = (uint32_t)(unsigned char)word[n];
+  if (low < sizeof(mpx_font_more) / sizeof(mpx_font_more[0]) &&
+      mpx_font_more[low].codepoint == cp) {
+    size_t n = 1u;
+    out[0] = mpx_font_more[low].letter;
+    for (size_t i = 0u; i < 2u && mpx_font_more[low].accents[i] != 0u; ++i) {
+      out[n++] = 0xE100u + mpx_font_more[low].accents[i] - 1u;
     }
     return n;
   }
@@ -1102,12 +1157,6 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
     return mpx_font_spell(0x162u, out);
   case 0x21Bu:
     return mpx_font_spell(0x163u, out);
-  case 0xA1u:
-    out[0] = '!';
-    return 1u;
-  case 0xBFu:
-    out[0] = '?';
-    return 1u;
   case 0x00A0u:
   case 0x2002u:
   case 0x2003u:
@@ -1125,8 +1174,6 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
   case 0x201Cu:
   case 0x201Du:
   case 0x201Eu:
-  case 0xABu:
-  case 0xBBu:
     out[0] = '"';
     return 1u;
   case 0x2010u:
@@ -1144,6 +1191,61 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
   }
   out[0] = MPX_FONT_MISSING;
   return 1u;
+}
+
+uint32_t mpx_font_compose(uint32_t letter, uint32_t accent) {
+  size_t low = 0u;
+  size_t high = sizeof(mpx_font_composed) / sizeof(mpx_font_composed[0]);
+  while (low < high) {
+    const size_t mid = (low + high) / 2u;
+    const uint16_t *row = mpx_font_composed[mid];
+    if (row[0] == letter && row[1] == accent) {
+      uint32_t spelled[MPX_FONT_SPELLING_MAX];
+      (void)mpx_font_spell(row[2], spelled);
+      return spelled[0] != MPX_FONT_MISSING ? row[2] : 0u;
+    }
+    if (row[0] < letter || (row[0] == letter && row[1] < accent)) {
+      low = mid + 1u;
+    } else {
+      high = mid;
+    }
+  }
+  return 0u;
+}
+
+void mpx_font_outgrows(const char *text, size_t len, uint8_t requested_px,
+                       uint8_t is_tier4, int32_t h, int32_t *over,
+                       int32_t *under) {
+  uint16_t scale_q8 = 256u;
+  const MpxFontFace *face =
+      mpx_font_atlas_select(requested_px, is_tier4, &scale_q8);
+  const int32_t cap = (face->cap_height * (int32_t)scale_q8 + 128) >> 8;
+  /* Renderers round half a line either way. */
+  const int32_t above = (h + cap) / 2, below = h - (h + cap + 1) / 2;
+  const char *p = text;
+  const char *end = text + len;
+  *over = -above;
+  *under = -below;
+  while (p < end) {
+    uint32_t spelled[MPX_FONT_SPELLING_MAX];
+    const size_t n = mpx_font_spell(mpx_cjk_next(&p, end), spelled);
+    for (size_t i = 0u; i < n; ++i) {
+      int32_t up = 0, down = 0;
+      if (mpx_cjk_has(spelled[i])) {
+        mpx_cjk_reach(spelled[i], requested_px, &up, &down);
+        if (is_tier4 && up > 0) { /* The filter for a CRT spreads a line. */
+          ++up;
+          ++down;
+        }
+      } else {
+        const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(spelled[i])];
+        up = (-g->bearing_y * (int32_t)scale_q8 + 255) / 256;
+        down = ((g->bearing_y + g->height) * (int32_t)scale_q8 + 255) / 256;
+      }
+      *over = up - above > *over ? up - above : *over;
+      *under = down - below > *under ? down - below : *under;
+    }
+  }
 }
 
 uint32_t mpx_utf8_next(const char **p, const char *end) {

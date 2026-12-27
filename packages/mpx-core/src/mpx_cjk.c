@@ -8,16 +8,22 @@
 #define CJK_STR2(x) #x
 #define CJK_STR(x) CJK_STR2(x)
 
-#if defined(MPX_CJK_ARRAY)
-/* A compiler without .incbin gets the file as an array from its build. */
+#if defined(MPX_CJK_ARRAY) && defined(MPX_LETTERS_ARRAY)
+/* A compiler without .incbin gets the files as arrays from its build. */
 static const uint8_t mpx_cjk_data[] = {
 #include MPX_CJK_ARRAY
 };
+static const uint8_t mpx_letters_data[] = {
+#include MPX_LETTERS_ARRAY
+};
 #elif defined(__GNUC__) || defined(__clang__)
-/* The file as it is, found beside this one: assemblers search no other way
+/* The files as they are, found beside this one: assemblers search no other way
  * that all of them share. */
-extern const uint8_t mpx_cjk_data[];
-#define CJK_SYMBOL CJK_STR(__USER_LABEL_PREFIX__) "mpx_cjk_data"
+extern const uint8_t mpx_cjk_data[], mpx_letters_data[];
+#define CJK_SYMBOL(name) CJK_STR(__USER_LABEL_PREFIX__) name
+#define CJK_FILE(name, file)                                                   \
+  ".globl " CJK_SYMBOL(name) "\n.balign 4\n" CJK_SYMBOL(name) ":\n"             \
+  ".incbin \"" __FILE__ file "\"\n"
 #if defined(__ELF__)
 #define CJK_SECTION ".section .rodata.mpx_cjk,\"a\"\n"
 #elif defined(__APPLE__)
@@ -25,10 +31,10 @@ extern const uint8_t mpx_cjk_data[];
 #else
 #define CJK_SECTION ".section .rdata,\"dr\"\n"
 #endif
-__asm__(CJK_SECTION ".globl " CJK_SYMBOL "\n.balign 4\n" CJK_SYMBOL ":\n"
-                    ".incbin \"" __FILE__ ".bin\"\n.text\n");
+__asm__(CJK_SECTION CJK_FILE("mpx_cjk_data", ".bin")
+            CJK_FILE("mpx_letters_data", ".letters.bin") ".text\n");
 #else
-#error "Define MPX_CJK_ARRAY to a file with the bytes of mpx_cjk.c.bin."
+#error "Define MPX_CJK_ARRAY and MPX_LETTERS_ARRAY to files with the bytes of mpx_cjk.c.bin and mpx_cjk.c.letters.bin."
 #endif
 
 /* Must match generate-cjk-outlines.py. */
@@ -52,6 +58,19 @@ enum {
   AT_LENGTHS,
   AT_BITS
 };
+/* And of the other alphabets. */
+enum {
+  ABC_GRID = 0,
+  ABC_LETTERS,
+  ABC_RUNS,
+  ABC_AT_RUNS,
+  ABC_AT_ADVANCES,
+  ABC_AT_REACHES,
+  ABC_AT_CODES,
+  ABC_AT_BLOCKS,
+  ABC_AT_LENGTHS,
+  ABC_AT_BITS
+};
 enum { START, H, V, LINE, CURVE, END, LIKE };
 enum {
   AFTER = 0,
@@ -71,16 +90,27 @@ enum {
   BLOCK = 32,
   /* The stored origin is this far above and left of the font's, in 1/1000 em:
    * the baseline is 1080 down. */
-  BASELINE = 1080
+  BASELINE = 1080,
+  ABC_BASELINE = 960
 };
 
-static uint32_t u16_at(size_t at) {
-  return (uint32_t)mpx_cjk_data[at] | (uint32_t)mpx_cjk_data[at + 1u] << 8;
+static uint32_t u16_of(const uint8_t *p) {
+  return (uint32_t)p[0] | (uint32_t)p[1] << 8;
 }
 
-static uint32_t u32_at(size_t at) { return u16_at(at) | u16_at(at + 2u) << 16; }
+static uint32_t u32_of(const uint8_t *p) {
+  return u16_of(p) | u16_of(p + 2u) << 16;
+}
 
-static uint32_t head(unsigned field) { return u32_at(8u + 4u * field); }
+static uint32_t u16_at(size_t at) { return u16_of(&mpx_cjk_data[at]); }
+
+static uint32_t head(unsigned field) {
+  return u32_of(&mpx_cjk_data[8u + 4u * field]);
+}
+
+static uint32_t abc(unsigned field) {
+  return u32_of(&mpx_letters_data[8u + 4u * field]);
+}
 
 /* Index of a value in a sorted list, or count. */
 static uint32_t find_u16(size_t at, uint32_t count, uint32_t value) {
@@ -93,6 +123,23 @@ static uint32_t find_u16(size_t at, uint32_t count, uint32_t value) {
       high = mid;
   }
   return low < count && u16_at(at + 2u * low) == value ? low : count;
+}
+
+/* Index of a codepoint in a list of runs, or UINT32_MAX. */
+static uint32_t in_runs(const uint8_t *runs, uint32_t count, uint32_t cp) {
+  uint32_t low = 0u, high = count;
+  while (low < high) {
+    const uint32_t mid = (low + high) / 2u;
+    const uint8_t *run = &runs[8u * mid];
+    const uint32_t first = u32_of(run);
+    if (cp < first)
+      high = mid;
+    else if (cp - first >= u16_of(run + 4u))
+      low = mid + 1u;
+    else
+      return u16_of(run + 6u) + (cp - first);
+  }
+  return UINT32_MAX;
 }
 
 /* Which glyph draws a codepoint, or UINT32_MAX. */
@@ -110,23 +157,19 @@ static uint32_t glyph_of(uint32_t cp) {
         find_u16(head(AT_CHINA), china, cp - (uint32_t)MPX_CJK_CHINA);
     return i < china ? base + i : UINT32_MAX;
   }
-  uint32_t low = 0u, high = head(HEAD_RUNS);
-  while (low < high) {
-    const uint32_t mid = (low + high) / 2u;
-    const size_t run = head(AT_RUNS) + 8u * mid;
-    const uint32_t first = u32_at(run);
-    if (cp < first)
-      high = mid;
-    else if (cp - first >= u16_at(run + 4u))
-      low = mid + 1u;
-    else
-      return u16_at(run + 6u) + (cp - first);
-  }
-  return UINT32_MAX;
+  return in_runs(&mpx_cjk_data[head(AT_RUNS)], head(HEAD_RUNS), cp);
+}
+
+/* Which letter of the other alphabets a codepoint is, or UINT32_MAX. */
+static uint32_t letter_of(uint32_t cp) {
+  return cp < 0xA1u || cp > 0xFFFFu
+             ? UINT32_MAX
+             : in_runs(&mpx_letters_data[abc(ABC_AT_RUNS)], abc(ABC_RUNS), cp);
 }
 
 bool mpx_cjk_has(uint32_t cp) {
-  return cp >= 0x2100u && glyph_of(cp) != UINT32_MAX;
+  return cp >= 0xA1u && (letter_of(cp) != UINT32_MAX ||
+                         (cp >= 0x2100u && glyph_of(cp) != UINT32_MAX));
 }
 
 uint32_t mpx_cjk_in(uint32_t cp, MpxCjkForm form) {
@@ -140,47 +183,57 @@ uint32_t mpx_cjk_in(uint32_t cp, MpxCjkForm form) {
 
 /* ---- Reading an outline ---------------------------------------------------- */
 
+/* One of the two files: its bits, and where each code's table starts. */
+typedef struct Store {
+  const uint8_t *data;
+  const uint8_t *bits;
+  uint32_t codes[CODES];
+} Store;
+
 typedef struct Bits {
-  size_t at; /* In bits, from the start of the store. */
+  const Store *store;
+  size_t at; /* In bits, from the start of the store's. */
 } Bits;
 
-static uint32_t take(Bits *b, unsigned count) {
-  uint32_t v = 0u;
-  while (count-- > 0u) {
-    v = v << 1 | (mpx_cjk_data[b->at >> 3] >> (7u - (b->at & 7u)) & 1u);
-    ++b->at;
-  }
+static uint32_t bit(Bits *b) {
+  const uint32_t v = b->store->bits[b->at >> 3] >> (7u - (b->at & 7u)) & 1u;
+  ++b->at;
   return v;
 }
 
-/* Where each code's table starts. Worked out once. */
-static uint32_t g_codes[CODES];
+static uint32_t take(Bits *b, unsigned count) {
+  uint32_t v = 0u;
+  while (count-- > 0u)
+    v = v << 1 | bit(b);
+  return v;
+}
 
-static void find_codes(void) {
-  if (g_codes[0] != 0u)
+/* Worked out once. */
+static void open_store(Store *store, const uint8_t *data, uint32_t codes,
+                       uint32_t bits) {
+  if (store->data != NULL)
     return;
-  uint32_t at = head(AT_CODES);
+  uint32_t at = codes;
   for (unsigned c = 0u; c < CODES; ++c) {
     uint32_t symbols = 0u;
     for (unsigned n = 0u; n < LONGEST; ++n)
-      symbols += u16_at(at + 2u * n);
-    const uint32_t next = at + 2u * (LONGEST + symbols);
-    g_codes[c] = at;
-    at = next;
+      symbols += u16_of(&data[at + 2u * n]);
+    store->codes[c] = at;
+    at += 2u * (LONGEST + symbols);
   }
+  store->bits = &data[bits];
+  store->data = data;
 }
 
 /* One number in a canonical Huffman code. */
 static int32_t next(Bits *b, unsigned code) {
-  const uint32_t table = g_codes[code];
+  const uint8_t *table = &b->store->data[b->store->codes[code]];
   uint32_t value = 0u, first = 0u, index = 0u;
   for (unsigned n = 0u; n < LONGEST; ++n) {
-    const uint32_t count = u16_at(table + 2u * n);
-    value = value << 1 |
-            (mpx_cjk_data[b->at >> 3] >> (7u - (b->at & 7u)) & 1u);
-    ++b->at;
+    const uint32_t count = u16_of(&table[2u * n]);
+    value = value << 1 | bit(b);
     if (value - first < count)
-      return (int16_t)u16_at(table + 2u * (LONGEST + index + value - first));
+      return (int16_t)u16_of(&table[2u * (LONGEST + index + value - first)]);
     index += count;
     first = (first + count) << 1;
   }
@@ -319,7 +372,8 @@ static void contour(Bits *b, Pen *pen) {
   for (;;) {
     int32_t kind = next(b, AFTER + before);
     if (kind == LIKE) {
-      other.at = 8u * head(AT_BITS) + take(b, LIKE_BITS);
+      other.store = b->store;
+      other.at = take(b, LIKE_BITS);
       b = &other;
       kind = next(b, AFTER + START);
     }
@@ -358,7 +412,18 @@ static int32_t em_of(uint8_t font_px, bool crt) {
   return crt ? font_px + font_px / 10 : font_px;
 }
 
+/* The weight of the atlas beside it: text, headings or titles. A CRT has one. */
+static uint32_t weight_of(uint8_t font_px, bool crt) {
+  return crt ? 1u : font_px >= 40u ? 2u : font_px < 26u || font_px == 28u ? 0u : 1u;
+}
+
 uint8_t mpx_cjk_advance(uint32_t cp, uint8_t font_px, bool crt) {
+  const uint32_t letter = letter_of(cp);
+  if (letter != UINT32_MAX) {
+    const uint32_t at = weight_of(font_px, crt) * abc(ABC_LETTERS) + letter;
+    return (uint8_t)((mpx_letters_data[abc(ABC_AT_ADVANCES) + at] * font_px + 64) /
+                     128);
+  }
   const int32_t em = em_of(font_px, crt);
   int32_t share = 100;
   if (cp >= 0xFF61u && cp <= 0xFF9Fu)
@@ -370,12 +435,23 @@ uint8_t mpx_cjk_advance(uint32_t cp, uint8_t font_px, bool crt) {
   return (uint8_t)((em * share + 50) / 100);
 }
 
+void mpx_cjk_reach(uint32_t cp, uint8_t font_px, int32_t *up, int32_t *down) {
+  const uint32_t letter = letter_of(cp);
+  if (letter == UINT32_MAX) {
+    *up = *down = 0;
+    return;
+  }
+  const uint8_t *reaches = &mpx_letters_data[abc(ABC_AT_REACHES)];
+  *up = (reaches[letter] * font_px + 127) / 128;
+  *down = (reaches[abc(ABC_LETTERS) + letter] * font_px + 127) / 128;
+}
+
 /* On an interlaced screen a line much brighter or darker than both its
  * neighbours flickers. Each gives some of the difference to the closer one.
- * Latin letters allow a tenth of full contrast. These have too many strokes for
- * the lines there are, and would turn grey: 96 keeps them legible, in strokes
- * too short for the eye to follow. */
-enum { CALM = 96 };
+ * Latin letters allow a tenth of full contrast, and so do other alphabets. Those
+ * of East Asia have too many strokes for the lines there are, and would turn
+ * grey: 96 keeps them legible, in strokes too short for the eye to follow. */
+enum { CALM = 96, CALM_ABC = 16 };
 static void calm(uint8_t *ink, int32_t w, int32_t h, int32_t most) {
   for (int32_t x = 0; x < w; ++x) {
     /* Only from the first ink of a column to the last, and one more. */
@@ -386,7 +462,7 @@ static void calm(uint8_t *ink, int32_t w, int32_t h, int32_t most) {
       continue;
     while (ink[last * w + x] == 0u)
       --last;
-    for (int pass = 0; pass < 6; ++pass) {
+    for (int pass = 0; pass < (most < CALM ? 96 : 6); ++pass) {
       bool moved = false;
       int32_t up = 0;
       for (int32_t y = first; y <= last; ++y) {
@@ -424,28 +500,45 @@ static void calm(uint8_t *ink, int32_t w, int32_t h, int32_t most) {
 
 bool mpx_cjk_draw(uint32_t cp, uint8_t font_px, bool crt, MpxCjkInk *out) {
   static uint8_t ink[MPX_CJK_INK_MAX * MPX_CJK_INK_MAX];
-  const uint32_t glyph = cp >= 0x2100u ? glyph_of(cp) : UINT32_MAX;
-  const int32_t em = em_of(font_px, crt);
-  if (out == NULL || glyph == UINT32_MAX || em < 8 ||
-      em * 6 / 5 > MPX_CJK_INK_MAX)
+  static Store stores[2];
+  const uint32_t letter = letter_of(cp);
+  const bool other = letter != UINT32_MAX; /* Another alphabet. */
+  const uint32_t glyph =
+      other ? weight_of(font_px, crt) * abc(ABC_LETTERS) + letter
+      : cp >= 0x2100u ? glyph_of(cp)
+                      : UINT32_MAX;
+  const int32_t em = other ? font_px : em_of(font_px, crt);
+  /* Room for what goes below the line, and to the left of the pen. */
+  const int32_t side = other ? em * 61 / 50 : em * 6 / 5;
+  const int32_t left = other ? em / 9 + 1 : 0;
+  if (out == NULL || glyph == UINT32_MAX || em < 8 || side > MPX_CJK_INK_MAX)
     return false;
-  find_codes();
-  const int32_t side = em * 6 / 5;
+  Store *store = &stores[other ? 1 : 0];
+  if (other)
+    open_store(store, mpx_letters_data, abc(ABC_AT_CODES), abc(ABC_AT_BITS));
+  else
+    open_store(store, mpx_cjk_data, head(AT_CODES), head(AT_BITS));
   g_side = side;
   for (int32_t row = 0; row < side; ++row)
     memset(g_area[row], 0, (size_t)(side + 2) * sizeof(g_area[0][0]));
 
-  Bits b = {8u * (head(AT_BITS) + u32_at(head(AT_BLOCKS) + 4u * (glyph / BLOCK)))};
+  const uint8_t *blocks = &store->data[other ? abc(ABC_AT_BLOCKS) : head(AT_BLOCKS)];
+  const uint8_t *lengths =
+      &store->data[other ? abc(ABC_AT_LENGTHS) : head(AT_LENGTHS)];
+  Bits b = {store, 8u * u32_of(&blocks[4u * (glyph / BLOCK)])};
   for (uint32_t i = glyph - glyph % BLOCK; i < glyph; ++i)
-    b.at += 16u * mpx_cjk_data[head(AT_LENGTHS) + i];
-  /* The font has one weight; titles get theirs from a second copy beside it. */
-  const int32_t heavier = crt || font_px < 26u || font_px == 28u ? 0
-                          : font_px >= 40u                     ? em * 256 / 34
-                                                               : em * 256 / 55;
+    b.at += 16u * lengths[i];
+  /* The font has one weight; titles get theirs from a second copy beside it. The
+   * other alphabets have each weight. */
+  const uint32_t weight = weight_of(font_px, crt);
+  const int32_t heavier = other || crt || weight == 0u ? 0
+                          : weight == 2u               ? em * 256 / 34
+                                                       : em * 256 / 55;
   /* The baseline falls between two rows, never inside one. */
-  const int32_t baseline = (em * BASELINE + 500) / 1000;
-  Pen pen = {.scale = em * 65536 / (int32_t)head(HEAD_GRID),
-             .drop = baseline * 256 - em * 256 * BASELINE / 1000};
+  const int32_t down = other ? ABC_BASELINE : BASELINE;
+  const int32_t baseline = (em * down + 500) / 1000;
+  Pen pen = {.scale = em * 65536 / (int32_t)(other ? abc(ABC_GRID) : head(HEAD_GRID)),
+             .drop = baseline * 256 - em * 256 * down / 1000};
   const uint32_t contours = take(&b, 6u);
   int32_t x = 0, y = 0;
   for (uint32_t i = 0u; i < contours; ++i) {
@@ -454,7 +547,7 @@ bool mpx_cjk_draw(uint32_t cp, uint8_t font_px, bool crt, MpxCjkInk *out) {
     Bits again = b;
     pen.x = x;
     pen.y = y;
-    pen.shift = 128 - heavier / 2;
+    pen.shift = (other ? left * 256 : 128) - heavier / 2;
     contour(&b, &pen);
     if (heavier > 0) {
       pen.x = x;
@@ -473,7 +566,7 @@ bool mpx_cjk_draw(uint32_t cp, uint8_t font_px, bool crt, MpxCjkInk *out) {
     }
   }
   if (crt)
-    calm(ink, side, side, CALM);
+    calm(ink, side, side, other ? CALM_ABC : CALM);
   for (int32_t row = 0; row < side; ++row)
     for (int32_t col = 0; col < side; ++col)
       if (ink[row * side + col] >= 9u) {
@@ -488,7 +581,8 @@ bool mpx_cjk_draw(uint32_t cp, uint8_t font_px, bool crt, MpxCjkInk *out) {
   out->width = (uint8_t)(x1 - x0);
   out->height = (uint8_t)(y1 - y0);
   out->stride = (uint8_t)((x1 - x0 + 1) / 2);
-  out->bearing_x = (int8_t)x0;
+  /* Dots wider than their letter would be cut off at the start of a line. */
+  out->bearing_x = (int8_t)(x0 < left ? 0 : x0 - left);
   out->bearing_y = (int8_t)(y0 - baseline);
   for (int32_t row = y0; row < y1; ++row)
     for (int32_t col = x0; col < x1; ++col) {
@@ -569,7 +663,17 @@ uint32_t mpx_cjk_next(const char **p, const char *end) {
       return whole;
     }
   }
-  return cp;
+  /* A letter and its accents, one at a time. */
+  uint32_t whole = cp;
+  for (after = *p; after < end && (uint8_t)*after >= 0xCCu &&
+                   (uint8_t)*after <= 0xCDu;) {
+    const uint32_t both = mpx_font_compose(whole, mpx_utf8_next(&after, end));
+    if (both == 0u)
+      break;
+    whole = both;
+    *p = after;
+  }
+  return whole;
 }
 
 static bool in_list(const uint16_t *list, size_t count, uint32_t cp) {
@@ -648,10 +752,13 @@ const MpxCjkCell *mpx_cjk_cell(MpxCjkSheet *sheet, uint32_t cp, uint8_t font_px,
       best = i;
   }
   if (best == 0u || !mpx_cjk_draw(cp, font_px, true, &ink) ||
-      ink.width > MPX_CJK_CELL || ink.height > MPX_CJK_CELL) {
+      ink.width > MPX_CJK_CELL) {
     ++sheet->full;
     return NULL;
   }
+  /* A rare letter with a mark above and a tail is a line taller. */
+  if (ink.height > MPX_CJK_CELL)
+    ink.height = MPX_CJK_CELL;
   MpxCjkCell *cell = &sheet->cells[best - 1u];
   if (cell->key != 0u) {
     uint16_t *link = &sheet->chains[(cell->key * UINT32_C(2654435761) >> 16) %

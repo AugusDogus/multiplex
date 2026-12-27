@@ -2,9 +2,11 @@
 #define MPX_CJK_H
 
 /*
- * Chinese, Japanese and Korean letters, drawn from outlines at the size asked.
- * mpx_cjk.c.bin holds them (scripts/generate-cjk-outlines.py). Integers only, and
- * no heap: a renderer keeps what it draws in a cache of its own.
+ * Letters drawn from outlines at the size asked: Chinese, Japanese and Korean
+ * (mpx_cjk.c.bin), and Greek, Cyrillic, Armenian, Georgian, rarer Latin ones and
+ * symbols (mpx_cjk.c.letters.bin), both from scripts/generate-cjk-outlines.py.
+ * Integers only, and no heap: a renderer keeps what it draws in a cache of its
+ * own.
  */
 
 #include <stdbool.h>
@@ -40,6 +42,11 @@ typedef struct MpxCjkInk {
 /* Whether there is an outline for this codepoint, with a region or without. */
 bool mpx_cjk_has(uint32_t codepoint);
 
+/* Whether it is of East Asia, whose lines may break inside a word. */
+static inline bool mpx_cjk_wide(uint32_t codepoint) {
+  return codepoint >= 0x2E80u && mpx_cjk_has(codepoint);
+}
+
 /* The codepoint as a region writes it, or as it was where that is the same. */
 uint32_t mpx_cjk_in(uint32_t codepoint, MpxCjkForm form);
 
@@ -48,7 +55,8 @@ uint32_t mpx_cjk_in(uint32_t codepoint, MpxCjkForm form);
 MpxCjkForm mpx_cjk_form_of(const char *text, size_t len, MpxCjkForm otherwise);
 
 /* Decodes one character, putting together what some file systems take apart: a
- * kana and its voicing mark, or the letters of a Hangul syllable. */
+ * kana and its voicing mark, the letters of a Hangul syllable, or a letter and
+ * its accents. */
 uint32_t mpx_cjk_next(const char **p, const char *end);
 
 /* Whether a line may end after one character and go on with the next. Chinese
@@ -60,6 +68,11 @@ bool mpx_cjk_opens(uint32_t codepoint);
 
 /* How far the pen moves, beside Latin text of font_px. */
 uint8_t mpx_cjk_advance(uint32_t codepoint, uint8_t font_px, bool crt);
+
+/* How far a letter of the other alphabets goes above and below the baseline. Those
+ * of East Asia fit any line, and give 0. */
+void mpx_cjk_reach(uint32_t codepoint, uint8_t font_px, int32_t *up,
+                   int32_t *down);
 
 /* Draws one letter to stand beside Latin text of font_px. False without one. */
 bool mpx_cjk_draw(uint32_t codepoint, uint8_t font_px, bool crt,

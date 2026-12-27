@@ -30,7 +30,7 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 | `mpx_touch.c`                                             | Taps, holds and swipes on a touch screen, turned into focus and buttons |
 | `mpx_draw_ui.c`, `mpx_ui.h`                               | Frame, tiles, shelves, ambient artwork, button hints                    |
 | `mpx_page_*.c`                                            | One file per page                                                       |
-| `mpx_cjk.c`                                               | Chinese, Japanese and Korean letters, line breaking                     |
+| `mpx_cjk.c`                                               | Letters of other scripts, line breaking                                 |
 | `mpx_loader.c`                                            | Fills the state from Plex                                               |
 | `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_account.c` | Requests and parsing                                                    |
 
@@ -44,7 +44,15 @@ A character that Japan, China and Taiwan write differently takes its shape from 
 
 - PS2, Xbox, PS3, Xbox 360, Switch, PS4, PS5 and Xbox One draw it in `mpx_fb_render.c`, which keeps 384 KB of drawn letters (96 KB on PS2 and Xbox).
 - GameCube, Wii and Dreamcast keep 256 letters in a 128 KB texture. A letter in use is never replaced. A page with more shows boxes for the rest. They draw at most 8 new letters a frame, so a new page fills in over several.
-- MSVC cannot embed a file, so `xbox-one/CMakeLists.txt` turns it into an array.
+- MSVC cannot embed a file, so `xbox-one/CMakeLists.txt` turns both files into arrays.
+
+### Other alphabets
+
+`mpx_cjk.c.letters.bin` (164 KB, embedded in every build) has 1,294 letters in three weights, drawn the same way: Greek with its old accents, Cyrillic, Armenian, Georgian, rarer Latin letters, and symbols such as ⅓, × and €. Each alphabet is shown as itself, never spelled out in Latin letters. Vietnamese is in the atlas, as Latin letters under up to two accents, so a word is even throughout.
+
+- A line grows for a capital with two accents, and one under it in a summary moves down a little.
+- Letters and accents that a file system took apart are put together again.
+- Not there: Hebrew, Arabic, Thai, Lao, Ethiopic, the scripts of India, Khmer and Burmese, and a few Cyrillic letters of Abkhaz and Komi. They show a box.
 
 Not offered on consoles: Music and Photos libraries, Speed (nothing can stretch the sound), chapters and downloads.
 
@@ -100,7 +108,7 @@ apps/consoles/host-sim/build/mpx-host-sim --out-dir /tmp/mpx-live \
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing).
 
-Without a server `host-sim` draws 54 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese and Korean, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws 66 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 
@@ -121,7 +129,7 @@ The automated Tier 4 480i Degradation Gate enforces:
 
 Every tier also fails a scene for a text or icon that loses ink at any edge, comes within 4 px of another, or has a thin line through it.
 
-The atlas draws Latin letters with their accents, spells Cyrillic and Greek out in Latin letters, leaves emoji out, and holds the place of any other script with a box. Chinese, Japanese and Korean are drawn from outlines (below), and may differ by 112 of 255 from both neighbouring lines at 480i, where Latin letters may by 24: characters with a dozen strokes in twenty lines would otherwise turn grey.
+The atlas draws Latin letters with their accents, and outlines draw other scripts (above). Emoji are left out, and a script nobody has shows a box. Chinese, Japanese and Korean may differ by 112 of 255 from both neighbouring lines at 480i, where other letters may by 24: characters with a dozen strokes in twenty lines would otherwise turn grey.
 
 ## Salvaged Hardware Engineering
 

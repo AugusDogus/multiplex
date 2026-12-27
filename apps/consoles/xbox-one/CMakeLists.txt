@@ -71,13 +71,19 @@ if(MPX_XBOX_ONE_X)
 endif()
 
 if(MSVC)
-  # MSVC cannot include a file as bytes, so it gets the letters as an array.
-  file(READ "${MPX_CORE}/src/mpx_cjk.c.bin" MPX_CJK_HEX HEX)
-  string(REGEX REPLACE "(................)" "\\1\n" MPX_CJK_HEX "${MPX_CJK_HEX}")
-  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," MPX_CJK_HEX "${MPX_CJK_HEX}")
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mpx_cjk_bytes.h" "${MPX_CJK_HEX}")
-  target_compile_definitions(multiplex PRIVATE
-    MPX_CJK_ARRAY="${CMAKE_CURRENT_BINARY_DIR}/mpx_cjk_bytes.h")
+  # MSVC cannot include a file as bytes, so it gets the letters as arrays.
+  foreach(name CJK LETTERS)
+    set(file "${MPX_CORE}/src/mpx_cjk.c.bin")
+    if(name STREQUAL "LETTERS")
+      set(file "${MPX_CORE}/src/mpx_cjk.c.letters.bin")
+    endif()
+    file(READ "${file}" MPX_HEX HEX)
+    string(REGEX REPLACE "(................)" "\\1\n" MPX_HEX "${MPX_HEX}")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," MPX_HEX "${MPX_HEX}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mpx_${name}_bytes.h" "${MPX_HEX}")
+    target_compile_definitions(multiplex PRIVATE
+      MPX_${name}_ARRAY="${CMAKE_CURRENT_BINARY_DIR}/mpx_${name}_bytes.h")
+  endforeach()
   target_compile_options(multiplex PRIVATE /W4 /WX)
   target_link_libraries(multiplex PRIVATE d3d12 dxgi mfplat mfuuid)
 else()

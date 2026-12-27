@@ -1,3 +1,4 @@
 apps/gamecube/patches/libogc2-flush-tcp-writes.patch whitespace=-blank-at-eol,-space-before-tab
 packages/mpx-core/include/mpx_font_atlas.h linguist-generated=true
 packages/mpx-core/src/mpx_cjk.c.bin binary
+packages/mpx-core/src/mpx_cjk.c.letters.bin binary

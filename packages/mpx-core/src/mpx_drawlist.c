@@ -476,6 +476,33 @@ static size_t spell_text(const char *text, MpxCjkForm form, char *out,
   return n;
 }
 
+/* Gives letters that reach out of their line the room for it, evenly on both
+ * sides, so the text stays where it was. Only at the edge of the safe area does
+ * it move, by as much as is missing there. */
+static void make_room(const MpxLayoutMetrics *layout, const char *text,
+                      size_t len, uint8_t font_size_px, MpxRect *r) {
+  int32_t over, under;
+  if (len == 0u || (uint8_t)text[0] == 0xEEu)
+    return; /* An icon, centered on its box. */
+  mpx_font_outgrows(text, len, font_size_px, layout->tier == MPX_TIER_4 ? 1u : 0u,
+                    r->h, &over, &under);
+  int32_t more = over > under ? over : under;
+  if (more <= 0)
+    return;
+  const MpxRect safe = layout->safe_rect;
+  const int32_t step = layout->even_scanlines ? 2 : 1;
+  more = (more + step - 1) / step * step;
+  const int32_t above = r->y - safe.y;
+  const int32_t below = safe.y + safe.h - r->y - r->h;
+  if (above + below < 2 * more)
+    return; /* Taller than the screen. */
+  const int32_t moved = more > below ? below - more
+                        : more > above ? more - above
+                                       : 0;
+  r->y = (int16_t)(r->y + moved - more);
+  r->h = (int16_t)(r->h + 2 * more);
+}
+
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
                              MpxColor color, uint8_t font_size_px,
                              MpxTextAlign align, uint8_t layer) {
@@ -500,6 +527,9 @@ MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
   uint16_t offset = (uint16_t)list->text_used;
   list->text_arena[list->text_used + len] = '\0';
   list->text_used += len + 1u;
+
+  make_room(&list->layout, &list->text_arena[offset], len, font_size_px,
+            &clipped);
 
   MpxDrawCmd cmd;
   memset(&cmd, 0, sizeof(cmd));
