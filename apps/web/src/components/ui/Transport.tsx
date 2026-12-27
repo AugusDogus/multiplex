@@ -19,6 +19,8 @@ import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./Playe
 import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
 import { SeatDots, type SeatView } from "./Room";
 import { SeekBar, VolumeSlider } from "./Scrubber";
+import { SeekRange } from "./seekRange";
+import { Volume } from "./volume";
 
 export type DriftStatus =
   | { readonly kind: "Solo" }
@@ -66,6 +68,8 @@ export type PlaybackSample = {
   readonly durationMs: number;
   /** How far a live stream plays behind the newest part the server has. */
   readonly behindLiveMs: number;
+  /** Whether a live stream plays the newest part it can. */
+  readonly newest: boolean;
 };
 
 /** How far along the program on a channel is. Without a guide only `label` is known. */
@@ -238,7 +242,6 @@ type Clock = {
 };
 /** The one popover open above the bottom bar, if any. */
 type Popover = "None" | "Settings" | "Room";
-type Volume = { readonly level: number; readonly muted: boolean };
 /** Fraction of the Up Next countdown still to run, for its draining meter. */
 type MeterVars = CSSProperties & Record<"--left", number>;
 const meter = (fraction: number): MeterVars => ({ "--left": fraction });
@@ -249,6 +252,8 @@ const Player = {
   /** How close to its end a video counts as finished. */
   endSlackSeconds: 0.5,
   skipSeconds: 10,
+  /** Nearer than this to a live stream's end, it would run dry. */
+  liveSlackSeconds: 1,
   rates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
   /** Speed while the picture is held down. */
   holdRate: 2,
@@ -284,6 +289,12 @@ export function Transport(props: TransportProps) {
   const root = useRef<HTMLElement>(null);
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const [time, setTime] = useState<Clock>({ current: 0, duration: 0, buffered: 0, paused: true });
+  /** Which ways a live stream can skip from here. */
+  const [skips, setSkips] = useState(SeekRange.skips(undefined, 0));
+  /** The newest moment hls.js can play of a live stream; browsers that play HLS keep their own. */
+  const liveEdge = useRef<
+    (() => { readonly atSeconds: number; readonly segmentSeconds: number } | undefined) | undefined
+  >(undefined);
   const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
   const [scrub, setScrub] = useState<number | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -338,7 +349,22 @@ export function Transport(props: TransportProps) {
           const hls = new Hls({
             startPosition: intent.live ? -1 : startAtSeconds,
             lowLatencyMode: intent.live,
+            // Makes `seekable` start where the server's playlist does, not at 0.
+            liveDurationInfinity: true,
           });
+          let nearest = Number.POSITIVE_INFINITY;
+          liveEdge.current = () => {
+            const { seekable, currentTime, paused, readyState } = el;
+            if (seekable.length === 0) return undefined;
+            const end = seekable.end(seekable.length - 1);
+            if (!paused && readyState === HTMLMediaElement.HAVE_ENOUGH_DATA)
+              nearest = Math.min(nearest, Math.max(Player.liveSlackSeconds, end - currentTime));
+            return {
+              // hls.js holds back further than a stream may well be playing already.
+              atSeconds: Math.max(hls.liveSyncPosition ?? 0, end - nearest),
+              segmentSeconds: hls.latestLevelDetails?.targetduration ?? 0,
+            };
+          };
           // Recover once per kind from fatal network/media errors before giving up.
           const recovered = { network: false, media: false };
           hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -379,6 +405,7 @@ export function Transport(props: TransportProps) {
       );
       return () => {
         cancelled = true;
+        liveEdge.current = undefined;
         engine?.destroy();
       };
     }
@@ -469,6 +496,8 @@ export function Transport(props: TransportProps) {
           live && el.seekable.length > 0
             ? Math.max(0, el.seekable.end(el.seekable.length - 1) - el.currentTime) * 1000
             : 0,
+        // Browsers that play HLS themselves do not say how near live they can get.
+        newest: liveEdge.current === undefined || !skipsFrom(el).forward,
       });
   };
 
@@ -492,15 +521,23 @@ export function Transport(props: TransportProps) {
       );
   };
 
+  const range = (el: HTMLMediaElement) =>
+    live
+      ? SeekRange.live(el.seekable, liveEdge.current?.()?.atSeconds)
+      : SeekRange.recorded(el.duration);
+  const skipsFrom = (el: HTMLMediaElement) =>
+    SeekRange.skips(range(el), el.currentTime, liveEdge.current?.()?.segmentSeconds);
+
   const sync = () => {
     const el = media.current;
-    if (el)
-      setTime({
-        current: el.currentTime,
-        duration: el.duration,
-        buffered: bufferedEnd(el),
-        paused: el.paused,
-      });
+    if (!el) return;
+    setSkips(skipsFrom(el));
+    setTime({
+      current: el.currentTime,
+      duration: el.duration,
+      buffered: bufferedEnd(el),
+      paused: el.paused,
+    });
   };
   const syncVolume = () => {
     const el = media.current;
@@ -588,19 +625,23 @@ export function Transport(props: TransportProps) {
   function seekTo(seconds: number) {
     setScrub(null);
     const el = media.current;
-    if (!el || live || !Number.isFinite(el.duration)) return;
-    const target = Math.min(el.duration, Math.max(0, seconds));
+    const reach = el ? range(el) : undefined;
+    if (!el || reach === undefined) return;
+    const target = Math.min(reach.end, Math.max(reach.start, seconds));
     el.currentTime = target;
     // Hold the fill at the target until the element reports it, so it never snaps back.
     setTime((t) => ({ ...t, current: target }));
-    props.onSeek(target * 1000);
+    if (!live) props.onSeek(target * 1000);
   }
 
   const skipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(skipTimer.current), []);
   const skip = (seconds: number) => {
     const el = media.current;
-    if (!el || live) return;
+    if (!el) return;
+    const ways = skipsFrom(el);
+    // A recording always skips, if only to its start or end.
+    if (live && !(seconds > 0 ? ways.forward : ways.back)) return;
     seekTo(el.currentTime + seconds);
     setSkipped((now) =>
       now !== null && Math.sign(now) === Math.sign(seconds) ? now + seconds : seconds,
@@ -620,6 +661,24 @@ export function Transport(props: TransportProps) {
     el.volume = level;
     el.muted = level === 0;
   }
+
+  const onWheel = useRef<(event: WheelEvent) => void>(() => {});
+  onWheel.current = (event) => {
+    const el = media.current;
+    const target = event.target instanceof Element ? event.target : null;
+    // Zooming belongs to the browser, and an open panel scrolls itself.
+    if (!el || event.ctrlKey || target?.closest("[data-player-panel]")) return;
+    event.preventDefault();
+    wake();
+    changeVolume(Volume.scrolled({ level: el.volume, muted: el.muted }, event));
+  };
+  useEffect(() => {
+    const el = root.current;
+    // React listens passively, which cannot keep the page from scrolling.
+    const listener = (event: WheelEvent) => onWheel.current(event);
+    el?.addEventListener("wheel", listener, { passive: false });
+    return () => el?.removeEventListener("wheel", listener);
+  }, []);
 
   function toggleFullscreen() {
     const el = root.current;
@@ -1023,7 +1082,7 @@ export function Transport(props: TransportProps) {
             type="button"
             className={cn(centerButtonClass, "size-14")}
             aria-label={`Skip back ${Player.skipSeconds} seconds`}
-            disabled={live}
+            disabled={live && !skips.back}
             onClick={() => skip(-Player.skipSeconds)}
           >
             <PlayerIcon name="skipBack" className="size-7" />
@@ -1040,7 +1099,7 @@ export function Transport(props: TransportProps) {
             type="button"
             className={cn(centerButtonClass, "size-14")}
             aria-label={`Skip forward ${Player.skipSeconds} seconds`}
-            disabled={live}
+            disabled={live && !skips.forward}
             onClick={() => skip(Player.skipSeconds)}
           >
             <PlayerIcon name="skipForward" className="size-7" />
@@ -1174,7 +1233,7 @@ export function Transport(props: TransportProps) {
                   type="button"
                   className={iconButtonClass}
                   aria-label={`Skip back ${Player.skipSeconds} seconds`}
-                  disabled={live}
+                  disabled={live && !skips.back}
                   onClick={() => skip(-Player.skipSeconds)}
                 >
                   <PlayerIcon name="skipBack" />
@@ -1192,7 +1251,7 @@ export function Transport(props: TransportProps) {
                   type="button"
                   className={iconButtonClass}
                   aria-label={`Skip forward ${Player.skipSeconds} seconds`}
-                  disabled={live}
+                  disabled={live && !skips.forward}
                   onClick={() => skip(Player.skipSeconds)}
                 >
                   <PlayerIcon name="skipForward" />

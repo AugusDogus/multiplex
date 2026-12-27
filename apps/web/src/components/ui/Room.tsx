@@ -225,6 +225,7 @@ export function RoomPanel(props: RoomPanelProps) {
   return (
     <div
       className="dark text-foreground animate-in fade-in-0 zoom-in-95 absolute bottom-[calc(100%-0.5rem)] left-4 z-20 max-h-[min(26rem,65vh)] w-80 max-w-[calc(100%-2rem)] origin-bottom-left overflow-y-auto rounded-xl border border-white/15 bg-black/85 shadow-2xl backdrop-blur-xl duration-150 md:left-6"
+      data-player-panel=""
       role="dialog"
       aria-label="Room"
     >

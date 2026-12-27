@@ -15,7 +15,7 @@ export type LiveChannel = { readonly channel: Channel; readonly tuned?: TunedSes
 
 const reportEveryMs = 10_000;
 const guideAgeMs = 5 * 60_000;
-/** Every stream runs a little behind its server; only a pause puts it this far back. */
+/** Every stream runs a little behind its server; only a pause or a skip puts it this far back. */
 const pausedBehindMs = 60_000;
 
 /** Where a player is in the broadcast: `behindMs` before `atMs`, and staying there while paused. */
@@ -23,6 +23,8 @@ export type BroadcastPoint = {
   readonly atMs: number;
   readonly behindMs: number;
   readonly paused: boolean;
+  /** Whether this is as close to live as the player gets. */
+  readonly newest: boolean;
 };
 
 export const LiveView = {
@@ -34,13 +36,20 @@ export const LiveView = {
    * The title block and progress of `channel`. The guide's own times decide: the tuned session
    * names what was on when it opened, in a window of its own.
    */
-  of: (channel: Channel, guide: ChannelGuide | undefined, momentMs: number, nowMs: number) => {
+  of: (
+    channel: Channel,
+    guide: ChannelGuide | undefined,
+    momentMs: number,
+    nowMs: number,
+    newest = true,
+  ) => {
     const name = channel.vcn === undefined ? channel.title : `${channel.vcn} ${channel.title}`;
     const program = Guide.airing(guide?.programs ?? [], momentMs);
     const progress = program && Guide.progress(program, momentMs);
     const behindMs = nowMs - momentMs;
     const live: LiveProgress = {
-      label: behindMs > pausedBehindMs ? `${clock(behindMs / 1000)} behind live` : "Live",
+      label:
+        !newest || behindMs > pausedBehindMs ? `${clock(behindMs / 1000)} behind live` : "Live",
       ...(progress ? { fraction: progress.fraction, left: clock(progress.leftMs / 1000) } : {}),
     };
     return {
@@ -169,9 +178,14 @@ export function useLiveChannel(args: {
 
   if (channel === undefined) return undefined;
   return {
-    view: LiveView.of(channel, guide, moment, now),
+    view: LiveView.of(channel, guide, moment, now, point?.newest),
     onSample: (sample: PlaybackSample) =>
-      setPoint({ atMs: Date.now(), behindMs: sample.behindLiveMs, paused: sample.paused }),
+      setPoint({
+        atMs: Date.now(),
+        behindMs: sample.behindLiveMs,
+        paused: sample.paused,
+        newest: sample.newest,
+      }),
     onStreamLost: retune,
   };
 }
