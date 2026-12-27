@@ -2868,9 +2868,9 @@ static void test_loader_home(void) {
   Server server = {0};
   connect_loader(&server, MPX_TIER_4);
   settle(&server);
-  EXPECT(app.library_count == 2u && app.home_load == MPX_LOAD_READY &&
+  EXPECT(app.library_count == 3u && app.home_load == MPX_LOAD_READY &&
              app.has_live_tv && mpx_app_unix_s(&app) >= 1798059000u,
-         "libraries without music, a tuner, and the server's clock");
+         "every library with something to play, a tuner, and the server's clock");
   EXPECT(app.home_count == 3u && app.home[0].items[0].type == MPX_ITEM_ROOM &&
              !strcmp(app.home[1].list.heading, "Continue Watching") &&
              !strcmp(app.home[2].list.heading, "Recently Added Movies"),
@@ -3108,6 +3108,204 @@ static void test_loader_filters(void) {
   render("many filters");
   EXPECT(app.filter_count == 28u && says("Filter 28"),
          "the last of 28 can be reached, of %u", (unsigned)app.filter_count);
+}
+
+/* An album of songs opened from an artist, on its page. */
+static void open_songs(MpxTier tier, uint32_t count) {
+  start_live(tier);
+  MpxCatalogItem album = title(MPX_ITEM_ALBUM, "402", "Signals");
+  album.kind = MPX_MEDIA_MUSIC;
+  strcpy(album.show_title, "Band");
+  strcpy(album.show_key, "401");
+  mpx_app_open_item(&app, &album);
+  MpxList *songs = &app.grid.list;
+  songs->total = count;
+  songs->load = MPX_LOAD_READY;
+  for (uint32_t i = 0u; i < count && i < MPX_APP_GRID_ITEMS; ++i) {
+    char key[12], name[24];
+    snprintf(key, sizeof(key), "s%u", (unsigned)i);
+    snprintf(name, sizeof(name), "Song %u", (unsigned)i + 1u);
+    MpxCatalogItem song = title(MPX_ITEM_TRACK, key, name);
+    song.kind = MPX_MEDIA_MUSIC;
+    strcpy(song.show_title, "Band");
+    song.duration_ms = 180000u;
+    song.episode = i + 1u;
+    mpx_list_put(songs, app.grid.items, i, &song);
+  }
+}
+
+static void test_album(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    open_songs(tiers[t], 40u);
+    render("an album");
+    EXPECT(app.screen == MPX_SCREEN_ALBUM && says("Signals") && says("Song 1") &&
+               !says("Watch Together"),
+           "an album lists its songs, tier %u", (unsigned)tiers[t]);
+    for (uint32_t i = 0u; i < 42u; ++i) {
+      press(MPX_BTN_DOWN);
+      render("further songs");
+      char name[24];
+      snprintf(name, sizeof(name), "Song %u", (unsigned)app.grid.list.focus + 1u);
+      EXPECT(says(name), "'%s' is on the page, tier %u", name,
+             (unsigned)tiers[t]);
+    }
+    EXPECT(app.grid.list.focus == 39u && !app.on_song, "down to the last");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.music_on && !strcmp(app.playing.rating_key, "s39") &&
+               app.screen == MPX_SCREEN_ALBUM,
+           "confirm plays it, and the page stays");
+    render("a song that plays");
+    EXPECT(says_start("Song 40 \xC2\xB7 "), "the bar names it");
+    mpx_app_finish_player(&app);
+    EXPECT(!app.music_on, "nothing follows the last");
+  }
+}
+
+static void test_songs(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    open_songs(tiers[t], 3u);
+    press(MPX_BTN_PLAY_PAUSE);
+    EXPECT(app.music_on && !strcmp(app.playing.title, "Song 1"),
+           "Play starts at the beginning");
+    app.player_waiting = false;
+    mpx_app_finish_player(&app);
+    EXPECT(!strcmp(app.playing.title, "Song 2") && app.player_pos_ms == 0u,
+           "the next song follows");
+    app.player_pos_ms = 9000u;
+    mpx_app_step_song(&app, -1);
+    EXPECT(!strcmp(app.playing.title, "Song 2") && app.player_pos_ms == 0u &&
+               app.player_seek,
+           "Previous goes to the beginning first");
+    app.player_pos_ms = 1000u;
+    mpx_app_step_song(&app, -1);
+    EXPECT(!strcmp(app.playing.title, "Song 1"), "and then to the one before");
+
+    /* The bar, from the end of a page and back. */
+    while (!app.on_song)
+      press(MPX_BTN_DOWN);
+    EXPECT(app.grid.list.focus == 2u, "past the last row is the bar");
+    render("the bar");
+    press(MPX_BTN_UP);
+    EXPECT(!app.on_song && app.grid.list.focus == 2u, "and back to that row");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("the song that plays");
+    EXPECT(app.screen == MPX_SCREEN_MUSIC && says("Song 1") && says("3:00"),
+           "it opens in large, tier %u", (unsigned)tiers[t]);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.player_paused, "on Pause");
+    press(MPX_BTN_PLAY_PAUSE);
+    EXPECT(!app.player_paused, "which the button does as well");
+    for (int why = MPX_FAILURE_LINK; why <= MPX_FAILURE_PICTURE; ++why) {
+      mpx_app_fail_player(&app, (MpxPlayerFailure)why);
+      render("a song that stopped");
+      EXPECT(app.screen == MPX_SCREEN_MUSIC && says_start("The music stopped"),
+             "it says why it stopped");
+    }
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.player_failed == MPX_FAILURE_NONE && app.music_on, "Play retries");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_ALBUM && app.grid.list.focus == 2u &&
+               app.music_on,
+           "Back leads to the page it was opened from");
+    mpx_app_fail_player(&app, MPX_FAILURE_LINK);
+    EXPECT(app.message[0] != '\0', "elsewhere a message says so");
+
+    /* On a keyboard the button types. */
+    mpx_nav_go(&app, MPX_SCREEN_SEARCH);
+    mpx_page_search_open(&app);
+    app.player_failed = MPX_FAILURE_NONE;
+    app.query[0] = '\0';
+    press(MPX_BTN_ACCEPT);
+    const size_t typed = strlen(app.query);
+    press(MPX_BTN_PLAY_PAUSE);
+    EXPECT(strlen(app.query) == typed + 1u && !app.player_paused,
+           "a space on the keyboard, not a pause");
+
+    const MpxCatalogItem film = title(MPX_ITEM_MOVIE, "1", "Tideline");
+    mpx_app_play(&app, &film, 0u);
+    EXPECT(!app.music_on && app.screen == MPX_SCREEN_PLAYER &&
+               app.player_kind == MPX_MEDIA_MOVIE,
+           "a film takes its place");
+  }
+}
+
+/* A film started from an album that was opened from the song in large. */
+static void test_back_past_the_music(void) {
+  open_songs(MPX_TIER_2, 3u);
+  press(MPX_BTN_PLAY_PAUSE);
+  while (!app.on_song)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_MUSIC, "the song in large");
+  const MpxCatalogItem film = title(MPX_ITEM_MOVIE, "1", "Tideline");
+  mpx_app_open_item(&app, &film);
+  mpx_app_play(&app, &film, 0u);
+  mpx_app_stop_player(&app);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL, "a film's page");
+  press(MPX_BTN_BACK);
+  EXPECT(app.screen == MPX_SCREEN_ALBUM,
+         "Back passes over a song that is no more, to screen %d",
+         (int)app.screen);
+}
+
+static void test_song_playlist(void) {
+  start_live(MPX_TIER_2);
+  MpxCatalogItem drive = title(MPX_ITEM_PLAYLIST, "9", "Drive");
+  drive.kind = MPX_MEDIA_MUSIC;
+  mpx_app_open_item(&app, &drive);
+  EXPECT(app.screen == MPX_SCREEN_ALBUM &&
+             !strcmp(app.grid.list.path, "/playlists/9/items"),
+         "a playlist of songs has the page of an album");
+  press(MPX_BTN_MENU);
+  render("its options");
+  EXPECT(says("Delete Playlist") && !says("Details"), "it can be deleted there");
+  app.panel_depth = 0u;
+  mpx_app_drop_playlist(&app, "9");
+  EXPECT(app.screen == MPX_SCREEN_HOME, "which leaves its page");
+}
+
+/* A row of a search holds artists and albums as well. */
+static void test_songs_in_a_mix(void) {
+  start_live(MPX_TIER_2);
+  MpxCatalogItem mix[4] = {
+      title(MPX_ITEM_TRACK, "1", "One"), title(MPX_ITEM_ALBUM, "2", "Album"),
+      title(MPX_ITEM_TRACK, "3", "Three"), title(MPX_ITEM_ALBUM, "4", "Last")};
+  for (size_t i = 0u; i < 4u; ++i)
+    mix[i].kind = MPX_MEDIA_MUSIC;
+  fill(&app.home[0], "Music", "", mix, 4u);
+  app.home_count = 1u;
+  app.home_row = 0u;
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.music_on && !strcmp(app.playing.title, "One") &&
+             app.screen == MPX_SCREEN_HOME,
+         "a track plays from any row");
+  mpx_app_step_song(&app, 1);
+  EXPECT(!strcmp(app.playing.title, "Three"), "the next track, not the album");
+  mpx_app_step_song(&app, 1);
+  EXPECT(!app.music_on, "albums at the end are no songs either");
+
+  /* A spoken book goes on where it was. */
+  mix[0].view_offset_ms = 1000000u;
+  fill(&app.home[0], "Music", "", mix, 1u);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_pos_ms == 1000000u, "from its place");
+  mpx_app_stop_player(&app);
+  mix[0].view_offset_ms = 5900000u;
+  fill(&app.home[0], "Music", "", mix, 1u);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_pos_ms == 0u, "or, near its end, from the beginning");
+
+  /* A day long: said in words, and never opened. */
+  mix[0].duration_ms = 111600000u;
+  mix[0].view_offset_ms = 0u;
+  fill(&app.home[0], "Music", "", mix, 1u);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_failed == MPX_FAILURE_LENGTH && !app.player_waiting &&
+             app.message[0] != '\0',
+         "a track nothing here can play yet");
+  press(MPX_BTN_PLAY_PAUSE);
+  EXPECT(app.player_failed == MPX_FAILURE_LENGTH, "Play does not change that");
 }
 
 static void test_loader_guide(void) {
@@ -3600,6 +3798,11 @@ int main(void) {
   test_loader_clips();
   test_loader_search();
   test_loader_switch();
+  test_album();
+  test_songs();
+  test_back_past_the_music();
+  test_song_playlist();
+  test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();
   test_loader_tune();

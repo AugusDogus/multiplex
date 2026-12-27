@@ -6,7 +6,8 @@
  *   away         true closes the server, false opens it again on the same port
  *   revoke       true refuses every token seen so far
  *   movies       how many movies library 1 holds
- *   broken       true refuses every segment of a video
+ *   broken       true refuses every segment of a video or a song
+ *   place        where in the long track the viewer stopped listening earlier, in ms
  *   title        what its first movie is called, in place of "First Light"
  */
 import { startEmulator } from "../../../packages/emulate/src/index";
@@ -18,6 +19,7 @@ type Settings = {
   revoke?: boolean;
   broken?: boolean;
   title?: string;
+  place?: number;
 };
 const field = (ask: object, name: string): unknown => Reflect.get(ask, name);
 /** Only what test_journeys.c sends; anything else is a mistake in the test. */
@@ -26,7 +28,7 @@ function settings(ask: unknown): Settings {
   const parsed: Settings = {};
   for (const name of Object.keys(ask)) {
     const value = field(ask, name);
-    if ((name === "delayMs" || name === "movies") && typeof value === "number")
+    if ((name === "delayMs" || name === "movies" || name === "place") && typeof value === "number")
       parsed[name] = value;
     else if (
       (name === "away" || name === "revoke" || name === "broken") &&
@@ -111,7 +113,7 @@ async function answer(req: Request) {
   if (state.delayMs > 0) await Bun.sleep(state.delayMs);
   if (token !== "") seen.add(token);
   if (revoked.has(token)) return Response.json({ error: "Revoked" }, { status: 401 });
-  if (state.broken && url.pathname.startsWith("/video/segments/"))
+  if (state.broken && url.pathname.endsWith(".ts"))
     return Response.json({ error: "Broken" }, { status: 500 });
   if (state.movies > 0 && url.pathname === "/library/sections/1/all") return movies(url);
   if (url.pathname === "/livetv/epg/channels" && url.searchParams.get("lineup") === "cable")
@@ -149,6 +151,11 @@ const control = Bun.serve({
       state.movies = ask.movies ?? state.movies;
       state.title = ask.title ?? state.title;
       state.broken = ask.broken ?? state.broken;
+      if (ask.place !== undefined) {
+        const q = `ratingKey=409&state=stopped&time=${ask.place}&duration=5400000`;
+        for (const token of seen)
+          await fetch(`${emulator.url}/:/timeline?${q}`, { headers: { "X-Plex-Token": token } });
+      }
       if (ask.revoke === true) for (const token of seen) revoked.add(token);
       if (ask.away === true) {
         await server?.stop(true);

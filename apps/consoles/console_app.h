@@ -186,6 +186,7 @@ typedef struct MpxConsoleAppState {
   char last_server[256];
   /* What is open: a rating key, or a tuned live session. */
   char playing_key[96];
+  bool playing_music;
   uint64_t playing_dur_ms, next_timeline_ms, next_ws_retry_ms;
   uint64_t next_stop_retry_ms;
   /* Playback waits for the server until stall_end_ms. 0 while it plays. */
@@ -521,7 +522,7 @@ static inline const char *mpx_console_wanted_media(const MpxApp *app) {
     return NULL;
   }
   bool lobby = app->screen == MPX_SCREEN_ROOM && app->room_linked;
-  if (app->screen != MPX_SCREEN_PLAYER && !lobby) {
+  if (!mpx_app_playing(app) && !lobby) {
     return NULL;
   }
   return app->stream_path[0] != '\0' ? app->stream_path
@@ -553,6 +554,7 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
   /* Live sessions and titles that only waited in a lobby have no position to
    * remember. */
   bool watched = s->playing_dur_ms != 0u && s->playing_key[0] != '/';
+  const bool music = s->playing_music;
   MpxStatus tl = MPX_OK;
   if (watched && s->plex.token[0] != '\0') {
     tl = mpx_plex_report_timeline(&s->plex, s->playing_key, "stopped", pos,
@@ -574,7 +576,15 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
            "queued; the PMS must reap that session on its idle timeout\n",
            (int)MPX_PLAYER_MAX_PENDING_STOPS);
   }
-  if (s->app.scrobble == MPX_SCROBBLE_DONE)
+  if (music) {
+    /* Nothing marks a song as played. A long one keeps its place. */
+    if (s->playing_dur_ms >= MPX_APP_LONG_TRACK_MS) {
+      if (s->app.scrobble == MPX_SCROBBLE_DONE)
+        mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_UNWATCHED);
+      else
+        mpx_app_apply_progress(&s->app, s->playing_key, pos);
+    }
+  } else if (s->app.scrobble == MPX_SCROBBLE_DONE)
     mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_WATCHED);
   else if (watched)
     mpx_app_apply_progress(&s->app, s->playing_key, pos);
@@ -683,8 +693,9 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
                                                const char *key, bool reopen) {
   MpxApp *app = &s->app;
   const bool live = key[0] == '/';
+  const bool music = app->music_on;
   const uint64_t from = app->player_pos_ms;
-  if (!live && !reopen) {
+  if (!live && !reopen && !music) {
     MpxStatus st = mpx_plex_prepare_playback(&s->plex, app);
     if (st != MPX_OK) {
       printf("MPX_PLEX markers=%d\n", (int)st);
@@ -702,7 +713,8 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
                                 .kbps = quality.kbps,
                                 .w = quality.w,
                                 .h = quality.h,
-                                .burn_subtitles = !live && app->burn_subtitles};
+                                .burn_subtitles =
+                                    !live && !music && app->burn_subtitles};
   if (s->hooks.reset_decoder != NULL) {
     s->hooks.reset_decoder(s->hooks.ctx);
   }
@@ -718,6 +730,7 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
          (unsigned)quality.kbps);
   if (st == MPX_OK) {
     snprintf(s->playing_key, sizeof(s->playing_key), "%s", key);
+    s->playing_music = music;
     s->playing_dur_ms = 0u;
     s->next_timeline_ms = s->now_ms;
     s->stall_end_ms = 0u;
@@ -736,7 +749,7 @@ static inline void mpx_console_wait_media(MpxConsoleAppState *s,
 /* Opening and seeking wait for a new picture, so the spinner shows at once. */
 static inline void mpx_console_begin_picture(MpxConsoleAppState *s,
                                              const char *key) {
-  s->app.player_waiting = s->app.screen == MPX_SCREEN_PLAYER;
+  s->app.player_waiting = mpx_app_playing(&s->app);
   mpx_console_wait_media(s, key);
   mpx_console_timeout(s, MPX_CONSOLE_OPEN_TIMEOUT_MS);
 }
@@ -881,7 +894,7 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
   }
   char key[sizeof(s->playing_key)]; /* Presses can change app under it. */
   snprintf(key, sizeof(key), "%s", wanted);
-  const bool watching = app->screen == MPX_SCREEN_PLAYER;
+  const bool watching = mpx_app_playing(app);
   const bool live = key[0] == '/';
   MpxStatus st = MPX_OK;
   if (s->playing_key[0] == '\0') {
@@ -1249,7 +1262,7 @@ static inline void mpx_console_idle_tick(MpxConsoleAppState *s,
   MpxApp *app = &s->app;
   const bool seek = app->player_seek;
   (void)mpx_app_tick(app, input, now_ms);
-  if (app->player_seek && app->screen == MPX_SCREEN_PLAYER) {
+  if (app->player_seek && mpx_app_playing(app)) {
     s->late_seek = true;
     s->late_seek_ms = app->player_pos_ms;
     memcpy(s->late_seek_key, app->playing.rating_key,
@@ -1281,7 +1294,7 @@ static inline void mpx_console_idle_play(MpxConsoleAppState *s,
                ? s->hooks.step_media(s->hooks.ctx, (uint32_t)step)
                : mpx_player_step(player, (uint32_t)step));
   }
-  if (!s->late_seek && s->app.screen == MPX_SCREEN_PLAYER) {
+  if (!s->late_seek && mpx_app_playing(&s->app)) {
     s->app.player_pos_ms = player->position_ms;
   }
   s->now_ms = now_ms;
@@ -1314,8 +1327,7 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
     mpx_console_idle_tick(s, &input, now_ms);
   }
   if (s->wait == MPX_CONSOLE_WAIT_MEDIA && !s->wait_plays &&
-      s->playing_key[0] != '\0' &&
-      s->app.screen == MPX_SCREEN_PLAYER &&
+      s->playing_key[0] != '\0' && mpx_app_playing(&s->app) &&
       now_ms - s->wait_since_ms >= MPX_CONSOLE_LATE_MS) {
     s->app.player_late = true;
   }
@@ -1447,7 +1459,7 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
   (void)mpx_app_tick(&s->app, &input, s->now_ms);
   if (s->late_seek) {
     s->late_seek = false;
-    if (s->app.screen == MPX_SCREEN_PLAYER && !s->app.player_seek &&
+    if (mpx_app_playing(&s->app) && !s->app.player_seek &&
         !strcmp(s->late_seek_key, s->app.playing.rating_key)) {
       s->app.player_pos_ms = s->late_seek_ms;
       s->app.player_seek = true;

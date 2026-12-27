@@ -209,6 +209,63 @@ static void play_and_check(Tour *t) {
          "Back stops the transcode");
 }
 
+/* An artist, an album, and a song that plays on behind Home. */
+static void music(Tour *t) {
+  MpxConsoleAppState *s = app();
+  uint16_t at = 0u;
+  while (at < s->app.library_count &&
+         s->app.libraries[at].type != MPX_ITEM_ARTIST)
+    ++at;
+  if (at == s->app.library_count)
+    return;
+  if (!menu_to(t, MPX_SCREEN_LIBRARY, at)) {
+    (void)menu_to(t, MPX_SCREEN_LIBRARIES, 0u);
+    for (uint16_t i = 0u; i < at; ++i)
+      press(t, MPX_BTN_RIGHT);
+    press(t, MPX_BTN_ACCEPT);
+  }
+  press(t, MPX_BTN_R1);
+  settle(t);
+  shoot(t, "music-library");
+  press(t, MPX_BTN_ACCEPT);
+  settle(t);
+  press(t, MPX_BTN_DOWN);
+  shoot(t, "artist");
+  press(t, MPX_BTN_ACCEPT);
+  settle(t);
+  expect(t, s->app.screen == MPX_SCREEN_ALBUM && s->app.grid.list.total > 0u,
+         "an album lists its tracks");
+  press(t, MPX_BTN_DOWN);
+  if (t->options->play) {
+    const uint64_t heard = g_decoder.nonzero_pcm_samples;
+    press(t, MPX_BTN_ACCEPT);
+    for (int i = 0; i < 40; ++i)
+      frame(t, 0u, 50u);
+    settle(t);
+    shoot(t, "album");
+    (void)menu_to(t, MPX_SCREEN_HOME, 0u);
+    settle(t);
+    for (int i = 0; i < 40; ++i)
+      frame(t, 0u, 50u);
+    shoot(t, "home-music");
+    expect(t,
+           s->app.music_on && s->app.screen == MPX_SCREEN_HOME &&
+               g_decoder.nonzero_pcm_samples > heard + 96000u &&
+               t->player.ts.video_pes_count == 0u,
+           "a song is heard while Home is open, with no video in it");
+    for (int i = 0; i < 12 && !s->app.on_song; ++i)
+      press(t, MPX_BTN_DOWN);
+    press(t, MPX_BTN_ACCEPT);
+    settle(t);
+    shoot(t, "music");
+    for (uint32_t i = 0u; i < 60u && s->app.music_on; ++i)
+      press(t, MPX_BTN_R1);
+    frame(t, 0u, 50u);
+    expect(t, !s->app.music_on && s->playing_key[0] == '\0',
+           "it ends after the last track");
+  }
+}
+
 static void tour(Tour *t) {
   MpxConsoleAppState *s = app();
   settle(t);
@@ -267,6 +324,7 @@ static void tour(Tour *t) {
   if (t->options->play)
     play_and_check(t);
 
+  music(t);
   uint16_t shows = 0u;
   while (shows < s->app.library_count &&
          s->app.libraries[shows].type != MPX_ITEM_SHOW)

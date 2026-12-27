@@ -78,17 +78,19 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
       item->type == MPX_ITEM_MOVIE || item->type == MPX_ITEM_EPISODE;
   const bool titled = plays || item->type == MPX_ITEM_SHOW ||
                       item->type == MPX_ITEM_SEASON;
+  const bool music = item->kind == MPX_MEDIA_MUSIC;
+  const bool song = item->type == MPX_ITEM_TRACK;
   /* A page has buttons for the most common of these. */
   const bool page = app->panel_on_page;
-  if (titled && !page)
+  if ((titled || music) && item->type != MPX_ITEM_COLLECTION && !page)
     add(rows, n, (Row){.label = mpx_item_started(item) ? "Resume" : "Play",
                        .icon = MPX_ICON_PLAY,
                        .action = ROW_PLAY});
-  if (!page)
+  if (!page && !song)
     add(rows, n, (Row){.label = "Details",
                        .icon = MPX_ICON_INFO,
                        .action = ROW_DETAILS});
-  if (plays && mpx_item_started(item))
+  if ((plays || song) && mpx_item_started(item))
     add(rows, n, (Row){.label = "Start Over",
                        .icon = MPX_ICON_AGAIN,
                        .action = ROW_RESTART});
@@ -101,7 +103,7 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
     add(rows, n, (Row){.label = "Watch Together",
                        .icon = MPX_ICON_PEOPLE,
                        .action = ROW_ROOM});
-  if (plays && !app->is_demo_mode)
+  if ((plays || song || item->type == MPX_ITEM_ALBUM) && !app->is_demo_mode)
     add(rows, n, (Row){.label = "Add to Playlist",
                        .icon = MPX_ICON_LIBRARY,
                        .action = ROW_OPEN,
@@ -128,6 +130,14 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
                          .action = ROW_HISTORY,
                          .arg = MPX_HISTORY_REMOVE});
   }
+  if (song && item->parent_key[0] != '\0')
+    add(rows, n, (Row){.label = "Go to Album",
+                       .icon = MPX_ICON_LIBRARY,
+                       .action = ROW_SEASON});
+  if ((song || item->type == MPX_ITEM_ALBUM) && item->show_key[0] != '\0')
+    add(rows, n, (Row){.label = "Go to Artist",
+                       .icon = MPX_ICON_PERSON,
+                       .action = ROW_SHOW});
   if (item->type == MPX_ITEM_EPISODE && item->show_key[0] != '\0')
     add(rows, n, (Row){.label = "Go to Show",
                        .icon = MPX_ICON_SCREEN,
@@ -136,7 +146,7 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
     add(rows, n, (Row){.label = "Go to Season",
                        .icon = MPX_ICON_LIBRARY,
                        .action = ROW_SEASON});
-  if (plays && !app->is_demo_mode)
+  if ((plays || song) && !app->is_demo_mode)
     add(rows, n, (Row){.label = "Get Info",
                        .icon = MPX_ICON_INFO,
                        .action = ROW_OPEN,
@@ -196,7 +206,10 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                 .action = ROW_PIN});
     break;
   case MPX_PANEL_SORT:
-    for (uint32_t i = 0u; i < 4u; ++i)
+    /* Artists have no year, and few have a rating. */
+    for (uint32_t i = 0u;
+         i < (app->libraries[app->library].type == MPX_ITEM_ARTIST ? 2u : 4u);
+         ++i)
       /* Chosen again, the one in use turns around. */
       add(rows, &n, (Row){.label = sort_labels[i],
                           .value = app->sort == i
@@ -385,7 +398,18 @@ static void open_related(MpxApp *app, bool season) {
   mpx_copy_text(item.show_key, sizeof(item.show_key), from.show_key);
   mpx_copy_text(item.show_title, sizeof(item.show_title), from.show_title);
   mpx_copy_text(item.art, sizeof(item.art), from.art);
-  if (season)
+  if (from.kind == MPX_MEDIA_MUSIC) {
+    /* The song's own row names both of them, and its cover is the album's. */
+    item.type = season ? MPX_ITEM_ALBUM : MPX_ITEM_ARTIST;
+    item.kind = MPX_MEDIA_MUSIC;
+    if (season)
+      memcpy(item.thumb, from.thumb, sizeof(item.thumb));
+    else
+      item.show_title[0] = item.show_key[0] = '\0';
+  }
+  if (item.type == MPX_ITEM_ALBUM)
+    mpx_copy_text(item.title, sizeof(item.title), from.subtitle);
+  else if (season)
     snprintf(item.title, sizeof(item.title), "Season %" PRIu32, from.season);
   else
     mpx_copy_text(item.title, sizeof(item.title), from.show_title);
@@ -439,6 +463,12 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
   }
   case ROW_RESTART: {
     const MpxCatalogItem item = app->panel_item;
+    if (item.type == MPX_ITEM_TRACK) {
+      app->panel_depth = 0u;
+      mpx_nav_act(app, &item, MPX_ACTION_PLAY);
+      app->player_pos_ms = 0u;
+      return;
+    }
     mpx_app_play(app, &item, 0u);
     return;
   }

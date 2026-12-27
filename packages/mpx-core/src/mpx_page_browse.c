@@ -152,7 +152,10 @@ void mpx_page_library_step(MpxApp *app, int by) {
 static void scroll_grid(MpxApp *app) {
   MpxList *list = &app->grid.list;
   /* The focused row is always the whole one, and more shows under it. */
-  const int32_t to = (int32_t)list->focus / mpx_nav_grid_columns(app);
+  int32_t to = (int32_t)list->focus / mpx_nav_grid_columns(app);
+  /* A song has some before it on the page. */
+  if (list->shape == MPX_SHAPE_ROW)
+    to = to > 6 ? to - 6 : 0;
   if (to == list->scroll_to)
     return;
   list->scroll_from = list->scroll_to;
@@ -210,8 +213,9 @@ static bool tick_grid(MpxApp *app, uint32_t pressed) {
     return true;
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
-    if (item != NULL && list->shape == MPX_SHAPE_POSTER &&
-        item->type != MPX_ITEM_COLLECTION && item->type != MPX_ITEM_PLAYLIST)
+    if (item != NULL && list->shape != MPX_SHAPE_CARD &&
+        item->type != MPX_ITEM_COLLECTION &&
+        (item->type != MPX_ITEM_PLAYLIST || item->kind == MPX_MEDIA_MUSIC))
       mpx_nav_act(app, item, MPX_ACTION_PLAY);
     return true;
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
@@ -447,7 +451,7 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
   const int16_t letters =
       has_letters(app) ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift) : 0;
   const int16_t room = (int16_t)(ui->w - letters);
-  const bool poster = list->shape == MPX_SHAPE_POSTER;
+  const bool poster = list->shape != MPX_SHAPE_CARD;
   Grid grid = {.size = mpx_ui_tile_size(ui, list->shape),
                .columns = (int16_t)mpx_nav_grid_columns(app),
                .gap = ui->gap,
@@ -481,9 +485,12 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
         (int16_t)((room - (grid.columns - 1) * grid.gap) / grid.columns);
     if (grid.size.w > wide)
       grid.size.w = wide;
-    grid.size.h = (int16_t)((grid.size.w * (int32_t)MPX_TILE_POSTER_ASPECT_H /
-                             (int32_t)MPX_TILE_POSTER_ASPECT_W) &
-                            ~1);
+    grid.size.h =
+        list->shape == MPX_SHAPE_ALBUM
+            ? (int16_t)(grid.size.w & ~1)
+            : (int16_t)((grid.size.w * (int32_t)MPX_TILE_POSTER_ASPECT_H /
+                         (int32_t)MPX_TILE_POSTER_ASPECT_W) &
+                        ~1);
     grid.gap =
         (int16_t)((room - grid.columns * grid.size.w) / (grid.columns - 1));
   }

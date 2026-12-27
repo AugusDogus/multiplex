@@ -351,7 +351,17 @@ static uint16_t shows(void) {
 }
 
 static void open_grid(uint16_t library) {
-  go(MPX_MENU_LIBRARY, library);
+  bool pinned = app()->libraries[library].pinned, any = false;
+  for (size_t i = 0u; i < app()->library_count; ++i)
+    any = any || app()->libraries[i].pinned;
+  if (pinned || !any) {
+    go(MPX_MENU_LIBRARY, library);
+  } else {
+    go(MPX_MENU_ALL, 0u);
+    while (app()->grid.list.focus < library)
+      press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+  }
   press(MPX_BTN_R1);
   CHECK(until(grid_ready) < PATIENCE_MS, "the library lists");
   while (app()->row < 2u)
@@ -573,6 +583,9 @@ static void journey_playlists(void) {
   eventually(finds_collection, "a search finds a collection");
   while (app()->row == 0u)
     press(MPX_BTN_RIGHT);
+  /* It finds music as well, above it. */
+  while (strcmp(app()->shelves[app()->row - 1u].list.heading, "Collections"))
+    press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
   eventually(lists_collection, "which opens");
 }
@@ -759,6 +772,171 @@ static void journey_trouble(void) {
   eventually(tells_info, "Media Info");
   press(MPX_BTN_BACK);
   prompt(MPX_BTN_BACK, on_title, "Back closes them");
+}
+
+static bool song_plays(void) {
+  return app()->music_on && g_player.state == MPX_PLAYER_PLAYING &&
+         g_player.position_ms > g_mark_ms && !app()->player_waiting;
+}
+static bool plays_it(const char *title) {
+  return !strcmp(app()->playing.title, title) && song_plays();
+}
+static bool plays_first(void) { return plays_it("Third Harmonic"); }
+static bool plays_second(void) { return plays_it("Slow Envelope"); }
+static bool plays_third(void) { return plays_it("Carrier Wave"); }
+static bool on_album(void) {
+  return app()->screen == MPX_SCREEN_ALBUM &&
+         app()->grid.list.load == MPX_LOAD_READY && says("Third Harmonic");
+}
+static bool album_ready(void) {
+  return app()->screen == MPX_SCREEN_ALBUM &&
+         app()->grid.list.load == MPX_LOAD_READY;
+}
+static bool on_home(void) {
+  return app()->screen == MPX_SCREEN_HOME && !app()->menu_open;
+}
+static bool in_large(void) { return app()->screen == MPX_SCREEN_MUSIC; }
+static bool silent(void) { return !app()->music_on; }
+static bool song_stopped(void) {
+  return app()->player_failed != MPX_FAILURE_NONE && says("The music stopped");
+}
+static bool closed(void) { return state()->playing_key[0] == '\0'; }
+
+static void journey_music(void) {
+  puts("Music, while going on browsing");
+  sign_in();
+  uint16_t library = 0u;
+  while (app()->libraries[library].type != MPX_ITEM_ARTIST)
+    ++library;
+  open_grid(library);
+  prompt(MPX_BTN_ACCEPT, on_detail, "an artist opens");
+  eventually(detail_ready, "with the albums");
+  while (app()->row == 0u)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(on_album, "an album lists its tracks");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 300u;
+  eventually(plays_first, "a track plays");
+  CHECK(on_album() && g_player.ts.audio_pes_count > 0u &&
+            g_player.ts.video_pes_count == 0u && g_player.ts.video_bytes == 0u,
+        "on its page, and nothing but sound arrives");
+  eventually(plays_second, "the next one follows by itself");
+  go(MPX_MENU_HOME, 0u);
+  g_mark_ms = g_player.position_ms + 700u;
+  slow();
+  for (int i = 0; i < 6; ++i)
+    press(i % 2 ? MPX_BTN_UP : MPX_BTN_DOWN);
+  eventually(plays_second, "it plays on while Home is browsed, slow server");
+  no_freeze("while it plays");
+  server("{\"delayMs\":0}");
+  prompt(MPX_BTN_PLAY_PAUSE, paused_now, "Play/Pause belongs to the music");
+  const uint64_t at = g_player.position_ms;
+  run_ms(800);
+  CHECK(g_player.position_ms < at + 100u, "it stays where it is");
+  CHECK(on_home(), "and the page as well");
+  press(MPX_BTN_PLAY_PAUSE);
+  g_mark_ms = at + 300u;
+  eventually(plays_second, "and goes on");
+  for (int i = 0; i < 20 && !app()->on_song; ++i)
+    press(MPX_BTN_DOWN);
+  CHECK(app()->on_song, "Down leads to the bar in the end");
+  press(MPX_BTN_UP);
+  CHECK(!app()->on_song && on_home(), "Up leaves it");
+  press(MPX_BTN_DOWN);
+  prompt(MPX_BTN_ACCEPT, in_large, "the bar opens the song that plays");
+  g_mark_ms = 300u;
+  press(MPX_BTN_R1);
+  eventually(plays_third, "R1 goes on to the next");
+  server("{\"broken\":true}");
+  eventually(song_stopped, "a track that breaks off says so");
+  server("{\"broken\":false}");
+  press(MPX_BTN_ACCEPT);
+  eventually(plays_third, "Play goes on with it");
+  prompt(MPX_BTN_BACK, on_home, "Back leaves it playing");
+  CHECK(app()->music_on, "the music is still there");
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a film");
+  press(MPX_BTN_ACCEPT);
+  eventually(playing, "plays in place of the music");
+  CHECK(silent() && g_player.ts.video_pes_count > 0u, "which has ended");
+  while (in_player())
+    press(MPX_BTN_BACK);
+  open_grid(library);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "the artist again");
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 100u;
+  eventually(plays_first, "Play starts with the first track");
+  prompt(MPX_BTN_BACK, on_grid, "back to the library");
+  go(MPX_MENU_SONG, 0u);
+  CHECK(in_large(), "the menu leads to it as well");
+  for (int i = 0; i < 4; ++i)
+    press(MPX_BTN_R1);
+  eventually(silent, "past the last track it ends");
+  eventually(closed, "and is closed");
+  CHECK(on_grid(), "back where it was opened from");
+}
+
+static bool plays_book(void) { return plays_it("Low Water"); }
+static bool too_long(void) {
+  return app()->player_failed == MPX_FAILURE_LENGTH && says("This track is longer");
+}
+
+static void journey_book(void) {
+  puts("A spoken book, in tracks of 90 minutes and of 31 hours");
+  sign_in();
+  server("{\"place\":3000000}");
+  uint16_t library = 0u;
+  while (app()->libraries[library].type != MPX_ITEM_ARTIST)
+    ++library;
+  open_grid(library);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "who reads it");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(album_ready, "the book");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 3001000u;
+  eventually(plays_book, "it goes on where it was left, 50 minutes in");
+  CHECK(g_player.position_ms < 3010000u, "at %u",
+        (unsigned)g_player.position_ms);
+  /* 64 parts are listed at a time, and there are 5400. */
+  g_mark_ms = g_player.position_ms + 3000u;
+  eventually(plays_book, "and on");
+  const uint64_t left = g_player.position_ms;
+  while (!app()->on_song)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  CHECK(says("1:30:00"), "with its length in hours");
+  press(MPX_BTN_BACK);
+  while (app()->on_song || app()->grid.list.focus > 0u)
+    press(MPX_BTN_UP);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(too_long, "one that is too long says so");
+  run_ms(300);
+  CHECK(closed() && app()->screen == MPX_SCREEN_ALBUM, "and nothing is asked for");
+  press(MPX_BTN_UP);
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = left;
+  eventually(plays_book, "back to the first, where it was just left");
+  while (!in_large()) {
+    press(MPX_BTN_DOWN);
+    if (app()->on_song)
+      press(MPX_BTN_ACCEPT);
+  }
+  press(MPX_BTN_L1);
+  run_ms(1500);
+  CHECK(g_player.position_ms < 5000u, "Previous leads to its beginning: %u",
+        (unsigned)g_player.position_ms);
+  g_mark_ms = g_player.position_ms + 1000u;
+  eventually(plays_book, "which plays, too");
+  CHECK(g_player.position_ms < 10000u, "from there");
 }
 
 /* What has focus, for comparing before and after. */
@@ -1227,6 +1405,8 @@ int main(int argc, char **argv) {
                   {"play", journey_play},
                   {"episodes", journey_episodes},
                   {"trouble", journey_trouble},
+                  {"music", journey_music},
+                  {"book", journey_book},
                   {"back", journey_back},
                   {"search", journey_search},
                   {"letters", journey_letters},

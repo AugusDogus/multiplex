@@ -57,7 +57,7 @@ ICONS = [
     "bookmark_on", "more", "pause", "subtitles", "settings", "cross", "circle",
     "square", "triangle", "delete", "space", "lock", "grid", "server", "leave",
     "invite", "check_on", "sort", "left", "right", "up", "down", "film", "screen",
-    "info", "again", "text", "missing",
+    "info", "again", "text", "music", "next", "previous", "playing", "missing",
 ]
 ICON_BASE = 0xE000
 
@@ -260,6 +260,17 @@ def draw_icon(name: str, px: int) -> Image.Image:
         line(4, 6, 20, 6)
         line(4, 12, 20, 12)
         line(4, 18, 13, 18)
+    elif name == "music":
+        line(9.5, 17.5, 9.5, 5.5, 20, 3.5, 20, 15.5)
+        for x, y in ((6.8, 17.8), (17.3, 15.8)):
+            d.ellipse([(x - 3.6) * k, (y - 2.9) * k, (x + 3.6) * k, (y + 2.9) * k], fill=255)
+    elif name in ("next", "previous"):
+        across = (lambda x: x) if name == "next" else (lambda x: 24 - x)
+        d.polygon([(across(5) * k, 4.5 * k), (across(5) * k, 19.5 * k), (across(16.5) * k, 12 * k)], fill=255)
+        line(across(18.5), 5.5, across(18.5), 18.5)
+    elif name == "playing":
+        for x, top in ((4.5, 12), (9.5, 5), (14.5, 9), (19.5, 14)):
+            line(x, top, x, 19)
     elif name == "missing":
         box(7, 5, 17, 19, 1)
     else:

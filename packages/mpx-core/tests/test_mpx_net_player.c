@@ -917,6 +917,63 @@ static MpxStatus transcode_request(void *ctx, const char *method,
   return MPX_OK;
 }
 
+typedef struct MusicServer {
+  unsigned decisions, starts, stops;
+} MusicServer;
+
+static MpxStatus music_request(void *ctx, const char *method, const char *url,
+                               const char *headers, const uint8_t *body,
+                               size_t len, uint8_t *buf, size_t cap,
+                               MpxHttpResponse *resp) {
+  MusicServer *server = ctx;
+  assert(!strcmp(method, "GET") && !body && !len);
+  resp->status_code = 200;
+  if (strstr(url, "/transcode/")) {
+    assert(!strncmp(url, "https://pms/music/:/transcode/universal/", 40));
+    if (strstr(url, "/stop?")) {
+      assert(!strcmp(strchr(url, '?'), "?session=console"));
+      server->stops++;
+      return MPX_OK;
+    }
+    /* AAC in a transport stream, which is what every decoder here takes. */
+    assert(strstr(headers, "type=musicProfile") &&
+           strstr(headers, "container=mpegts&audioCodec=aac") &&
+           !strstr(headers, "videoProfile"));
+    assert(strstr(url, "path=%2Flibrary%2Fmetadata%2F403&") &&
+           strstr(url, "directStreamAudio=0") && !strstr(url, "video"));
+    if (strstr(url, "/decision?")) {
+      server->decisions++;
+      return MPX_OK;
+    }
+    server->starts++;
+    const char playlist[] = "#EXTM3U\n#EXTINF:2,\n/clip.ts\n#EXT-X-ENDLIST\n";
+    memcpy(buf, playlist, strlen(playlist));
+    resp->body_len = strlen(playlist);
+    return MPX_OK;
+  }
+  assert(cap >= clip_len);
+  memcpy(buf, clip, clip_len);
+  resp->body_len = clip_len;
+  return MPX_OK;
+}
+
+static void test_music_transcode(void) {
+  MusicServer server = {0};
+  MpxNetHal net = {.ctx = &server, .http_request = music_request};
+  static MpxMediaPlayer player;
+  static MpxPlayerBuffer work;
+  MpxMediaHal media;
+  char url[MPX_HLS_URI_MAX];
+  OK(mpx_player_init(&player, net, NULL, work.net_buf, sizeof(work.net_buf),
+                     &media));
+  OK(mpx_hls_build_music_url("https://pms/", "/library/metadata/403", "console",
+                             "token", 256u, url, sizeof(url)));
+  OK(media.open_stream(&player, MPX_MEDIA_MUSIC, url, 0));
+  assert(server.decisions == 1 && server.starts == 1);
+  OK(media.close(&player));
+  assert(server.stops == 1);
+}
+
 static void test_two_pending_stops(void) {
   StopOrigins origins = {
       .status = {503, 503},
@@ -2694,6 +2751,7 @@ int main(int argc, char **argv) {
   test_pending_stop_and_catchup();
   test_kept_connection();
   test_one_scrobble();
+  test_music_transcode();
   test_two_pending_stops();
   test_real_resume();
   test_dropped_transcode();

@@ -45,6 +45,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_draw_ui.c"
   "${MPX_CORE}/src/mpx_page_browse.c"
   "${MPX_CORE}/src/mpx_page_item.c"
+  "${MPX_CORE}/src/mpx_page_music.c"
   "${MPX_CORE}/src/mpx_page_search.c"
   "${MPX_CORE}/src/mpx_hangul.c"
   "${MPX_CORE}/src/mpx_page_guide.c"

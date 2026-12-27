@@ -151,14 +151,15 @@ typedef enum MpxMenuKind {
   MPX_MENU_HOME,
   MPX_MENU_LIBRARY,
   MPX_MENU_LIVE,
-  MPX_MENU_ALL
+  MPX_MENU_ALL,
+  MPX_MENU_SONG /* What plays. */
 } MpxMenuKind;
 typedef struct MpxMenuRow {
   MpxMenuKind kind;
   uint16_t library;
   const char *label, *icon;
 } MpxMenuRow;
-enum { MPX_MENU_ROWS = MPX_APP_LIBRARIES + 5 };
+enum { MPX_MENU_ROWS = MPX_APP_LIBRARIES + 6 };
 size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]);
 size_t mpx_nav_menu_here(const MpxApp *app);
 void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed);
@@ -225,6 +226,13 @@ size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
 const char *mpx_nav_action_label(const MpxApp *app, const MpxCatalogItem *item,
                                  MpxItemAction action);
 void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item, MpxItemAction action);
+/* The focused action says what it does; the rest are icons. Returns the x
+ * after the last one. */
+int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
+                       bool focused);
+/* Moves along the actions. False when Left leaves them. */
+bool mpx_nav_move_actions(MpxApp *app, const MpxCatalogItem *item,
+                          uint32_t pressed);
 bool mpx_item_started(const MpxCatalogItem *item);
 
 /* Touch. follow tracks the finger; take turns what it did into focus and the
@@ -232,12 +240,31 @@ bool mpx_item_started(const MpxCatalogItem *item);
 void mpx_touch_follow(MpxApp *app, const MpxInputState *input, uint64_t now_ms);
 uint32_t mpx_touch_take(MpxApp *app, bool only_back);
 
+/* Music */
+void mpx_music_tick(MpxApp *app);
+/* Plays an artist, an album or a playlist of songs. */
+void mpx_music_play(MpxApp *app, const MpxCatalogItem *item);
+void mpx_music_stop(MpxApp *app);
+void mpx_music_failed(MpxApp *app, MpxPlayerFailure why);
+/* The page of the song that plays. */
+void mpx_music_open(MpxApp *app);
+/* Whether Play/Pause is for the music, which it is wherever the viewer goes,
+ * except on a keyboard, where it types a space. */
+bool mpx_music_has_button(const MpxApp *app);
+/* Whether the page has the bar, which is drawn at the end of the hint line. */
+bool mpx_music_barred(const MpxApp *app);
+void mpx_ui_song(MpxUi *ui);
+
 /* ---- Pages -------------------------------------------------------------- */
 
 typedef void (*MpxPageTick)(MpxApp *app, uint32_t pressed);
 typedef void (*MpxPageRender)(MpxUi *ui);
 
 void mpx_page_home_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_album_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_album_render(MpxUi *ui);
+void mpx_page_music_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_music_render(MpxUi *ui);
 void mpx_page_home_render(MpxUi *ui);
 void mpx_page_library_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_library_render(MpxUi *ui);

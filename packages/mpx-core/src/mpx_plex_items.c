@@ -58,6 +58,9 @@ static MpxItemType type_of(const char *name) {
                {"show", MPX_ITEM_SHOW},
                {"season", MPX_ITEM_SEASON},
                {"episode", MPX_ITEM_EPISODE},
+               {"artist", MPX_ITEM_ARTIST},
+               {"album", MPX_ITEM_ALBUM},
+               {"track", MPX_ITEM_TRACK},
                {"collection", MPX_ITEM_COLLECTION},
                {"playlist", MPX_ITEM_PLAYLIST},
                {"genre", MPX_ITEM_CATEGORY}};
@@ -65,6 +68,44 @@ static MpxItemType type_of(const char *name) {
     if (!strcmp(name, types[i].name))
       return types[i].type;
   return MPX_ITEM_UNKNOWN;
+}
+
+static bool is_music(MpxItemType type) {
+  return type == MPX_ITEM_ARTIST || type == MPX_ITEM_ALBUM ||
+         type == MPX_ITEM_TRACK;
+}
+
+/* Who it is by, what it is on and how much there is of it. */
+static void music_facts(bool xml, MpxStrSlice obj, MpxCatalogItem *item) {
+  char year[12] = "", count[24] = "", length[24] = "";
+  const bool track = item->type == MPX_ITEM_TRACK;
+  read_words(xml, obj, track ? "grandparentTitle" : "parentTitle",
+             item->show_title, sizeof(item->show_title));
+  if (track)
+    read_words(xml, obj, "parentTitle", item->subtitle, sizeof(item->subtitle));
+  else
+    memcpy(item->subtitle, item->show_title, sizeof(item->subtitle));
+  if (!item->thumb[0] && !path_text(xml, obj, "parentThumb", item->thumb))
+    (void)path_text(xml, obj, "grandparentThumb", item->thumb);
+  memcpy(item->poster, item->thumb, sizeof(item->poster));
+  const uint32_t y = number(xml, obj, "year"), n = item->leaf_count;
+  if (y && y <= 9999 && !track)
+    snprintf(year, sizeof(year), "%" PRIu32, y);
+  if (n && item->type == MPX_ITEM_ALBUM)
+    snprintf(count, sizeof(count), "%" PRIu32 " track%s", n, n == 1 ? "" : "s");
+  if (track && item->duration_ms)
+    (void)mpx_format_clock(item->duration_ms, length, sizeof(length));
+  mpx_join_text(item->metadata, sizeof(item->metadata), item->show_title);
+  if (track)
+    mpx_join_text(item->metadata, sizeof(item->metadata), item->subtitle);
+  mpx_join_text(item->metadata, sizeof(item->metadata), year);
+  mpx_join_text(item->metadata, sizeof(item->metadata), count);
+  mpx_join_text(item->metadata, sizeof(item->metadata), length);
+  item->episode = track ? number(xml, obj, "index") : 0;
+  item->season = 0;
+  item->watched = false; /* Plays are counted, and nobody marks them. */
+  if (item->duration_ms < MPX_APP_LONG_TRACK_MS)
+    item->view_offset_ms = item->progress_pct = 0;
 }
 
 MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
@@ -96,12 +137,22 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   item.kind = item.type == MPX_ITEM_SHOW || item.type == MPX_ITEM_SEASON ||
                       episode
                   ? MPX_MEDIA_TV
-                  : MPX_MEDIA_MOVIE;
+              : is_music(item.type) ? MPX_MEDIA_MUSIC
+                                    : MPX_MEDIA_MOVIE;
+  char holds[16];
+  read_text(xml, obj,
+            item.type == MPX_ITEM_PLAYLIST ? "playlistType" : "subtype", holds,
+            sizeof(holds));
+  if ((item.type == MPX_ITEM_PLAYLIST && !strcmp(holds, "audio")) ||
+      (item.type == MPX_ITEM_COLLECTION && is_music(type_of(holds))))
+    item.kind = MPX_MEDIA_MUSIC;
   read_words(xml, obj, "summary", item.summary, sizeof(item.summary));
   (void)mpx_px_catalog_id(xml, obj, "parentRatingKey", item.parent_key,
                           sizeof(item.parent_key));
   (void)mpx_px_catalog_id(xml, obj,
-                          episode ? "grandparentRatingKey" : "parentRatingKey",
+                          episode || item.type == MPX_ITEM_TRACK
+                              ? "grandparentRatingKey"
+                              : "parentRatingKey",
                           item.show_key, sizeof(item.show_key));
   if (episode)
     read_words(xml, obj, "grandparentTitle", item.show_title,
@@ -178,6 +229,11 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
     break;
   }
   case MPX_ITEM_CATEGORY:
+    break;
+  case MPX_ITEM_ARTIST:
+  case MPX_ITEM_ALBUM:
+  case MPX_ITEM_TRACK:
+    music_facts(xml, obj, &item);
     break;
   default:
     mpx_join_text(under, under_cap, code[0] ? code : year);
@@ -379,10 +435,13 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     char type[16];
     read_text(arr.xml, obj, "type", type, sizeof(type));
     MpxLibrary lib = {.type = type_of(type)};
-    /* Music and photos have no console player, so they are not offered. */
-    if (lib.type != MPX_ITEM_MOVIE && lib.type != MPX_ITEM_SHOW)
+    /* Photos have no page here, so they are not offered. */
+    if (lib.type != MPX_ITEM_MOVIE && lib.type != MPX_ITEM_SHOW &&
+        lib.type != MPX_ITEM_ARTIST)
       continue;
-    lib.kind = lib.type == MPX_ITEM_SHOW ? MPX_MEDIA_TV : MPX_MEDIA_MOVIE;
+    lib.kind = lib.type == MPX_ITEM_SHOW     ? MPX_MEDIA_TV
+               : lib.type == MPX_ITEM_ARTIST ? MPX_MEDIA_MUSIC
+                                             : MPX_MEDIA_MOVIE;
     if (mpx_px_catalog_id(arr.xml, obj, "key", lib.key, sizeof(lib.key)) !=
         MPX_OK)
       continue;
@@ -449,13 +508,14 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
     char type[16], id[64];
     read_text(arr.xml, obj, "type", type, sizeof(type));
     read_text(arr.xml, obj, "hubIdentifier", id, sizeof(id));
-    /* "mixed" hubs hold movies and shows. Music and photo hubs do not. */
+    /* "mixed" hubs hold movies and shows. Photo hubs do not. */
     if (!number(arr.xml, obj, "size") ||
         (strcmp(type, "mixed") && type_of(type) == MPX_ITEM_UNKNOWN))
       continue;
     MpxPlexHub hub = {.resumes = strstr(id, "continue") != NULL ||
                                  strstr(id, "inprogress") != NULL ||
-                                 strstr(id, "ondeck") != NULL};
+                                 strstr(id, "ondeck") != NULL,
+                      .music = is_music(type_of(type))};
     char key[sizeof(hub.key) + 1];
     read_text(arr.xml, obj, "key", key, sizeof(key));
     read_text(arr.xml, obj, "title", hub.title, sizeof(hub.title));
@@ -491,7 +551,7 @@ MpxStatus mpx_plex_load_letters(MpxPlexClient *c, const char *section,
   *out_count = 0;
   char path[128];
   snprintf(path, sizeof(path), "/library/sections/%.16s/firstCharacter?type=%d",
-           section, type == MPX_ITEM_SHOW ? 2 : 1);
+           section, (int)mpx_item_type_number(type));
   CatalogCollection arr;
   MpxStatus st = mpx_px_collection(c, path, "Directory", &arr, NULL);
   if (st != MPX_OK)
@@ -882,12 +942,15 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
   if (st != MPX_OK)
     return st;
   static const struct {
-    const char *type, *heading;
+    const char *type, *heading; /* None goes on with the row before. */
     MpxTileShape shape;
     MpxItemType item;
   } groups[] = {{"movie", "Movies", MPX_SHAPE_POSTER, MPX_ITEM_MOVIE},
                 {"show", "Shows", MPX_SHAPE_POSTER, MPX_ITEM_SHOW},
                 {"episode", "Episodes", MPX_SHAPE_STILL, MPX_ITEM_EPISODE},
+                {"artist", "Music", MPX_SHAPE_ALBUM, MPX_ITEM_ARTIST},
+                {"album", NULL, MPX_SHAPE_ALBUM, MPX_ITEM_ALBUM},
+                {"track", NULL, MPX_SHAPE_ALBUM, MPX_ITEM_TRACK},
                 {"actor", "People", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON},
                 {"director", "Directors", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON},
                 {"collection", "Collections", MPX_SHAPE_POSTER,
@@ -905,23 +968,29 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
       if (strcmp(type, groups[g].type) ||
           (!people && mpx_json_find_value(hub, "Metadata", &rows) != MPX_OK))
         continue;
-      MpxShelf *shelf = &app->shelves[used];
-      mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
-                    MPX_APP_SHELF_PAGE, groups[g].shape, groups[g].heading);
+      const bool more = groups[g].heading == NULL && used > 0 &&
+                        app->shelves[used - 1].list.shape == groups[g].shape;
+      MpxShelf *shelf = &app->shelves[more ? used - 1 : used];
+      const size_t had = more ? shelf->list.total : 0;
+      if (!more)
+        mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                      MPX_APP_SHELF_PAGE, groups[g].shape,
+                      groups[g].heading != NULL ? groups[g].heading : "Music");
       size_t count = 0;
       if (people)
         count = read_people(hub, shelf);
       else
         st = read_rows((CatalogCollection){.cursor = rows, .first = true},
-                       groups[g].item, false, shelf->items, MPX_APP_SHELF_ITEMS,
-                       &count);
+                       groups[g].item, false, shelf->items + had,
+                       MPX_APP_SHELF_ITEMS - had, &count);
       if (st != MPX_OK)
         return st;
+      count += had;
       for (size_t i = 0; i < count; ++i)
         shelf->items[i].slot = (uint32_t)i + 1;
       shelf->list.total = (uint32_t)count;
       shelf->list.load = MPX_LOAD_READY;
-      used += count > 0;
+      used += count > 0 && !more;
       break;
     }
   }

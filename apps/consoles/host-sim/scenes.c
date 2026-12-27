@@ -406,6 +406,95 @@ static void player_failed_room(MpxApp *app) {
   app->player_failed = MPX_FAILURE_PICTURE;
 }
 
+/* Songs in the grid of the page, from an album or a playlist. */
+static void songs(MpxApp *app, MpxItemType of) {
+  static const char *const names[] = {
+      "Third Harmonic", "Slow Envelope", "Carrier Wave", "Square One",
+      "The Long Way Down to the Bottom of a Very Quiet Sea", "Sidechain",
+      "Low Pass", "High Shelf", "Noise Floor", "Ring", "Tape Delay",
+      "One More Take"};
+  app->is_demo_mode = false;
+  app->item = (MpxCatalogItem){.type = of,
+                               .kind = MPX_MEDIA_MUSIC,
+                               .rating_key = "402",
+                               .show_key = "401",
+                               .title = "Signals",
+                               .show_title = "The Oscillators",
+                               .metadata = "The Oscillators \xC2\xB7 2024 \xC2\xB7 12 tracks",
+                               .thumb = "#103"};
+  MpxList *list = &app->grid.list;
+  mpx_list_init(list, app->grid.items, MPX_APP_GRID_ITEMS, MPX_APP_GRID_PAGE,
+                MPX_SHAPE_ROW, "Signals");
+  for (uint32_t i = 0u; i < 12u; ++i) {
+    MpxCatalogItem song = {.type = MPX_ITEM_TRACK,
+                           .kind = MPX_MEDIA_MUSIC,
+                           .episode = i + 1u,
+                           .duration_ms = 151000u + i * 23000u,
+                           .show_title = "The Oscillators",
+                           .subtitle = "Signals",
+                           .thumb = "#103"};
+    snprintf(song.rating_key, sizeof(song.rating_key), "s%u", (unsigned)i);
+    snprintf(song.title, sizeof(song.title), "%s", names[i]);
+    mpx_list_put(list, app->grid.items, i, &song);
+  }
+  list->total = 12u;
+  list->load = MPX_LOAD_READY;
+  app->screen = MPX_SCREEN_ALBUM;
+  app->row = 1u;
+  rest(app);
+}
+
+static void plays_song(MpxApp *app, uint32_t index) {
+  mpx_app_play_songs(app, &app->grid.list, app->grid.items, index);
+  app->player_waiting = false;
+  app->player_pos_ms = 62000u;
+}
+
+static void album(MpxApp *app) {
+  songs(app, MPX_ITEM_ALBUM);
+  plays_song(app, 1u);
+  app->grid.list.focus = 4u;
+}
+
+static void song_list(MpxApp *app) {
+  songs(app, MPX_ITEM_PLAYLIST);
+  app->item.show_key[0] = '\0';
+  strcpy(app->item.title, "Songs for a Long Drive");
+  strcpy(app->item.metadata, "12 items");
+  app->grid.list.focus = 9u;
+}
+
+static void music(MpxApp *app) {
+  songs(app, MPX_ITEM_ALBUM);
+  plays_song(app, 4u);
+  app->screen = MPX_SCREEN_MUSIC;
+  app->col = 1u;
+  rest(app);
+}
+
+static void music_long(MpxApp *app) {
+  music(app);
+  app->player_dur_ms = 8999000u;
+  app->player_pos_ms = 8052000u;
+}
+
+static void music_failed(MpxApp *app) {
+  music(app);
+  app->player_failed = MPX_FAILURE_SERVER;
+}
+
+static void music_bar(MpxApp *app) {
+  songs(app, MPX_ITEM_ALBUM);
+  plays_song(app, 2u);
+  app->screen = MPX_SCREEN_HOME;
+  rest(app);
+}
+
+static void music_bar_focus(MpxApp *app) {
+  music_bar(app);
+  app->on_song = true;
+}
+
 static void media_info(MpxApp *app) {
   static const MpxInfoRow rows[] = {
       {"", "Media"},
@@ -1154,6 +1243,13 @@ const Scene scenes[] = {
     {"player-episodes", player_episodes},
     {"player-chapters", player_chapters},
     {"player-up-next", player_up_next},
+    {"album", album},
+    {"song-list", song_list},
+    {"music", music},
+    {"music-long", music_long},
+    {"music-failed", music_failed},
+    {"music-bar", music_bar},
+    {"music-bar-focus", music_bar_focus},
     {"player-failed", player_failed},
     {"player-failed-live", player_failed_live},
     {"player-failed-room", player_failed_room},

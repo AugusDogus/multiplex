@@ -735,7 +735,8 @@ MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *c, MpxApp *app,
   if (!c || !app || !item)
     return MPX_ERR_INVALID_ARG;
   if (app->scrobble != MPX_SCROBBLE_PENDING || !item->duration_ms ||
-      (item->kind != MPX_MEDIA_MOVIE && item->kind != MPX_MEDIA_TV) ||
+      (item->kind != MPX_MEDIA_MOVIE && item->kind != MPX_MEDIA_TV &&
+       item->kind != MPX_MEDIA_MUSIC) ||
       app->player_pos_ms < item->duration_ms - item->duration_ms / 10u)
     return MPX_OK;
   MpxStatus st = mpx_plex_scrobble(c, item->rating_key);
@@ -751,9 +752,17 @@ MpxStatus mpx_plex_open_stream(MpxPlexClient *c, MpxMediaHal *media,
       mpx_px_unsafe_server(c->auth_base_url, c->server_base_url))
     return MPX_ERR_INVALID_ARG;
   char url[MPX_HLS_URI_MAX];
-  MpxStatus st = mpx_hls_build_plex_url(
-      c->server_base_url, stream->path, c->client_id, c->token, stream->kbps,
-      stream->w, stream->h, stream->burn_subtitles, url, sizeof(url));
+  /* What the smallest console has room for, and as good as it gets. */
+  enum { MUSIC_KBPS = 256 };
+  MpxStatus st =
+      stream->kind == MPX_MEDIA_MUSIC
+          ? mpx_hls_build_music_url(c->server_base_url, stream->path,
+                                    c->client_id, c->token, MUSIC_KBPS, url,
+                                    sizeof(url))
+          : mpx_hls_build_plex_url(c->server_base_url, stream->path,
+                                   c->client_id, c->token, stream->kbps,
+                                   stream->w, stream->h, stream->burn_subtitles,
+                                   url, sizeof(url));
   if (st != MPX_OK)
     return st;
   if (stream->start_ms) {

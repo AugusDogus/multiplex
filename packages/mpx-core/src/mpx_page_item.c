@@ -38,10 +38,8 @@ static bool action_busy(const MpxApp *app, MpxItemAction action) {
   }
 }
 
-/* The focused action says what it does; the rest are icons. Returns the x
- * after the last one. */
-static int16_t render_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
-                              bool focused) {
+int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
+                       bool focused) {
   MpxApp *app = ui->app;
   MpxItemAction actions[5];
   size_t n = mpx_nav_actions(app, item, actions);
@@ -71,9 +69,8 @@ static int16_t render_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
   return x;
 }
 
-/* Moves along the actions. False when Left leaves them. */
-static bool move_actions(MpxApp *app, const MpxCatalogItem *item,
-                         uint32_t pressed) {
+bool mpx_nav_move_actions(MpxApp *app, const MpxCatalogItem *item,
+                          uint32_t pressed) {
   MpxItemAction actions[5];
   size_t n = mpx_nav_actions(app, item, actions);
   if (n == 0u)
@@ -128,7 +125,7 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
     else if (app->row < app->shelf_count)
       mpx_nav_step_shelf(app, &app->row, 1);
   } else if (shelf == NULL) {
-    if (!move_actions(app, &app->item, pressed))
+    if (!mpx_nav_move_actions(app, &app->item, pressed))
       mpx_nav_open_menu(app);
   } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
     if (!mpx_nav_move_shelf(app, &shelf->list, pressed))
@@ -211,7 +208,7 @@ void mpx_page_item_render(MpxUi *ui) {
   mpx_ui_text(ui, (MpxRect){ui->x, credit_y, ui->copy_w, line}, credit,
               MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
   ui->row = 0;
-  int16_t x = render_actions(ui, item, y, app->row == 0u);
+  int16_t x = mpx_ui_actions(ui, item, y, app->row == 0u);
   render_tracks(ui, x, y);
   size_t shelf = app->row > 0u ? app->row - 1u : 0u;
   ui->row = (int16_t)(shelf + 1u);
@@ -290,7 +287,7 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
     else if ((pressed & MPX_BTN_ACCEPT) != 0u)
       app->row = SEASON_EPISODES;
   } else if (app->row == SEASON_ACTIONS) {
-    if (!move_actions(app, episode, pressed))
+    if (!mpx_nav_move_actions(app, episode, pressed))
       mpx_nav_open_menu(app);
   } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
     if (!mpx_nav_move_shelf(app, &episodes->list, pressed))
@@ -348,7 +345,7 @@ void mpx_page_season_render(MpxUi *ui) {
                             ~1);
       int16_t last = (int16_t)((ui->floor - ui->action) & ~1);
       ui->row = SEASON_ACTIONS;
-      (void)render_actions(ui, episode, y < last ? y : last,
+      (void)mpx_ui_actions(ui, episode, y < last ? y : last,
                            app->row == SEASON_ACTIONS);
     }
   }

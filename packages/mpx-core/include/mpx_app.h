@@ -31,6 +31,11 @@ enum {
   MPX_APP_CHAPTERS = 60,
   MPX_APP_FILTERS = 32,
   MPX_APP_VALUES = 48, /* As many of a filter's as are loaded at once. */
+  /* From here on a track is a book or a mix, and goes on where it was left. */
+  MPX_APP_LONG_TRACK_MS = 20 * 60 * 1000,
+  /* A server lists a track by the second. The player's buffer has room for the
+   * list of one this long. */
+  MPX_APP_LONGEST_TRACK_MS = 150 * 60 * 1000,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
@@ -43,7 +48,7 @@ enum {
   MPX_APP_GRID_ITEMS = 48,
   MPX_APP_GRID_PAGE = 12,
   MPX_APP_HOME_SHELVES = 10,
-  MPX_APP_PAGE_SHELVES = 6,
+  MPX_APP_PAGE_SHELVES = 7,
   MPX_APP_STACK_DEPTH = 8,
   MPX_APP_LETTERS = 96, /* Kana and first characters go past the alphabet. */
   MPX_APP_STREAMS = 24,
@@ -72,7 +77,9 @@ typedef enum MpxScreen {
   MPX_SCREEN_SEASON = 7,
   MPX_SCREEN_SEARCH = 8,
   MPX_SCREEN_GUIDE = 9,
-  MPX_SCREEN_LIBRARIES = 10
+  MPX_SCREEN_LIBRARIES = 10,
+  MPX_SCREEN_ALBUM = 11, /* An album or a playlist of songs. */
+  MPX_SCREEN_MUSIC = 12  /* The song that plays, large. */
 } MpxScreen;
 
 /* Which symbols the platform prints on its buttons. */
@@ -97,6 +104,8 @@ typedef enum MpxItemType {
   MPX_ITEM_SEASON,
   MPX_ITEM_EPISODE,
   MPX_ITEM_CHANNEL,
+  MPX_ITEM_ARTIST,
+  MPX_ITEM_ALBUM,
   MPX_ITEM_TRACK,
   MPX_ITEM_COLLECTION,
   MPX_ITEM_PLAYLIST,
@@ -109,6 +118,8 @@ typedef enum MpxTileShape {
   MPX_SHAPE_POSTER = 0,
   MPX_SHAPE_STILL,
   MPX_SHAPE_AVATAR,
+  MPX_SHAPE_ALBUM, /* A square cover. */
+  MPX_SHAPE_ROW,   /* A line of a list, for songs. */
   MPX_SHAPE_CARD /* A name on a surface, for categories and libraries. */
 } MpxTileShape;
 
@@ -207,7 +218,7 @@ enum {
 
 typedef struct MpxLibrary {
   char key[16], title[MPX_APP_NAME_MAX];
-  MpxItemType type; /* MOVIE or SHOW: what a grid of it lists. */
+  MpxItemType type; /* MOVIE, SHOW or ARTIST: what a grid of it lists. */
   MpxMediaKind kind;
   bool pinned;
   MpxCjkForm form; /* The language it is kept in, */
@@ -431,7 +442,8 @@ typedef enum MpxPlayerFailure {
   MPX_FAILURE_NONE = 0,
   MPX_FAILURE_LINK,   /* The server cannot be reached. */
   MPX_FAILURE_SERVER, /* It would not send the stream, */
-  MPX_FAILURE_PICTURE /* or sent one this console cannot play. */
+  MPX_FAILURE_PICTURE, /* or sent one this console cannot play. */
+  MPX_FAILURE_LENGTH   /* A track over MPX_APP_LONGEST_TRACK_MS. */
 } MpxPlayerFailure;
 
 typedef struct MpxArtSlot {
@@ -463,7 +475,8 @@ typedef enum MpxTouchKind {
   MPX_TOUCH_GUIDE,  /* A channel, and a time on it. */
   MPX_TOUCH_HUD,    /* A row of the player's controls. */
   MPX_TOUCH_PROMPT, /* A button of the card over a video. */
-  MPX_TOUCH_SEEK    /* The player's track: how far along is the time. */
+  MPX_TOUCH_SEEK,   /* The player's track: how far along is the time. */
+  MPX_TOUCH_SONG    /* The bar that says what plays. */
 } MpxTouchKind;
 
 typedef struct MpxTouchTarget {
@@ -614,6 +627,11 @@ typedef struct MpxApp {
 
   /* Player: a copy of the title, so browsing data can change under it. */
   MpxCatalogItem playing;
+  /* Music plays on behind the pages, with the player's own clock and state. The
+   * song is one of the list it was chosen in, which plays on from there. */
+  bool music_on;
+  MpxShelf songs; /* list.focus is the one that plays. */
+  bool on_song;   /* The bar with its name has focus. */
   char stream_path[96]; /* A tuned live session; empty for library items. */
   uint16_t live_channel; /* The channel it is, as an index plus one. */
   MpxMediaKind player_kind;
@@ -712,6 +730,16 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item);
 void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item);
 /* Plays a library item now. from_ms UINT32_MAX resumes. */
 void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms);
+/* Plays the songs of a list from this one on. */
+void mpx_app_play_songs(MpxApp *app, const MpxList *list,
+                        const MpxCatalogItem *items, uint32_t index);
+/* The next song, or with by -1 the one before. Past the last the music ends. */
+void mpx_app_step_song(MpxApp *app, int by);
+void mpx_app_pause_song(MpxApp *app);
+/* Songs around the one that plays that still have to be asked for. */
+void mpx_app_song_window(const MpxApp *app, uint32_t *from, uint32_t *count);
+/* What plays, or waits to: a video on its page, or music behind any other. */
+bool mpx_app_playing(const MpxApp *app);
 /* Opens the lobby for an item. The loader finds or makes its room. */
 void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
                        const MpxPlexRoom *known);
@@ -737,6 +765,9 @@ void mpx_app_live_times(const MpxApp *app, uint64_t *into_ms,
                         uint64_t *length_ms);
 /* Unix time in seconds, or 0 when no server has said. */
 uint32_t mpx_app_unix_s(const MpxApp *app);
+
+/* The number a library request names a type by. */
+unsigned mpx_item_type_number(MpxItemType type);
 
 /* Lists */
 void mpx_list_init(MpxList *list, MpxCatalogItem *items, uint16_t cap,

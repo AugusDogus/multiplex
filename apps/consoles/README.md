@@ -61,7 +61,15 @@ A character that Japan, China and Taiwan write differently takes its shape from 
 - Letters and accents that a file system took apart are put together again.
 - Not there: Hebrew, Arabic, Thai, Lao, Ethiopic, the scripts of India, Khmer and Burmese, and a few Cyrillic letters of Abkhaz and Komi. They show a box.
 
-Not offered on consoles: Music and Photos libraries, Speed (nothing can stretch the sound), chapters and downloads.
+Not offered on consoles: Photos libraries, Speed (nothing can stretch the sound) and downloads.
+
+## Music
+
+A song comes from `/music/:/transcode/universal` as stereo AAC in MPEG-TS, up to 256 kbps, with no video in it. That is what every decoder here takes already, and none opens a video decoder for it. It uses the player's own state (`player_*` in `mpx_app.h`) with `music_on` set, so a video and a song never play at once. A server lists a track a second at a time, however long it is, and that list has to fit the player's 256 KB. So a track over two and a half hours (`MPX_APP_LONGEST_TRACK_MS`) is refused in words. One of twenty minutes or more keeps its place, for books and mixes.
+
+`mpx_page_music.c` holds the queue, which is the list a song was chosen in, and its pages.
+
+A console that draws with its CPU has about 85 ms of sound ahead of a frame that takes long. On a GameCube in Dolphin browsing never interrupts the music. On real hardware that has not been tried.
 
 ## Drawing speed
 
@@ -157,7 +165,7 @@ apps/consoles/host-sim/build/mpx-host-sim --out-dir /tmp/mpx-live \
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing).
 
-Without a server `host-sim` draws 82 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws 89 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 
@@ -166,7 +174,7 @@ Without a server `host-sim` draws 82 fixed scenes at each tier (`scenes.c`), amo
 - `recovery`: a token refused during playback, or on the final `stopped` report, leads to a new PIN, rediscovery and clean playback.
 - `library`: unpin and re-pin a library, resume from Continue Watching, skip intro and credits, Mark Unwatched and Remove from Continue Watching.
 
-It also runs `test_journeys.c`: seventeen journeys, with the controller, a finger or both, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, title logos, filters, playlists and collections, playing, episodes, chapters and a video that breaks off, Back from everywhere, search, Live TV with two DVRs, a room, a Russian and a Korean title typed in their own letters, a server that goes away, and a revoked sign-in.
+It also runs `test_journeys.c`: nineteen journeys, with the controller, a finger or both, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, title logos, filters, playlists and collections, playing, episodes, chapters and a video that breaks off, Back from everywhere, search, Live TV with two DVRs, a room, a Russian and a Korean title typed in their own letters, a server that goes away, and a revoked sign-in.
 
 Requires `bun`, `openssl`, Mbed TLS and OpenSSL development files.
 
