@@ -10,6 +10,7 @@
 #   untrusted  ELF without the test CA: the same server must be refused.
 #
 # Usage: smoke-flycast-headless.sh [build|run|gallery]
+# MPX_LEAVE_TIMES=20 opens and leaves a title and a channel that often instead.
 # gallery draws host-sim's reference scenes to build/gallery/scene-*.png.
 # MPX_DC_CABLE picks the emulated video cable: 3 composite 480i (default), 0
 # VGA 480p.
@@ -76,7 +77,11 @@ if [ "$STEP" != --in-container ]; then
       untrusted=$!
       run trusted 99
       wait "$untrusted"
-    '
+    ' || {
+    status=$?
+    threads "$OUT/multiplex.elf" "$OUT/first.log"
+    exit "$status"
+  }
   exit
 fi
 
@@ -121,6 +126,11 @@ shutdown() {
 # Twice the console's 640x480, without filtering.
 capture() {
   import -window "$window" png:- | convert - -sample 50% "$OUT/$1.png"
+}
+
+# The console's own watchdog has logged it by now, if it is stuck.
+trace() {
+  :
 }
 
 # Flycast's default keys.
@@ -168,6 +178,10 @@ fi
 
 rm -f "$OUT"/*.png
 artwork "$OUT"
+if [ -n "${MPX_LEAVE_TIMES:-}" ]; then
+  journey_leave
+  exit
+fi
 journey_sign_in
 journey_title
 journey_together
