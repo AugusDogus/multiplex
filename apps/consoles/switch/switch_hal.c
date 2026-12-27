@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "switch_hal.h"
+#include "../shared/mpx_console_bands.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
@@ -11,6 +12,7 @@
 
 static MpxPlayerBuffer g_switch_media_buf;
 static uint8_t g_switch_textures[MPX_ART_POOL_HD];
+static MpxBands g_switch_bands;
 
 #ifdef MPX_SWITCH_LIBNX
 enum {
@@ -172,6 +174,81 @@ static void sw_push_quad(MpxSwitchContext *ctx, MpxRect r, MpxColor rgba) {
   ctx->submitted_quads += 1u;
 }
 
+#ifdef MPX_SWITCH_LIBNX
+/* An application has cores 0 to 2, and the main thread is on 0. */
+enum { SW_DRAW_HELPERS = 2, SW_DRAW_STACK = 0x10000, SW_DRAW_PRIORITY = 0x2C };
+_Alignas(0x1000) static uint8_t g_draw_stacks[SW_DRAW_HELPERS][SW_DRAW_STACK];
+static Thread g_draw_threads[SW_DRAW_HELPERS];
+static int g_draw_helpers;
+static MpxAtomicUInt g_drawing;
+static Semaphore g_draw_go, g_draw_done;
+
+static void sw_draw_main(void *arg) {
+  (void)arg;
+  for (;;) {
+    semaphoreWait(&g_draw_go);
+    if (!atomic_load_explicit(&g_drawing, memory_order_acquire)) {
+      return;
+    }
+    /* The main thread draws the same list and reports what is wrong. */
+    (void)mpx_bands_draw(&g_switch_bands);
+    semaphoreSignal(&g_draw_done);
+  }
+}
+
+/* With no helpers the main thread draws every band itself. */
+static void sw_draw_start(void) {
+  semaphoreInit(&g_draw_go, 0u);
+  semaphoreInit(&g_draw_done, 0u);
+  atomic_store_explicit(&g_drawing, 1u, memory_order_release);
+  while (g_draw_helpers < SW_DRAW_HELPERS) {
+    Thread *thread = &g_draw_threads[g_draw_helpers];
+    if (R_FAILED(threadCreate(thread, sw_draw_main, NULL,
+                              g_draw_stacks[g_draw_helpers], SW_DRAW_STACK,
+                              SW_DRAW_PRIORITY, g_draw_helpers + 1))) {
+      return;
+    }
+    if (R_FAILED(threadStart(thread))) {
+      (void)threadClose(thread);
+      return;
+    }
+    g_draw_helpers++;
+  }
+}
+
+static void sw_draw_stop(void) {
+  atomic_store_explicit(&g_drawing, 0u, memory_order_release);
+  for (int i = 0; i < g_draw_helpers; ++i) {
+    semaphoreSignal(&g_draw_go);
+  }
+  while (g_draw_helpers > 0) {
+    Thread *thread = &g_draw_threads[--g_draw_helpers];
+    (void)threadWaitForExit(thread);
+    (void)threadClose(thread);
+  }
+}
+#endif
+
+static MpxStatus sw_draw(MpxFbRenderer *renderer, const MpxFbTarget *target,
+                         const MpxDrawList *list) {
+  MpxStatus st = mpx_bands_begin(&g_switch_bands, renderer, target, list);
+  if (st != MPX_OK || !g_switch_bands.any_stale) {
+    return st;
+  }
+#ifdef MPX_SWITCH_LIBNX
+  for (int i = 0; i < g_draw_helpers; ++i) {
+    semaphoreSignal(&g_draw_go);
+  }
+  st = mpx_bands_draw(&g_switch_bands);
+  for (int i = 0; i < g_draw_helpers; ++i) {
+    semaphoreWait(&g_draw_done);
+  }
+  return st;
+#else
+  return mpx_bands_draw(&g_switch_bands);
+#endif
+}
+
 static MpxStatus sw_begin_frame(void *vctx, MpxRect *out_vp) {
   MpxSwitchContext *ctx = (MpxSwitchContext *)vctx;
   if (ctx == NULL || !ctx->initialized || out_vp == NULL) {
@@ -182,6 +259,8 @@ static MpxStatus sw_begin_frame(void *vctx, MpxRect *out_vp) {
     return MPX_ERR_INVALID_ARG;
   }
   u32 stride_bytes = 0;
+  /* A linear framebuffer is the same memory each time, with the last picture
+   * still in it. framebufferEnd() copies it to the one shown. */
   ctx->fb_pixels = framebufferBegin(&ctx->nwin_fb, &stride_bytes);
   ctx->fb_stride_px = stride_bytes / sizeof(*ctx->fb_pixels);
   if (ctx->fb_pixels == NULL) {
@@ -240,7 +319,7 @@ static MpxStatus sw_submit_drawlist(void *vctx, const MpxDrawList *list) {
                               .even_scanlines = false};
   mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
                                         ctx->media_ctx.position_ms);
-  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+  return sw_draw(&ctx->fb_renderer, &target, list);
 }
 
 static MpxStatus sw_end_frame(void *vctx) {
@@ -336,6 +415,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
   }
   memset(ctx, 0, sizeof(*ctx));
   memset(out_hal, 0, sizeof(*out_hal));
+  memset(&g_switch_bands, 0, sizeof(g_switch_bands));
   mpx_fb_renderer_init(&ctx->fb_renderer, g_switch_textures,
                        sizeof(g_switch_textures));
   ctx->fb_width = MPX_TIER3_LOGICAL_W;
@@ -387,6 +467,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
   padInitializeDefault(&ctx->pad);
   hidInitializeTouchScreen();
   ctx->audout_ready = sw_audout_init();
+  sw_draw_start();
 #endif
 
   out_hal->gfx.ctx = ctx;
@@ -418,6 +499,7 @@ MpxStatus mpx_switch_hal_shutdown(MpxSwitchContext *ctx) {
   }
   if (ctx->initialized) {
 #ifdef MPX_SWITCH_LIBNX
+    sw_draw_stop();
     if (ctx->fb_pixels != NULL) {
       framebufferEnd(&ctx->nwin_fb);
     }
