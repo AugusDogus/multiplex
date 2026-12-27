@@ -69,6 +69,8 @@ Measured in Flycast with 320x240 H.264 (4 reference frames, B-frames) and MPEG-2
 | Free after two 256 KiB video buffers and UI sheet | 4,554,888 |
 | Free with every poster loaded                     | 3,636,968 |
 
+These were taken before the Chinese, Japanese and Korean letters were added. The letters add 2,939,996 bytes to the program image and one 128 KiB texture to VRAM. A later run in Flycast, playing the 160x90 test video, had a 9,548,676 byte image, 4,014,084 bytes of RAM free and 3,899,272 bytes of VRAM free.
+
 ## Security
 
 - TLS always verifies certificates against `mpx_ca_bundle.h`, and never falls back to cleartext. `MPX_DC_EXTRA_CA_HEADER` adds a CA for emulator tests only.

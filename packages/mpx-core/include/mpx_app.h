@@ -19,10 +19,12 @@ extern "C" {
 
 enum {
   MPX_APP_KEY_MAX = 32,
-  MPX_APP_TITLE_MAX = 64,
-  MPX_APP_SUBTITLE_MAX = 48,
-  MPX_APP_META_MAX = 96,
-  MPX_APP_SUMMARY_MAX = 208,
+  /* In bytes. A Chinese, Japanese or Korean letter takes three. */
+  MPX_APP_TITLE_MAX = 112,
+  MPX_APP_SUBTITLE_MAX = 112,
+  MPX_APP_META_MAX = 144,
+  MPX_APP_SUMMARY_MAX = 384,
+  MPX_APP_NAME_MAX = 64,
   MPX_APP_PATH_MAX = 128,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
@@ -38,7 +40,7 @@ enum {
   MPX_APP_HOME_SHELVES = 10,
   MPX_APP_PAGE_SHELVES = 4,
   MPX_APP_STACK_DEPTH = 8,
-  MPX_APP_LETTERS = 28,
+  MPX_APP_LETTERS = 96, /* Kana and first characters go past the alphabet. */
   MPX_APP_STREAMS = 24,
   MPX_APP_CHANNELS = 192,
   MPX_APP_DVRS = 4,
@@ -171,10 +173,11 @@ typedef struct MpxGrid {
 } MpxGrid;
 
 typedef struct MpxLibrary {
-  char key[16], title[32];
+  char key[16], title[MPX_APP_NAME_MAX];
   MpxItemType type; /* MOVIE or SHOW: what a grid of it lists. */
   MpxMediaKind kind;
   bool pinned;
+  MpxCjkForm form; /* The language it is kept in. */
 } MpxLibrary;
 
 typedef enum MpxLibraryTab {
@@ -195,13 +198,13 @@ typedef struct MpxStream {
   enum { MPX_STREAM_AUDIO, MPX_STREAM_SUBTITLE } type;
   uint32_t id;
   bool selected;
-  char label[40];
+  char label[MPX_APP_NAME_MAX];
 } MpxStream;
 
 /* What only an item's own metadata carries. */
 typedef struct MpxDetail {
   MpxLoad load;
-  char ratings[48], director[56], picture[32];
+  char ratings[48], director[112], picture[32];
   char guid[72];
   uint32_t part_id;
   MpxStream streams[MPX_APP_STREAMS];
@@ -216,7 +219,7 @@ typedef struct MpxDetail {
 
 typedef struct MpxChannel {
   char key[64]; /* Guide key; it also tunes the channel. */
-  char title[32], number[10];
+  char title[MPX_APP_NAME_MAX], number[10];
   char thumb[MPX_APP_PATH_MAX]; /* Its logo. */
   uint8_t dvr; /* Index into MpxGuide.dvrs. */
 } MpxChannel;
@@ -227,8 +230,8 @@ typedef struct MpxDvr {
 
 typedef struct MpxProgram {
   uint32_t begins_s, ends_s; /* Unix time. */
-  char title[48], episode[56];
-  char summary[160], art[MPX_APP_PATH_MAX];
+  char title[96], episode[96];
+  char summary[240], art[MPX_APP_PATH_MAX];
 } MpxProgram;
 
 typedef struct MpxGuideRow {
@@ -253,7 +256,7 @@ typedef struct MpxGuide {
 typedef struct MpxPlexRoomUser {
   uint64_t plex_user_id;
   char username[MPX_DEVICE_ID_MAX];
-  char display_name[24];
+  char display_name[MPX_APP_NAME_MAX];
 } MpxPlexRoomUser;
 
 typedef struct MpxPlexRoom {
@@ -268,14 +271,14 @@ typedef struct MpxPlexRoom {
 
 typedef struct MpxRoomSeat {
   MpxParticipant participant;
-  char display_name[24];
+  char display_name[MPX_APP_NAME_MAX];
   bool ready;
 } MpxRoomSeat;
 
 /* A row of a picker filled from the account: profile, server or friend. */
 typedef struct MpxPerson {
   uint64_t id;
-  char key[64], name[40];
+  char key[64], name[MPX_APP_NAME_MAX];
   bool locked, chosen;
 } MpxPerson;
 
@@ -433,7 +436,7 @@ typedef struct MpxApp {
   char pin_code[MPX_APP_PIN_CODE_MAX];
   bool new_code; /* Asked for. The runner gets it and clears this. */
   bool authenticated;
-  char profile_name[32], server_name[40];
+  char profile_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
 
   /* True only after mpx_app_seed_demo: no server could be reached. */
   bool is_demo_mode;
@@ -541,7 +544,7 @@ typedef struct MpxApp {
    * player and back until the viewer leaves. */
   bool in_room, room_host;
   bool room_away; /* Stepped back to the lobby while the room plays on. */
-  char room_host_name[24];
+  char room_host_name[MPX_APP_NAME_MAX];
   MpxPlexRoom room;
   char room_code[MPX_APP_ROOM_CODE_MAX];
   MpxSyncState sync;

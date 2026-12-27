@@ -37,6 +37,8 @@ _Alignas(32) static uint8_t g_isfs_buf[MPX_KV_VALUE_MAX];
 #endif
 
 enum { GX_FONT_TEX_W = 512, GX_FONT_TEX_H = 512, GX_CORNER_SIZE = 64 };
+/* 16 by 16 cells of I4 texels, for the letters of mpx_cjk.h on screen. */
+enum { GX_CJK_TEX = 512, GX_CJK_ACROSS = GX_CJK_TEX / MPX_CJK_CELL };
 
 typedef struct GxGlyphUv {
   float u0;
@@ -53,6 +55,10 @@ static GxGlyphUv g_font_uvs[MPX_FONT_FACE_COUNT][MPX_FONT_GLYPH_COUNT];
 _Alignas(32) static uint8_t g_corner_i8_tex[GX_CORNER_SIZE * GX_CORNER_SIZE];
 static GXTexObj g_corner_fill_tex;
 static GXTexObj g_font_tex;
+_Alignas(32) static uint8_t g_cjk_i4[GX_CJK_TEX * GX_CJK_TEX / 2];
+static MpxCjkSheet g_cjk_sheet;
+static GXTexObj g_cjk_tex;
+static bool g_cjk_fresh; /* Texels were written since the GPU last looked. */
 _Alignas(32) static uint8_t g_yuv_y[320 * 240];
 _Alignas(32) static uint8_t g_yuv_u[160 * 120];
 _Alignas(32) static uint8_t g_yuv_v[160 * 120];
@@ -190,6 +196,11 @@ static MpxStatus gx_init_font_atlas(void) {
   GX_InitTexObj(&g_font_tex, g_font_i8_sheet, GX_FONT_TEX_W, GX_FONT_TEX_H,
                 GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE);
   GX_InitTexObjFilterMode(&g_font_tex, GX_NEAR, GX_NEAR);
+  memset(&g_cjk_sheet, 0, sizeof(g_cjk_sheet));
+  /* A new page fills in over a few frames, and none of them is late. */
+  g_cjk_sheet.most = 8u;
+  GX_InitTexObj(&g_cjk_tex, g_cjk_i4, GX_CJK_TEX, GX_CJK_TEX, GX_TF_I4,
+                GX_CLAMP, GX_CLAMP, GX_FALSE);
   GX_InvalidateTexAll();
   return MPX_OK;
 }
@@ -525,6 +536,94 @@ static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
                   cmd->data.texture_quad.corner_mask, 0);
 }
 
+/* The cell of a letter, its texels in place. NULL leaves it to the box. */
+static const MpxCjkCell *gx_cjk_cell(uint32_t cp, uint8_t font_px) {
+  const MpxCjkInk *ink;
+  const MpxCjkCell *cell = mpx_cjk_cell(&g_cjk_sheet, cp, font_px, &ink);
+  if (cell == NULL || ink == NULL) {
+    return cell;
+  }
+  /* I4 tiles are 8 by 8 texels in 32 bytes, so a cell is 4 rows of 4 tiles. */
+  enum { TILE_ROW = GX_CJK_TEX / 8 * 32, CELL_ROW = MPX_CJK_CELL / 8 * 32 };
+  const uint32_t index = (uint32_t)(cell - g_cjk_sheet.cells);
+  uint8_t *base = &g_cjk_i4[index / GX_CJK_ACROSS * (MPX_CJK_CELL / 8) * TILE_ROW +
+                            index % GX_CJK_ACROSS * CELL_ROW];
+  for (uint32_t row = 0u; row < MPX_CJK_CELL / 8; ++row) {
+    memset(base + row * TILE_ROW, 0, CELL_ROW);
+  }
+  for (uint32_t y = 0u; y < ink->height; ++y) {
+    for (uint32_t x = 0u; x < ink->stride; ++x) {
+      base[y / 8u * TILE_ROW + x / 4u * 32u + y % 8u * 4u + x % 4u] =
+          ink->rows[y * ink->stride + x];
+    }
+  }
+  for (uint32_t row = 0u; row < MPX_CJK_CELL / 8; ++row) {
+    DCFlushRange(base + row * TILE_ROW, CELL_ROW);
+  }
+  g_cjk_fresh = true;
+  return cell;
+}
+
+/* The Chinese, Japanese and Korean letters of a run, after its others. */
+static void gx_emit_cjk(const MpxDrawCmd *cmd, const MpxFontFace *face,
+                        uint16_t scale_q8, const char *p, const char *end,
+                        int32_t pen_q8, int32_t baseline_y) {
+  const uint8_t font_px = cmd->data.glyph_run.font_size_px;
+  const int32_t max_x = cmd->rect.x + cmd->rect.w;
+  const int32_t max_y = cmd->rect.y + cmd->rect.h;
+  const uint8_t filter = g_widescreen ? GX_LINEAR : GX_NEAR;
+  GX_InitTexObjFilterMode(&g_cjk_tex, filter, filter);
+  if (g_cjk_fresh) {
+    GX_InvalidateTexAll();
+    g_cjk_fresh = false;
+  }
+  gx_bind_alpha_mask(&g_cjk_tex);
+  while (p < end && pen_q8 < max_x * 256) {
+    const uint32_t cp = mpx_utf8_next(&p, end);
+    if (!mpx_cjk_has(cp)) {
+      pen_q8 += face->glyphs[mpx_font_atlas_slot(cp)].advance_px * scale_q8;
+      continue;
+    }
+    const MpxCjkCell *cell = gx_cjk_cell(cp, font_px);
+    const int32_t x0 = (pen_q8 + 128) / 256 + (cell != NULL ? cell->bearing_x : 0);
+    pen_q8 += 256 * mpx_cjk_advance(cp, font_px, true);
+    if (cell == NULL) {
+      continue;
+    }
+    const int32_t y0 = baseline_y + cell->bearing_y;
+    const int32_t left = x0 < cmd->rect.x ? cmd->rect.x : x0;
+    const int32_t top = y0 < cmd->rect.y ? cmd->rect.y : y0;
+    const int32_t right = x0 + cell->width > max_x ? max_x : x0 + cell->width;
+    const int32_t bottom =
+        y0 + cell->height > max_y ? max_y : y0 + cell->height;
+    if (left >= right || top >= bottom) {
+      continue;
+    }
+    /* A cell of no size was left out above. */
+    const uint32_t index = (uint32_t)(cell - g_cjk_sheet.cells);
+    const float u = (float)(index % GX_CJK_ACROSS * MPX_CJK_CELL);
+    const float v = (float)(index / GX_CJK_ACROSS * MPX_CJK_CELL);
+    const float u0 = (u + (float)(left - x0)) / GX_CJK_TEX;
+    const float v0 = (v + (float)(top - y0)) / GX_CJK_TEX;
+    const float u1 = (u + (float)(right - x0)) / GX_CJK_TEX;
+    const float v1 = (v + (float)(bottom - y0)) / GX_CJK_TEX;
+    GX_Begin(GX_QUADS, GX_VTXFMT2, 4u);
+    GX_Position2s16((s16)left, (s16)top);
+    GX_Color1u32(cmd->color);
+    GX_TexCoord2f32(u0, v0);
+    GX_Position2s16((s16)right, (s16)top);
+    GX_Color1u32(cmd->color);
+    GX_TexCoord2f32(u1, v0);
+    GX_Position2s16((s16)right, (s16)bottom);
+    GX_Color1u32(cmd->color);
+    GX_TexCoord2f32(u1, v1);
+    GX_Position2s16((s16)left, (s16)bottom);
+    GX_Color1u32(cmd->color);
+    GX_TexCoord2f32(u0, v1);
+    GX_End();
+  }
+}
+
 /* Keep advance in Q8 until positioning each quad, matching text measurement. */
 static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
   size_t len = cmd->data.glyph_run.text_len;
@@ -569,10 +668,21 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
   const char *p = text;
   const char *end = text + len;
   int32_t pen_q8 = start_x * 256;
+  bool cjk = false;
   while (p < end && pen_q8 < max_x * 256) {
     unsigned count = 0;
     while (count < BATCH_SIZE && p < end && pen_q8 < max_x * 256) {
-      size_t slot = mpx_font_atlas_slot(mpx_utf8_next(&p, end));
+      const uint32_t cp = mpx_utf8_next(&p, end);
+      size_t slot = mpx_font_atlas_slot(cp);
+      if (mpx_cjk_has(cp)) {
+        if (gx_cjk_cell(cp, font_px) != NULL) {
+          cjk = true;
+          pen_q8 += 256 * mpx_cjk_advance(cp, font_px, true);
+          continue;
+        }
+        pen_q8 += 256 * mpx_cjk_advance(cp, font_px, true) -
+                  face->glyphs[slot].advance_px * scale_q8;
+      }
       const MpxFontGlyph *g = &face->glyphs[slot];
       const GxGlyphUv *uv = &g_font_uvs[f][slot];
       int32_t x = pen_q8 + g->bearing_x * scale_q8;
@@ -602,7 +712,7 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
       ++count;
     }
     if (count == 0) {
-      break;
+      continue;
     }
     GX_Begin(GX_QUADS, GX_VTXFMT2, (u16)(count * 4u));
     for (unsigned i = 0; i < count; ++i) {
@@ -621,6 +731,9 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
       GX_TexCoord2f32(batch[i].u0, batch[i].v1);
     }
     GX_End();
+  }
+  if (cjk) {
+    gx_emit_cjk(cmd, face, scale_q8, text, end, start_x * 256, baseline_y);
   }
 }
 
@@ -770,6 +883,8 @@ static MpxStatus gx_begin_frame(void *vctx, MpxRect *out_viewport) {
   ctx->submitted_quads = 0u;
   ctx->submitted_video_planes = 0u;
 #if defined(__GAMECUBE__) || defined(__WII__)
+  /* The last frame is on screen, so only this one's letters are in use. */
+  mpx_cjk_sheet_next(&g_cjk_sheet);
   GX_SetViewport(0.0f, 0.0f, (f32)g_rmode->fbWidth, (f32)g_rmode->efbHeight,
                  0.0f, 1.0f);
   GX_SetScissor(0u, 0u, g_rmode->fbWidth, g_rmode->efbHeight);

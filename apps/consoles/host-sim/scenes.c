@@ -1,5 +1,6 @@
 /* Every page at every tier from fixed data: the visual oracle, and what the
  * 480i gate checks on each run. Needs no server. */
+#include "../../../packages/mpx-core/src/mpx_ui.h"
 #include "scenes.h"
 
 #include <stdio.h>
@@ -552,6 +553,208 @@ static void pin_no_code(MpxApp *app) {
   app->ambient[0] = app->ambient_next[0] = app->pin_code[0] = '\0';
 }
 
+/* ---- Chinese, Japanese and Korean -------------------------------------------- */
+
+typedef struct Foreign {
+  const char *title, *summary;
+} Foreign;
+
+/* As the servers of people who read them have them. */
+static const Foreign japanese[] = {
+    {"千と千尋の神隠し",
+     "10歳の少女・千尋は、引っ越しの途中で不思議な町に迷い込む。豚に変えられた"
+     "両親を助けるため、彼女は「千」という名で湯婆婆の湯屋で働き始める。"},
+    {"劇場版「鬼滅の刃」無限列車編",
+     "炭治郎たちは、短期間で40人以上が行方不明になった無限列車に乗り込み、"
+     "炎柱・煉獄杏寿郎と合流する。"},
+    {"シン・ゴジラ", "東京湾に突如現れた巨大不明生物が、都心へ向けて進み始めた。"},
+    {"やはり俺の青春ラブコメはまちがっている。完",
+     "卒業を間近に控えた奉仕部の三人。それぞれの想いが、静かに動き出す。"},
+    {"君の名は。", "山奥の町で暮らす女子高生と東京の男子高生が、夢の中で入れ替わる。"},
+    {"THE FIRST SLAM DUNK", "湘北高校バスケ部が、王者・山王工業に挑む。"},
+    {"ルパン三世 カリオストロの城", "偽札の謎を追うルパンは、カリオストロ公国へ向かう。"},
+    {"七人の侍", "戦国時代、野武士に苦しむ百姓たちは七人の侍を雇うことにした。"}};
+static const Foreign simplified[] = {
+    {"卧虎藏龙", "一代大侠李慕白有退出江湖之意，托付红颜知己俞秀莲将自己的青冥剑"
+                  "带到京城，作为礼物送给贝勒爷。"},
+    {"让子弹飞", "民国年间，花钱捐得县长的马邦德携妻及随从走马上任，途经南国某地"
+                  "时遭劫匪张麻子一伙伏击。"},
+    {"流浪地球2", "太阳即将毁灭，人类在地球表面建造出巨大的推进器，寻找新的家园。"},
+    {"我不是药神", "一位神油店老板，从印度带回了便宜的药，也带回了许多人的希望。"},
+    {"大话西游之大圣娶亲", "至尊宝被月光宝盒带回到五百年前，遇见紫霞仙子。"},
+    {"霸王别姬", "段小楼与程蝶衣是一对打小一起长大的师兄弟。"},
+    {"长津湖", "1950年冬，志愿军某部穿插作战连队参加长津湖战役。"},
+    {"哪吒之魔童降世", "天地灵气孕育出一颗能量巨大的混元珠。"}};
+static const Foreign traditional[] = {
+    {"臥虎藏龍", "一代大俠李慕白有退出江湖之意，託付紅顏知己俞秀蓮將青冥劍帶到京城，"
+                  "卻在當夜遭人盜走。"},
+    {"我們與惡的距離", "一場無差別殺人事件之後，被害者、加害者家屬、辯護律師與媒體人的"
+                        "生活都不再相同。"},
+    {"海角七號", "失意的樂團主唱回到恆春，一封寄不出去的情書改變了他的夏天。"},
+    {"讓子彈飛", "民國年間，花錢捐得縣長的馬邦德攜妻走馬上任，途中遭劫匪伏擊。"},
+    {"無間道", "一個是臥底警察，一個是潛入警隊的黑幫成員，兩人都在尋找對方。"},
+    {"那些年，我們一起追的女孩", "柯景騰與一群好朋友，都喜歡同一個女孩沈佳宜。"},
+    {"悲情城市", "1945年，基隆林家四兄弟的命運隨著時代轉折。"},
+    {"大佛普拉斯", "佛像工廠的夜間警衛，意外看見老闆行車記錄器裡的祕密。"}};
+static const Foreign korean[] = {
+    {"기생충", "전원 백수로 살 길 막막하지만 사이는 좋은 기택 가족. 장남 기우에게 "
+               "명문대생 친구가 연결시켜 준 고액 과외 자리는 모처럼 싹튼 희망이다."},
+    {"이상한 변호사 우영우", "천재적인 두뇌와 자폐 스펙트럼을 동시에 가진 신입 변호사의 "
+                             "대형 로펌 생존기."},
+    {"올드보이", "술 좋아하고 떠들기 좋아하는 오대수는 어느 날 이유도 모른 채 갇힌다."},
+    {"슬기로운 의사생활", "누군가는 태어나고 누군가는 삶을 끝내는 병원의 이야기."},
+    {"부산행", "정체불명의 바이러스가 퍼지고, 부산행 KTX가 출발한다."},
+    {"범죄도시 4", "괴물형사 마석도가 온라인 불법 도박 조직을 쫓는다."},
+    {"오징어 게임", "456억 원의 상금이 걸린 의문의 서바이벌에 사람들이 모인다."},
+    {"헤어질 결심", "산에서 벌어진 변사 사건을 수사하는 형사와 사망자의 아내."}};
+/* All of them and what else shares their line. */
+static const Foreign mixed[] = {
+    {"鬱龍警察뷁", "鬱龍警察뷁 護衛艦 繁體驚艷 驫麤龘"},
+    {"Évangélion：序", "新劇場版 Évangélion 2.0「You Can (Not) Advance」"},
+    {"臥虎藏龍 / 卧虎藏龙", "同じ題名、two scripts，한 줄에."},
+    {"らき☆すた", "ファイナルファンタジーⅦ、㈱、℃、♪、～、——。"},
+    {"攻殻機動隊 STAND ALONE COMPLEX", "2030年。Section 9 の草薙素子。"},
+    {"李小龍 1973", "Bruce Lee（李小龍）と John Saxon。"},
+    {"ＢＬＥＡＣＨ 千年血戦篇", "ﾊﾝｶｸ ｶﾀｶﾅ と、全角ＡＢＣ。"},
+    {"포켓몬스터 XY&Z", "지우와 피카츄, 칼로스 리그!"}};
+
+static void put_foreign(MpxCatalogItem *item, const Foreign *f) {
+  mpx_copy_text(item->title, sizeof(item->title), f->title);
+  mpx_copy_text(item->summary, sizeof(item->summary), f->summary);
+}
+
+static void foreign_home(MpxApp *app, const Foreign f[8], MpxCjkForm form,
+                         const char *heading, const char *next) {
+  for (size_t i = 0u; i < app->library_count; ++i)
+    app->libraries[i].form = form;
+  for (size_t s = 0u; s < 2u; ++s)
+    for (uint32_t i = 0u; i < 6u; ++i)
+      put_foreign(&app->home[s].items[i], &f[(i + s) % 8u]);
+  mpx_copy_text(app->home[0].list.heading, sizeof(app->home[0].list.heading),
+                heading);
+  mpx_copy_text(app->home[1].list.heading, sizeof(app->home[1].list.heading),
+                next);
+  rest(app);
+}
+
+static void home_japanese(MpxApp *app) {
+  foreign_home(app, japanese, MPX_CJK_FORM_JAPAN, "視聴を続ける",
+               "最近追加された映画");
+}
+
+static void home_chinese(MpxApp *app) {
+  foreign_home(app, simplified, MPX_CJK_FORM_CHINA, "继续观看", "最近添加的电影");
+}
+
+static void home_taiwanese(MpxApp *app) {
+  foreign_home(app, traditional, MPX_CJK_FORM_TAIWAN, "繼續觀看", "最近新增的電影");
+}
+
+static void home_korean(MpxApp *app) {
+  foreign_home(app, korean, MPX_CJK_FORM_JAPAN, "이어서 보기", "최근 추가된 영화");
+}
+
+static void home_mixed(MpxApp *app) {
+  foreign_home(app, mixed, MPX_CJK_FORM_JAPAN, "混ぜて Mixed 섞어서", "最近 Added");
+}
+
+/* A library of every language, with the strip a Japanese one has. */
+static void library_foreign(MpxApp *app) {
+  static const char *const kana[] = {"あ", "か", "さ", "た", "な", "は",
+                                     "ま", "や", "ら", "わ", "一", "七"};
+  static const Foreign *const all[] = {japanese, simplified, traditional, korean,
+                                       mixed};
+  library_grid(app);
+  for (uint32_t i = 0u; i < MPX_APP_GRID_ITEMS; ++i) {
+    MpxCatalogItem item = *movie(app, i);
+    put_foreign(&item, &all[i % 5u][i / 5u % 8u]);
+    if (i % 4u == 3u)
+      item.poster[0] = item.thumb[0] = item.art[0] = '\0';
+    mpx_list_put(&app->grid.list, app->grid.items, i, &item);
+  }
+  for (size_t i = 0u; i < 12u; ++i) {
+    strcpy(app->letters[27u + i].label, kana[i]);
+    app->letters[27u + i].offset = 27u * 32u + (uint32_t)i;
+  }
+  app->letter_count = 39u;
+  app->grid.list.focus = 6u;
+  app->grid.list.scroll_from = app->grid.list.scroll_to =
+      app->tier == MPX_TIER_4 ? 1 : app->tier == MPX_TIER_3 ? 1 : 0;
+  rest(app);
+}
+
+static void movie_japanese(MpxApp *app) {
+  static const char *const cast[][2] = {
+      {"髙橋 一生", "ハク（声）"}, {"夏木 マリ", "湯婆婆・銭婆"},
+      {"菅原 文太", "釜爺"},       {"宮﨑 あおい", "リン"},
+      {"周潤發", "李慕白"},        {"송강호", "기택"},
+      {"章子怡", "玉嬌龍"},        {"배두나", "여경"}};
+  movie_page(app);
+  put_foreign(&app->item, &japanese[0]);
+  mpx_copy_text(app->detail.director, sizeof(app->detail.director),
+                "監督：宮﨑 駿");
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    mpx_copy_text(app->shelves[0].items[i].title,
+                  sizeof(app->shelves[0].items[i].title), cast[i][0]);
+    mpx_copy_text(app->shelves[0].items[i].subtitle,
+                  sizeof(app->shelves[0].items[i].subtitle), cast[i][1]);
+  }
+  strcpy(app->shelves[0].list.heading, "キャスト");
+  rest(app);
+}
+
+static void season_japanese(MpxApp *app) {
+  static const Foreign names[] = {
+      {"その日、人類は思い出した",
+       "巨大な壁の中で暮らす人類。百年の平和は、壁の上から覗き込む超大型巨人に"
+       "よって破られる。"},
+      {"残酷", "壁を破られた街で、エレンは母を失う。"}};
+  season(app);
+  for (uint32_t i = 0u; i < 9u; ++i) {
+    put_foreign(&app->shelves[0].items[i], &names[(i + 1u) % 2u]);
+    strcpy(app->shelves[0].items[i].show_title, "進撃の巨人");
+  }
+  rest(app);
+}
+
+static void search_foreign(MpxApp *app) {
+  search(app);
+  for (uint32_t i = 0u; i < 6u; ++i) {
+    put_foreign(&app->shelves[0].items[i], &korean[i]);
+    put_foreign(&app->shelves[1].items[i], &traditional[i]);
+  }
+}
+
+static void guide_foreign(MpxApp *app) {
+  static const char *const channels[] = {"NHK総合1・東京", "MBC 드라마넷",
+                                         "中天新聞台", "CCTV-1 综合",
+                                         "TOKYO MX", "公視台語台"};
+  static const char *const shows[] = {
+      "ニュースウオッチ9", "나 혼자 산다", "新聞龍捲風", "新闻联播",
+      "孤独のグルメ",      "런닝맨",       "一字千金",   "今日说法"};
+  guide(app);
+  for (uint16_t c = 0u; c < 9u; ++c) {
+    mpx_copy_text(app->guide.channels[c].title,
+                  sizeof(app->guide.channels[c].title), channels[c % 6u]);
+    for (uint8_t p = 0u; p < app->guide.rows[c].count; ++p) {
+      MpxProgram *program = &app->guide.rows[c].programs[p];
+      mpx_copy_text(program->title, sizeof(program->title),
+                    shows[(c + 3u * p) % 8u]);
+      mpx_copy_text(program->episode, sizeof(program->episode),
+                    "第12話「帰り道」");
+      mpx_copy_text(program->summary, sizeof(program->summary),
+                    japanese[(c + p) % 8u].summary);
+    }
+  }
+}
+
+static void summary_chinese(MpxApp *app) {
+  home_chinese(app);
+  app->panel_item = app->home[0].items[0];
+  mpx_panel_open(app, MPX_PANEL_SUMMARY);
+  rest(app);
+}
+
 static void pin(MpxApp *app) {
   app->screen = MPX_SCREEN_PIN_AUTH;
   app->ambient[0] = app->ambient_next[0] = '\0';
@@ -601,5 +804,16 @@ const Scene scenes[] = {
     {"guide-loading", guide_loading},
     {"guide-crowded", guide_crowded},
     {"message-long", message_long},
+    {"home-japanese", home_japanese},
+    {"home-chinese", home_chinese},
+    {"home-taiwanese", home_taiwanese},
+    {"home-korean", home_korean},
+    {"home-mixed", home_mixed},
+    {"library-foreign", library_foreign},
+    {"movie-japanese", movie_japanese},
+    {"season-japanese", season_japanese},
+    {"search-foreign", search_foreign},
+    {"guide-foreign", guide_foreign},
+    {"summary-chinese", summary_chinese},
 };
 const size_t scene_count = sizeof(scenes) / sizeof(scenes[0]);

@@ -1,6 +1,8 @@
 #ifndef MPX_CORE_H
 #define MPX_CORE_H
 
+#include "mpx_cjk.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,9 +18,9 @@ extern "C" {
 enum {
   MPX_DEVICE_ID_MAX = 48,
   MPX_MAX_PARTICIPANTS = 16,
-  MPX_TEXT_LINE_MAX = 160,
+  MPX_TEXT_LINE_MAX = 256,
   MPX_DRAWLIST_MAX_CMDS = 384,
-  MPX_DRAWLIST_TEXT_ARENA = 4096,
+  MPX_DRAWLIST_TEXT_ARENA = 8192,
   MPX_MAX_CLIP_DEPTH = 8,
   MPX_Q16_ONE = 65536
 };
@@ -310,6 +312,8 @@ typedef struct MpxDrawList {
   MpxDrawCmd cmds[MPX_DRAWLIST_MAX_CMDS];
   size_t cmd_count;
   char text_arena[MPX_DRAWLIST_TEXT_ARENA];
+  /* Whose shapes characters get where the text itself does not say. */
+  MpxCjkForm cjk_form;
   size_t text_used;
   uint8_t clip_depth;
 } MpxDrawList;

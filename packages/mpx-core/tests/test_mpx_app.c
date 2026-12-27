@@ -128,9 +128,9 @@ static void start_live(MpxTier tier) {
   mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Sam");
   mpx_copy_text(app.server_name, sizeof(app.server_name), "Attic");
   app.libraries[0] =
-      (MpxLibrary){"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, false};
+      (MpxLibrary){"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, false, MPX_CJK_FORM_JAPAN};
   app.libraries[1] =
-      (MpxLibrary){"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, false};
+      (MpxLibrary){"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, false, MPX_CJK_FORM_JAPAN};
   app.library_count = 2u;
 }
 
@@ -1317,6 +1317,129 @@ static void test_titles_of_other_languages(void) {
            "a box at %u px", (unsigned)sizes[i]);
 }
 
+/* The lines a summary was broken into, top to bottom, as they were drawn. */
+static size_t lines_of(const char *start, char out[8][256]) {
+  size_t n = 0u;
+  int16_t x = 0, y = 0;
+  for (size_t i = 0u; i < list.cmd_count && n < 8u; ++i) {
+    const MpxDrawCmd *cmd = &list.cmds[i];
+    const char *text = run_text(cmd);
+    const bool first = n == 0u && !strncmp(text, start, strlen(start));
+    if (cmd->type != MPX_DRAW_GLYPH_RUN ||
+        !(first || (n > 0u && cmd->rect.x == x && cmd->rect.y > y &&
+                    cmd->rect.y <= y + 40)))
+      continue;
+    x = cmd->rect.x;
+    y = cmd->rect.y;
+    snprintf(out[n++], 256u, "%s", text);
+  }
+  return n;
+}
+
+static void test_wrapping(void) {
+  static const char *const never_first[] = {
+      "\u3001", "\u3002", "\uff0c", "\uff01", "\uff1f", "\u300d", "\u300f",
+      "\u30fc", "\u3063", "\u30e3", "\u30fb", "\uff09"};
+  static const char *const never_last[] = {"\u300c", "\u300e", "\uff08"};
+  static const char *const texts[] = {
+      /* Punctuation everywhere, so that every width meets some. */
+      "\u300c\u3042\u3063\u300d\u3001\u30fc\u6f22\uff01\u300e\u5b57\u300f\uff08"
+      "\u30ad\u30e3\uff09\u3002\u300c\u732b\u300d\u30fb\u72ac\uff1f\u5c71\u5ddd"
+      "\u8349\u6728\u3001\u82b1\u9ce5\u98a8\u6708\u300c\u96ea\u300d\u3002\u6d77",
+      "\u4e00\u4ee3\u5927\u4fa0\u674e\u6155\u767d\u6709\u9000\u51fa\u6c5f\u6e56"
+      "\u4e4b\u610f\uff0c\u6258\u4ed8\u7ea2\u989c\u77e5\u5df1\u4fde\u79c0\u83b2"
+      "\u5c06\u81ea\u5df1\u7684\u9752\u51a5\u5251\u5e26\u5230\u4eac\u57ce\uff0c"
+      "\u4f5c\u4e3a\u793c\u7269\u9001\u7ed9\u8d1d\u52d2\u7237\u3002",
+      "\uc804\uc6d0 \ubc31\uc218\ub85c \uc0b4 \uae38 \ub9c9\ub9c9\ud558\uc9c0\ub9cc "
+      "\uc0ac\uc774\ub294 \uc88b\uc740 \uae30\ud0dd \uac00\uc871. \uc7a5\ub0a8 "
+      "\uae30\uc6b0\uc5d0\uac8c \uba85\ubb38\ub300\uc0dd \uce5c\uad6c\uac00"};
+  size_t broken = 0u;
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (size_t k = 0u; k < 3u; ++k)
+      for (size_t pad = 0u; pad < 12u; ++pad) {
+        start_live(tiers[t]);
+        MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "Tideline");
+        memset(item.summary, 'i', pad);
+        mpx_copy_text(item.summary + pad, sizeof(item.summary) - pad, texts[k]);
+        fill(&app.home[0], "Row", "/r", &item, 1u);
+        app.home_count = 1u;
+        app.panel_item = item;
+        app.panel_depth = 1u;
+        app.panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_SUMMARY};
+        render("a wrapped summary");
+        char start[32], line[8][256];
+        /* The panel is drawn last, so look for its copy of the text. */
+        mpx_copy_text(start, pad > 0u ? pad + 1u : 13u, item.summary);
+        size_t n = 0u;
+        for (size_t i = list.cmd_count; i-- > 0u && n == 0u;)
+          if (!strncmp(run_text(&list.cmds[i]), start, strlen(start)) &&
+              list.cmds[i].layer == 8u) {
+            const size_t count = list.cmd_count;
+            memmove(&list.cmds[0], &list.cmds[i],
+                    (count - i) * sizeof(list.cmds[0]));
+            list.cmd_count = count - i;
+            n = lines_of(start, line);
+          }
+        EXPECT(n >= 2u, "text %zu takes several lines, tier %u (%zu)", k,
+               (unsigned)tiers[t], n);
+        char joined[1024] = "", want[1024];
+        for (size_t l = 0u; l < n; ++l) {
+          ++broken;
+          for (size_t c = 0u; c < sizeof(never_first) / sizeof(char *); ++c)
+            EXPECT(l == 0u || strncmp(line[l], never_first[c], 3u) != 0,
+                   "no line starts with '%s': %s", never_first[c], line[l]);
+          const size_t len = strlen(line[l]);
+          for (size_t c = 0u; c < 3u; ++c)
+            EXPECT(l + 1u == n || len < 3u ||
+                       strcmp(line[l] + len - 3u, never_last[c]) != 0,
+                   "no line ends with '%s': %s", never_last[c], line[l]);
+          strcat(joined, line[l]);
+          if (k == 2u && l + 1u < n)
+            strcat(joined, " "); /* Korean breaks only between words. */
+        }
+        /* China's shapes are marked in what is drawn. Take the marks away. */
+        size_t w = 0u;
+        for (const char *p = joined; *p != '\0';) {
+          uint32_t cp = mpx_utf8_next(&p, joined + strlen(joined));
+          cp = cp >= MPX_CJK_CHINA ? cp & 0xFFFFu : cp;
+          if (cp < 0x80u) {
+            want[w++] = (char)cp;
+          } else {
+            want[w++] = (char)(0xE0u | cp >> 12);
+            want[w++] = (char)(0x80u | (cp >> 6 & 63u));
+            want[w++] = (char)(0x80u | (cp & 63u));
+          }
+        }
+        want[w] = '\0';
+        EXPECT(n == 8u || !strcmp(want, item.summary), "nothing is lost: %s",
+               want);
+      }
+  EXPECT(broken > 200u, "%zu lines", broken);
+}
+
+/* Cut at a whole letter, with the ellipsis, and no bracket left open. */
+static void test_cutting(void) {
+  static const char name[] = "\u5287\u5834\u7248\u300c\u9b3c\u6ec5\u306e\u5203"
+                             "\u300d\u7121\u9650\u5217\u8eca\u7de8";
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (int16_t w = 60; w < 460; w = (int16_t)(w + 3)) {
+      EXPECT(mpx_drawlist_reset(&list, tiers[t]) == MPX_OK &&
+                 mpx_draw_glyph_run_ellipsized(
+                     &list, (MpxRect){100, 100, w, 40}, name, 0xFFFFFFFFu, 20u,
+                     MPX_ALIGN_LEFT, 0u) == MPX_OK,
+             "a name in %d px", w);
+      const char *drawn = run_text(&list.cmds[0]);
+      const size_t len = strlen(drawn);
+      EXPECT(mpx_measure_text_px(tiers[t], drawn, 20u) <= w, "it fits %d px", w);
+      if (!strcmp(drawn, name))
+        continue;
+      EXPECT(len % 3u == 0u && !strncmp(drawn, name, len - 3u) &&
+                 !strcmp(drawn + len - 3u, "\xE2\x80\xA6") &&
+                 (len < 6u || strncmp(drawn + len - 6u, "\u300c", 3u) != 0),
+             "whole letters, then an ellipsis: %s", drawn);
+    }
+}
+
 /* A picture that did not load leaves the title in its place, for good. */
 static void test_artwork_that_failed(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
@@ -2177,6 +2300,8 @@ int main(void) {
   test_guide();
   test_guide_now_line();
   test_titles_of_other_languages();
+  test_wrapping();
+  test_cutting();
   test_artwork_that_failed();
   test_player();
   test_player_frame();

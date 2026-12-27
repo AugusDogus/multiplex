@@ -368,8 +368,13 @@ static void render_letters(MpxUi *ui, int16_t top) {
   /* SD shows as many as fit at a readable size, around the current one. */
   int16_t step = (int16_t)(room / (int16_t)count);
   size_t fit = count, first = 0u;
-  if (step < ui->font.caption) {
-    step = (int16_t)(ui->font.caption & ~1);
+  /* Kana and characters are taller than capitals. */
+  int16_t least = ui->font.caption;
+  for (size_t i = 0u; i < count; ++i)
+    if ((uint8_t)app->letters[i].label[0] >= 0xE0u)
+      least = (int16_t)(mpx_ui_line(ui->font.caption) - 2);
+  if (step < least) {
+    step = (int16_t)(least & ~1);
     fit = (size_t)(room / step);
     first = at > fit / 2u ? at - fit / 2u : 0u;
     if (first + fit > count)

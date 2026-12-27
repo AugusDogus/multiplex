@@ -30,10 +30,21 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 | `mpx_touch.c`                                             | Taps, holds and swipes on a touch screen, turned into focus and buttons |
 | `mpx_draw_ui.c`, `mpx_ui.h`                               | Frame, tiles, shelves, ambient artwork, button hints                    |
 | `mpx_page_*.c`                                            | One file per page                                                       |
+| `mpx_cjk.c`                                               | Chinese, Japanese and Korean letters, line breaking                     |
 | `mpx_loader.c`                                            | Fills the state from Plex                                               |
 | `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_account.c` | Requests and parsing                                                    |
 
 `sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`).
+
+### Chinese, Japanese and Korean
+
+`mpx_cjk.c` holds one copy of each letter as an outline and draws it at the size asked, with integers and no heap. `mpx_cjk.c.bin` (2.9 MB, embedded in every build) has 33,132 characters: all 20,902 ideographs of GBK (which contain those of JIS X 0208, GB 2312, Big5 and KS X 1001), others of JIS X 0213 that names use, all 11,172 modern Hangul syllables, kana, bopomofo, and their punctuation and symbols. [`packages/mpx-core/fonts`](../../packages/mpx-core/fonts/README.md) has the font, its license and how to make the file again.
+
+A character that Japan, China and Taiwan write differently takes its shape from the text: Japanese if it has kana, simplified or traditional Chinese if it has a character only one of them uses, else the language of its library (`/library/sections`), else Japanese. 5,624 characters have a second shape for that.
+
+- PS2, Xbox, PS3, Xbox 360, Switch, PS4, PS5 and Xbox One draw it in `mpx_fb_render.c`, which keeps 384 KB of drawn letters (96 KB on PS2 and Xbox).
+- GameCube, Wii and Dreamcast keep 256 letters in a 128 KB texture. A letter in use is never replaced. A page with more shows boxes for the rest. They draw at most 8 new letters a frame, so a new page fills in over several.
+- MSVC cannot embed a file, so `xbox-one/CMakeLists.txt` turns it into an array.
 
 Not offered on consoles: Music and Photos libraries, Speed (nothing can stretch the sound), chapters and downloads.
 
@@ -89,7 +100,7 @@ apps/consoles/host-sim/build/mpx-host-sim --out-dir /tmp/mpx-live \
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing).
 
-Without a server `host-sim` draws 43 fixed scenes at each tier (`scenes.c`), among them long titles, accents and other alphabets, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws 54 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese and Korean, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 
@@ -110,7 +121,7 @@ The automated Tier 4 480i Degradation Gate enforces:
 
 Every tier also fails a scene for a text or icon that loses ink at any edge, comes within 4 px of another, or has a thin line through it.
 
-The atlas draws Latin letters with their accents, spells Cyrillic and Greek out in Latin letters, leaves emoji out, and holds the place of any other script with a box.
+The atlas draws Latin letters with their accents, spells Cyrillic and Greek out in Latin letters, leaves emoji out, and holds the place of any other script with a box. Chinese, Japanese and Korean are drawn from outlines (below), and may differ by 112 of 255 from both neighbouring lines at 480i, where Latin letters may by 24: characters with a dozen strokes in twenty lines would otherwise turn grey.
 
 ## Salvaged Hardware Engineering
 
@@ -123,6 +134,7 @@ The atlas draws Latin letters with their accents, spells Cyrillic and Greek out 
 - `packages/mpx-core` and all console HALs are clean-room MIT C11. The zero-malloc guarantee (and the `nm -u` audit in `bun run test:c`) covers `packages/mpx-core` and the console HAL objects only.
 - `host-sim` links the system FFmpeg (`libavcodec`/`libavutil`) and, when found, Mbed TLS. It is a host verification tool and is not distributed.
 - **GameCube and Wii DOLs statically link** minimal LGPL FFmpeg 7.1.1 (`libavcodec` + `libavutil`, H.264 and MPEG-2 video decoders and parsers only, built without GPL components), FAAD2 (`-lfaad`, GPL-2.0-or-later) for AAC-LC, and Mbed TLS 3.6.3 (Apache-2.0, dual-licensed GPL-2.0-or-later). These libraries allocate from newlib's heap on GX, so the zero-malloc guarantee does not extend to the linked DOL.
+- Every console build contains data made from Inter and Noto Sans CJK (SIL OFL 1.1). Ship the license texts in `packages/mpx-core/fonts` with it.
 - Distributing a GameCube or Wii DOL therefore means GPL-2.0-or-later terms for the combined work (because of FAAD2): ship or offer the complete corresponding source (this repository, `gx-common/Containerfile`, and the FFmpeg, FAAD2 and Mbed TLS sources with their build flags) together with the license texts. FFmpeg's LGPL also requires that users can relink the DOL against a modified FFmpeg; the open source and `Containerfile` build satisfy that. Builds without FAAD2 would still need the LGPL relinking materials for FFmpeg.
 - **The Switch NRO statically links** a minimal LGPL FFmpeg 7.1.1 (H.264, MPEG-2 and AAC decoders only) and switch-mbedtls 2.28.10 (Apache-2.0). It carries no GPL terms: `switch/Containerfile` removes devkitPro's own FFmpeg, which is built with `--enable-gpl`. The LGPL requires that users can relink the NRO against a modified FFmpeg; this repository and the `Containerfile` allow that. `ENABLE_CODECS=0` builds it without FFmpeg.
 - **The PS5 ELF statically links** a minimal LGPL FFmpeg 7.1.1 (H.264, MPEG-2 and AAC decoders only) and Mbed TLS 3.6.3 (Apache-2.0), on the same terms. `ENABLE_CODECS=0` builds it without FFmpeg.

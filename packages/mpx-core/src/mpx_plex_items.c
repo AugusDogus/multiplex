@@ -19,6 +19,19 @@ static void read_text(bool xml, MpxStrSlice obj, const char *key, char *out,
   mpx_copy_text(out, cap, out);
 }
 
+/* The same for words people read: what does not fit ends in an ellipsis. */
+static void read_words(bool xml, MpxStrSlice obj, const char *key, char *out,
+                       size_t cap) {
+  char whole[MPX_APP_SUMMARY_MAX + 4];
+  read_text(xml, obj, key, whole, cap + 4 < sizeof(whole) ? cap + 4 : sizeof(whole));
+  if (strlen(whole) < cap) {
+    memcpy(out, whole, strlen(whole) + 1);
+    return;
+  }
+  mpx_copy_text(out, cap - 3, whole);
+  memcpy(out + strlen(out), "\xE2\x80\xA6", 4);
+}
+
 /* Missing and unusable numbers read as 0, which every field takes as unknown. */
 static uint32_t number(bool xml, MpxStrSlice obj, const char *key) {
   ReadNumber read = xml ? mpx_xml_find_attr_u64 : mpx_json_find_u64_or_string;
@@ -66,7 +79,7 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   if (st == MPX_ERR_NOT_FOUND && item.type == MPX_ITEM_CATEGORY)
     st = mpx_px_catalog_id(xml, obj, "key", item.rating_key,
                            sizeof(item.rating_key));
-  read_text(xml, obj, "title", item.title, sizeof(item.title));
+  read_words(xml, obj, "title", item.title, sizeof(item.title));
   if (st != MPX_OK || !item.title[0])
     return MPX_ERR_NOT_FOUND;
 
@@ -75,17 +88,17 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
                       episode
                   ? MPX_MEDIA_TV
                   : MPX_MEDIA_MOVIE;
-  read_text(xml, obj, "summary", item.summary, sizeof(item.summary));
+  read_words(xml, obj, "summary", item.summary, sizeof(item.summary));
   (void)mpx_px_catalog_id(xml, obj, "parentRatingKey", item.parent_key,
                           sizeof(item.parent_key));
   (void)mpx_px_catalog_id(xml, obj,
                           episode ? "grandparentRatingKey" : "parentRatingKey",
                           item.show_key, sizeof(item.show_key));
   if (episode)
-    read_text(xml, obj, "grandparentTitle", item.show_title,
+    read_words(xml, obj, "grandparentTitle", item.show_title,
          sizeof(item.show_title));
   else if (item.type == MPX_ITEM_SEASON)
-    read_text(xml, obj, "parentTitle", item.show_title, sizeof(item.show_title));
+    read_words(xml, obj, "parentTitle", item.show_title, sizeof(item.show_title));
 
   if (!path_text(xml, obj, "thumb", item.thumb))
     (void)path_text(xml, obj, "composite", item.thumb);
@@ -286,6 +299,17 @@ MpxStatus mpx_plex_fetch_page(MpxPlexClient *c, MpxListSource source,
   return MPX_OK;
 }
 
+/* "zh-TW", "zh-HK" and "zh-Hant" write traditional characters, other Chinese
+ * simplified ones. */
+static MpxCjkForm form_of(const char *language) {
+  if (strncmp(language, "zh", 2))
+    return MPX_CJK_FORM_JAPAN;
+  return strstr(language, "TW") || strstr(language, "HK") ||
+                 strstr(language, "Hant")
+             ? MPX_CJK_FORM_TAIWAN
+             : MPX_CJK_FORM_CHINA;
+}
+
 MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
@@ -316,6 +340,9 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     read_text(arr.xml, obj, "title", lib.title, sizeof(lib.title));
     if (!lib.title[0])
       memcpy(lib.title, lib.key, sizeof(lib.key));
+    char language[16];
+    read_text(arr.xml, obj, "language", language, sizeof(language));
+    lib.form = form_of(language);
     found[count++] = lib;
   }
   /* The account decides which are pinned and in what order. Without its

@@ -23,6 +23,7 @@ typedef struct SimRaster {
   uint8_t *photo_mask; /* 1 where artwork uploaded from a server shows */
   uint16_t *ink;       /* Which glyph run shows here; 0 is none. */
   uint8_t *rule_mask;  /* 1 where a thin line shows, such as the guide's. */
+  uint8_t *dense_mask; /* 1 around Chinese, Japanese and Korean letters. */
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
   int clip_top;
   SimTexture tex_cache[SIM_TEX_CACHE_MAX];
