@@ -1,4 +1,5 @@
 #include "mpx_fb_render.h"
+#include "mpx_console_io.h"
 #include "mpx_font_atlas.h"
 
 #include <string.h>
@@ -771,6 +772,23 @@ static InkEntry g_inks[INK_SETS][INK_WAYS];
 static uint8_t g_ink_ring[INK_BYTES];
 static uint32_t g_ink_at;
 
+/* Several cores can draw at once. This guards the letters above and what
+ * mpx_cjk_draw() works in, from asking for a letter until it is drawn. The PS2
+ * has one core, and no atomic exchange. */
+#if defined(_EE)
+static void hold_ink(void) {}
+static void release_ink(void) {}
+#else
+static MpxAtomicUInt g_ink_held;
+static void hold_ink(void) {
+  while (atomic_exchange_explicit(&g_ink_held, 1u, memory_order_acquire) != 0u) {
+  }
+}
+static void release_ink(void) {
+  atomic_store_explicit(&g_ink_held, 0u, memory_order_release);
+}
+#endif
+
 static bool ink_kept(const InkEntry *e, uint32_t key) {
   return e->key == key && g_ink_at - e->at <= INK_BYTES;
 }
@@ -867,11 +885,14 @@ static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
   while (p < end) {
     uint32_t cp = mpx_utf8_next(&p, end);
     if (mpx_cjk_has(cp)) {
-      const InkEntry *ink = ink_of(cp, font_px, is_t4 != 0u);
       const int32_t gx0 = (pen_x_q8 + 128) / 256, gy0 = baseline_y;
       pen_x_q8 += 256 * mpx_cjk_advance(cp, font_px, is_t4 != 0u);
-      if (ink == NULL)
+      hold_ink();
+      const InkEntry *ink = ink_of(cp, font_px, is_t4 != 0u);
+      if (ink == NULL) {
+        release_ink();
         continue;
+      }
       const uint8_t *rows = &g_ink_ring[ink->at % INK_BYTES];
       for (int32_t gy = 0; gy < ink->height; ++gy) {
         const int32_t py = gy0 + ink->bearing_y + gy;
@@ -885,6 +906,7 @@ static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
                       (uint8_t)(((uint32_t)fg_a * ga + 127u) / 255u));
         }
       }
+      release_ink();
       r->glyphs_rendered++;
       continue;
     }
