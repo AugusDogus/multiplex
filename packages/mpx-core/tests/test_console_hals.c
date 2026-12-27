@@ -8,6 +8,7 @@
  * transitions (GIF EOP framing, NV097 headers, quad rings).
  */
 #define _POSIX_C_SOURCE 200809L
+#include "../../../apps/consoles/host-sim/scenes.h"
 #include "mpx_app.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
@@ -919,8 +920,9 @@ static void verify_dreamcast_frame(const char *name, const MpxDcQuadList *q,
       }
     }
   }
-  printf("  dreamcast %s: %zu of %d px differ from the software renderer\n",
-         name, wrong, W * H);
+  printf("  dreamcast %s: %zu quads, %zu of %d px differ from the software "
+         "renderer\n",
+         name, q->quad_count, wrong, W * H);
   CHECK(wrong * 1000u < (size_t)W * H, name);
 }
 
@@ -933,33 +935,31 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
   CHECK(mpx_dc_quads_init(&fresh, sheet) == MPX_OK, "dreamcast sheet");
   MpxAppConfig cfg = {"dreamcast", "dreamcast", MPX_TIER_4,
                       MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
-  CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "dreamcast app");
-  static const struct {
-    const char *name;
-    MpxScreen screen;
-  } screens[] = {{"pin", MPX_SCREEN_PIN_AUTH},
-                 {"home", MPX_SCREEN_HOME},
-                 {"detail", MPX_SCREEN_DETAIL},
-                 {"search", MPX_SCREEN_SEARCH},
-                 {"room", MPX_SCREEN_ROOM},
-                 {"player", MPX_SCREEN_PLAYER}};
-  for (size_t i = 0u; i < sizeof(screens) / sizeof(screens[0]); ++i) {
+  ctx->quads.store_cell = store_cell;
+  /* Every page host-sim draws, so nothing looks different on this GPU. */
+  for (size_t i = 0u; i < scene_count; ++i) {
+    const char *name = scenes[i].name;
     MpxRect vp;
-    if (i == 1u)
-      CHECK(mpx_app_seed_demo(&app) == MPX_OK, "dreamcast demo");
-    CHECK(mpx_app_set_screen(&app, screens[i].screen) == MPX_OK &&
-              mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+    CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK &&
+              mpx_app_seed_demo(&app) == MPX_OK,
+          "dreamcast demo");
+    scenes[i].open(&app);
+    CHECK(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
               hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK &&
               hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK,
-          screens[i].name);
-    verify_dreamcast_quads(screens[i].name, &ctx->quads);
-    printf("  dreamcast %s: %zu quads\n", screens[i].name,
-           ctx->quads.quad_count);
+          name);
+    verify_dreamcast_quads(name, &ctx->quads);
     flatten_images(&list);
-    CHECK(hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK &&
-              hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK,
-          screens[i].name);
-    verify_dreamcast_frame(screens[i].name, &ctx->quads, sheet, &list);
+    /* Letters outside the baked sheet arrive a few a frame, so draw until the
+     * page is whole. */
+    unsigned frames = 0u;
+    do {
+      CHECK(hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK &&
+                hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK,
+            name);
+    } while (ctx->quads.cjk.now > 0u && ++frames < 60u);
+    CHECK(frames < 60u, name);
+    verify_dreamcast_frame(name, &ctx->quads, sheet, &list);
   }
 
   /* Pages in Japanese, Chinese, Korean and other alphabets, one after another, so
@@ -975,7 +975,6 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
       {"მონანიება", "Նռան գույնը", "ẤM ÁP Ở CUỐI ĐƯỜNG, Ο Θίασος ⅓"}};
   static const char *const names[] = {"japanese", "chinese", "korean", "russian",
                                       "alphabets"};
-  ctx->quads.store_cell = store_cell;
   for (size_t i = 0u; i < 5u; ++i) {
     MpxRect vp;
     CHECK(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK, "home");

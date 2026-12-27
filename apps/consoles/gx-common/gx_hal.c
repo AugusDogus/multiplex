@@ -84,15 +84,9 @@ enum { GX_WIDE_W = 854, GX_WIDE_PAD = 107 };
 
 static MpxRect gx_full_bleed_rect(const MpxGxContext *ctx,
                                   const MpxDrawCmd *cmd) {
-  MpxRect r = cmd->rect;
-  if (!g_widescreen || (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u ||
-      r.x != 0) {
-    return r;
-  }
-  r.x = (int16_t)-GX_WIDE_PAD;
-  r.w = (r.w >= (int16_t)ctx->fb_width) ? (int16_t)GX_WIDE_W
-                                        : (int16_t)(r.w + GX_WIDE_PAD);
-  return r;
+  return g_widescreen && (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u
+             ? mpx_gx_widen(cmd->rect, (int16_t)ctx->fb_width, GX_WIDE_PAD)
+             : cmd->rect;
 }
 
 static void gx_set_scissor_logical(MpxRect r) {
@@ -1167,6 +1161,7 @@ _Alignas(32) static int16_t g_ai_dma_buf[2][1024 * 2];
 static unsigned g_ai_index;
 static MpxAudioHal g_ring_audio;
 static MpxPcmRingAudio *g_active_audio_ctx;
+static volatile uint32_t *g_heard;
 
 /* Reserve 4 MiB for app and codecs, 9 MiB for code, heap and stacks. */
 _Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
@@ -1186,6 +1181,10 @@ static void gx_ai_dma_cb(void) {
   g_ai_index ^= 1u;
   int16_t *buf = g_ai_dma_buf[g_ai_index];
   size_t frames = mpx_pcm_ring_pop(g_active_audio_ctx, buf, 1024u);
+  uint32_t heard = 0u;
+  for (size_t i = 0u; i < frames * 2u; ++i)
+    heard += buf[i] != 0;
+  *g_heard += heard;
   memset(buf + frames * 2u, 0, (1024u - frames) * 2u * sizeof(*buf));
   DCFlushRange(buf, sizeof(g_ai_dma_buf[0]));
   AUDIO_InitDMA((u32)buf, sizeof(g_ai_dma_buf[0]));
@@ -1635,6 +1634,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   }
 #if defined(__GAMECUBE__) || defined(__WII__)
   g_ring_audio = out_hal->audio;
+  g_heard = &ctx->heard;
   out_hal->audio.open_pcm = gx_audio_open;
   out_hal->audio.close = gx_audio_close;
 #endif
