@@ -236,6 +236,18 @@ class TvPagesTest {
         assertEquals(listOf("1995"), searchShelves(results, several = false).first().cards.single().lines)
     }
 
+    @Test
+    fun `found collections are a shelf before photos, with their count, on the server that has them`() {
+        val heists = MediaItem("901", "/library/collections/901/children", "collection", "Heists", thumb = "/c/901", childCount = 4)
+        val photo = MediaItem("7", "/library/metadata/7", "photo", "Heist")
+        val results = SearchResults(listOf(SearchGroup("Collections", listOf(SearchHit(cabin, heists))), SearchGroup("Photos", listOf(SearchHit(den, photo)))), emptyList())
+        val shelves = searchShelves(results, several = true)
+        assertEquals(listOf("Collections", "Photos"), shelves.map { it.title })
+        val card = shelves.first().cards.filterIsInstance<TvCardModel.Title>().single()
+        assertEquals(listOf("4 items", "Cabin"), card.lines)
+        assertEquals(cabin to heists, card.server to card.item)
+    }
+
     // Live TV
 
     @Test

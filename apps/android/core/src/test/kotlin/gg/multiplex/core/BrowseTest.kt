@@ -5,6 +5,7 @@ import gg.multiplex.core.media.FilterValue
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.LibraryQuery
 import gg.multiplex.core.media.LibrarySort
+import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.Page
 import gg.multiplex.core.media.PlayTarget
 import gg.multiplex.core.media.SearchResults
@@ -180,6 +181,25 @@ class BrowseTest {
                 assertEquals(listOf("Lights Out", "Lightyear"), results.groups[1].hits.map { it.item.title })
                 assertEquals(1, results.failures.size)
                 assertTrue(SearchResults.search(library, listOf(down), "light") is PlexResult.Err)
+            }
+        }
+    }
+
+    @Test
+    fun `search asks for collections, and each keeps the server it is on`() = runTest {
+        fun hubs(vararg rows: String) = """{"Hub":[{"title":"Collections","type":"collection","size":${rows.size},"Metadata":[${rows.joinToString(",")}]}]}"""
+        val collection = """{"ratingKey":"901","key":"/library/collections/901/children","type":"collection","title":"Heists","thumb":"/c/901","childCount":"4"}"""
+        serve(mapOf("/hubs/search" to hubs())) { den, _ ->
+            serve(mapOf("/hubs/search" to hubs(collection), "/library/collections/901/children" to """{"Metadata":[${row("1", "movie", "Heat")}]}""")) { cabinBase, seen ->
+                val cabin = cabinBase.copy(name = "Cabin", machineIdentifier = "cabin")
+                val group = ok(SearchResults.search(library, listOf(den, cabin), "heists")).groups.single()
+                assertEquals("1", seen.first { it.url.encodedPath == "/hubs/search" }.url.queryParameter("includeCollections"))
+                assertEquals("Collections", group.title)
+                val hit = group.hits.single()
+                assertEquals("Cabin", hit.server.name)
+                assertEquals("/c/901", hit.item.thumb)
+                assertEquals("4 items · Collection", MediaFacts.searchLine(hit.item))
+                assertEquals(listOf("Heat"), ok(library.collectionItems(hit.server, hit.item.ratingKey)).map { it.title })
             }
         }
     }

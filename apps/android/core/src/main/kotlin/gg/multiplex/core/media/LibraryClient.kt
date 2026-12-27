@@ -262,9 +262,9 @@ class LibraryClient(private val http: PlexHttp) {
             )
         }
 
-    /** Global search; each non-empty hub is one result type (movies, shows, episodes, artists, photos...). */
+    /** Global search; each non-empty hub is one result type (movies, shows, episodes, artists, photos...). Plex leaves collections out unless asked for them. */
     suspend fun search(server: VerifiedServer, query: String): PlexResult<List<Hub>> =
-        pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=0", HubsBody.serializer())
+        pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=1", HubsBody.serializer())
             .map { body -> body.hubs.filter { it.items.isNotEmpty() || it.people.isNotEmpty() } }
 
     /**
