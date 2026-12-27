@@ -90,6 +90,8 @@ int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
 void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
                  size_t selected, bool focused);
 /* A pill with an icon, a label, or both. Returns its width. */
+int16_t mpx_ui_button_w(const MpxUi *ui, int16_t h, bool marked,
+                        const char *label);
 int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
                       const char *icon, const char *label, bool focused,
                       bool busy);

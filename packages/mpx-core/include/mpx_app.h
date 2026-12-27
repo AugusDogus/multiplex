@@ -631,6 +631,7 @@ typedef struct MpxApp {
    * nearest to live playback can go, and how far behind the broadcast it is. */
   uint64_t live_oldest_ms, live_edge_ms, live_behind_ms;
   MpxPlayerFailure player_failed;
+  uint64_t failed_ms; /* When, in a lobby, which tries again a while later. */
   uint8_t prompt_col; /* The focused button of a card over the video. */
   bool stay; /* Up Next was called off for this title. */
   MpxHud hud;
@@ -721,8 +722,10 @@ void mpx_app_rejoin_room(MpxApp *app);
 void mpx_app_stop_player(MpxApp *app);
 /* At the end of an episode the next one plays; otherwise as above. */
 void mpx_app_finish_player(MpxApp *app);
-/* Playback cannot go on. Outside a room the player stays, to try again. */
+/* Playback cannot go on. The player stays, to try again. */
 void mpx_app_fail_player(MpxApp *app, MpxPlayerFailure why);
+/* Tunes a channel anew, joins a room where it is, or goes on from the place. */
+void mpx_app_retry_player(MpxApp *app);
 void mpx_app_say(MpxApp *app, const char *message);
 /* Changes when what the page has to load does. Moving focus keeps it. */
 uint32_t mpx_app_page_key(const MpxApp *app);

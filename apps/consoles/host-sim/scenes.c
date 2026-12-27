@@ -395,6 +395,17 @@ static void player_failed(MpxApp *app) {
   app->player_failed = MPX_FAILURE_SERVER;
 }
 
+static void player_failed_live(MpxApp *app) {
+  player(app);
+  app->player_kind = MPX_MEDIA_LIVE_TV;
+  app->player_failed = MPX_FAILURE_SERVER;
+}
+
+static void player_failed_room(MpxApp *app) {
+  player_room(app);
+  app->player_failed = MPX_FAILURE_PICTURE;
+}
+
 static void media_info(MpxApp *app) {
   static const MpxInfoRow rows[] = {
       {"", "Media"},
@@ -1144,6 +1155,8 @@ const Scene scenes[] = {
     {"player-chapters", player_chapters},
     {"player-up-next", player_up_next},
     {"player-failed", player_failed},
+    {"player-failed-live", player_failed_live},
+    {"player-failed-room", player_failed_room},
     {"media-info", media_info},
     {"playlists", playlists},
     {"playlist-name", playlist_name},

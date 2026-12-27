@@ -754,6 +754,15 @@ void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
   }
 }
 
+int16_t mpx_ui_button_w(const MpxUi *ui, int16_t h, bool marked,
+                        const char *label) {
+  const int16_t pad = even(h * 2 / 5);
+  return label == NULL
+             ? h
+             : (int16_t)(2 * pad + mpx_ui_width(ui, label, ui->font.body) +
+                         (marked ? ui->font.body + 2 + pad / 2 : 0));
+}
+
 int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
                       const char *icon, const char *label, bool focused,
                       bool busy) {
@@ -761,9 +770,7 @@ int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
   const int16_t mark = (int16_t)(ui->font.body + 2);
   const bool marked = icon != NULL || busy;
   int16_t text = label != NULL ? mpx_ui_width(ui, label, ui->font.body) : 0;
-  int16_t w = label == NULL ? h
-                            : (int16_t)(2 * pad + text +
-                                        (marked ? mark + pad / 2 : 0));
+  const int16_t w = mpx_ui_button_w(ui, h, marked, label);
   MpxRect r = {x, y, w, h};
   MpxColor ink =
       focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;

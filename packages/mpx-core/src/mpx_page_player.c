@@ -113,23 +113,40 @@ static void open_chapters(MpxApp *app) {
   app->hud = MPX_HUD_CHAPTERS;
 }
 
-static bool can_lower(const MpxApp *app) {
-  return app->quality + 1u < mpx_app_quality_count(app->tier);
+typedef enum WayOn { WAY_RETRY, WAY_LOWER, WAY_ROOM } WayOn;
+
+/* What can be done once playback has stopped. */
+static size_t ways_on(const MpxApp *app, WayOn out[3]) {
+  size_t n = 0u;
+  out[n++] = WAY_RETRY;
+  if (app->player_kind != MPX_MEDIA_LIVE_TV &&
+      app->quality + 1u < mpx_app_quality_count(app->tier))
+    out[n++] = WAY_LOWER;
+  if (app->in_room)
+    out[n++] = WAY_ROOM;
+  return n;
 }
 
-/* Retry and Lower Quality, once playback has stopped. */
 static void tick_failed(MpxApp *app, uint32_t pressed) {
+  WayOn ways[3];
+  const size_t n = ways_on(app, ways);
   if ((pressed & MPX_BTN_BACK) != 0u) {
     mpx_app_stop_player(app);
   } else if ((pressed & MPX_BTN_LEFT) != 0u) {
-    app->prompt_col = 0u;
-  } else if ((pressed & MPX_BTN_RIGHT) != 0u && can_lower(app)) {
-    app->prompt_col = 1u;
+    if (app->prompt_col > 0u)
+      --app->prompt_col;
+  } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
+    if (app->prompt_col + 1u < n)
+      ++app->prompt_col;
   } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-    if (app->prompt_col == 1u && can_lower(app))
+    const WayOn way = ways[app->prompt_col < n ? app->prompt_col : 0u];
+    if (way == WAY_ROOM) {
+      mpx_app_stop_player(app);
+      return;
+    }
+    if (way == WAY_LOWER)
       ++app->quality;
-    app->player_failed = MPX_FAILURE_NONE;
-    app->player_waiting = !app->is_demo_mode;
+    mpx_app_retry_player(app);
   }
 }
 
@@ -506,42 +523,71 @@ static void render_up_next(MpxUi *ui, uint32_t seconds, int16_t bottom) {
   (void)prompt_button(ui, after, y, NULL, "Cancel", 1u, focused);
 }
 
+static void render_wait(MpxUi *ui) {
+  const int16_t size = mpx_ui_px(ui, 96);
+  mpx_ui_spinner(ui,
+                 (MpxRect){(int16_t)((ui->vp.w - size) / 2),
+                           (int16_t)(((ui->vp.h - size) / 2) & ~1), size, size},
+                 MPX_COLOR_TEXT_PRIMARY_RGBA8);
+}
+
 /* Why playback stopped, and the ways on. */
 static void render_failed(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_BACK, "Back"}};
   static const char *const why[] = {
-      [MPX_FAILURE_LINK] =
-          "Playback stopped: this console lost its connection to your Plex "
-          "server. Your place is kept. Check the network, then retry.",
+      [MPX_FAILURE_LINK] = "this console lost its connection to your Plex server.",
       [MPX_FAILURE_SERVER] =
-          "Playback stopped: your Plex server would not send the rest of this "
-          "stream. Your place is kept.",
-      [MPX_FAILURE_PICTURE] =
-          "Playback stopped: this console cannot play what the server sent. "
-          "Your place is kept."};
+          "your Plex server would not send the rest of this stream.",
+      [MPX_FAILURE_PICTURE] = "this console cannot play what the server sent."};
+  static const char *const labels[] = {"Retry", "Lower Quality", "Back to Room"};
+  static const char *const icons[] = {MPX_ICON_AGAIN, NULL, NULL};
   const MpxApp *app = ui->app;
-  const bool lower = can_lower(app);
+  if (mpx_nav_busy(app, MPX_REQUEST_TUNE)) {
+    render_wait(ui);
+    mpx_ui_hints(ui, hints + 1, 1u);
+    return;
+  }
+  const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
+  WayOn ways[3];
+  const size_t n = ways_on(app, ways);
   char text[240];
-  snprintf(text, sizeof(text), "%s%s", why[app->player_failed],
-           app->player_failed == MPX_FAILURE_LINK ? ""
-           : lower ? " Retry, or pick a lower quality."
-                   : " Retry in a moment.");
+  snprintf(text, sizeof(text), "Playback stopped: %s%s%s",
+           live && app->player_failed == MPX_FAILURE_SERVER
+               ? "your Plex server ended this channel."
+               : why[app->player_failed],
+           live           ? ""
+           : app->in_room ? " You are still in the room."
+                          : " Your place is kept.",
+           app->player_failed == MPX_FAILURE_LINK
+               ? " Check the network, then retry."
+           : live                    ? " Retry tunes it again."
+           : n > 1u && ways[1] == WAY_LOWER ? " Retry, or pick a lower quality."
+                                     : " Retry in a moment.");
   const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
-  const int16_t inner = (int16_t)(ui->copy_w - 2 * pad);
+  /* As wide as the buttons need, which three may. */
+  int16_t inner = (int16_t)-mpx_ui_px(ui, 16);
+  for (size_t i = 0u; i < n; ++i)
+    inner = (int16_t)(inner + mpx_ui_px(ui, 16) +
+                      mpx_ui_button_w(ui, ui->action, icons[ways[i]] != NULL,
+                                      labels[ways[i]]));
+  if (inner < ui->copy_w - 2 * pad)
+    inner = (int16_t)(ui->copy_w - 2 * pad);
+  const int16_t w = (int16_t)((inner + 2 * pad + 1) & ~1);
   const int16_t words = mpx_ui_paragraph_h(ui, inner, text, ui->font.body, 7);
   const int16_t h = (int16_t)((3 * pad + words + ui->action + 1) & ~1);
-  const MpxRect r = {(int16_t)((ui->vp.w - ui->copy_w) / 2),
-                     (int16_t)(((ui->vp.h - h) / 2) & ~1), ui->copy_w, h};
+  const MpxRect r = {(int16_t)((ui->vp.w - w) / 2),
+                     (int16_t)(((ui->vp.h - h) / 2) & ~1), w, h};
   const int16_t x = (int16_t)(r.x + pad);
   mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu),
               ui->radius);
   mpx_ui_paragraph(ui, (MpxRect){x, (int16_t)((r.y + pad) & ~1), inner, 0}, text,
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 7);
   const int16_t y = (int16_t)((r.y + h - pad - ui->action) & ~1);
-  const int16_t after = prompt_button(ui, x, y, MPX_ICON_AGAIN, "Retry", 0u, true);
-  if (lower)
-    (void)prompt_button(ui, after, y, NULL, "Lower Quality", 1u, true);
+  int16_t at = x;
+  for (size_t i = 0u; i < n; ++i)
+    at = prompt_button(ui, at, y, icons[ways[i]], labels[ways[i]], (uint8_t)i,
+                       true);
   mpx_ui_hints(ui, hints, 2u);
 }
 
@@ -595,14 +641,8 @@ void mpx_page_player_render(MpxUi *ui) {
   int16_t bar_y = (int16_t)((ui->hint_y - mpx_ui_px(ui, 36) - line) & ~1);
   if (app->hud >= MPX_HUD_EPISODES)
     bar_y = (int16_t)((ui->shelf_y - mpx_ui_px(ui, 24) - line) & ~1);
-  if (app->player_waiting || app->player_late) {
-    const int16_t size = mpx_ui_px(ui, 96);
-    mpx_ui_spinner(ui,
-                   (MpxRect){(int16_t)((ui->vp.w - size) / 2),
-                             (int16_t)(((ui->vp.h - size) / 2) & ~1), size,
-                             size},
-                   MPX_COLOR_TEXT_PRIMARY_RGBA8);
-  }
+  if (app->player_waiting || app->player_late)
+    render_wait(ui);
   if (!shown) {
     if (app->in_room)
       (void)render_chip(ui);
