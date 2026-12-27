@@ -13,9 +13,9 @@
 #define SOCK(name) net_##name
 #elif defined(_EE) || defined(NXDK) || defined(__XENON__)
 #ifdef _EE
-#include <fcntl.h>
 #include <netdb.h>
 #include <ps2ip.h>
+#include <ps2sdkapi.h>
 #include <sys/time.h>
 #include <unistd.h>
 #elif defined(NXDK)
@@ -373,7 +373,10 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
   if (ioctlsocket(fd, FIONBIO, &flag))
     return MPX_ERR_IO;
 #elif defined(_EE)
-  if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+  /* fcntl() reports success but looks for lwIP's O_NONBLOCK (1), not the C
+   * library's, and the socket keeps blocking. */
+  int flag = 1;
+  if (_ps2sdk_ioctl(fd, FIONBIO, &flag) < 0)
     return MPX_ERR_IO;
 #elif defined(__PS3__)
   int flag = 1;
