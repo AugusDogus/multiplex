@@ -23,6 +23,7 @@ import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
+import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
@@ -337,6 +338,31 @@ class CurationUiTest {
             ok(client.add(session, key))
             state = state.confirm(second)
             assertEquals(ok(client.watchlist(session)).items.map { it.ratingKey }, state.visible.map { it.ratingKey })
+        }
+    }
+
+    @Test
+    fun `a collection found by search opens as its titles, read from the server it was found on`() = runTest {
+        MockWebServer().use { server ->
+            val asked = mutableListOf<String>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = synchronized(asked) {
+                    asked += request.url.encodedPath
+                    val rows = if (request.url.encodedPath == "/library/collections/901/children") {
+                        """{"ratingKey":"101","key":"/library/metadata/101","type":"movie","title":"First Light"}"""
+                    } else {
+                        ""
+                    }
+                    MockResponse.Builder().body("""{"MediaContainer":{"Metadata":[$rows]}}""").build()
+                }
+            }
+            server.start()
+            val cabin = VerifiedServer("Cabin", "cabin", server.url("/").toString().trimEnd('/'), "t", local = false, relay = false)
+            val found = MediaItem("901", "/library/collections/901/children", MediaCollection.TYPE, "Heists", childCount = 1)
+            val catalog = Catalog(LibraryClient(http), backgroundScope)
+            catalog.load(cabin, found)
+            assertEquals(listOf("First Light"), catalog.details(cabin, found).value.children?.map { it.title })
+            assertEquals(listOf("/library/collections/901/children"), asked)
         }
     }
 

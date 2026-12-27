@@ -119,6 +119,7 @@ object MediaFacts {
         when (item.type) {
             "episode", "track" -> item.grandparentTitle ?: item.parentTitle
             "season", "album" -> item.parentTitle
+            "collection" -> (item.childCount ?: item.leafCount)?.let(MediaFormat::itemCount)
             else -> null
         },
         MediaFormat.episodeCode(item.parentIndex, item.index).takeIf { item.type == "episode" },
