@@ -314,6 +314,43 @@ static void draw_round_rect(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
   }
 }
 
+/* Large areas are drawn in short runs with one simple loop per step, which
+ * compilers turn into vector code. */
+enum { PIXEL_SPAN = 128 };
+typedef struct PixelSpan {
+  uint8_t r[PIXEL_SPAN], g[PIXEL_SPAN], b[PIXEL_SPAN], a[PIXEL_SPAN];
+} PixelSpan;
+
+/* Ignores px->a. */
+static void pack_span(MpxFbPixelFormat format, const PixelSpan *px, int32_t n,
+                      uint32_t *out) {
+  for (int32_t i = 0; i < n; ++i) {
+    out[i] = pack_pixel(format, px->r[i], px->g[i], px->b[i], 255u);
+  }
+}
+
+/* blend_pixel() for a run. */
+static void blend_span(MpxFbPixelFormat format, PixelSpan *px, int32_t n,
+                       uint32_t *out) {
+  uint8_t r[PIXEL_SPAN], g[PIXEL_SPAN], b[PIXEL_SPAN];
+  uint8_t opaque = 255u;
+  for (int32_t i = 0; i < n; ++i) {
+    opaque &= px->a[i];
+  }
+  if (opaque != 255u) {
+    for (int32_t i = 0; i < n; ++i) {
+      unpack_pixel(format, out[i], &r[i], &g[i], &b[i]);
+    }
+    for (int32_t i = 0; i < n; ++i) {
+      uint32_t a = px->a[i], inv = 255u - a;
+      px->r[i] = (uint8_t)((px->r[i] * a + r[i] * inv + 127u) / 255u);
+      px->g[i] = (uint8_t)((px->g[i] * a + g[i] * inv + 127u) / 255u);
+      px->b[i] = (uint8_t)((px->b[i] * a + b[i] * inv + 127u) / 255u);
+    }
+  }
+  pack_span(format, px, n, out);
+}
+
 static void draw_gradient_quad(const MpxFbTarget *t, FbRectI32 rc,
                                FbRectI32 clip, const MpxDrawCmd *cmd,
                                int32_t radius_px) {
@@ -361,15 +398,36 @@ static void draw_gradient_quad(const MpxFbTarget *t, FbRectI32 rc,
     int32_t rb = (trb * ity + brb * ty) >> 8;
     int32_t ra = (tra * ity + bra * ty) >> 8;
 
-    for (int32_t x = vis.x0; x < vis.x1; ++x) {
-      int32_t dx = x - rc.x0;
-      uint8_t cov = 255u;
-      if (radius_px > 0) {
-        int32_t d_q4 = sdf_round_box_q4(dx, dy, w, h, radius_px, cmask);
-        cov = sdf_cov_u8(d_q4);
-        if (cov == 0u) {
-          continue;
+    for (int32_t x = vis.x0; radius_px <= 0 && x < vis.x1; x += PIXEL_SPAN) {
+      PixelSpan px;
+      int32_t n = vis.x1 - x < PIXEL_SPAN ? vis.x1 - x : PIXEL_SPAN;
+      int32_t across[PIXEL_SPAN];
+      /* (dx * 256) / wm1, without a division per pixel. */
+      int32_t tx = ((x - rc.x0) * 256) / wm1;
+      int32_t rest = ((x - rc.x0) * 256) % wm1;
+      for (int32_t i = 0; i < n; ++i) {
+        across[i] = tx;
+        for (rest += 256; rest >= wm1; rest -= wm1) {
+          tx++;
         }
+      }
+      for (int32_t i = 0; i < n; ++i) {
+        int32_t at = across[i], back = 256 - at;
+        int32_t dither = k_bayer4x4[((y & 3) << 2) | ((x + i) & 3)] >> 2;
+        px.r[i] = clamp_u8_i32(((lr * back + rr * at) >> 8) + dither);
+        px.g[i] = clamp_u8_i32(((lg * back + rg * at) >> 8) + dither);
+        px.b[i] = clamp_u8_i32(((lb * back + rb * at) >> 8) + dither);
+        px.a[i] = clamp_u8_i32((la * back + ra * at) >> 8);
+      }
+      blend_span(t->format, &px, n,
+                 &t->pixels[(size_t)y * t->stride_px + (size_t)x]);
+    }
+    for (int32_t x = vis.x0; radius_px > 0 && x < vis.x1; ++x) {
+      int32_t dx = x - rc.x0;
+      uint8_t cov =
+          sdf_cov_u8(sdf_round_box_q4(dx, dy, w, h, radius_px, cmask));
+      if (cov == 0u) {
+        continue;
       }
       int32_t tx = (dx * 256) / wm1;
       int32_t itx = 256 - tx;
@@ -912,6 +970,54 @@ static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
   }
 }
 
+/* Reads the next n screen pixels of a source row as RGB. *sx and *rest hold
+ * the source column between calls. */
+static void read_video_span(const MpxFbVideoFrame *vf, uint32_t sy,
+                            uint32_t span, uint32_t *sx, uint32_t *rest,
+                            int32_t n, PixelSpan *out) {
+  uint8_t luma[PIXEL_SPAN], cb[PIXEL_SPAN], cr[PIXEL_SPAN];
+  const uint8_t *row = vf->y_or_rgba + (size_t)sy * vf->y_stride;
+  const bool rgba = vf->format == MPX_FB_VIDEO_RGBA8888;
+  const bool colour = vf->u_plane != NULL && vf->v_plane != NULL;
+  const uint8_t *u = colour ? vf->u_plane + (size_t)(sy >> 1) * vf->uv_stride
+                            : NULL;
+  const uint8_t *v = colour ? vf->v_plane + (size_t)(sy >> 1) * vf->uv_stride
+                            : NULL;
+  for (int32_t i = 0; i < n; ++i) {
+    uint32_t at = *sx < vf->width ? *sx : (uint32_t)vf->width - 1u;
+    if (rgba) {
+      out->r[i] = row[at * 4u];
+      out->g[i] = row[at * 4u + 1u];
+      out->b[i] = row[at * 4u + 2u];
+    } else {
+      luma[i] = row[at];
+      cb[i] = colour ? u[at >> 1] : 128u;
+      cr[i] = colour ? v[at >> 1] : 128u;
+    }
+    for (*rest += vf->width; *rest >= span; *rest -= span) {
+      ++*sx;
+    }
+  }
+  if (rgba) {
+    return;
+  }
+  /* BT.601 in 8.8 fixed point. */
+  const int32_t black = vf->full_range ? 0 : 16;
+  const int32_t gain = vf->full_range ? 256 : 298;
+  const int32_t rv = vf->full_range ? 359 : 409;
+  const int32_t gu = vf->full_range ? 88 : 100;
+  const int32_t gv = vf->full_range ? 183 : 208;
+  const int32_t bu = vf->full_range ? 454 : 516;
+  for (int32_t i = 0; i < n; ++i) {
+    int32_t c = ((int32_t)luma[i] - black) * gain + 128;
+    int32_t d = (int32_t)cb[i] - 128;
+    int32_t e = (int32_t)cr[i] - 128;
+    out->r[i] = clamp_u8_i32((c + rv * e) >> 8);
+    out->g[i] = clamp_u8_i32((c - gu * d - gv * e) >> 8);
+    out->b[i] = clamp_u8_i32((c + bu * d) >> 8);
+  }
+}
+
 static void draw_video_plane(MpxFbRenderer *r, const MpxFbTarget *t,
                              FbRectI32 rc, FbRectI32 clip,
                              const MpxDrawCmd *cmd, int32_t radius_px) {
@@ -979,65 +1085,40 @@ static void draw_video_plane(MpxFbRenderer *r, const MpxFbTarget *t,
     return;
   }
 
+  int32_t above_sy = -1; /* source row of the line above */
   for (int32_t y = vis.y0; y < vis.y1; ++y) {
     int32_t dy = y - dst.y0;
-    uint32_t sy = (uint32_t)(((int64_t)dy * vf.height) / fit_h);
+    int32_t sy = (int32_t)(((int64_t)dy * vf.height) / fit_h);
     if (sy >= vf.height) {
-      sy = (uint32_t)vf.height - 1u;
+      sy = vf.height - 1;
     }
-    const uint8_t *py = vf.y_or_rgba + (size_t)sy * vf.y_stride;
-    const uint8_t *pu =
-        vf.u_plane != NULL ? (vf.u_plane + (size_t)(sy >> 1) * vf.uv_stride)
-                           : NULL;
-    const uint8_t *pv =
-        vf.v_plane != NULL ? (vf.v_plane + (size_t)(sy >> 1) * vf.uv_stride)
-                           : NULL;
-    int32_t rdy = y - rc.y0;
+    uint32_t *out = &t->pixels[(size_t)y * t->stride_px + (size_t)vis.x0];
+    if (radius_px <= 0 && sy == above_sy) {
+      memcpy(out, out - t->stride_px,
+             (size_t)(vis.x1 - vis.x0) * sizeof(*out));
+      continue;
+    }
+    above_sy = sy;
     /* column / fit_w is the source column. A division per pixel would cost
      * more than the colour conversion. */
     uint32_t span = (uint32_t)fit_w;
     uint64_t column = (uint64_t)(vis.x0 - dst.x0) * vf.width;
-    uint32_t next_sx = (uint32_t)(column / span);
+    uint32_t sx = (uint32_t)(column / span);
     uint32_t rest = (uint32_t)(column % span);
-    for (int32_t x = vis.x0; x < vis.x1; ++x) {
-      uint32_t sx = next_sx;
-      for (rest += vf.width; rest >= span; rest -= span) {
-        next_sx++;
+    for (int32_t x = vis.x0; x < vis.x1;) {
+      PixelSpan px;
+      int32_t n = vis.x1 - x < PIXEL_SPAN ? vis.x1 - x : PIXEL_SPAN;
+      read_video_span(&vf, (uint32_t)sy, span, &sx, &rest, n, &px);
+      if (radius_px <= 0) {
+        pack_span(t->format, &px, n, out + (x - vis.x0));
+        x += n;
+        continue;
       }
-      uint8_t cov = 255u;
-      if (radius_px > 0) {
-        cov = sdf_cov_u8(sdf_round_box_q4(x - rc.x0, rdy, w, h, radius_px,
-                                          MPX_CORNER_ALL));
-        if (cov == 0u) {
-          continue;
-        }
+      for (int32_t i = 0; i < n; ++i, ++x) {
+        blend_pixel(t, x, y, px.r[i], px.g[i], px.b[i],
+                    sdf_cov_u8(sdf_round_box_q4(x - rc.x0, y - rc.y0, w, h,
+                                                radius_px, MPX_CORNER_ALL)));
       }
-      uint8_t cr = 0u, cg = 0u, cb = 0u;
-      if (vf.format == MPX_FB_VIDEO_RGBA8888) {
-        const uint8_t *p = py + (size_t)sx * 4u;
-        cr = p[0];
-        cg = p[1];
-        cb = p[2];
-      } else if (pu != NULL && pv != NULL) {
-        int32_t u = (int32_t)pu[sx >> 1] - 128;
-        int32_t v = (int32_t)pv[sx >> 1] - 128;
-        int32_t ir, ig, ib;
-        if (vf.full_range) {
-          int32_t c = (int32_t)py[sx] * 256;
-          ir = (c + 359 * v + 128) >> 8;
-          ig = (c - 88 * u - 183 * v + 128) >> 8;
-          ib = (c + 454 * u + 128) >> 8;
-        } else {
-          int32_t c = ((int32_t)py[sx] - 16) * 298;
-          ir = (c + 409 * v + 128) >> 8;
-          ig = (c - 100 * u - 208 * v + 128) >> 8;
-          ib = (c + 516 * u + 128) >> 8;
-        }
-        cr = clamp_u8_i32(ir);
-        cg = clamp_u8_i32(ig);
-        cb = clamp_u8_i32(ib);
-      }
-      blend_pixel(t, x, y, cr, cg, cb, cov);
     }
   }
   r->video_planes_rendered++;
@@ -1130,6 +1211,7 @@ MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
     }
   }
 
+  r->texture_changes++;
   slot->in_use = true;
   slot->texture_id = texture_id;
   slot->width = dst_w;
@@ -1156,6 +1238,7 @@ MpxStatus mpx_fb_destroy_texture(MpxFbRenderer *r, uint32_t texture_id) {
           r->textures[j].pool_offset -= bytes;
       }
       memset(&r->textures[i], 0, sizeof(r->textures[i]));
+      r->texture_changes++;
       return MPX_OK;
     }
   }
@@ -1169,13 +1252,17 @@ MpxStatus mpx_fb_render_drawlist(MpxFbRenderer *r, const MpxFbTarget *target,
       target->stride_px < target->width) {
     return MPX_ERR_INVALID_ARG;
   }
+  const uint32_t band_y1 = r->band_y1 != 0u ? r->band_y1 : target->height;
+  if (band_y1 > target->height || r->band_y0 >= band_y1) {
+    return MPX_ERR_INVALID_ARG;
+  }
 
   /* Clear canvas to Multiplex canonical background color */
   uint32_t bg = mpx_multiplex_palette().bg_canvas;
   uint32_t clear_px = pack_pixel(
       target->format, (uint8_t)((bg >> 24) & 0xFFu),
       (uint8_t)((bg >> 16) & 0xFFu), (uint8_t)((bg >> 8) & 0xFFu), 255u);
-  for (uint32_t y = 0u; y < target->height; ++y) {
+  for (uint32_t y = r->band_y0; y < band_y1; ++y) {
     uint32_t *row = &target->pixels[(size_t)y * target->stride_px];
     for (uint32_t x = 0u; x < target->width; ++x) {
       row[x] = clear_px;
@@ -1189,8 +1276,8 @@ MpxStatus mpx_fb_render_drawlist(MpxFbRenderer *r, const MpxFbTarget *target,
 
   FbRectI32 clip_stack[MPX_MAX_CLIP_DEPTH + 1];
   int clip_top = 0;
-  clip_stack[0] = (FbRectI32){0, 0, (int32_t)target->width,
-                              (int32_t)target->height};
+  clip_stack[0] = (FbRectI32){0, (int32_t)r->band_y0,
+                              (int32_t)target->width, (int32_t)band_y1};
 
   for (size_t i = 0u; i < list->cmd_count; ++i) {
     const MpxDrawCmd *cmd = &list->cmds[i];

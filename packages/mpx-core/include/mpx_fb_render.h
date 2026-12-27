@@ -87,6 +87,13 @@ typedef struct MpxFbRenderer {
   size_t tex_pool_cap, tex_pool_used;
   MpxFbVideoHook video_hook;
   uint64_t video_position_ms;
+  /* Draws only these rows, so several cores can share a frame, each with a
+   * renderer of its own. The bands of a frame add up to exactly the whole one.
+   * band_y1 0 means every row. */
+  uint32_t band_y0, band_y1;
+  /* Counts uploads and removals, so a caller can tell that a texture id may
+   * stand for another picture now. */
+  uint32_t texture_changes;
   uint32_t frames_rendered;
   uint32_t cmds_rendered;
   uint32_t glyphs_rendered;
