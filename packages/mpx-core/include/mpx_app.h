@@ -29,7 +29,7 @@ enum {
   MPX_APP_INFO_ROWS = 72,
   MPX_INFO_VALUE_MAX = 112,
   MPX_APP_CHAPTERS = 60,
-  MPX_APP_FILTERS = 24,
+  MPX_APP_FILTERS = 32,
   MPX_APP_VALUES = 48, /* As many of a filter's as are loaded at once. */
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,

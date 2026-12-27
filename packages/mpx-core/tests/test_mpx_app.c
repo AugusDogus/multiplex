@@ -2622,7 +2622,20 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
            "{\"key\":\"2\",\"type\":\"show\",\"title\":\"TV Shows\","
            "\"language\":\"uk-UA\"},"
            "{\"key\":\"3\",\"type\":\"artist\",\"title\":\"Music\"}]}}";
-  else if (!strncmp(path, "/library/sections/1/all", 23)) {
+  else if (strstr(path, "includeMeta=1") != NULL) {
+    size_t len = (size_t)snprintf(
+        text, cap, "{\"MediaContainer\":{\"size\":0,\"Meta\":{\"Type\":["
+                   "{\"type\":\"movie\",\"Filter\":[");
+    for (unsigned i = 0u; i < 28u; ++i)
+      len += (size_t)snprintf(
+          text + len, cap - len,
+          "%s{\"filter\":\"f%u\",\"filterType\":\"string\",\"title\":"
+          "\"Filter %u\",\"key\":\"/library/sections/1/f%u\"}",
+          i > 0u ? "," : "", i, i + 1u, i);
+    len += (size_t)snprintf(text + len, cap - len, "]}]}}}");
+    resp->body_len = len;
+    return MPX_OK;
+  } else if (!strncmp(path, "/library/sections/1/all", 23)) {
     size_t len = (size_t)snprintf(
         text, cap, "{\"MediaContainer\":{\"totalSize\":900,\"Metadata\":[");
     for (unsigned i = from; i < from + count && i < 900u; ++i)
@@ -2989,6 +3002,23 @@ static void test_loader_clips(void) {
                app.request.kind == MPX_REQUEST_NONE,
            "a title that cannot be shown does nothing");
   }
+}
+
+/* The most a real server was seen to offer. */
+static void test_loader_filters(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  mpx_nav_open_library(&app, 0u);
+  mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+  settle(&server);
+  app.row = app.col = 1u;
+  press(MPX_BTN_ACCEPT);
+  for (int i = 0; i < 28; ++i)
+    press(MPX_BTN_DOWN);
+  render("many filters");
+  EXPECT(app.filter_count == 28u && says("Filter 28"),
+         "the last of 28 can be reached, of %u", (unsigned)app.filter_count);
 }
 
 static void test_loader_guide(void) {
@@ -3479,6 +3509,7 @@ int main(void) {
   test_loader_clips();
   test_loader_search();
   test_loader_switch();
+  test_loader_filters();
   test_loader_guide();
   test_loader_tune();
   test_loader_history();
