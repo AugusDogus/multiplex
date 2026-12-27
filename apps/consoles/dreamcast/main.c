@@ -12,6 +12,7 @@
 #include <dc/pvr.h>
 #include <kos/dbgio.h>
 #include <kos/init.h>
+#include <kos/thread.h>
 #include <malloc.h>
 #include <stdio.h>
 
@@ -22,23 +23,17 @@ static MpxPlatformHal g_hal;
 
 enum { DC_STATS_MS = 1000, DC_STACK_PAINT = 0x5a5aa5a5 };
 
-/* FFmpeg and Mbed TLS run on the 64 KiB main stack, below which the heap
- * grows, so its deepest use is worth measuring. */
-static uint32_t *stack_floor(void) {
-  return (uint32_t *)(_arch_mem_top - THD_KERNEL_STACK_SIZE);
-}
-
-static void paint_stack(void) {
-  uintptr_t top = (uintptr_t)__builtin_frame_address(0) - 1024u;
-  for (volatile uint32_t *p = stack_floor(); (uintptr_t)p < top; ++p)
-    *p = DC_STACK_PAINT;
-}
+/* KallistiOS gives main 64 KiB of stack, with the heap growing towards it. The
+ * interface also draws and decodes while Mbed TLS waits for a server, and all
+ * of that together nearly fills it, so the app runs on a stack of its own. */
+static _Alignas(32) uint32_t g_stack[160 * 1024 / sizeof(uint32_t)];
 
 static unsigned stack_used(void) {
-  const uint32_t *p = stack_floor();
+  const uint32_t *p = g_stack;
   while (*p == DC_STACK_PAINT)
     ++p;
-  return (unsigned)(_arch_mem_top - (uintptr_t)p);
+  return (unsigned)((uintptr_t)(&g_stack[sizeof(g_stack) / sizeof(*p)]) -
+                    (uintptr_t)p);
 }
 
 static void log_media(void) {
@@ -72,15 +67,25 @@ static void log_memory(void) {
          (unsigned long)pvr_mem_available());
 }
 
-/* console_app.h only advances a nominal frame on targets it does not know to
- * have a monotonic clock, so this loop drives it with the SH-4 timer. */
-int main(void) {
+/* The runner also looks at the clock while a request waits, so it must read the
+ * same one as the frames below. */
+static uint64_t now_us(void *ctx) {
+  (void)ctx;
+  return timer_us_gettime64();
+}
+
+/* A video this console cannot decode ends playback with a message. */
+static MpxStatus decoder_status(void *ctx) {
+  (void)ctx;
+  return g_dc.media != NULL ? g_dc.media->status : MPX_OK;
+}
+
+static int run(void) {
 #ifndef MPX_DC_LOG
   /* The serial port blocks at 115200 baud, a dropped frame per log line. */
   if (dcload_type == DCLOAD_TYPE_NONE)
     dbgio_disable();
 #endif
-  paint_stack();
   MpxStatus st = mpx_dreamcast_hal_init(&g_dc, &g_hal);
   if (st != MPX_OK) {
     printf("MPX_HAL init=%d\n", (int)st);
@@ -96,12 +101,13 @@ int main(void) {
   const MpxAppConfig cfg = {"dreamcast", "dreamcast-pvr2", MPX_TIER_4,
                             MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
   MpxConsoleAppState *app = &mpx_console_state;
+  app->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
+                                 .now_us = now_us};
   if (mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, &cfg,
                             NULL) != MPX_OK) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);
     return 1;
   }
-  app->clock_origin_us = app->last_frame_us = timer_us_gettime64();
   int shown = -1;
   uint64_t next_stats_ms = 0u;
 #ifdef MPX_CONSOLE_APP_MAX_FRAMES
@@ -132,4 +138,23 @@ int main(void) {
   (void)mpx_dreamcast_hal_shutdown(&g_dc);
   return 0;
 #endif
+}
+
+static void *run_thread(void *arg) {
+  (void)arg;
+  return (void *)(intptr_t)run();
+}
+
+int main(void) {
+  for (size_t i = 0u; i < sizeof(g_stack) / sizeof(g_stack[0]); ++i)
+    g_stack[i] = DC_STACK_PAINT;
+  const kthread_attr_t attr = {.stack_size = sizeof(g_stack),
+                               .stack_ptr = g_stack,
+                               .prio = PRIO_DEFAULT,
+                               .label = "multiplex"};
+  kthread_t *app = thd_create_ex(&attr, run_thread, NULL);
+  void *result = NULL;
+  if (app == NULL || thd_join(app, &result) < 0)
+    return 1;
+  return (int)(intptr_t)result;
 }
