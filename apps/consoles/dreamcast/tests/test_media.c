@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static MpxDcMedia media;
@@ -61,6 +62,40 @@ static MpxStatus pcm_close(void *ctx) {
   return MPX_OK;
 }
 
+/* Every picture of the first playback, to know them by. FFmpeg makes up what a
+ * damaged one lacks without an error, so only the pixels tell. */
+static struct {
+  int64_t time_ms;
+  uint32_t pixels;
+} whole[256];
+static size_t whole_count;
+
+static uint32_t pixels_of(const MpxDcVideoFrame *f) {
+  uint32_t hash = 2166136261u;
+  for (int plane = 0; plane < 3; ++plane)
+    for (int y = 0; y < (plane == 0 ? f->height : f->height / 2); ++y)
+      for (int x = 0; x < (plane == 0 ? f->width : f->width / 2); ++x)
+        hash = (hash ^ f->planes[plane][y * f->strides[plane] + x]) * 16777619u;
+  return hash;
+}
+
+static void remember(const MpxDcVideoFrame *f) {
+  if (whole_count > 0 && whole[whole_count - 1].time_ms == f->time_ms)
+    return;
+  assert(whole_count < sizeof(whole) / sizeof(whole[0]));
+  whole[whole_count].time_ms = f->time_ms;
+  whole[whole_count++].pixels = pixels_of(f);
+}
+
+static bool is_whole(const MpxDcVideoFrame *f) {
+  for (size_t i = 0; i < whole_count; ++i)
+    if (whole[i].time_ms == f->time_ms)
+      return whole[i].pixels == pixels_of(f);
+  return false;
+}
+
+static bool learning, comparing;
+
 static int64_t due(uint64_t pos) {
   MpxDcVideoFrame f;
   assert(mpx_dc_media_pull(&media, pos, &f) == MPX_OK);
@@ -71,6 +106,12 @@ static int64_t due(uint64_t pos) {
     flat = flat && f.planes[0][i] == f.planes[0][0];
   assert(!flat);
   assert(f.time_ms <= (int64_t)pos + 100);
+  if (learning)
+    remember(&f);
+  if (comparing && !is_whole(&f)) {
+    fprintf(stderr, "the picture of %" PRId64 " ms is not whole\n", f.time_ms);
+    abort();
+  }
   return f.time_ms;
 }
 
@@ -88,6 +129,7 @@ static struct {
   int64_t last, worst;
   unsigned pictures;
   size_t piece; /* Bytes that arrive every 16 ms. */
+  size_t stall; /* The connection says nothing for 3 s after so many. */
 } seen;
 
 static void play_on(void) {
@@ -117,12 +159,16 @@ static MpxStatus trickle(void *ctx, const char *method, const char *url,
     if (st != MPX_OK)
       return st;
     play_on();
+    if (at < seen.stall && at + seen.piece >= seen.stall)
+      for (int i = 0; i < 3000 / 16; ++i)
+        play_on();
   }
   return MPX_OK;
 }
 
 static void ahead_of_a_slow_server(void) {
   player.net.http_stream = trickle;
+  comparing = true;
   seen.piece = 197; /* About 1.4 s for a segment of 2 s. */
   open_at(0);
   seen.last = -1;
@@ -148,16 +194,19 @@ static void ahead_of_a_slow_server(void) {
     assert(mpx_player_step(&player, 16) == MPX_OK);
   assert(player.position_ms == 10000);
 
-  /* Over 4 s for a segment: playback runs out and waits, looking for a picture
-   * in what is still arriving. It must not take half of one. */
-  seen.piece = 63;
+  /* A connection that stalls in the middle of a picture. Playback runs out and
+   * looks for the next one. It must not take half of it: the first picture of a
+   * segment is the one all others build on. */
+  seen.stall = 1300; /* It lies at bytes 564 to 2255. */
   open_at(0);
   seen.last = -1;
-  while (player.segments_fetched < 4) {
+  while (player.position_ms < 7000) {
     play_on();
     assert(mpx_player_fetch_ahead(&player) == MPX_OK);
   }
-  printf("slower still: errors=%u/%u\n", media.stats.video_errors,
+  seen.stall = 0;
+  comparing = false;
+  printf("stalled: errors=%u/%u\n", media.stats.video_errors,
          media.stats.audio_errors);
   assert(media.stats.video_errors == 0 && media.stats.audio_errors == 0);
   player.net.http_stream = NULL;
@@ -216,7 +265,8 @@ int main(void) {
   open_at(0);
   int64_t last = -1, worst = 0;
   unsigned pictures = 0;
-  for (uint64_t pos = 0; pos < 9900; pos += 16) {
+  learning = true;
+  for (uint64_t pos = 0; pos < 9984; pos += 16) {
     int64_t t = due(pos);
     assert(t >= last);
     pictures += t != last;
@@ -226,6 +276,7 @@ int main(void) {
     assert(mpx_player_step(&player, 16) == MPX_OK);
     clock_us += 16000;
   }
+  learning = false;
   printf("pictures=%u worst_lag=%" PRId64 "ms underruns=%u errors=%u/%u "
          "pcm=%" PRIu64 " audible=%zu\n",
          pictures, worst, media.stats.pcm_underruns, media.stats.video_errors,
