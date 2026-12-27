@@ -40,7 +40,7 @@ typedef struct Row {
   bool checked, locked;
 } Row;
 
-enum { ROWS_MAX = MPX_APP_STREAMS + 2 };
+enum { ROWS_MAX = MPX_APP_FILTERS + 1 };
 
 static const char *const sort_labels[] = {"Title", "Date Added", "Year",
                                           "Rating"};
