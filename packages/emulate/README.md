@@ -51,7 +51,8 @@ unreachable Local server.
   and episode details include stream descriptions and intro/credits markers.
   Add `includeMarkers=1` to include markers in listings. Stream descriptions
   are synthetic and the underlying HLS fixture stays the same.
-- Search with `/hubs/search?query=Orbit`. Resume from `/hubs/continueWatching`.
+- Search with `/hubs/search?query=Orbit`. The collection hub is always listed, and is
+  empty unless the request has `includeCollections=1`. Resume from `/hubs/continueWatching`.
   The initial position in First Light is 30 seconds.
 - Send GET or POST to `/:/timeline?ratingKey=101&state=paused&time=40000&duration=120000`.
   Time and duration are milliseconds. At 90% or later, the item counts as
