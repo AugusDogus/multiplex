@@ -1,10 +1,8 @@
 /*
- * Original Xbox nxdk HAL: NV2A Kelvin push-buffer staging, mpx_fb_render
- * XVideo scanout, XID gamepads, AC97 XAudio PCM and FATX storage.
- * Clean-room MIT C11 implementation (zero malloc).
+ * Original Xbox nxdk HAL: NV2A quads, XID gamepads, AC97 XAudio PCM and FATX
+ * storage. Clean-room MIT C11 implementation (zero malloc).
  */
 #include "xbox_hal.h"
-#include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
 
@@ -20,26 +18,15 @@
 #include <nxdk/mount.h>
 #include <nxdk/net.h>
 #include <xboxkrnl/xboxkrnl.h>
+#include "xbox_gpu.h"
 #else
 #define MPX_XBOX_TARGET 0
 #endif
 
-/* NV097 Kelvin method offsets (SUBCH_3D = 0) for direct NV2A push-buffer quads */
-#define MPX_NV097_SET_SURFACE_CLIP_H      UINT32_C(0x0200)
-#define MPX_NV097_SET_SURFACE_CLIP_V      UINT32_C(0x0204)
-#define MPX_NV097_SET_COMBINER_FACTOR0    UINT32_C(0x0A60)
-#define MPX_NV097_SET_COMBINER_FACTOR1    UINT32_C(0x0A80)
-#define MPX_NV097_SET_BEGIN_END           UINT32_C(0x1808)
-#define MPX_NV097_SET_BEGIN_END_END       UINT32_C(0x0000)
-#define MPX_NV097_SET_BEGIN_END_QUADS     UINT32_C(0x0008)
-#define MPX_NV097_SET_VERTEX_DATA2S       UINT32_C(0x1900)
-#define MPX_NV097_SET_VERTEX_DATA4UB_CLR0 UINT32_C(0x194C)
-#define MPX_NV097_SET_COMBINER_CONTROL    UINT32_C(0x1E60)
+enum { XBOX_FALLBACK_DIM = 64 };
 
 static MpxPlayerBuffer g_xbox_media_buf;
-/* CPU backbuffer for mpx_fb_render; XVideo scans out a copy of it. */
-static uint32_t g_xbox_backbuffer[MPX_TIER4_LOGICAL_W * MPX_TIER4_LOGICAL_H];
-static uint8_t g_xbox_tex_pool[MPX_XBOX_TEX_POOL_BYTES];
+static uint8_t g_xbox_sheet[MPX_DC_SHEET_W * MPX_DC_SHEET_H];
 
 #if MPX_XBOX_TARGET
 /* The Xbox kernel exposes no CSPRNG to nxdk: the Pentium III TSC seeds the
@@ -65,107 +52,53 @@ static MpxStatus xbox_random_bytes(uint8_t *out, size_t len) {
 }
 #endif
 
-static void nv2a_push(MpxXboxContext *ctx, uint32_t word) {
-  if (ctx->pushbuf_used < MPX_XBOX_PUSHBUF_DWORDS) {
-    ctx->pushbuf[ctx->pushbuf_used++] = word;
+static MpxStatus xbox_store_texture(MpxXboxContext *ctx, uint8_t slot,
+                                    uint32_t id, uint16_t w, uint16_t h,
+                                    const uint8_t *rgba) {
+#if MPX_XBOX_TARGET
+  MpxStatus st = mpx_xbox_gpu_store(slot, w, h, rgba);
+  if (st != MPX_OK) {
+    return st;
   }
+#else
+  (void)rgba;
+#endif
+  ctx->quads.textures[slot] = (MpxDcTexture){true, id, w, h, w, h};
+  return MPX_OK;
 }
 
-static uint32_t nv2a_method_hdr(uint32_t method, uint32_t count) {
-  return ((count & 0x7FFu) << 18) | (method & 0x1FFCu);
-}
-
-static uint32_t rgba8_to_abgr8(MpxColor c) {
-  uint32_t r = (c >> 24) & 0xFFu;
-  uint32_t g = (c >> 16) & 0xFFu;
-  uint32_t b = (c >> 8) & 0xFFu;
-  uint32_t a = c & 0xFFu;
-  return (a << 24) | (b << 16) | (g << 8) | r;
-}
-
-static uint32_t pack_s16_xy(int16_t x, int16_t y) {
-  return ((uint32_t)(uint16_t)x) | ((uint32_t)(uint16_t)y << 16);
-}
-
-static void nv2a_emit_gradient_quad(MpxXboxContext *ctx, MpxRect r, MpxColor tl,
-                                    MpxColor tr, MpxColor bl, MpxColor br) {
-  if (ctx->pushbuf_used + 20u > MPX_XBOX_PUSHBUF_DWORDS) {
-    return;
+/* Bakes the placeholder art the software renderer paints for unknown ids. */
+static MpxStatus xbox_bake_fallback_art(MpxXboxContext *ctx) {
+  static MpxDrawList list;
+  static uint32_t pixels[XBOX_FALLBACK_DIM * XBOX_FALLBACK_DIM];
+  static MpxFbRenderer renderer;
+  mpx_fb_renderer_init(&renderer, NULL, 0u);
+  const MpxFbTarget target = {pixels,
+                              XBOX_FALLBACK_DIM,
+                              XBOX_FALLBACK_DIM,
+                              XBOX_FALLBACK_DIM,
+                              MPX_FB_PIX_ABGR8888,
+                              true};
+  const MpxRect full = {0, 0, XBOX_FALLBACK_DIM, XBOX_FALLBACK_DIM};
+  for (uint8_t i = 0u; i < MPX_DC_FALLBACK_SLOTS; ++i) {
+    memset(&list, 0, sizeof(list));
+    list.layout.viewport = full;
+    list.cmd_count = 1u;
+    list.cmds[0].type = (uint8_t)MPX_DRAW_TEXTURE_QUAD;
+    list.cmds[0].rect = full;
+    list.cmds[0].color = UINT32_C(0xFFFFFFFF);
+    list.cmds[0].data.texture_quad.texture_id = i < 8u ? i : 1000u + (i - 8u);
+    MpxStatus st = mpx_fb_render_drawlist(&renderer, &target, &list);
+    if (st == MPX_OK) {
+      st = xbox_store_texture(ctx, (uint8_t)(MPX_DC_TEX_FALLBACK + i), 0u,
+                              XBOX_FALLBACK_DIM, XBOX_FALLBACK_DIM,
+                              (const uint8_t *)pixels);
+    }
+    if (st != MPX_OK) {
+      return st;
+    }
   }
-  int16_t x0 = r.x;
-  int16_t y0 = r.y;
-  int16_t x1 = (int16_t)(r.x + r.w);
-  int16_t y1 = (int16_t)(r.y + r.h);
-
-  /* NV097_SET_BEGIN_END (0x00041808) -> QUADS */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
-  nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_QUADS);
-  /* 4 per-vertex diffuse colors + corners (TL -> TR -> BR -> BL) */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
-  nv2a_push(ctx, rgba8_to_abgr8(tl));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x0, y0));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
-  nv2a_push(ctx, rgba8_to_abgr8(tr));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x1, y0));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
-  nv2a_push(ctx, rgba8_to_abgr8(br));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x1, y1));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
-  nv2a_push(ctx, rgba8_to_abgr8(bl));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x0, y1));
-  /* NV097_SET_BEGIN_END (0x00041808) -> END */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
-  nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_END);
-  ctx->submitted_quads += 1u;
-}
-
-static void nv2a_emit_quad(MpxXboxContext *ctx, MpxRect r, MpxColor rgba) {
-  if (ctx->pushbuf_used + 14u > MPX_XBOX_PUSHBUF_DWORDS) {
-    return;
-  }
-  uint32_t abgr = rgba8_to_abgr8(rgba);
-  int16_t x0 = r.x;
-  int16_t y0 = r.y;
-  int16_t x1 = (int16_t)(r.x + r.w);
-  int16_t y1 = (int16_t)(r.y + r.h);
-
-  /* NV097_SET_BEGIN_END (0x00041808) -> QUADS */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
-  nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_QUADS);
-  /* NV097_SET_VERTEX_DATA4UB_CLR0 (0x0004194C) -> diffuse RGBA */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
-  nv2a_push(ctx, abgr);
-  /* 4 quad corners via NV097_SET_VERTEX_DATA2S (0x00041900) */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x0, y0));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x1, y0));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x1, y1));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
-  nv2a_push(ctx, pack_s16_xy(x0, y1));
-  /* NV097_SET_BEGIN_END (0x00041808) -> END */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
-  nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_END);
-  ctx->submitted_quads += 1u;
-}
-
-/* Configures NV2A 2-stage register combiner for planar YUV420p -> RGB */
-static void nv2a_configure_yuv_combiner(MpxXboxContext *ctx) {
-  if (ctx->pushbuf_used + 6u > MPX_XBOX_PUSHBUF_DWORDS) {
-    return;
-  }
-  /* 2 general combiners + final combiner: Y on tex0, U on tex1, V on tex2 */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_COMBINER_CONTROL, 1u));
-  nv2a_push(ctx, UINT32_C(0x00010102));
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_COMBINER_FACTOR0, 1u));
-  nv2a_push(ctx, UINT32_C(0xFF959595)); /* BT.601 Y scale */
-  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_COMBINER_FACTOR1, 1u));
-  nv2a_push(ctx, UINT32_C(0xFFCC68FF)); /* BT.601 Cr/Cb weights */
+  return MPX_OK;
 }
 
 static MpxStatus xbox_begin_frame(void *vctx, MpxRect *out_vp) {
@@ -173,76 +106,84 @@ static MpxStatus xbox_begin_frame(void *vctx, MpxRect *out_vp) {
   if (ctx == NULL || out_vp == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  ctx->pushbuf_used = 0u;
-  ctx->submitted_quads = 0u;
-  ctx->submitted_yuv_planes = 0u;
-  out_vp->x = 0;
-  out_vp->y = 0;
-  out_vp->w = (int16_t)ctx->fb_width;
-  out_vp->h = (int16_t)ctx->fb_height;
+  ctx->quads.quad_count = 0u;
+  ctx->quads.video_planes = 0u;
+  mpx_cjk_sheet_next(&ctx->quads.cjk);
+  *out_vp = (MpxRect){0, 0, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT};
   return MPX_OK;
 }
+
+#if MPX_XBOX_TARGET && defined(MPX_XBOX_CODECS)
+static MpxDcMedia g_xbox_media;
+static MpxDcVideoFrame g_xbox_picture;
+
+static uint64_t xbox_now_us(void) {
+  LARGE_INTEGER count, hz;
+  if (!QueryPerformanceCounter(&count) || !QueryPerformanceFrequency(&hz)) {
+    return 0u;
+  }
+  const uint64_t ticks = (uint64_t)count.QuadPart;
+  const uint64_t rate = (uint64_t)hz.QuadPart;
+  return ticks / rate * UINT64_C(1000000) +
+         ticks % rate * UINT64_C(1000000) / rate;
+}
+
+/* Decodes up to the playback position and publishes the picture that is due. */
+static const MpxDcVideoFrame *xbox_pull_video(MpxXboxContext *ctx) {
+  MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_VIDEO];
+  *t = (MpxDcTexture){
+      .in_use = ctx->media_ctx.state != MPX_PLAYER_IDLE &&
+                mpx_dc_media_pull(&g_xbox_media, ctx->media_ctx.position_ms,
+                                  &g_xbox_picture) == MPX_OK};
+  if (!t->in_use) {
+    return NULL;
+  }
+  t->width = t->tex_w = g_xbox_picture.width;
+  t->height = t->tex_h = g_xbox_picture.height;
+  ctx->quads.video_aspect_w = g_xbox_picture.aspect_w;
+  ctx->quads.video_aspect_h = g_xbox_picture.aspect_h;
+  return &g_xbox_picture;
+}
+
+static MpxStatus (*g_xbox_player_open)(void *, MpxMediaKind, const char *,
+                                       uint64_t);
+static MpxStatus (*g_xbox_player_close)(void *);
+
+/* Asks the server for a transcode this console can decode in time. */
+static MpxStatus xbox_media_open(void *player, MpxMediaKind kind,
+                                 const char *url, uint64_t start_ms) {
+  static char capped[MPX_HLS_URI_MAX];
+  MpxStatus st = mpx_dc_media_cap_url(url, capped, sizeof(capped));
+  mpx_dc_media_reset(&g_xbox_media);
+  return st == MPX_OK ? g_xbox_player_open(player, kind, capped, start_ms) : st;
+}
+
+static MpxStatus xbox_media_close(void *player) {
+  MpxStatus st = g_xbox_player_close(player);
+  mpx_dc_media_reset(&g_xbox_media);
+  return st;
+}
+#endif
 
 static MpxStatus xbox_submit_drawlist(void *vctx, const MpxDrawList *list) {
   MpxXboxContext *ctx = (MpxXboxContext *)vctx;
   if (ctx == NULL || list == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxStatus vst = mpx_drawlist_validate_safe_area(list);
-  if (vst != MPX_OK) {
-    return vst;
+  MpxStatus st = mpx_drawlist_validate_safe_area(list);
+  if (st != MPX_OK) {
+    return st;
   }
-  for (size_t i = 0u; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *c = &list->cmds[i];
-    switch ((MpxDrawCmdType)c->type) {
-    case MPX_DRAW_FILL_RECT:
-    case MPX_DRAW_ROUND_RECT_9SLICE:
-    case MPX_DRAW_SHADOW_RECT:
-    case MPX_DRAW_TEXTURE_QUAD:
-    case MPX_DRAW_GLYPH_RUN:
-      nv2a_emit_quad(ctx, c->rect, c->color);
-      break;
-    case MPX_DRAW_GRADIENT_QUAD:
-      nv2a_emit_gradient_quad(ctx, c->rect, c->data.gradient_quad.color_tl,
-                              c->data.gradient_quad.color_tr,
-                              c->data.gradient_quad.color_bl,
-                              c->data.gradient_quad.color_br);
-      break;
-    case MPX_DRAW_VIDEO_PLANE:
-      nv2a_configure_yuv_combiner(ctx);
-      nv2a_emit_quad(ctx, c->rect, c->color);
-      ctx->submitted_yuv_planes += 1u;
-      break;
-    case MPX_DRAW_CLIP_PUSH:
-      if (ctx->pushbuf_used + 3u <= MPX_XBOX_PUSHBUF_DWORDS) {
-        nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_SURFACE_CLIP_H, 2u));
-        nv2a_push(ctx, ((uint32_t)(uint16_t)c->rect.w << 16) |
-                           (uint32_t)(uint16_t)c->rect.x);
-        nv2a_push(ctx, ((uint32_t)(uint16_t)c->rect.h << 16) |
-                           (uint32_t)(uint16_t)c->rect.y);
-      }
-      break;
-    case MPX_DRAW_CLIP_POP:
-      if (ctx->pushbuf_used + 3u <= MPX_XBOX_PUSHBUF_DWORDS) {
-        nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_SURFACE_CLIP_H, 2u));
-        nv2a_push(ctx, ((uint32_t)ctx->fb_width << 16));
-        nv2a_push(ctx, ((uint32_t)ctx->fb_height << 16));
-      }
-      break;
-    }
-  }
-  /* The staged NV097 words above are accounting for the Kelvin path; the
-   * pixels the TV shows come from the CPU rasterizer. XVideo owns scanout,
-   * so pbkit (which reprograms the CRTC to its own surfaces) stays off. */
-  const MpxFbTarget target = {ctx->fb_pixels,    ctx->fb_width,
-                              ctx->fb_height,    ctx->fb_stride_px,
-                              MPX_FB_PIX_ARGB8888, true};
-  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+#if MPX_XBOX_TARGET && defined(MPX_XBOX_CODECS)
+  ctx->picture = xbox_pull_video(ctx);
+#endif
+  return mpx_dc_quads_append(&ctx->quads, list);
 }
 
 #if MPX_XBOX_TARGET
 enum {
   XBOX_AUDIO_BUFFERS = 4,
+  XBOX_AUDIO_DESCRIPTORS = 32, /* nxdk's ring, used in order */
   XBOX_AUDIO_FRAMES = 1024, /* 21.3 ms at 48 kHz */
   XBOX_AUDIO_BYTES = XBOX_AUDIO_FRAMES * 2 * (int)sizeof(int16_t)
 };
@@ -254,18 +195,15 @@ _Static_assert(XBOX_AUDIO_BYTES <= 0xFFFF,
 static int16_t *g_xbox_audio_dma[XBOX_AUDIO_BUFFERS];
 static MpxAudioHal g_xbox_ring_audio;
 
-/* XAudio DPC: one call per completed descriptor. No FPU, no ring access. */
-static void xbox_audio_callback(void *ac97_device, void *data) {
-  (void)ac97_device;
-  MpxXboxContext *ctx = (MpxXboxContext *)data;
-  if (ctx == NULL) {
-    return;
-  }
-  unsigned free_bufs = atomic_load(&ctx->audio_dma_free);
-  while (free_bufs < XBOX_AUDIO_BUFFERS &&
-         !atomic_compare_exchange_weak(&ctx->audio_dma_free, &free_bufs,
-                                       free_bufs + 1u)) {
-  }
+/* Buffers the analog output has yet to finish. nxdk's callback also waits for
+ * the S/PDIF copy, and xemu never plays that, so it would never come. */
+static uint32_t xbox_audio_queued(const MpxXboxContext *ctx) {
+  enum { PCM_OUT_CIV = 0x114, PCM_OUT_SR = 0x116, SR_HALTED = 1 };
+  const volatile uint8_t *ac97 = (const volatile uint8_t *)0xFEC00000u;
+  return (ac97[PCM_OUT_SR] & SR_HALTED) != 0
+             ? 0u
+             : (ctx->audio_submitted - ac97[PCM_OUT_CIV]) %
+                   XBOX_AUDIO_DESCRIPTORS;
 }
 
 /* AC97 runs at a fixed 48 kHz stereo s16; reject anything else up front. */
@@ -282,7 +220,7 @@ static void xbox_audio_queue(MpxXboxContext *ctx, int16_t *buf) {
   atomic_thread_fence(memory_order_seq_cst);
   XAudioProvideSamples((unsigned char *)buf, (unsigned short)XBOX_AUDIO_BYTES,
                        0);
-  ctx->audio_dma_next = (ctx->audio_dma_next + 1u) % XBOX_AUDIO_BUFFERS;
+  ctx->audio_submitted += 1u;
 }
 
 static MpxStatus xbox_audio_start(MpxXboxContext *ctx) {
@@ -296,29 +234,28 @@ static MpxStatus xbox_audio_start(MpxXboxContext *ctx) {
       }
     }
   }
-  XAudioInit(16, 2, xbox_audio_callback, ctx);
+  XAudioInit(16, 2, NULL, NULL);
   /* Prime all but one buffer with silence; end_frame fills the spare. */
-  ctx->audio_dma_next = 1u;
-  for (size_t i = 1u; i < XBOX_AUDIO_BUFFERS; ++i) {
+  ctx->audio_submitted = 0u;
+  for (size_t i = 0u; i + 1u < XBOX_AUDIO_BUFFERS; ++i) {
     memset(g_xbox_audio_dma[i], 0, XBOX_AUDIO_BYTES);
     xbox_audio_queue(ctx, g_xbox_audio_dma[i]);
   }
-  atomic_store(&ctx->audio_dma_free, 1u);
   XAudioPlay();
   return MPX_OK;
 }
 
-/* Refills every descriptor the DPC returned with ring PCM, padding with
+/* Refills every buffer that has played with ring PCM, padding with
  * silence so the DMA keeps a steady 48 kHz cadence through underruns. */
 static void xbox_audio_pump(MpxXboxContext *ctx) {
-  while (atomic_load(&ctx->audio_dma_free) > 0u) {
-    int16_t *buf = g_xbox_audio_dma[ctx->audio_dma_next];
+  while (xbox_audio_queued(ctx) < XBOX_AUDIO_BUFFERS) {
+    int16_t *buf =
+        g_xbox_audio_dma[ctx->audio_submitted % XBOX_AUDIO_BUFFERS];
     size_t frames =
         mpx_pcm_ring_pop(&ctx->audio_ctx, buf, (size_t)XBOX_AUDIO_FRAMES);
     memset(buf + frames * 2u, 0,
            ((size_t)XBOX_AUDIO_FRAMES - frames) * 2u * sizeof(*buf));
     xbox_audio_queue(ctx, buf);
-    atomic_fetch_sub(&ctx->audio_dma_free, 1u);
   }
 }
 #endif
@@ -329,31 +266,49 @@ static MpxStatus xbox_end_frame(void *vctx) {
     return MPX_ERR_INVALID_ARG;
   }
 #if MPX_XBOX_TARGET
-  /* Copy after VBlank: the copy outruns the beam, so no tear line shows. */
-  XVideoWaitForVBlank();
-  memcpy(XVideoGetFB(), ctx->fb_pixels,
-         (size_t)ctx->fb_stride_px * ctx->fb_height * sizeof(uint32_t));
-  XVideoFlushFB();
+  mpx_xbox_gpu_present(&ctx->quads, ctx->picture);
   xbox_audio_pump(ctx);
 #endif
+  ctx->frames_presented += 1u;
   return MPX_OK;
 }
 
 static MpxStatus xbox_upload_tex(void *vctx, uint32_t id, uint16_t w,
                                  uint16_t h, const uint8_t *px, size_t n) {
   MpxXboxContext *ctx = (MpxXboxContext *)vctx;
-  if (ctx == NULL) {
+  if (ctx == NULL || id == 0u || px == NULL || w == 0u || h == 0u ||
+      n / 4u / w < h) {
     return MPX_ERR_INVALID_ARG;
   }
-  return mpx_fb_upload_texture(&ctx->fb_renderer, id, w, h, px, n);
+  uint8_t slot = MPX_DC_TEX_FALLBACK;
+  for (uint8_t i = MPX_DC_TEX_ART; i < MPX_DC_TEX_FALLBACK; ++i) {
+    const MpxDcTexture *t = &ctx->quads.textures[i];
+    if (t->in_use && t->texture_id == id) {
+      slot = i;
+      break;
+    }
+    if (!t->in_use && slot == MPX_DC_TEX_FALLBACK) {
+      slot = i;
+    }
+  }
+  return slot == MPX_DC_TEX_FALLBACK
+             ? MPX_ERR_CAPACITY
+             : xbox_store_texture(ctx, slot, id, w, h, px);
 }
 
 static MpxStatus xbox_destroy_tex(void *vctx, uint32_t id) {
   MpxXboxContext *ctx = (MpxXboxContext *)vctx;
-  if (ctx == NULL) {
+  if (ctx == NULL || id == 0u) {
     return MPX_ERR_INVALID_ARG;
   }
-  return mpx_fb_destroy_texture(&ctx->fb_renderer, id);
+  for (uint8_t i = MPX_DC_TEX_ART; i < MPX_DC_TEX_FALLBACK; ++i) {
+    MpxDcTexture *t = &ctx->quads.textures[i];
+    if (t->in_use && t->texture_id == id) {
+      memset(t, 0, sizeof(*t));
+      return MPX_OK;
+    }
+  }
+  return MPX_ERR_NOT_FOUND;
 }
 
 #if MPX_XBOX_TARGET
@@ -620,26 +575,60 @@ static MpxStatus xbox_kv_delete(void *vctx, const char *key) {
 }
 #endif
 
+#if MPX_XBOX_TARGET
+static HANDLE g_xbox_net_thread;
+
+/* nxNetInit(NULL) brings up lwIP on the NIC and waits for an address. */
+static DWORD WINAPI xbox_net_start(void *arg) {
+  MpxXboxContext *ctx = (MpxXboxContext *)arg;
+  ctx->network_ready = nxNetInit(NULL) == 0;
+  return 0;
+}
+#endif
+
+bool mpx_xbox_hal_network_settled(void) {
+#if MPX_XBOX_TARGET
+  return WaitForSingleObject(g_xbox_net_thread, 0) == WAIT_OBJECT_0;
+#else
+  return true;
+#endif
+}
+
 MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   if (ctx == NULL || out_hal == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(ctx, 0, sizeof(*ctx));
   memset(out_hal, 0, sizeof(*out_hal));
-  ctx->fb_width = MPX_TIER4_LOGICAL_W;
-  ctx->fb_height = MPX_TIER4_LOGICAL_H;
-  ctx->fb_pixels = g_xbox_backbuffer;
-  ctx->fb_stride_px = MPX_TIER4_LOGICAL_W;
-  mpx_fb_renderer_init(&ctx->fb_renderer, g_xbox_tex_pool,
-                       sizeof(g_xbox_tex_pool));
+  MpxStatus st = mpx_dc_quads_init(&ctx->quads, g_xbox_sheet);
+  if (st != MPX_OK) {
+    return st;
+  }
+#if MPX_XBOX_TARGET
+  if (!XVideoSetMode(MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT, 32, REFRESH_DEFAULT)) {
+    return MPX_ERR_UNSUPPORTED;
+  }
+  st = mpx_xbox_gpu_start(g_xbox_sheet);
+  if (st != MPX_OK) {
+    return st;
+  }
+  ctx->quads.store_cell = mpx_xbox_gpu_store_cell;
+#endif
+  st = xbox_bake_fallback_art(ctx);
+  if (st != MPX_OK) {
+    return st;
+  }
 
 #if MPX_XBOX_TARGET
-  /* nxNetInit(NULL) brings up lwIP on the NIC and waits for DHCP. */
-  ctx->network_ready = nxNetInit(NULL) == 0;
+  /* The link and DHCP take seconds. main.c draws meanwhile. */
+  g_xbox_net_thread = CreateThread(NULL, 0, xbox_net_start, ctx, 0, NULL);
+  if (g_xbox_net_thread == NULL) {
+    return MPX_ERR_CAPACITY;
+  }
 #else
   ctx->network_ready = true; /* host contract build: OS network stack */
 #endif
-  MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
+  st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
@@ -682,16 +671,18 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   ctx->audio_hal = out_hal->audio;
 
 #if MPX_XBOX_TARGET
-  if (!XVideoSetMode(ctx->fb_width, ctx->fb_height, 32, REFRESH_DEFAULT)) {
+#ifdef MPX_XBOX_CODECS
+  st = mpx_dc_media_attach(&g_xbox_media, &ctx->media_ctx, xbox_now_us);
+  if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
-    return MPX_ERR_UNSUPPORTED;
+    return st;
   }
-  VIDEO_MODE vm = XVideoGetMode();
-  if (XVideoGetFB() == NULL || vm.width != (int)ctx->fb_width ||
-      vm.height != (int)ctx->fb_height || vm.bpp != 32) {
-    mpx_sock_net_shutdown(&ctx->net_ctx);
-    return MPX_ERR_UNSUPPORTED;
-  }
+  g_xbox_player_open = out_hal->media.open_stream;
+  g_xbox_player_close = out_hal->media.close;
+  out_hal->media.open_stream = xbox_media_open;
+  out_hal->media.close = xbox_media_close;
+  ctx->media_hal = out_hal->media;
+#endif
   st = xbox_audio_start(ctx);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
@@ -714,6 +705,14 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   return MPX_OK;
 }
 
+MpxStatus mpx_xbox_hal_decoder_status(void) {
+#if MPX_XBOX_TARGET && defined(MPX_XBOX_CODECS)
+  return g_xbox_media.status;
+#else
+  return MPX_OK;
+#endif
+}
+
 MpxStatus mpx_xbox_hal_shutdown(MpxXboxContext *ctx) {
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -728,9 +727,10 @@ MpxStatus mpx_xbox_hal_shutdown(MpxXboxContext *ctx) {
     }
     mpx_sock_net_shutdown(&ctx->net_ctx);
 #if MPX_XBOX_TARGET
-    /* Resets the AC97 (leaving it paused) and drops the DPC callback. */
+    /* Resets the AC97, leaving it paused. */
     XAudioInit(16, 2, NULL, NULL);
     usbh_install_xid_conn_callback(NULL, NULL);
+    mpx_xbox_gpu_stop();
 #endif
     ctx->initialized = false;
   }
