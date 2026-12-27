@@ -44,6 +44,7 @@ import { PageActions } from "./pageActions";
 import { gridClass, PagedGrid } from "./PagedGrid";
 import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
+import { release } from "./liveChannel";
 import { preloadEngine } from "./preloadEngine";
 import { type Destination, Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
@@ -51,7 +52,14 @@ import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
-import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession } from "./Watch";
+import {
+  type Planned,
+  type PositionProbe,
+  prepare,
+  prepareLive,
+  SoloPlayer,
+  TogetherSession,
+} from "./Watch";
 
 type Screen =
   | { readonly kind: "Connect"; readonly error: string | null }
@@ -1039,9 +1047,14 @@ export function App() {
     const result = await runResult(
       client
         .liveStream(catalog.server, channel)
-        .pipe(Effect.flatMap((item) => prepare(client, catalog.server, item))),
+        .pipe(Effect.flatMap((stream) => prepareLive(client, catalog.server, channel, stream))),
     );
-    if (seq !== navSeq.current) return;
+    if (seq !== navSeq.current) {
+      // Something else was opened meanwhile, so nobody is left to watch this.
+      const tuned = Result.isSuccess(result) ? result.success.live?.tuned : undefined;
+      if (tuned !== undefined) release(client, catalog.server, tuned);
+      return;
+    }
     setStatus(null);
     if (Result.isFailure(result)) setNotice(describe(result.failure));
     else go(view, { kind: "Playing", planned: result.success });

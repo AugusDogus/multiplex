@@ -15,7 +15,7 @@ import {
 import { Streams } from "../client/streams";
 import { StreamPair, TrackSelection } from "./trackSelection";
 import { type SwitchRequest, TrackSwitch } from "./trackSwitch";
-import { type StopTranscode, TranscodeSessions } from "./transcodeSessions";
+import { type StopSession, TranscodeSessions } from "./transcodeSessions";
 
 const identity = ClientIdentity.make("switch-test");
 const ctx = { endpoints: Endpoints.live(), identity };
@@ -95,7 +95,7 @@ function stubFetch(status = 200) {
 function recorder() {
   const stops: { readonly session: TranscodeSession; readonly keepalive: boolean }[] = [];
   const deferred: (() => void)[] = [];
-  const stop: StopTranscode = (session, options) =>
+  const stop: StopSession<TranscodeSession> = (session, options) =>
     stops.push({ session, keepalive: options.keepalive });
   const sessions = TranscodeSessions.make(stop, (run) => deferred.push(run));
   const flush = () => deferred.splice(0).forEach((run) => run());

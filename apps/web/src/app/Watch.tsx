@@ -14,7 +14,7 @@ import { Facts } from "../client/facts";
 import { Format } from "../client/format";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
-import { Library, type MediaItem } from "../client/library";
+import { type Channel, Library, type LiveStream, type MediaItem } from "../client/library";
 import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/playback";
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
 import { Markers, resolveUpNext, Streams } from "../client/streams";
@@ -46,6 +46,7 @@ import {
   UpNext,
   type UpNextPrompt,
 } from "../components/ui";
+import { type LiveChannel, release, retuned, useLiveChannel } from "./liveChannel";
 import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
@@ -68,6 +69,8 @@ export type Planned = {
   readonly intent: PlaybackIntent;
   /** What the intent was planned with, so a later choice changes only what it must. */
   readonly prefs: Prefs;
+  /** Set when a channel plays rather than something from a library. */
+  readonly live?: LiveChannel;
 };
 
 /** Mutable hook the SyncPlay session reads to measure real player drift. */
@@ -96,13 +99,20 @@ const viewport = () => ({
   height: window.innerHeight * devicePixelRatio,
 });
 
-function planFor(client: WebClient, server: VerifiedServer, item: MediaItem, prefs: Prefs) {
+function planFor(
+  client: WebClient,
+  server: VerifiedServer,
+  item: MediaItem,
+  prefs: Prefs,
+  tunedId?: string,
+) {
   // Timelines start at zero; Transport seeks to the resume point so room positions stay absolute.
   return client.plan(server, item, browserMediaEnvironment(), {
     offsetSeconds: 0,
     viewport: viewport(),
     quality: prefs.quality,
     tracks: prefs.tracks,
+    ...(tunedId === undefined ? {} : { tunedId }),
   });
 }
 
@@ -123,6 +133,31 @@ export function prepare(client: WebClient, server: VerifiedServer, item: MediaIt
         Effect.map((intent): Planned => ({ item: loaded, intent, prefs })),
       );
     }),
+  );
+}
+
+/** Plans a channel just tuned. One that cannot be played gives its tuner back. */
+export function prepareLive(
+  client: WebClient,
+  server: VerifiedServer,
+  channel: Channel,
+  stream: LiveStream,
+) {
+  const { item, tuned } = stream;
+  const prefs = initialPrefs(item);
+  return Effect.sync(() => preloadEngine(item.type)).pipe(
+    Effect.andThen(planFor(client, server, item, prefs, tuned?.id)),
+    Effect.map((intent): Planned => ({
+      item,
+      intent,
+      prefs,
+      live: { channel, ...(tuned === undefined ? {} : { tuned }) },
+    })),
+    Effect.tapError(() =>
+      Effect.sync(() => {
+        if (tuned !== undefined) release(client, server, tuned);
+      }),
+    ),
   );
 }
 
@@ -657,6 +692,21 @@ export function SoloPlayer(props: {
     };
   }, [client, server, opened]);
 
+  const live = useLiveChannel({
+    client,
+    server,
+    live: planned.live,
+    onRetune: async (channel) => {
+      const outcome = await retuned(client, server, channel, (stream) =>
+        prepareLive(client, server, channel.channel, stream),
+      );
+      if (typeof outcome === "string") return outcome;
+      onReplanned(outcome, { atSeconds: 0, autoplay: true });
+      return undefined;
+    },
+    onError: setNotice,
+  });
+
   const finish = () => void progress.stop().then(props.onProgressSaved);
 
   async function playNext(following: MediaItem) {
@@ -681,7 +731,7 @@ export function SoloPlayer(props: {
   return (
     <Transport
       intent={intent}
-      {...heading(item)}
+      {...(live?.view ?? heading(item))}
       {...(art ? { artworkUrl: art } : {})}
       startAtSeconds={start.atSeconds}
       autoplay={start.autoplay}
@@ -705,8 +755,8 @@ export function SoloPlayer(props: {
       {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
       skips={skips(item)}
       {...(upNext ? { upNext } : {})}
-      onSample={progress.onSample}
-      onStreamLost={settings.reopen}
+      onSample={live?.onSample ?? progress.onSample}
+      onStreamLost={live?.onStreamLost ?? settings.reopen}
       onSeek={() => {}}
       onPlayPause={() => {}}
       onClose={() => {

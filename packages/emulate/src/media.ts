@@ -71,9 +71,15 @@ function guide(path: string, url: URL) {
   }
   if (route === "/lineups/dvr/channels" || path === "/livetv/channels")
     return Response.json({ MediaContainer: { size: 1, Channel: [channel] } });
+  const beginsAt = Math.floor(Date.now() / 1800000) * 1800;
+  const endsAt = beginsAt + 1800;
   // As on a real server, the grid answers one channel by its key or programs by their type. What is
-  // on air here is an episode (4), so asking for movies alone (1) lists nothing.
+  // on air here is an episode (4), so asking for movies alone (1) lists nothing. A `date` is a day
+  // in UTC, whatever the clock on the viewer's wall says.
   if (route === "/grid") {
+    const date = url.searchParams.get("date");
+    const days = [beginsAt, endsAt - 1].map((at) => new Date(at * 1000).toISOString().slice(0, 10));
+    if (date !== null && !days.includes(date)) return metadata([]);
     const type = url.searchParams.get("type");
     const key = url.searchParams.get("channelGridKey");
     const listed =
@@ -82,7 +88,6 @@ function guide(path: string, url: URL) {
     if (!listed) return metadata([]);
   }
   if (route === "/grid" || route === "/hubs/onnow/all" || path === "/livetv/epg") {
-    const beginsAt = Math.floor(Date.now() / 1800000) * 1800;
     return metadata([
       {
         ...item("301", "clip", "On Air"),
@@ -100,7 +105,7 @@ function guide(path: string, url: URL) {
             videoResolution: "90",
             audioChannels: 1,
             beginsAt,
-            endsAt: beginsAt + 1800,
+            endsAt,
             onAir: true,
             Part: [{ key: "/livetv/301/live.m3u8" }],
           },
@@ -112,13 +117,27 @@ function guide(path: string, url: URL) {
 /**
  * A real server answers 200 whether or not it tuned. Success names the live session, which only
  * the transcoder can stream; the part's own playlist is a 404. A refusal says why in `message`.
+ *
+ * The session has its own rating key and a five-minute window from now, which is not the program's:
+ * only the guide says when that ends. The same device tuning again gets the same session, and it
+ * holds its tuner until a timeline report says `stopped`.
  */
-function tune(dvr: string | undefined, key: string | undefined) {
+type Tuner = { readonly device: string; readonly session: string; readonly ratingKey: string };
+function tune(
+  tuners: Map<string, Tuner>,
+  device: string,
+  dvr: string | undefined,
+  key: string | undefined,
+) {
   if (dvr !== "1" || key !== channel.gridKey)
     return Response.json({
       MediaContainer: { size: 0, message: "Could not tune channel. Please check your tuner." },
     });
-  const session = `/livetv/sessions/${crypto.randomUUID()}`;
+  const held = [...tuners.values()].find((tuner) => tuner.device === device);
+  const session = held?.session ?? `/livetv/sessions/${crypto.randomUUID()}`;
+  const ratingKey = held?.ratingKey ?? String(9000 + tuners.size);
+  tuners.set(session, { device, session, ratingKey });
+  const now = Math.floor(Date.now() / 1000);
   return Response.json({
     MediaContainer: {
       size: 1,
@@ -131,11 +150,29 @@ function tune(dvr: string | undefined, key: string | undefined) {
             {
               status: "inprogress",
               Metadata: {
-                ratingKey: "301",
+                ratingKey,
                 key: session,
                 type: "episode",
                 title: "On Air",
-                Media: [{ id: 301, Part: [{ id: 301, key: `${session}/index.m3u8` }] }],
+                duration: 1800000,
+                Media: [
+                  {
+                    id: 301,
+                    channelIdentifier: channel.id,
+                    beginsAt: now,
+                    endsAt: now + 300,
+                    Part: [
+                      {
+                        id: 301,
+                        key: `${session}/index.m3u8`,
+                        Stream: [
+                          { id: 1, streamType: 1, codec: "h264" },
+                          { id: 2, streamType: 2, codec: "aac", channels: 2, languageCode: "eng" },
+                        ],
+                      },
+                    ],
+                  },
+                ],
               },
             },
           ],
@@ -218,6 +255,7 @@ function page(
 }
 
 export function library(fixture: EmulateFixture = "default") {
+  const tuners = new Map<string, Tuner>();
   const history = playbackHistory(fixture);
   const items = structuredClone(catalogFor(fixture));
   const parts = items.flatMap((entry) =>
@@ -390,7 +428,24 @@ export function library(fixture: EmulateFixture = "default") {
       }
     }
     const tuned = /^\/livetv\/dvrs\/([^/]+)\/channels\/([^/]+)\/tune$/.exec(path);
-    if (req.method === "POST" && tuned) return tune(tuned[1], tuned[2]);
+    if (req.method === "POST" && tuned) {
+      const device = req.headers.get("X-Plex-Client-Identifier");
+      if (!device)
+        return Response.json({ error: "Supply X-Plex-Client-Identifier." }, { status: 400 });
+      return tune(tuners, device, tuned[1], tuned[2]);
+    }
+    const live = url.searchParams.get("key");
+    if (path === "/:/timeline" && live?.startsWith("/livetv/sessions/")) {
+      if (url.searchParams.get("state") === "stopped") tuners.delete(live);
+      return new Response(null, { status: 200 });
+    }
+    if (path === "/livetv/sessions")
+      return metadata(
+        [...tuners.values()].map(({ session, ratingKey }) => ({
+          ...item(ratingKey, "episode", "On Air"),
+          key: session,
+        })),
+      );
     if (req.method === "GET" || req.method === "POST") {
       const result = history.update(req, url);
       if (result) return result;

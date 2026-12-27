@@ -128,8 +128,9 @@ export function createWebClient(ctx: PlexContext) {
       choice: Parameters<typeof Library.selectStreams>[3],
     ) => Library.selectStreams(ctx, server, partId, choice),
     channels: (server: VerifiedServer) => Library.channels(ctx, server),
-    liveStream: (server: VerifiedServer, channel: Channel) =>
-      Library.liveStream(ctx, server, channel),
+    /** Tunes a channel; `id` opens one already tuned again under the name it has. */
+    liveStream: (server: VerifiedServer, channel: Channel, options?: { readonly id?: string }) =>
+      Library.liveStream(ctx, server, channel, options),
     plan: (server: VerifiedServer, item: MediaItem, env: MediaEnvironment, options: PlanOptions) =>
       planPlayback(ctx, server, item, env, options).pipe(
         Effect.flatMap((intent) => Playback.decide(ctx, server, item, intent)),

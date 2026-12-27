@@ -12,6 +12,8 @@ const Airing = S.Struct({
   channelIdentifier: S.optionalKey(S.String),
   channelVcn: S.optionalKey(S.String),
 });
+/** A listing longer than this fills a channel without a guide; it is not a program. */
+const longestProgramMs = 24 * 60 * 60_000;
 const decodeProgram = S.decodeUnknownResult(
   S.Struct({
     title: S.String,
@@ -44,13 +46,18 @@ const hourMs = 2 * halfHourMs;
 
 /** Plex EPG identifiers look like `tv.plex.providers.epg.xmltv:73`; the colon stays literal. */
 const epgIdentifier = /^[A-Za-z0-9._:-]+$/;
-const pad = (n: number) => String(n).padStart(2, "0");
-const dayOf = (ms: number) => {
-  const date = new Date(ms);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
 
+/** Every name a server uses for `channel` in its listings. */
+const namesOf = (channel: Channel) =>
+  new Set(
+    [channel.id, channel.gridKey, channel.tuning?.channelIdentifier].filter(
+      (name) => name !== undefined,
+    ),
+  );
+
+/** Each channel's programs out of one guide's listings, in order and without repeats. */
 function programsOf(raw: readonly unknown[], channel: Channel): readonly Program[] {
+  const names = namesOf(channel);
   const seen = new Set<number>();
   return raw
     .flatMap((entry): readonly Program[] => {
@@ -58,14 +65,12 @@ function programsOf(raw: readonly unknown[], channel: Channel): readonly Program
       if (Result.isFailure(decoded)) return [];
       const program = decoded.success;
       return (program.Media ?? []).flatMap((airing) => {
-        // A grid key already limits the answer to this channel; without one it lists them all.
-        const elsewhere =
-          channel.gridKey === undefined &&
-          airing.channelIdentifier !== undefined &&
-          airing.channelIdentifier !== channel.id &&
-          airing.channelIdentifier !== channel.tuning?.channelIdentifier &&
-          (channel.vcn === undefined || airing.channelVcn !== channel.vcn);
-        if (elsewhere || airing.beginsAt === undefined || airing.endsAt === undefined) return [];
+        const here =
+          (airing.channelIdentifier !== undefined && names.has(airing.channelIdentifier)) ||
+          (channel.vcn !== undefined && airing.channelVcn === channel.vcn);
+        const { beginsAt, endsAt } = airing;
+        if (!here || beginsAt === undefined || endsAt === undefined || endsAt <= beginsAt)
+          return [];
         return [
           {
             title: program.grandparentTitle ?? program.title,
@@ -75,8 +80,8 @@ function programsOf(raw: readonly unknown[], channel: Channel): readonly Program
                 ? undefined
                 : Format.episodeCode(program.parentIndex, program.index),
             summary: program.summary,
-            beginsAtMs: airing.beginsAt * 1000,
-            endsAtMs: airing.endsAt * 1000,
+            beginsAtMs: beginsAt * 1000,
+            endsAtMs: endsAt * 1000,
           },
         ];
       });
@@ -111,9 +116,44 @@ export const Guide = {
     return { start: (from - window.startMs) / length, width: (to - from) / length };
   },
 
+  /** What is on at `atMs`. */
+  airing: (programs: readonly Program[], atMs: number) =>
+    programs.find((program) => program.beginsAtMs <= atMs && atMs < program.endsAtMs),
+
+  /** How far along a program is; `undefined` when its listing is no real program. */
+  progress: (program: Program, atMs: number) => {
+    const length = program.endsAtMs - program.beginsAtMs;
+    if (length > longestProgramMs) return undefined;
+    return { fraction: (atMs - program.beginsAtMs) / length, leftMs: program.endsAtMs - atMs };
+  },
+
   /**
-   * Each channel's programs in the window. A channel whose guide cannot be read is listed with
-   * none, so one bad lineup never hides the rest; only when every channel fails does this fail.
+   * `fresh`, with the programs that ended inside the window and that it leaves out: Plex drops a
+   * program from its guide once it is over, though its half hour is still on screen.
+   */
+  refreshed: (
+    known: readonly ChannelGuide[],
+    fresh: readonly ChannelGuide[],
+    window: GuideWindow,
+    nowMs: number,
+  ): readonly ChannelGuide[] =>
+    fresh.map((guide) => {
+      const before = known.find((old) => old.channel.id === guide.channel.id)?.programs ?? [];
+      const ended = before.filter(
+        (old) =>
+          old.endsAtMs <= nowMs &&
+          old.endsAtMs > window.startMs &&
+          !guide.programs.some(
+            (program) => program.beginsAtMs < old.endsAtMs && program.endsAtMs > old.beginsAtMs,
+          ),
+      );
+      return ended.length === 0 ? guide : { ...guide, programs: [...ended, ...guide.programs] };
+    }),
+
+  /**
+   * Each channel's programs in the window. Asked for by time: a guide's `date` is a day in UTC,
+   * which is tomorrow already for an evening in America. A guide that cannot be read leaves its
+   * channels listed with none, so one bad DVR never hides another; only when all fail does this.
    */
   load: (
     ctx: PlexContext,
@@ -121,41 +161,37 @@ export const Guide = {
     channels: readonly Channel[],
     window: GuideWindow,
   ) => {
-    const days = Array.from(new Set([dayOf(window.startMs), dayOf(window.endMs - 1)]));
-    const one = (channel: Channel) =>
-      Effect.forEach(days, (date) => {
-        const params = new URLSearchParams({ date });
-        if (channel.gridKey !== undefined) params.set("channelGridKey", channel.gridKey);
-        return pms(
-          ctx,
-          server,
-          `Load the guide for ${channel.title}`,
-          `/${channel.epgIdentifier}/grid?${params}`,
-          Listing,
-        );
-      }).pipe(
-        Effect.map((pages): ChannelGuide => ({
-          channel,
-          programs: programsOf(
-            pages.flatMap((page) => page.MediaContainer.Metadata ?? []),
-            channel,
-          ).filter((program) => Guide.place(window, program) !== undefined),
-        })),
-      );
-    const readable = channels.filter((channel) => epgIdentifier.test(channel.epgIdentifier));
-    return Effect.forEach(readable, (channel) => Effect.result(one(channel)), {
-      concurrency: 4,
-    }).pipe(
+    const guides = [...new Set(channels.map((channel) => channel.epgIdentifier))].filter(
+      (guide) => guide !== undefined && epgIdentifier.test(guide),
+    );
+    const params = new URLSearchParams({
+      type: "1,4",
+      "beginsAt<": String(Math.floor(window.endMs / 1000)),
+      "endsAt>": String(Math.floor(window.startMs / 1000)),
+    });
+    return Effect.forEach(
+      guides,
+      (guide) =>
+        Effect.result(pms(ctx, server, "Load the TV guide", `/${guide}/grid?${params}`, Listing)),
+      { concurrency: 4 },
+    ).pipe(
       Effect.flatMap((results) => {
         const failure = results.find(Result.isFailure);
         if (failure !== undefined && results.every(Result.isFailure))
           return Effect.fail(failure.failure);
+        const listed = new Map(
+          results.map((result, index) => [
+            guides[index],
+            Result.isSuccess(result) ? (result.success.MediaContainer.Metadata ?? []) : [],
+          ]),
+        );
         return Effect.succeed(
-          results.flatMap((result, index): readonly ChannelGuide[] => {
-            const channel = readable[index];
-            if (Result.isSuccess(result)) return [result.success];
-            return channel === undefined ? [] : [{ channel, programs: [] }];
-          }),
+          channels.map((channel): ChannelGuide => ({
+            channel,
+            programs: programsOf(listed.get(channel.epgIdentifier) ?? [], channel).filter(
+              (program) => Guide.place(window, program) !== undefined,
+            ),
+          })),
         );
       }),
     );

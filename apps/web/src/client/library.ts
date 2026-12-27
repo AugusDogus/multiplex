@@ -2,6 +2,7 @@ import { Effect, Result, Schema as S, SchemaTransformation } from "effect";
 import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import {
+  type DecodeError,
   HttpStatusError,
   ItemNotFound,
   LiveTvUnavailable,
@@ -296,8 +297,8 @@ const RawChannel = S.Struct({
 export type Channel = {
   readonly id: string;
   readonly title: string;
-  /** The DVR guide this channel is listed in, for looking up what is on air. */
-  readonly epgIdentifier: string;
+  /** The DVR guide this channel is listed in; an antenna can be set up without one. */
+  readonly epgIdentifier?: string;
   /** DVR and lineup channel a real PMS tunes with `POST /livetv/dvrs/{dvr}/channels/{id}/tune`. */
   readonly tuning?: { readonly dvrKey: string; readonly channelIdentifier: string };
   readonly gridKey?: string;
@@ -309,7 +310,9 @@ export type Channel = {
 const Dvrs = S.Struct({
   MediaContainer: S.Struct({
     Dvr: S.optionalKey(
-      S.Array(S.Struct({ key: S.String, epgIdentifier: S.String, lineup: S.String })),
+      S.Array(
+        S.Struct({ key: S.String, epgIdentifier: S.optionalKey(S.String), lineup: S.String }),
+      ),
     ),
   }),
 });
@@ -351,11 +354,25 @@ type GridProgram = typeof GridProgram.Type;
  */
 const TunedProgram = S.Struct({
   key: S.String,
+  ratingKey: S.optionalKey(S.String),
   title: S.optionalKey(S.String),
   Media: S.optionalKey(
     S.Array(S.Struct({ Part: S.optionalKey(S.Array(S.Struct({ key: S.String }))) })),
   ),
 });
+/**
+ * A channel Plex tuned for this browser. It holds one of the server's tuners until it is reported
+ * stopped. `id` is what the tune, the stream and every report call it: PMS serves no media to
+ * another name.
+ */
+export type TunedSession = {
+  readonly id: string;
+  readonly key: string;
+  readonly ratingKey: string;
+};
+/** A channel ready to play; `tuned` is absent when its stream came from the guide itself. */
+export type LiveStream = { readonly item: MediaItem; readonly tuned?: TunedSession };
+
 /** PMS answers once the tuner delivers, which can take well over ten seconds. */
 const tuneTimeoutMs = 30_000;
 const Tuned = S.Struct({
@@ -391,7 +408,8 @@ function tunedSession(response: typeof Tuned.Type) {
     );
   for (const program of programs) {
     const part = program.Media?.[0]?.Part?.[0]?.key;
-    if (part !== undefined) return { title: program.title, key: program.key, part };
+    if (part !== undefined)
+      return { title: program.title, key: program.key, ratingKey: program.ratingKey, part };
   }
   return undefined;
 }
@@ -401,17 +419,17 @@ const epgIdentifierPattern = /^[A-Za-z0-9._:-]+$/;
 
 function normalizeChannel(
   raw: typeof RawChannel.Type,
-  dvr: { readonly key: string; readonly epgIdentifier: string },
+  dvr: { readonly key: string; readonly epgIdentifier?: string },
 ): Channel {
   const vcn = raw.vcn ?? raw.channelVcn;
   // `/livetv/epg/channels` names the guide's grid key `key`; other channel lists say `gridKey`.
   const gridKey = raw.gridKey ?? raw.key;
   // The same key tunes the channel. Its `identifier` is the tuner's own number, which Plex refuses.
-  const tuned = raw.identifier === undefined ? undefined : (raw.key ?? raw.identifier);
+  const tuned = raw.key ?? raw.identifier;
   return {
     id: raw.id ?? raw.key ?? raw.identifier ?? raw.title,
     title: raw.title,
-    epgIdentifier: dvr.epgIdentifier,
+    ...(dvr.epgIdentifier === undefined ? {} : { epgIdentifier: dvr.epgIdentifier }),
     ...(tuned !== undefined ? { tuning: { dvrKey: dvr.key, channelIdentifier: tuned } } : {}),
     ...(gridKey !== undefined ? { gridKey } : {}),
     ...(raw.callSign !== undefined ? { callSign: raw.callSign } : {}),
@@ -437,6 +455,8 @@ export type TimelineReport = {
   readonly state: TimelineState;
   readonly timeMs: number;
   readonly durationMs: number;
+  /** The tuned session this is about, for Live TV. */
+  readonly sessionIdentifier?: string;
 };
 
 type SearchKind = "movies" | "shows" | "episodes" | "music" | "photos";
@@ -471,7 +491,14 @@ const timelinePath = (report: TimelineReport) =>
     time: Math.max(0, Math.round(report.timeMs)),
     duration: Math.max(0, Math.round(report.durationMs)),
     identifier: libraryIdentifier,
+    ...(report.sessionIdentifier === undefined
+      ? {}
+      : { "X-Plex-Session-Identifier": report.sessionIdentifier }),
   })}`;
+
+/** The same request may succeed a moment later. */
+const isTransient = (error: UnsafeServerPath | NetworkError | HttpStatusError | DecodeError) =>
+  error instanceof NetworkError || (error instanceof HttpStatusError && error.status >= 500);
 
 /** A missing guide (404) is "nothing on", not a failure to report. */
 const noGuideOn404 = (error: HttpStatusError) =>
@@ -807,19 +834,21 @@ export const Library = {
    * the guide's "On Now" hub second; a 404 or empty answer from either is treated as no data.
    * Fails with `LiveTvUnavailable` when nothing on air has a stream (no tuner, no guide data).
    */
-  liveStream: (ctx: PlexContext, server: VerifiedServer, channel: Channel, nowMs = Date.now()) => {
-    const now = Math.floor(nowMs / 1000);
+  liveStream: (
+    ctx: PlexContext,
+    server: VerifiedServer,
+    channel: Channel,
+    options: { readonly id?: string } = {},
+  ): Effect.Effect<
+    LiveStream,
+    LiveTvUnavailable | UnsafeServerPath | NetworkError | HttpStatusError | DecodeError
+  > => {
+    const now = Math.floor(Date.now() / 1000);
     const unavailable = (why: string) =>
       new LiveTvUnavailable({
         channelId: channel.id,
         message: `${channel.title} ${why}`,
       });
-    if (!epgIdentifierPattern.test(channel.epgIdentifier))
-      return Effect.fail(
-        unavailable(
-          `lists an unexpected guide identifier ("${channel.epgIdentifier}"), so its guide was not requested. Re-run the DVR guide setup in Plex settings.`,
-        ),
-      );
     const playable = (key: string, part: string, program: string | undefined): MediaItem => ({
       ratingKey: channel.id,
       key,
@@ -828,10 +857,11 @@ export const Library = {
       ...(channel.thumb !== undefined ? { thumb: channel.thumb } : {}),
       Media: [{ container: "m3u8", Part: [{ key: part, container: "m3u8" }] }],
     });
-    // A real PMS hands out a live session for the channel; the emulator streams the guide's part.
-    if (ctx.endpoints.kind === "Live" && channel.tuning !== undefined) {
+    // A server hands out a live session for the channel. One without a tuner may list a stream.
+    if (channel.tuning !== undefined) {
       const { dvrKey, channelIdentifier } = channel.tuning;
       const op = `Tune ${channel.title}`;
+      const id = options.id ?? crypto.randomUUID();
       const path = `/livetv/dvrs/${encodeURIComponent(dvrKey)}/channels/${encodeURIComponent(channelIdentifier)}/tune`;
       return resolve(server, op, path).pipe(
         Effect.flatMap((url) =>
@@ -840,8 +870,12 @@ export const Library = {
             token: server.accessToken,
             method: "POST",
             timeoutMs: tuneTimeoutMs,
+            headers: { "X-Plex-Session-Identifier": id },
           }),
         ),
+        // A disk waking up can outlast one request. Plex hands the same browser the same session,
+        // so asking again takes no second tuner.
+        Effect.retry({ times: 1, while: isTransient }),
         Effect.flatMap((response) =>
           Effect.gen(function* () {
             const tuned = tunedSession(response);
@@ -849,11 +883,24 @@ export const Library = {
               return yield* unavailable(
                 `could not be tuned. ${server.name} said: ${response.MediaContainer.message ?? "nothing about why."} Check the DVR in Plex settings, then try again.`,
               );
-            return playable(tuned.key, tuned.part, tuned.title);
+            return {
+              item: playable(tuned.key, tuned.part, tuned.title),
+              tuned: { id, key: tuned.key, ratingKey: tuned.ratingKey ?? channel.id },
+            };
           }),
         ),
       );
     }
+    if (channel.epgIdentifier === undefined)
+      return Effect.fail(
+        unavailable("has no guide and no tuner to play it. Check the DVR in Plex settings."),
+      );
+    if (!epgIdentifierPattern.test(channel.epgIdentifier))
+      return Effect.fail(
+        unavailable(
+          `lists an unexpected guide identifier ("${channel.epgIdentifier}"), so its guide was not requested. Re-run the DVR guide setup in Plex settings.`,
+        ),
+      );
     // Built as a literal path so `tv.plex.providers.epg.xmltv:73` keeps its colon (never `%3A`).
     const base = `/${channel.epgIdentifier}`;
     const params = new URLSearchParams({ type: "1" });
@@ -898,7 +945,9 @@ export const Library = {
               "has nothing streamable on air right now. The DVR may have no free tuner or no guide data for this hour; check the DVR in Plex settings, then try again.",
             ),
           );
-        return Effect.succeed(playable(first.part.key, first.part.key, first.program.title));
+        return Effect.succeed({
+          item: playable(first.part.key, first.part.key, first.program.title),
+        });
       }),
     );
   },

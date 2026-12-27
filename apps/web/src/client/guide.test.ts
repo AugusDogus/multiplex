@@ -30,94 +30,113 @@ const channel = (title: string, extra: Partial<Channel> = {}): Channel => ({
   ...extra,
 });
 
-test("a channel's listings come from its own grid; one broken lineup hides no other", async () => {
-  const requests: string[] = [];
+/** Loads the guide of `channels` from a server that answers with `reply`. */
+async function load(channels: readonly Channel[], reply: (url: URL) => Response) {
+  const requests: URL[] = [];
   const pms = Bun.serve({
     port: 0,
     fetch: (request) => {
       const url = new URL(request.url);
-      requests.push(`${url.pathname}?${url.searchParams}`);
-      const key = url.searchParams.get("channelGridKey");
-      if (key === "broken") return new Response("no", { status: 500 });
-      const beginsAt = start / 1000;
-      return Response.json({
-        MediaContainer: {
-          Metadata: [
+      requests.push(url);
+      return reply(url);
+    },
+  });
+  const { origin } = pms.url;
+  const server = {
+    name: "Local",
+    machineIdentifier: "local",
+    uri: origin,
+    accessToken: "token",
+    local: true,
+    relay: false,
+  };
+  const ctx = { endpoints: Endpoints.emulator(origin), identity: ClientIdentity.make("guide") };
+  const guides = await Effect.runPromise(Guide.load(ctx, server, channels, window));
+  await pms.stop(true);
+  return { guides, requests };
+}
+const listings = (...Metadata: readonly unknown[]) =>
+  Response.json({ MediaContainer: { Metadata } });
+const airs = (channelIdentifier: string, from: number, to: number) => ({
+  channelIdentifier,
+  beginsAt: start / 1000 + from * 60,
+  endsAt: start / 1000 + to * 60,
+});
+
+test("one question by time covers every channel; a broken guide hides no other", async () => {
+  const other = "tv.plex.providers.epg.cloud:9";
+  const { guides, requests } = await load(
+    [
+      channel("One", { gridKey: "one" }),
+      channel("Two", { gridKey: "two", vcn: "2" }),
+      channel("Three", { epgIdentifier: other }),
+      { id: "Four", title: "Four" },
+    ],
+    (url) =>
+      url.pathname.includes(other)
+        ? new Response("no", { status: 500 })
+        : listings(
             {
               title: "Pilot",
               grandparentTitle: "The Show",
               parentIndex: 1,
               index: 2,
-              // Real servers name the channel differently here than in the lineup.
-              Media: [{ beginsAt, endsAt: beginsAt + 3600, channelIdentifier: "0071" }],
+              Media: [airs("one", 0, 60), airs("one", 0, 60)],
             },
-          ],
-        },
-      });
-    },
-  });
-  const origin = pms.url.origin;
-  const guides = await Effect.runPromise(
-    Guide.load(
-      { endpoints: Endpoints.emulator(origin), identity: ClientIdentity.make("guide") },
-      {
-        name: "Local",
-        machineIdentifier: "local",
-        uri: origin,
-        accessToken: "token",
-        local: true,
-        relay: false,
-      },
-      [channel("One", { gridKey: "one" }), channel("Two", { gridKey: "broken" })],
-      window,
-    ),
+            { title: "Late", Media: [{ ...airs("0071", 30, 90), channelVcn: "2" }] },
+            { title: "Nowhere", Media: [airs("nine", 0, 60)] },
+          ),
   );
-  await pms.stop(true);
-  expect(requests[0]).toStartWith("/tv.plex.providers.epg.xmltv:73/grid?");
-  expect(guides.map((g) => [g.channel.title, g.programs.length])).toEqual([
-    ["One", 1],
-    ["Two", 0],
-  ]);
-  expect(guides[0]?.programs[0]).toMatchObject({
-    title: "The Show",
-    episode: "Pilot",
-    code: "S1 · E2",
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.pathname).toBe("/tv.plex.providers.epg.xmltv:73/grid");
+  // A `date` is a day in UTC, so an evening in America would ask for a day already over.
+  expect(Object.fromEntries(requests[0]?.searchParams ?? [])).toEqual({
+    type: "1,4",
+    "beginsAt<": String(window.endMs / 1000),
+    "endsAt>": String(window.startMs / 1000),
   });
+  expect(guides.map((g) => [g.channel.title, g.programs.map((p) => p.title)])).toEqual([
+    ["One", ["The Show"]],
+    ["Two", ["Late"]],
+    ["Three", []],
+    ["Four", []],
+  ]);
+  expect(guides[0]?.programs[0]).toMatchObject({ episode: "Pilot", code: "S1 · E2" });
 });
 
-test("a channel the lineup gives no key or number lists only its own programs", async () => {
-  const beginsAt = start / 1000;
-  const half = 1800;
-  const mine = { beginsAt, endsAt: beginsAt + half, channelIdentifier: "One" };
-  const theirs = { beginsAt: mine.endsAt, endsAt: mine.endsAt + half, channelIdentifier: "Two" };
-  const pms = Bun.serve({
-    port: 0,
-    fetch: () =>
-      Response.json({
-        MediaContainer: {
-          Metadata: [
-            { title: "Mine", Media: [mine] },
-            { title: "Theirs", Media: [theirs] },
-          ],
-        },
-      }),
+const program = (title: string, from: number, to: number) => ({
+  title,
+  episode: undefined,
+  code: undefined,
+  summary: undefined,
+  beginsAtMs: start + from * 60_000,
+  endsAtMs: start + to * 60_000,
+});
+
+test("what is on ends on the dot, and a filler listing claims no time left", () => {
+  const programs = [program("A", 0, 20), program("B", 20, 45)];
+  expect(Guide.airing(programs, start + 20 * 60_000 - 1)?.title).toBe("A");
+  expect(Guide.airing(programs, start + 20 * 60_000)?.title).toBe("B");
+  expect(Guide.airing(programs, start + 45 * 60_000)).toBeUndefined();
+  expect(Guide.progress(program("A", 0, 20), start + 5 * 60_000)).toEqual({
+    fraction: 0.25,
+    leftMs: 15 * 60_000,
   });
-  const { origin } = pms.url;
-  const guides = await Effect.runPromise(
-    Guide.load(
-      { endpoints: Endpoints.emulator(origin), identity: ClientIdentity.make("guide") },
-      {
-        name: "Local",
-        machineIdentifier: "local",
-        uri: origin,
-        accessToken: "token",
-        local: true,
-        relay: false,
-      },
-      [channel("One")],
-      window,
-    ),
-  );
-  await pms.stop(true);
-  expect(guides[0]?.programs.map((program) => program.title)).toEqual(["Mine"]);
+  // A channel without a guide can be one listing that lasts two years.
+  expect(Guide.progress(program("Channel", 0, 1_000_000), start)).toBeUndefined();
+});
+
+test("a refresh keeps programs that just ended, and takes corrections", () => {
+  const one = channel("One");
+  const known = [
+    {
+      channel: one,
+      programs: [program("Old", -60, 0), program("A", -5, 12), program("B", 12, 40)],
+    },
+  ];
+  const fresh = [{ channel: one, programs: [program("B2", 12, 41)] }];
+  const titles = (now: number, next: typeof fresh) =>
+    Guide.refreshed(known, next, window, start + now * 60_000)[0]?.programs.map((p) => p.title);
+  expect(titles(15, fresh)).toEqual(["A", "B2"]);
+  expect(titles(15, [{ channel: one, programs: [program("A2", -5, 12)] }])).toEqual(["A2"]);
 });

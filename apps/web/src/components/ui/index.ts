@@ -13,6 +13,7 @@ export {
 export {
   DriftStatus,
   Transport,
+  type LiveProgress,
   type PlaybackSample,
   type SkipPrompt,
   type TextTrackSource,

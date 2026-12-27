@@ -18,7 +18,7 @@ import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./PlayerSettings";
 import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
 import { SeatDots, type SeatView } from "./Room";
-import { clock, SeekBar, VolumeSlider } from "./Scrubber";
+import { SeekBar, VolumeSlider } from "./Scrubber";
 
 export type DriftStatus =
   | { readonly kind: "Solo" }
@@ -64,6 +64,16 @@ export type PlaybackSample = {
   readonly paused: boolean;
   readonly positionMs: number;
   readonly durationMs: number;
+  /** How far a live stream plays behind the newest part the server has. */
+  readonly behindLiveMs: number;
+};
+
+/** How far along the program on a channel is. Without a guide only `label` is known. */
+export type LiveProgress = {
+  /** `Live`, or how far behind a paused channel is. */
+  readonly label: string;
+  readonly fraction?: number;
+  readonly left?: string;
 };
 
 /** A floating "Skip Intro" style button shown while the playhead is inside a span. */
@@ -183,6 +193,8 @@ export type TransportProps = {
    */
   readonly autoplay: boolean;
   readonly command?: SyncCommand;
+  /** What a channel has on, drawn where a video has its seek bar. */
+  readonly live?: LiveProgress;
   readonly drift: DriftStatus;
   readonly seats?: readonly SeatView[];
   /** Watch Together room management, opened from the Room button beside the seats. */
@@ -345,6 +357,7 @@ export function Transport(props: TransportProps) {
               hls.recoverMediaError();
               return;
             }
+            if (intent.live && lost.current?.()) return;
             setFailure(
               `Playback stopped (${data.type}: ${data.details}). The stream may have ended or the server is unreachable; close and retry.`,
             );
@@ -452,6 +465,10 @@ export function Transport(props: TransportProps) {
         paused: el.paused,
         positionMs: el.currentTime * 1000,
         durationMs: el.duration * 1000,
+        behindLiveMs:
+          live && el.seekable.length > 0
+            ? Math.max(0, el.seekable.end(el.seekable.length - 1) - el.currentTime) * 1000
+            : 0,
       });
   };
 
@@ -1115,11 +1132,26 @@ export function Transport(props: TransportProps) {
             <div className="flex items-center gap-3">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white uppercase">
                 <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-                Live
+                {props.live?.label ?? "Live"}
               </span>
-              <span className="font-mono text-xs text-white/80 tabular-nums">
-                {clock(time.current)}
-              </span>
+              {props.live?.fraction === undefined ? null : (
+                <div
+                  className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/25"
+                  role="progressbar"
+                  aria-label="Program progress"
+                  aria-valuenow={Math.round(props.live.fraction * 100)}
+                >
+                  <div
+                    className="h-full rounded-full bg-red-600"
+                    style={{ width: `${props.live.fraction * 100}%` }}
+                  />
+                </div>
+              )}
+              {props.live?.left === undefined ? null : (
+                <span className="font-mono text-xs text-white/80 tabular-nums">
+                  −{props.live.left}
+                </span>
+              )}
             </div>
           ) : (
             <SeekBar
