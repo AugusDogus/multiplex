@@ -45,6 +45,8 @@
  * auth origin makes console_app.h use it for /rooms and SyncPlay too. */
 static char g_base_url[64];
 #define MPX_PLEX_AUTH_URL g_base_url
+/* As ps4/main.c has it. */
+#define MPX_CONSOLE_STEADY_HEIGHT 720
 #include "../console_app.h"
 
 #define CHECK(cond, ...)                                                       \
@@ -687,6 +689,8 @@ static bool a_fresh_room_synced(void) {
 static void start_client(Client *c) {
   MpxStatus st = mpx_console_app_start(c->s, &c->hal, c->player, c->net_ctx,
                                        &c->cfg, NULL);
+  CHECK(mpx_app_quality(&c->s->app).h == 720u,
+        "%s starts with what it can play steadily", c->cfg.platform_name);
   CHECK(st == MPX_OK, "%s start=%d", c->name, (int)st);
   CHECK(c->s->tls_ready && c->net_ctx->tls_ops == &c->s->tls_ops,
         "%s Mbed TLS attached to the socket HAL", c->name);

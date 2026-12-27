@@ -4,13 +4,17 @@
  *  - Real libSceVideoOut double-buffered 1920x1080 linear BGRA8 direct-memory
  *    scanout rendered by the pure-C11 zero-malloc MpxFbRenderer
  *  - Real DualShock 4 input via libSceUserService + libScePad
- *  - Real 48 kHz stereo S16LE PCM audio via libSceAudioOut
+ *  - Real 48 kHz stereo S16LE PCM audio via libSceAudioOut on its own thread
  *  - Persistent /data/multiplex storage with RAM fallback
  * Clean-room MIT C11 implementation (zero malloc).
  */
 #include "ps4_hal.h"
+#include "../shared/mpx_console_audio.h"
+#include "../shared/mpx_console_bands.h"
+#include "../shared/mpx_console_tls.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #if defined(__ORBIS__) && !defined(MPX_HOST_CONTRACT_CHECK)
@@ -33,8 +37,10 @@
 enum {
   MPX_PS4_TEX_POOL_BYTES = MPX_ART_POOL_FHD,
   MPX_PS4_AUDIO_GRAIN_FRAMES = 256u,
-  MPX_PS4_AUDIO_MAX_CHUNKS_PER_FRAME = 4u,
-  MPX_PS4_DMEM_ALIGN = 0x200000u
+  MPX_PS4_DMEM_ALIGN = 0x200000u,
+  /* A title has six cores: this many help the main thread draw, and one is
+   * left for sound and the network. */
+  MPX_PS4_DRAW_HELPERS = 4
 };
 
 static MpxPlayerBuffer g_ps4_media_buf;
@@ -42,31 +48,46 @@ static uint8_t g_ps4_tex_pool[MPX_PS4_TEX_POOL_BYTES];
 
 #if defined(MPX_PS4_TARGET)
 static int16_t g_ps4_audio_chunk[MPX_PS4_AUDIO_GRAIN_FRAMES * 2u];
-#else
-static uint32_t g_ps4_host_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
+/* Sound has its own thread, so a slow frame or download is not heard. */
+static OrbisPthread g_ps4_audio_thread;
+static OrbisPthreadMutex g_ps4_audio_lock;
+static MpxAtomicUInt g_ps4_audio_running;
+static MpxAudioHal g_ps4_ring; /* the ring's own functions */
+static OrbisNetId g_ps4_net_pool = -1;
+static MpxBands g_ps4_bands;
+static int g_ps4_copies_due; /* display buffers behind g_ps4_pixels */
+static OrbisPthread g_ps4_draw_threads[MPX_PS4_DRAW_HELPERS];
+static int g_ps4_draw_helpers;
+static MpxAtomicUInt g_ps4_drawing;
+static OrbisKernelSema g_ps4_draw_go, g_ps4_draw_done;
 #endif
+/* Blending reads the picture back, and reading write-combined video memory is
+ * very slow on the console, so frames are drawn here and copied over. */
+static uint32_t g_ps4_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 
 #if defined(MPX_PS4_TARGET)
-/* Sandboxed titles cannot rely on /dev/urandom.
- * splitmix64 over the TSC. Only feeds WebSocket nonces and masks; TLS
- * draws from its own entropy source. */
+/* The toolchain header declares it without arguments or a result. */
+int32_t sceRandomGetRandomNumber(void *out, size_t len);
+
+/* The kernel's generator, at most 64 bytes a call. */
 static MpxStatus ps4_random_bytes(uint8_t *out, size_t len) {
-  static uint64_t state;
+  enum { MAX_CALL = 64 };
   if (out == NULL && len != 0u) {
     return MPX_ERR_INVALID_ARG;
   }
-  state ^= (uint64_t)__builtin_ia32_rdtsc();
   while (len > 0u) {
-    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
-    z ^= z >> 31;
-    size_t n = len < sizeof(z) ? len : sizeof(z);
-    memcpy(out, &z, n);
+    size_t n = len < MAX_CALL ? len : MAX_CALL;
+    if (sceRandomGetRandomNumber(out, n) != 0) {
+      return MPX_ERR_IO;
+    }
     out += n;
     len -= n;
   }
   return MPX_OK;
+}
+
+MpxStatus mpx_console_entropy(uint8_t *out, size_t len) {
+  return ps4_random_bytes(out, len);
 }
 
 #define MPX_PS4_STORAGE_DIR "/data/multiplex"
@@ -171,7 +192,7 @@ static MpxStatus ps4_video_init(MpxPs4Context *ctx) {
 
   ctx->active_fb = 0;
   ctx->flip_arg = 0;
-  ctx->fb_pixels = ctx->video_buffers[0];
+  ctx->fb_pixels = g_ps4_pixels;
   ctx->fb_stride_px = ctx->fb_width;
   return MPX_OK;
 }
@@ -202,17 +223,80 @@ static void ps4_user_pad_audio_init(MpxPs4Context *ctx) {
         ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
     if (handle >= 0) {
       ctx->audio_handle = handle;
-      ctx->audio_out_ready = true;
     }
   }
 }
 
+static void *ps4_draw_main(void *arg) {
+  (void)arg;
+  while (sceKernelWaitSema(g_ps4_draw_go, 1, NULL) == 0 &&
+         atomic_load_explicit(&g_ps4_drawing, memory_order_acquire)) {
+    /* The main thread draws the same list and reports what is wrong. */
+    (void)mpx_bands_draw(&g_ps4_bands);
+    (void)sceKernelSignalSema(g_ps4_draw_done, 1);
+  }
+  return NULL;
+}
+
+/* With no helpers the main thread draws every band itself. */
+static void ps4_draw_start(void) {
+  if (sceKernelCreateSema(&g_ps4_draw_go, "mpx_draw_go", 0, 0,
+                          MPX_PS4_DRAW_HELPERS, NULL) != 0) {
+    return;
+  }
+  if (sceKernelCreateSema(&g_ps4_draw_done, "mpx_draw_done", 0, 0,
+                          MPX_PS4_DRAW_HELPERS, NULL) != 0) {
+    (void)sceKernelDeleteSema(g_ps4_draw_go);
+    return;
+  }
+  atomic_store_explicit(&g_ps4_drawing, 1u, memory_order_release);
+  while (g_ps4_draw_helpers < MPX_PS4_DRAW_HELPERS &&
+         scePthreadCreate(&g_ps4_draw_threads[g_ps4_draw_helpers], NULL,
+                          ps4_draw_main, NULL, "mpx_draw") == 0) {
+    g_ps4_draw_helpers++;
+  }
+}
+
+static void ps4_draw_stop(void) {
+  if (!atomic_exchange(&g_ps4_drawing, 0u)) {
+    return;
+  }
+  if (g_ps4_draw_helpers > 0) {
+    (void)sceKernelSignalSema(g_ps4_draw_go, g_ps4_draw_helpers);
+  }
+  while (g_ps4_draw_helpers > 0) {
+    (void)scePthreadJoin(g_ps4_draw_threads[--g_ps4_draw_helpers], NULL);
+  }
+  (void)sceKernelDeleteSema(g_ps4_draw_go);
+  (void)sceKernelDeleteSema(g_ps4_draw_done);
+}
+
+static MpxStatus ps4_draw(MpxFbRenderer *renderer, const MpxFbTarget *target,
+                          const MpxDrawList *list) {
+  MpxStatus st = mpx_bands_begin(&g_ps4_bands, renderer, target, list);
+  if (st != MPX_OK || !g_ps4_bands.any_stale) {
+    return st;
+  }
+  g_ps4_copies_due = MPX_PS4_FB_COUNT;
+  if (g_ps4_draw_helpers > 0) {
+    (void)sceKernelSignalSema(g_ps4_draw_go, g_ps4_draw_helpers);
+  }
+  st = mpx_bands_draw(&g_ps4_bands);
+  if (g_ps4_draw_helpers > 0) {
+    (void)sceKernelWaitSema(g_ps4_draw_done, g_ps4_draw_helpers, NULL);
+  }
+  return st;
+}
+
+static void ps4_audio_stop(MpxPs4Context *ctx);
+
 static void ps4_user_pad_audio_shutdown(MpxPs4Context *ctx) {
+  ps4_audio_stop(ctx);
+  ps4_draw_stop();
   if (ctx->audio_handle >= 0) {
     (void)sceAudioOutClose(ctx->audio_handle);
     ctx->audio_handle = -1;
   }
-  ctx->audio_out_ready = false;
   if (ctx->pad_handle >= 0) {
     (void)scePadClose(ctx->pad_handle);
     ctx->pad_handle = -1;
@@ -223,35 +307,59 @@ static void ps4_user_pad_audio_shutdown(MpxPs4Context *ctx) {
   }
 }
 
-static void ps4_drain_audio(MpxPs4Context *ctx) {
-  if (!ctx->audio_ctx.open || !ctx->audio_out_ready || ctx->audio_handle < 0) {
+static void *ps4_audio_main(void *arg) {
+  MpxPs4Context *ctx = arg;
+  bool started = false;
+  while (atomic_load_explicit(&g_ps4_audio_running, memory_order_acquire)) {
+    (void)scePthreadMutexLock(&g_ps4_audio_lock);
+    mpx_audio_next_grain(&ctx->audio_ctx, g_ps4_audio_chunk,
+                         MPX_PS4_AUDIO_GRAIN_FRAMES, &started);
+    (void)scePthreadMutexUnlock(&g_ps4_audio_lock);
+    /* Returns once the grain before this one has been played. */
+    if (sceAudioOutOutput(ctx->audio_handle, g_ps4_audio_chunk) < 0) {
+      (void)sceKernelUsleep(5000u);
+    }
+  }
+  return NULL;
+}
+
+static MpxStatus ps4_open_pcm(void *ring, uint32_t rate, uint8_t channels) {
+  (void)scePthreadMutexLock(&g_ps4_audio_lock);
+  MpxStatus st = g_ps4_ring.open_pcm(ring, rate, channels);
+  (void)scePthreadMutexUnlock(&g_ps4_audio_lock);
+  return st;
+}
+
+static MpxStatus ps4_close_pcm(void *ring) {
+  (void)scePthreadMutexLock(&g_ps4_audio_lock);
+  MpxStatus st = g_ps4_ring.close(ring);
+  (void)scePthreadMutexUnlock(&g_ps4_audio_lock);
+  return st;
+}
+
+static void ps4_audio_start(MpxPs4Context *ctx, MpxAudioHal *hal) {
+  if (ctx->audio_handle < 0 ||
+      scePthreadMutexInit(&g_ps4_audio_lock, NULL, "mpx_audio") != 0) {
     return;
   }
-  for (uint32_t chunk = 0u; chunk < MPX_PS4_AUDIO_MAX_CHUNKS_PER_FRAME;
-       ++chunk) {
-    unsigned rpos =
-        atomic_load_explicit(&ctx->audio_ctx.read_pos, memory_order_relaxed);
-    unsigned wpos =
-        atomic_load_explicit(&ctx->audio_ctx.write_pos, memory_order_acquire);
-    unsigned avail = wpos - rpos;
-    if (avail < MPX_PS4_AUDIO_GRAIN_FRAMES) {
-      break;
-    }
-    size_t popped = mpx_pcm_ring_pop(&ctx->audio_ctx, g_ps4_audio_chunk,
-                                     MPX_PS4_AUDIO_GRAIN_FRAMES);
-    if (popped < MPX_PS4_AUDIO_GRAIN_FRAMES) {
-      break;
-    }
-    if (ctx->audio_ctx.channels == 1u) {
-      for (size_t i = MPX_PS4_AUDIO_GRAIN_FRAMES; i > 0u; --i) {
-        int16_t s = g_ps4_audio_chunk[i - 1u];
-        g_ps4_audio_chunk[(i - 1u) * 2u] = s;
-        g_ps4_audio_chunk[(i - 1u) * 2u + 1u] = s;
-      }
-    }
-    if (sceAudioOutOutput(ctx->audio_handle, g_ps4_audio_chunk) < 0) {
-      break;
-    }
+  atomic_store_explicit(&g_ps4_audio_running, 1u, memory_order_release);
+  if (scePthreadCreate(&g_ps4_audio_thread, NULL, ps4_audio_main, ctx,
+                       "mpx_audio") != 0) {
+    (void)scePthreadMutexDestroy(&g_ps4_audio_lock);
+    return;
+  }
+  g_ps4_ring = *hal;
+  hal->open_pcm = ps4_open_pcm;
+  hal->close = ps4_close_pcm;
+  ctx->audio_out_ready = true;
+}
+
+static void ps4_audio_stop(MpxPs4Context *ctx) {
+  if (ctx->audio_out_ready) {
+    atomic_store_explicit(&g_ps4_audio_running, 0u, memory_order_release);
+    (void)scePthreadJoin(g_ps4_audio_thread, NULL);
+    (void)scePthreadMutexDestroy(&g_ps4_audio_lock);
+    ctx->audio_out_ready = false;
   }
 }
 
@@ -277,10 +385,10 @@ static uint32_t ps4_map_buttons(const OrbisPadData *data) {
   if ((b & ORBIS_PAD_BUTTON_CIRCLE) != 0u) {
     mapped |= MPX_BTN_BACK;
   }
-  if ((b & (ORBIS_PAD_BUTTON_OPTIONS | ORBIS_PAD_BUTTON_TRIANGLE)) != 0u) {
+  if ((b & (ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_TRIANGLE)) != 0u) {
     mapped |= MPX_BTN_PLAY_PAUSE;
   }
-  if ((b & (ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_TOUCH_PAD)) != 0u) {
+  if ((b & (ORBIS_PAD_BUTTON_OPTIONS | ORBIS_PAD_BUTTON_TOUCH_PAD)) != 0u) {
     mapped |= MPX_BTN_MENU;
   }
   if ((b & ORBIS_PAD_BUTTON_L1) != 0u) {
@@ -289,7 +397,33 @@ static uint32_t ps4_map_buttons(const OrbisPadData *data) {
   if ((b & ORBIS_PAD_BUTTON_R1) != 0u) {
     mapped |= MPX_BTN_R1;
   }
+  if ((b & ORBIS_PAD_BUTTON_L2) != 0u) {
+    mapped |= MPX_BTN_L2;
+  }
+  if ((b & ORBIS_PAD_BUTTON_R2) != 0u) {
+    mapped |= MPX_BTN_R2;
+  }
   return mapped;
+}
+#endif
+
+#if defined(MPX_PS4_TARGET)
+/* getaddrinfo() reads /etc/resolv.conf, which a title does not have. */
+static MpxStatus ps4_resolve(const char *host, uint8_t out[4]) {
+  OrbisNetId resolver =
+      sceNetResolverCreate("multiplex", g_ps4_net_pool, 0);
+  if (resolver < 0) {
+    return MPX_ERR_IO;
+  }
+  OrbisNetInAddr addr = {0};
+  int32_t result = sceNetResolverStartNtoa(resolver, host, &addr, 0, 0, 0);
+  (void)sceNetResolverDestroy(resolver);
+  if (result < 0) {
+    printf("MPX_NET resolve=%s result=0x%08x\n", host, (unsigned)result);
+    return MPX_ERR_NOT_FOUND;
+  }
+  memcpy(out, &addr, 4u);
+  return MPX_OK;
 }
 #endif
 
@@ -309,7 +443,11 @@ static MpxStatus ps4_storage_init(MpxPs4Context *ctx, MpxStorageHal *out) {
 /* libSceNet bring-up: the stack plus a memory pool for BSD socket calls. */
 static bool ps4_network_init(void) {
 #if defined(MPX_PS4_TARGET)
-  return sceNetInit() >= 0 && sceNetPoolCreate("multiplex", 64 * 1024, 0) >= 0;
+  if (sceNetInit() < 0) {
+    return false;
+  }
+  g_ps4_net_pool = sceNetPoolCreate("multiplex", 64 * 1024, 0);
+  return g_ps4_net_pool >= 0;
 #else
   return true; /* host contract build: OS network stack */
 #endif
@@ -330,17 +468,6 @@ static MpxStatus ps4_begin_frame(void *vctx, MpxRect *out_vp) {
   }
   ctx->submitted_quads = 0u;
   ctx->submitted_video_planes = 0u;
-#if defined(MPX_PS4_TARGET)
-  ctx->fb_pixels = ctx->video_buffers[ctx->active_fb];
-  ctx->fb_stride_px = ctx->fb_width;
-#else
-  if (ctx->fb_pixels == NULL) {
-    ctx->fb_pixels = g_ps4_host_pixels;
-  }
-  if (ctx->fb_stride_px == 0u) {
-    ctx->fb_stride_px = ctx->fb_width;
-  }
-#endif
   out_vp->x = 0;
   out_vp->y = 0;
   out_vp->w = (int16_t)ctx->fb_width;
@@ -383,16 +510,22 @@ static MpxStatus ps4_submit_drawlist(void *vctx, const MpxDrawList *list) {
     }
   }
   if (ctx->fb_pixels != NULL) {
-    MpxFbTarget target = {ctx->fb_pixels,
-                          ctx->fb_width,
-                          ctx->fb_height,
-                          ctx->fb_stride_px != 0u ? ctx->fb_stride_px
-                                                  : ctx->fb_width,
-                          MPX_FB_PIX_ARGB8888,
-                          false};
-    mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
-                                          ctx->media_ctx.position_ms);
+    MpxFbTarget target = {.pixels = ctx->fb_pixels,
+                          .width = ctx->fb_width,
+                          .height = ctx->fb_height,
+                          .stride_px = ctx->fb_stride_px != 0u
+                                           ? ctx->fb_stride_px
+                                           : ctx->fb_width,
+                          .format = MPX_FB_PIX_ARGB8888};
+    uint64_t position = ctx->media_ctx.position_ms;
+    mpx_fb_renderer_set_video_position_ms(
+        &ctx->fb_renderer,
+        ctx->audio_out_ready ? mpx_audio_heard_ms(position) : position);
+#if defined(MPX_PS4_TARGET)
+    return ps4_draw(&ctx->fb_renderer, &target, list);
+#else
     return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+#endif
   }
   return MPX_OK;
 }
@@ -404,6 +537,11 @@ static MpxStatus ps4_end_frame(void *vctx) {
   }
 #if defined(MPX_PS4_TARGET)
   if (ctx->video_handle >= 0 && ctx->buffers_registered) {
+    if (g_ps4_copies_due > 0) {
+      memcpy(ctx->video_buffers[ctx->active_fb], g_ps4_pixels,
+             sizeof(g_ps4_pixels));
+      g_ps4_copies_due--;
+    }
     ctx->flip_arg += 1;
     int64_t expected_arg = ctx->flip_arg;
     if (sceVideoOutSubmitFlip(ctx->video_handle, ctx->active_fb,
@@ -432,9 +570,7 @@ static MpxStatus ps4_end_frame(void *vctx) {
       }
     }
     ctx->active_fb = (ctx->active_fb + 1) % MPX_PS4_FB_COUNT;
-    ctx->fb_pixels = ctx->video_buffers[ctx->active_fb];
   }
-  ps4_drain_audio(ctx);
 #endif
   return MPX_OK;
 }
@@ -510,7 +646,7 @@ MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
     return vst;
   }
 #else
-  ctx->fb_pixels = g_ps4_host_pixels;
+  ctx->fb_pixels = g_ps4_pixels;
   ctx->fb_stride_px = ctx->fb_width;
 #endif
 
@@ -525,6 +661,7 @@ MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
   }
 #if defined(MPX_PS4_TARGET)
   ctx->net_ctx.random_bytes = ps4_random_bytes;
+  ctx->net_ctx.resolve_ipv4 = ps4_resolve;
 #endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
@@ -535,6 +672,10 @@ MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
 #endif
     return st;
   }
+#if defined(MPX_PS4_TARGET)
+  ps4_audio_start(ctx, &out_hal->audio);
+  ps4_draw_start();
+#endif
   st = ps4_storage_init(ctx, &out_hal->storage);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);

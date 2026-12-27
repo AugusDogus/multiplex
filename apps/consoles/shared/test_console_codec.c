@@ -1,5 +1,6 @@
 /* Plays the emulator's HLS fixtures through the real player into a
  * framebuffer, as a console does. Run test-console-codec.sh. */
+#include "mpx_console_audio.h"
 #include "mpx_console_codec.h"
 
 #include <assert.h>
@@ -78,7 +79,30 @@ static void open_title(void) {
   assert(media.play(&player) == MPX_OK);
 }
 
+/* A picture that comes late leaves the sound dry, then hands over all of it at
+ * once. Playing on from there must leave room for the next late one. */
+static void test_late_pictures(void) {
+  static MpxPcmRingAudio ring;
+  static int16_t late[7000 * 2], grain[256 * 2];
+  MpxAudioHal audio;
+  bool started = false;
+  assert(mpx_pcm_ring_init(&ring, &audio) == MPX_OK);
+  assert(audio.open_pcm(audio.ctx, 48000u, 2u) == MPX_OK);
+  assert(audio.submit_pcm16(audio.ctx, late, 7000u) == MPX_OK);
+  mpx_audio_next_grain(&ring, grain, 256u, &started);
+  assert(started);
+  /* 80 ms at once, then the same time played: nothing is lost. */
+  for (int i = 0; i < 20; ++i) {
+    assert(audio.submit_pcm16(audio.ctx, late, 3840u) == MPX_OK);
+    for (int played = 0; played < 3840; played += 256)
+      mpx_audio_next_grain(&ring, grain, 256u, &started);
+    assert(started);
+  }
+  assert(ring.frames_dropped == 0u);
+}
+
 int main(void) {
+  test_late_pictures();
   MpxNetHal net = {.http_request = fetch};
   MpxAudioHal audio = {.open_pcm = pcm_open,
                        .submit_pcm16 = pcm_submit,

@@ -75,6 +75,12 @@
 #include <time.h>
 #include <unistd.h>
 #define SOCK(name) name
+#ifdef __ORBIS__
+/* The toolchain's headers number clocks as Linux does. The console's kernel is
+ * FreeBSD, where 1 is the processor time this program has used. */
+#undef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 4
+#endif
 #else
 #error "mpx_sock_hal needs a socket backend for this target"
 #endif

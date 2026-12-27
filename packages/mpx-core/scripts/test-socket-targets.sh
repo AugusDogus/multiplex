@@ -49,6 +49,13 @@ for target in __XENON__ __PS3__ __DREAMCAST__; do
   echo "PASS: $target socket headers (stub SDK)"
 done
 
+# The PS4 toolchain's CLOCK_MONOTONIC is Linux's 1. The console's kernel calls
+# the time the program itself has run 1, and films played at half speed.
+printf '#include "%s/src/mpx_sock_hal.c"\n_Static_assert(CLOCK_MONOTONIC == 4, "FreeBSD clock");\n' \
+  "$PWD" > "$tmp/ps4.c"
+"$CC" $flags -D__ORBIS__ -c "$tmp/ps4.c" -o "$tmp/ps4.o"
+echo "PASS: __ORBIS__ clock"
+
 image=docker.io/devkitpro/devkitppc:latest
 if command -v podman >/dev/null && podman image exists "$image"; then
   # Stock devkitPPC lacks the GX Mbed TLS headers. Accept a local 3.6 include

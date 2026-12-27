@@ -28,6 +28,9 @@
  * mpx_ca_bundle.h; on POSIX MPX_CONSOLE_CA_PEM (inline PEM) or
  * MPX_CONSOLE_CA_FILE (path) replaces them. MPX_CONSOLE_EXTERNAL_TLS means the
  * platform attaches its own.
+ * Define MPX_CONSOLE_STEADY_HEIGHT where the best quality is more than the
+ * console can play steadily. Playback then starts with the best one of at most
+ * that many lines. Someone may still pick a better one.
  * Define MPX_CONSOLE_APP_MAX_FRAMES to bound the loop for host smoke tests.
  * POSIX targets must define _POSIX_C_SOURCE before their first include.
  */
@@ -65,6 +68,12 @@ enum { MPX_CONSOLE_IO_BYTES = 256 * 1024 };
 #ifndef CLOCK_MONOTONIC
 #error                                                                         \
     "console_app.h needs CLOCK_MONOTONIC: define _POSIX_C_SOURCE 200809L before any include"
+#endif
+#ifdef __ORBIS__
+/* The toolchain's headers number clocks as Linux does. The console's kernel is
+ * FreeBSD, where 1 is the processor time this program has used. */
+#undef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 4
 #endif
 #endif
 
@@ -1484,6 +1493,12 @@ mpx_console_start_on(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->player = player;
   s->hal = hal;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
+#ifdef MPX_CONSOLE_STEADY_HEIGHT
+  while (s->app.quality + 1u < mpx_app_quality_count(cfg->tier) &&
+         mpx_app_quality(&s->app).h > MPX_CONSOLE_STEADY_HEIGHT) {
+    s->app.quality++;
+  }
+#endif
   if (st == MPX_OK) {
     st = mpx_console_configure(s, hal, cfg, server_url_opt);
   }
