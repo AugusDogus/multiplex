@@ -42,6 +42,7 @@ void _xbox_assert(const char *const expression, const char *const file_name,
 /* The largest picture a 480i page asks for. */
 #define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
+#include "../smoke/console_log.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 static MpxXboxContext g_xbox;
@@ -65,6 +66,8 @@ static uint64_t now_us(void *ctx) {
   return mpx_console_now_us();
 }
 #endif
+
+static uint64_t log_now_us(void) { return now_us(NULL); }
 
 static MpxStatus decoder_status(void *ctx) {
   (void)ctx;
@@ -103,6 +106,44 @@ static MpxStatus draw_start_page(uint64_t now_us) {
   return st == MPX_OK ? g_hal.gfx.end_frame(g_hal.gfx.ctx) : st;
 }
 
+static void log_memory(void) {
+#ifdef MPX_XBOX_TARGET
+  MM_STATISTICS memory = {.Length = sizeof(memory)};
+  if (NT_SUCCESS(MmQueryStatistics(&memory))) {
+    printf("MPX_XBOX free_kb=%lu lag_ms=%ld padded=%lu dropped=%lu\n",
+           (unsigned long)memory.AvailablePages * 4u,
+           (long)(g_xbox.sound_lag_q4 / 16),
+           (unsigned long)g_xbox.sound_padded,
+           (unsigned long)g_xbox.audio_ctx.frames_dropped);
+  }
+#endif
+}
+
+/* mpx_console_app_run() with a log of what is played. */
+static int run(const MpxAppConfig *cfg) {
+  MpxConsoleAppState *s = &mpx_console_state;
+  const MpxDcMedia *media = mpx_xbox_hal_media();
+  if (media == NULL) {
+    return mpx_console_app_run(&g_hal, &g_xbox.media_ctx, &g_xbox.net_ctx, cfg,
+                               NULL);
+  }
+  mpx_console_log_init(&g_hal, s, media, log_now_us);
+  if (mpx_console_app_start(s, &g_hal, &g_xbox.media_ctx, &g_xbox.net_ctx, cfg,
+                            NULL) != MPX_OK) {
+    return 1;
+  }
+  for (;;) {
+    MpxInputState input = {0};
+    if (g_hal.input.poll(g_hal.input.ctx, &input) != MPX_OK) {
+      memset(&input, 0, sizeof(input));
+    }
+    mpx_console_app_frame(s, &g_hal, cfg, input, now_us(NULL));
+    if (mpx_console_log(g_xbox.sound_heard)) {
+      log_memory();
+    }
+  }
+}
+
 int main(void) {
   printf("MPX_BOOT xbox\n");
   MpxStatus st = mpx_xbox_hal_init(&g_xbox, &g_hal);
@@ -125,8 +166,7 @@ int main(void) {
                       MPX_XBOX_RAM_BUDGET_BYTES, MPX_PAD_XBOX_ORIGINAL};
   mpx_console_state.hooks.decoder_status = decoder_status;
   mpx_console_state.hooks.now_us = now_us;
-  int rc = mpx_console_app_run(&g_hal, &g_xbox.media_ctx, &g_xbox.net_ctx, &cfg,
-                               NULL);
+  int rc = run(&cfg);
   (void)mpx_xbox_hal_shutdown(&g_xbox);
 #ifdef MPX_ENABLE_TLS
   /* TLS outlives the HAL sockets, including the transcode stop on close. */

@@ -131,9 +131,12 @@ static uint64_t xbox_now_us(void) {
 /* Decodes up to the playback position and publishes the picture that is due. */
 static const MpxDcVideoFrame *xbox_pull_video(MpxXboxContext *ctx) {
   MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_VIDEO];
+  const uint64_t decoded = ctx->media_ctx.position_ms;
+  const uint64_t lag = (uint64_t)ctx->sound_lag_q4 / 16u;
   *t = (MpxDcTexture){
       .in_use = ctx->media_ctx.state != MPX_PLAYER_IDLE &&
-                mpx_dc_media_pull(&g_xbox_media, ctx->media_ctx.position_ms,
+                mpx_dc_media_pull(&g_xbox_media,
+                                  decoded > lag ? decoded - lag : 0u,
                                   &g_xbox_picture) == MPX_OK};
   if (!t->in_use) {
     return NULL;
@@ -182,7 +185,9 @@ static MpxStatus xbox_submit_drawlist(void *vctx, const MpxDrawList *list) {
 
 #if MPX_XBOX_TARGET
 enum {
-  XBOX_AUDIO_BUFFERS = 4,
+  /* 170 ms, for sound to go on while a frame takes longer than usual. What
+   * waits in the ring instead is out of reach then. */
+  XBOX_AUDIO_BUFFERS = 8,
   XBOX_AUDIO_DESCRIPTORS = 32, /* nxdk's ring, used in order */
   XBOX_AUDIO_FRAMES = 1024, /* 21.3 ms at 48 kHz */
   XBOX_AUDIO_BYTES = XBOX_AUDIO_FRAMES * 2 * (int)sizeof(int16_t)
@@ -245,6 +250,20 @@ static MpxStatus xbox_audio_start(MpxXboxContext *ctx) {
   return MPX_OK;
 }
 
+/* Frames of sound between the newest one decoded and the one being heard. */
+static uint32_t xbox_audio_lag(const MpxXboxContext *ctx) {
+  enum { PCM_OUT_PICB = 0x118 }; /* samples left of the current buffer */
+  const volatile uint16_t *left =
+      (const volatile uint16_t *)(0xFEC00000u + PCM_OUT_PICB);
+  const MpxPcmRingAudio *ring = &ctx->audio_ctx;
+  const uint32_t waiting =
+      atomic_load_explicit(&ring->write_pos, memory_order_relaxed) -
+      atomic_load_explicit(&ring->read_pos, memory_order_relaxed);
+  const uint32_t queued = xbox_audio_queued(ctx);
+  return waiting +
+         (queued == 0u ? 0u : (queued - 1u) * XBOX_AUDIO_FRAMES + *left / 2u);
+}
+
 /* Refills every buffer that has played with ring PCM, padding with
  * silence so the DMA keeps a steady 48 kHz cadence through underruns. */
 static void xbox_audio_pump(MpxXboxContext *ctx) {
@@ -255,8 +274,17 @@ static void xbox_audio_pump(MpxXboxContext *ctx) {
         mpx_pcm_ring_pop(&ctx->audio_ctx, buf, (size_t)XBOX_AUDIO_FRAMES);
     memset(buf + frames * 2u, 0,
            ((size_t)XBOX_AUDIO_FRAMES - frames) * 2u * sizeof(*buf));
+    if (ctx->media_ctx.state == MPX_PLAYER_PLAYING) {
+      ctx->sound_padded += (uint32_t)(XBOX_AUDIO_FRAMES - frames);
+    }
+    for (size_t i = 0u; i < frames * 2u; ++i) {
+      ctx->sound_heard += buf[i] != 0;
+    }
     xbox_audio_queue(ctx, buf);
   }
+  /* Smoothed, for the picture not to shake when a buffer changes hands. */
+  const int32_t lag_q4 = (int32_t)(xbox_audio_lag(ctx) * 16u / 48u);
+  ctx->sound_lag_q4 += (lag_q4 - ctx->sound_lag_q4) / 8;
 }
 #endif
 
@@ -703,6 +731,14 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
 
   ctx->initialized = true;
   return MPX_OK;
+}
+
+const MpxDcMedia *mpx_xbox_hal_media(void) {
+#if MPX_XBOX_TARGET && defined(MPX_XBOX_CODECS)
+  return &g_xbox_media;
+#else
+  return NULL;
+#endif
 }
 
 MpxStatus mpx_xbox_hal_decoder_status(void) {

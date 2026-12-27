@@ -53,7 +53,7 @@ CFLAGS += -DMPX_XBOX_EXTRA_CA_HEADER=\"$(EXTRA_CA_HEADER)\"
 endif
 
 CFLAGS += -std=gnu11 -O2 -DNXDK \
-	-I$(CORE_DIR)/include -I$(CURDIR) -isystem $(XBOX_LIBS)/include
+	-I$(CORE_DIR)/include -I$(CURDIR) -I$(CURDIR)/../dreamcast -isystem $(XBOX_LIBS)/include
 
 MPX_CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -Wno-strict-prototypes -Wno-keyword-macro
 
