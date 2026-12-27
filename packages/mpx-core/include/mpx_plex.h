@@ -172,6 +172,15 @@ MpxStatus mpx_plex_select_stream(MpxPlexClient *client, uint32_t part_id,
                                  bool subtitles, uint32_t stream_id);
 MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *client, MpxApp *app,
                                  const MpxCatalogItem *item);
+/* What a library can be narrowed by. MPX_ERR_NOT_FOUND when the server does not
+ * say. */
+MpxStatus mpx_plex_load_filters(MpxPlexClient *client, const char *section,
+                                MpxItemType type, MpxFilter *out, size_t cap,
+                                size_t *count);
+/* The values of one from start on, and how many there are. */
+MpxStatus mpx_plex_load_values(MpxPlexClient *client, const MpxFilter *filter,
+                               uint32_t start, MpxFilterValue *out, size_t cap,
+                               size_t *count, uint32_t *total);
 /* Playlists of films and episodes that a title can be added to. */
 MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, MpxPerson *out,
                                   size_t cap, size_t *count);

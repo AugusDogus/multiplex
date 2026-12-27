@@ -1575,6 +1575,69 @@ static void test_playlists(void) {
   }
 }
 
+static void test_filters(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    mpx_nav_open_library(&app, 0u);
+    mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+    app.row = 1u;
+    app.col = 1u;
+    press(MPX_BTN_ACCEPT);
+    render("filters of an old server");
+    EXPECT(says("All") && says("Unwatched") && !says("Any"),
+           "Unwatched is always there");
+    app.filters[1] = (MpxFilter){.name = "year", .title = "Year", .path = "/y"};
+    app.filters[2] =
+        (MpxFilter){.name = "contentRating", .title = "Content Rating", .path = "/r"};
+    app.filter_count = 3u;
+    choose_row("Unwatched");
+    EXPECT(strstr(app.grid.list.path, "&unwatched=1") != NULL &&
+               mpx_panel_top(&app) == MPX_PANEL_FILTER,
+           "a flag filters at once, and the panel stays: %s", app.grid.list.path);
+    choose_row("Year");
+    EXPECT(app.request.kind == MPX_REQUEST_VALUES && app.request.index == 0u,
+           "asks for the years");
+    /* A thousand of them, a part at a time. */
+    app.value_total = 1000u;
+    for (int step = 0; step < 70; ++step) {
+      if (app.request.kind == MPX_REQUEST_VALUES) {
+        app.value_first = app.request.index;
+        app.value_count = MPX_APP_VALUES;
+        for (uint32_t i = 0u; i < MPX_APP_VALUES; ++i) {
+          snprintf(app.values[i].key, sizeof(app.values[i].key), "%u",
+                   (unsigned)(3000u - app.value_first - i));
+          snprintf(app.values[i].title, sizeof(app.values[i].title), "%u",
+                   (unsigned)(3000u - app.value_first - i));
+        }
+        app.request.kind = MPX_REQUEST_NONE;
+      }
+      press(MPX_BTN_DOWN);
+      render("years");
+    }
+    EXPECT(app.request.kind == MPX_REQUEST_NONE && says("2930"),
+           "the seventieth is on screen");
+    press(MPX_BTN_ACCEPT);
+    render("filters");
+    EXPECT(strstr(app.grid.list.path, "&unwatched=1&year=2930") != NULL &&
+               mpx_panel_top(&app) == MPX_PANEL_FILTER && says("2930") &&
+               says("Any"),
+           "and narrows the library further: %s", app.grid.list.path);
+    press(MPX_BTN_BACK);
+    render("a filtered library");
+    EXPECT(says("Filtered") && app.letters_load == MPX_LOAD_IDLE,
+           "which the chip says, without letters to jump to");
+    app.grid.list.load = MPX_LOAD_READY;
+    render("nothing matches");
+    EXPECT(says("Nothing here"), "or that nothing is left");
+    press(MPX_BTN_ACCEPT);
+    app.panel[0].focus = 0u;
+    choose_row("All");
+    EXPECT(!mpx_app_filtered(&app) && app.panel_depth == 0u &&
+               strstr(app.grid.list.path, "year") == NULL,
+           "All lets go of every one: %s", app.grid.list.path);
+  }
+}
+
 static void test_delete_playlist(void) {
   start_live(MPX_TIER_2);
   mpx_nav_open_list(&app, "/playlists", "Playlists", MPX_ITEM_PLAYLIST);
@@ -3395,6 +3458,7 @@ int main(void) {
   test_playback_failed();
   test_page_options();
   test_playlists();
+  test_filters();
   test_delete_playlist();
   test_cut_circle();
   test_player_settings();

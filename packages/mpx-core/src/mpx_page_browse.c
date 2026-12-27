@@ -334,7 +334,7 @@ static int16_t render_chips(MpxUi *ui, int16_t y) {
   for (int16_t i = 0; i < 2; ++i) {
     const int16_t w = mpx_ui_button(
         ui, x, y, h, i == 0 ? MPX_ICON_SORT : NULL,
-        i == 0 ? sorts[app->sort & 3u] : app->filter != 0u ? "Unwatched" : "All",
+        i == 0 ? sorts[app->sort & 3u] : mpx_app_filtered(app) ? "Filtered" : "All",
         here && app->col == i, false);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, h},
                                       .kind = MPX_TOUCH_CELL,
@@ -600,8 +600,9 @@ void mpx_page_library_render(MpxUi *ui) {
     y = (int16_t)(y & ~1);
     if (app->grid.list.load == MPX_LOAD_READY && app->grid.list.total == 0u)
       mpx_ui_empty(ui, "Nothing here",
-                   app->filter != 0u ? "Everything here has been watched."
-                                     : "This list is empty on the server.");
+                   library && app->tab == MPX_TAB_LIBRARY && mpx_app_filtered(app)
+                       ? "Nothing in this library matches its filters."
+                       : "This list is empty on the server.");
     else
       render_grid(ui, y, !library || app->row == ROW_GRID);
     if (has_letters(app))

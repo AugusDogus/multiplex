@@ -2528,6 +2528,84 @@ static void run_media_info_tests(void) {
   printf("  [PASS] Media Info of every version, file and stream\n");
 }
 
+static MpxStatus filter_http(void *ctx, const char *method, const char *url,
+                             const char *headers, const uint8_t *body,
+                             size_t body_len, uint8_t *out, size_t cap,
+                             MpxHttpResponse *resp) {
+  (void)method, (void)headers, (void)body, (void)body_len;
+  const bool pages = *(const bool *)ctx;
+  int n;
+  if (strstr(url, "includeMeta=1")) {
+    n = snprintf(
+        (char *)out, cap,
+        "{\"MediaContainer\":{\"size\":0,\"Meta\":{\"Type\":["
+        "{\"type\":\"folder\"},{\"type\":\"movie\",\"Filter\":["
+        "{\"filter\":\"year\",\"filterType\":\"integer\",\"title\":\"Year\","
+        "\"key\":\"/library/sections/1/year?type=1\"},"
+        "{\"filter\":\"bad&name\",\"filterType\":\"boolean\",\"title\":\"X\"},"
+        "{\"filter\":\"hdr\",\"filterType\":\"boolean\",\"title\":\"HDR\"}"
+        "]}]}}}");
+  } else {
+    unsigned from = 0u, size = 0u;
+    (void)sscanf(strstr(url, "Container-Start="), "Container-Start=%u", &from);
+    (void)sscanf(strstr(url, "Container-Size="), "Container-Size=%u", &size);
+    if (!pages) {
+      from = 0u;
+      size = 10u;
+    }
+    n = snprintf((char *)out, cap, "{\"MediaContainer\":{%s\"Directory\":[",
+                 pages ? "\"totalSize\":10," : "\"size\":10,");
+    for (unsigned i = from; i < from + size && i < 10u; ++i)
+      n += snprintf((char *)out + n, cap - (size_t)n,
+                    "%s{\"key\":\"gb/%u\",\"title\":\"Value %u\"}",
+                    i > from ? "," : "", i, i);
+    n += snprintf((char *)out + n, cap - (size_t)n, "]}}");
+  }
+  *resp = (MpxHttpResponse){.status_code = 200, .body_len = (size_t)n};
+  return MPX_OK;
+}
+
+static void run_filter_tests(void) {
+  for (int p = 0; p < 2; ++p) {
+    bool pages = p == 0;
+    MpxNetHal net = {.ctx = &pages, .http_request = filter_http};
+    MpxPlexClient client;
+    uint8_t io[2048];
+    MpxFilter filters[8];
+    size_t count = 0u;
+    EXPECT(mpx_plex_init(&client, net, (MpxStorageHal){0},
+                         "https://pms.test:32400", "filters", io,
+                         sizeof(io)) == MPX_OK,
+           "filter setup");
+    strcpy(client.token, "test-token");
+    EXPECT(mpx_plex_load_filters(&client, "1", MPX_ITEM_MOVIE, filters, 8u,
+                                 &count) == MPX_OK &&
+               count == 2u && !strcmp(filters[0].name, "year") &&
+               !filters[0].flag && !strcmp(filters[1].title, "HDR") &&
+               filters[1].flag,
+           "filters of the right type with usable names, %zu", count);
+    EXPECT(mpx_plex_load_filters(&client, "1", MPX_ITEM_SHOW, filters, 8u,
+                                 &count) == MPX_ERR_NOT_FOUND,
+           "none are named for shows");
+    for (uint32_t start = 0u; start < 10u; start += 4u) {
+      MpxFilterValue values[4];
+      uint32_t total = 0u;
+      const size_t want = start == 8u ? 2u : 4u;
+      EXPECT(mpx_plex_load_values(&client, &filters[0], start, values, 4u, &count,
+                                  &total) == MPX_OK &&
+                 count == want && total == 10u,
+             "values from %u: %zu of %u, pages %d", (unsigned)start, count,
+             (unsigned)total, pages);
+      char title[24], key[24];
+      snprintf(title, sizeof(title), "Value %u", (unsigned)start);
+      snprintf(key, sizeof(key), "gb%%2F%u", (unsigned)start);
+      EXPECT(!strcmp(values[0].title, title) && !strcmp(values[0].key, key),
+             "'%s' '%s' comes first", values[0].title, values[0].key);
+    }
+  }
+  printf("  [PASS] Filters of a library, their values with and without pages\n");
+}
+
 static void run_artwork_pool_tests(void) {
   static uint8_t pool[2 * 1024 * 1024], rgba[320 * 180 * 4];
   MpxFbRenderer renderer;
@@ -2782,6 +2860,7 @@ int main(int argc, char **argv) {
   run_roster_tests();
   run_jpeg_tests();
   run_png_tests();
+  run_filter_tests();
   run_media_info_tests();
   run_sidebar_tests();
   run_artwork_tests();
