@@ -1,12 +1,61 @@
-# Cross-compile environment for PlayStation 4 (OpenOrbis PS4 Toolchain)
+# Cross-compile environment for PlayStation 4: OpenOrbis PS4 Toolchain, Mbed TLS
+# (Apache-2.0) and FFmpeg (LGPL-2.1+, decoders only).
 FROM docker.io/library/ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential clang lld llvm git ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/* && \
-    curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
-      | tar -xz -C /opt
+    build-essential bzip2 clang lld llvm git ca-certificates curl nasm \
+    python3 xz-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY PINS.env /tmp/ps4/
+
+RUN set -eu; . /tmp/ps4/PINS.env; cd /tmp; \
+    curl -fsSL --retry 3 -o oo.tar.gz \
+      "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v$OPENORBIS_VERSION/toolchain-llvm-18.tar.gz"; \
+    echo "$OPENORBIS_SHA256  oo.tar.gz" | sha256sum -c -; \
+    tar -xzf oo.tar.gz -C /opt --no-same-owner; rm oo.tar.gz
 
 ENV OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
+ENV PS4_LIBS=/opt/ps4-libs
+# The application is linked as a position independent executable.
+ENV PS4_CFLAGS="--target=x86_64-pc-freebsd12-elf -D__ORBIS__ -fPIC -O2 -march=btver2 -ffunction-sections -fdata-sections -isystem /opt/OpenOrbis/PS4Toolchain/include"
+
+COPY mbedtls_ps4_config.h ${PS4_LIBS}/include/
+
+RUN set -eu; . /tmp/ps4/PINS.env; mkdir -p /tmp/src "$PS4_LIBS/lib"; cd /tmp/src; \
+    curl -fsSL --retry 3 -o mbedtls.tar.bz2 \
+      "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/mbedtls-$MBEDTLS_VERSION.tar.bz2"; \
+    echo "$MBEDTLS_SHA256  mbedtls.tar.bz2" | sha256sum -c -; \
+    tar -xjf mbedtls.tar.bz2 --no-same-owner; cd "mbedtls-$MBEDTLS_VERSION"; \
+    make -C library -j4 CC=clang AR=llvm-ar \
+      CFLAGS="$PS4_CFLAGS -I$PS4_LIBS/include -DMBEDTLS_USER_CONFIG_FILE='\"mbedtls_ps4_config.h\"'" \
+      libmbedcrypto.a libmbedx509.a libmbedtls.a; \
+    cp -r include/mbedtls include/psa "$PS4_LIBS/include/"; \
+    cp library/libmbed*.a "$PS4_LIBS/lib/"; rm -rf /tmp/src
+
+# FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only for
+# HEVC (same fix as the GX image). The kernel library exports sysctl, but the
+# toolchain has no header for it. Nothing here enables GPL or nonfree parts.
+RUN set -eu; . /tmp/ps4/PINS.env; mkdir -p /tmp/src; cd /tmp/src; \
+    curl -fsSL --retry 3 -o ffmpeg.tar.xz \
+      "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"; \
+    echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -; \
+    tar -xJf ffmpeg.tar.xz --no-same-owner; cd "ffmpeg-$FFMPEG_VERSION"; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >>libavcodec/Makefile; \
+    ./configure --prefix="$PS4_LIBS" --enable-cross-compile --arch=x86_64 \
+      --target-os=none --cc=clang --ar=llvm-ar --ranlib=llvm-ranlib \
+      --nm=llvm-nm --strip=llvm-strip --enable-pic --extra-cflags="$PS4_CFLAGS" \
+      --extra-ldflags="-nostdlib -fuse-ld=lld -pie -Wl,-T,$OO_PS4_TOOLCHAIN/link.x -L$OO_PS4_TOOLCHAIN/lib $OO_PS4_TOOLCHAIN/lib/crt1.o" \
+      --extra-libs='-lc -lkernel' \
+      --disable-everything --disable-programs --disable-doc --disable-network \
+      --disable-pthreads --disable-os2threads --disable-w32threads \
+      --disable-avdevice --disable-avformat --disable-swresample \
+      --disable-swscale --disable-avfilter --disable-postproc \
+      --enable-decoder=h264,mpeg2video,aac --enable-parser=h264,mpegvideo \
+      || { tail -n 40 ffbuild/config.log; exit 1; }; \
+    sed -i 's/^#define HAVE_SYSCTL 1/#define HAVE_SYSCTL 0/' config.h; \
+    grep -E '^#define (HAVE_X86ASM|CONFIG_GPL|ARCH_X86_64|HAVE_AVX_EXTERNAL|HAVE_SYSCTL) ' config.h; \
+    make -j4; make install-libs install-headers; rm -rf /tmp/src
+
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/ps4"]

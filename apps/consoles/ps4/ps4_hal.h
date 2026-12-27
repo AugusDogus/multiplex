@@ -16,7 +16,7 @@ extern "C" {
  * PlayStation 4 (OpenOrbis + libSceVideoOut BGRA8 + libScePad + libSceAudioOut)
  *  - Tier 2 (1920x1080@60) double-buffered linear BGRA8 direct-memory scanout
  *  - Pure-C11 zero-malloc MpxFbRenderer DrawList rasterizer
- *  - libSceVideodec H.264/HEVC UVD hardware decode hook
+ *  - H.264/MPEG-2/AAC through FFmpeg (../shared/mpx_console_codec.h)
  *  - libSceNet + DualShock 4 libScePad + 48 kHz stereo libSceAudioOut
  * ============================================================================ */
 
