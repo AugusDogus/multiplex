@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-/* PPU software rendering into RSX display buffers. */
+/* PPU software rendering, copied into RSX display buffers. */
 
 enum {
   MPX_PS3_XDR_BUDGET_BYTES = 256 * 1024 * 1024,
@@ -45,14 +45,13 @@ typedef struct MpxPs3Context {
 #if defined(MPX_PS3_SDK)
   gcmContextData *rsx_ctx;
   uint32_t *buffers[2];
+  uint32_t buffer_stride_px;
   uint32_t cur_buf;
   bool flip_pending;
   MpxInputState pad;
   uint32_t audio_port;
   const volatile uint64_t *audio_read_index;
   float *audio_samples;
-  uint32_t audio_last_block;
-  uint32_t audio_queued_frames;
   bool audio_ready;
 #endif
   uint32_t submitted_quads;
@@ -70,6 +69,10 @@ typedef struct MpxPs3Context {
 MpxStatus mpx_ps3_hal_init(MpxPs3Context *ctx, MpxTier tier,
                            MpxPlatformHal *out_hal);
 MpxStatus mpx_ps3_hal_shutdown(MpxPs3Context *ctx);
+#if defined(MPX_PS3_SDK)
+/* Microseconds from an arbitrary origin, for MpxConsoleHooks.now_us. */
+uint64_t mpx_ps3_now_us(void *ctx);
+#endif
 
 #ifdef __cplusplus
 }

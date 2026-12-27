@@ -1,13 +1,52 @@
-# Cross-compile environment for PlayStation 3 (PSL1GHT / ps3toolchain). The
-# published image keeps 7 GB of toolchain sources and build output. Only the
-# finished toolchain is copied out of it.
+# Cross-compile environment for PlayStation 3: PSL1GHT, Mbed TLS (Apache-2.0)
+# and FFmpeg (LGPL-2.1+, decoders only). The published image keeps 7 GB of
+# toolchain sources and build output. Only what is finished is copied out of it.
 FROM docker.io/ps3dev/ps3dev@sha256:990a4dec9150b89508134271964827ece5483c6a5e16e96f34e4283cf0791a32 AS full
+
+COPY PINS.env /tmp/ps3/
+COPY mbedtls_ps3_config.h /opt/ps3-libs/include/
+
+ENV PS3_LIBS=/opt/ps3-libs
+ENV PS3_CFLAGS="-O2 -mcpu=cell -mhard-float -ffunction-sections -fdata-sections -D__PS3__ -isystem /usr/local/ps3dev/ppu/include"
+
+RUN set -eu; . /tmp/ps3/PINS.env; mkdir -p /tmp/src "$PS3_LIBS/lib"; cd /tmp/src; \
+    wget -q -O mbedtls.tar.bz2 \
+      "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/mbedtls-$MBEDTLS_VERSION.tar.bz2"; \
+    echo "$MBEDTLS_SHA256  mbedtls.tar.bz2" | sha256sum -c -; \
+    tar -xjf mbedtls.tar.bz2 --no-same-owner; cd "mbedtls-$MBEDTLS_VERSION"; \
+    make -C library -j4 CC=powerpc64-ps3-elf-gcc AR=powerpc64-ps3-elf-ar \
+      CFLAGS="$PS3_CFLAGS -I$PS3_LIBS/include -DMBEDTLS_USER_CONFIG_FILE='\"mbedtls_ps3_config.h\"'" \
+      libmbedcrypto.a libmbedx509.a libmbedtls.a; \
+    cp -r include/mbedtls include/psa "$PS3_LIBS/include/"; \
+    cp library/libmbed*.a "$PS3_LIBS/lib/"; rm -rf /tmp/src
+
+# FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only for
+# HEVC (same fix as the GX image). Nothing here enables GPL or nonfree parts.
+RUN set -eu; . /tmp/ps3/PINS.env; mkdir -p /tmp/src; cd /tmp/src; \
+    wget -q -O ffmpeg.tar.xz \
+      "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"; \
+    echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -; \
+    tar -xJf ffmpeg.tar.xz --no-same-owner; cd "ffmpeg-$FFMPEG_VERSION"; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >>libavcodec/Makefile; \
+    ./configure --prefix="$PS3_LIBS" --enable-cross-compile --arch=ppc64 \
+      --cpu=cell --target-os=none --cross-prefix=powerpc64-ps3-elf- \
+      --extra-cflags="$PS3_CFLAGS -Dstatic_assert=_Static_assert" \
+      --extra-ldflags='-L/usr/local/ps3dev/ppu/lib' \
+      --disable-everything --disable-programs --disable-doc --disable-network \
+      --disable-pthreads --disable-os2threads --disable-w32threads \
+      --disable-avdevice --disable-avformat --disable-swresample \
+      --disable-swscale --disable-avfilter --disable-postproc \
+      --enable-decoder=h264,mpeg2video,aac --enable-parser=h264,mpegvideo \
+      || { tail -n 40 ffbuild/config.log; exit 1; }; \
+    grep -E '^#define (HAVE_ALTIVEC|HAVE_BIGENDIAN|CONFIG_GPL|ARCH_PPC64) ' config.h; \
+    make -j4; make install-libs install-headers; rm -rf /tmp/src
 
 FROM docker.io/library/ubuntu:20.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
     make libgmp10 libelf1 zlib1g libssl1.1 python2 && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=full /usr/local/ps3dev /usr/local/ps3dev
+COPY --from=full /opt/ps3-libs /opt/ps3-libs
 
 ENV PS3DEV=/usr/local/ps3dev
 ENV PSL1GHT=/usr/local/ps3dev

@@ -4,6 +4,9 @@
  */
 #include "ps3_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
+#include "../shared/mpx_console_audio.h"
+#include "../shared/mpx_console_bands.h"
+#include "../shared/mpx_console_tls.h"
 
 #include <string.h>
 
@@ -12,19 +15,25 @@
 #include <errno.h>
 #include <io/pad.h>
 #include <net/net.h>
+#include <ppu-lv2.h>
 #include <rsx/rsx.h>
+#include <sys/mutex.h>
 #include <sys/stat.h>
 #include <sys/systime.h>
+#include <sys/thread.h>
 #include <sysutil/sysutil.h>
 #include <sysutil/video.h>
-#else
-static uint32_t g_ps3_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 #endif
+/* Blending reads the picture back, and the PPU reads video memory at a few
+ * megabytes a second, so frames are drawn here and copied over. */
+static uint32_t g_ps3_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 
 static MpxPlayerBuffer g_ps3_media_buf;
 static uint8_t g_ps3_textures[MPX_ART_POOL_FHD];
 
 #if defined(MPX_PS3_SDK)
+static MpxBands g_ps3_bands;
+static int g_ps3_copies_due; /* display buffers behind g_ps3_pixels */
 _Alignas(1048576) static uint8_t g_ps3_rsx_io[1048576];
 
 static MpxStatus ps3_display_init(MpxPs3Context *ctx) {
@@ -35,6 +44,10 @@ static MpxStatus ps3_display_init(MpxPs3Context *ctx) {
       videoGetResolution(state.displayMode.resolution, &res) != 0 ||
       !res.width || !res.height) {
     return MPX_ERR_IO;
+  }
+  if ((size_t)res.width * res.height >
+      sizeof(g_ps3_pixels) / sizeof(g_ps3_pixels[0])) {
+    return MPX_ERR_CAPACITY;
   }
   uint32_t pitch = ((uint32_t)res.width * (uint32_t)sizeof(uint32_t) + 63u) & ~63u;
   videoConfiguration config;
@@ -61,10 +74,11 @@ static MpxStatus ps3_display_init(MpxPs3Context *ctx) {
   gcmResetFlipStatus();
   ctx->fb_width = res.width;
   ctx->fb_height = res.height;
-  ctx->fb_stride_px = pitch / (uint32_t)sizeof(uint32_t);
+  ctx->fb_stride_px = res.width;
+  ctx->buffer_stride_px = pitch / (uint32_t)sizeof(uint32_t);
   ctx->tier = res.width >= MPX_TIER2_LOGICAL_W ? MPX_TIER_2 : MPX_TIER_3;
   ctx->cur_buf = 1;
-  ctx->fb_pixels = ctx->buffers[ctx->cur_buf];
+  ctx->fb_pixels = g_ps3_pixels;
   return MPX_OK;
 }
 
@@ -118,67 +132,119 @@ static MpxStatus ps3_audio_init(MpxPs3Context *ctx) {
   return MPX_OK;
 }
 
-static void ps3_audio_drain(MpxPs3Context *ctx) {
-  if (!ctx->audio_ready || !ctx->audio_read_index || !ctx->audio_samples) {
-    return;
-  }
-  /* The 48 kHz port consumes 256 frames per block, usually 3-4 blocks
-   * between flips. Keep partial blocks so 800-frame submissions join up. */
-  const uint32_t read = (uint32_t)*ctx->audio_read_index % AUDIO_BLOCK_8;
-  uint32_t elapsed =
-      (read + AUDIO_BLOCK_8 - ctx->audio_last_block) % AUDIO_BLOCK_8;
-  ctx->audio_last_block = read;
-  uint32_t consumed = elapsed * AUDIO_BLOCK_SAMPLES;
-  uint32_t queued = ctx->audio_queued_frames;
-  queued = queued > consumed ? queued - consumed : 0;
-  /* Never write into the block being played. */
-  if (queued < AUDIO_BLOCK_SAMPLES) {
-    queued = AUDIO_BLOCK_SAMPLES;
-  }
-  int16_t pcm[AUDIO_BLOCK_SAMPLES * AUDIO_PORT_2CH];
-  while (queued < AUDIO_BLOCK_8 * AUDIO_BLOCK_SAMPLES) {
-    uint32_t block = (read + queued / AUDIO_BLOCK_SAMPLES) % AUDIO_BLOCK_8;
-    uint32_t start = queued % AUDIO_BLOCK_SAMPLES;
-    size_t available = AUDIO_BLOCK_SAMPLES - start;
-    size_t frames = mpx_pcm_ring_pop(&ctx->audio_ctx, pcm, available);
-    if (!frames) {
-      break;
+/* Sound has its own thread, so a slow frame or download is not heard. The port
+ * repeats its buffer for ever, so silence has to be written as well. */
+static sys_ppu_thread_t g_ps3_audio_thread;
+static sys_mutex_t g_ps3_audio_lock;
+static MpxAtomicUInt g_ps3_audio_running;
+static MpxAudioHal g_ps3_ring; /* the ring's own functions */
+
+static void ps3_audio_main(void *arg) {
+  enum { AHEAD_BLOCKS = 4 /* 21 ms, for a thread that wakes late */ };
+  MpxPs3Context *ctx = arg;
+  bool started = false;
+  uint32_t next = 0u;
+  while (atomic_load_explicit(&g_ps3_audio_running, memory_order_acquire)) {
+    const uint32_t playing = (uint32_t)*ctx->audio_read_index % AUDIO_BLOCK_8;
+    uint32_t ahead = (next + AUDIO_BLOCK_8 - playing) % AUDIO_BLOCK_8;
+    if (ahead == 0u || ahead > AHEAD_BLOCKS) {
+      ahead = 1u; /* Fell behind: never write the block being played. */
+      next = (playing + 1u) % AUDIO_BLOCK_8;
     }
-    float *dst = ctx->audio_samples + (block * AUDIO_BLOCK_SAMPLES + start) * 2;
-    for (size_t i = 0; i < frames; ++i) {
-      size_t src = i * ctx->audio_ctx.channels;
-      dst[2 * i] = pcm[src] / 32768.0f;
-      dst[2 * i + 1] = pcm[src + ctx->audio_ctx.channels - 1] / 32768.0f;
+    for (; ahead < AHEAD_BLOCKS; ++ahead) {
+      int16_t pcm[AUDIO_BLOCK_SAMPLES * 2];
+      (void)sysMutexLock(g_ps3_audio_lock, 0);
+      mpx_audio_next_grain(&ctx->audio_ctx, pcm, AUDIO_BLOCK_SAMPLES, &started);
+      (void)sysMutexUnlock(g_ps3_audio_lock);
+      float *out = ctx->audio_samples + (size_t)next * AUDIO_BLOCK_SAMPLES * 2u;
+      for (size_t i = 0u; i < AUDIO_BLOCK_SAMPLES * 2u; ++i) {
+        out[i] = pcm[i] / 32768.0f;
+      }
+      next = (next + 1u) % AUDIO_BLOCK_8;
     }
-    queued += frames;
-    if (frames < available) {
-      memset(dst + frames * 2, 0, (available - frames) * 2 * sizeof(float));
-      break;
-    }
+    (void)sysUsleep(2500);
   }
-  ctx->audio_queued_frames = queued;
+  sysThreadExit(0);
 }
 
-/* PSL1GHT exposes no stable CSPRNG wrapper: the Cell PPU timebase seeds the
- * state. splitmix64 over a cycle counter. Only feeds WebSocket nonces and
- * masks; TLS draws from its own entropy source. */
+static MpxStatus ps3_open_pcm(void *ring, uint32_t rate, uint8_t channels) {
+  (void)sysMutexLock(g_ps3_audio_lock, 0);
+  MpxStatus st = g_ps3_ring.open_pcm(ring, rate, channels);
+  (void)sysMutexUnlock(g_ps3_audio_lock);
+  return st;
+}
+
+static MpxStatus ps3_close_pcm(void *ring) {
+  (void)sysMutexLock(g_ps3_audio_lock, 0);
+  MpxStatus st = g_ps3_ring.close(ring);
+  (void)sysMutexUnlock(g_ps3_audio_lock);
+  return st;
+}
+
+static void ps3_audio_start(MpxPs3Context *ctx, MpxAudioHal *hal) {
+  static char name[] = "mpx_audio";
+  const sys_mutex_attr_t attr = {
+      .attr_protocol = SYS_MUTEX_PROTOCOL_PRIO,
+      .attr_recursive = SYS_MUTEX_ATTR_NOT_RECURSIVE,
+      .attr_pshared = SYS_MUTEX_ATTR_PSHARED,
+      .attr_adaptive = SYS_MUTEX_ATTR_NOT_ADAPTIVE,
+  };
+  if (sysMutexCreate(&g_ps3_audio_lock, &attr) == 0) {
+    atomic_store_explicit(&g_ps3_audio_running, 1u, memory_order_release);
+    /* Above the main thread's 1001: lower numbers run first. */
+    if (sysThreadCreate(&g_ps3_audio_thread, ps3_audio_main, ctx, 500,
+                        64 * 1024, THREAD_JOINABLE, name) == 0) {
+      g_ps3_ring = *hal;
+      hal->open_pcm = ps3_open_pcm;
+      hal->close = ps3_close_pcm;
+      ctx->audio_ready = true;
+      return;
+    }
+    (void)sysMutexDestroy(g_ps3_audio_lock);
+  }
+  audioPortStop(ctx->audio_port);
+  audioPortClose(ctx->audio_port);
+  audioQuit();
+}
+
+static void ps3_audio_stop(MpxPs3Context *ctx) {
+  if (!ctx->audio_ready) {
+    return;
+  }
+  u64 result;
+  atomic_store_explicit(&g_ps3_audio_running, 0u, memory_order_release);
+  (void)sysThreadJoin(g_ps3_audio_thread, &result);
+  (void)sysMutexDestroy(g_ps3_audio_lock);
+  audioPortStop(ctx->audio_port);
+  audioPortClose(ctx->audio_port);
+  audioQuit();
+  ctx->audio_ready = false;
+}
+
+uint64_t mpx_ps3_now_us(void *ctx) {
+  static uint64_t per_second;
+  (void)ctx;
+  if (per_second == 0u) {
+    per_second = sysGetTimebaseFrequency();
+  }
+  const uint64_t now = __builtin_ppc_get_timebase();
+  return now / per_second * UINT64_C(1000000) +
+         now % per_second * UINT64_C(1000000) / per_second;
+}
+
+/* The system software's generator. PSL1GHT has no wrapper for it. */
 static MpxStatus ps3_random_bytes(uint8_t *out, size_t len) {
-  static uint64_t state;
+  enum { SYS_SS_RANDOM_NUMBER_GENERATOR = 865, FOR_APPLICATIONS = 2 };
   if (out == NULL && len != 0u) {
     return MPX_ERR_INVALID_ARG;
   }
-  state ^= (uint64_t)__builtin_ppc_get_timebase();
-  while (len > 0u) {
-    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
-    z ^= z >> 31;
-    size_t n = len < sizeof(z) ? len : sizeof(z);
-    memcpy(out, &z, n);
-    out += n;
-    len -= n;
-  }
-  return MPX_OK;
+  lv2syscall3(SYS_SS_RANDOM_NUMBER_GENERATOR, FOR_APPLICATIONS,
+              (u64)(uintptr_t)out, len);
+  return (s32)p1 == 0 ? MPX_OK : MPX_ERR_IO;
+}
+
+MpxStatus mpx_console_entropy(uint8_t *out, size_t len) {
+  return ps3_random_bytes(out, len);
 }
 #endif
 
@@ -222,13 +288,6 @@ static MpxStatus ps3_submit_drawlist(void *vctx, const MpxDrawList *list) {
   if (vst != MPX_OK) {
     return vst;
   }
-#if defined(MPX_PS3_SDK)
-  /* PPU stores bypass the RSX command queue and its wait-flip command. */
-  MpxStatus wait = ps3_wait_flip(ctx);
-  if (wait != MPX_OK) {
-    return wait;
-  }
-#endif
   for (size_t i = 0u; i < list->cmd_count; ++i) {
     const MpxDrawCmd *c = &list->cmds[i];
     switch ((MpxDrawCmdType)c->type) {
@@ -255,9 +314,23 @@ static MpxStatus ps3_submit_drawlist(void *vctx, const MpxDrawList *list) {
                               .stride_px = ctx->fb_stride_px,
                               .format = MPX_FB_PIX_ARGB8888,
                               .even_scanlines = false};
-  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
-                                        ctx->media_ctx.position_ms);
+  uint64_t position = ctx->media_ctx.position_ms;
+#if defined(MPX_PS3_SDK)
+  if (ctx->audio_ready) {
+    position = mpx_audio_heard_ms(position);
+  }
+#endif
+  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer, position);
+#if defined(MPX_PS3_SDK)
+  MpxStatus st =
+      mpx_bands_draw_alone(&g_ps3_bands, &ctx->fb_renderer, &target, list);
+  if (g_ps3_bands.any_stale) {
+    g_ps3_copies_due = 2;
+  }
+  return st;
+#else
   return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+#endif
 }
 
 static MpxStatus ps3_end_frame(void *vctx) {
@@ -270,6 +343,12 @@ static MpxStatus ps3_end_frame(void *vctx) {
   if (wait != MPX_OK) {
     return wait;
   }
+  for (uint32_t y = 0u; g_ps3_copies_due > 0 && y < ctx->fb_height; ++y) {
+    memcpy(ctx->buffers[ctx->cur_buf] + (size_t)y * ctx->buffer_stride_px,
+           ctx->fb_pixels + (size_t)y * ctx->fb_stride_px,
+           ctx->fb_width * sizeof(uint32_t));
+  }
+  g_ps3_copies_due -= g_ps3_copies_due > 0;
   gcmResetFlipStatus();
   if (gcmSetFlip(ctx->rsx_ctx, ctx->cur_buf) != 0) {
     return MPX_ERR_IO;
@@ -278,8 +357,6 @@ static MpxStatus ps3_end_frame(void *vctx) {
   gcmSetWaitFlip(ctx->rsx_ctx);
   ctx->flip_pending = true;
   ctx->cur_buf ^= 1u;
-  ctx->fb_pixels = ctx->buffers[ctx->cur_buf];
-  ps3_audio_drain(ctx);
   return sysUtilCheckCallback() == 0 ? MPX_OK : MPX_ERR_IO;
 #else
   return MPX_OK;
@@ -333,9 +410,10 @@ static MpxStatus ps3_input_poll(void *vctx, MpxInputState *out) {
       (data.BTN_RIGHT || sx > 48 ? MPX_BTN_RIGHT : 0u) |
       (data.BTN_CROSS ? MPX_BTN_ACCEPT : 0u) |
       (data.BTN_CIRCLE ? MPX_BTN_BACK : 0u) |
-      (data.BTN_START || data.BTN_TRIANGLE ? MPX_BTN_PLAY_PAUSE : 0u) |
-      (data.BTN_SELECT || data.BTN_SQUARE ? MPX_BTN_MENU : 0u) |
-      (data.BTN_L1 ? MPX_BTN_L1 : 0u) | (data.BTN_R1 ? MPX_BTN_R1 : 0u);
+      (data.BTN_SQUARE || data.BTN_TRIANGLE ? MPX_BTN_PLAY_PAUSE : 0u) |
+      (data.BTN_START || data.BTN_SELECT ? MPX_BTN_MENU : 0u) |
+      (data.BTN_L1 ? MPX_BTN_L1 : 0u) | (data.BTN_R1 ? MPX_BTN_R1 : 0u) |
+      (data.BTN_L2 ? MPX_BTN_L2 : 0u) | (data.BTN_R2 ? MPX_BTN_R2 : 0u);
   out->stick_x = (int16_t)(sx * 256);
   out->stick_y = sy == 128 ? INT16_MAX : (int16_t)(sy * 256);
   uint32_t previous = ctx->pad.buttons_held;
@@ -417,7 +495,11 @@ MpxStatus mpx_ps3_hal_init(MpxPs3Context *ctx, MpxTier tier,
     ioPadEnd();
     goto fail_sockets;
   }
-  ctx->audio_ready = (ps3_audio_init(ctx) == MPX_OK);
+  if (ps3_audio_init(ctx) == MPX_OK) {
+    ps3_audio_start(ctx, &out_hal->audio);
+    /* The player took a copy before the lock was put around these. */
+    ctx->media_ctx.audio = out_hal->audio;
+  }
 #else
   ctx->fb_stride_px = ctx->fb_width;
 #endif
@@ -468,12 +550,7 @@ MpxStatus mpx_ps3_hal_shutdown(MpxPs3Context *ctx) {
     }
     mpx_sock_net_shutdown(&ctx->net_ctx);
 #if defined(MPX_PS3_SDK)
-    if (ctx->audio_ready) {
-      audioPortStop(ctx->audio_port);
-      audioPortClose(ctx->audio_port);
-      audioQuit();
-      ctx->audio_ready = false;
-    }
+    ps3_audio_stop(ctx);
     ioPadEnd();
     if (ctx->network_ready) {
       netDeinitialize();
