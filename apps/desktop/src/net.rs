@@ -477,6 +477,17 @@ struct Resource {
     connections: Vec<ServerConnection>,
 }
 
+const SESSION_IDENTIFIER: &str = "X-Plex-Session-Identifier";
+
+/// A channel Plex tuned for this device. It holds one of the server's tuners until it is reported
+/// stopped. `id` is what the tune, the stream and every report call it.
+pub(crate) struct Tuned {
+    pub url: Url,
+    pub key: String,
+    rating_key: String,
+    pub id: Uuid,
+}
+
 /// How many requests the app sends one server at once.
 pub(crate) const PARALLEL_REQUESTS: usize = 4;
 
@@ -689,7 +700,7 @@ impl Client {
         // once the tuner delivers, which can take well over ten seconds.
         let limit = match path {
             "/identity" => Some(3),
-            _ if path.starts_with("/livetv/dvrs/") && path.ends_with("/tune") => Some(30),
+            _ if operation.starts_with("/livetv/dvrs/") && operation.ends_with("/tune") => Some(30),
             _ => None,
         };
         let response = match limit {
@@ -1434,7 +1445,8 @@ impl Session {
             Some(&self.server_token),
         )
     }
-    pub(crate) fn tune(&self, dvr: &str, channel: &str) -> Result<Url> {
+    /// Tunes a channel under the name `id`. Tuning it again on this device returns the same session.
+    pub(crate) fn tune(&self, dvr: &str, channel: &str, id: Uuid) -> Result<Tuned> {
         let segment = |value: &str| {
             if matches!(value, "" | "." | "..") {
                 return Err(Error::Media);
@@ -1446,38 +1458,81 @@ impl Session {
             segment(dvr)?,
             segment(channel)?
         );
-        let response: Value = self
-            .client
-            .request(
-                "POST",
-                &self.endpoint.connection.uri,
-                &path,
-                Some(&self.server_token),
-                None,
-            )?
+        let ask = || {
+            let path = format!("{path}?{SESSION_IDENTIFIER}={id}");
+            let uri = &self.endpoint.connection.uri;
+            self.client
+                .request("POST", uri, &path, Some(&self.server_token), None)
+        };
+        // A disk waking up can outlast one request. Asking again takes no second tuner.
+        let mut answer = ask().or_else(|error| match error {
+            Error::Transport(_) | Error::Status(_, 500..) => ask(),
+            error => Err(error),
+        })?;
+        let response: Value = answer
             .read_json()
             .map_err(|_| Error::Invalid(path.clone()))?;
         // The live session is inside the subscription Plex opened for it. A refusal is also a 200,
         // with only a message.
-        let live = response
-            .pointer("/MediaContainer/MediaSubscription/0/MediaGrabOperation/0/Metadata/key")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                let why = response
-                    .pointer("/MediaContainer/message")
-                    .and_then(Value::as_str);
-                Error::Tune(why.unwrap_or("nothing about why.").to_owned())
-            })?;
+        let program =
+            response.pointer("/MediaContainer/MediaSubscription/0/MediaGrabOperation/0/Metadata");
+        let field = |name: &str| program.and_then(|p| p.get(name)).and_then(Value::as_str);
+        let key = field("key").ok_or_else(|| {
+            let why = response
+                .pointer("/MediaContainer/message")
+                .and_then(Value::as_str);
+            Error::Tune(why.unwrap_or("nothing about why.").to_owned())
+        })?;
         // Only the transcoder streams a live session. The part's own playlist is a 404.
-        let url = self.hls_path(
-            live,
+        let mut url = self.hls_path(
+            key,
             crate::quality::Quality::Original,
             Uuid::new_v4(),
             crate::quality::Subtitles::Off,
         )?;
-        self.prime_transcode(&url)?;
-        Ok(url)
+        // PMS serves no media to a name the channel was not tuned with.
+        url.query_pairs_mut()
+            .append_pair(SESSION_IDENTIFIER, &id.to_string());
+        let tuned = Tuned {
+            url,
+            key: key.to_owned(),
+            rating_key: field("ratingKey").unwrap_or(channel).to_owned(),
+            id,
+        };
+        if let Err(error) = self.prime_transcode(&tuned.url) {
+            self.release(&tuned)?;
+            return Err(error);
+        }
+        Ok(tuned)
     }
+
+    /// Tells Plex how a tuned channel is doing.
+    pub(crate) fn live_timeline(
+        &self,
+        tuned: &Tuned,
+        state: &str,
+        time_ms: u64,
+        duration_ms: u64,
+    ) -> Result<()> {
+        self.report(
+            "timeline",
+            &[
+                ("ratingKey", &tuned.rating_key),
+                ("key", &tuned.key),
+                ("state", state),
+                ("time", &time_ms.to_string()),
+                // Plex takes no report without a duration.
+                ("duration", &duration_ms.max(1).to_string()),
+                (SESSION_IDENTIFIER, &tuned.id.to_string()),
+            ],
+        )
+    }
+
+    /// Hands the tuner of `tuned` back, which Plex otherwise holds for minutes.
+    pub(crate) fn release(&self, tuned: &Tuned) -> Result<()> {
+        self.live_timeline(tuned, "stopped", 0, 1)
+    }
+
     pub(crate) fn emulator_origin(&self) -> Option<&str> {
         self.client.emulator.as_deref()
     }

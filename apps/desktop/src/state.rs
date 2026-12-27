@@ -30,8 +30,10 @@ use std::{
 
 mod appearance;
 mod browse;
+mod live_now;
 mod pages;
 mod search;
+pub(crate) use live_now::{LiveNow, airing};
 
 pub use appearance::{AddTheme, ThemeSearch};
 pub use browse::{HomeRow, LibraryView};
@@ -448,6 +450,8 @@ pub(crate) struct Cinema {
     pub queue: Vec<MediaItem>,
     /// Whether the video is being held to play at double speed.
     pub holding: bool,
+    /// When the open channel's stream began, once it shows a picture.
+    live_since_ms: Option<u64>,
     activity: Option<std::time::Instant>,
 }
 
@@ -1525,6 +1529,10 @@ impl DesktopState {
                         self.volume = tel.volume;
                     }
                     self.muted = tel.muted || tel.volume == 0;
+                    if tel.media_kind == MediaKind::LiveTv && tel.presented_frames > 0 {
+                        let began = crate::net::now_ms().saturating_sub(tel.position_ms);
+                        self.cinema.live_since_ms.get_or_insert(began);
+                    }
                     self.player = Some((title, tel));
                 }
             }
@@ -3224,7 +3232,8 @@ pub fn media_item_duration_ms(item: &MediaItem) -> u64 {
     match item {
         MediaItem::Movie(m) => m.duration_ms,
         MediaItem::Tv(ep) => ep.duration_ms,
-        MediaItem::LiveTv(_) => 3_600_000,
+        // A channel has no length. Its guide says when each program ends.
+        MediaItem::LiveTv(_) => 0,
         MediaItem::Music(tr) => tr.duration_ms,
         MediaItem::Photo(_) => 10_000,
     }

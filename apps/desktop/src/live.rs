@@ -11,7 +11,7 @@ use crate::{
     metadata::Metadata,
     net::{
         Account, Client, Error, LateServers, PinnedSource, PlexTracks, Result, Room, Session,
-        TrackPlayback, VerifiedServerCandidate, room_rating_key,
+        TrackPlayback, Tuned, VerifiedServerCandidate, room_rating_key,
     },
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     quality::{Quality, Subtitles},
@@ -20,7 +20,7 @@ use crate::{
     syncplay_ws::Syncplay,
 };
 use mpx_core_rs::{LibraryMeta, LibraryQuery, SyncplayAction};
-use mpx_protocol::{LibraryShelf, MediaItem, MediaKind};
+use mpx_protocol::{EpgAiring, LibraryShelf, MediaItem, MediaKind};
 use rune::Waker;
 use std::{
     collections::{HashMap, VecDeque},
@@ -121,7 +121,11 @@ pub(crate) enum Command {
     Xml(Weak<()>, String),
     Guide(Weak<()>),
     /// Streams and tuners for the channels a refreshed guide lists.
-    Tuners(HashMap<String, String>, HashMap<String, String>),
+    Tuners(
+        HashMap<String, String>,
+        HashMap<String, String>,
+        Vec<EpgAiring>,
+    ),
     Queue(Box<MediaItem>, QueueEnd),
     /// Plays the title this many places into the queue, passing over the ones before it. Its key
     /// says which title was pressed: the list on screen can be a step behind the queue.
@@ -554,7 +558,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                         send(Update::Status(error.to_string()));
                     }
                 }
-                if let Err(e) = worker.tick() {
+                if let Err(e) = worker.tick()
+                    && !worker.retune()
+                {
                     worker.stop();
                     send(Update::Status(e.to_string()));
                 }
@@ -721,6 +727,10 @@ struct Worker {
     held_rate: Option<f64>,
     /// Servers the account lists that had not answered yet when it signed in.
     late: LateServers,
+    /// The channel playing, whose tuner Plex holds until it hears it stopped.
+    tuned: Option<Tuned>,
+    /// When a channel that failed was last opened again.
+    retuned: Option<Instant>,
     send: Notify,
 }
 impl Worker {
@@ -761,6 +771,8 @@ impl Worker {
             muted: false,
             held_rate: None,
             late: mpsc::channel().1,
+            tuned: None,
+            retuned: None,
         }
     }
     fn add_server(&mut self, server: Option<VerifiedServerCandidate>) {
@@ -1303,6 +1315,12 @@ impl Worker {
             return;
         };
         let t = player.telemetry();
+        if let Some(tuned) = &self.tuned {
+            if !stopped {
+                self.report_channel(tuned, t.state);
+            }
+            return;
+        }
         if !matches!(
             t.media_kind,
             MediaKind::Movie | MediaKind::Tv | MediaKind::Music
@@ -1326,6 +1344,44 @@ impl Worker {
             (self.send)(Update::Status(error.to_string()));
         }
     }
+    /// Keeps Plex told that the channel is being watched, paused or not.
+    fn report_channel(&self, tuned: &Tuned, state: TransportState) {
+        let now = crate::net::now_ms();
+        let program = crate::state::airing(&self.catalog.guide, &self.playing_key, now);
+        let (time, duration) = program.map_or((0, 1), |program| {
+            (
+                now - program.starts_at_ms,
+                program.ends_at_ms - program.starts_at_ms,
+            )
+        });
+        let state = if state == TransportState::Paused {
+            "paused"
+        } else {
+            "playing"
+        };
+        if let Err(error) = self.session.live_timeline(tuned, state, time, duration) {
+            (self.send)(Update::Status(error.to_string()));
+        }
+    }
+    /// Opens a channel that failed once more: one often plays the second time, once its tuner is
+    /// ready. One lost again straight away is not coming back.
+    fn retune(&mut self) -> bool {
+        const AGAIN: Duration = Duration::from_secs(30);
+        if self.tuned.is_none() || self.retuned.is_some_and(|at| at.elapsed() < AGAIN) {
+            return false;
+        }
+        self.retuned = Some(Instant::now());
+        let mut items = self.catalog.shelves.iter().flat_map(|shelf| &shelf.items);
+        let channel = items.find(|item| item.key() == self.playing_key).cloned();
+        channel.is_some_and(|channel| self.load(&channel, false).is_ok())
+    }
+    fn release_tuner(&mut self) {
+        if let Some(tuned) = self.tuned.take()
+            && let Err(error) = self.session.release(&tuned)
+        {
+            (self.send)(Update::Status(error.to_string()));
+        }
+    }
     fn stop(&mut self) {
         if let Err(error) = self.leave() {
             (self.send)(Update::Status(error.to_string()));
@@ -1337,6 +1393,7 @@ impl Worker {
             self.player = None;
             (self.send)(Update::Stopped);
         }
+        self.release_tuner();
     }
     fn refresh_recent(&mut self) -> Result<()> {
         let shelf = self.session.continue_watching()?;
@@ -1350,7 +1407,25 @@ impl Worker {
         Ok(())
     }
     fn load(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
-        let url = self.session.playback_url(&self.catalog, item)?;
+        let result = self.open(item, paused);
+        // A failure before the old player stopped leaves it, and its tuner, as they were.
+        if result.is_err() && self.player.is_none() {
+            self.release_tuner();
+        }
+        result
+    }
+    fn open(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
+        // The channel playing is tuned again under the name its session already has.
+        let playing = self
+            .tuned
+            .as_ref()
+            .filter(|_| self.playing_key == item.key());
+        let id = playing.map_or_else(uuid::Uuid::new_v4, |tuned| tuned.id);
+        let tuned = self.session.tune_channel(&self.catalog, item, id)?;
+        let url = match &tuned {
+            Some(tuned) => tuned.url.clone(),
+            None => self.session.playback_url(&self.catalog, item)?,
+        };
         let details = if matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_)) {
             match self.session.playback_details(item.key()) {
                 Ok(d) => d,
@@ -1360,7 +1435,12 @@ impl Worker {
         } else {
             PlaybackDetails::default()
         };
+        let key = |tuned: &Option<Tuned>| tuned.as_ref().map(|tuned| tuned.key.clone());
+        if key(&self.tuned) == key(&tuned) {
+            self.tuned = None;
+        }
         self.stop();
+        self.tuned = tuned;
         self.held_rate = None;
         let surface = rune::NativeSurface::new();
         let mut player: Box<dyn LivePlayer> =
@@ -1799,7 +1879,9 @@ impl Worker {
             Command::Guide(request) => self.ask(request, |session, request| {
                 Update::Guide(request, session.live_tv())
             }),
-            Command::Tuners(parts, tuners) => self.catalog.set_tuners(parts, tuners),
+            Command::Tuners(parts, tuners, guide) => {
+                self.catalog.set_tuners(parts, tuners, guide);
+            }
             Command::Queue(item, end) => self.enqueue(*item, end)?,
             Command::PlayQueued(place, key) => self.play_queued(place, &key)?,
             Command::Unqueue(place, key) => {
@@ -2201,6 +2283,33 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    #[test]
+    fn a_channel_that_stops_hands_its_tuner_back() -> TestResult {
+        with_fixture(|worker, fixture| {
+            let mut items = worker.catalog.shelves.iter().flat_map(|shelf| &shelf.items);
+            let channel = items.find(|item| item.key() == "305").cloned();
+            let channel = channel.ok_or("no channel")?;
+            let id = uuid::Uuid::new_v4();
+            worker.tuned = worker.session.tune_channel(&worker.catalog, &channel, id)?;
+            // The stream answers only to the name the channel was tuned with.
+            let named = format!("X-Plex-Session-Identifier={id}");
+            let stream = worker.tuned.as_ref().ok_or("not tuned")?.url.clone();
+            assert!(stream.query().is_some_and(|query| query.contains(&named)));
+            fixture.requests.try_iter().for_each(drop);
+            worker.stop();
+            let reports: Vec<_> = fixture
+                .requests
+                .try_iter()
+                .filter(|request| request.starts_with("/:/timeline"))
+                .collect();
+            assert_eq!(reports.len(), 1, "{reports:?}");
+            assert!(reports[0].contains("state=stopped") && reports[0].contains(&named));
+            worker.stop();
+            assert!(fixture.requests.try_iter().next().is_none());
+            Ok(())
+        })
     }
 
     #[test]

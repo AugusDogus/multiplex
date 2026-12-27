@@ -435,6 +435,12 @@ pub fn serve_catalog(
                 }
                 json!({})
             }
+            ("GET", "/:/timeline") if query.contains("%2Flivetv%2Fsessions%2F") => {
+                if let Some(tx) = &requests {
+                    tx.send(target.to_owned())?;
+                }
+                json!({})
+            }
             ("GET", "/:/timeline") => {
                 let query: std::collections::HashMap<_, _> =
                     url::form_urlencoded::parse(query.as_bytes()).collect();

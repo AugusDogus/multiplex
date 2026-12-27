@@ -22,7 +22,9 @@ use crate::{
     metadata::{Kind, Metadata},
     playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState, VideoSurface},
     prefs::CaptionSize,
-    state::{DesktopState, FocusTarget, Menu, Panel, PlayerPane, SKIP_MS, TransportControl},
+    state::{
+        DesktopState, FocusTarget, LiveNow, Menu, Panel, PlayerPane, SKIP_MS, TransportControl,
+    },
     tokens::{self, palette as p, space, veil},
 };
 
@@ -156,6 +158,7 @@ fn title_style() -> TextStyle {
 /// Title, then what it is, fading over the video. An episode is led by its series.
 fn heading(s: &DesktopState, title: &str) -> El {
     let item = s.cinema.details.item.as_deref();
+    let live = s.live_now();
     let white = |opacity| a(p().text_primary, opacity);
     let fact = |line: String| {
         text(line)
@@ -167,14 +170,18 @@ fn heading(s: &DesktopState, title: &str) -> El {
         .max_w(space::XL * 37.0)
         .gap(space::SM)
         .child(
-            text(item.map_or(title, Metadata::heading).to_owned())
-                .key("player-title")
-                .role("heading")
-                .wrap()
-                .max_lines(2)
-                .font(title_style())
-                .color(c(p().text_primary)),
+            text(match &live {
+                Some(live) => live.title.clone(),
+                None => item.map_or(title, Metadata::heading).to_owned(),
+            })
+            .key("player-title")
+            .role("heading")
+            .wrap()
+            .max_lines(2)
+            .font(title_style())
+            .color(c(p().text_primary)),
         );
+    block = block.children(live.and_then(|live| live.detail).map(fact));
     if let Some(item) = item {
         if item.kind() == Kind::Episode {
             block = block.child(
@@ -294,6 +301,52 @@ fn transport_button(s: &DesktopState, control: TransportControl) -> El {
 }
 
 /// The scrubber, with the time at each end.
+/// How far along its program a channel is. It is not for seeking: a broadcast has no end to go to.
+fn live_progress(live: &LiveNow) -> El {
+    let label = live.behind_ms.map_or_else(
+        || "LIVE".to_owned(),
+        |ms| format!("{} behind live", format_mmss(ms)),
+    );
+    let time = |line: String, ink| {
+        text(line)
+            .font(font(TypeRole::Caption, 0.0).mono())
+            .color(ink)
+    };
+    row()
+        .key("live-progress")
+        .w_full()
+        .items_center()
+        .gap(space::MD)
+        .h(space::XL)
+        .child(time(label, c(p().live)))
+        .children(live.progress.map(|(fraction, left)| {
+            let left = format!("-{}", format_mmss(left));
+            el().role("progressbar")
+                .label(format!("Program progress, {left}"))
+                .grow(1.0)
+                .h(space::SM)
+                .fill(a(p().text_primary, veil::TRACK))
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .w_frac(fraction.clamp(0.0, 1.0))
+                        .h_full()
+                        .fill(c(p().live)),
+                )
+        }))
+        .children(
+            live.progress
+                .map(|(_, left)| time(format!("-{}", format_mmss(left)), a(p().text_primary, 0.9))),
+        )
+}
+
+/// The bar over the player's buttons.
+fn position(s: &DesktopState, tel: &PlaybackTelemetry) -> El {
+    match s.live_now() {
+        Some(live) => live_progress(&live),
+        None => progress(tel),
+    }
+}
+
 fn progress(tel: &PlaybackTelemetry) -> El {
     let duration = tel.duration_ms;
     let position = tel.position_ms.min(duration);
@@ -517,7 +570,7 @@ fn controls(s: &DesktopState, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
                 (1.0, a(ART.canvas, 0.9)),
             ],
         )
-        .child(progress(tel))
+        .child(position(s, tel))
         .child(
             row()
                 .w_full()
@@ -668,6 +721,7 @@ pub(super) fn dock(s: &DesktopState) -> El {
         .player
         .clone()
         .unwrap_or_else(|| (s.active_title.clone(), s.video.telemetry()));
+    let playing = s.live_now().map_or(playing, |live| live.title);
     let known = s.cinema.details.item.as_deref().cloned();
     let item = known.or_else(|| {
         let mut items = s.shelves.iter().flat_map(|shelf| &shelf.items);
@@ -772,6 +826,6 @@ pub(super) fn dock(s: &DesktopState) -> El {
             .gap(space::SM),
         space::MD,
     )
-    .children((!s.in_lobby()).then(|| progress(&tel)))
+    .children((!s.in_lobby()).then(|| position(s, &tel)))
     .child(bar)
 }

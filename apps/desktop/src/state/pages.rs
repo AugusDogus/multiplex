@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mpx_protocol::{MediaItem, MediaKind};
 
-use super::{DesktopState, LibraryTab, Menu, Panel, Screen};
+use super::{DesktopState, LibraryTab, Menu, Panel, Screen, live_now::refreshed};
 use crate::{
     catalog::{Hub, ItemPage, Page as Titles, Person, Playlist, WatchlistItem},
     live::{Command, LibraryCommand, ListSource, Opening, QueueEnd, Update},
@@ -504,7 +504,8 @@ impl DesktopState {
     /// Reads the guide again when it opens, and every few minutes while it stays open.
     pub(super) fn refresh_guide(&mut self) {
         const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(300);
-        if self.is_on_live_tv()
+        // A channel left on outlasts the listings it was opened with.
+        if (self.is_on_live_tv() || self.is_playing_live())
             && self
                 .guide_read
                 .as_ref()
@@ -534,7 +535,10 @@ impl DesktopState {
         match live {
             Ok(live) => {
                 self.live_unread = false;
-                self.guide = live.guide;
+                let now = crate::net::now_ms();
+                let hour = now - now % 3_600_000;
+                let known = std::mem::take(&mut self.guide);
+                self.guide = refreshed(known, live.guide, hour, now);
                 if let Some(shelf) = self
                     .shelves
                     .iter_mut()
@@ -548,7 +552,8 @@ impl DesktopState {
                         }
                     }
                 }
-                self.send_online(Command::Tuners(live.parts, live.tuners));
+                let guide = self.guide.clone();
+                self.send_online(Command::Tuners(live.parts, live.tuners, guide));
             }
             Err(error) => self.status = error.to_string(),
         }
