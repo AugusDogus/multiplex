@@ -652,11 +652,13 @@ static void verify_artwork(MpxPlatformHal *hal, MpxApp *app, uint16_t port) {
   mpx_app_art_reset(app);
 }
 
+/* What verify_hal_contract() draws last. */
+static MpxDrawList player_list;
+
 static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
                                 MpxTier tier, uint16_t port) {
   static MpxApp app;
   static MpxDrawList home_list;
-  static MpxDrawList player_list;
 
   CHECK(hal->gfx.begin_frame != NULL, name);
   CHECK(hal->gfx.submit_drawlist != NULL, name);
@@ -779,13 +781,10 @@ static void verify_xbox_nv097_invariants(const MpxXboxContext *xb_ctx) {
         "xbox NV097 4 vertex headers emitted per quad");
 }
 
-static void verify_fb_rendered(const char *name, MpxPlatformHal *hal,
-                               const MpxFbRenderer *r, const uint32_t *pixels,
-                               uint32_t w, uint32_t h, uint32_t stride) {
+static void verify_fb_pixels(const char *name, MpxPlatformHal *hal,
+                             const uint32_t *pixels, uint32_t w, uint32_t h,
+                             uint32_t stride) {
   CHECK(pixels != NULL && w > 0u && h > 0u && stride >= w, name);
-  CHECK(r != NULL && r->frames_rendered >= 2u && r->glyphs_rendered > 10u &&
-            r->video_planes_rendered == 1u,
-        name);
   if (pixels != NULL && w > 0u && h > 0u && stride >= w) {
     uint32_t bg = pixels[0];
     size_t non_bg = 0u;
@@ -809,6 +808,35 @@ static void verify_fb_rendered(const char *name, MpxPlatformHal *hal,
         name);
   CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, 77u) == MPX_OK, name);
   CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, 77u) == MPX_ERR_NOT_FOUND, name);
+}
+
+static void verify_fb_rendered(const char *name, MpxPlatformHal *hal,
+                               const MpxFbRenderer *r, const uint32_t *pixels,
+                               uint32_t w, uint32_t h, uint32_t stride) {
+  CHECK(r != NULL && r->frames_rendered >= 2u && r->glyphs_rendered > 10u &&
+            r->video_planes_rendered == 1u,
+        name);
+  verify_fb_pixels(name, hal, pixels, w, h, stride);
+}
+
+/* A HAL that redraws only what changed (mpx_console_bands.h) shows the same
+ * picture as drawing all of it. */
+static void verify_fb_kept(const char *name, MpxPlatformHal *hal,
+                           const MpxFbRenderer *r, MpxFbTarget shown) {
+  static uint32_t whole[1920 * 1080];
+  MpxFbRenderer plain = *r;
+  MpxFbTarget target = shown;
+  target.pixels = whole;
+  CHECK((size_t)shown.stride_px * shown.height <=
+            sizeof(whole) / sizeof(whole[0]),
+        name);
+  CHECK(mpx_fb_render_drawlist(&plain, &target, &player_list) == MPX_OK, name);
+  CHECK(plain.glyphs_rendered > 10u && plain.video_planes_rendered == 1u, name);
+  CHECK(memcmp(whole, shown.pixels,
+               (size_t)shown.stride_px * shown.height * sizeof(whole[0])) == 0,
+        name);
+  verify_fb_pixels(name, hal, shown.pixels, shown.width, shown.height,
+                   shown.stride_px);
 }
 
 /* Every quad stays on screen and samples a live texture. */
@@ -1497,8 +1525,9 @@ int main(void) {
   verify_hal_contract("switch", &hal, MPX_TIER_3, port);
   CHECK(sw_ctx.submitted_quads > 0u && sw_ctx.submitted_nv12_planes == 1u,
         "switch quads + nv12 plane");
-  verify_fb_rendered("switch-fb", &hal, &sw_ctx.fb_renderer, sw_ctx.fb_pixels,
-                     sw_ctx.fb_width, sw_ctx.fb_height, sw_ctx.fb_stride_px);
+  verify_fb_kept("switch-fb", &hal, &sw_ctx.fb_renderer,
+                 (MpxFbTarget){sw_ctx.fb_pixels, sw_ctx.fb_width, sw_ctx.fb_height,
+                               sw_ctx.fb_stride_px, MPX_FB_PIX_ABGR8888, false});
   CHECK(mpx_switch_hal_shutdown(&sw_ctx) == MPX_OK, "switch shutdown");
 
   /* 8. PlayStation 4 (OpenOrbis VideoOut BGRA8 framebuffer) */
@@ -1517,8 +1546,9 @@ int main(void) {
   verify_hal_contract("ps5", &hal, MPX_TIER_2, port);
   CHECK(ps5_ctx.submitted_quads > 0u && ps5_ctx.submitted_video_planes == 1u,
         "ps5 quads + video plane");
-  verify_fb_rendered("ps5-fb", &hal, &ps5_ctx.fb_renderer, ps5_ctx.fb_pixels,
-                     ps5_ctx.fb_width, ps5_ctx.fb_height, ps5_ctx.fb_stride_px);
+  verify_fb_kept("ps5-fb", &hal, &ps5_ctx.fb_renderer,
+                 (MpxFbTarget){ps5_ctx.fb_pixels, ps5_ctx.fb_width, ps5_ctx.fb_height,
+                               ps5_ctx.fb_stride_px, MPX_FB_PIX_ARGB8888, false});
   CHECK(mpx_ps5_hal_shutdown(&ps5_ctx) == MPX_OK, "ps5 shutdown");
 
   /* 10. Xbox One (1080p60 Win32/GDK BGRA8 framebuffer) */

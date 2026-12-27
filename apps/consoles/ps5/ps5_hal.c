@@ -9,6 +9,7 @@
  * Clean-room MIT C11 implementation (zero malloc).
  */
 #include "ps5_hal.h"
+#include "../shared/mpx_console_bands.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
@@ -19,7 +20,9 @@
 
 #if defined(MPX_PS5_TARGET)
 #include <errno.h>
+#include <pthread.h>
 #include <ps5/kernel.h>
+#include <semaphore.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -195,11 +198,91 @@ enum {
 static MpxPlayerBuffer g_ps5_media_buf;
 static uint8_t g_ps5_tex_pool[MPX_PS5_TEX_POOL_BYTES];
 
+/* Drawing reads what is under it, which is slow in the memory on screen. The
+ * frame is kept here, and copied out when it changed. */
+static uint32_t g_ps5_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
+static MpxBands g_ps5_bands;
+
 #if defined(MPX_PS5_TARGET)
 static int16_t g_ps5_audio_chunk[MPX_PS5_AUDIO_GRAIN_FRAMES * 2u];
-#else
-static uint32_t g_ps5_host_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
+static int g_ps5_copies_due; /* buffers that do not have the frame yet */
+
+enum { MPX_PS5_DRAW_HELPERS = 4 };
+static pthread_t g_ps5_draw_threads[MPX_PS5_DRAW_HELPERS];
+static int g_ps5_draw_helpers;
+static MpxAtomicUInt g_ps5_drawing;
+static sem_t g_ps5_draw_go, g_ps5_draw_done;
+
+static void ps5_wait(sem_t *sem) {
+  while (sem_wait(sem) != 0 && errno == EINTR) {
+  }
+}
+
+static void *ps5_draw_main(void *arg) {
+  (void)arg;
+  for (;;) {
+    ps5_wait(&g_ps5_draw_go);
+    if (!atomic_load_explicit(&g_ps5_drawing, memory_order_acquire)) {
+      return NULL;
+    }
+    /* The main thread draws the same list and reports what is wrong. */
+    (void)mpx_bands_draw(&g_ps5_bands);
+    (void)sem_post(&g_ps5_draw_done);
+  }
+}
+
+/* With no helpers the main thread draws every band itself. */
+static void ps5_draw_start(void) {
+  if (sem_init(&g_ps5_draw_go, 0, 0u) != 0) {
+    return;
+  }
+  if (sem_init(&g_ps5_draw_done, 0, 0u) != 0) {
+    (void)sem_destroy(&g_ps5_draw_go);
+    return;
+  }
+  atomic_store_explicit(&g_ps5_drawing, 1u, memory_order_release);
+  while (g_ps5_draw_helpers < MPX_PS5_DRAW_HELPERS &&
+         pthread_create(&g_ps5_draw_threads[g_ps5_draw_helpers], NULL,
+                        ps5_draw_main, NULL) == 0) {
+    g_ps5_draw_helpers++;
+  }
+}
+
+static void ps5_draw_stop(void) {
+  if (!atomic_exchange(&g_ps5_drawing, 0u)) {
+    return;
+  }
+  for (int i = 0; i < g_ps5_draw_helpers; ++i) {
+    (void)sem_post(&g_ps5_draw_go);
+  }
+  while (g_ps5_draw_helpers > 0) {
+    (void)pthread_join(g_ps5_draw_threads[--g_ps5_draw_helpers], NULL);
+  }
+  (void)sem_destroy(&g_ps5_draw_go);
+  (void)sem_destroy(&g_ps5_draw_done);
+}
 #endif
+
+static MpxStatus ps5_draw(MpxFbRenderer *renderer, const MpxFbTarget *target,
+                          const MpxDrawList *list) {
+  MpxStatus st = mpx_bands_begin(&g_ps5_bands, renderer, target, list);
+  if (st != MPX_OK || !g_ps5_bands.any_stale) {
+    return st;
+  }
+#if defined(MPX_PS5_TARGET)
+  g_ps5_copies_due = MPX_PS5_FB_COUNT;
+  for (int i = 0; i < g_ps5_draw_helpers; ++i) {
+    (void)sem_post(&g_ps5_draw_go);
+  }
+  st = mpx_bands_draw(&g_ps5_bands);
+  for (int i = 0; i < g_ps5_draw_helpers; ++i) {
+    ps5_wait(&g_ps5_draw_done);
+  }
+  return st;
+#else
+  return mpx_bands_draw(&g_ps5_bands);
+#endif
+}
 
 #if defined(MPX_PS5_TARGET)
 /* The system generator. A payload cannot rely on /dev/urandom. */
@@ -335,7 +418,7 @@ static MpxStatus ps5_video_init(MpxPs5Context *ctx) {
 
   ctx->active_fb = 0;
   ctx->flip_arg = 0;
-  ctx->fb_pixels = ctx->video_buffers[0];
+  ctx->fb_pixels = g_ps5_pixels;
   ctx->fb_stride_px = ctx->fb_width;
   return MPX_OK;
 }
@@ -490,17 +573,8 @@ static MpxStatus ps5_begin_frame(void *vctx, MpxRect *out_vp) {
   }
   ctx->submitted_quads = 0u;
   ctx->submitted_video_planes = 0u;
-#if defined(MPX_PS5_TARGET)
-  ctx->fb_pixels = ctx->video_buffers[ctx->active_fb];
+  ctx->fb_pixels = g_ps5_pixels;
   ctx->fb_stride_px = ctx->fb_width;
-#else
-  if (ctx->fb_pixels == NULL) {
-    ctx->fb_pixels = g_ps5_host_pixels;
-  }
-  if (ctx->fb_stride_px == 0u) {
-    ctx->fb_stride_px = ctx->fb_width;
-  }
-#endif
   out_vp->x = 0;
   out_vp->y = 0;
   out_vp->w = (int16_t)ctx->fb_width;
@@ -553,7 +627,7 @@ static MpxStatus ps5_submit_drawlist(void *vctx, const MpxDrawList *list) {
                           false};
     mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
                                           ctx->media_ctx.position_ms);
-    return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+    return ps5_draw(&ctx->fb_renderer, &target, list);
   }
   return MPX_OK;
 }
@@ -565,6 +639,11 @@ static MpxStatus ps5_end_frame(void *vctx) {
   }
 #if defined(MPX_PS5_TARGET)
   if (ctx->video_handle >= 0 && ctx->buffers_registered) {
+    if (g_ps5_copies_due > 0) {
+      memcpy(ctx->video_buffers[ctx->active_fb], g_ps5_pixels,
+             sizeof(g_ps5_pixels));
+      g_ps5_copies_due--;
+    }
     ctx->flip_arg += 1;
     int64_t expected_arg = ctx->flip_arg;
     if (sceVideoOutSubmitFlip(ctx->video_handle, ctx->active_fb,
@@ -593,7 +672,6 @@ static MpxStatus ps5_end_frame(void *vctx) {
       }
     }
     ctx->active_fb = (ctx->active_fb + 1) % MPX_PS5_FB_COUNT;
-    ctx->fb_pixels = ctx->video_buffers[ctx->active_fb];
   }
   ps5_drain_audio(ctx);
 #endif
@@ -653,6 +731,7 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
   }
   memset(ctx, 0, sizeof(*ctx));
   memset(out_hal, 0, sizeof(*out_hal));
+  memset(&g_ps5_bands, 0, sizeof(g_ps5_bands));
   ctx->hdr10_output = hdr10_output;
   ctx->fb_width = MPX_TIER2_LOGICAL_W;
   ctx->fb_height = MPX_TIER2_LOGICAL_H;
@@ -672,7 +751,7 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
     return vst;
   }
 #else
-  ctx->fb_pixels = g_ps5_host_pixels;
+  ctx->fb_pixels = g_ps5_pixels;
   ctx->fb_stride_px = ctx->fb_width;
 #endif
 
@@ -732,6 +811,9 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
   out_hal->input.ctx = ctx;
   out_hal->input.poll = ps5_input_poll;
 
+#if defined(MPX_PS5_TARGET)
+  ps5_draw_start();
+#endif
   ctx->initialized = true;
   return MPX_OK;
 }
@@ -750,6 +832,9 @@ MpxStatus mpx_ps5_hal_shutdown(MpxPs5Context *ctx) {
     return MPX_ERR_INVALID_ARG;
   }
   if (ctx->initialized) {
+#if defined(MPX_PS5_TARGET)
+    ps5_draw_stop();
+#endif
     if (ctx->media_hal.close != NULL &&
         ctx->media_ctx.state != MPX_PLAYER_IDLE) {
       (void)ctx->media_hal.close(ctx->media_hal.ctx);
