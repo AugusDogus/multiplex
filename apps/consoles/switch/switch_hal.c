@@ -10,10 +10,17 @@
 #endif
 
 static MpxPlayerBuffer g_switch_media_buf;
-static uint8_t g_switch_textures[MPX_ART_POOL_FHD];
+static uint8_t g_switch_textures[MPX_ART_POOL_HD];
 
 #ifdef MPX_SWITCH_LIBNX
-enum { SW_AUDIO_BUFFERS = 2, SW_AUDIO_FRAMES = 2048, SW_AUDIO_HZ = 48000 };
+enum {
+  SW_AUDIO_BUFFERS = 4,
+  SW_AUDIO_FRAMES = 2048,
+  SW_AUDIO_HZ = 48000,
+  /* Sound waits for this much before it starts, or starts again after running
+   * dry, so one slow picture cannot interrupt it. 43 ms. */
+  SW_AUDIO_PRIME_FRAMES = 2048
+};
 _Alignas(0x1000) static int16_t g_pcm[SW_AUDIO_BUFFERS][SW_AUDIO_FRAMES * 2];
 static AudioOutBuffer g_buffers[SW_AUDIO_BUFFERS];
 
@@ -56,10 +63,20 @@ static MpxStatus sw_drain_audio(MpxSwitchContext *ctx) {
     if (count == 0u) {
       break;
     }
-    if (released != &g_buffers[0] && released != &g_buffers[1]) {
+    if (released < g_buffers || released >= g_buffers + SW_AUDIO_BUFFERS) {
       return MPX_ERR_IO;
     }
     released->data_size = 0u;
+  }
+  bool playing = false;
+  for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
+    playing = playing || g_buffers[i].data_size != 0u;
+  }
+  const unsigned waiting =
+      atomic_load_explicit(&ctx->audio_ctx.write_pos, memory_order_acquire) -
+      atomic_load_explicit(&ctx->audio_ctx.read_pos, memory_order_relaxed);
+  if (!playing && waiting < SW_AUDIO_PRIME_FRAMES) {
+    return MPX_OK;
   }
   for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
     AudioOutBuffer *buffer = &g_buffers[i];
@@ -112,7 +129,7 @@ static bool sw_ensure_dir(const char *path) {
          (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
 }
 #else
-static uint32_t g_host_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
+static uint32_t g_host_pixels[MPX_TIER3_LOGICAL_W * MPX_TIER3_LOGICAL_H];
 #endif
 
 /* SD card directory storage via libnx fsdev (sdmc: is mounted at startup).
@@ -128,7 +145,7 @@ static MpxStatus sw_storage_init(MpxSwitchContext *ctx, MpxStorageHal *out) {
   return mpx_kv_storage_init_ram(&ctx->storage_ctx, out);
 }
 
-static void sw_net_exit(MpxSwitchContext *ctx) {
+void mpx_switch_hal_stop_network(MpxSwitchContext *ctx) {
   mpx_sock_net_shutdown(&ctx->net_ctx);
 #ifdef MPX_SWITCH_LIBNX
   if (ctx->network_ready) {
@@ -164,8 +181,6 @@ static MpxStatus sw_begin_frame(void *vctx, MpxRect *out_vp) {
   if (ctx->fb_pixels != NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  ctx->docked = appletGetOperationMode() == AppletOperationMode_Console;
-  ctx->tier = ctx->docked ? MPX_TIER_2 : MPX_TIER_3;
   u32 stride_bytes = 0;
   ctx->fb_pixels = framebufferBegin(&ctx->nwin_fb, &stride_bytes);
   ctx->fb_stride_px = stride_bytes / sizeof(*ctx->fb_pixels);
@@ -236,6 +251,12 @@ static MpxStatus sw_end_frame(void *vctx) {
 #ifdef MPX_SWITCH_LIBNX
   framebufferEnd(&ctx->nwin_fb);
   ctx->fb_pixels = NULL;
+  /* The screen neither dims nor sleeps while something plays. */
+  const bool playing = ctx->media_ctx.state == MPX_PLAYER_PLAYING;
+  if (playing != ctx->keeps_awake &&
+      R_SUCCEEDED(appletSetMediaPlaybackState(playing))) {
+    ctx->keeps_awake = playing;
+  }
   return sw_drain_audio(ctx);
 #else
   return MPX_OK;
@@ -303,8 +324,7 @@ static MpxStatus sw_input_poll(void *vctx, MpxInputState *out) {
 #endif
 }
 
-MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
-                              MpxPlatformHal *out_hal) {
+MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
   if (ctx == NULL || out_hal == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
@@ -312,21 +332,17 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
   memset(out_hal, 0, sizeof(*out_hal));
   mpx_fb_renderer_init(&ctx->fb_renderer, g_switch_textures,
                        sizeof(g_switch_textures));
-  ctx->docked = docked;
-  ctx->tier = docked ? MPX_TIER_2 : MPX_TIER_3;
-#ifdef MPX_SWITCH_LIBNX
   ctx->fb_width = MPX_TIER3_LOGICAL_W;
   ctx->fb_height = MPX_TIER3_LOGICAL_H;
+#ifdef MPX_SWITCH_LIBNX
   ctx->network_ready = R_SUCCEEDED(socketInitializeDefault());
 #else
-  ctx->fb_width = docked ? MPX_TIER2_LOGICAL_W : MPX_TIER3_LOGICAL_W;
-  ctx->fb_height = docked ? MPX_TIER2_LOGICAL_H : MPX_TIER3_LOGICAL_H;
   ctx->network_ready = true; /* host contract build: OS network stack */
 #endif
 
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
-    sw_net_exit(ctx);
+    mpx_switch_hal_stop_network(ctx);
     return st;
   }
 #ifdef MPX_SWITCH_LIBNX
@@ -342,7 +358,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
                          sizeof(g_switch_media_buf.net_buf), &out_hal->media);
   }
   if (st != MPX_OK) {
-    sw_net_exit(ctx);
+    mpx_switch_hal_stop_network(ctx);
     return st;
   }
   ctx->media_hal = out_hal->media;
@@ -353,12 +369,12 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
   if (window == NULL ||
       R_FAILED(framebufferCreate(&ctx->nwin_fb, window, ctx->fb_width,
                                  ctx->fb_height, PIXEL_FORMAT_RGBA_8888, 2))) {
-    sw_net_exit(ctx);
+    mpx_switch_hal_stop_network(ctx);
     return MPX_ERR_IO;
   }
   if (R_FAILED(framebufferMakeLinear(&ctx->nwin_fb))) {
     framebufferClose(&ctx->nwin_fb);
-    sw_net_exit(ctx);
+    mpx_switch_hal_stop_network(ctx);
     return MPX_ERR_IO;
   }
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -412,7 +428,7 @@ MpxStatus mpx_switch_hal_shutdown(MpxSwitchContext *ctx) {
     if (ctx->audio_hal.close != NULL && ctx->audio_ctx.open) {
       (void)ctx->audio_hal.close(ctx->audio_hal.ctx);
     }
-    sw_net_exit(ctx);
+    mpx_switch_hal_stop_network(ctx);
     ctx->initialized = false;
   }
   return MPX_OK;

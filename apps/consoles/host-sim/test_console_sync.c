@@ -1591,9 +1591,9 @@ int main(int argc, char **argv) {
   g_b.s = &g_state_b;
   g_b.net_ctx = &g_switch.net_ctx;
   g_b.player = &g_switch.media_ctx;
-  CHECK(mpx_switch_hal_init(&g_switch, true, &g_b.hal) == MPX_OK,
+  CHECK(mpx_switch_hal_init(&g_switch, &g_b.hal) == MPX_OK,
         "Switch HAL init");
-  g_b.cfg = (MpxAppConfig){"switch", "switch-deko3d-nvdec", g_switch.tier,
+  g_b.cfg = (MpxAppConfig){"switch", "switch-libnx", MPX_TIER_3,
                            MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH};
 
   sign_in_all();

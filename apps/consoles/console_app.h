@@ -29,8 +29,6 @@
  * MPX_CONSOLE_CA_FILE (path) replaces them. MPX_CONSOLE_EXTERNAL_TLS means the
  * platform attaches its own.
  * Define MPX_CONSOLE_APP_MAX_FRAMES to bound the loop for host smoke tests.
- * Define MPX_CONSOLE_APP_BEFORE_RENDER(app) before including this header to
- * adjust the app after begin_frame (e.g. Switch docked/handheld tier).
  * POSIX targets must define _POSIX_C_SOURCE before their first include.
  */
 #include "console_artwork.h"
@@ -1188,9 +1186,6 @@ static inline void mpx_console_draw(MpxConsoleAppState *s) {
   if (hal->gfx.begin_frame(hal->gfx.ctx, &vp) != MPX_OK) {
     return;
   }
-#ifdef MPX_CONSOLE_APP_BEFORE_RENDER
-  MPX_CONSOLE_APP_BEFORE_RENDER(&s->app);
-#endif
   const MpxMediaPlayer *player = s->player;
   s->app.perf.buffer_health_ms =
       player->segment_end_ms > player->position_ms &&

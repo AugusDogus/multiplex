@@ -1,8 +1,9 @@
-# Nintendo Switch (devkitA64 + libnx, optional Mbed TLS and FFmpeg)
+# Nintendo Switch (devkitA64 + libnx + devkitPro's Mbed TLS + LGPL FFmpeg)
 DEVKITA64 ?= /opt/devkitpro/devkitA64
 LIBNX ?= /opt/devkitpro/libnx
 CC := $(DEVKITA64)/bin/aarch64-none-elf-gcc
 ELF2NRO := /opt/devkitpro/tools/bin/elf2nro
+NACPTOOL := /opt/devkitpro/tools/bin/nacptool
 
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
@@ -36,47 +37,54 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(MPX_APP_SRCS)
 
-# Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1.
+# https:// and wss://, which signing in at plex.tv needs. ENABLE_TLS=0 leaves
+# Mbed TLS out.
+ENABLE_TLS ?= 1
 MBEDTLS_CFLAGS ?=
 MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
 ifeq ($(ENABLE_TLS),1)
 CFLAGS += -DMPX_ENABLE_TLS $(MBEDTLS_CFLAGS)
-TLS_OBJ := $(BUILD_DIR)/mpx_tls_mbedtls.o
+SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
+$(BUILD_DIR)/mpx_tls_mbedtls.o: CFLAGS += -include $(CURDIR)/switch_tls_compat.h
 LIBS += $(MBEDTLS_LIBS)
 endif
 
+# Video and sound, with the FFmpeg the Containerfile builds. ENABLE_CODECS=0
+# leaves it out.
+ENABLE_CODECS ?= 1
 ifeq ($(ENABLE_CODECS),1)
-AV_LIBS ?= $(shell /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-pkg-config --libs libavcodec)
-CFLAGS += -DMPX_ENABLE_CODECS
+SWITCH_LIBS ?= /opt/switch-libs
+CFLAGS += -DMPX_ENABLE_CODECS -isystem $(SWITCH_LIBS)/include
 SRCS += $(CURDIR)/../shared/mpx_console_codec.c
-LIBS += $(AV_LIBS)
+LIBS += -L$(SWITCH_LIBS)/lib -lavcodec -lavutil
 endif
 
 LIBS += -lnx -lm
 
-# Rebuild the single compiler invocation when callers toggle features or
-# endpoints, even if the source timestamps have not changed.
-.PHONY: all clean podman-build $(BUILD_DIR)/multiplex.elf
+OBJS := $(addprefix $(BUILD_DIR)/,$(notdir $(SRCS:.c=.o)))
+vpath %.c $(sort $(dir $(SRCS)))
+
+# Always built: a change of endpoints, options or headers has no newer source.
+.PHONY: all clean podman-build FORCE
 
 all: $(BUILD_DIR)/multiplex.nro
 
-ifeq ($(ENABLE_TLS),1)
-$(TLS_OBJ): $(CORE_DIR)/src/mpx_tls_mbedtls.c $(CURDIR)/switch_tls_compat.h Makefile
+$(BUILD_DIR)/%.o: %.c FORCE
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -include $(CURDIR)/switch_tls_compat.h -c $< -o $@
-endif
+	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/multiplex.elf: $(SRCS) $(TLS_OBJ) $(CURDIR)/switch_hal.h $(CURDIR)/../console_app.h $(CURDIR)/../console_artwork.h Makefile
-	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SRCS) $(TLS_OBJ) $(LDFLAGS) $(LIBS) -o $@
+$(BUILD_DIR)/multiplex.elf: $(OBJS)
+	$(CC) $(OBJS) $(LDFLAGS) $(LIBS) -o $@
 
-$(BUILD_DIR)/multiplex.nro: $(BUILD_DIR)/multiplex.elf
-	$(ELF2NRO) $< $@
+# The name, version and picture the Homebrew Menu shows.
+$(BUILD_DIR)/multiplex.nro: $(BUILD_DIR)/multiplex.elf $(CURDIR)/icon.jpg
+	$(NACPTOOL) --create Multiplex Multiplex 2.0.0 $(BUILD_DIR)/multiplex.nacp
+	$(ELF2NRO) $< $@ --icon=$(CURDIR)/icon.jpg --nacp=$(BUILD_DIR)/multiplex.nacp
 
 PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS ENABLE_CODECS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-devkita64 $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkita64 make -C apps/consoles/switch $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkita64 make -j4 -C apps/consoles/switch $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

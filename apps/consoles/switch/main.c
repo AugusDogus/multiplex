@@ -3,8 +3,6 @@
 #include "switch_hal.h"
 
 static MpxSwitchContext g_sw;
-/* begin_frame re-detects docked (Tier 2) vs handheld (Tier 3) every frame. */
-#define MPX_CONSOLE_APP_BEFORE_RENDER(app) ((app)->tier = g_sw.tier)
 
 #include "../console_app.h"
 #ifdef MPX_ENABLE_CODECS
@@ -17,6 +15,25 @@ static MpxConsoleCodec g_codec;
 static MpxPlatformHal g_hal;
 
 #ifdef MPX_SWITCH_LIBNX
+#include <sys/iosupport.h>
+
+/* A .nro has no terminal. The system debug log shows up in emulators and
+ * debuggers, so scripts/smoke-ryujinx.sh can read MPX_PERF from it. */
+static ssize_t sw_log_write(struct _reent *r, void *fd, const char *text,
+                            size_t len) {
+  (void)r;
+  (void)fd;
+  svcOutputDebugString(text, len);
+  return (ssize_t)len;
+}
+
+static void sw_log_init(void) {
+  static const devoptab_t log = {.name = "log", .write_r = sw_log_write};
+  static char line[512];
+  devoptab_list[STD_OUT] = &log;
+  setvbuf(stdout, line, _IOLBF, sizeof(line));
+}
+
 static int sw_run(const MpxAppConfig *cfg) {
   MpxConsoleAppState *s = &mpx_console_state;
   if (g_sw.network_ready) {
@@ -44,17 +61,25 @@ static int sw_run(const MpxAppConfig *cfg) {
 #endif
 
 int main(void) {
-  bool docked = true;
 #ifdef MPX_SWITCH_LIBNX
-  docked = appletGetOperationMode() == AppletOperationMode_Console;
+  sw_log_init();
 #endif
-  MpxStatus st = mpx_switch_hal_init(&g_sw, docked, &g_hal);
+  MpxStatus st = mpx_switch_hal_init(&g_sw, &g_hal);
   if (st != MPX_OK) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
+#if defined(MPX_SWITCH_LIBNX) && defined(MPX_ENABLE_TLS)
+  /* switch-mbedtls draws every key from this service, and when it is closed
+   * reports success with a buffer it never filled. Without it, stay offline. */
+  const bool random_ready = R_SUCCEEDED(csrngInitialize());
+  if (!random_ready) {
+    printf("MPX_TLS no random source: staying offline\n");
+    mpx_switch_hal_stop_network(&g_sw);
+  }
+#endif
   printf("MPX_NET ready=%d\n", (int)g_sw.network_ready);
-  MpxAppConfig cfg = {"switch", "switch-deko3d-nvdec", g_sw.tier,
+  MpxAppConfig cfg = {"switch", "switch-libnx", MPX_TIER_3,
                       MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH};
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);
@@ -84,5 +109,10 @@ int main(void) {
 #endif
   /* TLS outlives the HAL sockets, including the transcode stop on close. */
   mpx_console_app_release(&mpx_console_state);
+#if defined(MPX_SWITCH_LIBNX) && defined(MPX_ENABLE_TLS)
+  if (random_ready) {
+    csrngExit();
+  }
+#endif
   return rc;
 }

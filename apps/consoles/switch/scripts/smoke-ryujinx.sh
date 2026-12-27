@@ -6,7 +6,7 @@ APP_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 NRO=${1:-"$APP_DIR/build/multiplex.nro"}
 LOG=${2:-"$APP_DIR/build/ryujinx-smoke.log"}
 RYUJINX_BIN=${RYUJINX_BIN:-Ryujinx}
-TIMEOUT_SEC=${MULTIPLEX_SWITCH_EMULATOR_TIMEOUT:-30}
+TIMEOUT_SEC=${MULTIPLEX_SWITCH_EMULATOR_TIMEOUT:-60}
 
 if [ ! -s "$NRO" ]; then
   echo "Switch NRO missing: $NRO (build first with: make -C apps/consoles/switch podman-build)" >&2
@@ -14,7 +14,11 @@ if [ ! -s "$NRO" ]; then
 fi
 
 mkdir -p "$(dirname "$LOG")"
-timeout "$TIMEOUT_SEC" "$RYUJINX_BIN" "$NRO" > "$LOG" 2>&1 || status=$?
+# Homebrew needs no keys and no firmware. The default memory mode makes tens of
+# thousands of mappings, which .NET then reads for most of a minute.
+timeout "$TIMEOUT_SEC" "$RYUJINX_BIN" --no-gui \
+  --memory-manager-mode SoftwarePageTable --enable-internet-connection \
+  --enable-keyboard "$NRO" > "$LOG" 2>&1 || status=$?
 status=${status:-0}
 if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
   echo "Ryujinx exited with status $status (log: $LOG)" >&2

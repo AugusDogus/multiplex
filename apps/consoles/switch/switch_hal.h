@@ -17,7 +17,10 @@
 extern "C" {
 #endif
 
-/* libnx presents both logical tiers through a 720p linear framebuffer. */
+/* One 1280x720 picture, drawn by the CPU. It fills the handheld screen, and the
+ * system scales it to the television in the dock. The interface is Tier 3 in
+ * both, so text is drawn at its own size and the server is never asked for more
+ * than the 720p the decoder takes. */
 
 enum {
   MPX_SWITCH_RAM_BUDGET_BYTES = 1024 * 1024 * 1024,
@@ -41,8 +44,6 @@ typedef struct MpxSwitchVertex {
 
 typedef struct MpxSwitchContext {
   bool initialized;
-  bool docked;
-  MpxTier tier;
   uint16_t fb_width;
   uint16_t fb_height;
   uint32_t *fb_pixels;
@@ -52,6 +53,7 @@ typedef struct MpxSwitchContext {
   Framebuffer nwin_fb;
   PadState pad;
   bool audout_ready;
+  bool keeps_awake;
 #endif
   uint32_t submitted_quads;
   uint32_t submitted_nv12_planes;
@@ -66,10 +68,10 @@ typedef struct MpxSwitchContext {
   MpxAudioHal audio_hal;
 } MpxSwitchContext;
 
-MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
-                              MpxPlatformHal *out_hal);
+MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal);
 MpxStatus mpx_switch_hal_attach_nvdec(MpxSwitchContext *ctx,
                                       MpxSwitchNvdecHook hook);
+void mpx_switch_hal_stop_network(MpxSwitchContext *ctx);
 MpxStatus mpx_switch_hal_shutdown(MpxSwitchContext *ctx);
 
 #ifdef __cplusplus
