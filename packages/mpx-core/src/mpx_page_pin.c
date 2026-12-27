@@ -19,12 +19,20 @@ void mpx_page_pin_render(MpxUi *ui) {
   const int16_t code_h = mpx_ui_px(ui, ui->sd ? 180 : 160);
   const int16_t gap = mpx_ui_px(ui, 28);
   const int16_t place = mpx_ui_line(ui->font.title);
-  const int16_t total = (int16_t)(title + 3 * line + place + code_h +
+  /* Whose page this is. SD has no lines for it. */
+  const int16_t logo = ui->sd ? 0 : mpx_ui_line(ui->font.display);
+  const int16_t total = (int16_t)(logo + title + 3 * line + place + code_h +
                                   ui->action + 5 * gap);
   int16_t y = (int16_t)(((ui->vp.h - total) / 2) & ~1);
   if (y < ui->top)
     y = ui->top;
-  mpx_ui_text(ui, (MpxRect){x, y, w, title}, "Sign in with Plex",
+  if (logo > 0) {
+    mpx_ui_text(ui, (MpxRect){x, y, w, logo}, "\u2318",
+                MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.display, MPX_ALIGN_CENTER);
+    y = (int16_t)(y + logo);
+  }
+  mpx_ui_text(ui, (MpxRect){x, y, w, title},
+              ui->sd ? "Sign in with Plex" : "Welcome to Multiplex",
               MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.display, MPX_ALIGN_CENTER);
   y = (int16_t)((y + title + gap / 2) & ~1);
   mpx_ui_text(ui, (MpxRect){x, y, w, line}, "On your phone or computer, open",

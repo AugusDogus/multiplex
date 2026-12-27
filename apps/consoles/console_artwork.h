@@ -9,10 +9,10 @@
 /* Uploads the artwork the interface asked for while drawing, one picture per
  * frame, and drops what has gone longest unseen when textures run out. */
 
-/* The largest picture any tier asks for: a 512x288 still. SD consoles ask for
- * a 240x136 backdrop at most and define this smaller. */
+/* The largest picture any tier asks for: a 960x540 backdrop. SD consoles ask for
+ * a 240x136 one at most and define this smaller. */
 #ifndef MPX_ART_RGBA_BYTES
-#define MPX_ART_RGBA_BYTES (512 * 288 * 4)
+#define MPX_ART_RGBA_BYTES (960 * 540 * 4)
 #endif
 
 typedef struct MpxConsoleArtwork {
@@ -21,14 +21,23 @@ typedef struct MpxConsoleArtwork {
   unsigned loaded, failed;
 } MpxConsoleArtwork;
 
+/* The color someone would name a picture by: each pixel counts for as much as it
+ * is colorful, since a plain average of any film still is grey. */
 static inline uint32_t mpx_artwork_average(const uint8_t *rgba, size_t pixels) {
-  uint64_t r = 0, g = 0, b = 0;
-  size_t n = 0;
+  enum { GREY = 5 }; /* What one without color counts for. */
+  uint64_t r = 0, g = 0, b = 0, n = 0;
   /* Every seventh pixel is plenty for one color. */
-  for (size_t i = 0; i < pixels; i += 7, ++n) {
-    r += rgba[i * 4];
-    g += rgba[i * 4 + 1];
-    b += rgba[i * 4 + 2];
+  for (size_t i = 0; i < pixels; i += 7) {
+    const uint8_t *p = &rgba[i * 4];
+    const uint8_t most = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2])
+                                     : (p[1] > p[2] ? p[1] : p[2]);
+    const uint8_t least = p[0] < p[1] ? (p[0] < p[2] ? p[0] : p[2])
+                                      : (p[1] < p[2] ? p[1] : p[2]);
+    const uint32_t weight = (uint32_t)(most - least) + GREY;
+    r += (uint64_t)p[0] * weight;
+    g += (uint64_t)p[1] * weight;
+    b += (uint64_t)p[2] * weight;
+    n += weight;
   }
   return n == 0 ? 0u
                 : (uint32_t)(r / n) << 24 | (uint32_t)(g / n) << 16 |

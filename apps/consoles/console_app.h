@@ -31,6 +31,13 @@
  * Define MPX_CONSOLE_APP_MAX_FRAMES to bound the loop for host smoke tests.
  * POSIX targets must define _POSIX_C_SOURCE before their first include.
  */
+/* The longest answer: a page of titles, or a picture. SD consoles, which say how
+ * large a picture they take, ask for small ones. */
+#ifdef MPX_ART_RGBA_BYTES
+enum { MPX_CONSOLE_IO_BYTES = 64 * 1024 };
+#else
+enum { MPX_CONSOLE_IO_BYTES = 256 * 1024 };
+#endif
 #include "console_artwork.h"
 #include "mpx_app.h"
 #include "mpx_console_io.h"
@@ -142,7 +149,7 @@ typedef struct MpxConsoleAppState {
   MpxPlexClient plex;
   MpxLoader loader;
   MpxConsoleArtwork artwork;
-  uint8_t plex_io[65536];
+  uint8_t plex_io[MPX_CONSOLE_IO_BYTES];
   MpxMediaPlayer *player;
   MpxPlatformHal *hal;
   MpxConsoleHooks hooks;

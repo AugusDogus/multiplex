@@ -56,7 +56,8 @@ ICONS = [
     "search", "home", "library", "tv", "person", "people", "check", "bookmark",
     "bookmark_on", "more", "pause", "subtitles", "settings", "cross", "circle",
     "square", "triangle", "delete", "space", "lock", "grid", "server", "leave",
-    "invite", "check_on", "sort", "left", "right", "up", "down", "missing",
+    "invite", "check_on", "sort", "left", "right", "up", "down", "film", "screen",
+    "info", "again", "text", "missing",
 ]
 ICON_BASE = 0xE000
 
@@ -238,6 +239,27 @@ def draw_icon(name: str, px: int) -> Image.Image:
         line(6, 14.5, 12, 8.5, 18, 14.5)
     elif name == "down":
         line(6, 9.5, 12, 15.5, 18, 9.5)
+    elif name == "film":
+        box(3, 4.5, 21, 19.5)
+        for x in (8, 16):
+            line(x, 4.5, x, 19.5)
+        for x in (3, 16):
+            line(x, 12, x + 5, 12)
+    elif name == "screen":
+        box(2.5, 4, 21.5, 16.5)
+        line(8, 20.5, 16, 20.5)
+    elif name == "info":
+        ring(12, 12, 8.5)
+        dot(12, 8, half * 1.25)
+        line(12, 11.8, 12, 16.2)
+    elif name == "again":
+        turn = [math.radians(a) for a in range(-140, 171, 10)]
+        line(*(v for a in turn for v in (12 + 8 * math.cos(a), 12.5 + 8 * math.sin(a))))
+        line(5, 3, 5, 8, 10, 8)
+    elif name == "text":
+        line(4, 6, 20, 6)
+        line(4, 12, 20, 12)
+        line(4, 18, 13, 18)
     elif name == "missing":
         box(7, 5, 17, 19, 1)
     else:

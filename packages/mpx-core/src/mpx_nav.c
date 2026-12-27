@@ -47,7 +47,9 @@ uint32_t mpx_list_missing(const MpxList *list, const MpxCatalogItem *items,
 
 int mpx_nav_grid_columns(const MpxApp *app) {
   if (app->grid.list.shape == MPX_SHAPE_CARD)
-    return 3;
+    return app->tier != MPX_TIER_4 && app->grid.list.assume == MPX_ITEM_CATEGORY
+               ? 4
+               : 3;
   return app->tier == MPX_TIER_4 ? (int)MPX_FRAME_GRID_COLUMNS_SD
                                  : (int)MPX_FRAME_GRID_COLUMNS;
 }
@@ -88,6 +90,12 @@ void mpx_app_grid_window(const MpxApp *app, uint32_t *from, uint32_t *count) {
   *count = 4u * columns;
   if (*count > (uint32_t)(MPX_APP_GRID_ITEMS - MPX_APP_GRID_PAGE))
     *count = MPX_APP_GRID_ITEMS - MPX_APP_GRID_PAGE;
+}
+
+void mpx_nav_step_shelf(MpxApp *app, uint8_t *row, int way) {
+  *row = (uint8_t)(*row + way);
+  app->shelf_ms = app->now_ms;
+  app->shelf_way = (int8_t)way;
 }
 
 void mpx_nav_scroll_shelf(MpxApp *app, MpxList *list) {
@@ -140,8 +148,12 @@ static MpxShelf *shelf_init(MpxApp *app, size_t index, MpxTileShape shape,
   return shelf;
 }
 
-static const char *const sort_queries[] = {"titleSort", "addedAt:desc",
-                                           "year:desc", "rating:desc"};
+/* The usual way round, and the other. */
+static const char *const sort_queries[][2] = {
+    {"titleSort", "titleSort:desc"},
+    {"addedAt:desc", "addedAt"},
+    {"year:desc", "year"},
+    {"rating:desc", "rating"}};
 
 static void grid_open(MpxApp *app, const char *path, const char *heading,
                       MpxTileShape shape, MpxItemType assume) {
@@ -165,12 +177,13 @@ void mpx_nav_reload_grid(MpxApp *app) {
     snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&sort=%s%s",
              lib->key, type,
              sort_queries[app->sort % (sizeof(sort_queries) /
-                                       sizeof(sort_queries[0]))],
+                                       sizeof(sort_queries[0]))]
+                         [app->sort_back],
              app->filter == 0u               ? ""
              : lib->type == MPX_ITEM_SHOW ? "&unwatchedLeaves=1"
                                              : "&unwatched=1");
     grid_open(app, path, lib->title, MPX_SHAPE_POSTER, lib->type);
-    if (app->sort == 0u && app->filter == 0u)
+    if (app->sort == 0u && !app->sort_back && app->filter == 0u)
       app->letters_load = MPX_LOAD_WANTED;
     break;
   case MPX_TAB_COLLECTIONS:
@@ -183,8 +196,7 @@ void mpx_nav_reload_grid(MpxApp *app) {
     grid_open(app, path, lib->title, MPX_SHAPE_POSTER, MPX_ITEM_PLAYLIST);
     break;
   case MPX_TAB_CATEGORIES:
-    snprintf(path, sizeof(path), "/library/sections/%s/genre?type=%u", lib->key,
-             type);
+    snprintf(path, sizeof(path), "/library/sections/%s/categories", lib->key);
     grid_open(app, path, lib->title, MPX_SHAPE_CARD, MPX_ITEM_CATEGORY);
     break;
   default:
@@ -434,6 +446,7 @@ void mpx_nav_open_library(MpxApp *app, uint16_t library) {
   app->stack_depth = 0u;
   app->library = library;
   app->sort = app->filter = 0u;
+  app->sort_back = false;
   app->tab = MPX_TAB_RECOMMENDED;
   mpx_nav_go(app, MPX_SCREEN_LIBRARY);
   app->row = 1u;
@@ -517,9 +530,17 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     if (picked.episode < app->room_total)
       mpx_app_open_room(app, &picked, &app->rooms[picked.episode]);
     return;
-  case MPX_ITEM_PERSON:
   case MPX_ITEM_UNKNOWN:
   case MPX_ITEM_TRACK:
+    return;
+  case MPX_ITEM_PERSON:
+    /* Everything here with them in it. */
+    if (picked.parent_key[0] == '\0')
+      return;
+    mpx_nav_push(app);
+    snprintf(path, sizeof(path), "/library/sections/%s/all?%s", picked.parent_key,
+             picked.rating_key);
+    mpx_nav_open_list(app, path, picked.title, MPX_ITEM_MOVIE);
     return;
   case MPX_ITEM_CHANNEL:
     mpx_nav_push(app);
@@ -665,7 +686,10 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
   for (size_t i = 0u; i < app->library_count; ++i)
     if (!pinned || app->libraries[i].pinned)
       rows[n++] = (MpxMenuRow){MPX_MENU_LIBRARY, (uint16_t)i,
-                               app->libraries[i].title, MPX_ICON_LIBRARY};
+                               app->libraries[i].title,
+                               app->libraries[i].type == MPX_ITEM_SHOW
+                                   ? MPX_ICON_SCREEN
+                                   : MPX_ICON_FILM};
   if (app->has_live_tv)
     rows[n++] = (MpxMenuRow){MPX_MENU_LIVE, 0u, "Live TV", MPX_ICON_TV};
   /* With nothing pinned every library is already listed. */
@@ -751,49 +775,74 @@ void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed) {
   }
 }
 
-void mpx_ui_rail(MpxUi *ui) {
-  const MpxApp *app = ui->app;
-  /* Profile, search, home, a library and live: where the menu leads. */
-  const char *icons[5] = {MPX_ICON_PERSON, MPX_ICON_SEARCH, MPX_ICON_HOME,
-                          MPX_ICON_LIBRARY};
-  size_t n = app->library_count > 0u ? 4u : 3u, here = 2u;
-  if (app->has_live_tv)
-    icons[n++] = MPX_ICON_TV;
+/* Where the menu's rows go. The rail shows the icons of the same rows in the same
+ * places, so opening it moves nothing. */
+typedef struct MenuRows {
   MpxMenuRow rows[MPX_MENU_ROWS];
-  (void)mpx_nav_menu_rows(app, rows);
-  switch (rows[mpx_nav_menu_here(app)].kind) {
-  case MPX_MENU_SEARCH:
-    here = 1u;
-    break;
-  case MPX_MENU_LIBRARY:
-  case MPX_MENU_ALL:
-    here = 3u;
-    break;
-  case MPX_MENU_LIVE:
-    here = n - 1u;
-    break;
-  default:
-    break;
+  size_t n, first, shown, here;
+  int16_t top;
+} MenuRows;
+
+static void menu_rows(const MpxUi *ui, MenuRows *m) {
+  const MpxApp *app = ui->app;
+  m->n = mpx_nav_menu_rows(app, m->rows);
+  m->here = mpx_nav_menu_here(app);
+  const int16_t inset = ui->safe.x < ui->hint_h ? ui->safe.x : ui->hint_h;
+  const size_t fit = (size_t)((ui->vp.h - 2 * inset) / ui->menu_row);
+  const size_t at = app->menu_open ? app->menu_focus : m->here;
+  m->shown = m->n < fit ? m->n : fit;
+  m->first = at + 2u > fit ? at + 2u - fit : 0u;
+  if (m->first + m->shown > m->n)
+    m->first = m->n - m->shown;
+  m->top = (int16_t)(((ui->vp.h - (int16_t)m->shown * ui->menu_row) / 2) & ~1);
+}
+
+static MpxRect menu_row(const MpxUi *ui, const MenuRows *m, size_t i) {
+  const int16_t gap = ui->sd ? 2 : 4;
+  return (MpxRect){ui->rail_x,
+                   (int16_t)(m->top + (int16_t)(i - m->first) * ui->menu_row +
+                             gap / 2),
+                   ui->rail, (int16_t)(ui->menu_row - gap)};
+}
+
+static void menu_icon(MpxUi *ui, MpxRect r, const MpxMenuRow *row,
+                      MpxColor color) {
+  if (row->kind == MPX_MENU_PROFILE && !ui->sd &&
+      ui->app->profile_name[0] != '\0') {
+    /* Whoever is watching. */
+    const int16_t size = (int16_t)((ui->rail * 5 / 6) & ~1);
+    mpx_ui_avatar(ui,
+                  (MpxRect){(int16_t)(r.x + (r.w - size) / 2),
+                            (int16_t)((r.y + (r.h - size) / 2) & ~1), size, size},
+                  ui->app->profile_name);
+    return;
   }
+  mpx_ui_icon(ui, r, row->icon, color);
+}
+
+void mpx_ui_rail(MpxUi *ui) {
   mpx_ui_touch(ui, (MpxTouchTarget){
                        .rect = {0, 0, (int16_t)(ui->rail_x + ui->rail), ui->vp.h},
                        .kind = MPX_TOUCH_RAIL,
                        .row = -1,
                        .col = -1});
-  const int16_t gap = mpx_ui_px(ui, 20);
-  const int16_t step = (int16_t)(ui->rail + gap);
-  int16_t y = (int16_t)((ui->vp.h - (int16_t)n * step + gap) / 2) & ~1;
-  for (size_t i = 0u; i < n; ++i, y = (int16_t)(y + step)) {
-    MpxRect r = {ui->rail_x, y, ui->rail, ui->rail};
+  MenuRows m;
+  menu_rows(ui, &m);
+  for (size_t i = m.first; i < m.first + m.shown; ++i) {
+    const MpxRect r = menu_row(ui, &m, i);
+    const bool here = i == m.here;
     /* On SD the disc's edge and the icon inside it would share scanlines, so
      * brightness alone marks the place. */
-    if (i == here && !ui->sd)
-      mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE4_RGBA8, 0xFFu),
+    if (here && !ui->sd)
+      mpx_ui_fill(ui,
+                  (MpxRect){r.x, (int16_t)((r.y + (r.h - ui->rail) / 2) & ~1),
+                            ui->rail, ui->rail},
+                  mpx_ui_surface(ui, MPX_COLOR_SURFACE4_RGBA8, 0xFFu),
                   (int16_t)(ui->rail / 2));
-    mpx_ui_icon(ui, r, icons[i],
-                i == here ? MPX_COLOR_TEXT_PRIMARY_RGBA8
-                : ui->sd  ? MPX_COLOR_TEXT_TERTIARY_RGBA8
-                          : MPX_COLOR_TEXT_SECONDARY_RGBA8);
+    menu_icon(ui, r, &m.rows[i],
+              here     ? MPX_COLOR_TEXT_PRIMARY_RGBA8
+              : ui->sd ? MPX_COLOR_TEXT_TERTIARY_RGBA8
+                       : MPX_COLOR_TEXT_SECONDARY_RGBA8);
   }
 }
 
@@ -809,40 +858,31 @@ void mpx_ui_menu(MpxUi *ui) {
   mpx_ui_touch_only(ui, sheet);
   const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu);
   mpx_ui_fade(ui, sheet, face, face, face, face);
-  MpxMenuRow rows[MPX_MENU_ROWS];
-  size_t n = mpx_nav_menu_rows(app, rows), here = mpx_nav_menu_here(app);
+  MenuRows m;
+  menu_rows(ui, &m);
   const int16_t inset = ui->sd ? 6 : mpx_ui_px(ui, 16);
-  /* As far from the top as from the side, so the corner looks even. */
-  const int16_t top = ui->safe.x;
-  const int16_t room = (int16_t)(ui->hint_y - inset - top);
-  size_t fit = (size_t)(room / ui->menu_row), first = 0u;
-  if (n > fit && app->menu_focus + 2u > fit)
-    first = (size_t)app->menu_focus + 2u - fit;
-  if (first + fit > n)
-    first = n > fit ? n - fit : 0u;
-  for (size_t i = first; i < n && i < first + fit; ++i) {
-    MpxRect r = {ui->safe.x,
-                 (int16_t)(top + (int16_t)(i - first) * ui->menu_row),
-                 (int16_t)(ui->menu_w - inset),
-                 (int16_t)(ui->menu_row - (ui->sd ? 2 : 4))};
+  for (size_t i = m.first; i < m.first + m.shown; ++i) {
+    const MpxRect icon = menu_row(ui, &m, i);
+    const int16_t air = ui->sd ? 4 : mpx_ui_px(ui, 12);
+    const MpxRect r = {(int16_t)(icon.x - (ui->sd ? 0 : air)), icon.y,
+                       (int16_t)(right - inset - icon.x + (ui->sd ? 0 : air)),
+                       icon.h};
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
                                       .kind = MPX_TOUCH_MENU,
                                       .press = MPX_BTN_ACCEPT,
                                       .row = -1,
                                       .col = -1,
                                       .index = (uint32_t)i});
-    bool focus = i == app->menu_focus;
+    const bool focus = i == app->menu_focus;
     if (focus)
-      mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, (int16_t)(r.h / 2));
-    else if (i == here)
-      mpx_ui_fill(ui, r, MPX_COLOR_SURFACE3_RGBA8, (int16_t)(r.h / 2));
-    MpxColor ink =
+      mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, ui->radius);
+    else if (i == m.here)
+      mpx_ui_fill(ui, r, MPX_COLOR_SURFACE3_RGBA8, ui->radius);
+    const MpxColor ink =
         focus ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
-    const int16_t pad = (int16_t)(r.h / 3), mark = (int16_t)(ui->font.body + 2);
-    mpx_ui_icon(ui, (MpxRect){(int16_t)(r.x + pad), r.y, mark, r.h},
-                rows[i].icon, ink);
-    int16_t x = (int16_t)(r.x + pad + mark + pad);
-    mpx_ui_text(ui, (MpxRect){x, r.y, (int16_t)(r.x + r.w - pad - x), r.h},
-                rows[i].label, ink, ui->font.body, MPX_ALIGN_LEFT);
+    menu_icon(ui, icon, &m.rows[i], ink);
+    const int16_t x = (int16_t)(icon.x + icon.w + 2 * air);
+    mpx_ui_text(ui, (MpxRect){x, r.y, (int16_t)(r.x + r.w - air - x), r.h},
+                m.rows[i].label, ink, ui->font.body, MPX_ALIGN_LEFT);
   }
 }

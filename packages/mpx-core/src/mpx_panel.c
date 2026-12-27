@@ -20,6 +20,7 @@ typedef enum RowAction {
   ROW_SORT,
   ROW_FILTER,
   ROW_QUALITY,
+  ROW_AUTO_PLAY,
   ROW_STREAM,
   ROW_PERSON,
   ROW_DIGIT,
@@ -28,6 +29,7 @@ typedef enum RowAction {
 
 typedef struct Row {
   const char *label, *value;
+  const char *icon; /* Every row of a panel has one, or none has. */
   RowAction action;
   uint32_t arg;
   bool checked, locked;
@@ -37,6 +39,8 @@ enum { ROWS_MAX = MPX_APP_STREAMS + 2 };
 
 static const char *const sort_labels[] = {"Title", "Date Added", "Year",
                                           "Rating"};
+static const char *const sort_ways[][2] = {{"A to Z", "Z to A"},
+                                           {"Highest First", "Lowest First"}};
 static const char *const filter_labels[] = {"All", "Unwatched"};
 
 MpxPanelKind mpx_panel_top(const MpxApp *app) {
@@ -72,31 +76,44 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
                       item->type == MPX_ITEM_SEASON;
   if (titled)
     add(rows, n, (Row){.label = mpx_item_started(item) ? "Resume" : "Play",
+                       .icon = MPX_ICON_PLAY,
                        .action = ROW_PLAY});
   if (plays && mpx_item_started(item))
-    add(rows, n, (Row){.label = "Play from Start", .action = ROW_RESTART});
+    add(rows, n, (Row){.label = "Play from Start",
+                       .icon = MPX_ICON_AGAIN,
+                       .action = ROW_RESTART});
   if (titled)
-    add(rows, n, (Row){.label = "Watch Together", .action = ROW_ROOM});
+    add(rows, n, (Row){.label = "Watch Together",
+                       .icon = MPX_ICON_PEOPLE,
+                       .action = ROW_ROOM});
   if (titled && !app->is_demo_mode) {
     if (!item->watched)
       add(rows, n, (Row){.label = "Mark Watched",
+                         .icon = MPX_ICON_CHECK,
                          .action = ROW_HISTORY,
                          .arg = MPX_HISTORY_WATCHED});
     if (item->watched || mpx_item_started(item))
       add(rows, n, (Row){.label = "Mark Unwatched",
+                         .icon = MPX_ICON_CIRCLE,
                          .action = ROW_HISTORY,
                          .arg = MPX_HISTORY_UNWATCHED});
     if (item->view_offset_ms > 0u)
       add(rows, n, (Row){.label = "Remove from Continue Watching",
+                         .icon = MPX_ICON_CROSS,
                          .action = ROW_HISTORY,
                          .arg = MPX_HISTORY_REMOVE});
   }
   if (item->type == MPX_ITEM_EPISODE && item->show_key[0] != '\0')
-    add(rows, n, (Row){.label = "Go to Show", .action = ROW_SHOW});
+    add(rows, n, (Row){.label = "Go to Show",
+                       .icon = MPX_ICON_SCREEN,
+                       .action = ROW_SHOW});
   if (item->type == MPX_ITEM_EPISODE && item->parent_key[0] != '\0')
-    add(rows, n, (Row){.label = "Go to Season", .action = ROW_SEASON});
+    add(rows, n, (Row){.label = "Go to Season",
+                       .icon = MPX_ICON_LIBRARY,
+                       .action = ROW_SEASON});
   if (item->summary[0] != '\0')
-    add(rows, n, (Row){.label = "Summary",
+    add(rows, n, (Row){.label = "Read Summary",
+                       .icon = MPX_ICON_TEXT,
                        .action = ROW_OPEN,
                        .arg = MPX_PANEL_SUMMARY});
 }
@@ -107,14 +124,18 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
   switch (kind) {
   case MPX_PANEL_PROFILE:
     add(rows, &n, (Row){.label = "Switch Profile",
+                        .icon = MPX_ICON_PEOPLE,
                         .value = app->profile_name,
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_PROFILES});
     add(rows, &n, (Row){.label = "Server",
+                        .icon = MPX_ICON_SERVER,
                         .value = app->server_name,
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_SERVERS});
-    add(rows, &n, (Row){.label = "Sign Out", .action = ROW_SIGN_OUT});
+    add(rows, &n, (Row){.label = "Sign Out",
+                        .icon = MPX_ICON_LEAVE,
+                        .action = ROW_SIGN_OUT});
     break;
   case MPX_PANEL_PROFILES:
   case MPX_PANEL_SERVERS:
@@ -141,7 +162,11 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
     break;
   case MPX_PANEL_SORT:
     for (uint32_t i = 0u; i < 4u; ++i)
+      /* Chosen again, the one in use turns around. */
       add(rows, &n, (Row){.label = sort_labels[i],
+                          .value = app->sort == i
+                                       ? sort_ways[i > 0u][app->sort_back]
+                                       : NULL,
                           .action = ROW_SORT,
                           .arg = i,
                           .checked = app->sort == i});
@@ -168,6 +193,10 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                           .value = stream_label(app, MPX_STREAM_AUDIO),
                           .action = ROW_OPEN,
                           .arg = MPX_PANEL_AUDIO});
+    if (mpx_player_next(app) != NULL)
+      add(rows, &n, (Row){.label = "Auto Play",
+                          .value = app->play_one ? "Off" : "On",
+                          .action = ROW_AUTO_PLAY});
     /* No Speed: nothing here can stretch sound to match. */
     break;
   case MPX_PANEL_QUALITY:
@@ -350,12 +379,16 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     return;
   case ROW_SORT:
   case ROW_FILTER:
-    if (row->action == ROW_SORT)
+    if (row->action == ROW_SORT) {
+      app->sort_back = app->sort == row->arg && !app->sort_back;
       app->sort = (uint8_t)row->arg;
-    else
+    } else
       app->filter = (uint8_t)row->arg;
     app->panel_depth = 0u;
     mpx_nav_reload_grid(app);
+    return;
+  case ROW_AUTO_PLAY:
+    app->play_one = !app->play_one;
     return;
   case ROW_QUALITY:
     if (app->quality != row->arg) {
@@ -554,17 +587,19 @@ void mpx_ui_panel(MpxUi *ui) {
   for (size_t i = first; i < n && i < first + fit; ++i) {
     const Row *row = &rows[i];
     const bool on = i == level->focus;
-    MpxRect r = {x, y, w, row_h};
+    const int16_t inset = (int16_t)(row_h / 3);
+    /* The words line up with the title, and focus reaches out around them. */
+    MpxRect r = {(int16_t)(x - inset), y, (int16_t)(w + inset), row_h};
     touch_row(ui, r, (uint32_t)i);
-    mpx_ui_fill(ui, r, on ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE2_RGBA8,
-                (int16_t)(ui->radius));
+    if (on)
+      mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, ui->radius);
     const MpxColor ink =
         on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
-    const int16_t inset = (int16_t)(row_h / 3);
     const int16_t mark = (int16_t)(ui->font.body + 2);
     int16_t right = (int16_t)(x + w - inset);
     const bool spins = on && busy != MPX_REQUEST_NONE;
-    if (spins || row->checked || row->locked) {
+    const bool opens = row->action == ROW_OPEN && row->value != NULL;
+    if (spins || row->checked || row->locked || opens) {
       right = (int16_t)(right - mark);
       MpxRect at = {right, y, mark, row_h};
       if (spins)
@@ -573,10 +608,18 @@ void mpx_ui_panel(MpxUi *ui) {
                                  mark, mark},
                        ink);
       else
-        mpx_ui_icon(ui, at, row->checked ? MPX_ICON_CHECK : MPX_ICON_LOCK, ink);
+        mpx_ui_icon(ui, at,
+                    row->checked  ? MPX_ICON_CHECK
+                    : row->locked ? MPX_ICON_LOCK
+                                  : MPX_ICON_RIGHT,
+                    ink);
       right = (int16_t)(right - inset / 2);
     }
-    const int16_t start = (int16_t)(x + inset);
+    int16_t start = x;
+    if (row->icon != NULL) {
+      mpx_ui_icon(ui, (MpxRect){x, y, mark, row_h}, row->icon, ink);
+      start = (int16_t)(x + mark + inset);
+    }
     int16_t label = mpx_ui_width(ui, row->label, ui->font.body);
     if (label > right - start)
       label = (int16_t)(right - start);

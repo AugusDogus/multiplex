@@ -76,9 +76,18 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
     return MPX_ERR_NOT_FOUND;
   MpxStatus st = mpx_px_catalog_id(xml, obj, "ratingKey", item.rating_key,
                                    sizeof(item.rating_key));
-  if (st == MPX_ERR_NOT_FOUND && item.type == MPX_ITEM_CATEGORY)
-    st = mpx_px_catalog_id(xml, obj, "key", item.rating_key,
-                           sizeof(item.rating_key));
+  if (st == MPX_ERR_NOT_FOUND && item.type == MPX_ITEM_CATEGORY) {
+    /* Its key is the library's listing, filtered to one genre. */
+    char listing[96];
+    read_text(xml, obj, "key", listing, sizeof(listing));
+    const char *genre = strstr(listing, "genre=");
+    genre = genre != NULL ? genre + 6 : listing;
+    const size_t digits = strspn(genre, "0123456789");
+    if (digits > 0u && digits < sizeof(item.rating_key)) {
+      memcpy(item.rating_key, genre, digits);
+      st = MPX_OK;
+    }
+  }
   read_words(xml, obj, "title", item.title, sizeof(item.title));
   if (st != MPX_OK || !item.title[0])
     return MPX_ERR_NOT_FOUND;
@@ -125,11 +134,11 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
       item.leaf_count ? number(xml, obj, "viewedLeafCount") >= item.leaf_count
                       : number(xml, obj, "viewCount") > 0;
 
-  char year[12] = "", length[24] = "", left[32] = "", rating[16], code[24] = "";
+  char year[12] = "", length[24] = "", left[32] = "", code[24] = "";
   uint32_t y = number(xml, obj, "year");
   if (y && y <= 9999)
     snprintf(year, sizeof(year), "%" PRIu32, y);
-  read_text(xml, obj, "contentRating", rating, sizeof(rating));
+  read_text(xml, obj, "contentRating", item.rating, sizeof(item.rating));
   const bool plays = episode || item.type == MPX_ITEM_MOVIE;
   if (item.duration_ms && plays)
     (void)mpx_format_duration(item.duration_ms, length, sizeof(length));
@@ -165,10 +174,21 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
     mpx_join_text(under, under_cap, code[0] ? code : year);
     mpx_join_text(under, under_cap, length);
     mpx_join_text(facts, facts_cap, code[0] ? code : year);
-    /* Rating before time left, which a history change strips off the end. */
-    mpx_join_text(facts, facts_cap, left[0] ? "" : length);
-    mpx_join_text(facts, facts_cap, rating);
-    mpx_join_text(facts, facts_cap, left);
+    if (item.type == MPX_ITEM_SHOW) {
+      char count[32] = "";
+      const uint32_t seasons = number(xml, obj, "childCount");
+      if (seasons)
+        snprintf(count, sizeof(count), "%" PRIu32 " season%s", seasons,
+                 seasons == 1 ? "" : "s");
+      mpx_join_text(facts, facts_cap, count);
+      count[0] = 0;
+      if (item.leaf_count)
+        snprintf(count, sizeof(count), "%" PRIu32 " episode%s", item.leaf_count,
+                 item.leaf_count == 1 ? "" : "s");
+      mpx_join_text(facts, facts_cap, count);
+    }
+    /* Time left goes last, where a history change strips it off. */
+    mpx_join_text(facts, facts_cap, left[0] ? left : length);
     break;
   }
   *out = item;
@@ -588,8 +608,22 @@ static size_t read_markers(MpxStrSlice item, MpxMarker *markers, size_t cap) {
   return count;
 }
 
+/* What lists the titles of a person in one library: "actor=5". */
+static bool person_filter(const char *text, MpxCatalogItem *person) {
+  const size_t len = strlen(text);
+  if (len == 0u || len >= sizeof(person->rating_key) ||
+      strspn(text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                   "0123456789=&") != len)
+    return false;
+  memcpy(person->rating_key, text, len + 1u);
+  return true;
+}
+
 static void read_cast(MpxStrSlice item, MpxShelf *cast) {
   MpxStrSlice arr, obj;
+  char section[16] = "";
+  (void)mpx_px_catalog_id(false, item, "librarySectionID", section,
+                          sizeof(section));
   bool first = true;
   mpx_list_init(&cast->list, cast->items, MPX_APP_SHELF_ITEMS,
                 MPX_APP_SHELF_PAGE, MPX_SHAPE_AVATAR, "Cast");
@@ -601,6 +635,12 @@ static void read_cast(MpxStrSlice item, MpxShelf *cast) {
     MpxCatalogItem person = {.type = MPX_ITEM_PERSON};
     read_text(false, obj, "tag", person.title, sizeof(person.title));
     read_text(false, obj, "role", person.subtitle, sizeof(person.subtitle));
+    char filter[32] = "", id[16] = "";
+    read_text(false, obj, "filter", filter, sizeof(filter));
+    if (!filter[0] && mpx_px_catalog_id(false, obj, "id", id, sizeof(id)) == MPX_OK)
+      snprintf(filter, sizeof(filter), "actor=%s", id);
+    if (section[0] && person_filter(filter, &person))
+      memcpy(person.parent_key, section, sizeof(section));
     (void)path_text(false, obj, "thumb", person.thumb);
     if (person.title[0])
       mpx_list_put(&cast->list, cast->items, cast->list.total++, &person);
@@ -626,7 +666,8 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
   for (size_t i = 0; i < 2 && st == MPX_ERR_BUFFER_TOO_SMALL; ++i) {
     int n = snprintf(path, sizeof(path),
-                     "/library/metadata/%s?includeMarkers=1%s", key, trims[i]);
+                     "/library/metadata/%s?includeMarkers=1&includeOnDeck=1%s", key,
+                     trims[i]);
     if (n < 0 || (size_t)n >= sizeof(path))
       return MPX_ERR_INVALID_ARG;
     st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
@@ -651,6 +692,20 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
     join_rating(obj, "audienceRating", "audienceRatingImage", "Audience",
                 d.ratings, sizeof(d.ratings));
     join_tags(obj, "Director", "Directed by ", d.director, sizeof(d.director));
+    join_tags(obj, "Genre", "", d.genres, sizeof(d.genres));
+    MpxStrSlice deck, next;
+    MpxCatalogItem episode;
+    if (mpx_json_find_value(obj, "OnDeck", &deck) == MPX_OK &&
+        mpx_json_find_value(deck, "Metadata", &next) == MPX_OK && next.len) {
+      bool first = true;
+      MpxStrSlice row = next;
+      if ((next.ptr[0] != '[' ||
+           mpx_json_array_next(&next, &first, &row) == MPX_OK) &&
+          mpx_px_read_item(false, row, MPX_ITEM_EPISODE, &episode) == MPX_OK &&
+          episode.season && episode.episode)
+        (void)mpx_format_episode_code(episode.season, episode.episode, d.next,
+                                      sizeof(d.next));
+    }
     read_text(false, obj, "guid", d.guid, sizeof(d.guid));
     read_media(obj, &d);
     *detail = d;
@@ -730,6 +785,41 @@ MpxStatus mpx_plex_find_next(MpxPlexClient *c, const char *key,
   return MPX_ERR_NOT_FOUND;
 }
 
+/* "/library/sections/1/all?actor=5" of a person that a search found. */
+static bool read_person(MpxStrSlice obj, MpxCatalogItem *person) {
+  static const char before[] = "/library/sections/", between[] = "/all?";
+  char key[96];
+  *person = (MpxCatalogItem){.type = MPX_ITEM_PERSON};
+  read_text(false, obj, "tag", person->title, sizeof(person->title));
+  read_text(false, obj, "librarySectionTitle", person->subtitle,
+            sizeof(person->subtitle));
+  read_text(false, obj, "key", key, sizeof(key));
+  (void)path_text(false, obj, "thumb", person->thumb);
+  if (strncmp(key, before, sizeof(before) - 1u))
+    return false;
+  const char *section = key + sizeof(before) - 1u;
+  const size_t digits = strspn(section, "0123456789");
+  if (digits == 0u || digits >= sizeof(person->parent_key) ||
+      strncmp(section + digits, between, sizeof(between) - 1u))
+    return false;
+  memcpy(person->parent_key, section, digits);
+  return person->title[0] &&
+         person_filter(section + digits + sizeof(between) - 1u, person);
+}
+
+static size_t read_people(MpxStrSlice hub, MpxShelf *shelf) {
+  MpxStrSlice arr, obj;
+  bool first = true;
+  size_t count = 0u;
+  if (mpx_json_find_value(hub, "Directory", &arr) != MPX_OK)
+    return 0u;
+  while (count < MPX_APP_SHELF_ITEMS &&
+         mpx_json_array_next(&arr, &first, &obj) == MPX_OK)
+    if (read_person(obj, &shelf->items[count]))
+      ++count;
+  return count;
+}
+
 MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
@@ -757,25 +847,32 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
     MpxItemType item;
   } groups[] = {{"movie", "Movies", MPX_SHAPE_POSTER, MPX_ITEM_MOVIE},
                 {"show", "Shows", MPX_SHAPE_POSTER, MPX_ITEM_SHOW},
-                {"episode", "Episodes", MPX_SHAPE_STILL, MPX_ITEM_EPISODE}};
+                {"episode", "Episodes", MPX_SHAPE_STILL, MPX_ITEM_EPISODE},
+                {"actor", "People", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON},
+                {"director", "Directors", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON}};
   const CatalogCollection hubs = arr;
   size_t used = 0;
-  for (size_t g = 0; g < sizeof(groups) / sizeof(*groups); ++g) {
+  for (size_t g = 0;
+       g < sizeof(groups) / sizeof(*groups) && used < MPX_APP_PAGE_SHELVES; ++g) {
     CatalogCollection scan = hubs;
+    const bool people = groups[g].item == MPX_ITEM_PERSON;
     MpxStrSlice hub, rows;
     while (mpx_px_catalog_next(&scan, "Hub", &hub) == MPX_OK && !scan.xml) {
       char type[16];
       read_text(false, hub, "type", type, sizeof(type));
       if (strcmp(type, groups[g].type) ||
-          mpx_json_find_value(hub, "Metadata", &rows) != MPX_OK)
+          (!people && mpx_json_find_value(hub, "Metadata", &rows) != MPX_OK))
         continue;
       MpxShelf *shelf = &app->shelves[used];
       mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
                     MPX_APP_SHELF_PAGE, groups[g].shape, groups[g].heading);
       size_t count = 0;
-      st = read_rows((CatalogCollection){.cursor = rows, .first = true},
-                     groups[g].item, false, shelf->items, MPX_APP_SHELF_ITEMS,
-                     &count);
+      if (people)
+        count = read_people(hub, shelf);
+      else
+        st = read_rows((CatalogCollection){.cursor = rows, .first = true},
+                       groups[g].item, false, shelf->items, MPX_APP_SHELF_ITEMS,
+                       &count);
       if (st != MPX_OK)
         return st;
       for (size_t i = 0; i < count; ++i)

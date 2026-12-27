@@ -135,11 +135,14 @@ typedef struct MpxCatalogItem {
   uint8_t progress_pct;
   bool watched;
   char rating_key[MPX_APP_KEY_MAX];
-  char parent_key[16], show_key[16];
+  char parent_key[16], show_key[16]; /* A person's rating_key is what lists the
+                                        titles they are in, such as actor=5,
+                                        and parent_key is the library. */
   char title[MPX_APP_TITLE_MAX];
   char show_title[MPX_APP_SUBTITLE_MAX];
   char subtitle[MPX_APP_SUBTITLE_MAX]; /* Second line under a tile. */
-  char metadata[MPX_APP_META_MAX];     /* Facts line of the title block. */
+  char metadata[MPX_APP_META_MAX];     /* Facts line of the title block, */
+  char rating[12];                     /* and the badge after it. */
   char summary[MPX_APP_SUMMARY_MAX];
   char thumb[MPX_APP_PATH_MAX], poster[MPX_APP_PATH_MAX], art[MPX_APP_PATH_MAX];
 } MpxCatalogItem;
@@ -227,7 +230,8 @@ typedef struct MpxStream {
 /* What only an item's own metadata carries. */
 typedef struct MpxDetail {
   MpxLoad load;
-  char ratings[48], director[112], picture[32];
+  char ratings[48], director[112], genres[64], picture[32];
+  char next[24]; /* The episode that Play starts on a show. */
   char guid[72];
   uint32_t part_id;
   MpxStream streams[MPX_APP_STREAMS];
@@ -507,10 +511,14 @@ typedef struct MpxApp {
   uint8_t tab_mask; /* Tabs that have content; bit per MpxLibraryTab. */
   MpxLoad tabs_load, letters_load;
   uint8_t sort, filter;
+  bool sort_back; /* The other way round than each sort usually goes. */
+  bool play_one;  /* The next episode waits to be asked for. */
   MpxLetter letters[MPX_APP_LETTERS];
   size_t letter_count;
   MpxShelf shelves[MPX_APP_PAGE_SHELVES];
   size_t shelf_count;
+  uint64_t shelf_ms; /* When focus went to another shelf, */
+  int8_t shelf_way;  /* and whether that was under or above it. */
   MpxLoad shelves_load;
   MpxGrid grid;
 

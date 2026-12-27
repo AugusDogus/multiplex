@@ -310,8 +310,8 @@ static bool server_handle(int fd) {
       SERVER_CHECK(sscanf(strstr(req, "width="), "width=%u&height=%u&", &w,
                           &h) == 2 &&
                        (hero ? (w == 240u && h == 136u) ||
-                                   (w == 320u && h == 180u) ||
-                                   (w == 480u && h == 270u)
+                                   (w == 640u && h == 360u) ||
+                                   (w == 960u && h == 540u)
                              : strstr(req, "&url=%2Fposter ") != NULL &&
                                    w >= 64u && w <= 256u && h * 2u + 6u >= w * 3u &&
                                    h * 2u <= w * 3u + 6u),
@@ -1448,6 +1448,18 @@ int main(void) {
                      ps2_ctx.fb_width, ps2_ctx.fb_height, ps2_ctx.fb_stride_px);
   verify_ps2_gif_invariants(&ps2_ctx, &hal);
   CHECK(mpx_ps2_hal_shutdown(&ps2_ctx) == MPX_OK, "ps2 shutdown");
+
+  /* A small patch of color names a grey picture, and grey stays grey. */
+  static uint8_t still[700 * 4];
+  for (size_t i = 0u; i < 700u; ++i) {
+    const uint8_t red[] = {200u, 40u, 40u, 255u}, grey[] = {90u, 90u, 90u, 255u};
+    memcpy(&still[i * 4u], i < 140u ? red : grey, 4u);
+  }
+  const uint32_t tint = mpx_artwork_average(still, 700u);
+  CHECK((tint >> 24) > 170u && (tint >> 16 & 0xFFu) < 60u, "tint of a poster");
+  for (size_t i = 0u; i < 700u; ++i)
+    memset(&still[i * 4u], 90, 3u);
+  CHECK(mpx_artwork_average(still, 700u) == UINT32_C(0x5A5A5A00), "grey tint");
 
   /* 4. Original Xbox (NV2A quads) */
   static MpxXboxContext xb_ctx;

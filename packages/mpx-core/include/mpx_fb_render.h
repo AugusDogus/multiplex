@@ -71,8 +71,8 @@ enum {
   /* Texture memory for the artwork of one page and some to spare, at 480p,
    * 720p and 1080p (test_mpx_app.c measures it). */
   MPX_ART_POOL_SD = 1024 * 1024,
-  MPX_ART_POOL_HD = 4 * 1024 * 1024,
-  MPX_ART_POOL_FHD = 8 * 1024 * 1024
+  MPX_ART_POOL_HD = 8 * 1024 * 1024,
+  MPX_ART_POOL_FHD = 16 * 1024 * 1024
 };
 
 typedef struct MpxFbTexSlot {
