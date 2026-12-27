@@ -1,7 +1,7 @@
 //! Timed text shared by the playbin text sink and Plex SRT, WebVTT, ASS and SSA sidecars.
-use gstreamer as gst;
-use gstreamer_app::{AppSink, AppSinkCallbacks};
-use std::sync::{Arc, Mutex};
+use gstreamer::{self as gst, ClockTime, prelude::*};
+use gstreamer_app::AppSink;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Default, Clone)]
 pub(crate) struct Captions(Arc<Mutex<Timeline>>);
@@ -118,9 +118,6 @@ fn timed_blocks(data: &str) -> Vec<Cue> {
 }
 
 impl Captions {
-    pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Timeline::default();
-    }
     pub fn at(&self, ms: u64) -> Option<String> {
         let timeline = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let cues = &timeline.cues;
@@ -150,43 +147,84 @@ impl Captions {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Timeline { cues, longest_ms };
         true
     }
-    fn receive(&self, sample: gst::Sample) -> Result<gst::FlowSuccess, gst::FlowError> {
-        let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-        if let Some(pts) = buffer.pts() {
-            let start = pts.mseconds();
-            let end = start.saturating_add(buffer.duration().map_or(4000, |d| d.mseconds()));
-            let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-            let text = plain(&String::from_utf8_lossy(&map));
-            let mut timeline = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            // The synchronized sink delivers fresh samples after a seek.
-            timeline.cues.retain(|cue| cue.end > start);
-            if !text.is_empty() && end > start {
-                timeline.longest_ms = timeline.longest_ms.max(end - start);
-                let index = timeline.cues.partition_point(|cue| cue.start <= start);
-                timeline.cues.insert(index, Cue { start, end, text });
-            }
+    fn receive(&self, buffer: &gst::BufferRef, segment: &gst::FormattedSegment<ClockTime>) {
+        let Some(start) = segment.to_stream_time(buffer.pts()) else {
+            return;
+        };
+        let Ok(map) = buffer.map_readable() else {
+            return;
+        };
+        let start = start.mseconds();
+        let end = start.saturating_add(buffer.duration().map_or(4000, |d| d.mseconds()));
+        let text = plain(&String::from_utf8_lossy(&map));
+        let mut timeline = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A seek reads lines again.
+        let known = |cue: &Cue| (cue.start, cue.end, &cue.text) == (start, end, &text);
+        if !text.is_empty() && end > start && !timeline.cues.iter().any(known) {
+            timeline.longest_ms = timeline.longest_ms.max(end - start);
+            let index = timeline.cues.partition_point(|cue| cue.start <= start);
+            timeline.cues.insert(index, Cue { start, end, text });
         }
-        Ok(gst::FlowSuccess::Ok)
     }
-    pub fn sink(&self) -> AppSink {
-        let first = self.clone();
-        let next = self.clone();
+}
+
+/// The lines of every text track in the stream, kept as playbin reads them, which is before
+/// their time comes. Turning a track on or off only changes which lines are shown.
+///
+/// Showing them through playbin's text sink instead loses the lines it has already read when a
+/// track is turned on, and still delivers the old track's lines after a change.
+#[derive(Default, Clone)]
+pub(crate) struct Embedded(Arc<Mutex<Vec<(gst::Pad, Captions)>>>);
+
+impl Embedded {
+    /// Never linked. Its caps make playbin decode text tracks to plain text.
+    pub fn sink() -> AppSink {
         AppSink::builder()
-            .sync(true)
-            .async_(false)
-            .wait_on_eos(false)
             .caps(&gst::Caps::builder("text/x-raw").build())
-            .callbacks(
-                AppSinkCallbacks::builder()
-                    .new_preroll(move |s| {
-                        first.receive(s.pull_preroll().map_err(|_| gst::FlowError::Eos)?)
-                    })
-                    .new_sample(move |s| {
-                        next.receive(s.pull_sample().map_err(|_| gst::FlowError::Eos)?)
-                    })
-                    .build(),
-            )
             .build()
+    }
+    pub fn clear(&self) {
+        self.tracks().clear();
+    }
+    pub fn at(&self, track: i32, ms: u64) -> Option<String> {
+        let tracks = self.tracks();
+        let (_, captions) = tracks.get(usize::try_from(track).ok()?)?;
+        captions.at(ms)
+    }
+    fn tracks(&self) -> MutexGuard<'_, Vec<(gst::Pad, Captions)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn listen(pad: gst::Pad) -> (gst::Pad, Captions) {
+        let captions = Captions::default();
+        let lines = captions.clone();
+        pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            let segment = pad.sticky_event::<gst::event::Segment>(0);
+            if let (Some(buffer), Some(segment)) = (info.buffer(), segment)
+                && let Some(segment) = segment.segment().downcast_ref::<ClockTime>()
+            {
+                lines.receive(buffer, segment);
+            }
+            gst::PadProbeReturn::Ok
+        });
+        (pad, captions)
+    }
+    pub fn collect(&self, playbin: &gst::Element) {
+        let embedded = self.clone();
+        // Sent while playbin holds back the new tracks, so no line is missed.
+        playbin.connect("text-changed", false, move |values| {
+            let playbin = values.first()?.get::<gst::Element>().ok()?;
+            let pads = (0..playbin.property::<i32>("n-text")).filter_map(|index| {
+                playbin.emit_by_name::<Option<gst::Pad>>("get-text-pad", &[&index])
+            });
+            let pads: Vec<_> = pads.collect();
+            let mut tracks = embedded.tracks();
+            let mut known = std::mem::take(&mut *tracks);
+            tracks.extend(pads.into_iter().map(|pad| {
+                let at = known.iter().position(|(other, _)| *other == pad);
+                at.map_or_else(|| Self::listen(pad), |at| known.swap_remove(at))
+            }));
+            None
+        });
     }
 }
 
@@ -237,7 +275,7 @@ Dialogue: 0,1:02:04.50,1:02:05.00,Default,,0,0,0,,Ignored"
             let b = buffer.get_mut().ok_or("shared test buffer")?;
             b.set_pts(gst::ClockTime::from_mseconds(start));
             b.set_duration(gst::ClockTime::from_mseconds(end - start));
-            cues.receive(gst::Sample::builder().buffer(&buffer).build())?;
+            cues.receive(&buffer, &gst::FormattedSegment::new());
         }
         assert_eq!(cues.at(200).as_deref(), Some("A\nB"));
         assert_eq!(cues.at(300).as_deref(), Some("A"));

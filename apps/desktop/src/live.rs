@@ -484,14 +484,17 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             retry = Instant::now();
             send(Update::RetrySync);
         }
-        // A loading player starts on the tick that finds it ready.
-        let loading = worker.player.as_ref().is_some_and(|p| !p.ready());
+        let tick = Duration::from_millis(match &worker.player {
+            // A loading player starts on the tick that finds it ready.
+            Some(player) if !player.ready() => 20,
+            // A subtitle line shows on the tick after its time comes.
+            Some(player) if player.captioned() => 50,
+            _ => 250,
+        });
         let delay = if worker.room.is_some() {
             Duration::ZERO
-        } else if loading {
-            Duration::from_millis(20)
         } else {
-            Duration::from_millis(250)
+            tick
         };
         while let Ok((_, server)) = worker.late.try_recv() {
             worker.add_server(server);
@@ -547,7 +550,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 }
             }
         }
-        if changed || loading || last.elapsed() >= Duration::from_millis(250) {
+        if changed || last.elapsed() >= tick {
             last = Instant::now();
             if let Some(room) = &worker.room {
                 send(Update::Room(Box::new(room.state.clone())));
