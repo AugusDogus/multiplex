@@ -24,6 +24,16 @@ typedef struct MpxMbedTlsSession {
   bool active;
 } MpxMbedTlsSession;
 
+/* A finished TLS 1.2 handshake to pick up again. A full one costs a slow
+ * console most of a second, and every request is a new connection. */
+typedef struct MpxMbedTlsResume {
+  char host[128]; /* Whose certificate was checked; empty while unused. */
+  mbedtls_ssl_session session;
+  uint32_t used;
+} MpxMbedTlsResume;
+
+enum { MPX_MBEDTLS_RESUME_HOSTS = 4 };
+
 /* Caller-owned, serialized. One persistent WSS session and one HTTP request.
  * Mbed TLS manages its own internal allocations. */
 typedef struct MpxMbedTlsContext {
@@ -34,6 +44,8 @@ typedef struct MpxMbedTlsContext {
   mbedtls_ctr_drbg_context drbg;
 #endif
   MpxMbedTlsSession sessions[2];
+  MpxMbedTlsResume resume[MPX_MBEDTLS_RESUME_HOSTS];
+  uint32_t handshakes;
 } MpxMbedTlsContext;
 
 /* Include the terminating NUL in ca_pem_len for zero-copy PEM input.

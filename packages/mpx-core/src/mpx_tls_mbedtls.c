@@ -86,6 +86,45 @@ static MpxStatus tls_error(const MpxMbedTlsSession *s, int rc) {
   return rc == MBEDTLS_ERR_SSL_TIMEOUT ? MPX_ERR_TIMEOUT : MPX_ERR_PROTOCOL;
 }
 
+static MpxMbedTlsResume *find_resume(MpxMbedTlsContext *ctx,
+                                     const char *host) {
+  for (size_t i = 0; i < MPX_MBEDTLS_RESUME_HOSTS; ++i)
+    if (!strcmp(ctx->resume[i].host, host))
+      return &ctx->resume[i];
+  return NULL;
+}
+
+static void forget_resume(MpxMbedTlsResume *r) {
+  if (r->host[0] != '\0')
+    mbedtls_ssl_session_free(&r->session);
+  memset(r, 0, sizeof(*r));
+}
+
+/* Keeps the session of a host whose certificate has been checked, under that
+ * host's name only: picking it up again does not check the name. */
+static void save_resume(MpxMbedTlsContext *ctx, const char *host,
+                        const mbedtls_ssl_context *ssl) {
+  const size_t len = strlen(host);
+  if (strcmp(mbedtls_ssl_get_version(ssl), "TLSv1.2") != 0 ||
+      len == 0 || len >= sizeof(ctx->resume[0].host))
+    return;
+  MpxMbedTlsResume *r = find_resume(ctx, host);
+  if (r == NULL) {
+    r = &ctx->resume[0]; /* An unused one, or the one unused for longest. */
+    for (size_t i = 1; i < MPX_MBEDTLS_RESUME_HOSTS; ++i)
+      if (ctx->resume[i].used < r->used)
+        r = &ctx->resume[i];
+  }
+  forget_resume(r);
+  mbedtls_ssl_session_init(&r->session);
+  if (mbedtls_ssl_get_session(ssl, &r->session) != 0) {
+    mbedtls_ssl_session_free(&r->session);
+    return;
+  }
+  memcpy(r->host, host, len + 1);
+  r->used = ++ctx->handshakes;
+}
+
 static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
                              uint32_t ms, void **out) {
   MpxMbedTlsContext *ctx = v;
@@ -98,20 +137,29 @@ static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
   s->deadline = mpx_sock_now_ms() + ms;
   s->fd = fd;
   s->transport = MPX_OK;
+  MpxMbedTlsResume *saved = find_resume(ctx, host);
   mbedtls_ssl_init(&s->ssl);
   int rc = mbedtls_ssl_setup(&s->ssl, &ctx->config);
   if (!rc)
     rc = mbedtls_ssl_set_hostname(&s->ssl, host);
   if (!rc) {
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
+    /* The server may still ask for a full handshake. */
+    if (saved != NULL && mbedtls_ssl_set_session(&s->ssl, &saved->session) != 0)
+      rc = MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+  }
+  if (!rc) {
     do {
       rc = mbedtls_ssl_handshake(&s->ssl);
     } while (retry(rc));
   }
   if (rc || mbedtls_ssl_get_verify_result(&s->ssl) != 0) {
     mbedtls_ssl_free(&s->ssl);
+    if (saved != NULL)
+      forget_resume(saved);
     return tls_error(s, rc);
   }
+  save_resume(ctx, host, &s->ssl);
   s->active = true;
   *out = s;
   return MPX_OK;
@@ -168,6 +216,8 @@ void mpx_tls_mbedtls_free(MpxMbedTlsContext *ctx) {
   for (size_t i = 0; i < 2; ++i)
     if (ctx->sessions[i].active)
       tls_close(ctx, &ctx->sessions[i]);
+  for (size_t i = 0; i < MPX_MBEDTLS_RESUME_HOSTS; ++i)
+    forget_resume(&ctx->resume[i]);
   mbedtls_ssl_config_free(&ctx->config);
   mbedtls_x509_crt_free(&ctx->ca);
 #ifdef MPX_TLS_GX_DRBG

@@ -336,18 +336,24 @@ static MpxStatus wait_once(Socket fd, bool writing, uint32_t ms) {
 /* Zero deadline is an immediate readiness probe for ws_poll. */
 static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
   enum { IDLE_MS = 16 };
+  static uint64_t idled_ms;
   if (!deadline)
     return wait_once(fd, writing, 0);
   for (;;) {
     uint64_t now = mpx_sock_now_ms();
+    /* Data that keeps coming leaves nothing to wait for, but a slow CPU needs a
+     * while to take it in, and the interface must not stand still. */
+    if (idle_hook && now - idled_ms >= IDLE_MS) {
+      idled_ms = now;
+      if (idle_hook(idle_ctx) != MPX_OK)
+        return MPX_ERR_CANCELLED;
+      now = mpx_sock_now_ms();
+    }
     if (now >= deadline)
       return MPX_ERR_TIMEOUT;
     uint32_t ms = (uint32_t)(deadline - now);
     MpxStatus st =
         wait_once(fd, writing, idle_hook && ms > IDLE_MS ? IDLE_MS : ms);
-    if (st == MPX_ERR_INCOMPLETE && idle_hook)
-      st = idle_hook(idle_ctx) == MPX_OK ? MPX_ERR_INCOMPLETE
-                                         : MPX_ERR_CANCELLED;
     if (st != MPX_ERR_INCOMPLETE)
       return st;
   }
