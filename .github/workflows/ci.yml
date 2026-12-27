@@ -154,16 +154,6 @@ jobs:
       - name: Run host-sim 480i/1080p visual oracle and 2-client HTTPS/WSS sync tests
         run: make -C apps/consoles/host-sim run test
 
-      - name: Build GameCube (multiplex.dol) and Wii (boot.dol) via devkitPPC
-        run: |
-          docker build -f apps/consoles/gx-common/Containerfile -t multiplex-devkitppc:latest apps/consoles/gx-common
-          docker run --rm -v "$PWD:/workspace" -w /workspace multiplex-devkitppc:latest sh -eu -c '
-            make -C apps/consoles/gamecube
-            make -C apps/consoles/wii
-          '
-          test -s apps/consoles/gamecube/build/multiplex.dol
-          test -s apps/consoles/wii/build/boot.dol
-
   consoles_sdk:
     name: Console SDK (${{ matrix.console }})
     runs-on: ubuntu-24.04
@@ -207,6 +197,76 @@ jobs:
           docker run --rm -v "$PWD:/workspace" -w /workspace sdk \
             make -j4 -C "apps/consoles/${{ matrix.console }}"
           test -s "apps/consoles/${{ matrix.console }}/${{ matrix.output }}"
+
+  # The consoles whose emulators need no firmware: each one signs in, plays a
+  # title and a channel, joins a room and starts again (apps/consoles/smoke).
+  consoles_smoke:
+    name: Console smoke (${{ matrix.console }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        console: [dreamcast, gamecube-wii]
+    env:
+      PODMAN: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Look for console, core or emulator changes
+        id: changes
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml \
+              apps/consoles packages/mpx-core packages/tokens/generated \
+              packages/emulate; then
+            echo "Nothing here affects a console."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.changes.outputs.build
+        with:
+          bun-version: 1.4.4
+
+      - name: Prepare the SDK and emulator images
+        if: steps.changes.outputs.build
+        run: |
+          bun install --frozen-lockfile
+          # smoke.sh has the emulated consoles dial this address.
+          sudo ip addr add 192.0.2.2/32 dev lo
+          cd apps/consoles
+          if [ "${{ matrix.console }}" = dreamcast ]; then
+            docker build -t multiplex-kos -f dreamcast/Containerfile dreamcast
+          else
+            docker build -t multiplex-devkitppc -f gx-common/Containerfile gx-common &
+            sdk=$!
+            docker build -t multiplex-dolphin -f gx-common/dolphin.Containerfile gx-common
+            wait "$sdk"
+          fi
+
+      - name: Build and play through it
+        if: steps.changes.outputs.build
+        run: |
+          if [ "${{ matrix.console }}" = dreamcast ]; then
+            sh apps/consoles/dreamcast/scripts/smoke-flycast-headless.sh
+          else
+            sh apps/consoles/gx-common/smoke-dolphin.sh gamecube
+            sh apps/consoles/gx-common/smoke-dolphin.sh wii
+          fi
+
+      - name: Keep the pictures and logs
+        if: always() && steps.changes.outputs.build
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-smoke-${{ matrix.console }}
+          path: |
+            apps/consoles/*/build/smoke/*.png
+            apps/consoles/*/build/smoke/*.log
+          if-no-files-found: ignore
 
   android:
     name: Android (Kotlin & APK)
