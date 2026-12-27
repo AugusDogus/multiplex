@@ -25,6 +25,7 @@ const programTones = [
 ] as const;
 
 const minuteMs = 60_000;
+const guideAgeMs = 5 * minuteMs;
 const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const percent = (fraction: number) => `${fraction * 100}%`;
@@ -56,21 +57,28 @@ export function TvGuide(props: {
   const { startMs } = Guide.window(now);
   const [listings, setListings] = useState<Listings>({ kind: "Loading" });
   const [attempt, setAttempt] = useState(0);
+  /** Plex corrects its listings as it goes, so an open guide reads them again now and then. */
+  const reread = Math.floor((now - startMs) / guideAgeMs);
 
   useEffect(() => {
     let cancelled = false;
     void runResult(client.guide(server, channels, Guide.window(startMs))).then((result) => {
       if (cancelled) return;
-      setListings(
-        Result.isSuccess(result)
-          ? { kind: "Loaded", guides: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
-      );
+      setListings((current) => {
+        const known = current.kind === "Loaded" ? current.guides : [];
+        if (Result.isSuccess(result))
+          return {
+            kind: "Loaded",
+            guides: Guide.refreshed(known, result.success, Guide.window(startMs), Date.now()),
+          };
+        // What is on screen is still right; the next read may work.
+        return known.length > 0 ? current : { kind: "Failed", message: describe(result.failure) };
+      });
     });
     return () => {
       cancelled = true;
     };
-  }, [client, server, channels, startMs, attempt]);
+  }, [client, server, channels, startMs, attempt, reread]);
 
   return (
     <div className="flex flex-col gap-3">

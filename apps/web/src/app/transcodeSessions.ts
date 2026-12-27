@@ -1,22 +1,21 @@
 import type { TranscodeSession } from "../client/playback";
 import { onPageExit } from "./pageExit";
 
-/** Ends one PMS transcode session; `keepalive` when the page itself is going away. */
-export type StopTranscode = (
-  session: TranscodeSession,
-  options: { readonly keepalive: boolean },
-) => void;
+/** Ends one session; `keepalive` when the page itself is going away. */
+export type StopSession<T> = (session: T, options: { readonly keepalive: boolean }) => void;
+
+type Session = { readonly id: string };
 
 /**
- * The transcode session a player is streaming, so none outlives its use. A session is stopped
+ * The session a player is streaming, so none outlives its use: a transcode, or a tuned channel. A session is stopped
  * when it is detached (a re-plan replaced it, the player closed, the episode changed) or when the
  * page exits, and never twice.
  */
-export type TranscodeSessions = {
+export type TranscodeSessions<T extends Session = TranscodeSession> = {
   /** The player now streams `session`. */
-  readonly attach: (session: TranscodeSession) => void;
+  readonly attach: (session: T) => void;
   /** The player no longer streams `session`; it is stopped unless re-attached at once. */
-  readonly detach: (session: TranscodeSession) => void;
+  readonly detach: (session: T) => void;
   /** The page is hiding: stop the active session with a request that outlives the page. */
   readonly exit: () => void;
   /** The page came back from the back/forward cache: true when its session must be replaced. */
@@ -29,11 +28,11 @@ export const TranscodeSessions = {
    * of the same session does not stop the session the player is still loading. Sessions are
    * compared by ID; the media kind only picks the transcoder that stops them.
    */
-  make: (
-    stop: StopTranscode,
+  make: <T extends Session = TranscodeSession>(
+    stop: StopSession<T>,
     defer: (run: () => void) => void = queueMicrotask,
-  ): TranscodeSessions => {
-    let active: TranscodeSession | undefined;
+  ): TranscodeSessions<T> => {
+    let active: T | undefined;
     let exited: string | undefined;
     return {
       attach: (session) => {
@@ -56,9 +55,9 @@ export const TranscodeSessions = {
   },
 
   /** Wire `sessions` to page exit; `onRestore` re-plans when a restored page's session was stopped. */
-  onPageExit: (
+  onPageExit: <T extends Session>(
     target: Parameters<typeof onPageExit>[0],
-    sessions: TranscodeSessions,
+    sessions: TranscodeSessions<T>,
     onRestore: () => void,
   ) =>
     onPageExit(target, {

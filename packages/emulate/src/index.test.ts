@@ -14,7 +14,7 @@ afterEach(async () => {
 function request(path: string, token = "", method = "GET", data?: unknown) {
   return fetch(new URL(path, server.url), {
     method,
-    headers: { "X-Plex-Token": token },
+    headers: { "X-Plex-Token": token, "X-Plex-Client-Identifier": "test" },
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
   });
 }
@@ -1168,4 +1168,43 @@ test("tunes a channel by its guide key and streams the session through the trans
   expect((await request(`${key}/index.m3u8`, token)).status).toBe(404);
   const unknown = `${query}&X-Plex-Platform=linux`;
   expect((await request(`/video/:/transcode/universal/start.m3u8?${unknown}`)).status).toBe(400);
+});
+
+test("a tuned channel holds its tuner until it is reported stopped, in a window of its own", async () => {
+  const token = await approve();
+  const provider = "/tv.plex.providers.epg.xmltv:73";
+  const tune = async () => {
+    const reply = await (await request("/livetv/dvrs/1/channels/301/tune", token, "POST")).json();
+    return reply.MediaContainer.MediaSubscription[0].MediaGrabOperation[0].Metadata;
+  };
+  const listed = async (path: string) =>
+    (await (await request(path, token)).json()).MediaContainer.Metadata;
+  const session = await tune();
+  const [airing] = await listed(`${provider}/grid?type=1,4`);
+  expect(session.ratingKey).not.toBe(airing.ratingKey);
+  expect(session.Media[0].endsAt - session.Media[0].beginsAt).toBe(300);
+  expect(airing.Media[0].endsAt - airing.Media[0].beginsAt).toBe(1800);
+  // The same device gets the same session, not a second tuner.
+  expect((await tune()).key).toBe(session.key);
+  expect(await listed("/livetv/sessions")).toHaveLength(1);
+  const report = (state: string) =>
+    request(
+      `/:/timeline?ratingKey=${session.ratingKey}&key=${encodeURIComponent(session.key)}&state=${state}&time=1&duration=2`,
+      token,
+    );
+  expect((await report("playing")).status).toBe(200);
+  expect(await listed("/livetv/sessions")).toHaveLength(1);
+  await report("stopped");
+  expect(await listed("/livetv/sessions")).toHaveLength(0);
+});
+
+test("the grid's date is a day in UTC", async () => {
+  const token = await approve();
+  const on = async (offsetDays: number) => {
+    const date = new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+    const path = `/tv.plex.providers.epg.xmltv:73/grid?channelGridKey=301&date=${date}`;
+    return (await (await request(path, token)).json()).MediaContainer.size;
+  };
+  expect(await on(0)).toBe(1);
+  expect(await on(2)).toBe(0);
 });

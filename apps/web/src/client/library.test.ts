@@ -319,7 +319,7 @@ describe("live TV", () => {
 
   test("tunes to what the guide says is on air for the channel", async () => {
     const calls = stub(() => grid({ channelIdentifier: "301", onAir: true }));
-    const item = Result.getOrThrow(await run(Library.liveStream(ctx, server, channel)));
+    const { item } = Result.getOrThrow(await run(Library.liveStream(ctx, server, channel)));
     expect(calls[0]?.url.pathname).toBe("/tv.plex.providers.epg.xmltv:71/grid");
     expect(calls[0]?.url.searchParams.get("channelGridKey")).toBe("301");
     expect(item).toMatchObject({
@@ -681,7 +681,7 @@ describe("live TV guide fallbacks", () => {
         ? Response.json({ MediaContainer: {} })
         : onNow({ channelIdentifier: "301", onAir: true }),
     );
-    const item = Result.getOrThrow(await run(Library.liveStream(ctx, server, channel)));
+    const { item } = Result.getOrThrow(await run(Library.liveStream(ctx, server, channel)));
     expect(calls.map((c) => c.url.pathname)).toEqual([
       "/tv.plex.providers.epg.xmltv:71/grid",
       "/tv.plex.providers.epg.xmltv:71/hubs/onnow/all",
@@ -702,7 +702,7 @@ describe("live TV guide fallbacks", () => {
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
   });
 
-  test("a real PMS channel with DVR tuning metadata is tuned over POST; the emulator is not", async () => {
+  test("a channel with a tuner is tuned over POST, and its session keeps the name it was given", async () => {
     const tunable: Channel = { ...channel, tuning: { dvrKey: "7", channelIdentifier: "002" } };
     const tuned = {
       MediaContainer: {
@@ -712,6 +712,7 @@ describe("live TV guide fallbacks", () => {
               {
                 Metadata: {
                   key: "/livetv/sessions/abc",
+                  ratingKey: "99",
                   title: "News",
                   Media: [{ Part: [{ key: "/livetv/sessions/abc/1/index.m3u8" }] }],
                 },
@@ -728,20 +729,40 @@ describe("live TV guide fallbacks", () => {
           ? Response.json({ MediaContainer: {} })
           : onNow({ channelIdentifier: "301", onAir: true }),
     );
-    const item = Result.getOrThrow(await run(Library.liveStream(ctx, server, tunable)));
+    const { item, tuned: session } = Result.getOrThrow(
+      await run(Library.liveStream(ctx, server, tunable, { id: "mine" })),
+    );
     expect(calls.map((c) => [c.init?.method, c.url.pathname])).toEqual([
       ["POST", "/livetv/dvrs/7/channels/002/tune"],
     ]);
+    expect(new Headers(calls[0]?.init?.headers).get("X-Plex-Session-Identifier")).toBe("mine");
     expect(item).toMatchObject({
       type: "channel",
       key: "/livetv/sessions/abc",
       title: "Multiplex TV · News",
       Media: [{ Part: [{ key: "/livetv/sessions/abc/1/index.m3u8" }] }],
     });
-    const emulator = { ...ctx, endpoints: Endpoints.emulator("http://127.0.0.1:32401") };
-    const fromGuide = Result.getOrThrow(await run(Library.liveStream(emulator, server, tunable)));
-    expect(fromGuide.key).toBe("/livetv/301/news.m3u8");
-    expect(calls.filter((c) => c.url.pathname.endsWith("/tune"))).toHaveLength(1);
+    expect(session).toEqual({ id: "mine", key: "/livetv/sessions/abc", ratingKey: "99" });
+  });
+
+  test("a tune the server is not ready for is asked for once more", async () => {
+    const tunable: Channel = { ...channel, tuning: { dvrKey: "7", channelIdentifier: "002" } };
+    const calls = stub(() => new Response("", { status: 503 }));
+    const result = await run(Library.liveStream(ctx, server, tunable));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("an antenna without a guide still lists its channels", async () => {
+    stub((url) =>
+      Response.json({
+        MediaContainer: url.pathname.endsWith("/dvrs")
+          ? { Dvr: [{ key: "1", lineup: "l" }] }
+          : { Channel: [{ key: "5.1", title: "KQED" }] },
+      }),
+    );
+    const channels = Result.getOrThrow(await run(Library.channels(ctx, server)));
+    expect(channels.map((c) => [c.title, c.epgIdentifier])).toEqual([["KQED", undefined]]);
   });
 
   test("a tune that returns no stream says so", async () => {

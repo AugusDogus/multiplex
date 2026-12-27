@@ -92,6 +92,8 @@ export type PlanOptions = {
   readonly viewport: { readonly width: number; readonly height: number };
   readonly quality?: Quality;
   readonly tracks?: TrackDelivery;
+  /** The name a channel was tuned under. PMS streams it to no other. */
+  readonly tunedId?: string;
 };
 
 export type PlaybackIntent =
@@ -171,6 +173,7 @@ function transcodeUrl(
     readonly quality?: Quality;
     readonly tracks?: TrackDelivery;
     readonly audio: AudioDelivery;
+    readonly tunedId?: string;
   },
 ): { readonly url: string; readonly session: TranscodeSession } {
   const session: TranscodeSession = { id: crypto.randomUUID(), media };
@@ -183,7 +186,8 @@ function transcodeUrl(
   url.searchParams.set("directStream", "1");
   url.searchParams.set("offset", String(offsetSeconds));
   url.searchParams.set("waitForSegments", "1");
-  const { quality, tracks, audio } = options;
+  const { quality, tracks, audio, tunedId } = options;
+  if (tunedId !== undefined) url.searchParams.set("X-Plex-Session-Identifier", tunedId);
   if (media === "video") url.searchParams.set("directStreamAudio", audio === "Copy" ? "1" : "0");
   if (media === "video" && quality?.kind === "Capped") {
     url.searchParams.set("maxVideoBitrate", String(quality.maxVideoBitrateKbps));
@@ -356,6 +360,7 @@ export function planPlayback(
       const { url, session } = transcodeUrl(ctx, server, item, kind, 0, {
         quality,
         audio: "Convert",
+        ...(options.tunedId === undefined ? {} : { tunedId: options.tunedId }),
       });
       return {
         kind: "Hls",
