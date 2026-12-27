@@ -116,9 +116,9 @@ wait_log() {
 }
 
 # artwork <directory>: a JPEG in every size an SD console asks for: backdrops,
-# stills and posters. The server names any other size in emulate.log.
+# stills, posters and covers. The server names any other size in emulate.log.
 artwork() {
-  for size in 240x136 228x128 112x168; do
+  for size in 240x136 228x128 112x168 112x112 180x180; do
     $CONVERT -size "$size" plasma:tomato-steelblue -quality 85 \
       "$1/art-$size.jpg"
   done
@@ -233,6 +233,55 @@ journey_title() {
   press back
   press back
   screen 20 2 'the title page after Back'
+}
+
+# From Home, with nothing over it.
+journey_music() {
+  mark
+  press left
+  sleep 0.5
+  # Home, two libraries, Live TV, All Libraries.
+  for _ in 1 2 3 4; do press down; done
+  press accept
+  screen 20 10 'every library'
+  press right
+  press right
+  press accept
+  screen 20 5 'the music library'
+  sleep 1
+  press r
+  sleep 3
+  press accept
+  screen 20 2 'the artist'
+  sleep 2
+  press down
+  press accept
+  screen 20 11 'the album'
+  sleep 2
+  press down
+  # The second track, which lasts longer than what follows.
+  press down
+  mark
+  press accept
+  wait_log 30 'MPX_PLAY .*shown=0 .*heard=[1-9]' 'a song, with no picture'
+  sleep 1
+  shot album
+  press left
+  sleep 0.3
+  press accept
+  screen 20 1 'Home while the song plays'
+  mark
+  for _ in 1 2 3; do
+    press right
+    press down
+  done
+  wait_log 10 'MPX_PLAY .*heard=[1-9]' 'the song behind Home'
+  shot home-music
+  ! since_mark | grep -Eq 'MPX_PLAY .*(errors|dropped)=[1-9]' ||
+    fail 'the song was damaged'
+  # Back to the first title, which the next step plays in the song's place.
+  press back
+  sleep 1
 }
 
 journey_together() {

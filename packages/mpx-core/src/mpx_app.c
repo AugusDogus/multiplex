@@ -110,6 +110,7 @@ MpxQuality mpx_app_quality(const MpxApp *app) {
 
 static void start_player(MpxApp *app, uint64_t from_ms) {
   const MpxCatalogItem *item = &app->playing;
+  app->music_on = app->on_song = false; /* One thing plays at a time. */
   app->player_kind = item->kind;
   app->player_dur_ms = item->duration_ms;
   app->player_pos_ms = item->duration_ms > 0u && from_ms > item->duration_ms
@@ -166,6 +167,10 @@ void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms) {
 }
 
 void mpx_app_stop_player(MpxApp *app) {
+  if (app->music_on) {
+    mpx_music_stop(app);
+    return;
+  }
   app->player_failed = MPX_FAILURE_NONE;
   app->home_stale = true;
   app->home_refresh_ms = 0u;
@@ -191,6 +196,10 @@ void mpx_app_fail_player(MpxApp *app, MpxPlayerFailure why) {
     app->failed_ms = app->now_ms;
     mpx_app_say(app, "This console could not get the video ready. You are still "
                      "in the room, and it tries again by itself.");
+    return;
+  }
+  if (app->music_on) {
+    mpx_music_failed(app, why);
     return;
   }
   if (app->screen != MPX_SCREEN_PLAYER)
@@ -225,6 +234,10 @@ void mpx_app_retry_player(MpxApp *app) {
 }
 
 void mpx_app_finish_player(MpxApp *app) {
+  if (app->music_on) {
+    mpx_app_step_song(app, 1);
+    return;
+  }
   if ((app->play_one || app->stay) && !app->in_room) {
     mpx_app_stop_player(app);
     return;
@@ -285,6 +298,7 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
     return;
   const MpxCatalogItem picked = *item;
   mpx_nav_push(app);
+  app->music_on = app->on_song = false;
   app->in_room = true;
   app->room_away = app->room_linked = app->room_host = false;
   app->room_host_name[0] = '\0';
@@ -485,6 +499,14 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
 void mpx_app_drop_playlist(MpxApp *app, const char *key) {
   char wanted[MPX_APP_KEY_MAX];
   mpx_copy_text(wanted, sizeof(wanted), key);
+  if (app->screen == MPX_SCREEN_ALBUM &&
+      !strcmp(app->item.rating_key, wanted)) {
+    /* Its own page has nothing to show any more. */
+    app->grid.list.path[0] = '\0';
+    if (!mpx_nav_back(app))
+      (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+    return;
+  }
   MpxList *list = &app->grid.list;
   for (uint32_t i = 0u; i < list->total; ++i) {
     const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
@@ -584,7 +606,7 @@ static void follow_focus(MpxApp *app) {
     art = program != NULL ? program->art : "";
   } else {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
-    if (app->screen == MPX_SCREEN_DETAIL)
+    if (app->screen == MPX_SCREEN_DETAIL || app->screen == MPX_SCREEN_ALBUM)
       art = app->item.art;
     else if (item != NULL)
       art = item->art;
@@ -630,12 +652,39 @@ static Page page_of(MpxScreen screen) {
     return (Page){mpx_page_room_tick, mpx_page_room_render};
   case MPX_SCREEN_PLAYER:
     return (Page){NULL, mpx_page_player_render};
+  case MPX_SCREEN_ALBUM:
+    return (Page){mpx_page_album_tick, mpx_page_album_render};
+  case MPX_SCREEN_MUSIC:
+    return (Page){mpx_page_music_tick, mpx_page_music_render};
   case MPX_SCREEN_PIN_AUTH:
     return (Page){mpx_page_pin_tick, mpx_page_pin_render};
   case MPX_SCREEN_HOME:
   default:
     return (Page){mpx_page_home_tick, mpx_page_home_render};
   }
+}
+
+/* Changes with anything Down can move on a page. */
+static uint32_t place_of(const MpxApp *app) {
+  const uint32_t parts[] = {(uint32_t)app->screen, app->row,  app->home_row,
+                            app->col,              app->tab,  app->key_index,
+                            app->grid.list.focus,  app->guide.focus,
+                            app->guide.cursor_s,   app->panel_depth};
+  uint32_t hash = 2166136261u;
+  for (size_t i = 0u; i < sizeof(parts) / sizeof(parts[0]); ++i)
+    hash = (hash ^ parts[i]) * 16777619u;
+  return hash;
+}
+
+/* The bar, which Down leads to from the end of any page. */
+static uint32_t tick_song(MpxApp *app, uint32_t pressed) {
+  if (!app->on_song || pressed == 0u)
+    return pressed;
+  if ((pressed & MPX_BTN_ACCEPT) != 0u)
+    mpx_music_open(app);
+  else if ((pressed & (MPX_BTN_UP | MPX_BTN_BACK)) != 0u)
+    app->on_song = false;
+  return 0u;
 }
 
 MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
@@ -665,6 +714,11 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
       app->request.kind = MPX_REQUEST_NONE;
     pressed = 0u;
   }
+  mpx_music_tick(app);
+  if (mpx_music_has_button(app) && (pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
+    mpx_app_pause_song(app);
+    pressed &= ~(uint32_t)MPX_BTN_PLAY_PAUSE;
+  }
   if (app->panel_depth > 0u) {
     mpx_panel_tick(app, pressed);
     pressed = 0u;
@@ -675,10 +729,15 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   if (app->screen == MPX_SCREEN_ROOM &&
       app->now_ms - app->failed_ms >= LOBBY_RETRY_MS)
     app->player_failed = MPX_FAILURE_NONE;
+  pressed = tick_song(app, pressed);
+  const uint32_t place = place_of(app);
   if (app->screen == MPX_SCREEN_PLAYER)
     mpx_page_player_tick(app, pressed, delta_ms);
   else if (pressed != 0u || app->screen == MPX_SCREEN_SEARCH)
     page_of(app->screen).tick(app, pressed);
+  if ((pressed & MPX_BTN_DOWN) != 0u && !app->repeating &&
+      mpx_music_barred(app) && place == place_of(app))
+    app->on_song = true;
   if (app->screen != MPX_SCREEN_PLAYER && app->screen != MPX_SCREEN_PIN_AUTH)
     follow_focus(app);
   return MPX_OK;
@@ -691,6 +750,7 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
   app->want_count = 0u;
   MpxUi ui = mpx_ui_begin(app, list);
   page_of(app->screen).render(&ui);
+  mpx_ui_song(&ui);
   mpx_ui_message(&ui);
   mpx_ui_menu(&ui);
   mpx_ui_panel(&ui);
@@ -708,7 +768,7 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
   app->perf.mem_used_bytes = sizeof(MpxApp) + sizeof(MpxDrawList);
   app->perf.drift_ms = app->last_drift_ms;
   const MpxCatalogItem *item = mpx_app_focused_item(app);
-  app->perf.active_media_kind = app->screen == MPX_SCREEN_PLAYER
+  app->perf.active_media_kind = mpx_app_playing(app)
                                     ? app->player_kind
                                 : item != NULL ? item->kind
                                                : MPX_MEDIA_MOVIE;
@@ -852,7 +912,7 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   mpx_copy_text(device, sizeof(device), app->sync.local_device_id);
   app->screen = app->prev_screen = MPX_SCREEN_HOME;
   app->stack_depth = app->panel_depth = 0u;
-  app->menu_open = app->in_room = false;
+  app->menu_open = app->in_room = app->music_on = app->on_song = false;
   app->request.kind = MPX_REQUEST_NONE;
   app->authenticated = app->is_demo_mode = true;
   mpx_copy_text(app->pin_code, sizeof(app->pin_code), "K7M4");

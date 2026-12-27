@@ -2606,6 +2606,86 @@ static void run_filter_tests(void) {
   printf("  [PASS] Filters of a library, their values with and without pages\n");
 }
 
+static MpxStatus music_http(void *ctx, const char *method, const char *url,
+                            const char *headers, const uint8_t *body,
+                            size_t body_len, uint8_t *out, size_t cap,
+                            MpxHttpResponse *resp) {
+  (void)ctx, (void)method, (void)headers, (void)body, (void)body_len;
+  static const char track[] =
+      "{\"ratingKey\":\"403\",\"type\":\"track\",\"title\":\"Third\","
+      "\"index\":7,\"parentIndex\":2,\"duration\":185000,\"viewOffset\":90000,\"viewCount\":3,"
+      "\"parentRatingKey\":\"402\",\"parentTitle\":\"Signals\","
+      "\"grandparentRatingKey\":\"401\",\"grandparentTitle\":\"Band\","
+      "\"parentThumb\":\"/cover\"}";
+  static const char album[] =
+      "{\"ratingKey\":\"402\",\"type\":\"album\",\"title\":\"Signals\","
+      "\"parentRatingKey\":\"401\",\"parentTitle\":\"Band\",\"year\":2024,"
+      "\"leafCount\":12,\"thumb\":\"/cover\"}";
+  int n;
+  if (strstr(url, "/hubs/search?"))
+    n = snprintf((char *)out, cap,
+                 "{\"MediaContainer\":{\"Hub\":["
+                 "{\"type\":\"track\",\"Metadata\":[%s]},"
+                 "{\"type\":\"movie\",\"Metadata\":[{\"ratingKey\":\"1\","
+                 "\"type\":\"movie\",\"title\":\"Film\"}]},"
+                 "{\"type\":\"album\",\"Metadata\":[%s]}]}}",
+                 track, album);
+  else
+    n = snprintf((char *)out, cap,
+                 "{\"MediaContainer\":{\"totalSize\":3,\"Metadata\":[%s,%s,"
+                 "{\"ratingKey\":\"9\",\"type\":\"playlist\","
+                 "\"playlistType\":\"audio\",\"title\":\"Drive\"}]}}",
+                 track, album);
+  *resp = (MpxHttpResponse){.status_code = 200, .body_len = (size_t)n};
+  return MPX_OK;
+}
+
+static void run_music_tests(void) {
+  static MpxApp app;
+  MpxNetHal net = {.http_request = music_http};
+  MpxPlexClient client;
+  uint8_t io[4096];
+  MpxCatalogItem rows[3];
+  size_t count = 0u;
+  uint32_t total = 0u;
+  EXPECT(mpx_plex_init(&client, net, (MpxStorageHal){0}, "https://pms.test:32400",
+                       "music", io, sizeof(io)) == MPX_OK,
+         "music setup");
+  strcpy(client.token, "test-token");
+  EXPECT(mpx_plex_fetch_rows(&client, MPX_SOURCE_SERVER, "/x", MPX_ITEM_UNKNOWN,
+                             0u, 3u, rows, 3u, &count, &total) == MPX_OK &&
+             count == 3u,
+         "%zu rows", count);
+  const MpxCatalogItem *song = &rows[0], *album = &rows[1];
+  EXPECT(song->type == MPX_ITEM_TRACK && song->kind == MPX_MEDIA_MUSIC &&
+             song->episode == 7u && !song->watched &&
+             !strcmp(song->show_title, "Band") &&
+             !strcmp(song->subtitle, "Signals") &&
+             !strcmp(song->metadata, "Band \xC2\xB7 Signals \xC2\xB7 3:05") &&
+             !strcmp(song->parent_key, "402") && !strcmp(song->show_key, "401") &&
+             !strcmp(song->thumb, "/cover"),
+         "a track: '%s' on '%s', '%s'", song->title, song->subtitle,
+         song->metadata);
+  EXPECT(album->type == MPX_ITEM_ALBUM &&
+             !strcmp(album->metadata,
+                     "Band \xC2\xB7 2024 \xC2\xB7 12 tracks") &&
+             !strcmp(album->subtitle, "Band") && !strcmp(album->show_key, "401"),
+         "an album: '%s'", album->metadata);
+  EXPECT(rows[2].type == MPX_ITEM_PLAYLIST && rows[2].kind == MPX_MEDIA_MUSIC,
+         "a playlist of songs is known by what it holds");
+  EXPECT(song->view_offset_ms == 0u && song->progress_pct == 0u,
+         "a short song starts from the beginning");
+  strcpy(app.query, "s");
+  EXPECT(mpx_plex_search(&client, &app) == MPX_OK && app.shelf_count == 2u &&
+             !strcmp(app.shelves[1].list.heading, "Music") &&
+             app.shelves[1].list.total == 2u &&
+             app.shelves[1].items[0].type == MPX_ITEM_ALBUM &&
+             app.shelves[1].items[1].type == MPX_ITEM_TRACK &&
+             app.shelves[1].items[1].slot == 2u,
+         "a search has one row of music, albums before tracks");
+  printf("  [PASS] Tracks, albums, playlists of songs and music in a search\n");
+}
+
 static void run_artwork_pool_tests(void) {
   static uint8_t pool[2 * 1024 * 1024], rgba[320 * 180 * 4];
   MpxFbRenderer renderer;
@@ -2861,6 +2941,7 @@ int main(int argc, char **argv) {
   run_jpeg_tests();
   run_png_tests();
   run_filter_tests();
+  run_music_tests();
   run_media_info_tests();
   run_sidebar_tests();
   run_artwork_tests();

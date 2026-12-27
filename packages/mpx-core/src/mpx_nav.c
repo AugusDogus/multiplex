@@ -53,6 +53,9 @@ bool mpx_nav_has_options(const MpxCatalogItem *item) {
   case MPX_ITEM_SHOW:
   case MPX_ITEM_SEASON:
   case MPX_ITEM_EPISODE:
+  case MPX_ITEM_ARTIST:
+  case MPX_ITEM_ALBUM:
+  case MPX_ITEM_TRACK:
   case MPX_ITEM_PLAYLIST:
     return true;
   default:
@@ -76,7 +79,16 @@ void mpx_list_drop(MpxList *list, MpxCatalogItem *items, uint32_t index) {
     list->focus = list->total - 1u;
 }
 
+unsigned mpx_item_type_number(MpxItemType type) {
+  return type == MPX_ITEM_SHOW     ? 2u
+         : type == MPX_ITEM_ARTIST ? 8u
+         : type == MPX_ITEM_ALBUM  ? 9u
+                                   : 1u;
+}
+
 int mpx_nav_grid_columns(const MpxApp *app) {
+  if (app->grid.list.shape == MPX_SHAPE_ROW)
+    return 1;
   if (app->grid.list.shape == MPX_SHAPE_CARD)
     return app->tier != MPX_TIER_4 && app->grid.list.assume == MPX_ITEM_CATEGORY
                ? 4
@@ -118,7 +130,7 @@ void mpx_app_grid_window(const MpxApp *app, uint32_t *from, uint32_t *count) {
   uint32_t columns = (uint32_t)mpx_nav_grid_columns(app);
   uint32_t row = (uint32_t)app->grid.list.scroll_to;
   *from = row * columns;
-  *count = 4u * columns;
+  *count = app->grid.list.shape == MPX_SHAPE_ROW ? 16u : 4u * columns;
   if (*count > (uint32_t)(MPX_APP_GRID_ITEMS - MPX_APP_GRID_PAGE))
     *count = MPX_APP_GRID_ITEMS - MPX_APP_GRID_PAGE;
 }
@@ -186,6 +198,14 @@ static const char *const sort_queries[][2] = {
     {"year:desc", "year"},
     {"rating:desc", "rating"}};
 
+/* Covers are square, and posters are not. */
+static MpxTileShape shape_of(MpxItemType type) {
+  return type == MPX_ITEM_ARTIST || type == MPX_ITEM_ALBUM ||
+                 type == MPX_ITEM_TRACK
+             ? MPX_SHAPE_ALBUM
+             : MPX_SHAPE_POSTER;
+}
+
 static void grid_open(MpxApp *app, const char *path, const char *heading,
                       MpxTileShape shape, MpxItemType assume) {
   MpxGrid *grid = &app->grid;
@@ -221,16 +241,20 @@ static void add_filters(const MpxApp *app, char *path, size_t cap) {
 /* What every server can do, until this one says what else it can. */
 static void plain_filters(MpxApp *app) {
   const bool show = app->libraries[app->library].type == MPX_ITEM_SHOW;
+  app->filter_count = 0u;
+  app->filters_load = MPX_LOAD_WANTED;
+  if (app->libraries[app->library].type == MPX_ITEM_ARTIST)
+    return; /* Nobody marks music as watched. */
   app->filters[0] = (MpxFilter){.title = "Unwatched", .flag = true};
   mpx_copy_text(app->filters[0].name, sizeof(app->filters[0].name),
                 show ? "unwatchedLeaves" : "unwatched");
   app->filter_count = 1u;
-  app->filters_load = MPX_LOAD_WANTED;
 }
 
 void mpx_nav_reload_grid(MpxApp *app) {
   const MpxLibrary *lib = &app->libraries[app->library];
-  const unsigned type = lib->type == MPX_ITEM_SHOW ? 2u : 1u;
+  const unsigned type = mpx_item_type_number(lib->type);
+  const MpxTileShape shape = shape_of(lib->type);
   char path[224];
   app->letters_load = MPX_LOAD_IDLE;
   app->letter_count = 0u;
@@ -242,18 +266,18 @@ void mpx_nav_reload_grid(MpxApp *app) {
                                        sizeof(sort_queries[0]))]
                          [app->sort_back]);
     add_filters(app, path, sizeof(path));
-    grid_open(app, path, lib->title, MPX_SHAPE_POSTER, lib->type);
+    grid_open(app, path, lib->title, shape, lib->type);
     if (app->sort == 0u && !app->sort_back && !mpx_app_filtered(app))
       app->letters_load = MPX_LOAD_WANTED;
     break;
   case MPX_TAB_COLLECTIONS:
     snprintf(path, sizeof(path), "/library/sections/%s/collections", lib->key);
-    grid_open(app, path, lib->title, MPX_SHAPE_POSTER, MPX_ITEM_COLLECTION);
+    grid_open(app, path, lib->title, shape, MPX_ITEM_COLLECTION);
     break;
   case MPX_TAB_PLAYLISTS:
-    snprintf(path, sizeof(path), "/playlists?sectionID=%s&playlistType=video",
-             lib->key);
-    grid_open(app, path, lib->title, MPX_SHAPE_POSTER, MPX_ITEM_PLAYLIST);
+    snprintf(path, sizeof(path), "/playlists?sectionID=%s&playlistType=%s",
+             lib->key, lib->type == MPX_ITEM_ARTIST ? "audio" : "video");
+    grid_open(app, path, lib->title, shape, MPX_ITEM_PLAYLIST);
     break;
   case MPX_TAB_CATEGORIES:
     snprintf(path, sizeof(path), "/library/sections/%s/categories", lib->key);
@@ -295,7 +319,23 @@ static void enter(MpxApp *app) {
           shelf_init(app, 0u, MPX_SHAPE_POSTER, "Seasons", path);
       seasons->list.assume = MPX_ITEM_SEASON;
       app->shelf_count = 1u;
+    } else if (app->item.type == MPX_ITEM_ARTIST) {
+      snprintf(path, sizeof(path), "/library/metadata/%s/children",
+               app->item.rating_key);
+      shelf_init(app, 0u, MPX_SHAPE_ALBUM, "Albums", path)->list.assume =
+          MPX_ITEM_ALBUM;
+      app->shelf_count = 1u;
     }
+    break;
+  case MPX_SCREEN_ALBUM:
+    memset(&app->detail, 0, sizeof(app->detail));
+    if (app->item.type == MPX_ITEM_ALBUM)
+      app->detail.load = MPX_LOAD_WANTED;
+    snprintf(path, sizeof(path),
+             app->item.type == MPX_ITEM_ALBUM ? "/library/metadata/%s/children"
+                                              : "/playlists/%s/items",
+             app->item.rating_key);
+    grid_open(app, path, app->item.title, MPX_SHAPE_ROW, MPX_ITEM_TRACK);
     break;
   case MPX_SCREEN_SEASON:
     memset(&app->detail, 0, sizeof(app->detail));
@@ -342,6 +382,8 @@ static MpxList *focused_list(MpxApp *app) {
   case MPX_SCREEN_LIST:
   case MPX_SCREEN_LIBRARIES:
     return &app->grid.list;
+  case MPX_SCREEN_ALBUM:
+    return app->row >= 1u ? &app->grid.list : NULL;
   case MPX_SCREEN_DETAIL:
     return app->row >= 1u && app->row <= app->shelf_count
                ? &app->shelves[app->row - 1u].list
@@ -360,11 +402,12 @@ static MpxList *focused_list(MpxApp *app) {
 const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
   if (app == NULL)
     return NULL;
-  if (app->screen == MPX_SCREEN_PLAYER || app->screen == MPX_SCREEN_ROOM)
+  if (app->screen == MPX_SCREEN_PLAYER || app->screen == MPX_SCREEN_ROOM ||
+      app->screen == MPX_SCREEN_MUSIC)
     return app->playing.rating_key[0] != '\0' || app->is_demo_mode
                ? &app->playing
                : NULL;
-  if (app->screen == MPX_SCREEN_DETAIL)
+  if (app->screen == MPX_SCREEN_DETAIL || app->screen == MPX_SCREEN_ALBUM)
     return &app->item;
   if (app->screen == MPX_SCREEN_HOME) {
     if (app->home_row >= app->home_count)
@@ -429,6 +472,7 @@ static bool intact(const MpxApp *app, const MpxPageRef *ref) {
            app->shelves[0].list.assume == MPX_ITEM_EPISODE &&
            !strcmp(app->item.rating_key, ref->item.rating_key);
   case MPX_SCREEN_LIST:
+  case MPX_SCREEN_ALBUM:
     return !strcmp(app->grid.list.path, ref->list_path);
   case MPX_SCREEN_LIBRARY:
     return app->library == ref->library && app->tab == ref->tab &&
@@ -449,10 +493,14 @@ bool mpx_nav_back(MpxApp *app) {
   if (app->stack_depth == 0u)
     return false;
   MpxPageRef ref = app->stack[--app->stack_depth];
+  /* What played there is over. */
+  if (ref.screen == MPX_SCREEN_MUSIC && !app->music_on)
+    return mpx_nav_back(app);
   /* The data belongs to the page being left, so only pages that never touch it
    * (the player and the lobby) can hand it back unchanged. */
   bool keep = (app->screen == MPX_SCREEN_PLAYER ||
                app->screen == MPX_SCREEN_ROOM ||
+               app->screen == MPX_SCREEN_MUSIC ||
                ref.screen == MPX_SCREEN_HOME ||
                ref.screen == MPX_SCREEN_LIBRARY ||
                ref.screen == MPX_SCREEN_LIST) &&
@@ -482,6 +530,10 @@ bool mpx_nav_back(MpxApp *app) {
     return true;
   list->focus = ref.col;
   if (list == &app->grid.list) {
+    if (list->shape == MPX_SHAPE_ROW) {
+      mpx_page_grid_focus(app, ref.col);
+      return true;
+    }
     int32_t row = (int32_t)ref.col / mpx_nav_grid_columns(app);
     list->scroll_from = list->scroll_to = row > 0 ? row - 1 : 0;
   } else {
@@ -523,7 +575,7 @@ void mpx_nav_open_list(MpxApp *app, const char *path, const char *heading,
   app->row = app->col = 0u;
   app->letters_load = MPX_LOAD_IDLE;
   app->letter_count = 0u;
-  grid_open(app, keep_path, keep_heading, MPX_SHAPE_POSTER, type);
+  grid_open(app, keep_path, keep_heading, shape_of(type), type);
 }
 
 static void open_libraries(MpxApp *app) {
@@ -551,6 +603,8 @@ MpxStatus mpx_app_set_screen(MpxApp *app, MpxScreen screen) {
   if (app->in_room && screen != MPX_SCREEN_ROOM && screen != MPX_SCREEN_PLAYER)
     mpx_app_leave_room(app);
   app->stack_depth = 0u;
+  if (screen == MPX_SCREEN_PIN_AUTH)
+    mpx_music_stop(app);
   if (screen == MPX_SCREEN_LIBRARIES)
     open_libraries(app);
   else
@@ -581,6 +635,21 @@ static bool plays(const MpxCatalogItem *item) {
   return item->type == MPX_ITEM_MOVIE || item->type == MPX_ITEM_EPISODE;
 }
 
+/* The list a page has its focus in, with the songs there around this one. */
+static void play_here(MpxApp *app) {
+  const MpxList *list = focused_list(app);
+  if (list == NULL)
+    return;
+  if (list == &app->grid.list) {
+    mpx_app_play_songs(app, list, app->grid.items, list->focus);
+    return;
+  }
+  const MpxShelf *shelf = app->screen == MPX_SCREEN_HOME
+                              ? &app->home[app->home_row]
+                              : &app->shelves[app->row - 1u];
+  mpx_app_play_songs(app, list, shelf->items, list->focus);
+}
+
 void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
   if (app == NULL || item == NULL)
     return;
@@ -592,7 +661,9 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
       mpx_app_open_room(app, &picked, &app->rooms[picked.episode]);
     return;
   case MPX_ITEM_UNKNOWN:
+    return;
   case MPX_ITEM_TRACK:
+    play_here(app);
     return;
   case MPX_ITEM_PERSON:
     /* Everything here with them in it. */
@@ -619,7 +690,7 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     mpx_nav_push(app);
     snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&genre=%s",
              app->libraries[app->library].key,
-             app->libraries[app->library].type == MPX_ITEM_SHOW ? 2u : 1u,
+             mpx_item_type_number(app->libraries[app->library].type),
              picked.rating_key);
     mpx_nav_open_list(app, path, picked.title,
                       app->libraries[app->library].type);
@@ -628,9 +699,13 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     mpx_nav_push(app);
     snprintf(path, sizeof(path), "/library/collections/%s/children",
              picked.rating_key);
-    mpx_nav_open_list(app, path, picked.title, MPX_ITEM_MOVIE);
+    mpx_nav_open_list(app, path, picked.title,
+                      picked.kind == MPX_MEDIA_MUSIC ? MPX_ITEM_ALBUM
+                                                     : MPX_ITEM_MOVIE);
     return;
   case MPX_ITEM_PLAYLIST:
+    if (picked.kind == MPX_MEDIA_MUSIC)
+      break;
     mpx_nav_push(app);
     snprintf(path, sizeof(path), "/playlists/%s/items", picked.rating_key);
     mpx_nav_open_list(app, path, picked.title, MPX_ITEM_MOVIE);
@@ -639,6 +714,8 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
   case MPX_ITEM_SHOW:
   case MPX_ITEM_SEASON:
   case MPX_ITEM_EPISODE:
+  case MPX_ITEM_ARTIST:
+  case MPX_ITEM_ALBUM:
     break;
   }
   if (app->screen == MPX_SCREEN_HOME && app->home_row < app->home_count &&
@@ -657,7 +734,10 @@ void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item) {
   mpx_nav_push(app);
   app->item = picked;
   mpx_nav_go(app, picked.type == MPX_ITEM_SEASON ? MPX_SCREEN_SEASON
-                                                 : MPX_SCREEN_DETAIL);
+                  : picked.type == MPX_ITEM_ALBUM ||
+                          picked.type == MPX_ITEM_PLAYLIST
+                      ? MPX_SCREEN_ALBUM
+                      : MPX_SCREEN_DETAIL);
 }
 
 size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
@@ -666,6 +746,12 @@ size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
   if (item == NULL || item->type == MPX_ITEM_UNKNOWN)
     return 0u;
   out[n++] = MPX_ACTION_PLAY;
+  if (item->kind == MPX_MEDIA_MUSIC) {
+    /* An artist without a biography has nothing more to offer. */
+    if (item->summary[0] != '\0' || item->type != MPX_ITEM_ARTIST)
+      out[n++] = MPX_ACTION_MORE;
+    return n;
+  }
   out[n++] = MPX_ACTION_ROOM;
   if (!app->is_demo_mode)
     out[n++] = MPX_ACTION_WATCHED;
@@ -701,6 +787,14 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
   switch (action) {
   case MPX_ACTION_PLAY:
   case MPX_ACTION_ROOM:
+    if (item->type == MPX_ITEM_TRACK) {
+      play_here(app);
+      return;
+    }
+    if (item->kind == MPX_MEDIA_MUSIC) {
+      mpx_music_play(app, item);
+      return;
+    }
     if (plays(item)) {
       if (action == MPX_ACTION_PLAY)
         mpx_app_play(app, item, UINT32_MAX);
@@ -747,7 +841,9 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
     if (!pinned || app->libraries[i].pinned)
       rows[n++] = (MpxMenuRow){MPX_MENU_LIBRARY, (uint16_t)i,
                                app->libraries[i].title,
-                               app->libraries[i].type == MPX_ITEM_SHOW
+                               app->libraries[i].type == MPX_ITEM_ARTIST
+                                   ? MPX_ICON_MUSIC
+                               : app->libraries[i].type == MPX_ITEM_SHOW
                                    ? MPX_ICON_SCREEN
                                    : MPX_ICON_FILM};
   if (app->has_live_tv)
@@ -755,6 +851,8 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
   /* With nothing pinned every library is already listed. */
   if (pinned && unpinned)
     rows[n++] = (MpxMenuRow){MPX_MENU_ALL, 0u, "All Libraries", MPX_ICON_GRID};
+  if (app->music_on)
+    rows[n++] = (MpxMenuRow){MPX_MENU_SONG, 0u, "Now Playing", MPX_ICON_PLAYING};
   return n;
 }
 
@@ -809,7 +907,8 @@ void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed) {
     mpx_panel_open(app, MPX_PANEL_LIBRARY);
   } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
     MpxMenuRow row = rows[app->menu_focus];
-    app->stack_depth = row.kind == MPX_MENU_PROFILE ? app->stack_depth : 0u;
+    if (row.kind != MPX_MENU_PROFILE && row.kind != MPX_MENU_SONG)
+      app->stack_depth = 0u;
     switch (row.kind) {
     case MPX_MENU_PROFILE:
       mpx_panel_open(app, MPX_PANEL_PROFILE);
@@ -830,6 +929,10 @@ void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed) {
       break;
     case MPX_MENU_ALL:
       open_libraries(app);
+      break;
+    case MPX_MENU_SONG:
+      app->menu_open = false;
+      mpx_music_open(app);
       break;
     }
   }

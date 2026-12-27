@@ -4,16 +4,17 @@
 #include <stdio.h>
 #include <string.h>
 
-MpxStatus mpx_plex_load_playlists(MpxPlexClient *c, MpxPerson *out, size_t cap,
-                                  size_t *count) {
+MpxStatus mpx_plex_load_playlists(MpxPlexClient *c, bool music, MpxPerson *out,
+                                  size_t cap, size_t *count) {
+  const char *holds = music ? "audio" : "video";
   if (!c || !out || !count)
     return MPX_ERR_INVALID_ARG;
   *count = 0;
   char path[128];
   snprintf(path, sizeof(path),
-           "/playlists?playlistType=video&smart=0&X-Plex-Container-Start=0"
+           "/playlists?playlistType=%s&smart=0&X-Plex-Container-Start=0"
            "&X-Plex-Container-Size=%u",
-           (unsigned)cap);
+           holds, (unsigned)cap);
   CatalogCollection arr;
   MpxStatus st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
   if (st == MPX_ERR_NOT_FOUND)
@@ -30,7 +31,7 @@ MpxStatus mpx_plex_load_playlists(MpxPlexClient *c, MpxPerson *out, size_t cap,
     (void)mpx_json_find_str(obj, "playlistType", type, sizeof(type));
     (void)mpx_json_find_bool(obj, "smart", &smart);
     /* Smart ones fill themselves. */
-    if (smart || strcmp(type, "video") ||
+    if (smart || strcmp(type, holds) ||
         mpx_px_catalog_id(false, obj, "ratingKey", playlist.key,
                           sizeof(playlist.key)) != MPX_OK)
       continue;
@@ -46,7 +47,8 @@ MpxStatus mpx_plex_load_playlists(MpxPlexClient *c, MpxPerson *out, size_t cap,
 }
 
 MpxStatus mpx_plex_add_to_playlist(MpxPlexClient *c, const char *playlist,
-                                   const char *name, const char *key) {
+                                   const char *name, const char *key,
+                                   bool music) {
   if (!c || !mpx_px_path_id(key) ||
       (playlist ? !mpx_px_path_id(playlist) : !name || !name[0]))
     return MPX_ERR_INVALID_ARG;
@@ -67,7 +69,8 @@ MpxStatus mpx_plex_add_to_playlist(MpxPlexClient *c, const char *playlist,
     if (st != MPX_OK)
       return st;
     n = snprintf(path, sizeof(path),
-                 "/playlists?type=video&title=%s&smart=0&uri=%s", title, uri);
+                 "/playlists?type=%s&title=%s&smart=0&uri=%s",
+                 music ? "audio" : "video", title, uri);
   }
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;

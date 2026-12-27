@@ -169,6 +169,7 @@ fi
 rm -f "$OUT"/*.png
 artwork "$OUT"
 journey_sign_in
+journey_music
 journey_title
 journey_together
 journey_live

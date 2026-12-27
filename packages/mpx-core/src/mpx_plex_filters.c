@@ -11,12 +11,14 @@ MpxStatus mpx_plex_load_filters(MpxPlexClient *c, const char *section,
                                 size_t *count) {
   if (!c || !mpx_px_path_id(section) || !out || !count)
     return MPX_ERR_INVALID_ARG;
-  const bool show = type == MPX_ITEM_SHOW;
+  const char *kind_name = type == MPX_ITEM_SHOW     ? "show"
+                          : type == MPX_ITEM_ARTIST ? "artist"
+                                                    : "movie";
   char path[160];
   snprintf(path, sizeof(path),
            "/library/sections/%.16s/all?includeMeta=1&type=%d"
            "&X-Plex-Container-Start=0&X-Plex-Container-Size=0",
-           section, show ? 2 : 1);
+           section, (int)mpx_item_type_number(type));
   CatalogCollection arr;
   MpxStrSlice meta, types, one, filters, obj;
   MpxStatus st = mpx_px_media_container(c, path, &arr, NULL);
@@ -32,7 +34,7 @@ MpxStatus mpx_plex_load_filters(MpxPlexClient *c, const char *section,
       return MPX_ERR_NOT_FOUND;
     name[0] = '\0';
     (void)mpx_json_find_str(one, "type", name, sizeof(name));
-  } while (strcmp(name, show ? "show" : "movie"));
+  } while (strcmp(name, kind_name));
   if (mpx_json_find_value(one, "Filter", &filters) != MPX_OK)
     return MPX_ERR_NOT_FOUND;
   size_t n = 0;

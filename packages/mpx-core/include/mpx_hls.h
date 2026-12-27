@@ -77,6 +77,11 @@ MpxStatus mpx_hls_build_plex_url(const char *server_base_url, const char *path,
                                  uint32_t max_bitrate_kbps, uint16_t max_w,
                                  uint16_t max_h, bool burn_subtitles,
                                  char *out_url, size_t out_cap);
+/* The sound of a track, with no picture in the stream. */
+MpxStatus mpx_hls_build_music_url(const char *server_base_url, const char *path,
+                                  const char *session_id,
+                                  const char *plex_token, uint32_t kbps,
+                                  char *out_url, size_t out_cap);
 MpxStatus mpx_hls_build_plex_start_url(const char *server_base_url,
                                        const char *rating_key,
                                        const char *session_id,

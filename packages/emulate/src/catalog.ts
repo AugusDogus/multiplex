@@ -153,6 +153,22 @@ function episode(id: string, season: string, parentIndex: number, index: number)
     index,
   };
 }
+type Release = { id: string; title: string; by: string; artist: string };
+const signals: Release = { id: "402", title: "Signals", by: "The Oscillators", artist: "401" };
+/** A spoken book: libraries of music hold them, and one chapter can last a day. */
+const book: Release = { id: "408", title: "The Tide Tables", by: "Wren Aldous", artist: "407" };
+function song(id: string, title: string, index: number, duration: number, on = signals) {
+  return {
+    ...playable(id, "track", title, "/fixtures/tone.mp3", "mp3", duration, on.id),
+    parentTitle: on.title,
+    parentThumb: artworkOf("metadata", on.id),
+    grandparentRatingKey: on.artist,
+    grandparentTitle: on.by,
+    grandparentThumb: artworkOf("metadata", on.artist),
+    parentIndex: 1,
+    index,
+  };
+}
 function movie(id: string, title: string, year: number, rating: number, addedAt: number) {
   return {
     ...playable(id, "movie", title, transcode + "?path=/library/metadata/" + id, "m3u8", 120000),
@@ -172,9 +188,29 @@ const items = [
   episode("206", "205", 2, 1),
   episode("207", "205", 2, 2),
   channel,
-  item("401", "artist", "The Oscillators"),
-  item("402", "album", "Signals", "401"),
-  playable("403", "track", "Third Harmonic", "/fixtures/tone.mp3", "mp3", 3000, "402"),
+  {
+    ...item("401", "artist", "The Oscillators"),
+    summary: "Four people, one signal generator and a very long cable.",
+  },
+  {
+    ...item("402", "album", "Signals", "401"),
+    parentTitle: "The Oscillators",
+    year: 2024,
+    leafCount: 4,
+  },
+  song("403", "Third Harmonic", 1, 3000),
+  song("404", "Slow Envelope", 2, 14000),
+  song("405", "Carrier Wave", 3, 8000),
+  song("406", "Square One", 4, 6000),
+  item("407", "artist", "Wren Aldous"),
+  {
+    ...item("408", "album", "The Tide Tables", "407"),
+    parentTitle: "Wren Aldous",
+    year: 2023,
+    leafCount: 2,
+  },
+  song("409", "Low Water", 1, 5_400_000, book),
+  song("410", "The Whole Year Aloud", 2, 111_600_000, book),
   item("501", "photoalbum", "Test Images"),
   playable("502", "photo", "Test Pattern", thumb, "png", 0, "501"),
   playable("503", "photo", "Aperture", "/fixtures/photo.svg", "svg", 0, "501"),
@@ -258,4 +294,10 @@ const stressItems = [
 
 export function catalogFor(fixture: EmulateFixture = "default") {
   return fixture === "stress" ? stressItems : items;
+}
+
+/** How long the track at a transcoder's `path` plays, in milliseconds. */
+export function songLength(path: string | null) {
+  const track = items.find((entry) => entry.type === "track" && entry.key === path);
+  return track && "duration" in track ? track.duration : undefined;
 }

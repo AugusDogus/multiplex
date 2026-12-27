@@ -17,6 +17,7 @@ static MpxFbRenderer renderer;
 static MpxMediaHal media;
 static uint32_t pixels[FB_W * FB_H];
 static uint64_t audible;
+static bool song; /* A track instead: its segments have no picture. */
 
 static MpxStatus fetch(void *ctx, const char *method, const char *url,
                        const char *headers, const uint8_t *body, size_t len,
@@ -24,16 +25,24 @@ static MpxStatus fetch(void *ctx, const char *method, const char *url,
   (void)ctx, (void)method, (void)headers, (void)body, (void)len;
   response->status_code = 200;
   if (strstr(url, ".m3u8") != NULL) {
+    static const char seconds[] = "#EXTM3U\n"
+                                  "#EXTINF:1.000,\nclip0.ts\n"
+                                  "#EXTINF:1.000,\nclip1.ts\n"
+                                  "#EXTINF:1.000,\nclip2.ts\n"
+                                  "#EXTINF:1.000,\nclip3.ts\n"
+                                  "#EXT-X-ENDLIST\n";
     static const char playlist[] = "#EXTM3U\n"
                                    "#EXTINF:2.000,\nclip0.ts\n"
                                    "#EXTINF:2.000,\nclip1.ts\n"
                                    "#EXTINF:2.000,\nclip2.ts\n"
                                    "#EXT-X-ENDLIST\n";
-    response->body_len = sizeof(playlist) - 1u;
-    memcpy(out, playlist, response->body_len);
+    response->body_len = song ? sizeof(seconds) - 1u : sizeof(playlist) - 1u;
+    memcpy(out, song ? seconds : playlist, response->body_len);
     return MPX_OK;
   }
   char name[] = "clip0.mpegts";
+  if (song)
+    memcpy(name, "song", 4u);
   name[4] = strstr(url, "clip")[4];
   FILE *file = fopen(name, "rb");
   assert(file != NULL);
@@ -134,6 +143,25 @@ int main(void) {
   open_title();
   (void)draw();
   assert(codec.media.stats.video_shown == 1u);
+
+  /* A song after it is heard from end to end, with no video decoder open. */
+  assert(media.close(&player) == MPX_OK);
+  song = true;
+  audible = 0u;
+  mpx_console_codec_reset(&codec);
+  assert(media.open_stream(&player, MPX_MEDIA_MUSIC, "https://test/a.m3u8",
+                           0u) == MPX_OK);
+  assert(media.play(&player) == MPX_OK);
+  while (player.state == MPX_PLAYER_PLAYING)
+    assert(mpx_player_step(&player, 16u) == MPX_OK);
+  mpx_console_codec_log(&codec);
+  printf("song: position=%" PRIu64 " audible=%" PRIu64 "\n", player.position_ms,
+         audible);
+  assert(player.position_ms == 4000u && audible > 3850u * 48u * 2u);
+  assert(codec.media.video == NULL && player.ts.video_pes_count == 0u);
+  assert(codec.media.stats.video_decoded == 0u &&
+         codec.media.stats.pcm_underruns == 0u &&
+         codec.media.stats.audio_errors == 0u);
 
   assert(media.close(&player) == MPX_OK);
   mpx_console_codec_free(&codec);

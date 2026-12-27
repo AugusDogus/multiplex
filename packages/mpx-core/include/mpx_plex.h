@@ -43,6 +43,7 @@ enum { MPX_PLEX_MAX_PINNED_SOURCES = 16 };
 typedef struct MpxPlexHub {
   char title[MPX_APP_SUBTITLE_MAX], key[200];
   bool resumes; /* Continue Watching, which Home already shows. */
+  bool music;   /* Covers, which are square. */
 } MpxPlexHub;
 
 /* What to ask the transcoder for. path is a library item, or a tuned
@@ -182,11 +183,11 @@ MpxStatus mpx_plex_load_values(MpxPlexClient *client, const MpxFilter *filter,
                                uint32_t start, MpxFilterValue *out, size_t cap,
                                size_t *count, uint32_t *total);
 /* Playlists of films and episodes that a title can be added to. */
-MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, MpxPerson *out,
+MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, bool music, MpxPerson *out,
                                   size_t cap, size_t *count);
 /* Adds the title to a playlist, or to a new one when playlist is NULL. */
 MpxStatus mpx_plex_add_to_playlist(MpxPlexClient *client, const char *playlist,
-                                   const char *name, const char *key);
+                                   const char *name, const char *key, bool music);
 MpxStatus mpx_plex_delete_playlist(MpxPlexClient *client, const char *playlist);
 /* What Media Info lists. No rows for a title without files. */
 MpxStatus mpx_plex_load_info(MpxPlexClient *client, const char *key,

@@ -213,6 +213,34 @@ MpxStatus mpx_hls_build_plex_url(const char *server_base_url, const char *path,
   return mpx_hls_validate_plex_url(out_url);
 }
 
+MpxStatus mpx_hls_build_music_url(const char *server_base_url, const char *path,
+                                  const char *session_id,
+                                  const char *plex_token, uint32_t kbps,
+                                  char *out_url, size_t out_cap) {
+  char encoded[288];
+  if (server_base_url == NULL || path == NULL || session_id == NULL ||
+      plex_token == NULL || out_url == NULL || out_cap == 0u ||
+      !encode_path(path, encoded, sizeof(encoded))) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  size_t base_len = strlen(server_base_url);
+  while (base_len > 0u && server_base_url[base_len - 1u] == '/') {
+    base_len--;
+  }
+  int n = snprintf(out_url, out_cap,
+                   "%.*s/music/:/transcode/universal/start.m3u8?"
+                   "path=%s&protocol=hls&directPlay=0&directStream=1"
+                   "&directStreamAudio=0&waitForSegments=1&musicBitrate=%" PRIu32
+                   "&X-Plex-Platform=Web&X-Plex-Client-Identifier=%s"
+                   "&session=%s&X-Plex-Token=%s",
+                   (int)base_len, server_base_url, encoded, kbps, session_id,
+                   session_id, plex_token);
+  if (n < 0 || (size_t)n >= out_cap) {
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  return mpx_hls_validate_plex_url(out_url);
+}
+
 MpxStatus mpx_hls_build_plex_start_url(
     const char *server_base_url, const char *rating_key, const char *session_id,
     const char *plex_token, uint32_t max_bitrate_kbps, uint16_t max_w,

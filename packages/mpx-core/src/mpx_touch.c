@@ -156,6 +156,9 @@ static uint32_t focus_on(MpxApp *app, const MpxTouchTarget *t, int16_t x) {
   case MPX_TOUCH_PROMPT:
     app->prompt_col = (uint8_t)t->index;
     break;
+  case MPX_TOUCH_SONG:
+    app->on_song = true;
+    break;
   case MPX_TOUCH_SEEK:
     mpx_page_player_scrub(app, (uint32_t)(x - t->rect.x), (uint32_t)t->rect.w);
     return 0u;
@@ -176,6 +179,7 @@ uint32_t mpx_touch_take(MpxApp *app, bool only_back) {
   if (how == MPX_TAP_NONE)
     return only_back ? 0u : pressed;
   const MpxTouchTarget *t = target_at(touch, touch->tap_x, touch->tap_y);
+  app->on_song = false;
   if (t == NULL || (only_back && t->press != MPX_BTN_BACK))
     return 0u;
   uint32_t press = focus_on(app, t, touch->tap_x);

@@ -8,6 +8,7 @@ import {
   chaptersOf,
   markers,
   sections,
+  songLength,
   thumb,
   transcode,
 } from "./catalog";
@@ -488,17 +489,14 @@ export function library(fixture: EmulateFixture = "default") {
         ? { Chapter: chaptersOf(entry.ratingKey) }
         : {}),
     });
+    // Songs are played too, but this row is for what was not watched to its end.
+    const continued = () =>
+      history
+        .recent()
+        .flatMap((key) => items.filter((i) => i.ratingKey === key && i.type !== "track"));
     // The hub's own `key`, which a client pages it from.
-    if (path === "/hubs/continueWatching/items")
-      return page(
-        req,
-        q,
-        history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
-      );
-    if (path === "/hubs/continueWatching")
-      return metadata(
-        history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
-      );
+    if (path === "/hubs/continueWatching/items") return page(req, q, continued().map(decorate));
+    if (path === "/hubs/continueWatching") return metadata(continued().map(decorate));
     if (path === "/hubs") {
       const count = unsigned(q.get("count") ?? "12") ?? 12;
       const Hub = [
@@ -590,7 +588,7 @@ export function library(fixture: EmulateFixture = "default") {
         items
           .filter(
             (i) =>
-              i.type === "episode" &&
+              (i.type === "episode" || i.type === "track") &&
               (i.parentRatingKey === leavesOf ||
                 ("grandparentRatingKey" in i && i.grandparentRatingKey === leavesOf)),
           )
@@ -765,6 +763,39 @@ function photo(q: URLSearchParams, format: "png" | "svg") {
     { headers: { "Content-Type": "image/svg+xml" } },
   );
 }
+/**
+ * A song's stream has no picture in it. As on a real server, start.m3u8 leads to a playlist that
+ * lists the whole track from the beginning, a second at a time.
+ */
+const tone = (i: number) => fixture(`song${i % 4}.mpegts`);
+const m3u8 = (lines: readonly string[]) =>
+  new Response(lines.join("\n") + "\n", {
+    headers: { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store" },
+  });
+function songStart(q: URLSearchParams, transcodes?: Set<string>) {
+  const length = songLength(q.get("path")) ?? 8000;
+  const offset = Number(q.get("offset") ?? 0);
+  if (!Number.isFinite(offset) || offset < 0 || offset * 1000 >= length)
+    return Response.json({ error: "Offset outside the track" }, { status: 416 });
+  const session = q.get("session");
+  if (session) transcodes?.add(session);
+  return m3u8([
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=256000",
+    `session/${session ?? "none"}/${offset}/index.m3u8?length=${length}`,
+  ]);
+}
+function songList(length: number, from: number) {
+  const lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1"];
+  lines.push("#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD");
+  if (from > 0) lines.push(`#EXT-X-START:TIME-OFFSET=${from}`);
+  for (let i = 0; i * 1000 < length; i++) {
+    if (i > 0 && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
+    lines.push(`#EXTINF:${(Math.min(1000, length - i * 1000) / 1000).toFixed(3)},`);
+    lines.push(`${String(i).padStart(5, "0")}.ts`);
+  }
+  return m3u8([...lines, "#EXT-X-ENDLIST"]);
+}
 const tsHeaders = { "Content-Type": "video/mp2t" };
 /** A live playlist keeps its last minute, so a viewer can go back a little. */
 const liveSegments = 30;
@@ -830,6 +861,7 @@ export async function streams(url: URL, transcoder?: Transcoder) {
         { error: "Ask /transcode/universal/decision for this session first" },
         { status: 400 },
       );
+    if (path !== transcode) return songStart(url.searchParams, transcoder?.transcodes);
     const live = url.searchParams.get("path")?.startsWith("/livetv/sessions/") ?? false;
     return playlist(url.searchParams, live, transcoder?.transcodes);
   }
@@ -846,6 +878,22 @@ export async function streams(url: URL, transcoder?: Transcoder) {
   const index = /^\/video\/segments\/(\d+)\.ts$/.exec(path)?.[1];
   if (index && Number.isSafeInteger(Number(index)))
     return new Response(clip(Number(index)), { headers: tsHeaders });
+  const [, from, song] =
+    /^\/music\/:\/transcode\/universal\/session\/[^/]+\/([\d.]+)\/(index\.m3u8|\d+\.ts)$/.exec(
+      path,
+    ) ?? [];
+  if (song === "index.m3u8") return songList(Number(url.searchParams.get("length")), Number(from));
+  if (song) {
+    const second = Number.parseInt(song, 10);
+    // What lies before the place it was started from was never made: one empty packet.
+    const made = second >= Math.floor(Number(from));
+    return new Response(
+      made ? tone(second) : new Uint8Array(188).fill(0xff).with(0, 0x47).with(1, 0x1f),
+      {
+        headers: tsHeaders,
+      },
+    );
+  }
   if (path === "/livetv/301/live.ts")
     return new Response(tunerStream(clip), { headers: tsHeaders });
   if (path === "/photo/:/transcode") return photo(url.searchParams, "png");

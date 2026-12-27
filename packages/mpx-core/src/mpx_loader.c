@@ -410,8 +410,9 @@ static MpxStatus home_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
     if (ld->hub_next < ld->hub_count &&
         app->home_count < MPX_APP_HOME_SHELVES) {
       const MpxPlexHub *hub = &ld->hubs[ld->hub_next++];
-      st = add_home(ld, c, app, hub->title, MPX_SHAPE_POSTER, MPX_SOURCE_SERVER,
-                    hub->key);
+      st = add_home(ld, c, app, hub->title,
+                    hub->music ? MPX_SHAPE_ALBUM : MPX_SHAPE_POSTER,
+                    MPX_SOURCE_SERVER, hub->key);
     } else {
       app->home_load = MPX_LOAD_READY;
       ld->stage = MPX_HOME_IDLE;
@@ -444,7 +445,10 @@ static MpxStatus load_tabs(MpxPlexClient *c, MpxApp *app) {
     const char *format;
     MpxLibraryTab tab;
   } tabs[] = {{"/library/sections/%s/collections", MPX_TAB_COLLECTIONS},
-              {"/playlists?playlistType=video&sectionID=%s", MPX_TAB_PLAYLISTS},
+              {lib->type == MPX_ITEM_ARTIST
+                   ? "/playlists?playlistType=audio&sectionID=%s"
+                   : "/playlists?playlistType=video&sectionID=%s",
+               MPX_TAB_PLAYLISTS},
               {"/library/sections/%s/categories", MPX_TAB_CATEGORIES}};
   for (size_t i = 0u; i < sizeof(tabs) / sizeof(tabs[0]); ++i) {
     char path[128];
@@ -499,7 +503,9 @@ static MpxStatus load_recommended(MpxPlexClient *c, MpxApp *app) {
   for (size_t i = 0u; i < count; ++i) {
     MpxShelf *shelf =
         open_shelf(&app->shelves[i], hubs[i].title,
-                   hubs[i].resumes ? MPX_SHAPE_STILL : MPX_SHAPE_POSTER,
+                   hubs[i].music || lib->type == MPX_ITEM_ARTIST ? MPX_SHAPE_ALBUM
+                   : hubs[i].resumes ? MPX_SHAPE_STILL
+                                     : MPX_SHAPE_POSTER,
                    MPX_SOURCE_SERVER, hubs[i].key);
     shelf->list.assume = lib->type;
     if (i + 1u == app->row)
@@ -513,13 +519,15 @@ static MpxStatus load_recommended(MpxPlexClient *c, MpxApp *app) {
 }
 
 static MpxStatus load_item(MpxPlexClient *c, MpxApp *app) {
-  const bool show = app->item.type == MPX_ITEM_SHOW;
-  size_t n = show ? 1u : 0u;
+  const bool artist = app->item.type == MPX_ITEM_ARTIST;
+  size_t n = artist || app->item.type == MPX_ITEM_SHOW ? 1u : 0u;
   MpxShelf *cast = &app->shelves[n];
   MpxStatus st = mpx_plex_load_detail(c, app->item.rating_key, &app->item,
                                       &app->detail, cast, NULL);
   if (st != MPX_OK)
     return st;
+  if (artist || app->item.type == MPX_ITEM_ALBUM)
+    return MPX_OK;
   n += cast->list.total > 0u;
   char path[128];
   snprintf(path, sizeof(path), "/library/metadata/%s/related?count=12",
@@ -604,7 +612,8 @@ static MpxStatus do_playlist(MpxPlexClient *c, MpxApp *app) {
   mpx_copy_text(name, sizeof(name),
                 fresh ? app->panel_name : app->people[r->index].name);
   st = mpx_plex_add_to_playlist(c, fresh ? NULL : app->people[r->index].key, name,
-                                item->rating_key);
+                                item->rating_key,
+                                item->kind == MPX_MEDIA_MUSIC);
   if (st == MPX_OK) {
     if (fresh)
       app->tab_mask |= (uint8_t)(1u << MPX_TAB_PLAYLISTS);
@@ -814,6 +823,8 @@ static MpxStatus rediscover(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   memcpy(together, ld->together_url, sizeof(together));
   mpx_loader_reset(ld, app, together);
   mpx_app_art_reset(app);
+  if (app->music_on)
+    mpx_app_stop_player(app); /* It came from the other server. */
   (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
   *event = MPX_LOADER_TOKEN;
   return MPX_OK;
@@ -928,7 +939,8 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     break;
   }
   case MPX_REQUEST_PLAYLISTS:
-    st = mpx_plex_load_playlists(c, app->people, MPX_APP_PEOPLE,
+    st = mpx_plex_load_playlists(c, app->panel_item.kind == MPX_MEDIA_MUSIC,
+                                 app->people, MPX_APP_PEOPLE,
                                  &app->people_count);
     break;
   case MPX_REQUEST_PLAYLIST_ADD:
@@ -1049,11 +1061,18 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       return true;
     }
     return false;
+  case MPX_SCREEN_ALBUM:
   case MPX_SCREEN_LIST:
-    if (!wants_grid(app, &start))
+    if (wants_grid(app, &start)) {
+      if (c != NULL)
+        *st = load_rows(ld, c, app, &app->grid.list, app->grid.items, start);
+      return true;
+    }
+    if (app->screen == MPX_SCREEN_LIST || app->detail.load != MPX_LOAD_WANTED)
       return false;
+    /* A tile, or a song's own options, say less about the album. */
     if (c != NULL)
-      *st = load_rows(ld, c, app, &app->grid.list, app->grid.items, start);
+      *st = failed(ld, app, load_item(c, app));
     return true;
   case MPX_SCREEN_DETAIL:
     if (app->detail.load == MPX_LOAD_WANTED) {
@@ -1139,6 +1158,24 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   return false;
 }
 
+/* The song that plays, if it is not there yet, and those around it. */
+static bool songs_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                       MpxStatus *st) {
+  MpxList *list = &app->songs.list;
+  uint32_t from, count;
+  if (!app->music_on || list->source == MPX_SOURCE_NONE ||
+      app->now_ms < list->retry_ms)
+    return false;
+  mpx_app_song_window(app, &from, &count);
+  if (list->load == MPX_LOAD_READY)
+    from = mpx_list_missing(list, app->songs.items, from, count);
+  if (list->load == MPX_LOAD_READY && from >= list->total)
+    return false;
+  if (c != NULL)
+    *st = load_rows(ld, c, app, list, app->songs.items, from);
+  return true;
+}
+
 /* The shelves of an item or season page, after what is above them. */
 static bool shelves_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
                          MpxStatus *st) {
@@ -1191,7 +1228,8 @@ static bool step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app, MpxStatus *st,
     }
     return true;
   }
-  if (page_step(ld, c, app, st) || shelves_step(ld, c, app, st))
+  if (songs_step(ld, c, app, st) || page_step(ld, c, app, st) ||
+      shelves_step(ld, c, app, st))
     return true;
   if (app->screen == MPX_SCREEN_PLAYER || app->screen == MPX_SCREEN_ROOM)
     return false;

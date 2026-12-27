@@ -29,6 +29,11 @@ static MpxStatus plex_headers(const char *source, const char *url,
 
 /* What consoles can play. Left to choose, a server sends the file's own AC-3,
  * or MP3 when it converts; every console decoder takes stereo AAC only. */
+#define MPX_PLEX_MUSIC_PROFILE_HEADER                                          \
+  "X-Plex-Client-Profile-Extra: add-transcode-target(type=musicProfile"        \
+  "&context=streaming&protocol=hls&container=mpegts&audioCodec=aac"            \
+  "&replace=true)+add-limitation(scope=audioCodec&scopeName=aac"               \
+  "&type=upperBound&name=audio.channels&value=2)\r\n"
 #define MPX_PLEX_PROFILE_HEADER                                                \
   "X-Plex-Client-Profile-Extra: add-transcode-target(type=videoProfile"        \
   "&context=streaming&protocol=hls&container=mpegts&videoCodec=h264"           \
@@ -51,8 +56,9 @@ static MpxStatus transcode_headers(const char *source, const char *url,
   size_t used = strlen(headers);
   int n = snprintf(headers + used, cap - used,
                    "Accept: application/json\r\n" MPX_PLEX_PLAYER_HEADERS
-                   MPX_PLEX_PROFILE_HEADER
-                   "%s%.*s%s",
+                   "%s%s%.*s%s",
+                   strstr(url, "/music/:/") ? MPX_PLEX_MUSIC_PROFILE_HEADER
+                                            : MPX_PLEX_PROFILE_HEADER,
                    len ? "X-Plex-Client-Identifier: " : "", len,
                    len ? session : "", len ? "\r\n" : "");
   return n < 0 || (size_t)n >= cap - used ? MPX_ERR_BUFFER_TOO_SMALL : MPX_OK;
@@ -367,7 +373,9 @@ static void remember_stop_url(MpxMediaPlayer *p) {
   const char *scheme = strstr(p->url, "://");
   const char *path = scheme ? strchr(scheme + 3, '/') : NULL;
   const char start[] = "/video/:/transcode/universal/start.m3u8?";
-  if (!path || strncmp(path, start, sizeof(start) - 1) ||
+  /* Music has a transcoder of its own, with a name as long. */
+  if (!path || (strncmp(path, "/video/", 7) && strncmp(path, "/music/", 7)) ||
+      strncmp(path + 6, start + 6, sizeof(start) - 7) ||
       mpx_hls_validate_plex_url(p->url) != MPX_OK)
     return;
   const char *q = path + sizeof(start) - 1;
@@ -376,8 +384,8 @@ static void remember_stop_url(MpxMediaPlayer *p) {
     if (len > 8 && !strncmp(q, "session=", 8)) {
       /* Shorter than the validated start URL, even with only session=. */
       snprintf(p->stop_url, sizeof(p->stop_url),
-               "%.*s/video/:/transcode/universal/stop?%.*s",
-               (int)(path - p->url), p->url, (int)len, q);
+               "%.*s/:/transcode/universal/stop?%.*s",
+               (int)(path + 6 - p->url), p->url, (int)len, q);
       return;
     }
     q += len;

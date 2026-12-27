@@ -124,6 +124,8 @@ MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape) {
   case MPX_SHAPE_CARD:
     w = (int16_t)((ui->w - 2 * m->poster_gap) / 3);
     return (MpxRect){0, 0, w, even(w * 3 / 10)};
+  case MPX_SHAPE_ALBUM:
+    return (MpxRect){0, 0, m->poster_w, even(m->poster_w)};
   case MPX_SHAPE_POSTER:
   default:
     return (MpxRect){0, 0, m->poster_w, m->poster_h};
@@ -766,6 +768,7 @@ int16_t mpx_ui_button_w(const MpxUi *ui, int16_t h, bool marked,
 int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
                       const char *icon, const char *label, bool focused,
                       bool busy) {
+  focused = focused && !ui->app->on_song;
   const int16_t pad = even(h * 2 / 5);
   const int16_t mark = (int16_t)(ui->font.body + 2);
   const bool marked = icon != NULL || busy;
@@ -780,6 +783,8 @@ int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
               (int16_t)(h / 2));
   if (marked) {
     MpxRect at = label == NULL ? r : (MpxRect){(int16_t)(x + pad), y, mark, h};
+    if (label == NULL && icon != NULL && !strcmp(icon, MPX_ICON_PLAY))
+      at.x = (int16_t)(at.x + mark / 10); /* A letter's triangle leans left. */
     if (busy)
       mpx_ui_spinner(ui,
                      (MpxRect){(int16_t)(at.x + (at.w - mark) / 2),
@@ -831,6 +836,7 @@ static void tile_card(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
 
 void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
                  const MpxCatalogItem *item, bool focused, bool whole) {
+  focused = focused && !ui->app->on_song;
   if (shape == MPX_SHAPE_CARD) {
     tile_card(ui, r, item, focused);
     return;
@@ -1298,6 +1304,7 @@ bool mpx_ui_hints_fit(MpxUi *ui, const MpxHint *hints, size_t count) {
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
   static const uint32_t presses[] = {MPX_BTN_ACCEPT, MPX_BTN_BACK, MPX_BTN_MENU,
                                      MPX_BTN_PLAY_PAUSE, MPX_BTN_R1};
+  const MpxApp *app = ui->app;
   const int16_t h = ui->hint_h;
   int16_t x = ui->x;
   ui->hint_end = x;
@@ -1305,7 +1312,12 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
     const PadButton b = pads[ui->app->pad][hints[i].button];
     if (b.mark == NULL)
       continue;
-    const int16_t text = mpx_ui_width(ui, hints[i].label, ui->font.caption);
+    /* That button belongs to the music while there is some. */
+    const char *label = hints[i].button != MPX_HINT_PLAY || !mpx_music_has_button(app)
+                            ? hints[i].label
+                        : app->player_paused ? "Play Music"
+                                             : "Pause Music";
+    const int16_t text = mpx_ui_width(ui, label, ui->font.caption);
     const int16_t mark = mark_width(ui, b);
     if (x + mark + h / 3 + text > ui->safe.x + ui->safe.w)
       return;
@@ -1322,7 +1334,7 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
                 ? (uint8_t)MPX_TIER2_FONT_PX_OVERLINE
                 : ui->font.caption);
     x = (int16_t)(x + mark + h / 3);
-    mpx_ui_text(ui, (MpxRect){x, ui->hint_y, text, h}, hints[i].label,
+    mpx_ui_text(ui, (MpxRect){x, ui->hint_y, text, h}, label,
                 MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
                 MPX_ALIGN_LEFT);
     ui->hint_end = x = (int16_t)(x + text + h * 4 / 5);
@@ -1330,6 +1342,8 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
 }
 
 void mpx_ui_below(MpxUi *ui, const char *heading) {
+  if (mpx_music_barred(ui->app))
+    return; /* What plays is there. */
   const int16_t right = (int16_t)(ui->safe.x + ui->safe.w);
   const int16_t mark = ui->font.body, gap = (int16_t)(ui->hint_h / 3);
   const int16_t room = (int16_t)(right - ui->hint_end - mark - gap);
