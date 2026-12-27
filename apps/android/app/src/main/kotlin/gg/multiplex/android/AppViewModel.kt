@@ -1,5 +1,6 @@
 package gg.multiplex.android
 
+import java.util.UUID
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -29,6 +30,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.EpgAiring
+import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.LibraryClient
@@ -38,6 +40,7 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistTitle
 import gg.multiplex.core.media.TimelineState
+import gg.multiplex.core.media.TunedSession
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
@@ -86,9 +89,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-data class LiveTv(val dvr: Dvr, val channels: List<Channel>, val guide: List<EpgAiring>, val windowStartMs: Long, val windowEndMs: Long) {
-    /** Whether the guide still starts at the present half hour; an app left open all evening outlives it. */
-    fun isCurrent(nowMs: Long): Boolean = nowMs - windowStartMs in 0 until 2 * MultiplexTokens.Primitive.EpgSlotMinutes * 60_000L
+/** A server's channels, from every DVR it has, and what they air in the window. */
+data class LiveTv(val lineups: List<Pair<Dvr, List<Channel>>>, val guide: List<EpgAiring>, val windowStartMs: Long, val windowEndMs: Long, val loadedAtMs: Long = windowStartMs) {
+    private val owners: Map<String, Dvr> = lineups.asReversed().flatMap { (dvr, channels) -> channels.map { it.id to dvr } }.toMap()
+
+    /** A channel two DVRs both carry is listed once, on the first of them. */
+    val channels: List<Channel> = lineups.flatMap { it.second }.distinctBy { it.id }
+
+    /** The DVR that tunes [channel]; the first one for a channel only its guide names. */
+    fun dvr(channel: Channel): Dvr = owners[channel.id] ?: lineups.first().first
+
+    /**
+     * Whether the guide is fresh and still starts at the present half hour. Plex corrects its
+     * listings as it goes, and an app left open all evening outlives them.
+     */
+    fun isCurrent(nowMs: Long): Boolean = nowMs - windowStartMs in 0 until 2 * MultiplexTokens.Primitive.EpgSlotMinutes * 60_000L && nowMs - loadedAtMs < MAX_AGE_MS
+
+    companion object {
+        const val MAX_AGE_MS = 5 * 60_000L
+    }
 }
 
 data class Home(
@@ -150,6 +169,9 @@ sealed interface Opening {
     data class Title(val ratingKey: String) : Opening
     data class Channel(val airing: EpgAiring) : Opening
 }
+
+/** The channel playing, and the session that holds its tuner; the emulator's guide streams need none. */
+data class LiveChannel(val server: VerifiedServer, val channel: Channel, val session: TunedSession?)
 
 /** What a room plays, on whichever server of the account its source names. */
 data class RoomMedia(val server: VerifiedServer, val item: MediaItem)
@@ -384,6 +406,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var progress: ProgressTracker = ProgressTracker.Idle
     private var playbackServer: VerifiedServer? = null
 
+    /** The last guide read of each server, by machine identifier. */
+    private val guides = mutableMapOf<String, LiveTv>()
+    private val _liveChannel = MutableStateFlow<LiveChannel?>(null)
+
+    /** The channel playing; null when what plays is not one. */
+    val liveChannel: StateFlow<LiveChannel?> = _liveChannel.asStateFlow()
+
     init {
         exo.connect()
         viewModelScope.launch { graph.transcodes.errors.collect { notify(it) } }
@@ -411,6 +440,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 delay(PROGRESS_TICK_MS)
             }
         }
+        viewModelScope.launch { reportLive() }
         viewModelScope.launch {
             combine(_phase, _watchlist) { phase, watchlist -> (phase as? Phase.Ready)?.home?.scope to Watchlist.guids(watchlist) }
                 .distinctUntilChanged()
@@ -923,8 +953,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val home: Home? get() = (_phase.value as? Phase.Ready)?.home
 
     /** The guide of [server]: the current server's is already loaded. */
-    suspend fun liveTv(server: VerifiedServer): LiveTv? =
-        home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }?.liveTv?.takeIf { it.isCurrent(System.currentTimeMillis()) } ?: shown(homeLoader.liveTv(server))
+    suspend fun liveTv(server: VerifiedServer): LiveTv? {
+        fun known() = home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }
+        val before = guides[server.machineIdentifier] ?: known()?.liveTv
+        val now = System.currentTimeMillis()
+        if (before?.isCurrent(now) == true) return before
+        val loaded = homeLoader.liveTv(server)
+        // A guide that cannot be read again is still right about what it lists.
+        if (loaded.guideError != null && before != null && now < before.windowEndMs) return before
+        val fresh = shown(loaded) ?: return null
+        val guide = if (before == null) fresh else fresh.copy(guide = EpgGrid.refreshed(before.guide, fresh.guide, fresh.windowStartMs, now))
+        guides[server.machineIdentifier] = guide
+        known()?.let { _phase.value = Phase.Ready(it.copy(liveTv = guide)) }
+        return guide
+    }
 
     /** Loads everything [item]'s page shows. */
     suspend fun loadDetails(server: VerifiedServer, item: MediaItem) = catalog.load(server, item)
@@ -1064,6 +1106,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         startMs: Long,
         resolved: MediaItem? = null,
         server: VerifiedServer? = null,
+        live: LiveChannel? = null,
     ) {
         detailsJob?.cancel()
         val signedIn = home ?: return
@@ -1082,11 +1125,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             item
         }
         val queue = if (item.type == "track") siblings.filter { it.type == "track" } else listOf(full)
-        val entries = queue.mapNotNull { entry(h, it) }
+        val entries = queue.mapNotNull { entry(h, it, live?.session?.id) }
         val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
-        if (start < 0) return
-        if (home?.scope != signedIn.scope) return
-        startPlayback(h.scope, h.server, entries, start, startMs, autoPlay)
+        if (start < 0 || home?.scope != signedIn.scope) {
+            live?.let(::release)
+            return
+        }
+        startPlayback(h.scope, h.server, entries, start, startMs, autoPlay, live)
         val video = entries[start].takeIf { it.nowPlaying.track == MediaTrack.Video && !it.nowPlaying.live }
         if (video != null) switcher.track(VideoPlayback(h.server, full, video, _quality.value))
         _playing.value = PlayingDetails(full, next = null)
@@ -1099,8 +1144,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startPlayback(scope: OfflineScope, server: VerifiedServer?, entries: List<QueueEntry>, start: Int, startMs: Long, autoPlay: Boolean) {
+    private fun startPlayback(scope: OfflineScope, server: VerifiedServer?, entries: List<QueueEntry>, start: Int, startMs: Long, autoPlay: Boolean, live: LiveChannel? = null) {
         flushProgress()
+        show(live)
         autoPlaySettled = null
         playbackScope = scope
         playbackServer = server
@@ -1244,6 +1290,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Makes [live] the channel playing, and hands back the tuner of the one before it. */
+    private fun show(live: LiveChannel?) {
+        val before = _liveChannel.value
+        _liveChannel.value = live
+        // Tuning the same channel again returns the same session, which must stay.
+        if (before != null && before.session?.key != live?.session?.key) release(before)
+    }
+
+    /** Hands the tuner of [live] back. The report outlives the screen that asked for it. */
+    private fun release(live: LiveChannel) {
+        val session = live.session ?: return
+        graph.appScope.launch { graph.library.timeline(live.server, session, TimelineState.Stopped, 0, 1) }
+    }
+
+    /** Keeps Plex told that a channel is being watched, paused or not. */
+    private suspend fun reportLive() {
+        while (true) {
+            val live = _liveChannel.value
+            val active = engine.status.value as? PlaybackStatus.Active
+            if (live?.session != null && active != null) {
+                val moment = active.broadcastAt(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+                val program = guides[live.server.machineIdentifier]?.guide?.let { EpgGrid.airing(it, live.channel.id, moment) }?.takeIf { it.isTimed }
+                val state = if (active.paused || active.error != null) TimelineState.Paused else TimelineState.Playing
+                graph.library.timeline(live.server, live.session, state, program?.let { moment - it.startsAtMs } ?: 0, program?.let { it.endsAtMs - it.startsAtMs } ?: 1)
+            }
+            delay(LIVE_REPORT_MS)
+        }
+    }
+
     private fun flushProgress() {
         if (playbackScope == null) return
         stepProgress(progressSample())
@@ -1329,22 +1404,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Live Plex tunes the channel on the DVR first (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`)
-     * and plays the session it returns; the emulator, which has no tuner, plays the guide's part.
+     * and plays the session it returns. A guide that names no channel plays the part it lists.
      */
     fun tune(server: VerifiedServer, dvr: Dvr, airing: EpgAiring, channel: Channel?) {
         val scope = scopeOn(server) ?: return
-        if (graph.plex.endpoints is Endpoints.Emulator || airing.channelIdentifier.isBlank()) {
+        if (airing.channelIdentifier.isBlank()) {
             airing.partKey?.let { open(server, channelItem(airing, channel, it, it)) }
             return
         }
+        val tuner = channel ?: Channel(airing.channelIdentifier, airing.title)
         playbackRequests.open(Opening.Channel(airing)) {
-            val tuned = graph.library.tune(server, dvr, airing.channelIdentifier)
-            if (scopeOn(server) != scope) return@open
-            when (tuned) {
+            // Tuning the channel that is playing opens its session again, which answers to its own name only.
+            val id = _liveChannel.value?.takeIf { it.server.machineIdentifier == server.machineIdentifier && it.channel.id == tuner.id }?.session?.id ?: UUID.randomUUID().toString()
+            when (val tuned = graph.library.tune(server, dvr, airing.channelIdentifier, id)) {
                 is PlexResult.Ok -> {
+                    val live = LiveChannel(server, tuner, TunedSession(id, tuned.value.key, tuned.value.ratingKey))
+                    // Nobody is left to watch it.
+                    if (scopeOn(server) != scope) return@open release(live)
                     videoQueue.value = emptyList()
                     val item = channelItem(airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
-                    play(item, listOf(item), autoPlay = true, startMs = 0, server = server)
+                    play(item, listOf(item), autoPlay = true, startMs = 0, server = server, live = live)
                 }
                 is PlexResult.Err -> _notice.value = tuned.error.message
             }
@@ -1359,9 +1438,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part(part, "m3u8")))),
     )
 
-    private fun entry(h: Home, item: MediaItem): QueueEntry? {
+    private fun entry(h: Home, item: MediaItem, tunedId: String? = null): QueueEntry? {
         val local = graph.downloads.local(h.scope.key(item.ratingKey))
-        return if (local != null) localEntry(local) else plan(h, item)
+        return if (local != null) localEntry(local) else plan(h, item, tunedId)
     }
 
     private fun localEntry(local: DownloadState.Done): QueueEntry {
@@ -1377,9 +1456,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return NowPlaying(item.ratingKey, item.title, item.grandparentTitle ?: item.parentTitle, art, track, live)
     }
 
-    private fun plan(h: Home, item: MediaItem): QueueEntry? {
+    private fun plan(h: Home, item: MediaItem, tunedId: String? = null): QueueEntry? {
         // HLS starts at offset 0 so the player timeline is absolute; the engine seeks to the resume point.
-        val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f), _quality.value)
+        val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f), _quality.value, tunedId = tunedId)
         return when (planned) {
             is PlexResult.Err -> {
                 _notice.value = planned.error.message
@@ -1460,6 +1539,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         playbackRequests.cancel()
         detailsJob?.cancel()
         flushProgress()
+        show(null)
         graph.transcodes.stop()
         switcher.track(null)
         engine.stop()
@@ -1807,6 +1887,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val PIN_TIMEOUT_MS = 15 * 60_000L
         const val ART_PX = 512f
         const val PROGRESS_TICK_MS = 1_000L
+
+        /** How often Plex hears that a channel is still watched. */
+        const val LIVE_REPORT_MS = 10_000L
         const val SEARCH_DEBOUNCE_MS = 300L
     }
 }

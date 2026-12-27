@@ -141,8 +141,8 @@ private fun GuideGrid(tv: LiveTv, server: VerifiedServer, now: Long, viewModel: 
     val lines = remember(tv) { GuideLine.of(tv) }
     val clock = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     // Where in time the viewer is looking. Up and down keep it, so walking the channels stays on tonight at nine.
-    var lookingAt by remember(tv) { mutableLongStateOf(now) }
-    LaunchedEffect(tv) { lines.forEach { focus.remember(FocusSpot(it.key, GuideLine.cellKey(it.at(now)))) } }
+    var lookingAt by remember(tv.windowStartMs) { mutableLongStateOf(now) }
+    LaunchedEffect(tv.windowStartMs) { lines.forEach { focus.remember(FocusSpot(it.key, GuideLine.cellKey(it.at(now)))) } }
     val line = lines.firstOrNull { it.key == focus.current?.row } ?: lines.first()
     val cell = line.cells.firstOrNull { GuideLine.cellKey(it) == focus.current?.item } ?: line.at(now)
     val airing = cell.airing
@@ -201,8 +201,8 @@ private fun GuideGrid(tv: LiveTv, server: VerifiedServer, now: Long, viewModel: 
                                 val onNow = entry.at(now).airing.takeIf { now in it.startsAtMs until it.endsAtMs }
                                 when {
                                     nav.awaiting != null -> Unit
-                                    picked == onNow -> nav.tune(server, tv.dvr, picked, entry.channel)
-                                    else -> nav.openPanel(TvPanel.Program(server, tv.dvr, entry.channel, picked, onNow))
+                                    picked == onNow -> nav.tune(server, tv.dvr(entry.channel), picked, entry.channel)
+                                    else -> nav.openPanel(TvPanel.Program(server, tv.dvr(entry.channel), entry.channel, picked, onNow))
                                 }
                             }
                         }

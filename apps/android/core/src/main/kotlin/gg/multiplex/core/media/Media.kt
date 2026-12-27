@@ -348,6 +348,13 @@ data class Channel(
 @Serializable
 data class Dvr(val key: String, val epgIdentifier: String? = null, val lineup: String)
 
+/**
+ * A channel Plex tuned for this device. It holds one of the server's tuners until it is reported
+ * stopped. [id] is what the tune, the stream and every report call it: PMS serves no media to
+ * another name.
+ */
+data class TunedSession(val id: String, val key: String, val ratingKey: String)
+
 /** One EPG airing window on a channel, in epoch milliseconds. */
 data class EpgAiring(
     val ratingKey: String,
@@ -359,8 +366,17 @@ data class EpgAiring(
     val partKey: String?,
     /** What is on, as the guide describes it; null when all that is known is the title. */
     val program: MediaItem? = null,
+    /** Whether the guide gave its times. Without them it is on, but how far along nobody knows. */
+    val exact: Boolean = true,
 ) {
+    /** Whether time left can be told. A listing longer than a day fills a channel without a guide. */
+    val isTimed: Boolean get() = exact && endsAtMs - startsAtMs <= LONGEST_PROGRAM_MS
+
+    fun isOn(nowMs: Long): Boolean = nowMs in startsAtMs until endsAtMs
+
     companion object {
+        private const val LONGEST_PROGRAM_MS = 24 * 3_600_000L
+
         /** Builds airings from a Plex `/{epg}/grid` response; entries without timing are dropped. */
         fun fromGrid(items: List<MediaItem>): List<EpgAiring> = airings(items, null)
 
@@ -374,7 +390,7 @@ data class EpgAiring(
                 val begins = media.beginsAt?.times(1_000) ?: fallback?.start ?: return@mapNotNull null
                 val ends = media.endsAt?.times(1_000) ?: fallback?.endExclusive ?: return@mapNotNull null
                 if (ends <= begins) return@mapNotNull null
-                EpgAiring(item.ratingKey, channel, item.title, begins, ends, media.onAir ?: (fallback != null), media.parts.firstOrNull()?.key, item)
+                EpgAiring(item.ratingKey, channel, item.title, begins, ends, media.onAir ?: (fallback != null), media.parts.firstOrNull()?.key, item, exact = media.beginsAt != null && media.endsAt != null)
             }
         }
     }
@@ -404,6 +420,19 @@ object EpgGrid {
                 }
             }
     }
+
+    /** What [channel] shows at [nowMs]. */
+    fun airing(guide: List<EpgAiring>, channel: String, nowMs: Long): EpgAiring? = guide.firstOrNull { it.channelIdentifier == channel && it.isOn(nowMs) }
+
+    /**
+     * [fresh], with the programs that ended since [startMs] and that it leaves out: Plex drops a
+     * program from its guide once it is over, though its half hour is still on screen.
+     */
+    fun refreshed(known: List<EpgAiring>, fresh: List<EpgAiring>, startMs: Long, nowMs: Long): List<EpgAiring> =
+        known.filter { old ->
+            old.endsAtMs <= nowMs && old.endsAtMs > startMs &&
+                fresh.none { it.channelIdentifier == old.channelIdentifier && it.startsAtMs < old.endsAtMs && it.endsAtMs > old.startsAtMs }
+        } + fresh
 
     /** Start of the slot containing [nowMs]. */
     fun slotStart(nowMs: Long, slotMinutes: Int): Long {

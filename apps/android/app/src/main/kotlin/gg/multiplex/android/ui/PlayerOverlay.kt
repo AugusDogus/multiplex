@@ -197,6 +197,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     val tracks = remember(rawTracks, playing?.item, transport) { TrackMenu.of(playing?.item?.firstPart, rawTracks, transport) }
     val videoAspectRatio by viewModel.engine.videoAspectRatio.collectAsStateWithLifecycle()
     val live = status.nowPlaying.live
+    val liveView = rememberLiveView(status, viewModel)
     val canPickQuality = !live && !status.nowPlaying.local
     val activity = LocalActivity.current as? MainActivity
     val pip = activity?.inPictureInPicture == true
@@ -331,7 +332,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             MultiplexSkipFlash(it.skip, Modifier.align(if (it.skip == Skip.Forward) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = spacing.gutter * 2))
         }
         val controls = (chrome || pinned) && heldFrom == null
-        Fading(controls, Modifier.align(Alignment.TopCenter)) { TitleBar(playing?.item, status, sync, viewModel) }
+        Fading(controls, Modifier.align(Alignment.TopCenter)) { TitleBar(playing?.item, status, live = liveView, sync, viewModel) }
         if (heldFrom != null) HoldPill(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = spacing.half))
         val error = status.error
         if (error != null) {
@@ -361,7 +362,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                         .background(Brush.verticalGradient(listOf(Multiplex.palette.canvas.copy(alpha = 0f), Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity))))
                         .displayCutoutPadding()
                         .padding(horizontal = spacing.gutter, vertical = spacing.half),
-                ) { MultiplexScrubber(status, onSeek = viewModel::seek, onScrubbing = { scrubbing = it }) }
+                ) { MultiplexScrubber(status, liveView, onSeek = viewModel::seek, onScrubbing = { scrubbing = it }) }
             }
         }
         // Over everything, so they stay in reach whatever else is showing.
@@ -415,7 +416,7 @@ private fun PlayerIcon(icon: ImageVector, label: String, onClick: () -> Unit) = 
 
 /** What is playing, large, over a fade of the video: its title, episode, then year, rating, runtime and library. */
 @Composable
-private fun TitleBar(item: MediaItem?, status: PlaybackStatus.Active, sync: SyncStatus?, viewModel: AppViewModel) {
+private fun TitleBar(item: MediaItem?, status: PlaybackStatus.Active, live: LiveView?, sync: SyncStatus?, viewModel: AppViewModel) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val type = MaterialTheme.typography
@@ -427,17 +428,18 @@ private fun TitleBar(item: MediaItem?, status: PlaybackStatus.Active, sync: Sync
     ) {
         Column(Modifier.fillMaxWidth(TITLE_FRACTION), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
             Text(
-                item?.let(MediaFacts::title) ?: status.nowPlaying.title,
+                live?.title ?: item?.let(MediaFacts::title) ?: status.nowPlaying.title,
                 style = type.displaySmall,
                 color = palette.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() },
             )
-            item?.let { listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)) }?.takeIf { it.isNotEmpty() }?.let {
-                Text(it.joinToString(" · "), style = type.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val detail = if (live != null) live.detail else item?.let { listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)) }?.joinToString(" · ")
+            detail?.takeIf(String::isNotEmpty)?.let {
+                Text(it, style = type.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (item != null) PlayingFacts(item, viewModel)
+            if (item != null && live == null) PlayingFacts(item, viewModel)
             if (sync != null) SyncStatusLabel(sync)
         }
     }

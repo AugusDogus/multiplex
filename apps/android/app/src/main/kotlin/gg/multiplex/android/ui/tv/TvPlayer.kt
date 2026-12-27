@@ -61,6 +61,8 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.ui.LiveView
+import gg.multiplex.android.ui.rememberLiveView
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.SyncStatusLabel
 import gg.multiplex.android.ui.primitives.formatClock
@@ -164,6 +166,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
     val server = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }?.server
     val live = status.nowPlaying.live
+    val liveView = rememberLiveView(status, viewModel)
     val duration = status.durationMs?.takeUnless { live }
     val running = !status.paused && !status.buffering && status.error == null
     var controls by remember(status.nowPlaying.ratingKey) { mutableStateOf(true) }
@@ -184,8 +187,9 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     val onBelow = focus.current?.row == BELOW && controls
 
     KeepAwake(running)
-    // Leaving the app stops a video here: nobody is watching it. In a room only this screen pauses.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (synced) viewModel.engine.pause() else viewModel.setPaused(true, latest.positionAt(SystemClock.elapsedRealtime())) }
+    // Leaving the app stops a video here: nobody is watching it. In a room only this screen pauses. A
+    // channel left open would keep a tuner from everyone else.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (live) onClose() else if (synced) viewModel.engine.pause() else viewModel.setPaused(true, latest.positionAt(SystemClock.elapsedRealtime())) }
     LaunchedEffect(scrub) {
         val target = scrub?.targetMs ?: return@LaunchedEffect
         delay(Scrub.SETTLE_MS)
@@ -268,7 +272,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             ImageSubtitles(cues, ratio, Modifier.matchParentSize())
         }
         if (status.buffering && status.error == null) BusySpinner(Modifier.align(Alignment.Center).size(Tv.action).semantics { contentDescription = "Buffering" })
-        Fade(controls, Modifier.align(Alignment.TopStart)) { Heading(playing?.item, status) }
+        Fade(controls, Modifier.align(Alignment.TopStart)) { Heading(playing?.item, status, liveView) }
         if (room != null) Fade(controls || status.paused, Modifier.align(Alignment.TopEnd)) { RoomChip(room, viewModel) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (controls) Tv.half else Tv.safeY * 2))
@@ -286,7 +290,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                         }
                     } else {
                         PlayerButtons(nav, Modifier.padding(horizontal = Tv.safeX))
-                        Scrubber(status, scrub, duration, togglePause, onCommit = {
+                        Scrubber(status, liveView, scrub, duration, togglePause, onCommit = {
                             scrub?.let { viewModel.seek(it.targetMs) }
                             scrub = null
                         }, Modifier.padding(horizontal = Tv.safeX))
@@ -350,10 +354,10 @@ private fun Fade(visible: Boolean, modifier: Modifier = Modifier, content: @Comp
     AnimatedVisibility(visible, modifier, enter = fadeIn(Multiplex.fadeSpec()), exit = fadeOut(Multiplex.fadeSpec())) { content() }
 
 @Composable
-private fun Heading(item: MediaItem?, status: PlaybackStatus.Active) {
+private fun Heading(item: MediaItem?, status: PlaybackStatus.Active, live: LiveView?) {
     val palette = Multiplex.palette
     val type = MaterialTheme.typography
-    val stage = item?.let { MediaFacts.title(it) to listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)).joinToString(" · ").ifBlank { MediaFacts.facts(it).joinToString(" · ") } }
+    val stage = if (live != null) live.title to live.detail.orEmpty() else item?.let { MediaFacts.title(it) to listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)).joinToString(" · ").ifBlank { MediaFacts.facts(it).joinToString(" · ") } }
     Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity), palette.canvas.copy(alpha = 0f))))) {
         Column(Modifier.padding(start = Tv.safeX, top = Tv.safeY, bottom = Tv.gap * 3).widthIn(max = Multiplex.viewport.width / 2)) {
             Text(stage?.first ?: status.nowPlaying.title, style = type.headlineLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -394,13 +398,13 @@ private const val TRACK_ALPHA = 0.32f
 
 /** Progress and times. OK pauses, or goes to where the arrows have moved it. */
 @Composable
-private fun Scrubber(status: PlaybackStatus.Active, scrub: Scrub?, duration: Long?, onToggle: () -> Unit, onCommit: () -> Unit, modifier: Modifier) {
+private fun Scrubber(status: PlaybackStatus.Active, live: LiveView?, scrub: Scrub?, duration: Long?, onToggle: () -> Unit, onCommit: () -> Unit, modifier: Modifier) {
     val palette = Multiplex.palette
     val type = MaterialTheme.typography
     val focused = LocalTvFocus.current.current?.row == SCRUBBER
     var pressed by remember { mutableStateOf(false) }
     val at = scrub?.targetMs ?: status.positionMs
-    val said = if (duration == null) "Live" else "${DateUtils.formatElapsedTime(at / 1_000)} of ${DateUtils.formatElapsedTime(duration / 1_000)}"
+    val said = if (duration == null) listOfNotNull(live?.label ?: "Live", live?.left).joinToString() else "${DateUtils.formatElapsedTime(at / 1_000)} of ${DateUtils.formatElapsedTime(duration / 1_000)}"
     Row(
         modifier.fillMaxWidth().height(Tv.railItem)
             .onKeyEvent { event ->
@@ -420,7 +424,16 @@ private fun Scrubber(status: PlaybackStatus.Active, scrub: Scrub?, duration: Lon
     ) {
         Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, null, Modifier.size(Tv.gap + Tv.half), tint = palette.textPrimary)
         if (duration == null) {
-            Text(if (status.nowPlaying.live) "LIVE" else formatClock(at), style = type.titleSmall, color = if (status.nowPlaying.live) palette.live else palette.textPrimary, modifier = Modifier.weight(1f))
+            val fraction = live?.fraction
+            val said = if (status.nowPlaying.live) live?.label ?: "LIVE" else formatClock(at)
+            Text(said, style = type.titleSmall, color = if (status.nowPlaying.live) palette.live else palette.textPrimary, maxLines = 1, modifier = if (fraction == null) Modifier.weight(1f) else Modifier)
+            if (fraction != null) {
+                val bar = Tv.px(MultiplexTokens.Primitive.TransportScrubberHeightPx) * if (focused) 3 else 2
+                Box(Modifier.weight(1f).height(bar).background(palette.textPrimary.copy(alpha = TRACK_ALPHA), CircleShape)) {
+                    Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(bar).background(palette.live, CircleShape))
+                }
+            }
+            live?.left?.let { Text(it, style = type.titleSmall, color = palette.textSecondary, maxLines = 1) }
             return@Row
         }
         Text(formatClock(at), style = type.titleSmall, color = palette.textPrimary, maxLines = 1)

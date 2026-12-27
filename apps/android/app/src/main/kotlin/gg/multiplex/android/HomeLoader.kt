@@ -4,6 +4,7 @@ import gg.multiplex.core.account.PlexSidebarPinsClient
 import gg.multiplex.core.account.SidebarPins
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
@@ -15,6 +16,7 @@ import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 
@@ -55,14 +57,21 @@ class HomeLoader(private val library: LibraryClient, private val sidebarPins: Pl
         }
     }
 
-    /** Live TV is optional: servers without a DVR simply have no guide. */
+    /** Live TV is optional: servers without a DVR simply have no guide. A DVR that fails hides only its own channels. */
     suspend fun liveTv(server: VerifiedServer): LiveTvLoad = coroutineScope {
-        val dvr = library.dvrs(server).valueOrNull()?.firstOrNull() ?: return@coroutineScope LiveTvLoad(null)
-        val start = EpgGrid.slotStart(System.currentTimeMillis(), MultiplexTokens.Primitive.EpgSlotMinutes)
+        val dvrs = library.dvrs(server).valueOrNull().orEmpty()
+        if (dvrs.isEmpty()) return@coroutineScope LiveTvLoad(null)
+        val now = System.currentTimeMillis()
+        val start = EpgGrid.slotStart(now, MultiplexTokens.Primitive.EpgSlotMinutes)
         val end = start + GUIDE_HOURS * 3_600_000L
-        val channels = async { library.channels(server, dvr) }
-        val guide = library.guide(server, dvr, start, end)
-        LiveTvLoad(LiveTv(dvr, channels.await().valueOrNull().orEmpty(), guide.valueOrNull().orEmpty(), start, end), guide.errorOrNull())
+        val channels = dvrs.map { dvr -> async { library.channels(server, dvr).valueOrNull().orEmpty() } }
+        val guides = dvrs.map { dvr -> async { library.guide(server, dvr, start, end) } }.awaitAll()
+        val tv = LiveTv(dvrs zip channels.awaitAll(), emptyList(), start, end, now)
+        val listed = dvrs.zip(guides).flatMap { (dvr, guide) ->
+            // Two DVRs can use one name for different channels.
+            guide.valueOrNull().orEmpty().filter { tv.dvr(Channel(it.channelIdentifier, it.title)) == dvr || tv.channels.none { channel -> channel.id == it.channelIdentifier } }
+        }
+        LiveTvLoad(tv.copy(guide = listed), guides.firstNotNullOfOrNull { it.errorOrNull() }.takeIf { listed.isEmpty() })
     }
 
     private companion object {

@@ -124,9 +124,10 @@ class LibraryClient(private val http: PlexHttp) {
         body: KSerializer<T>,
         method: HttpMethod = HttpMethod.GET,
         timeoutMs: Long? = null,
+        headers: Map<String, String> = emptyMap(),
     ): PlexResult<T> =
         resolveUrl(operation, server.uri, path).flatMap { url ->
-            http.json(operation, url, Container.serializer(body), token = server.accessToken, method = method, timeoutMs = timeoutMs)
+            http.json(operation, url, Container.serializer(body), token = server.accessToken, method = method, timeoutMs = timeoutMs, headers = headers)
         }.map { it.container }
 
     suspend fun sections(server: VerifiedServer): PlexResult<List<Section>> =
@@ -280,6 +281,18 @@ class LibraryClient(private val http: PlexHttp) {
         )
     }
 
+    /**
+     * Tells Plex how a tuned channel is doing. [TimelineState.Stopped] frees its tuner, which Plex
+     * otherwise holds for minutes after the last viewer is gone.
+     */
+    suspend fun timeline(server: VerifiedServer, session: TunedSession, state: TimelineState, timeMs: Long, durationMs: Long): PlexResult<Unit> {
+        val operation = "Report Live TV playback"
+        val path = "/:/timeline?ratingKey=${encode(session.ratingKey)}&key=${encode(session.key)}&state=${state.wire}&time=${maxOf(0, timeMs)}&duration=${maxOf(1, durationMs)}"
+        return resolveUrl(operation, server.uri, path).flatMap { url ->
+            http.empty(operation, url, token = server.accessToken, method = HttpMethod.GET, headers = mapOf(SESSION_HEADER to session.id))
+        }
+    }
+
     /** Marks an item (or every leaf of a show/season) as watched. */
     suspend fun scrobble(server: VerifiedServer, ratingKey: String): PlexResult<Unit> =
         pmsAction(server, "Mark $ratingKey as watched", "/:/scrobble?identifier=$LIBRARY_IDENTIFIER&key=${encode(ratingKey)}")
@@ -347,14 +360,19 @@ class LibraryClient(private val http: PlexHttp) {
 
     /**
      * Tunes [channelIdentifier] on [dvr] (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`) and
-     * returns the part key of the live session PMS started, to be planned like any HLS part.
+     * returns the live session PMS started, to be planned like any HLS part under the name [id].
      */
-    suspend fun tune(server: VerifiedServer, dvr: Dvr, channelIdentifier: String): PlexResult<MediaItem> {
+    suspend fun tune(server: VerifiedServer, dvr: Dvr, channelIdentifier: String, id: String): PlexResult<MediaItem> {
         val operation = "Tune channel $channelIdentifier on DVR ${dvr.key}"
         if (channelIdentifier.isBlank() || channelIdentifier in setOf(".", "..")) {
             return PlexResult.err(PlexError.ItemNotFound(channelIdentifier, "The guide named no tunable channel. Nothing was tuned; pick another airing."))
         }
-        return pms(server, operation, "/livetv/dvrs/${encode(dvr.key)}/channels/${encode(channelIdentifier)}/tune", TuneBody.serializer(), HttpMethod.POST, TUNE_TIMEOUT_MS)
+        val path = "/livetv/dvrs/${encode(dvr.key)}/channels/${encode(channelIdentifier)}/tune"
+        suspend fun ask() = pms(server, operation, path, TuneBody.serializer(), HttpMethod.POST, TUNE_TIMEOUT_MS, mapOf(SESSION_HEADER to id))
+        val first = ask()
+        // A disk waking up can outlast one request. Plex hands the same device the same session, so
+        // asking again takes no second tuner.
+        return (if (first is PlexResult.Err && isTransient(first.error)) ask() else first)
             .flatMap { body ->
                 body.session?.let { PlexResult.ok(it) } ?: PlexResult.err(
                     PlexError.ItemNotFound(
@@ -420,6 +438,11 @@ class LibraryClient(private val http: PlexHttp) {
 
         /** PMS answers a tune once the tuner delivers, which can take well over ten seconds. */
         private const val TUNE_TIMEOUT_MS = 30_000L
+        private const val SESSION_HEADER = "X-Plex-Session-Identifier"
+        private const val HTTP_SERVER_ERROR = 500
+
+        /** The same request may succeed a moment later. */
+        private fun isTransient(error: PlexError): Boolean = error is PlexError.Network || error is PlexError.Http && error.status >= HTTP_SERVER_ERROR
 
         /** A playable leaf only; Plex playlists hold movies, episodes, tracks and photos, never their containers. */
         private fun playlistTypeOf(item: MediaItem): PlaylistType? = PlaylistType.forItem(item)

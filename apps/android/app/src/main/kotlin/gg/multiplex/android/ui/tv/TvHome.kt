@@ -40,7 +40,7 @@ internal fun airingNow(guide: List<EpgAiring>, channel: Channel, nowMs: Long): E
     guide.firstOrNull { it.channelIdentifier == channel.id && nowMs in it.startsAtMs until it.endsAtMs }
 
 internal fun timeLeftOn(airing: EpgAiring, nowMs: Long): String =
-    MediaFormat.remainingTime(airing.endsAtMs - airing.startsAtMs, (nowMs - airing.startsAtMs).coerceAtLeast(0))
+    if (!airing.isTimed) "On now" else MediaFormat.remainingTime(airing.endsAtMs - airing.startsAtMs, (nowMs - airing.startsAtMs).coerceAtLeast(0))
 
 internal fun progressOf(airing: EpgAiring, nowMs: Long): Float =
     ((nowMs - airing.startsAtMs).toFloat() / (airing.endsAtMs - airing.startsAtMs)).coerceIn(0f, 1f)
@@ -93,7 +93,7 @@ internal fun homeShelves(
 private fun onNow(tv: LiveTv, server: VerifiedServer, nowMs: Long, awaiting: String?): List<TvCardModel> =
     tv.channels.asSequence().distinctBy { it.id }.mapNotNull { channel ->
         airingNow(tv.guide, channel, nowMs)?.let { airing ->
-            TvCardModel.OnAir(server, tv.dvr, channel, airing, timeLeftOn(airing, nowMs), progressOf(airing, nowMs), tuning = awaiting == airing.ratingKey)
+            TvCardModel.OnAir(server, tv.dvr(channel), channel, airing, timeLeftOn(airing, nowMs), progressOf(airing, nowMs), tuning = awaiting == airing.ratingKey)
         }
     }.take(MAX_ON_NOW).toList()
 
@@ -131,6 +131,8 @@ internal fun TvHomePage(home: Home, viewModel: AppViewModel, nav: TvNavigator, a
             }
         }
     }
+    // What is on changes while nobody presses anything, and the guide it is read from runs out.
+    LaunchedEffect(home.scope, now / LiveTv.MAX_AGE_MS) { if (home.liveTv != null) viewModel.liveTv(home.server) }
     val shelves = remember(home, together, media, request, watchlist, now, nav.awaiting) { homeShelves(home, together, media, request, watchlistShelf(watchlist), now, nav.awaiting) }
     TvShelfPage(nav.focus(TvPage.Home), active, shelves, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
 }
