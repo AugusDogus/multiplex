@@ -497,7 +497,8 @@ void mpx_ui_panel(MpxUi *ui) {
   const int16_t edge = (int16_t)(ui->safe.x + ui->safe.w);
   const int16_t rest = (int16_t)(edge - ui->panel_w);
   const int16_t left = (int16_t)(rest + shift);
-  const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xF2u);
+  /* Solid on every tier: without a blur, the page's words show through glass. */
+  const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu);
   mpx_ui_fade(ui, (MpxRect){left, 0, (int16_t)(ui->vp.w - left), ui->vp.h},
               face, face, face, face);
   const int16_t x = (int16_t)(rest + pad), w = (int16_t)(edge - x);

@@ -21,6 +21,8 @@ typedef struct SimRaster {
   uint32_t *fb;
   uint8_t *ui_mask; /* 1 where non-full-bleed UI commands draw */
   uint8_t *photo_mask; /* 1 where artwork uploaded from a server shows */
+  uint16_t *ink;       /* Which glyph run shows here; 0 is none. */
+  uint8_t *rule_mask;  /* 1 where a thin line shows, such as the guide's. */
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
   int clip_top;
   SimTexture tex_cache[SIM_TEX_CACHE_MAX];
@@ -28,6 +30,9 @@ typedef struct SimRaster {
   /* WCAG 2.1 contrast audit collected while drawing. */
   double min_text_contrast, min_focus_contrast;
   uint32_t text_checks, focus_checks, contrast_failures;
+  /* Glyph runs that lose ink at an edge, come too close to another run, or
+   * share pixels with a thin line. */
+  uint32_t text_cut, text_crowded, text_crossed;
 } SimRaster;
 
 typedef struct GateReport {
@@ -35,7 +40,7 @@ typedef struct GateReport {
   uint32_t interlace_flicker_pixels;
   double min_text_contrast;
   double min_focus_contrast;
-  uint32_t contrast_failures;
+  uint32_t contrast_failures, text_faults;
   bool passed;
 } GateReport;
 

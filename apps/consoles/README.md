@@ -86,7 +86,7 @@ apps/consoles/host-sim/build/mpx-host-sim --out-dir /tmp/mpx-live \
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing).
 
-Without a server `host-sim` draws 26 fixed scenes at each tier (`scenes.c`). With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws 43 fixed scenes at each tier (`scenes.c`), among them long titles, accents and other alphabets, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 
@@ -102,6 +102,10 @@ The automated Tier 4 480i Degradation Gate enforces:
 1. **Zero overscan pixels** outside the `7.5%` title-safe rect (`x in [24, 616)`, `y in [18, 462)` -> `592x444`).
 2. **Zero 1px isolated horizontal hairlines** across the entire `640x480` framebuffer (interlace flicker detector).
 3. **WCAG 2.1 contrast ratio >= 4.5:1** for every rendered glyph run and focus border.
+
+Every tier also fails a scene for a text or icon that loses ink at any edge, comes within 4 px of another, or has a thin line through it.
+
+The atlas draws Latin letters with their accents, spells Cyrillic and Greek out in Latin letters, leaves emoji out, and holds the place of any other script with a box.
 
 ## Salvaged Hardware Engineering
 

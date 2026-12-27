@@ -134,13 +134,69 @@ static int16_t time_x(const MpxGuide *guide, MpxRect area, uint32_t slots,
                                                         width));
 }
 
-/* The current time's stretch of one cell, under the cell's own text. */
-static void now_line(MpxUi *ui, MpxRect cell, int16_t x, int16_t gap) {
+/* The current time's stretch of one cell. Where a name is in the way, the line
+ * stops above it and goes on below. */
+static void now_line(MpxUi *ui, MpxRect cell, int16_t x, int16_t gap,
+                     MpxRect name) {
   const int16_t w = (int16_t)MPX_EPG_NOW_LINE_WIDTH_PX;
-  if (x >= cell.x && x + w <= cell.x + cell.w)
-    mpx_ui_fill(ui,
-                (MpxRect){x, (int16_t)(cell.y - gap), w, (int16_t)(cell.h + gap)},
-                MPX_COLOR_LIVE_RGBA8, 0);
+  if (x < cell.x || x + w > cell.x + cell.w)
+    return;
+  MpxRect line = {x, (int16_t)(cell.y - gap), w, (int16_t)(cell.h + gap)};
+  const int16_t air = ui->sd ? 6 : 10;
+  if (x + w + air > name.x && x < name.x + name.w + air) {
+    line.h = (int16_t)((name.y - line.y) & ~1);
+    mpx_ui_fill(ui, line, MPX_COLOR_LIVE_RGBA8, 0);
+    line.y = (int16_t)((name.y + name.h + 1) & ~1);
+    line.h = (int16_t)(cell.y + cell.h - line.y);
+  }
+  mpx_ui_fill(ui, line, MPX_COLOR_LIVE_RGBA8, 0);
+}
+
+/* A cell's name, and what is under it where there is room for two lines. */
+static void cell_text(MpxUi *ui, MpxRect cell, int16_t now_x, int16_t gap,
+                      const char *name, const char *note, MpxColor ink,
+                      MpxColor soft) {
+  const int16_t pad = ui->sd ? 6 : 12;
+  const int16_t line = mpx_ui_line(ui->font.body);
+  const int16_t under = note != NULL ? mpx_ui_line(ui->font.caption) : 0;
+  MpxRect r = {(int16_t)(cell.x + pad),
+               (int16_t)((cell.y + (cell.h - line - under) / 2) & ~1),
+               (int16_t)(cell.w - 2 * pad), line};
+  const bool fits = r.w >= ui->font.body;
+  int16_t wide = fits ? mpx_ui_width(ui, name, ui->font.body) : 0;
+  const int16_t below =
+      fits && note != NULL ? mpx_ui_width(ui, note, ui->font.caption) : 0;
+  wide = wide > below ? wide : below;
+  /* Letters stand well inside their line, and the line comes up to them. */
+  const int16_t slack = (int16_t)((line - ui->font.body) / 2);
+  now_line(ui, cell, now_x, gap,
+           (MpxRect){r.x, (int16_t)(r.y + slack), wide < r.w ? wide : r.w,
+                     (int16_t)(line + under - 2 * slack)});
+  if (!fits)
+    return;
+  mpx_ui_text(ui, r, name, ink, ui->font.body, MPX_ALIGN_LEFT);
+  r.y = (int16_t)(r.y + line);
+  r.h = under;
+  mpx_ui_text(ui, r, note, soft, ui->font.caption, MPX_ALIGN_LEFT);
+}
+
+/* The logo when the server has one, then the name and number. */
+static void channel_cell(MpxUi *ui, MpxRect r, const MpxChannel *channel) {
+  /* Station logos come 4:3. SD has no width for one beside the name. */
+  const int16_t high = (int16_t)((r.h - 24) & ~1);
+  const MpxRect logo = {(int16_t)(r.x + 12), (int16_t)(r.y + 12),
+                        (int16_t)(high * 4 / 3), high};
+  if (!ui->sd && channel->thumb[0] != '\0') {
+    if (!mpx_ui_picture(ui, logo, channel->thumb, (int16_t)(ui->radius / 2),
+                        logo))
+      mpx_ui_fill(ui, logo, mpx_ui_surface(ui, MPX_COLOR_SURFACE4_RGBA8, 0xD0u),
+                  (int16_t)(ui->radius / 2));
+    r.w = (int16_t)(r.w - logo.w - 12);
+    r.x = (int16_t)(logo.x + logo.w);
+  }
+  cell_text(ui, r, INT16_MAX, 0, channel->title,
+            ui->sd || channel->number[0] == '\0' ? NULL : channel->number,
+            MPX_COLOR_TEXT_PRIMARY_RGBA8, MPX_COLOR_TEXT_SECONDARY_RGBA8);
 }
 
 void mpx_page_guide_render(MpxUi *ui) {
@@ -182,7 +238,12 @@ void mpx_page_guide_render(MpxUi *ui) {
   /* The grid: a time header, then channels. */
   const uint32_t slots = slots_shown(app->tier);
   const int16_t head = (int16_t)((ui->font.caption + (ui->sd ? 8 : 16)) & ~1);
-  const int16_t top = (int16_t)(mpx_ui_px(ui, ui->sd ? 330 : 400) & ~1);
+  /* Right under the title block, so as many channels show as can. */
+  const int16_t top =
+      (int16_t)((ui->top + mpx_ui_line(ui->font.display) +
+                 (ui->sd ? 2 : 3) * mpx_ui_line(ui->font.body) +
+                 (ui->sd ? 12 : mpx_ui_px(ui, 72))) &
+                ~1);
   int16_t row_h = (int16_t)(((int64_t)ui->vp.h * MPX_EPG_ROW_HEIGHT_VH_Q16 /
                              100) >>
                             16);
@@ -199,7 +260,13 @@ void mpx_page_guide_render(MpxUi *ui) {
   const MpxRect area = {(int16_t)(ui->x + side + gap), (int16_t)(top + head),
                         (int16_t)(ui->w - side - gap),
                         (int16_t)(ui->hint_y - 6 - top - head)};
-  const int16_t rows = (int16_t)(area.h / (row_h + gap));
+  int16_t rows = (int16_t)(area.h / (row_h + gap));
+  if (rows > MPX_APP_GUIDE_SHOWN)
+    rows = MPX_APP_GUIDE_SHOWN;
+  /* The rows share what is left over, so the grid ends at the hints. */
+  if (rows > 0)
+    row_h = (int16_t)((area.h / rows - gap) & ~1);
+  const int16_t pad = ui->sd ? 6 : 12;
   for (uint32_t s = 0u; s < slots; ++s) {
     char label[24];
     (void)mpx_format_time(guide->window_s + s * SLOT_S, app->utc_offset_min,
@@ -208,11 +275,14 @@ void mpx_page_guide_render(MpxUi *ui) {
     if (guide->window_s == 0u)
       continue;
     /* A surface of its own, whatever the artwork behind it. */
-    const int16_t wide = (int16_t)(area.w / (int16_t)slots - gap);
+    const int16_t next = time_x(guide, area, slots,
+                                guide->window_s + (s + 1u) * SLOT_S);
+    const int16_t wide =
+        (int16_t)(next - x - (s + 1u < slots ? gap : 0));
     mpx_ui_fill(ui, (MpxRect){x, top, wide, (int16_t)(head - gap)},
                 MPX_COLOR_SURFACE1_RGBA8, (int16_t)(ui->radius / 2));
     mpx_ui_text(ui,
-                  (MpxRect){(int16_t)(x + 6), top, (int16_t)(wide - 8),
+                  (MpxRect){(int16_t)(x + pad), top, (int16_t)(wide - 2 * pad),
                             (int16_t)(head - gap)},
                   label, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
                   MPX_ALIGN_LEFT);
@@ -222,7 +292,6 @@ void mpx_page_guide_render(MpxUi *ui) {
     first = guide->channel_count > rows
                 ? (uint16_t)(guide->channel_count - rows)
                 : 0u;
-  const int16_t pad = ui->sd ? 6 : 12;
   const bool tuning = mpx_nav_busy(app, MPX_REQUEST_TUNE);
   const int16_t now_x = now > guide->window_s && guide->window_s != 0u
                             ? time_x(guide, area, slots, now)
@@ -235,22 +304,8 @@ void mpx_page_guide_render(MpxUi *ui) {
     MpxRect name = {ui->x, y, side, row_h};
     mpx_ui_fill(ui, name, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xD0u),
                 (int16_t)(ui->radius / 2));
-    if (ready) {
-      const MpxChannel *c = &guide->channels[index];
-      MpxRect text = {(int16_t)(name.x + pad), y, (int16_t)(side - 2 * pad),
-                      row_h};
-      if (!ui->sd) {
-        text.h = (int16_t)(row_h / 2);
-        text.y = (int16_t)(y + 4);
-        mpx_ui_text(ui,
-                    (MpxRect){text.x, (int16_t)(y + row_h / 2), text.w,
-                              (int16_t)(row_h / 2 - 4)},
-                    c->number, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
-                    MPX_ALIGN_LEFT);
-      }
-      mpx_ui_text(ui, text, c->title, MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                  ui->font.body, MPX_ALIGN_LEFT);
-    }
+    if (ready)
+      channel_cell(ui, name, &guide->channels[index]);
     const MpxGuideRow *row = ready ? mpx_guide_row(app, index) : NULL;
     const bool here = ready && index == guide->focus;
     if (row == NULL || row->count == 0u) {
@@ -261,15 +316,11 @@ void mpx_page_guide_render(MpxUi *ui) {
                   on ? MPX_COLOR_ACCENT_RGBA8
                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xC0u),
                   (int16_t)(ui->radius / 2));
-      now_line(ui, cell, now_x, gap);
-      if (row != NULL && row->retry_ms == 0u)
-        mpx_ui_text(ui,
-                    (MpxRect){(int16_t)(cell.x + pad), y,
-                              (int16_t)(cell.w - 2 * pad), row_h},
-                    "No listings",
-                    on ? MPX_COLOR_ON_ACCENT_RGBA8
-                       : MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                    ui->font.body, MPX_ALIGN_LEFT);
+      const MpxColor ink =
+          on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8;
+      cell_text(ui, cell, now_x, gap,
+                row != NULL && row->retry_ms == 0u ? "No listings" : "", NULL,
+                ink, ink);
       if (on && tuning)
         mpx_ui_spinner(ui,
                        (MpxRect){(int16_t)(cell.x + cell.w - row_h),
@@ -284,7 +335,9 @@ void mpx_page_guide_render(MpxUi *ui) {
       int16_t x1 = time_x(guide, area, slots, cell_program->ends_s);
       if (x1 - x0 <= gap + 2)
         continue;
-      MpxRect cell = {x0, y, (int16_t)(x1 - x0 - gap), row_h};
+      /* Every row ends at the page's own edge. */
+      const bool ends = x1 == area.x + area.w;
+      MpxRect cell = {x0, y, (int16_t)(x1 - x0 - (ends ? 0 : gap)), row_h};
       const bool on = here && cell_program == program;
       const bool live = cell_program->begins_s <= now;
       mpx_ui_fill(ui, cell,
@@ -294,36 +347,23 @@ void mpx_page_guide_render(MpxUi *ui) {
                                            : MPX_COLOR_SURFACE2_RGBA8,
                                       0xD0u),
                   (int16_t)(ui->radius / 2));
-      now_line(ui, cell, now_x, gap);
       const MpxColor ink =
           on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
-      MpxRect text = {(int16_t)(cell.x + pad), y, (int16_t)(cell.w - 2 * pad),
-                      row_h};
       const bool spins = on && tuning;
+      MpxRect words = cell;
       if (spins)
-        text.w = (int16_t)(text.w - row_h / 2);
-      if (text.w < ui->font.body)
-        continue;
-      if (!ui->sd) {
-        char note[40];
-        if (live) {
-          (void)mpx_format_remaining_time(
-              (uint64_t)(cell_program->ends_s - now) * 1000u, 0u, note,
-              sizeof(note));
-        } else {
-          (void)mpx_format_time(cell_program->begins_s, app->utc_offset_min,
-                                note, sizeof(note));
-        }
-        mpx_ui_text(ui,
-                    (MpxRect){text.x, (int16_t)(y + row_h / 2), text.w,
-                              (int16_t)(row_h / 2 - 4)},
-                    note, on ? ink : MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                    ui->font.caption, MPX_ALIGN_LEFT);
-        text.y = (int16_t)(y + 4);
-        text.h = (int16_t)(row_h / 2);
-      }
-      mpx_ui_text(ui, text, cell_program->title, ink, ui->font.body,
-                  MPX_ALIGN_LEFT);
+        words.w = (int16_t)(words.w - row_h / 2 - pad);
+      char note[40];
+      if (live)
+        (void)mpx_format_remaining_time(
+            (uint64_t)(cell_program->ends_s - now) * 1000u, 0u, note,
+            sizeof(note));
+      else
+        (void)mpx_format_time(cell_program->begins_s, app->utc_offset_min, note,
+                              sizeof(note));
+      cell_text(ui, words, now_x, gap, cell_program->title,
+                ui->sd ? NULL : note, ink,
+                on ? ink : MPX_COLOR_TEXT_SECONDARY_RGBA8);
       if (spins)
         mpx_ui_spinner(ui,
                        (MpxRect){(int16_t)(cell.x + cell.w - pad - row_h / 2),

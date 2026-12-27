@@ -94,10 +94,14 @@ void mpx_page_room_render(MpxUi *ui) {
   const MpxPresence room = mpx_room_presence(app);
   mpx_ui_ambient(ui, true);
   const int16_t line = mpx_ui_line(ui->font.body);
-  mpx_ui_text(ui, (MpxRect){ui->x, ui->top, ui->w, line}, "Watch Together",
-              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  /* The title where every page has it, with a line over it. */
+  const int16_t title_y =
+      ui->sd ? (int16_t)((ui->top + line) & ~1) : ui->title_y;
+  mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(title_y - line), ui->w, line},
+              "Watch Together", MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+              MPX_ALIGN_LEFT);
   mpx_ui_title_block(ui, app->playing.title[0] != '\0' ? &app->playing : NULL,
-                     (int16_t)((ui->top + line + 4) & ~1), ui->sd ? 1 : 3);
+                     title_y, ui->sd ? 0 : 3);
 
   /* What the room is waiting for. */
   char status[96];
@@ -163,10 +167,14 @@ void mpx_page_room_render(MpxUi *ui) {
     MpxRect r = {seat_x, ui->tile_y, size, size};
     mpx_ui_avatar(ui, r, name);
     if (here) {
-      const int16_t mark = (int16_t)(ui->font.body + 2);
-      mpx_ui_icon(ui,
-                  (MpxRect){(int16_t)(r.x + r.w - mark), r.y, mark,
-                            (int16_t)(mark & ~1)},
+      /* On the rim at the lower right, in a hole cut for it. */
+      const int16_t mark = (int16_t)((ui->font.body + 8) & ~1);
+      const int16_t rim = (int16_t)(size * 6 / 7 - mark / 2);
+      const MpxRect badge = {(int16_t)(r.x + rim), (int16_t)((r.y + rim) & ~1),
+                             mark, mark};
+      mpx_ui_fill(ui, badge, mpx_ui_backdrop_at(ui, badge.y),
+                  (int16_t)(mark / 2));
+      mpx_ui_icon(ui, badge,
                   person->ready ? MPX_ICON_CHECK_ON : MPX_ICON_MORE,
                   person->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8
                                 : MPX_COLOR_WARNING_RGBA8);

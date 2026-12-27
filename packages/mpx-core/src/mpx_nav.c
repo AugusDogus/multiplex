@@ -798,12 +798,13 @@ void mpx_ui_menu(MpxUi *ui) {
   mpx_ui_fade(ui, ui->vp, dim, dim, dim, dim);
   const int16_t right = (int16_t)(ui->safe.x + ui->menu_w);
   MpxRect sheet = {0, 0, right, ui->vp.h};
-  const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xF0u);
+  const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu);
   mpx_ui_fade(ui, sheet, face, face, face, face);
   MpxMenuRow rows[MPX_MENU_ROWS];
   size_t n = mpx_nav_menu_rows(app, rows), here = mpx_nav_menu_here(app);
   const int16_t inset = ui->sd ? 6 : mpx_ui_px(ui, 16);
-  const int16_t top = (int16_t)(ui->safe.y + inset);
+  /* As far from the top as from the side, so the corner looks even. */
+  const int16_t top = ui->safe.x;
   const int16_t room = (int16_t)(ui->hint_y - inset - top);
   size_t fit = (size_t)(room / ui->menu_row), first = 0u;
   if (n > fit && app->menu_focus + 2u > fit)

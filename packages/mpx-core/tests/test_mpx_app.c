@@ -65,17 +65,9 @@ static const MpxDrawCmd *find_text(const char *text) {
 
 static bool says(const char *text) { return find_text(text) != NULL; }
 
-static bool cut_by_tabs(const MpxDrawCmd *cmd) {
-  static const char *const tabs[] = {"Recommended", "Library", "Collections",
-                                     "Playlists", "Categories"};
-  /* Seasons are tabs too, named by the server. The first one is selected. */
-  if (app.screen == MPX_SCREEN_SEASON)
-    return cmd->rect.y < list.layout.viewport.h / 7 &&
-           cmd->rect.x > list.layout.viewport.w / 4;
-  if (app.screen != MPX_SCREEN_LIBRARY)
-    return false;
-  for (size_t i = 0u; i < 5u; ++i)
-    if (i != app.tab && !strcmp(run_text(cmd), tabs[i]))
+static bool says_start(const char *start) {
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (!strncmp(run_text(&list.cmds[i]), start, strlen(start)))
       return true;
   return false;
 }
@@ -95,9 +87,8 @@ static void render(const char *where) {
     const MpxFontFace *face = mpx_font_atlas_select(px, crt, &scale);
     EXPECT(face->px_size == px && face->deflicker_480i == crt && scale == 256u,
            "%s needs a native %upx face for '%s'", where, px, run_text(cmd));
-    /* Icons are centered on their box and may pass it. A row of tabs scrolls
-     * under the edge of its pill (test_tabs). */
-    if ((uint8_t)run_text(cmd)[0] == 0xEEu || cut_by_tabs(cmd))
+    /* Icons are centered on their box and may pass it. */
+    if ((uint8_t)run_text(cmd)[0] == 0xEEu)
       continue;
     EXPECT(mpx_measure_text_px(app.tier, run_text(cmd), px) <= cmd->rect.w,
            "%s cuts off '%s' (tier %u)", where, run_text(cmd),
@@ -362,6 +353,14 @@ static void test_focused_poster_is_whole(void) {
   }
 }
 
+static void open_first_library(void) {
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  app.tab_mask = 31u;
+  press(MPX_BTN_UP);
+}
+
 /* All five tabs are wider than a 480i line. The selected one is always whole,
  * and only tabs with something in them are offered. */
 static void test_tabs(void) {
@@ -391,6 +390,103 @@ static void test_tabs(void) {
     EXPECT(app.tab == MPX_TAB_CATEGORIES, "right stops at the last tab");
     press(MPX_BTN_R1);
     EXPECT(app.tab == MPX_TAB_RECOMMENDED, "shoulders go around");
+  }
+}
+
+/* Whichever tab is selected, each one on screen is whole (render checks that),
+ * and an arrow stands for the ones that are not. */
+static void test_tabs_say_there_are_more(void) {
+  static const char *const tabs[] = {"Recommended", "Library", "Collections",
+                                     "Playlists", "Categories"};
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    open_first_library();
+    for (size_t i = 0u; i < 5u; ++i) {
+      render("tabs");
+      EXPECT(says(tabs[0]) != says(MPX_ICON_LEFT),
+             "the first tab or an arrow at tab %zu, tier %u", i,
+             (unsigned)tiers[t]);
+      EXPECT(says(tabs[4]) != says(MPX_ICON_RIGHT),
+             "the last tab or an arrow at tab %zu, tier %u", i,
+             (unsigned)tiers[t]);
+      EXPECT(i == 4u || says(tabs[i + 1u]), "the next tab shows, tier %u",
+             (unsigned)tiers[t]);
+      press(MPX_BTN_RIGHT);
+    }
+  }
+}
+
+/* In every row of a grid the focused poster has its name under it, and a long
+ * name is not cut to the width of its poster. */
+static void test_focused_poster_is_named(void) {
+  static const char name[] = "Birds of Prey and Passage";
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    open_first_library();
+    press(MPX_BTN_R1);
+    MpxList *grid = &app.grid.list;
+    grid->total = 40u;
+    grid->load = MPX_LOAD_READY;
+    const uint32_t columns = tiers[t] == MPX_TIER_4 ? 4u : 6u;
+    for (uint32_t i = 0u; i < 40u; ++i) {
+      MpxCatalogItem item = title(MPX_ITEM_MOVIE, "9", "Row");
+      mpx_list_put(grid, app.grid.items, i, &item);
+    }
+    for (uint32_t row = 0u; row < 4u; ++row) {
+      /* First, in between, and last, where the name runs the other way. */
+      const uint32_t cols[] = {0u, 2u, columns - 1u};
+      for (size_t c = 0u; c < 3u; ++c) {
+        grid->focus = row * columns + cols[c];
+        MpxCatalogItem plain = title(MPX_ITEM_MOVIE, "9", "Row");
+        MpxCatalogItem lead = title(MPX_ITEM_MOVIE, "9", name);
+        app.row = 2u;
+        mpx_list_put(grid, app.grid.items, grid->focus, &lead);
+        grid->scroll_from = grid->scroll_to =
+            tiers[t] == MPX_TIER_2 && row > 0u ? (int32_t)row - 1 : (int32_t)row;
+        wait_ms(1000u);
+        render("named grid");
+        /* A 480i poster has room for ten letters; its name gets twenty. */
+        EXPECT(tiers[t] == MPX_TIER_4 ? says_start("Birds of Prey and P")
+                                      : says(name),
+               "row %u column %u says its name, tier %u", (unsigned)row,
+               (unsigned)cols[c], (unsigned)tiers[t]);
+        mpx_list_put(grid, app.grid.items, grid->focus, &plain);
+      }
+    }
+    /* With focus up on the tabs, no name runs over another. */
+    grid->focus = 0u;
+    grid->scroll_from = grid->scroll_to = 0;
+    MpxCatalogItem lead = title(MPX_ITEM_MOVIE, "9", name);
+    MpxCatalogItem beside = title(MPX_ITEM_MOVIE, "9", "Beside");
+    /* With artwork, so only the caption can say it. */
+    strcpy(beside.poster, "#101");
+    mpx_list_put(grid, app.grid.items, 0u, &lead);
+    mpx_list_put(grid, app.grid.items, 1u, &beside);
+    app.row = 0u;
+    render("grid under the tabs");
+    EXPECT(says("Beside"), "the poster beside keeps its name, tier %u",
+           (unsigned)tiers[t]);
+  }
+}
+
+/* The rail's icons keep clear of the outline of whatever has focus. */
+static void test_rail_stands_clear(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    const MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "Tideline");
+    fill(&app.home[0], "Row", "/r", &item, 1u);
+    app.home_count = 1u;
+    render("home");
+    const MpxDrawCmd *icon = find_text(MPX_ICON_HOME), *rim = NULL;
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      if (list.cmds[i].type == MPX_DRAW_ROUND_RECT_9SLICE &&
+          list.cmds[i].color == MPX_FOCUS_OUTLINE_RGBA8)
+        rim = &list.cmds[i];
+    const int air =
+        icon != NULL && rim != NULL ? rim->rect.x - icon->rect.x - icon->rect.w
+                                    : 0;
+    EXPECT(air * 80 >= list.layout.viewport.h, "%d px of air, tier %u", air,
+           (unsigned)tiers[t]);
   }
 }
 
@@ -457,6 +553,57 @@ static void test_guide(void) {
   press(MPX_BTN_BACK);
   EXPECT(app.request.kind == MPX_REQUEST_NONE && app.screen == MPX_SCREEN_GUIDE,
          "back calls the tune off");
+}
+
+/* A line at the current time, and never through a program's name. */
+static void test_guide_now_line(void) {
+  enum { HALF_HOUR = 1800, START = 1798057800 };
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (uint32_t minute = 1u; minute < 30u; ++minute) {
+      start_live(tiers[t]);
+      app.unix_origin_s =
+          START + minute * 60u - (int64_t)(app.now_ms / 1000u);
+      MpxGuide *guide = &app.guide;
+      guide->load = MPX_LOAD_READY;
+      guide->channel_count = 2u;
+      strcpy(guide->channels[0].title, "Open Ocean");
+      strcpy(guide->channels[1].title, "Kitchen");
+      (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+      render("guide before its window");
+      guide->rows[0] = (MpxGuideRow){
+          .channel = 1u, .window_s = guide->window_s, .count = 1u};
+      guide->rows[0].programs[0] =
+          (MpxProgram){guide->window_s, guide->window_s + 2u * HALF_HOUR,
+                       "Midnight Patterns", "", "", ""};
+      guide->rows[1] =
+          (MpxGuideRow){.channel = 2u, .window_s = guide->window_s};
+      render("guide line");
+      EXPECT(says_start("Midnight") && says("No listings"), "both rows show");
+      size_t lines = 0u;
+      for (size_t i = 0u; i < list.cmd_count; ++i) {
+        const MpxRect line = list.cmds[i].rect;
+        if (list.cmds[i].type != MPX_DRAW_ROUND_RECT_9SLICE ||
+            list.cmds[i].color != MPX_COLOR_LIVE_RGBA8)
+          continue;
+        ++lines;
+        for (size_t j = 0u; j < list.cmd_count; ++j) {
+          const MpxDrawCmd *text = &list.cmds[j];
+          if (text->type != MPX_DRAW_GLYPH_RUN)
+            continue;
+          const uint8_t px = text->data.glyph_run.font_size_px;
+          const int wide = mpx_measure_text_px(app.tier, run_text(text), px);
+          const int middle = text->rect.y + text->rect.h / 2;
+          EXPECT(line.x + line.w <= text->rect.x ||
+                     line.x >= text->rect.x + wide ||
+                     line.y >= middle + px / 3 ||
+                     line.y + line.h <= middle - px / 3,
+                 "the line runs through '%s' at minute %u, tier %u",
+                 run_text(text), (unsigned)minute, (unsigned)tiers[t]);
+        }
+      }
+      EXPECT(lines >= 2u, "each row shows the time, tier %u",
+             (unsigned)tiers[t]);
+    }
 }
 
 /* ---- Player --------------------------------------------------------------- */
@@ -1030,6 +1177,65 @@ static void test_hints(void) {
     }
 }
 
+/* ---- Text and pictures a server sends --------------------------------------- */
+
+static void test_titles_of_other_languages(void) {
+  static const struct {
+    const char *title, *drawn;
+  } names[] = {
+      /* The letter, and then its accent. */
+      {"Am\xC3\xA9lie", "Ame\xEE\x84"},
+      {"\xC5\x81\xC3\xB8", "\xC5\x81\xC3\xB8"},
+      {"\xD0\xA9\xD0\xB8\xD1\x82", "Shchit"},
+      {"\xCE\x96\xCE\xBF\xCF\x81\xCE\xBC\xCF\x80\xCE\xAC\xCF\x82", "Zormpas"},
+      {"\xF0\x9F\x8E\x84 Christmas", "Christmas"}};
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (size_t n = 0u; n < sizeof(names) / sizeof(names[0]); ++n) {
+      start_live(tiers[t]);
+      const MpxCatalogItem item =
+          title(MPX_ITEM_MOVIE, "1", names[n].title);
+      fill(&app.home[0], "Row", "/r", &item, 1u);
+      app.home_count = 1u;
+      render("a title from abroad");
+      EXPECT(says_start(names[n].drawn), "'%s' reads '%s', tier %u",
+             names[n].title, names[n].drawn, (unsigned)tiers[t]);
+    }
+  /* Every accented letter is as wide as its plain one, and a script without
+   * letters here holds its place with a box in every size. */
+  for (uint32_t cp = 0xC0u; cp < 0x180u; ++cp) {
+    uint32_t spelled[MPX_FONT_SPELLING_MAX];
+    EXPECT(mpx_font_spell(cp, spelled) > 0u, "U+%04X is drawn", (unsigned)cp);
+  }
+  static const uint8_t sizes[] = {20, 23, 26, 28, 39, 43, 65};
+  for (size_t i = 0u; i < sizeof(sizes); ++i)
+    EXPECT(mpx_measure_text_px(MPX_TIER_2, "\xE5\x8D\x83", sizes[i]) >
+               sizes[i] / 3,
+           "a box at %u px", (unsigned)sizes[i]);
+}
+
+/* A picture that did not load leaves the title in its place, for good. */
+static void test_artwork_that_failed(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "Tideline");
+    strcpy(item.poster, "/gone.jpg");
+    fill(&app.home[0], "Row", "/r", &item, 1u);
+    app.home_count = 1u;
+    render("artwork on its way");
+    size_t before = 0u, after = 0u;
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      before += !strcmp(run_text(&list.cmds[i]), "Tideline");
+    EXPECT(app.want_count > 0u, "the poster is asked for");
+    app.art[0] = (MpxArtSlot){.hash = app.wants[0].hash};
+    render("artwork that failed");
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      after += !strcmp(run_text(&list.cmds[i]), "Tideline");
+    EXPECT(tiers[t] == MPX_TIER_4 ? after == before : after == before + 1u,
+           "the tile names itself, tier %u (%zu, %zu)", (unsigned)tiers[t],
+           before, after);
+  }
+}
+
 /* ---- Artwork memory --------------------------------------------------------- */
 
 /* The most a page asks for at once must fit the smallest texture pool of its
@@ -1236,7 +1442,8 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
            "\"tv.plex.providers.epg.xmltv:12\",\"lineup\":\"lineup://x\"}]}}";
   else if (!strncmp(path, "/livetv/epg/channels", 20))
     json = "{\"MediaContainer\":{\"Channel\":[{\"key\":\"ch-1\",\"title\":"
-           "\"Open Ocean\",\"channelVcn\":\"11.4\"}]}}";
+           "\"Open Ocean\",\"channelVcn\":\"11.4\",\"thumb\":"
+           "\"https://logos.test/ocean.png\"}]}}";
   else if (strstr(path, "/grid?") != NULL &&
            strstr(path, "&channelGridKey=") == NULL)
     json = "{\"MediaContainer\":{\"Metadata\":[]}}"; /* Nothing for Home. */
@@ -1482,6 +1689,18 @@ static void test_loader_guide(void) {
   render("listings");
   EXPECT(says("Reef"), "it is asked for again");
 
+  /* A channel's logo is asked for where there is room to show it. */
+  server = (Server){0};
+  connect_loader(&server, MPX_TIER_2);
+  settle(&server);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  settle(&server);
+  render("a channel with a logo");
+  bool asked = false;
+  for (size_t i = 0u; i < app.want_count; ++i)
+    asked = asked || !strcmp(app.wants[i].path, "https://logos.test/ocean.png");
+  EXPECT(asked, "the guide asks for the channel's logo");
+
   /* One slow answer at the start does not take Live TV away. */
   server = (Server){.dvrs_down = true};
   connect_loader(&server, MPX_TIER_4);
@@ -1655,9 +1874,15 @@ int main(void) {
   test_menu();
   test_grid();
   test_focused_poster_is_whole();
+  test_focused_poster_is_named();
   test_tabs();
+  test_tabs_say_there_are_more();
+  test_rail_stands_clear();
   test_search();
   test_guide();
+  test_guide_now_line();
+  test_titles_of_other_languages();
+  test_artwork_that_failed();
   test_player();
   test_player_frame();
   test_next_episode();

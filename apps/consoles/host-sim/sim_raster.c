@@ -489,13 +489,11 @@ bool sim_init(SimRaster *r, uint32_t w, uint32_t h, bool even_scanlines) {
   r->fb = (uint32_t *)malloc((size_t)w * (size_t)h * sizeof(uint32_t));
   r->ui_mask = (uint8_t *)malloc((size_t)w * (size_t)h);
   r->photo_mask = (uint8_t *)calloc((size_t)w, (size_t)h);
-  if (r->fb == NULL || r->ui_mask == NULL || r->photo_mask == NULL) {
-    free(r->fb);
-    free(r->ui_mask);
-  free(r->photo_mask);
-    r->fb = NULL;
-    r->ui_mask = NULL;
-  r->photo_mask = NULL;
+  r->rule_mask = (uint8_t *)calloc((size_t)w, (size_t)h);
+  r->ink = (uint16_t *)calloc((size_t)w * (size_t)h, sizeof(*r->ink));
+  if (r->fb == NULL || r->ui_mask == NULL || r->photo_mask == NULL ||
+      r->rule_mask == NULL || r->ink == NULL) {
+    sim_free(r);
     return false;
   }
   r->min_text_contrast = 21.0;
@@ -512,9 +510,13 @@ void sim_free(SimRaster *r) {
   free(r->fb);
   free(r->ui_mask);
   free(r->photo_mask);
+  free(r->rule_mask);
+  free(r->ink);
   r->fb = NULL;
   r->ui_mask = NULL;
   r->photo_mask = NULL;
+  r->rule_mask = NULL;
+  r->ink = NULL;
 }
 
 static void sim_clear(SimRaster *r, uint32_t color) {
@@ -524,6 +526,8 @@ static void sim_clear(SimRaster *r, uint32_t color) {
   }
   memset(r->ui_mask, 0, total);
   memset(r->photo_mask, 0, total);
+  memset(r->rule_mask, 0, total);
+  memset(r->ink, 0, total * sizeof(*r->ink));
   r->clip_top = 0;
   r->clip_stack[0].x = 0;
   r->clip_stack[0].y = 0;
@@ -534,6 +538,7 @@ static void sim_clear(SimRaster *r, uint32_t color) {
   r->text_checks = 0u;
   r->focus_checks = 0u;
   r->contrast_failures = 0u;
+  r->text_cut = r->text_crowded = r->text_crossed = 0u;
 }
 
 static const SimTexture *sim_get_texture(SimRaster *r, uint32_t tex_id,
@@ -599,6 +604,13 @@ static MpxRect current_clip(const SimRaster *r) {
   return r->clip_stack[r->clip_top];
 }
 
+/* Something solid went over whatever was here. */
+static void cover_pixel(SimRaster *r, size_t idx) {
+  r->photo_mask[idx] = 0u;
+  r->rule_mask[idx] = 0u;
+  r->ink[idx] = 0u;
+}
+
 static void put_pixel_clipped(SimRaster *r, int32_t x, int32_t y,
                               uint32_t color, bool mark_ui) {
   if ((color & 0xFFu) == 0u) {
@@ -612,7 +624,7 @@ static void put_pixel_clipped(SimRaster *r, int32_t x, int32_t y,
   size_t idx = (size_t)y * r->w + (size_t)x;
   r->fb[idx] = blend_rgba(r->fb[idx], color);
   if ((color & 0xFFu) > 0xF0u) {
-    r->photo_mask[idx] = 0u;
+    cover_pixel(r, idx);
   }
   if (mark_ui) {
     r->ui_mask[idx] = 1u;
@@ -664,6 +676,36 @@ static void draw_rect_aa(SimRaster *r, MpxRect rc, uint32_t fill,
   }
 }
 
+/* A filled shape. One thin enough to be a line is remembered, since a line
+ * through words reads as struck out, whichever of the two is on top. */
+static void draw_fill_cmd(SimRaster *r, const MpxDrawCmd *cmd, uint32_t border,
+                          uint16_t radius) {
+  enum { THIN = 4, FAINT = 0x40 };
+  const MpxRect rc = cmd->rect, c = current_clip(r);
+  const bool line = (rc.w <= THIN || rc.h <= THIN) &&
+                    (cmd->color & 0xFFu) > FAINT;
+  const int32_t x0 = rc.x > c.x ? rc.x : c.x, y0 = rc.y > c.y ? rc.y : c.y;
+  const int32_t x1 = rc.x + rc.w < c.x + c.w ? rc.x + rc.w : c.x + c.w;
+  const int32_t y1 = rc.y + rc.h < c.y + c.h ? rc.y + rc.h : c.y + c.h;
+  bool crossed = false;
+  for (int32_t y = y0; line && y < y1; ++y) {
+    for (int32_t x = x0; x < x1; ++x) {
+      crossed = crossed || r->ink[(size_t)y * r->w + (size_t)x] != 0u;
+    }
+  }
+  draw_rect_aa(r, rc, cmd->color, border, cmd->stroke_px, radius, true);
+  for (int32_t y = y0; line && y < y1; ++y) {
+    for (int32_t x = x0; x < x1; ++x) {
+      r->rule_mask[(size_t)y * r->w + (size_t)x] = 1u;
+    }
+  }
+  if (crossed) {
+    ++r->text_crossed;
+    fprintf(stderr, "TEXT FAIL (line over text): %dx%d at %d,%d\n", rc.w, rc.h,
+            rc.x, rc.y);
+  }
+}
+
 static void put_pixel_clipped_dither(SimRaster *r, int32_t x, int32_t y,
                                      double sr, double sg, double sb,
                                      double sa, bool mark_ui) {
@@ -692,6 +734,9 @@ static void put_pixel_clipped_dither(SimRaster *r, int32_t x, int32_t y,
     out_r = sr * a + dr * inv;
     out_g = sg * a + dg * inv;
     out_b = sb * a + db * inv;
+  }
+  if (sa > 240.0) {
+    cover_pixel(r, idx);
   }
   uint32_t qr = quantize_u8_dither(out_r, d);
   uint32_t qg = quantize_u8_dither(out_g, d);
@@ -958,6 +1003,43 @@ static uint8_t sample_glyph_alpha_bilinear(const uint8_t *pixels, uint32_t gw,
   return (uint8_t)(sharp * 255.0 + 0.5);
 }
 
+typedef struct InkFaults {
+  bool cut, crowded, crossed;
+} InkFaults;
+
+/* One pixel of a glyph, and what is wrong with where it falls. */
+static void put_ink(SimRaster *r, MpxRect box, int32_t x, int32_t y,
+                    uint32_t color, uint8_t alpha, uint16_t run,
+                    InkFaults *faults) {
+  /* AIR is the least space between two runs before they read as one. */
+  enum { SOLID = 0x60, AIR = 4 };
+  const MpxRect c = current_clip(r);
+  const bool inside = x >= box.x && x < box.x + box.w && y >= box.y &&
+                      y < box.y + box.h && x >= c.x && x < c.x + c.w &&
+                      y >= c.y && y < c.y + c.h;
+  if (!inside) {
+    faults->cut = faults->cut || alpha > SOLID;
+    return;
+  }
+  const size_t idx = (size_t)y * r->w + (size_t)x;
+  if (alpha > SOLID) {
+    faults->crossed = faults->crossed || r->rule_mask[idx] != 0u;
+    for (int32_t ny = y - 1; ny <= y + 1; ++ny) {
+      for (int32_t nx = x - AIR; nx <= x + AIR; ++nx) {
+        if (nx < 0 || ny < 0 || (uint32_t)nx >= r->w || (uint32_t)ny >= r->h) {
+          continue;
+        }
+        const uint16_t other = r->ink[(size_t)ny * r->w + (size_t)nx];
+        faults->crowded = faults->crowded || (other != 0u && other != run);
+      }
+    }
+  }
+  put_pixel_clipped(r, x, y, scale_alpha(color, alpha), true);
+  if (alpha > SOLID) {
+    r->ink[idx] = run;
+  }
+}
+
 static void draw_glyph_run_cmd(SimRaster *r, const MpxDrawList *list,
                                const MpxDrawCmd *cmd) {
   const char *text = &list->text_arena[cmd->data.glyph_run.text_offset];
@@ -1005,11 +1087,11 @@ static void draw_glyph_run_cmd(SimRaster *r, const MpxDrawList *list,
     }
   }
 
-  int32_t max_x = cmd->rect.x + cmd->rect.w;
-  int32_t max_y = cmd->rect.y + cmd->rect.h;
   const char *p = text;
   const char *end = text + len;
   double pen_x = (double)start_x;
+  const uint16_t run = (uint16_t)(cmd - list->cmds + 1);
+  InkFaults faults = {0};
 
   while (p < end) {
     uint32_t cp = mpx_utf8_next(&p, end);
@@ -1022,18 +1104,11 @@ static void draw_glyph_run_cmd(SimRaster *r, const MpxDrawList *list,
         int32_t gx0 = (int32_t)floor(pen_x + 0.5) + (int32_t)g->bearing_x;
         int32_t gy0 = baseline_y + (int32_t)g->bearing_y;
         for (uint8_t gy = 0u; gy < g->height; ++gy) {
-          int32_t py = gy0 + (int32_t)gy;
-          if (py < cmd->rect.y || py >= max_y) {
-            continue;
-          }
           for (uint8_t gx = 0u; gx < g->width; ++gx) {
-            int32_t px = gx0 + (int32_t)gx;
-            if (px < cmd->rect.x || px >= max_x) {
-              continue;
-            }
             uint8_t a = gpix[(size_t)gy * g->width + gx];
             if (a > 0u) {
-              put_pixel_clipped(r, px, py, scale_alpha(cmd->color, a), true);
+              put_ink(r, cmd->rect, gx0 + (int32_t)gx, gy0 + (int32_t)gy,
+                      cmd->color, a, run, &faults);
             }
           }
         }
@@ -1047,30 +1122,29 @@ static void draw_glyph_run_cmd(SimRaster *r, const MpxDrawList *list,
         int32_t iy0 = (int32_t)floor(gy0_f);
         for (int32_t oy = 0; oy < out_h; ++oy) {
           int32_t py = iy0 + oy;
-          if (py < cmd->rect.y || py >= max_y) {
-            continue;
-          }
           double sy = ((double)py + 0.5 - gy0_f) / scale - 0.5;
           for (int32_t ox = 0; ox < out_w; ++ox) {
             int32_t px = ix0 + ox;
-            if (px < cmd->rect.x || px >= max_x) {
-              continue;
-            }
             double sx = ((double)px + 0.5 - gx0_f) / scale - 0.5;
             uint8_t a = sample_glyph_alpha_bilinear(gpix, g->width, g->height,
                                                     sx, sy);
             if (a > 0u) {
-              put_pixel_clipped(r, px, py, scale_alpha(cmd->color, a), true);
+              put_ink(r, cmd->rect, px, py, cmd->color, a, run, &faults);
             }
           }
         }
       }
     }
-
     pen_x += (double)g->advance_px * scale;
-    if ((int32_t)pen_x >= max_x) {
-      break;
-    }
+  }
+  r->text_cut += faults.cut;
+  r->text_crowded += faults.crowded;
+  r->text_crossed += faults.crossed;
+  if (faults.cut || faults.crowded || faults.crossed) {
+    fprintf(stderr, "TEXT FAIL (%s%s%s): \"%s\" in %d,%d %dx%d\n",
+            faults.cut ? "cut" : "", faults.crowded ? " crowded" : "",
+            faults.crossed ? " crossed" : "", text, cmd->rect.x, cmd->rect.y,
+            cmd->rect.w, cmd->rect.h);
   }
 }
 
@@ -1086,8 +1160,7 @@ MpxStatus sim_gfx_submit(void *ctx, const MpxDrawList *list) {
       }
       switch ((MpxDrawCmdType)c->type) {
       case MPX_DRAW_FILL_RECT:
-        draw_rect_aa(r, c->rect, c->color, c->data.fill_rect.border_color,
-                     c->stroke_px, 0u, true);
+        draw_fill_cmd(r, c, c->data.fill_rect.border_color, 0u);
         break;
       case MPX_DRAW_ROUND_RECT_9SLICE:
         if (c->data.round_rect.border_color == MPX_FOCUS_OUTLINE_RGBA8 &&
@@ -1108,8 +1181,8 @@ MpxStatus sim_gfx_submit(void *ctx, const MpxDrawList *list) {
                     c->data.round_rect.border_color, bg_ref, cr);
           }
         }
-        draw_rect_aa(r, c->rect, c->color, c->data.round_rect.border_color,
-                     c->stroke_px, c->data.round_rect.radius_px, true);
+        draw_fill_cmd(r, c, c->data.round_rect.border_color,
+                      c->data.round_rect.radius_px);
         break;
       case MPX_DRAW_GRADIENT_QUAD:
         draw_gradient_quad_cmd(r, c);
@@ -1173,6 +1246,7 @@ GateReport sim_gate_480i(const SimRaster *r, const char *label) {
   rep.min_text_contrast = r->min_text_contrast;
   rep.min_focus_contrast = r->min_focus_contrast;
   rep.contrast_failures = r->contrast_failures;
+  rep.text_faults = r->text_cut + r->text_crowded + r->text_crossed;
 
   const MpxRect safe = {MPX_TIER4_ACTION_SAFE_X, MPX_TIER4_ACTION_SAFE_Y,
                         MPX_TIER4_ACTION_SAFE_W, MPX_TIER4_ACTION_SAFE_H};
@@ -1205,7 +1279,7 @@ GateReport sim_gate_480i(const SimRaster *r, const char *label) {
 
   rep.passed = (rep.overscan_ui_violations == 0u) &&
                (rep.interlace_flicker_pixels == 0u) &&
-               (rep.contrast_failures == 0u) &&
+               (rep.contrast_failures == 0u) && (rep.text_faults == 0u) &&
                (rep.min_text_contrast >= 4.5) &&
                (rep.min_focus_contrast >= 4.5);
 
@@ -1283,16 +1357,17 @@ bool sim_check(SimRaster *r, const MpxDrawList *list, const char *label,
     GateReport rep = sim_gate_480i(r, label);
     ok = rep.passed;
     printf("  [480i GATE: %-18s] %s | cmds=%zu | overscan_ui_px=%u | "
-           "flicker_1px=%u | min_text_CR=%.2f:1\n",
+           "flicker_1px=%u | text_faults=%u | min_text_CR=%.2f:1\n",
            label, ok ? "PASS" : "FAIL", list->cmd_count,
            rep.overscan_ui_violations, rep.interlace_flicker_pixels,
-           rep.min_text_contrast);
+           rep.text_faults, rep.min_text_contrast);
   } else {
     uint32_t overscan = sim_count_overscan(r, list->layout.safe_rect);
-    ok = overscan == 0u && r->contrast_failures == 0u;
+    uint32_t faults = r->text_cut + r->text_crowded + r->text_crossed;
+    ok = overscan == 0u && r->contrast_failures == 0u && faults == 0u;
     printf("  [HD CHECK : %-18s] %s | cmds=%zu | overscan_ui_px=%u | "
-           "min_text_CR=%.2f:1\n",
-           label, ok ? "PASS" : "FAIL", list->cmd_count, overscan,
+           "text_faults=%u | min_text_CR=%.2f:1\n",
+           label, ok ? "PASS" : "FAIL", list->cmd_count, overscan, faults,
            r->min_text_contrast);
   }
   if (png_path != NULL && !write_rgba_png(png_path, r->fb, r->w, r->h))

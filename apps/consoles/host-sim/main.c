@@ -24,7 +24,9 @@ static const struct {
              {MPX_TIER_2, "ps5-host-sim", MPX_PAD_PLAYSTATION}};
 enum { TIERS = sizeof(tiers) / sizeof(tiers[0]) };
 
-static bool draw_scenes(size_t t, const char *out_dir) {
+/* Every stride-th scene from the first, so a large tier can be shared out. */
+static bool draw_scenes(size_t t, size_t first, size_t stride,
+                        const char *out_dir) {
   static MpxApp app;
   static MpxDrawList list;
   static SimRaster raster;
@@ -35,7 +37,7 @@ static bool draw_scenes(size_t t, const char *out_dir) {
                             tiers[t].pad};
   /* Draw every scene even after one fails, so a run reports them all. */
   bool passed = ok;
-  for (size_t i = 0u; ok && i < scene_count; ++i) {
+  for (size_t i = first; ok && i < scene_count; i += stride) {
     char label[64], path[600];
     snprintf(label, sizeof(label), "tier%u-%s", (unsigned)tiers[t].tier,
              scenes[i].name);
@@ -121,27 +123,35 @@ int main(int argc, char **argv) {
   }
   if (!ensure_dir(tour.out_dir))
     return 1;
-  /* Tiers share nothing, so each gets a process. */
+  /* Tiers share nothing, so each gets a process, and 1080p, which has the most
+   * to draw, gets two. */
+  static const struct {
+    size_t tier, first, stride;
+  } jobs[] = {{0u, 0u, 1u}, {1u, 0u, 1u}, {2u, 0u, 2u}, {2u, 1u, 2u}};
+  const size_t job_count = tour.server != NULL ? (size_t)TIERS : 4u;
   bool ok = true;
-  pid_t children[TIERS];
+  pid_t children[4];
   fflush(stdout);
-  for (size_t t = 0u; t < TIERS; ++t) {
-    children[t] = fork();
-    if (children[t] < 0)
+  for (size_t j = 0u; j < job_count; ++j) {
+    const size_t t = jobs[j].tier;
+    children[j] = fork();
+    if (children[j] < 0)
       return 1;
-    if (children[t] == 0) {
+    if (children[j] == 0) {
       bool passed = tour.server != NULL
                         ? live_tour(&tour, tiers[t].tier, tiers[t].pad)
-                        : draw_scenes(t, tour.out_dir);
+                        : draw_scenes(t, jobs[j].first, jobs[j].stride,
+                                      tour.out_dir);
       fflush(stdout);
       _exit(passed ? 0 : 1);
     }
   }
-  for (size_t t = 0u; t < TIERS; ++t) {
+  for (size_t j = 0u; j < job_count; ++j) {
     int status = 0;
-    if (waitpid(children[t], &status, 0) != children[t] ||
+    if (waitpid(children[j], &status, 0) != children[j] ||
         !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-      fprintf(stderr, "HOST-SIM TIER %u FAILED\n", (unsigned)tiers[t].tier);
+      fprintf(stderr, "HOST-SIM TIER %u FAILED\n",
+              (unsigned)tiers[jobs[j].tier].tier);
       ok = false;
     }
   }
