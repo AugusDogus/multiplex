@@ -180,6 +180,10 @@ static MpxStatus save_card(MpxDcVmuStorage *s) {
   s->saved = !empty;
   return MPX_OK;
 }
+#elif defined(MPX_DC_VMU_OTHER_CARD)
+/* ../ps2/ps2_card.c includes this file and has cards of its own. */
+static MpxStatus load_card(MpxDcVmuStorage *s);
+static MpxStatus save_card(MpxDcVmuStorage *s);
 #else
 static MpxStatus load_card(MpxDcVmuStorage *s) {
   (void)s;

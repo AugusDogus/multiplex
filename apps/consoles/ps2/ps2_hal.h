@@ -1,6 +1,8 @@
 #ifndef MPX_PS2_HAL_H
 #define MPX_PS2_HAL_H
 
+#include "ps2_card.h"
+
 #include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_fb_render.h"
@@ -62,7 +64,7 @@ typedef struct MpxPs2Context {
   MpxSockNetContext net_ctx;
   bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
-  MpxKeyValueStorage storage_ctx;
+  MpxDcVmuStorage storage_ctx; /* RAM, and a memory card if there is one */
   MpxMediaPlayer media_ctx;
   MpxMediaHal media_hal;
   MpxAudioHal audio_hal;
