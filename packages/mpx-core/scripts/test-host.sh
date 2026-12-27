@@ -181,7 +181,8 @@ fi
 
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=address,undefined -DMPX_HOST_CONTRACT_CHECK \
-  $HAL_INCLUDES $SRCS $HAL_SRCS "$PKG_DIR/tests/test_console_hals.c" -lm \
+  $HAL_INCLUDES $SRCS $HAL_SRCS "$CONSOLES_DIR/host-sim/scenes.c" \
+  "$PKG_DIR/tests/test_console_hals.c" -lm \
   -o "$BUILD_DIR/test_console_hals"
 
 "$BUILD_DIR/test_console_hals"
