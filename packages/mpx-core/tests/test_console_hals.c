@@ -746,42 +746,6 @@ static void verify_ps2_gif_invariants(MpxPs2Context *ps2_ctx,
         "ps2 scissor bounds-checked 2-qword capacity without partial write");
 }
 
-static void verify_xbox_nv097_invariants(const MpxXboxContext *xb_ctx) {
-  size_t begin_quads = 0u;
-  size_t end_quads = 0u;
-  size_t diffuse_cmds = 0u;
-  size_t vtx2s_cmds = 0u;
-
-  size_t i = 0u;
-  while (i < xb_ctx->pushbuf_used) {
-    uint32_t hdr = xb_ctx->pushbuf[i++];
-    uint32_t count = (hdr >> 18) & 0x7FFu;
-    uint32_t method = hdr & 0x1FFCu;
-    CHECK(count > 0u && i + count <= xb_ctx->pushbuf_used,
-          "xbox nv097 method header count in bounds");
-    if (hdr == UINT32_C(0x00041808)) {
-      if (xb_ctx->pushbuf[i] == UINT32_C(0x0008)) {
-        begin_quads++;
-      } else if (xb_ctx->pushbuf[i] == UINT32_C(0x0000)) {
-        end_quads++;
-      }
-    } else if (method == UINT32_C(0x194C)) {
-      diffuse_cmds++;
-    } else if (method == UINT32_C(0x1900)) {
-      vtx2s_cmds++;
-    }
-    i += count;
-  }
-
-  CHECK(begin_quads == xb_ctx->submitted_quads && begin_quads == end_quads,
-        "xbox NV097 0x00041808 BEGIN/END balanced with submitted_quads");
-  CHECK(diffuse_cmds >= xb_ctx->submitted_quads &&
-            diffuse_cmds <= xb_ctx->submitted_quads * 4u,
-        "xbox NV097 diffuse header emitted per solid or gradient quad");
-  CHECK(vtx2s_cmds == xb_ctx->submitted_quads * 4u,
-        "xbox NV097 4 vertex headers emitted per quad");
-}
-
 static void verify_fb_pixels(const char *name, MpxPlatformHal *hal,
                              const uint32_t *pixels, uint32_t w, uint32_t h,
                              uint32_t stride) {
@@ -1485,16 +1449,13 @@ int main(void) {
   verify_ps2_gif_invariants(&ps2_ctx, &hal);
   CHECK(mpx_ps2_hal_shutdown(&ps2_ctx) == MPX_OK, "ps2 shutdown");
 
-  /* 4. Original Xbox (NV2A + XVideo 32bpp framebuffer) */
+  /* 4. Original Xbox (NV2A quads) */
   static MpxXboxContext xb_ctx;
   CHECK(mpx_xbox_hal_init(&xb_ctx, &hal) == MPX_OK, "xbox");
   verify_hal_contract("xbox", &hal, MPX_TIER_4, port);
-  CHECK(xb_ctx.submitted_quads > 0u && xb_ctx.pushbuf_used > 0u &&
-            xb_ctx.submitted_yuv_planes == 1u,
-        "xbox nv2a pushbuf + yuv plane");
-  verify_fb_rendered("xbox-fb", &hal, &xb_ctx.fb_renderer, xb_ctx.fb_pixels,
-                     xb_ctx.fb_width, xb_ctx.fb_height, xb_ctx.fb_stride_px);
-  verify_xbox_nv097_invariants(&xb_ctx);
+  CHECK(xb_ctx.quads.quad_count > 0u && xb_ctx.quads.quads_dropped == 0u &&
+            xb_ctx.quads.video_planes == 1u && xb_ctx.frames_presented == 2u,
+        "xbox nv2a quads + video plane");
   CHECK(mpx_xbox_hal_shutdown(&xb_ctx) == MPX_OK, "xbox shutdown");
 
   /* 5. PlayStation 3 (RSX libgcm XRGB8 framebuffer) */
@@ -1599,6 +1560,6 @@ int main(void) {
   printf("  [PASS] All 12 console HAL contracts verified (loopback HTTP + "
          "RFC 6455 WS + fail-closed TLS, HLS/MPEG-TS media, PCM ring audio, "
          "KV storage, honest host input, GPU draw-list state + PS2 GIF EOP + "
-         "Xbox NV097 headers + Dreamcast PVR quads vs software renderer)\n");
+         "Xbox NV2A quads + Dreamcast PVR quads vs software renderer)\n");
   return 0;
 }

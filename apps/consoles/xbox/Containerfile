@@ -3,13 +3,69 @@ FROM docker.io/library/ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential clang lld llvm cmake git ca-certificates flex bison \
-    python3 pkg-config && rm -rf /var/lib/apt/lists/*
+    bzip2 curl nasm python3 pkg-config xz-utils && rm -rf /var/lib/apt/lists/*
 
 RUN git clone --recursive https://github.com/XboxDev/nxdk.git /opt/nxdk && \
     cd /opt/nxdk && git checkout 29638d0b001f179b73c3513489af10ddc2986216 && \
     git submodule update --init --recursive
 
+# nxdk's libraries and image tools, so that only Multiplex is left to compile.
+RUN PATH="/opt/nxdk/bin:${PATH}" make -C /opt/nxdk/samples/hello NXDK_DIR=/opt/nxdk NXDK_NET=y -j4
+
 ENV NXDK_DIR=/opt/nxdk
 ENV PATH="/opt/nxdk/bin:${PATH}"
+
+COPY PINS.env mbedtls_xbox_config.h ffmpeg_xbox_compat.h /tmp/xbox/
+
+# Mbed TLS (Apache-2.0), TLS 1.2 client only. Without _WIN32 it leaves Winsock
+# alone, and as "GCC" it uses its i386 bignum assembly.
+RUN set -eu; . /tmp/xbox/PINS.env; mkdir -p /tmp/src /opt/xbox-libs/include /opt/xbox-libs/lib; \
+    cd /tmp/src; cp /tmp/xbox/mbedtls_xbox_config.h /opt/xbox-libs/include/; \
+    curl -fsSL --retry 3 -o mbedtls.tar.bz2 \
+      "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/mbedtls-$MBEDTLS_VERSION.tar.bz2"; \
+    echo "$MBEDTLS_SHA256  mbedtls.tar.bz2" | sha256sum -c -; \
+    tar -xjf mbedtls.tar.bz2 --no-same-owner; cd "mbedtls-$MBEDTLS_VERSION"; \
+    make -C library -j4 CC=nxdk-cc AR=llvm-ar RANLIB=llvm-ranlib \
+      CFLAGS='-O2 -fgnuc-version=4.2.1 -U_WIN32 -I/opt/xbox-libs/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_xbox_config.h\"' \
+      libmbedcrypto.a libmbedx509.a libmbedtls.a; \
+    cp -r include/mbedtls include/psa /opt/xbox-libs/include/; \
+    for l in mbedtls mbedx509 mbedcrypto; do cp "library/lib$l.a" "/opt/xbox-libs/lib/$l.lib"; done; \
+    rm -rf /tmp/src
+
+# FFmpeg (LGPL-2.1+), the H.264, MPEG-2 and AAC decoders with their MMX and SSE
+# assembly. The Pentium III has no SSE2. nasm must write COFF, configure cannot
+# link a test program (so it assumes every libc call exists), and the stack is
+# only 4-byte aligned. 7.1.1 lists aom_film_grain.o for HEVC only.
+RUN set -eu; . /tmp/xbox/PINS.env; mkdir -p /tmp/src; cd /tmp/src; \
+    curl -fsSL --retry 3 -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"; \
+    echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -; \
+    tar -xJf ffmpeg.tar.xz --no-same-owner; cd "ffmpeg-$FFMPEG_VERSION"; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >> libavcodec/Makefile; \
+    sed -Ei '/^ +(file|file_open)\.o /d' libavutil/Makefile; \
+    printf '%s\n' '#include "random_seed.h"' '/* Only "random" color names ask. */' \
+      'uint32_t av_get_random_seed(void) { return 0; }' > libavutil/random_seed.c; \
+    printf '%s\n' '#!/bin/sh' 'for a do shift; [ "$a" != elf32 ] || a=win32; set -- "$@" "$a"; done' \
+      'exec nasm "$@"' > /usr/local/bin/nasm-coff; chmod +x /usr/local/bin/nasm-coff; \
+    ./configure --prefix=/opt/xbox-libs --enable-cross-compile --target-os=none \
+      --arch=x86_32 --cpu=pentium3 --cc=nxdk-cc --ld=true --ar=llvm-ar \
+      --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip --x86asmexe=nasm-coff \
+      --host-cc=clang --extra-cflags='-fgnuc-version=4.2.1 -U_WIN32 -include /tmp/xbox/ffmpeg_xbox_compat.h' \
+      --disable-everything --disable-programs --disable-doc --disable-debug \
+      --disable-network --disable-pthreads --disable-os2threads --disable-w32threads \
+      --disable-avdevice --disable-avformat --disable-swresample --disable-swscale \
+      --disable-avfilter --disable-postproc --disable-amd3dnow --disable-amd3dnowext \
+      --disable-sse2 --disable-sse3 --disable-ssse3 --disable-sse4 --disable-sse42 \
+      --disable-avx --disable-avx2 --disable-avx512 --disable-xop --disable-fma3 \
+      --disable-fma4 --disable-aesni \
+      --enable-decoder=h264,mpeg2video,aac --enable-parser=h264,mpegvideo; \
+    for have in ALIGNED_STACK GETTIMEOFDAY ISATTY MEMALIGN MMAP POSIX_MEMALIGN \
+      SCHED_GETAFFINITY STRERROR_R SYSCONF SYSCTL USLEEP; do \
+      sed -i "s/HAVE_$have 1\$/HAVE_$have 0/" config.h config.asm; done; \
+    make -j4; make install-libs install-headers; \
+    for l in avcodec avutil; do mv "/opt/xbox-libs/lib/lib$l.a" "/opt/xbox-libs/lib/$l.lib"; done; \
+    rm -rf /tmp/src
+# The shader compilers xbox_gpu.c needs.
+RUN make -C /opt/nxdk vp20compiler fp20compiler
+
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/xbox"]

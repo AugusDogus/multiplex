@@ -1,0 +1,21 @@
+/* Quads arrive in pixels, so there is nothing to transform. Missing components
+ * read as 0 and 1. Literals here would need constants uploaded for them. */
+struct vIn {
+  float4 pos : POSITION;
+  float4 col : DIFFUSE;
+  float4 tex : TEXCOORD;
+};
+
+struct vOut {
+  float4 pos : POSITION;
+  float4 col : COLOR;
+  float4 tex : TEXCOORD0;
+};
+
+vOut main(vIn I) {
+  vOut O;
+  O.pos = I.pos;
+  O.col = I.col;
+  O.tex = I.tex;
+  return O;
+}

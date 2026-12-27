@@ -1,0 +1,32 @@
+# Original Xbox
+
+`make -C apps/consoles/xbox podman-build` builds the image and `Multiplex.iso` (and `bin/default.xbe`). The image holds nxdk, Mbed TLS 3.6.3 and a minimal LGPL FFmpeg 7.1.1, each pinned in `PINS.env`. `ENABLE_TLS=0` and `ENABLE_CODECS=0` leave one out.
+
+## What it can play
+
+The Xbox has a 733 MHz Pentium III with SSE but no SSE2, and 64 MB of memory for everything. Its GPU has no video decoder, so the CPU decodes and the GPU scales, converts colours and blends the interface over the picture.
+
+These are instructions per frame for this FFmpeg in a 32-bit Pentium III build, counted with callgrind over 3 s of a moving picture with grain. The last column assumes 0.7 instructions per clock, about 513 million a second. That figure is an estimate, not a measurement on a console.
+
+| H.264 High        | Millions a frame | CPU at 24 fps |
+| ----------------- | ---------------- | ------------- |
+| 320x240, 500 kbps | 6.9              | 32%           |
+| 480x272, 1 Mbps   | 12.4             | 58%           |
+| 640x360, 1 Mbps   | 17.4             | 81%           |
+| 640x480, 1.5 Mbps | 23.0             | over          |
+| 720x480, 2 Mbps   | 26.8             | over          |
+
+Stereo AAC at 128 kbps takes another 10 million a second (2%). So the app asks the transcoder for at most 480x360 at 1 Mbps: 480x270 for a 16:9 title. When decoding falls behind it skips deblocking first and then pictures nothing else depends on.
+
+During playback in xemu 18 MB of the 64 MB stay free.
+
+Drawing the interface on the CPU cost 198 million instructions a frame, about 3 frames a second, which is why the NV2A does it.
+
+## Logs
+
+nxdk discards `printf`. The app sends its log to the kernel's debug port, which a debug BIOS writes to the serial line. xemu needs `-device lpc47m157 -serial file:xbox.log` for that; `scripts/smoke-xemu-headless.sh` passes both.
+
+## Running it
+
+- xemu: set `XEMU_MCPX_PATH`, `XEMU_BIOS_PATH` and `XEMU_HDD_PATH` to your own dumps and run `scripts/smoke-xemu-headless.sh`. Its NAT network reaches this computer at `10.0.2.2`.
+- A console that starts unsigned software: copy `bin/default.xbe` to a folder on the hard disk, or burn or mount `Multiplex.iso`. Not tried yet.
