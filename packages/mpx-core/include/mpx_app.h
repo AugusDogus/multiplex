@@ -366,6 +366,46 @@ typedef struct MpxArtWant {
   char path[MPX_APP_PATH_MAX];
 } MpxArtWant;
 
+/* What a finger can reach: recorded while drawing, topmost last. */
+typedef enum MpxTouchKind {
+  MPX_TOUCH_PRESS,  /* Only presses. */
+  MPX_TOUCH_CELL,   /* A button in a row of the page. */
+  MPX_TOUCH_TILE,   /* An item of a shelf or grid. */
+  MPX_TOUCH_TAB,    /* col tabs to the left (below 0) or right. */
+  MPX_TOUCH_RAIL,   /* Opens the menu. */
+  MPX_TOUCH_KEY,    /* A key of the search keyboard. */
+  MPX_TOUCH_MENU,   /* A row of the menu. */
+  MPX_TOUCH_PANEL,  /* A row or key of the side panel. */
+  MPX_TOUCH_LETTER, /* Where a letter starts in the grid. */
+  MPX_TOUCH_GUIDE,  /* A channel, and a time on it. */
+  MPX_TOUCH_HUD,    /* A row of the player's controls. */
+  MPX_TOUCH_SEEK    /* The player's track: how far along is the time. */
+} MpxTouchKind;
+
+typedef struct MpxTouchTarget {
+  MpxRect rect;
+  MpxTouchKind kind;
+  uint32_t press;   /* Buttons a tap presses once focus is here. */
+  int16_t row, col; /* Below 0 leaves the page's row or column alone. */
+  uint32_t index, time_s;
+  MpxList *list;
+} MpxTouchTarget;
+
+enum { MPX_APP_TOUCH_TARGETS = 96 };
+
+typedef struct MpxTouchState {
+  MpxTouchTarget targets[MPX_APP_TOUCH_TARGETS];
+  size_t count;
+  /* The finger now on the screen. from is where its next step counts from. */
+  bool down, moved, held;
+  int16_t x, y, from_x, from_y;
+  uint64_t down_ms;
+  /* What it did since the last tick. */
+  uint32_t steps;
+  enum { MPX_TAP_NONE, MPX_TAP_SHORT, MPX_TAP_LONG } tap;
+  int16_t tap_x, tap_y;
+} MpxTouchState;
+
 typedef struct MpxAppConfig {
   const char *platform_name;
   const char *local_device_id;
@@ -387,9 +427,11 @@ typedef struct MpxApp {
   uint64_t held_since_ms;
   uint32_t held;  /* Buttons down now. */
   bool repeating; /* This tick's direction is held, not pressed. */
+  MpxTouchState touch;
 
   /* PIN sign-in */
   char pin_code[MPX_APP_PIN_CODE_MAX];
+  bool new_code; /* Asked for. The runner gets it and clears this. */
   bool authenticated;
   char profile_name[32], server_name[40];
 
@@ -526,6 +568,9 @@ MpxStatus mpx_app_set_screen(MpxApp *app, MpxScreen screen);
 
 MpxSyncOutcome mpx_app_apply_remote_sync(MpxApp *app, const MpxSyncEvent *evt);
 
+/* Follows the finger while a request holds up mpx_app_tick, which then does
+ * what it asked for. */
+void mpx_app_touch(MpxApp *app, const MpxInputState *input, uint64_t now_ms);
 MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *out_list,
                          uint32_t frame_time_us);
 MpxStatus mpx_app_format_perf_json(const MpxApp *app, char *out_buf,

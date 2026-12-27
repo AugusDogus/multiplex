@@ -43,6 +43,10 @@ static uint32_t g_press, g_held;
 static uint64_t g_press_at_us, g_pressed_us;
 static Goal g_goal;
 static uint64_t g_goal_us, g_last_draw_us, g_longest_gap_us;
+/* Or a finger, which taps here until it has been down for TAP_MS. */
+enum { TAP_MS = 70 };
+static bool g_tapping;
+static int16_t g_tap_x, g_tap_y;
 
 static MpxConsoleAppState *state(void) { return &mpx_console_state; }
 static MpxApp *app(void) { return &mpx_console_state.app; }
@@ -55,6 +59,15 @@ static MpxStatus poll_pad(void *ctx, MpxInputState *out) {
     out->buttons_held |= g_press;
     g_press = 0u;
     g_pressed_us = mpx_console_now_us();
+  }
+  if (g_tapping && mpx_console_now_us() >= g_press_at_us) {
+    out->touching = mpx_console_now_us() < g_press_at_us + TAP_MS * 1000u;
+    out->touch_x = g_tap_x;
+    out->touch_y = g_tap_y;
+    if (!out->touching) {
+      g_tapping = false;
+      g_pressed_us = mpx_console_now_us();
+    }
   }
   return MPX_OK;
 }
@@ -74,7 +87,8 @@ static MpxStatus submit(void *ctx, const MpxDrawList *list) {
   if (g_last_draw_us != 0u && now - g_last_draw_us > g_longest_gap_us)
     g_longest_gap_us = now - g_last_draw_us;
   g_last_draw_us = now;
-  if (g_goal != NULL && g_goal_us == 0u && g_press == 0u && g_goal())
+  if (g_goal != NULL && g_goal_us == 0u && g_press == 0u && !g_tapping &&
+      g_goal())
     g_goal_us = now;
   return MPX_OK;
 }
@@ -153,6 +167,35 @@ static void prompt(uint32_t button, Goal goal, const char *what) {
   if (getenv("MEASURE") == NULL)
     CHECK(ms <= PROMPT_MS, "%s took %u ms (screen %d row %u)", what,
           (unsigned)ms, (int)app()->screen, (unsigned)app()->row);
+}
+
+/* A tap in the middle of r, timed from when the finger leaves. */
+static void taps(MpxRect r, Goal goal, const char *what) {
+  g_tap_x = (int16_t)(r.x + r.w / 2);
+  g_tap_y = (int16_t)(r.y + r.h / 2);
+  g_tapping = true;
+  prompt(0u, goal, what);
+}
+
+static MpxRect text_at(const char *text) {
+  for (size_t i = 0u; i < g_list->cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &g_list->cmds[i];
+    if (cmd->type == MPX_DRAW_GLYPH_RUN &&
+        !strcmp(&g_list->text_arena[cmd->data.glyph_run.text_offset], text))
+      return cmd->rect;
+  }
+  CHECK(false, "'%s' is on screen (screen %d)", text, (int)app()->screen);
+  return (MpxRect){0};
+}
+
+static MpxRect touch_at(MpxTouchKind kind, uint32_t index) {
+  for (size_t i = app()->touch.count; i > 0u; --i) {
+    const MpxTouchTarget *t = &app()->touch.targets[i - 1u];
+    if (t->kind == kind && t->index == index)
+      return t->rect;
+  }
+  CHECK(false, "target %d of kind %d", (int)index, (int)kind);
+  return (MpxRect){0};
 }
 
 static void eventually(Goal goal, const char *what) {
@@ -673,6 +716,29 @@ static void journey_live(void) {
         "Back returns to the channel in the guide");
 }
 
+static bool on_second(void) { return app()->grid.list.focus == 1u; }
+
+static void journey_touch(void) {
+  puts("With a finger only, slow server");
+  sign_in();
+  open_grid(0u);
+  settle();
+  slow();
+  taps(touch_at(MPX_TOUCH_TILE, 1u), on_detail, "a tap opens a title");
+  CHECK(on_second(), "the one under the finger");
+  taps(text_at("Back"), on_grid, "Back, before the title has loaded");
+  taps(touch_at(MPX_TOUCH_TILE, 1u), on_detail, "the title again");
+  taps(text_at("Play"), in_player, "Play, before the title has loaded");
+  taps(text_at("Back"), on_detail, "Back, before there is a picture");
+  server("{\"delayMs\":0}");
+  go(MPX_MENU_LIVE, 0u);
+  eventually(guide_ready, "the guide");
+  slow();
+  taps(touch_at(MPX_TOUCH_GUIDE, 1u), tuning, "a channel shows that it tunes");
+  taps(text_at("Back"), on_guide, "Back calls it off");
+  no_freeze("while touching");
+}
+
 static bool in_lobby(void) {
   return app()->screen == MPX_SCREEN_ROOM && app()->room_linked;
 }
@@ -780,6 +846,7 @@ int main(int argc, char **argv) {
                   {"search", journey_search},
                   {"live", journey_live},
                   {"room", journey_room},
+                  {"touch", journey_touch},
                   {"away", journey_away},
                   {"revoked", journey_revoked}};
   start();

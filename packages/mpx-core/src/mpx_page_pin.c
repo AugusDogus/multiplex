@@ -5,8 +5,8 @@
 
 void mpx_page_pin_tick(MpxApp *app, uint32_t pressed) {
   /* The runner asks plex.tv; offline there is nobody to ask. */
-  (void)app;
-  (void)pressed;
+  if ((pressed & MPX_BTN_ACCEPT) != 0u)
+    app->new_code = true;
 }
 
 void mpx_page_pin_render(MpxUi *ui) {
@@ -66,7 +66,12 @@ void mpx_page_pin_render(MpxUi *ui) {
   y = (int16_t)((y + line + gap) & ~1);
   int16_t bw = (int16_t)(mpx_ui_width(ui, "New Code", ui->font.body) +
                          2 * ((ui->action * 2 / 5) & ~1));
-  (void)mpx_ui_button(ui, (int16_t)(x + (w - bw) / 2), y, ui->action, NULL,
-                      "New Code", true, false);
+  const MpxRect button = {(int16_t)(x + (w - bw) / 2), y, bw, ui->action};
+  mpx_ui_touch(ui, (MpxTouchTarget){.rect = button,
+                                    .press = MPX_BTN_ACCEPT,
+                                    .row = -1,
+                                    .col = -1});
+  (void)mpx_ui_button(ui, button.x, y, ui->action, NULL, "New Code", true,
+                      false);
   mpx_ui_hints(ui, hints, 1u);
 }

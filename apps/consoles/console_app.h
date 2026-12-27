@@ -1270,6 +1270,7 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
         s->queued_count < MPX_CONSOLE_QUEUED_PRESSES) {
       s->queued_presses[s->queued_count++] = input.buttons_pressed;
     }
+    mpx_app_touch(&s->app, &input, now_ms);
     s->app.now_ms = now_ms;
   } else {
     mpx_console_idle_tick(s, &input, now_ms);
@@ -1282,7 +1283,8 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
   mpx_console_idle_play(s, now_us, now_ms);
   /* Some consoles draw with the CPU. The answer comes first there: unless a
    * button was pressed, drawing takes a third of the wait at most. */
-  if (now_ms >= s->idle_draw_ms || input.buttons_pressed != 0u) {
+  if (now_ms >= s->idle_draw_ms || input.buttons_pressed != 0u ||
+      input.touching) {
     mpx_console_draw(s);
     const uint64_t done_ms =
         (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000);
@@ -1409,7 +1411,8 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
   if (s->link != MPX_CONSOLE_LINK_PIN) {
     return;
   }
-  if ((input.buttons_pressed & MPX_BTN_ACCEPT) != 0u) {
+  if (s->app.new_code) {
+    s->app.new_code = false;
     if (mpx_console_request_pin(s) != MPX_OK) {
       printf("MPX_PLEX keeping_previous_pin\n");
     }

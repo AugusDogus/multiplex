@@ -775,6 +775,11 @@ void mpx_ui_rail(MpxUi *ui) {
   default:
     break;
   }
+  mpx_ui_touch(ui, (MpxTouchTarget){
+                       .rect = {0, 0, (int16_t)(ui->rail_x + ui->rail), ui->vp.h},
+                       .kind = MPX_TOUCH_RAIL,
+                       .row = -1,
+                       .col = -1});
   const int16_t gap = mpx_ui_px(ui, 20);
   const int16_t step = (int16_t)(ui->rail + gap);
   int16_t y = (int16_t)((ui->vp.h - (int16_t)n * step + gap) / 2) & ~1;
@@ -801,6 +806,7 @@ void mpx_ui_menu(MpxUi *ui) {
   mpx_ui_fade(ui, ui->vp, dim, dim, dim, dim);
   const int16_t right = (int16_t)(ui->safe.x + ui->menu_w);
   MpxRect sheet = {0, 0, right, ui->vp.h};
+  mpx_ui_touch_only(ui, sheet);
   const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu);
   mpx_ui_fade(ui, sheet, face, face, face, face);
   MpxMenuRow rows[MPX_MENU_ROWS];
@@ -819,6 +825,12 @@ void mpx_ui_menu(MpxUi *ui) {
                  (int16_t)(top + (int16_t)(i - first) * ui->menu_row),
                  (int16_t)(ui->menu_w - inset),
                  (int16_t)(ui->menu_row - (ui->sd ? 2 : 4))};
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                      .kind = MPX_TOUCH_MENU,
+                                      .press = MPX_BTN_ACCEPT,
+                                      .row = -1,
+                                      .col = -1,
+                                      .index = (uint32_t)i});
     bool focus = i == app->menu_focus;
     if (focus)
       mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, (int16_t)(r.h / 2));

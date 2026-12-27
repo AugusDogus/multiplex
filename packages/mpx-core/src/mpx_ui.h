@@ -32,6 +32,7 @@ typedef struct MpxUi {
   int16_t gap, rim, lift, radius, stroke;
   int16_t copy_w, action, menu_w, menu_row, panel_w;
   int16_t hint_end; /* Where the drawn button hints stop. */
+  int16_t row; /* The page row a tap on what is drawn next selects, or -1. */
 } MpxUi;
 
 MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);
@@ -89,7 +90,7 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
 bool mpx_ui_picture(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
                     MpxRect ask);
 /* A header and one row of tiles, across [x, x + w). */
-void mpx_ui_shelf(MpxUi *ui, const MpxList *list, const MpxCatalogItem *items,
+void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused);
 void mpx_ui_empty(MpxUi *ui, const char *title, const char *text);
 void mpx_ui_message(MpxUi *ui);
@@ -105,6 +106,10 @@ typedef struct MpxHint {
   MpxHintButton button;
   const char *label;
 } MpxHint;
+/* Records what was just drawn as something to tap. */
+void mpx_ui_touch(MpxUi *ui, MpxTouchTarget target);
+/* A sheet over the page: nothing under it can be reached. */
+void mpx_ui_touch_only(MpxUi *ui, MpxRect sheet);
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count);
 /* What Down leads to, at the other end of the hint line. Call it after them. */
 void mpx_ui_below(MpxUi *ui, const char *heading);
@@ -171,6 +176,11 @@ const char *mpx_nav_action_label(const MpxApp *app, const MpxCatalogItem *item,
 void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item, MpxItemAction action);
 bool mpx_item_started(const MpxCatalogItem *item);
 
+/* Touch. follow tracks the finger; take turns what it did into focus and the
+ * buttons to press. only_back leaves everything else alone. */
+void mpx_touch_follow(MpxApp *app, const MpxInputState *input, uint64_t now_ms);
+uint32_t mpx_touch_take(MpxApp *app, bool only_back);
+
 /* ---- Pages -------------------------------------------------------------- */
 
 typedef void (*MpxPageTick)(MpxApp *app, uint32_t pressed);
@@ -196,6 +206,12 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms);
 /* The episode after the one playing, once its season has loaded. */
 const MpxCatalogItem *mpx_player_next(const MpxApp *app);
 void mpx_page_player_render(MpxUi *ui);
+/* For touch: a tab so many places away, an item of the grid, and a point on
+ * the player's track. */
+void mpx_page_library_step(MpxApp *app, int by);
+void mpx_page_season_step(MpxApp *app, int by);
+void mpx_page_grid_focus(MpxApp *app, uint32_t index);
+void mpx_page_player_scrub(MpxApp *app, uint32_t at, uint32_t of);
 void mpx_page_pin_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_pin_render(MpxUi *ui);
 

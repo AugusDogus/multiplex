@@ -137,6 +137,12 @@ static int16_t render_keyboard(MpxUi *ui, int16_t y) {
     MpxRect r = {(int16_t)(ui->x + col * (key + gap)),
                  (int16_t)(y + row * (key + gap)),
                  (int16_t)(wide ? 2 * key + gap : key), key};
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                      .kind = MPX_TOUCH_KEY,
+                                      .press = MPX_BTN_ACCEPT,
+                                      .row = 0,
+                                      .col = -1,
+                                      .index = i});
     const bool on = here && i == app->key_index;
     mpx_ui_fill(ui, r,
                 on ? MPX_COLOR_ACCENT_RGBA8
@@ -189,7 +195,8 @@ void mpx_page_search_render(MpxUi *ui) {
       app->shelves_load == MPX_LOAD_WANTED || app->search_due_ms != 0u;
   if (app->shelf_count > 0u) {
     size_t row = app->row > 0u ? app->row - 1u : 0u;
-    const MpxShelf *shelf = &app->shelves[row];
+    MpxShelf *shelf = &app->shelves[row];
+    ui->row = (int16_t)(row + 1u);
     mpx_ui_shelf(ui, &shelf->list, shelf->items, x, w, ui->top, app->row > 0u);
     /* The next group, as far as it fits. */
     const MpxRect tile = mpx_ui_tile_size(ui, shelf->list.shape);
@@ -199,6 +206,7 @@ void mpx_page_search_render(MpxUi *ui) {
                               (ui->sd ? 10
                                       : mpx_ui_line(ui->font.caption) +
                                             mpx_ui_px(ui, 20)));
+    ui->row = (int16_t)(row + 2u);
     if (row + 1u < app->shelf_count &&
         below + mpx_ui_line(ui->font.title) < ui->hint_y)
       mpx_ui_shelf(ui, &app->shelves[row + 1u].list,

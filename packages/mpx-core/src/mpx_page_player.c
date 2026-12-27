@@ -132,6 +132,29 @@ static bool has_settings(const MpxApp *app) {
   return app->player_kind != MPX_MEDIA_LIVE_TV;
 }
 
+void mpx_page_player_scrub(MpxApp *app, uint32_t at, uint32_t of) {
+  if (app->player_kind == MPX_MEDIA_LIVE_TV || of == 0u || at > of)
+    return;
+  app->scrubbing = true;
+  app->scrub_ms = app->player_dur_ms * at / of;
+  app->scrub_due_ms = app->now_ms + SCRUB_PAUSE_MS;
+  app->hud = MPX_HUD_BAR;
+  app->hud_until_ms = app->now_ms + HUD_MS;
+}
+
+/* A tap on row hud of the controls, or on what is not a control at all, which
+ * shows or hides them. */
+static void touch_hud(MpxUi *ui, MpxRect r, MpxHud hud, int col,
+                      uint32_t press) {
+  mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                    .kind = MPX_TOUCH_HUD,
+                                    .press = press,
+                                    .row = -1,
+                                    .col = (int16_t)col,
+                                    .index = (uint32_t)hud,
+                                    .time_s = HUD_MS / 1000});
+}
+
 void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
   if (app->is_demo_mode && !app->player_paused) {
     /* Nothing plays offline, so the clock runs by itself. */
@@ -307,9 +330,11 @@ static void render_skip(MpxUi *ui, int16_t bottom, bool focused) {
                         2 * ((ui->action * 2 / 5) & ~1));
   if (w > ui->safe.w)
     return;
-  (void)mpx_ui_button(ui, (int16_t)(ui->safe.x + ui->safe.w - w),
-                      (int16_t)((bottom - ui->action) & ~1), ui->action, NULL,
-                      label, focused, false);
+  const MpxRect r = {(int16_t)(ui->safe.x + ui->safe.w - w),
+                     (int16_t)((bottom - ui->action) & ~1), w, ui->action};
+  touch_hud(ui, r, ui->app->hud == MPX_HUD_HIDDEN ? MPX_HUD_HIDDEN : MPX_HUD_BAR,
+            -1, MPX_BTN_ACCEPT);
+  (void)mpx_ui_button(ui, r.x, r.y, r.h, NULL, label, focused, false);
 }
 
 void mpx_page_player_render(MpxUi *ui) {
@@ -326,6 +351,7 @@ void mpx_page_player_render(MpxUi *ui) {
   ui->layer = 1u;
   const int16_t line = mpx_ui_line(ui->font.body);
   const bool shown = app->hud != MPX_HUD_HIDDEN;
+  touch_hud(ui, ui->vp, shown ? MPX_HUD_HIDDEN : MPX_HUD_BAR, -1, 0u);
   const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
   /* The bar sits above the hints; an episode row pushes it up. */
   int16_t bar_y = (int16_t)((ui->hint_y - mpx_ui_px(ui, 36) - line) & ~1);
@@ -405,6 +431,12 @@ void mpx_page_player_render(MpxUi *ui) {
   mpx_ui_icon(ui, (MpxRect){x, bar_y, mark, line},
               app->player_paused ? MPX_ICON_PLAY : MPX_ICON_PAUSE,
               MPX_COLOR_TEXT_PRIMARY_RGBA8);
+  /* The bar is thin; a line above and below it counts too. */
+  const int16_t reach_y = (int16_t)(bar_y - line), reach_h = (int16_t)(3 * line);
+  if (!live)
+    touch_hud(ui, (MpxRect){(int16_t)(x - line), reach_y,
+                            (int16_t)(mark + 2 * line), reach_h},
+              MPX_HUD_BAR, -1, MPX_BTN_PLAY_PAUSE);
   x = (int16_t)(x + mark + 10);
   if (live) {
     /* Where the picture is, or would be once a skip lands. */
@@ -451,6 +483,11 @@ void mpx_page_player_render(MpxUi *ui) {
     int16_t thick = ui->sd ? 6 : (int16_t)(on_bar ? 10 : 6);
     MpxRect track = {track_x, (int16_t)((bar_y + (line - thick) / 2) & ~1),
                      (int16_t)(end - 14 - track_x), thick};
+    mpx_ui_touch(ui, (MpxTouchTarget){
+                         .rect = {track.x, reach_y, track.w, reach_h},
+                         .kind = MPX_TOUCH_SEEK,
+                         .row = -1,
+                         .col = -1});
     uint32_t total = app->player_dur_ms > 0u
                          ? (uint32_t)(app->player_dur_ms / 100u + 1u)
                          : 1u;
@@ -476,6 +513,8 @@ void mpx_page_player_render(MpxUi *ui) {
     static const char *const icons[] = {MPX_ICON_SUBTITLES, MPX_ICON_SETTINGS};
     for (int i = 1; i >= 0; --i) {
       buttons_x = (int16_t)(buttons_x - ui->action);
+      touch_hud(ui, (MpxRect){buttons_x, buttons_y, ui->action, ui->action},
+                MPX_HUD_BUTTONS, i, MPX_BTN_ACCEPT);
       (void)mpx_ui_button(ui, buttons_x, buttons_y, ui->action, icons[i], NULL,
                           app->hud == MPX_HUD_BUTTONS && app->col == i, false);
       buttons_x = (int16_t)(buttons_x - 12);
