@@ -23,13 +23,14 @@ LDFLAGS := -L$(GSKIT)/lib -L$(PS2SDK)/ee/lib -T$(PS2SDK)/ee/startup/linkfile
 LIBS := -lgskit_toolkit -lgskit -ldmakit -laudsrv -lpad -lpatches \
 	-lps2ip -lnetman -ldma -lgraph -lm
 
-# audsrv.irx is not in the boot ROM: embed it and load from EE RAM.
-AUDSRV_IRX_C := $(BUILD_DIR)/audsrv_irx.c
+# The sound and network drivers are not in the boot ROM: embed them and load
+# them from EE RAM.
+IRX_C := $(addprefix $(BUILD_DIR)/,$(addsuffix _irx.c,audsrv ps2dev9 netman smap))
 
 SRCS := \
 	$(CURDIR)/main.c \
 	$(CURDIR)/ps2_hal.c \
-	$(AUDSRV_IRX_C) \
+	$(IRX_C) \
 	$(CORE_DIR)/src/mpx_fb_render.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
@@ -58,9 +59,9 @@ endif
 
 all: $(BUILD_DIR)/multiplex.elf
 
-$(AUDSRV_IRX_C): $(PS2SDK)/iop/irx/audsrv.irx
+$(BUILD_DIR)/%_irx.c: $(PS2SDK)/iop/irx/%.irx
 	@mkdir -p $(BUILD_DIR)
-	$(BIN2C) $< $@ audsrv_irx
+	$(BIN2C) $< $@ $*_irx
 
 $(BUILD_DIR)/multiplex.elf: $(SRCS) $(CURDIR)/ps2_hal.h
 	@mkdir -p $(BUILD_DIR)
