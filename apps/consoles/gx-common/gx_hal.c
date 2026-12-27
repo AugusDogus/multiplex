@@ -10,6 +10,7 @@
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <stdalign.h>
+#include <stddef.h>
 #include <string.h>
 
 static MpxPlayerBuffer g_gx_media_buf;
@@ -63,6 +64,8 @@ _Alignas(32) static uint8_t g_yuv_y[320 * 240];
 _Alignas(32) static uint8_t g_yuv_u[160 * 120];
 _Alignas(32) static uint8_t g_yuv_v[160 * 120];
 static GXTexObj g_yuv_tex[3];
+_Static_assert(MPX_DC_VIDEO_MAX_W * MPX_DC_VIDEO_MAX_H <= sizeof(g_yuv_y),
+               "every picture the decoder accepts must fit its textures");
 
 /* Two YUYV scanout buffers sized for PAL as well as NTSC. */
 _Alignas(32) static uint16_t g_scanout[2][640 * 576];
@@ -808,29 +811,32 @@ static void gx_configure_tev_yuv420_bt601(void) {
                    GX_TEVPREV);
 }
 
+/* An 8x4 tile at a time. The rows and columns that pad storage to whole tiles
+ * are never sampled: GX_CLAMP uses the visible size. */
 static void gx_upload_i8_plane(GXTexObj *tex, uint8_t *tiled,
-                               const uint8_t *src, uint16_t stride,
-                               uint16_t width, uint16_t height) {
-  /* Pad storage to 8x4 tiles. GX_CLAMP uses the visible dimensions. */
-  uint32_t pitch = (width + 7u) & ~7u;
-  uint32_t rows = (height + 3u) & ~3u;
-  for (uint32_t y = 0; y < height; ++y) {
-    for (uint32_t x = 0; x < width; ++x)
-      gx_i8_set_pixel(tiled, pitch, x, y, src[y * stride + x]);
+                               const uint8_t *src, int stride, uint16_t width,
+                               uint16_t height) {
+  uint8_t *out = tiled;
+  for (int y = 0; y < height; y += 4) {
+    for (int x = 0; x < width; x += 8) {
+      const size_t take = width - x < 8 ? (size_t)(width - x) : 8u;
+      for (int row = y; row < y + 4; ++row, out += 8) {
+        if (row < height)
+          memcpy(out, src + (ptrdiff_t)row * stride + x, take);
+      }
+    }
   }
-  DCFlushRange(tiled, pitch * rows);
+  DCFlushRange(tiled, (u32)(out - tiled));
   gx_init_image(tex, tiled, width, height, GX_TF_I8);
 }
 
-static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
-  MpxGxYuv420Frame frame = {0};
-  if (!ctx->decode_hook.pull_frame ||
-      ctx->decode_hook.pull_frame(
-          ctx->decode_hook.ctx, ctx->media_ctx.position_ms, &frame) != MPX_OK ||
-      !frame.y_plane || !frame.u_plane || !frame.v_plane || frame.width < 8 ||
-      frame.width > 320 || frame.height < 8 || frame.height > 240 ||
-      frame.y_stride < frame.width ||
-      frame.uv_stride < (frame.width + 1u) / 2u) {
+/* The decoded picture at its own shape, on the plane's letterbox color. */
+static void gx_emit_video_quad(MpxGxContext *ctx, const MpxDrawCmd *cmd) {
+  MpxRect r = gx_full_bleed_rect(ctx, cmd);
+  MpxDcVideoFrame frame;
+  if (ctx->decoder == NULL || ctx->media_ctx.state == MPX_PLAYER_IDLE ||
+      mpx_dc_media_pull(ctx->decoder, ctx->media_ctx.position_ms, &frame) !=
+          MPX_OK) {
     GxPaint paint = {.tl = UINT32_C(0x10141DFF),
                      .tr = UINT32_C(0x283244FF),
                      .bl = UINT32_C(0x0A0A0AFF),
@@ -838,17 +844,28 @@ static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
     gx_emit_surface(r, paint, 0, 0, 0);
     return;
   }
-  /* A second plane command in one drawlist reuses the same MEM1 storage. */
-  if (ctx->submitted_video_planes)
-    GX_DrawDone();
-  uint16_t cw = (frame.width + 1u) / 2u, ch = (frame.height + 1u) / 2u;
-  gx_upload_i8_plane(&g_yuv_tex[0], g_yuv_y, frame.y_plane, frame.y_stride,
-                     frame.width, frame.height);
-  gx_upload_i8_plane(&g_yuv_tex[1], g_yuv_u, frame.u_plane, frame.uv_stride, cw,
-                     ch);
-  gx_upload_i8_plane(&g_yuv_tex[2], g_yuv_v, frame.v_plane, frame.uv_stride, cw,
-                     ch);
-  GX_InvalidateTexAll();
+  gx_emit_surface(r, gx_solid(cmd->data.video_plane.letterbox_color), 0, 0, 0);
+  if (frame.serial != ctx->yuv_serial) {
+    /* The GPU finished the last frame before it was shown, so nothing reads
+     * these planes now. */
+    const uint16_t cw = (frame.width + 1u) / 2u, ch = (frame.height + 1u) / 2u;
+    gx_upload_i8_plane(&g_yuv_tex[0], g_yuv_y, frame.planes[0],
+                       frame.strides[0], frame.width, frame.height);
+    gx_upload_i8_plane(&g_yuv_tex[1], g_yuv_u, frame.planes[1],
+                       frame.strides[1], cw, ch);
+    gx_upload_i8_plane(&g_yuv_tex[2], g_yuv_v, frame.planes[2],
+                       frame.strides[2], cw, ch);
+    GX_InvalidateTexAll();
+    ctx->yuv_serial = frame.serial;
+    ctx->yuv_uploads++;
+  }
+  int32_t w = r.w, h = (int32_t)r.w * frame.aspect_h / frame.aspect_w;
+  if (h > r.h) {
+    h = r.h;
+    w = (int32_t)r.h * frame.aspect_w / frame.aspect_h;
+  }
+  r = (MpxRect){(int16_t)(r.x + (r.w - w) / 2), (int16_t)(r.y + (r.h - h) / 2),
+                (int16_t)w, (int16_t)h};
   GX_LoadTexObj(&g_yuv_tex[0], GX_TEXMAP0);
   GX_LoadTexObj(&g_yuv_tex[1], GX_TEXMAP1);
   GX_LoadTexObj(&g_yuv_tex[2], GX_TEXMAP2);
@@ -967,7 +984,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_VIDEO_PLANE:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_video_quad(ctx, gx_full_bleed_rect(ctx, c));
+        gx_emit_video_quad(ctx, c);
 #endif
         ctx->submitted_video_planes += 1u;
         ctx->submitted_quads += 1u;
@@ -1624,14 +1641,6 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
 #endif
 
   ctx->initialized = true;
-  return MPX_OK;
-}
-
-MpxStatus mpx_gx_hal_attach_decoder(MpxGxContext *ctx, MpxGxDecodeHook hook) {
-  if (ctx == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  ctx->decode_hook = hook;
   return MPX_OK;
 }
 
