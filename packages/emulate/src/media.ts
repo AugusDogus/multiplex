@@ -749,6 +749,8 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
     await Promise.all([0, 1, 2, 3].map((i) => clip(i).arrayBuffer()));
   for (let i = first; i < (live ? first + 4 : 60); i++) {
     if (i > first && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
+    // Live segments are numbered by the clock, two seconds each.
+    if (live) lines.push(`#EXT-X-PROGRAM-DATE-TIME:${new Date(i * 2000).toISOString()}`);
     lines.push("#EXTINF:2.000,", `/video/segments/${i}.ts`);
   }
   if (!live) lines.push("#EXT-X-ENDLIST");
