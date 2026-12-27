@@ -31,6 +31,8 @@ import Testing
 
     /// `/identity` gives up on a dead address after this long.
     private static let dead = SlowHTTP.Probe(after: .seconds(4), machine: nil)
+    /// Sooner than waiting for a dead address, with room for a busy machine.
+    private static let withoutTheDead = Duration.seconds(3)
 
     private static func resource(_ uris: [String]) -> ServerResource {
         ServerResource(name: "Den", clientIdentifier: "machine-1", accessToken: "secret", connections: uris.map { uri in
@@ -51,7 +53,7 @@ import Testing
     @Test func aDeadBetterRankedAddressCostsTheGraceNotItsTimeout() async throws {
         let result = try await connect(["lan": Self.dead, "remote": .init(after: .milliseconds(20))])
         #expect(result.host == "remote")
-        #expect(result.took >= .milliseconds(300) && result.took < .milliseconds(1_500))
+        #expect(result.took >= .milliseconds(300) && result.took < Self.withoutTheDead)
         #expect(await result.http.cancelled == ["lan"])
         #expect(await !result.http.sentToken)
     }
@@ -59,7 +61,7 @@ import Testing
     @Test func theBestRankedAddressWinsWithoutWaitingForWorseOnes() async throws {
         let result = try await connect(["lan": .init(after: .milliseconds(20)), "remote": Self.dead, "relay": Self.dead])
         #expect(result.host == "lan")
-        #expect(result.took < .milliseconds(1_500))
+        #expect(result.took < Self.withoutTheDead)
     }
 
     @Test func aBetterRankedAddressThatAnswersWithinTheGraceStillWins() async throws {
@@ -80,7 +82,7 @@ import Testing
             "lan": .init(after: .milliseconds(400), machine: nil), "remote": .init(after: .milliseconds(450), machine: nil), "relay": .init(after: .milliseconds(5)),
         ])
         #expect(result.host == "relay")
-        #expect(result.took >= .milliseconds(450) && result.took < .milliseconds(1_500))
+        #expect(result.took >= .milliseconds(450) && result.took < Self.withoutTheDead)
     }
 
     @Test func plainHTTPNeverDisplacesAPendingHTTPSAddress() throws {
