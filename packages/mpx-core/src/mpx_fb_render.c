@@ -882,11 +882,14 @@ static void draw_video_plane(MpxFbRenderer *r, const MpxFbTarget *t,
   }
 
   /* Aspect-fit decoded picture inside rc */
+  bool shaped = vf.aspect_w > 0u && vf.aspect_h > 0u;
+  int32_t aspect_w = shaped ? vf.aspect_w : vf.width;
+  int32_t aspect_h = shaped ? vf.aspect_h : vf.height;
   int32_t fit_w = w;
-  int32_t fit_h = (int32_t)(((int64_t)w * vf.height) / vf.width);
+  int32_t fit_h = (int32_t)(((int64_t)w * aspect_h) / aspect_w);
   if (fit_h > h) {
     fit_h = h;
-    fit_w = (int32_t)(((int64_t)h * vf.width) / vf.height);
+    fit_w = (int32_t)(((int64_t)h * aspect_w) / aspect_h);
   }
   if (fit_w <= 0 || fit_h <= 0) {
     return;
@@ -913,8 +916,17 @@ static void draw_video_plane(MpxFbRenderer *r, const MpxFbTarget *t,
         vf.v_plane != NULL ? (vf.v_plane + (size_t)(sy >> 1) * vf.uv_stride)
                            : NULL;
     int32_t rdy = y - rc.y0;
+    /* column / fit_w is the source column. A division per pixel would cost
+     * more than the colour conversion. */
+    uint32_t span = (uint32_t)fit_w;
+    uint64_t column = (uint64_t)(vis.x0 - dst.x0) * vf.width;
+    uint32_t next_sx = (uint32_t)(column / span);
+    uint32_t rest = (uint32_t)(column % span);
     for (int32_t x = vis.x0; x < vis.x1; ++x) {
-      int32_t dx = x - dst.x0;
+      uint32_t sx = next_sx;
+      for (rest += vf.width; rest >= span; rest -= span) {
+        next_sx++;
+      }
       uint8_t cov = 255u;
       if (radius_px > 0) {
         cov = sdf_cov_u8(sdf_round_box_q4(x - rc.x0, rdy, w, h, radius_px,
@@ -922,10 +934,6 @@ static void draw_video_plane(MpxFbRenderer *r, const MpxFbTarget *t,
         if (cov == 0u) {
           continue;
         }
-      }
-      uint32_t sx = (uint32_t)(((int64_t)dx * vf.width) / fit_w);
-      if (sx >= vf.width) {
-        sx = (uint32_t)vf.width - 1u;
       }
       uint8_t cr = 0u, cg = 0u, cb = 0u;
       if (vf.format == MPX_FB_VIDEO_RGBA8888) {
