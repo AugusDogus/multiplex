@@ -148,7 +148,9 @@ static void test_start(void) {
     render("sign-in without a code");
     mpx_copy_text(app.pin_code, sizeof(app.pin_code), "Z9Q2");
     render("sign-in");
-    EXPECT(says("Sign in with Plex") && says("Waiting for approval") &&
+    EXPECT(says(tiers[t] == MPX_TIER_4 ? "Sign in with Plex"
+                                       : "Welcome to Multiplex") &&
+               says("plex.tv/link") && says("Waiting for approval") &&
                says("New Code") && says("Z") && says("9") && says("Q") &&
                says("2"),
            "the code is one box per character, with its waiting state");
@@ -203,6 +205,41 @@ static void test_home_focus(void) {
   EXPECT(app.home_row == 0u && !app.menu_open, "back goes to the top first");
   press(MPX_BTN_BACK);
   EXPECT(app.menu_open, "and then to the menu");
+}
+
+/* The hints keep clear space, and a next shelf shows a quarter of a tile or none. */
+static void test_hint_space(void) {
+  static const MpxTileShape shapes[] = {MPX_SHAPE_STILL, MPX_SHAPE_POSTER,
+                                        MPX_SHAPE_AVATAR};
+  const MpxCatalogItem item = title(MPX_ITEM_MOVIE, "11", "Tideline");
+  unsigned with_tiles = 0u;
+  for (size_t c = 0u; c < TIERS * 3u * 3u; ++c) {
+    start_live(tiers[c / 9u]);
+    fill(&app.home[0], "First", "/1", &item, 1u);
+    fill(&app.home[1], "Second", "/2", &item, 1u);
+    app.home[0].list.shape = shapes[c / 3u % 3u];
+    app.home[1].list.shape = shapes[c % 3u];
+    app.home_count = 2u;
+    render("two shelves");
+    const int16_t hints = find_text("Select")->rect.y;
+    const int16_t air = (int16_t)(find_text("Select")->rect.h / 2);
+    const MpxDrawCmd *next = find_text("Second");
+    EXPECT(next != NULL, "the next shelf is named");
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      EXPECT(list.cmds[i].type != MPX_DRAW_CLIP_PUSH ||
+                 list.cmds[i].rect.y + list.cmds[i].rect.h <= hints - air,
+             "tiles stay clear of the hints");
+    for (size_t i = 0u; i < app.touch.count; ++i) {
+      const MpxTouchTarget *at = &app.touch.targets[i];
+      if (at->list != &app.home[1].list)
+        continue;
+      ++with_tiles;
+      EXPECT(at->rect.y > next->rect.y &&
+                 at->rect.y + at->rect.h / 4 <= hints - air,
+             "enough of the next shelf shows to know it by");
+    }
+  }
+  EXPECT(with_tiles > 0u, "stills leave room for the next shelf");
 }
 
 static void test_held_button(void) {
@@ -322,6 +359,74 @@ static void test_grid(void) {
              strstr(grid->path, "sort=addedAt:desc") != NULL &&
              grid->focus == 0u && grid->load == MPX_LOAD_WANTED,
          "date added, from the top: %s", grid->path);
+  /* The same one again turns it around, and the letters go with A to Z only. */
+  press(MPX_BTN_ACCEPT);
+  EXPECT(strstr(grid->path, "sort=addedAt:desc") != NULL, "not yet");
+  app.panel[0].focus = 1u;
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.sort == 1u && app.sort_back &&
+             strstr(grid->path, "sort=addedAt") != NULL &&
+             strstr(grid->path, ":desc") == NULL,
+         "oldest first: %s", grid->path);
+  press(MPX_BTN_ACCEPT);
+  app.panel[0].focus = 0u;
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.sort == 0u && !app.sort_back &&
+             app.letters_load == MPX_LOAD_WANTED,
+         "another one starts the usual way round: %s", grid->path);
+}
+
+static void tap_middle(MpxRect r);
+
+/* Under a shelf of stills the next one begins, as far as there is room. */
+static void test_next_shelf(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem items[6];
+    for (size_t i = 0u; i < 6u; ++i) {
+      items[i] = title(MPX_ITEM_MOVIE, "1", "Still");
+      strcpy(items[i].art, "/art/1");
+    }
+    fill(&app.home[0], "First Row", "/a", items, 6u);
+    app.home[0].list.shape = MPX_SHAPE_STILL;
+    for (size_t i = 0u; i < 6u; ++i)
+      strcpy(items[i].title, "Poster");
+    fill(&app.home[1], "Second Row", "/b", items, 6u);
+    app.home_count = 2u;
+    render("two shelves");
+    const MpxDrawCmd *first = find_text("First Row"),
+                     *second = find_text("Second Row");
+    EXPECT(first != NULL && second != NULL && second->rect.y > first->rect.y,
+           "the next shelf is named, tier %u", (unsigned)tiers[t]);
+    if (tiers[t] == MPX_TIER_4 || first == NULL || second == NULL)
+      continue;
+    EXPECT(second->rect.x == first->rect.x,
+           "in its own place under this one, tier %u", (unsigned)tiers[t]);
+    /* Its tiles can be tapped, and Down brings it up to where this one was. */
+    const MpxTouchTarget *under = NULL;
+    for (size_t i = 0u; i < app.touch.count; ++i)
+      if (app.touch.targets[i].list == &app.home[1].list &&
+          app.touch.targets[i].index == 1u)
+        under = &app.touch.targets[i];
+    EXPECT(under != NULL, "its second tile is on screen");
+    if (under == NULL)
+      continue;
+    const int16_t place = first->rect.y;
+    const MpxRect tile = under->rect;
+    press(MPX_BTN_DOWN);
+    wait_ms(1000u);
+    render("the second shelf");
+    second = find_text("Second Row");
+    EXPECT(app.home_row == 1u && second != NULL && second->rect.y == place,
+           "the focused shelf never moves on screen, tier %u",
+           (unsigned)tiers[t]);
+    press(MPX_BTN_UP);
+    wait_ms(1000u);
+    render("back up");
+    tap_middle((MpxRect){tile.x, tile.y, tile.w, 40});
+    EXPECT(app.home_row == 1u && app.home[1].list.focus == 1u,
+           "a tap lands on the shelf below, tier %u", (unsigned)tiers[t]);
+  }
 }
 
 /* The hints never cut off the poster that has focus. */
@@ -443,8 +548,7 @@ static void test_focused_poster_is_named(void) {
         MpxCatalogItem lead = title(MPX_ITEM_MOVIE, "9", name);
         app.row = 2u;
         mpx_list_put(grid, app.grid.items, grid->focus, &lead);
-        grid->scroll_from = grid->scroll_to =
-            tiers[t] == MPX_TIER_2 && row > 0u ? (int32_t)row - 1 : (int32_t)row;
+        grid->scroll_from = grid->scroll_to = (int32_t)row;
         wait_ms(1000u);
         render("named grid");
         /* A 480i poster has room for ten letters; its name gets twenty. */
@@ -522,7 +626,6 @@ static void test_search(void) {
 }
 
 static const MpxTouchTarget *target(MpxTouchKind kind, uint32_t index);
-static void tap_middle(MpxRect r);
 
 /* To a key by arrows, as a thumb goes: up or down first, then along. */
 static void steer(uint32_t key) {
@@ -1647,9 +1750,12 @@ static void test_hints(void) {
       start_demo(tiers[t]);
       app.pad = pads[p].pad;
       render("home hints");
-      const MpxDrawCmd *confirm = find_text(pads[p].confirm),
-                       *menu = find_text(pads[p].menu),
+      const MpxDrawCmd *confirm = NULL, *menu = find_text(pads[p].menu),
                        *label = find_text("Options");
+      /* The last A on the page: the profile's initial is one too. */
+      for (size_t i = 0u; i < list.cmd_count; ++i)
+        if (!strcmp(run_text(&list.cmds[i]), pads[p].confirm))
+          confirm = &list.cmds[i];
       EXPECT(confirm != NULL && menu != NULL && label != NULL &&
                  confirm->rect.y == menu->rect.y &&
                  confirm->rect.x < menu->rect.x,
@@ -1901,8 +2007,8 @@ static void test_artwork_budget(void) {
     MpxTier tier;
     size_t bytes, largest;
   } pools[] = {{MPX_TIER_4, MPX_ART_POOL_SD, 240u * 136u * 4u},
-               {MPX_TIER_3, MPX_ART_POOL_HD, 512u * 288u * 4u},
-               {MPX_TIER_2, MPX_ART_POOL_FHD, 512u * 288u * 4u}};
+               {MPX_TIER_3, MPX_ART_POOL_HD, 640u * 360u * 4u},
+               {MPX_TIER_2, MPX_ART_POOL_FHD, 960u * 540u * 4u}};
   static const MpxTileShape shapes[] = {MPX_SHAPE_POSTER, MPX_SHAPE_STILL,
                                         MPX_SHAPE_AVATAR};
   for (size_t p = 0u; p < 3u; ++p) {
@@ -2067,7 +2173,11 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     return MPX_OK;
   } else if (!strncmp(path, "/hubs/search?", 13))
     json = "{\"MediaContainer\":{\"Hub\":[{\"type\":\"movie\",\"Metadata\":["
-           "{\"ratingKey\":\"41\",\"type\":\"movie\",\"title\":\"Alpha\"}]}]}}";
+           "{\"ratingKey\":\"41\",\"type\":\"movie\",\"title\":\"Alpha\"}]},"
+           "{\"type\":\"actor\",\"Directory\":["
+           "{\"tag\":\"Nobody\",\"key\":\"/library/sections/1/all?x=/../y\"},"
+           "{\"tag\":\"Ana Reyes\",\"librarySectionTitle\":\"Movies\","
+           "\"key\":\"/library/sections/1/all?actor=161\"}]}]}}";
   else if (!strncmp(path, "/rooms", 6)) {
     if (server->together_down)
       return MPX_ERR_TIMEOUT;
@@ -2083,7 +2193,13 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     json = "{\"MediaContainer\":{\"size\":1,\"Metadata\":["
            "{\"ratingKey\":\"77\",\"type\":\"episode\",\"title\":\"Low Tide\","
            "\"duration\":1440000,\"summary\":\"The harbor empties.\","
-           "\"thumb\":\"/still/77\",\"grandparentArt\":\"/art/7\"}]}}";
+           "\"thumb\":\"/still/77\",\"grandparentArt\":\"/art/7\","
+           "\"librarySectionID\":2,\"contentRating\":\"TV-14\","
+           "\"OnDeck\":{\"Metadata\":{\"ratingKey\":\"78\",\"type\":\"episode\","
+           "\"title\":\"High Tide\",\"parentIndex\":2,\"index\":3}},"
+           "\"Genre\":[{\"tag\":\"Drama\"},{\"tag\":\"Mystery\"}],"
+           "\"Role\":[{\"id\":5,\"tag\":\"Tom Okafor\",\"role\":\"Captain\"},"
+           "{\"id\":6,\"filter\":\"actor=60\",\"tag\":\"Priya Shah\"}]}]}}";
   else if (strstr(path, "/switch") != NULL)
     json = "{\"id\":9,\"title\":\"Kid\",\"authToken\":\"kid-token\"}";
   else if (!strncmp(path, "/api/v2/resources", 17)) {
@@ -2275,6 +2391,68 @@ static void test_loader_pages(void) {
 
 /* Rows nothing here can show keep their place, so paging by the server's
  * offsets shows every other title once. */
+static void test_loader_people(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_2);
+  settle(&server);
+  MpxCatalogItem item = title(MPX_ITEM_EPISODE, "77", "Low Tide");
+  mpx_app_open_found(&app, &item);
+  settle(&server);
+  render("a page with a cast");
+  bool genres = false;
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    genres = genres || strstr(run_text(&list.cmds[i]), "Drama, Mystery") != NULL;
+  EXPECT(says("TV-14") && genres,
+         "who it is for stands apart from the facts");
+  EXPECT(app.shelves[0].list.total == 2u, "its cast");
+  /* On a show, Play says which episode it starts. */
+  app.item.type = MPX_ITEM_SHOW;
+  render("a show");
+  EXPECT(says("Play S2 \xC2\xB7 E3"), "the next episode: '%s'", app.detail.next);
+  static const char *const paths[] = {"/library/sections/2/all?actor=5",
+                                      "/library/sections/2/all?actor=60"};
+  for (uint32_t i = 0u; i < 2u; ++i) {
+    MpxCatalogItem person = app.shelves[0].items[i];
+    mpx_app_open_item(&app, &person);
+    EXPECT(app.screen == MPX_SCREEN_LIST && !strcmp(app.grid.list.path, paths[i]),
+           "%s leads to %s", person.title, app.grid.list.path);
+    press(MPX_BTN_BACK);
+    settle(&server);
+  }
+}
+
+/* With Auto Play off, the end of an episode is the end. */
+static void test_auto_play(void) {
+  for (int off = 0; off < 2; ++off) {
+    start_live(MPX_TIER_2);
+    MpxCatalogItem episodes[2] = {title(MPX_ITEM_EPISODE, "1", "One"),
+                                  title(MPX_ITEM_EPISODE, "2", "Two")};
+    fill(&app.home[0], "Row", "/r", episodes, 2u);
+    app.home_count = 1u;
+    mpx_app_play(&app, &episodes[0], 0u);
+    fill(&app.episodes, "Episodes", "/e", episodes, 2u);
+    if (off != 0) {
+      mpx_app_play(&app, &episodes[0], 0u);
+      fill(&app.episodes, "Episodes", "/e", episodes, 2u);
+      app.screen = MPX_SCREEN_PLAYER;
+      app.panel_depth = 1u;
+      app.panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_PLAYER};
+      const char *labels[8];
+      const size_t n = mpx_app_panel_labels(&app, labels, 8u);
+      for (size_t i = 0u; i < n; ++i)
+        if (!strcmp(labels[i], "Auto Play"))
+          app.panel[0].focus = (uint8_t)i;
+      press(MPX_BTN_ACCEPT);
+      EXPECT(app.play_one && app.panel_depth == 1u, "Auto Play turns off");
+    }
+    mpx_app_finish_player(&app);
+    EXPECT((off == 0) == !strcmp(app.playing.rating_key, "2"),
+           "the next one %s, not %s", off == 0 ? "plays" : "waits",
+           app.playing.rating_key);
+    EXPECT(off == 0 || app.screen != MPX_SCREEN_PLAYER, "and the player closes");
+  }
+}
+
 static void test_loader_clips(void) {
   Server server = {.clips = true};
   connect_loader(&server, MPX_TIER_2);
@@ -2459,6 +2637,18 @@ static void test_loader_search(void) {
   settle(&server);
   render("search results");
   EXPECT(says("Alpha"), "a search shows what it found");
+  EXPECT(app.shelf_count == 2u && app.shelves[1].list.total == 1u &&
+             !strcmp(app.shelves[1].items[0].title, "Ana Reyes"),
+         "people too, if they can be opened");
+  MpxCatalogItem person = app.shelves[1].items[0];
+  mpx_app_open_item(&app, &person);
+  EXPECT(app.screen == MPX_SCREEN_LIST &&
+             !strcmp(app.grid.list.path, "/library/sections/1/all?actor=161") &&
+             !strcmp(app.grid.list.heading, "Ana Reyes"),
+         "and lead to what they are in: %s", app.grid.list.path);
+  press(MPX_BTN_BACK);
+  settle(&server);
+  app.row = 0u;
 
   /* What is listed answers the query above it, or nothing is listed. */
   press(MPX_BTN_ACCEPT); /* aa */
@@ -2745,6 +2935,7 @@ static void test_touch_pages(void) {
 int main(void) {
   test_start();
   test_home_focus();
+  test_hint_space();
   test_held_button();
   test_touch_browse();
   test_touch_swipe();
@@ -2753,6 +2944,7 @@ int main(void) {
   test_menu();
   test_grid();
   test_focused_poster_is_whole();
+  test_next_shelf();
   test_focused_poster_is_named();
   test_tabs();
   test_tabs_say_there_are_more();
@@ -2788,6 +2980,8 @@ int main(void) {
   test_artwork_budget();
   test_loader_home();
   test_loader_pages();
+  test_loader_people();
+  test_auto_play();
   test_loader_clips();
   test_loader_search();
   test_loader_switch();

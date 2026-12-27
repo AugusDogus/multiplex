@@ -173,6 +173,10 @@ void mpx_app_stop_player(MpxApp *app) {
 }
 
 void mpx_app_finish_player(MpxApp *app) {
+  if (app->play_one && !app->in_room) {
+    mpx_app_stop_player(app);
+    return;
+  }
   const MpxCatalogItem *next = app->in_room ? NULL : mpx_player_next(app);
   if (next != NULL) {
     const MpxCatalogItem item = *next;
@@ -334,8 +338,8 @@ static void strip_remaining_time(char *facts) {
   for (char *p = strstr(facts, sep); p != NULL; p = strstr(p + 1, sep))
     tail = p;
   size_t len = strlen(facts), n = sizeof(suffix) - 1u;
-  if (tail != NULL && len >= n && !strcmp(facts + len - n, suffix))
-    *tail = '\0';
+  if (len >= n && !strcmp(facts + len - n, suffix))
+    *(tail != NULL ? tail : facts) = '\0';
 }
 
 static void mark_item(MpxCatalogItem *item, const void *change) {
@@ -745,7 +749,10 @@ static MpxCatalogItem demo_item(const Demo *demo) {
     (void)mpx_format_episode_code(demo->season, demo->episode, item.subtitle,
                                   sizeof(item.subtitle));
   } else {
+    /* The year, and after the dot who it is for. */
     mpx_copy_text(item.subtitle, 5u, demo->facts);
+    mpx_copy_text(item.metadata, 5u, demo->facts);
+    mpx_copy_text(item.rating, sizeof(item.rating), demo->facts + 8);
     (void)mpx_format_duration(item.duration_ms, time, sizeof(time));
     if (demo->progress == 0u)
       mpx_join_text(item.metadata, sizeof(item.metadata), time);

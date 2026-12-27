@@ -52,6 +52,12 @@ static int16_t render_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
     const char *label = here || (!focused && i == 0u)
                             ? mpx_nav_action_label(app, item, actions[i])
                             : NULL;
+    char which[48];
+    if (label != NULL && actions[i] == MPX_ACTION_PLAY &&
+        item->type == MPX_ITEM_SHOW && app->detail.next[0] != '\0') {
+      snprintf(which, sizeof(which), "%s %s", label, app->detail.next);
+      label = which;
+    }
     const int16_t w =
         mpx_ui_button(ui, x, y, ui->action, action_icon(app, actions[i]), label,
                       here, action_busy(app, actions[i]));
@@ -113,11 +119,16 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     mpx_nav_act(app, &app->item, MPX_ACTION_PLAY);
   } else if ((pressed & MPX_BTN_UP) != 0u) {
-    if (app->row > 0u)
-      --app->row;
+    /* The first shelf is in view under the actions already, and does not move. */
+    if (app->row > 1u)
+      mpx_nav_step_shelf(app, &app->row, -1);
+    else
+      app->row = 0u;
   } else if ((pressed & MPX_BTN_DOWN) != 0u) {
-    if (app->row < app->shelf_count)
-      ++app->row;
+    if (app->row == 0u && app->shelf_count > 0u)
+      app->row = 1u;
+    else if (app->row < app->shelf_count)
+      mpx_nav_step_shelf(app, &app->row, 1);
   } else if (shelf == NULL) {
     if (!move_actions(app, &app->item, pressed))
       mpx_nav_open_menu(app);
@@ -184,16 +195,18 @@ void mpx_page_item_render(MpxUi *ui) {
       mpx_ui_width(ui, credit, ui->font.body) > ui->copy_w)
     mpx_copy_text(credit, sizeof(credit), detail->ratings);
   /* The credits line keeps its place above the actions; the title block takes
-   * what is left. It starts where every page's does, so opening a title leaves
-   * the name where it was. SD needs the line above it. */
+   * what is left. It starts where Home's does, so opening a title from there
+   * leaves the name where it was. */
   const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
-  const int16_t top = ui->sd ? ui->top : ui->title_y;
+  const int16_t top = ui->top;
   const int16_t end = credit[0] != '\0' ? credit_y : y;
   const int lines =
       (end - top - mpx_ui_line(ui->font.display) - line -
        (ui->sd ? 2 : 4 + line / 4)) /
       line;
+  ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
   (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
+  ui->genres = NULL;
   mpx_ui_text(ui, (MpxRect){ui->x, credit_y, ui->copy_w, line}, credit,
               MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
   ui->row = 0;
@@ -201,13 +214,16 @@ void mpx_page_item_render(MpxUi *ui) {
   render_tracks(ui, x, y);
   size_t shelf = app->row > 0u ? app->row - 1u : 0u;
   ui->row = (int16_t)(shelf + 1u);
-  if (shelf < app->shelf_count)
-    mpx_ui_shelf(ui, &app->shelves[shelf].list, app->shelves[shelf].items,
-                 ui->x, ui->w, ui->shelf_y, app->row > 0u);
+  const bool peeks =
+      shelf < app->shelf_count &&
+      mpx_ui_shelves(
+          ui, &app->shelves[shelf],
+          shelf + 1u < app->shelf_count ? &app->shelves[shelf + 1u] : NULL,
+          app->row > 0u);
   mpx_ui_rail(ui);
   mpx_ui_hints(ui, hints, 3u);
   /* The first shelf is already in view under the actions. */
-  if (app->row > 0u && app->row < app->shelf_count)
+  if (!peeks && app->row > 0u && app->row < app->shelf_count)
     mpx_ui_below(ui, app->shelves[app->row].list.heading);
 }
 
@@ -317,7 +333,7 @@ void mpx_page_season_render(MpxUi *ui) {
   if (episodes->list.load == MPX_LOAD_READY && episodes->list.total == 0u) {
     mpx_ui_empty(ui, "No episodes", "This season is empty on the server.");
   } else {
-    mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 3 : 4);
+    mpx_ui_title_block(ui, episode, ui->title_y, ui->glass ? 4 : 3);
     ui->row = SEASON_EPISODES;
     /* The selected tab names the season. SD gives that line to the summary. */
     ui->unnamed = ui->sd;
@@ -329,7 +345,7 @@ void mpx_page_season_render(MpxUi *ui) {
       int16_t y = (int16_t)((ui->tile_y + still.h + ui->rim + ui->lift +
                              mpx_ui_px(ui, 24)) &
                             ~1);
-      int16_t last = (int16_t)((ui->hint_y - ui->action - 4) & ~1);
+      int16_t last = (int16_t)((ui->floor - ui->action) & ~1);
       ui->row = SEASON_ACTIONS;
       (void)render_actions(ui, episode, y < last ? y : last,
                            app->row == SEASON_ACTIONS);

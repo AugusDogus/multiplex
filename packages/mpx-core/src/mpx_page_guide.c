@@ -260,7 +260,7 @@ void mpx_page_guide_render(MpxUi *ui) {
     side = (int16_t)(side * 3 / 2);
   const MpxRect area = {(int16_t)(ui->x + side + gap), (int16_t)(top + head),
                         (int16_t)(ui->w - side - gap),
-                        (int16_t)(ui->hint_y - 6 - top - head)};
+                        (int16_t)(ui->floor - top - head)};
   int16_t rows = (int16_t)(area.h / (row_h + gap));
   if (rows > MPX_APP_GUIDE_SHOWN)
     rows = MPX_APP_GUIDE_SHOWN;
@@ -268,6 +268,14 @@ void mpx_page_guide_render(MpxUi *ui) {
   if (rows > 0)
     row_h = (int16_t)((area.h / rows - gap) & ~1);
   const int16_t pad = ui->sd ? 6 : 12;
+  /* The times are plain words on the canvas, whatever the artwork behind them. */
+  if (!ui->sd) {
+    const int16_t strip = (int16_t)(ui->vp.w - area.x);
+    mpx_ui_shade(ui, (MpxRect){area.x, (int16_t)(top - head), strip, head}, 0u,
+                 0u, 0xD0u, 0xD0u);
+    mpx_ui_shade(ui, (MpxRect){area.x, top, strip, head}, 0xD0u, 0xD0u, 0xD0u,
+                 0xD0u);
+  }
   for (uint32_t s = 0u; s < slots; ++s) {
     char label[24];
     (void)mpx_format_time(guide->window_s + s * SLOT_S, app->utc_offset_min,
@@ -275,13 +283,14 @@ void mpx_page_guide_render(MpxUi *ui) {
     int16_t x = time_x(guide, area, slots, guide->window_s + s * SLOT_S);
     if (guide->window_s == 0u)
       continue;
-    /* A surface of its own, whatever the artwork behind it. */
     const int16_t next = time_x(guide, area, slots,
                                 guide->window_s + (s + 1u) * SLOT_S);
     const int16_t wide =
         (int16_t)(next - x - (s + 1u < slots ? gap : 0));
-    mpx_ui_fill(ui, (MpxRect){x, top, wide, (int16_t)(head - gap)},
-                MPX_COLOR_SURFACE1_RGBA8, (int16_t)(ui->radius / 2));
+    /* A CRT needs a surface behind the line for the time, or its end flickers. */
+    if (ui->sd)
+      mpx_ui_fill(ui, (MpxRect){x, top, wide, (int16_t)(head - gap)},
+                  MPX_COLOR_SURFACE1_RGBA8, (int16_t)(ui->radius / 2));
     mpx_ui_text(ui,
                   (MpxRect){(int16_t)(x + pad), top, (int16_t)(wide - 2 * pad),
                             (int16_t)(head - gap)},

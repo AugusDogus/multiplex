@@ -333,6 +333,11 @@ MpxStatus mpx_draw_texture_quad_rounded(MpxDrawList *list, MpxRect rect,
                                         uint32_t texture_id, MpxColor tint,
                                         uint16_t radius_px, uint8_t layer);
 
+/* The same past the safe area, as far as the screen goes. */
+MpxStatus mpx_draw_texture_quad_rounded_bleed(MpxDrawList *list, MpxRect rect,
+                                              uint32_t texture_id,
+                                              MpxColor tint, uint16_t radius_px,
+                                              uint8_t layer);
 MpxStatus mpx_draw_texture_quad_full_bleed(MpxDrawList *list, MpxRect rect,
                                            uint32_t texture_id, MpxColor tint,
                                            uint8_t layer);
@@ -379,6 +384,11 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_RIGHT "\xEE\x80\x9B"
 #define MPX_ICON_UP "\xEE\x80\x9C"
 #define MPX_ICON_DOWN "\xEE\x80\x9D"
+#define MPX_ICON_FILM "\xEE\x80\x9E"
+#define MPX_ICON_SCREEN "\xEE\x80\x9F"
+#define MPX_ICON_INFO "\xEE\x80\xA0"
+#define MPX_ICON_AGAIN "\xEE\x80\xA1"
+#define MPX_ICON_TEXT "\xEE\x80\xA2"
 #define MPX_ICON_PLAY "\xE2\x96\xB6"
 
 int32_t mpx_measure_text_px(MpxTier tier, const char *text,
@@ -400,6 +410,9 @@ MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
                                           uint8_t layer);
 
 MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer);
+/* For what may pass the safe area: pictures and shades. */
+MpxStatus mpx_draw_clip_push_bleed(MpxDrawList *list, MpxRect rect,
+                                   uint8_t layer);
 
 MpxStatus mpx_draw_clip_pop(MpxDrawList *list, uint8_t layer);
 

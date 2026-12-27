@@ -344,6 +344,14 @@ MpxStatus mpx_draw_texture_quad_rounded(MpxDrawList *list, MpxRect rect,
                                     (uint8_t)MPX_DRAW_FLAG_NONE, layer);
 }
 
+MpxStatus mpx_draw_texture_quad_rounded_bleed(MpxDrawList *list, MpxRect rect,
+                                              uint32_t texture_id,
+                                              MpxColor tint, uint16_t radius_px,
+                                              uint8_t layer) {
+  return emit_texture_quad_internal(list, rect, texture_id, tint, radius_px,
+                                    (uint8_t)MPX_DRAW_FLAG_FULL_BLEED, layer);
+}
+
 MpxStatus mpx_draw_texture_quad_full_bleed(MpxDrawList *list, MpxRect rect,
                                            uint32_t texture_id, MpxColor tint,
                                            uint8_t layer) {
@@ -660,20 +668,25 @@ MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
                           letterbox_color, 0u, MPX_DRAW_FLAG_FULL_BLEED, layer);
 }
 
-MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer) {
+static MpxStatus push_clip(MpxDrawList *list, MpxRect rect, bool bleed,
+                           uint8_t layer) {
   if (list == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   if (list->clip_depth >= MPX_MAX_CLIP_DEPTH) {
     return MPX_ERR_CAPACITY;
   }
+  const MpxRect bounds = bleed ? list->layout.viewport : list->layout.safe_rect;
   MpxRect clipped;
-  if (!clamp_rect_to_safe(rect, &list->layout, &clipped)) {
-    clipped = list->layout.safe_rect;
+  if (!clamp_rect_to_bounds(rect, bounds, list->layout.even_scanlines,
+                            &clipped)) {
+    clipped = bounds;
   }
   MpxDrawCmd cmd;
   memset(&cmd, 0, sizeof(cmd));
   cmd.type = (uint8_t)MPX_DRAW_CLIP_PUSH;
+  cmd.flags = bleed ? (uint8_t)MPX_DRAW_FLAG_FULL_BLEED
+                    : (uint8_t)MPX_DRAW_FLAG_NONE;
   cmd.layer = layer;
   cmd.rect = clipped;
   MpxStatus st = push_cmd(list, &cmd);
@@ -681,6 +694,15 @@ MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer) {
     list->clip_depth += 1u;
   }
   return st;
+}
+
+MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer) {
+  return push_clip(list, rect, false, layer);
+}
+
+MpxStatus mpx_draw_clip_push_bleed(MpxDrawList *list, MpxRect rect,
+                                   uint8_t layer) {
+  return push_clip(list, rect, true, layer);
 }
 
 MpxStatus mpx_draw_clip_pop(MpxDrawList *list, uint8_t layer) {
@@ -723,6 +745,7 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
     if (full_bleed &&
         c->type != (uint8_t)MPX_DRAW_TEXTURE_QUAD &&
         c->type != (uint8_t)MPX_DRAW_GRADIENT_QUAD &&
+        c->type != (uint8_t)MPX_DRAW_CLIP_PUSH &&
         c->type != (uint8_t)MPX_DRAW_VIDEO_PLANE) {
       return MPX_ERR_OUT_OF_SAFE_AREA;
     }

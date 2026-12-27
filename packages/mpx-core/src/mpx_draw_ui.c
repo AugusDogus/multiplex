@@ -45,7 +45,7 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
                             MPX_TIER3_FONT_PX_TITLE, MPX_TIER3_FONT_PX_DISPLAY}
                 : (MpxFont){MPX_TIER2_FONT_PX_CAPTION, MPX_TIER2_FONT_PX_BODY,
                             MPX_TIER2_FONT_PX_TITLE, MPX_TIER2_FONT_PX_DISPLAY};
-  ui.backdrop = MPX_COLOR_CANVAS_RGBA8;
+  ui.backdrop = ui.tint = MPX_COLOR_CANVAS_RGBA8;
   ui.layer = 1u;
   ui.gap = m->poster_gap;
   ui.radius = mpx_ui_px(&ui, 2 * (int32_t)MPX_TILE_RADIUS_PX);
@@ -71,8 +71,15 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
   /* Two lines of a filled tab stay under the tail of a y. */
   if (ui.tab_h < ui.font.body + 12)
     ui.tab_h = even(ui.font.body + 12);
-  ui.title_y = even(ui.top + ui.tab_h + mpx_ui_px(&ui, 28));
-  ui.shelf_y = even(mpx_ui_px(&ui, MPX_FRAME_SHELF_TOP_PX));
+  /* Tall enough for descenders, which the safe area would cut, and on SD off its
+   * edge by what the deeper ones of Georgian and Armenian add. */
+  ui.hint_h = even(ui.font.caption + (ui.sd ? 4 : 8));
+  ui.hint_y = even(ui.safe.y + ui.safe.h - ui.hint_h - (ui.sd ? 2 : 0));
+  ui.floor = even(ui.hint_y - (ui.sd ? ui.hint_h / 2 : mpx_ui_px(&ui, 32)));
+  ui.title_y = even(ui.top + ui.tab_h + mpx_ui_px(&ui, ui.sd ? 28 : 12));
+  /* The TV apps have no hints. Shelves are higher by what those take, so as much
+   * of the next one shows over them as over the edge of the screen there. */
+  ui.shelf_y = even(mpx_ui_px(&ui, MPX_FRAME_SHELF_TOP_PX) - (ui.vp.h - ui.floor));
   if (ui.sd)
     /* Right under the tallest title block, since the lines saved below it are
      * what keeps tiles, their names and the hints apart. */
@@ -82,10 +89,6 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
    * that no single dark one is left between them. */
   ui.tile_y = even(ui.shelf_y + mpx_ui_line(ui.font.title) + ui.rim + ui.lift +
                    (ui.sd ? 4 : mpx_ui_px(&ui, 6)));
-  /* Tall enough for descenders, which the safe area would cut, and on SD off its
-   * edge by what the deeper ones of Georgian and Armenian add. */
-  ui.hint_h = even(ui.font.caption + (ui.sd ? 4 : 8));
-  ui.hint_y = even(ui.safe.y + ui.safe.h - ui.hint_h - (ui.sd ? 2 : 0));
   ui.copy_w = mpx_ui_px(&ui, MPX_FRAME_COPY_MAX_WIDTH_PX);
   ui.action = mpx_ui_px(&ui, MPX_FRAME_ACTION_BUTTON_PX);
   ui.menu_row = mpx_ui_px(&ui, MPX_FRAME_MENU_ITEM_HEIGHT_PX);
@@ -96,7 +99,7 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
     ui.action = even(ui.font.body + 14);
     ui.menu_row = even(ui.font.body + 12);
     ui.menu_w = even(ui.vp.w * 2 / 5);
-    ui.panel_w = even(ui.vp.w * 9 / 16);
+    ui.panel_w = even(ui.vp.w * 5 / 8);
     ui.copy_w = even(ui.vp.w * 11 / 16);
   }
   ui.row = -1;
@@ -371,14 +374,21 @@ static bool art_missing(MpxUi *ui, const char *path, MpxRect ask) {
   return slot != NULL && !slot->ready;
 }
 
+/* The last tile of a shelf runs on to the edge of the screen. SD keeps it where
+ * every television shows it. */
+static bool past_safe(const MpxUi *ui, MpxRect r) {
+  return !ui->sd && r.x + r.w > ui->safe.x + ui->safe.w;
+}
+
 bool mpx_ui_picture(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
                     MpxRect ask) {
   uint32_t id = art_id(ui, path, ask.w, ask.h, NULL);
   if (ui->status != MPX_OK || id == 0u)
     return false;
-  keep(ui, mpx_draw_texture_quad_rounded(ui->list, r, id,
-                                         MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                                         (uint16_t)radius, ui->layer));
+  keep(ui, (past_safe(ui, r) ? mpx_draw_texture_quad_rounded_bleed
+                             : mpx_draw_texture_quad_rounded)(
+               ui->list, r, id, MPX_COLOR_TEXT_PRIMARY_RGBA8, (uint16_t)radius,
+               ui->layer));
   return true;
 }
 
@@ -392,7 +402,8 @@ static bool image(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
   keep(ui, mpx_draw_gradient_quad(
                ui->list, r, MPX_COLOR_SURFACE3_RGBA8, MPX_COLOR_SURFACE2_RGBA8,
                MPX_COLOR_SURFACE2_RGBA8, MPX_COLOR_SURFACE1_RGBA8,
-               (uint16_t)radius, MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE,
+               (uint16_t)radius, MPX_CORNER_ALL,
+               past_safe(ui, r) ? MPX_DRAW_FLAG_FULL_BLEED : MPX_DRAW_FLAG_NONE,
                ui->layer));
   return false;
 }
@@ -411,10 +422,26 @@ static MpxColor dim(uint32_t rgb) {
   return r << 24 | g << 16 | b << 8 | 0xFFu;
 }
 
-MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int16_t y) {
-  return mpx_ui_mix(ui->backdrop, MPX_COLOR_CANVAS_RGBA8,
-                    (uint32_t)(y < 0 ? 0 : y) * MPX_Q16_ONE /
-                        (uint32_t)ui->vp.h);
+MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int32_t x, int32_t y) {
+  /* A third of the tint in the top left corner, behind the title, and all of it
+   * in the bottom right one. Straight down on SD, where a CPU that fills whole
+   * lines with one color saves most of the time a page takes. */
+  const int64_t down = (int64_t)y * MPX_Q16_ONE / ui->vp.h;
+  const int64_t along =
+      ui->sd ? down : (down + (int64_t)x * MPX_Q16_ONE / ui->vp.w) / 2;
+  const int64_t t = along < 0 ? 0 : along > MPX_Q16_ONE ? MPX_Q16_ONE : along;
+  return mpx_ui_mix(mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, ui->tint, MPX_Q16_ONE / 3),
+                    ui->tint, (uint32_t)t);
+}
+
+/* Where it is whole, the canvas beside it goes on without an edge. */
+void mpx_ui_shade(MpxUi *ui, MpxRect r, uint8_t tl, uint8_t tr, uint8_t bl,
+                  uint8_t br) {
+  const int32_t right = r.x + r.w, low = r.y + r.h;
+  mpx_ui_fade(ui, r, mpx_ui_alpha(mpx_ui_backdrop_at(ui, r.x, r.y), tl),
+              mpx_ui_alpha(mpx_ui_backdrop_at(ui, right, r.y), tr),
+              mpx_ui_alpha(mpx_ui_backdrop_at(ui, r.x, low), bl),
+              mpx_ui_alpha(mpx_ui_backdrop_at(ui, right, low), br));
 }
 
 void mpx_ui_ambient(MpxUi *ui, bool picture) {
@@ -426,8 +453,8 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
       (int32_t)(((int64_t)ui->vp.h * MPX_HERO_HEIGHT_VH_Q16 / 100) >> 16));
   const int16_t w = even(h * (int32_t)MPX_HERO_BACKDROP_ASPECT_W /
                          (int32_t)MPX_HERO_BACKDROP_ASPECT_H);
-  const int16_t ask_w = ui->sd ? 240 : ui->glass ? 480 : 320;
-  const int16_t ask_h = ui->sd ? 136 : ui->glass ? 270 : 180;
+  const int16_t ask_w = ui->sd ? 240 : ui->glass ? 960 : 640;
+  const int16_t ask_h = ui->sd ? 136 : ui->glass ? 540 : 360;
   uint32_t rgb = 0u, last_rgb = 0u;
   uint32_t id = art_id(ui, app->ambient, ask_w, ask_h, &rgb);
   uint32_t last =
@@ -437,15 +464,14 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
     t = (uint32_t)((app->now_ms - app->ambient_ms) * MPX_Q16_ONE /
                    MPX_MOTION_SHEET_MS);
   if (rgb != 0u)
-    ui->backdrop = mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, dim(rgb),
-                              MPX_FRAME_AMBIENT_TINT_Q16);
+    ui->tint = mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, dim(rgb),
+                          MPX_FRAME_AMBIENT_TINT_Q16);
   if (last_rgb != 0u && t < (uint32_t)MPX_Q16_ONE)
-    ui->backdrop = mpx_ui_mix(mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, dim(last_rgb),
-                                         MPX_FRAME_AMBIENT_TINT_Q16),
-                              ui->backdrop, t);
-  const MpxColor back = ui->backdrop, clear = mpx_ui_alpha(back, 0u);
-  mpx_ui_fade(ui, ui->vp, back, back, MPX_COLOR_CANVAS_RGBA8,
-              MPX_COLOR_CANVAS_RGBA8);
+    ui->tint = mpx_ui_mix(mpx_ui_mix(MPX_COLOR_CANVAS_RGBA8, dim(last_rgb),
+                                     MPX_FRAME_AMBIENT_TINT_Q16),
+                          ui->tint, t);
+  ui->backdrop = mpx_ui_backdrop_at(ui, ui->vp.w / 2, ui->vp.h / 2);
+  mpx_ui_shade(ui, ui->vp, 255u, 255u, 255u, 255u);
   if (!picture || (id == 0u && last == 0u)) {
     ui->layer = layer;
     return;
@@ -460,30 +486,55 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
              ui->list, art, id,
              mpx_ui_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, (uint8_t)(t * 255u >> 16)),
              ui->layer));
-  /* Fade into the canvas on the left and below. The canvas darkens downward,
-   * so the fades use its color where they end. */
-  const MpxColor low = mpx_ui_backdrop_at(ui, h);
-  MpxRect below = {(int16_t)(art.x - 2), even(h * 2 / 5), (int16_t)(w + 2),
-                   (int16_t)(h - even(h * 2 / 5) + 2)};
-  mpx_ui_fade(ui, below, mpx_ui_alpha(low, 0u), mpx_ui_alpha(low, 0u), low, low);
-  /* Keep the whole picture behind text and tiles, not competing with them. */
-  mpx_ui_fade(ui, art, mpx_ui_alpha(back, 0x60u), mpx_ui_alpha(back, 0x28u),
-              mpx_ui_alpha(low, 0x60u), mpx_ui_alpha(low, 0x28u));
-  /* Last, so that the picture's left edge is exactly the canvas beside it.
+  /* It goes into the canvas below, */
+  const int16_t half = even(h * 11 / 20);
+  mpx_ui_shade(ui, (MpxRect){(int16_t)(art.x - 2), half, (int16_t)(w + 2),
+                      (int16_t)(h - half + 2)},
+        0u, 0u, 255u, 255u);
+  /* and on the left. Last, so that its edge there is exactly the canvas beside it.
    * Behind the copy the shade never drops below what keeps secondary text at
-   * 4.5:1 over a pure white picture. Past it, the picture opens up. */
+   * 4.5:1 over a pure white picture. Past that it opens up soon, and most of the
+   * picture is as bright as it was made. */
   enum { COPY_SHADE = 0xBC };
   const int16_t copy_end = (int16_t)(ui->x + ui->copy_w);
-  MpxRect left = {(int16_t)(art.x - 2), 0, (int16_t)(copy_end - art.x + 2), h};
-  mpx_ui_fade(ui, left, back, mpx_ui_alpha(back, COPY_SHADE), low,
-              mpx_ui_alpha(low, COPY_SHADE));
-  MpxRect open = {copy_end, 0, (int16_t)((ui->vp.w - copy_end) * 3 / 4), h};
-  mpx_ui_fade(ui, open, mpx_ui_alpha(back, COPY_SHADE), clear,
-              mpx_ui_alpha(low, COPY_SHADE), mpx_ui_alpha(low, 0u));
+  mpx_ui_shade(ui, (MpxRect){(int16_t)(art.x - 2), 0, (int16_t)(copy_end - art.x + 2), h},
+        255u, COPY_SHADE, 255u, COPY_SHADE);
+  mpx_ui_shade(ui, (MpxRect){copy_end, 0, even((ui->vp.w - copy_end) * 3 / 5), h},
+        COPY_SHADE, 0u, COPY_SHADE, 0u);
   ui->layer = layer;
 }
 
 /* ---- Page parts ---------------------------------------------------------- */
+
+/* Year, length and the like, and then who it is for, in a frame of its own. */
+static void facts_line(MpxUi *ui, const MpxCatalogItem *item, int16_t y) {
+  const int16_t line = mpx_ui_line(ui->font.body), pad = ui->sd ? 6 : 10;
+  const int16_t badge =
+      item->rating[0] == '\0'
+          ? 0
+          : (int16_t)(mpx_ui_width(ui, item->rating, ui->font.caption) + 2 * pad);
+  const int16_t room = (int16_t)(ui->copy_w - (badge > 0 ? badge + 2 * pad : 0));
+  char facts[MPX_APP_META_MAX + 64];
+  mpx_copy_text(facts, sizeof(facts), item->metadata);
+  if (ui->genres != NULL) {
+    mpx_join_text(facts, sizeof(facts), ui->genres);
+    if (mpx_ui_width(ui, facts, ui->font.body) > room)
+      mpx_copy_text(facts, sizeof(facts), item->metadata);
+  }
+  int16_t w = mpx_ui_width(ui, facts, ui->font.body);
+  w = facts[0] == '\0' ? 0 : w > room ? room : w;
+  mpx_ui_text(ui, (MpxRect){ui->x, y, w, line}, facts,
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  if (badge == 0 || ui->status != MPX_OK)
+    return;
+  const int16_t h = even(ui->font.caption + (ui->sd ? 4 : 10));
+  const MpxRect r = {(int16_t)(ui->x + w + (w > 0 ? 2 * pad : 0)),
+                     even(y + (line - h) / 2), badge, h};
+  mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xC0u),
+              ui->sd ? 4 : 6);
+  mpx_ui_text(ui, r, item->rating, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption,
+              MPX_ALIGN_CENTER);
+}
 
 int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
                            int lines) {
@@ -521,9 +572,8 @@ int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
     y = even(y + line);
     --lines;
   }
-  if (item->metadata[0] != '\0') {
-    mpx_ui_text(ui, (MpxRect){ui->x, y, w, line}, item->metadata,
-                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  if (item->metadata[0] != '\0' || item->rating[0] != '\0') {
+    facts_line(ui, item, y);
     y = even(y + line + (ui->sd ? 2 : line / 4));
   }
   y = even(y + mpx_ui_paragraph(ui, (MpxRect){ui->x, y, w, line}, item->summary,
@@ -593,7 +643,8 @@ void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
     const bool on = i == selected;
     if (on)
       mpx_ui_fill(ui, tab,
-                  focused ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE4_RGBA8,
+                  focused ? MPX_COLOR_ACCENT_RGBA8
+                          : mpx_ui_surface(ui, MPX_COLOR_SURFACE4_RGBA8, 0xFFu),
                   (int16_t)(tab.h / 2));
     mpx_ui_text(ui,
                 (MpxRect){(int16_t)(tab.x + pad), tab.y,
@@ -653,6 +704,16 @@ static void tile_card(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
               ui->radius);
   if (item == NULL)
     return;
+  if (item->type == MPX_ITEM_CATEGORY && item->subtitle[0] == '\0' && !ui->sd) {
+    /* A picture of what is in it, dark enough for its name to read over any. */
+    if (!focused && mpx_ui_picture(ui, r, item->thumb, ui->radius,
+                                   (MpxRect){0, 0, 256, 144}))
+      mpx_ui_fill(ui, r, mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0xA0u), ui->radius);
+    mpx_ui_text(ui, r, item->title,
+                focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                ui->font.title, MPX_ALIGN_CENTER);
+    return;
+  }
   int16_t pad = even(r.h / 4);
   MpxRect name = {(int16_t)(r.x + pad), r.y, (int16_t)(r.w - 2 * pad), r.h};
   if (item->subtitle[0] != '\0') {
@@ -726,18 +787,19 @@ void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
       mpx_ui_avatar(ui, r, item->title);
     } else {
       int16_t line = mpx_ui_line(ui->font.body);
-      mpx_ui_paragraph(ui,
-                       (MpxRect){(int16_t)(r.x + pad),
-                                 /* Under the number an episode row adds. */
-                                 even(r.y + pad +
-                                      (item->type == MPX_ITEM_EPISODE &&
-                                               shape == MPX_SHAPE_STILL
-                                           ? line + 4
-                                           : 0)),
-                                 (int16_t)(r.w - 2 * pad - (ticked ? mark : 0)),
-                                 line},
-                       item->title, MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                       ui->font.body, r.h / line > 4 ? 4 : 2);
+      /* Under the number an episode row adds. */
+      const int16_t y = even(
+          r.y + pad +
+          (item->type == MPX_ITEM_EPISODE && shape == MPX_SHAPE_STILL ? line + 4
+                                                                      : 0));
+      const int most = r.h / line > 4 ? 4 : 2, fit = (ui->floor - y) / line;
+      if (fit > 0)
+        mpx_ui_paragraph(
+            ui,
+            (MpxRect){(int16_t)(r.x + pad), y,
+                      (int16_t)(r.w - 2 * pad - (ticked ? mark : 0)), line},
+            item->title, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+            fit < most ? fit : most);
     }
   }
   const int16_t inset = ui->sd ? 8 : (int16_t)(r.w / 18);
@@ -751,7 +813,9 @@ void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
                    mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0xD8u),
                    mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0xD8u),
                    (uint16_t)radius, MPX_CORNER_BL | MPX_CORNER_BR,
-                   MPX_DRAW_FLAG_NONE, ui->layer));
+                   past_safe(ui, r) ? MPX_DRAW_FLAG_FULL_BLEED
+                                    : MPX_DRAW_FLAG_NONE,
+                   ui->layer));
     if (whole)
       mpx_ui_progress(ui,
                       (MpxRect){(int16_t)(r.x + inset),
@@ -783,9 +847,7 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
                     const MpxCatalogItem *item, bool focused,
                     MpxTextAlign align) {
   const int16_t line = mpx_ui_line(ui->font.body);
-  /* Any closer to the hints and the two would read as one block. */
-  const int16_t end = (int16_t)(ui->hint_y - ui->hint_h / 2);
-  if (item == NULL || at.y + line > end)
+  if (item == NULL || at.y + line > ui->floor)
     return;
   const char *name = mpx_ui_tile_name(shape, item);
   int32_t over, under;
@@ -802,15 +864,16 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
   at.y = even(at.y + line);
   at.h = mpx_ui_line(ui->font.caption);
   /* SD and 720p have room for the name only, except under a person. */
-  if ((ui->glass || shape == MPX_SHAPE_AVATAR) && at.y + at.h <= end)
+  if ((ui->glass || shape == MPX_SHAPE_AVATAR) && at.y + at.h <= ui->floor)
     mpx_ui_text(ui, at, item->subtitle, MPX_COLOR_TEXT_TERTIARY_RGBA8,
                 ui->font.caption, align);
 }
 
-/* "E4" in the corner, for rows whose names are in the title block. */
-static void episode_badge(MpxUi *ui, MpxRect r, uint32_t episode) {
+/* "E4" in the corner, for rows whose names are in the title block, and "S1" on
+ * SD, which has no line for a season's name. */
+static void number_badge(MpxUi *ui, MpxRect r, char kind, uint32_t number) {
   char text[12];
-  snprintf(text, sizeof(text), "E%u", (unsigned)episode);
+  snprintf(text, sizeof(text), "%c%u", kind, (unsigned)number);
   const int16_t h = even(ui->font.caption + (ui->sd ? 6 : 10));
   const int16_t w =
       (int16_t)(mpx_ui_width(ui, text, ui->font.caption) + h * 2 / 3);
@@ -840,20 +903,21 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
   /* The lift may pass the column's left edge, never the rail. */
   const int16_t reach = (int16_t)(ui->lift + ui->rim + (ui->glass ? 12 : 0));
   const int16_t clip_top = even(top - reach - 4);
-  MpxRect clip = {(int16_t)(x - reach), clip_top, (int16_t)(w + reach),
-                  (int16_t)(ui->hint_y - clip_top)};
+  const int16_t edge = ui->sd ? (int16_t)(x + w) : ui->vp.w;
+  MpxRect clip = {(int16_t)(x - reach), clip_top, (int16_t)(edge - x + reach),
+                  (int16_t)(ui->floor - clip_top)};
   if (ui->status == MPX_OK)
-    keep(ui, mpx_draw_clip_push(ui->list, clip, ui->layer));
+    keep(ui, mpx_draw_clip_push_bleed(ui->list, clip, ui->layer));
   const int32_t step = size.w + ui->gap;
   /* Until the first page says how many there are, show a full row of shapes. */
   const uint32_t total = list->load == MPX_LOAD_READY
                              ? list->total
-                             : (uint32_t)((w + step - 1) / step);
+                             : (uint32_t)((edge - x + step - 1) / step);
   /* The focused tile goes last, over its neighbours. */
   for (int pass = 0; pass < 2; ++pass) {
     for (uint32_t i = (uint32_t)(scroll / step); i < total; ++i) {
       int32_t at = x + (int32_t)i * step - scroll;
-      if (at >= x + w)
+      if (at >= edge)
         break;
       bool here = focused && i == list->focus;
       if (at + size.w <= clip.x || here != (pass == 1))
@@ -878,7 +942,8 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                                         .col = -1,
                                         .index = i,
                                         .list = list});
-      if (whole && !list->numbered && list->shape != MPX_SHAPE_CARD) {
+      if (whole && !list->numbered && !ui->uncaptioned &&
+          list->shape != MPX_SHAPE_CARD) {
         const bool person = list->shape == MPX_SHAPE_AVATAR;
         /* A name may use most of the gap beside a circle. */
         const int16_t spread = person ? (int16_t)(ui->gap / 2 - 3) : 0;
@@ -890,11 +955,70 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                        person ? MPX_ALIGN_CENTER : MPX_ALIGN_LEFT);
       }
       if (list->numbered && item != NULL && item->episode > 0u && whole)
-        episode_badge(ui, r, item->episode);
+        number_badge(ui, r, 'E', item->episode);
+      if (ui->sd && item != NULL && item->type == MPX_ITEM_SEASON &&
+          item->season > 0u && whole)
+        number_badge(ui, r, 'S', item->season);
     }
   }
   if (ui->status == MPX_OK)
     keep(ui, mpx_draw_clip_pop(ui->list, ui->layer));
+}
+
+bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused) {
+  MpxApp *app = ui->app;
+  const MpxTileShape shape = here->list.shape;
+  const MpxRect size = mpx_ui_tile_size(ui, shape);
+  /* The names go when that makes room for tiles: the title block has the focused
+   * one. A person's or a season's stays. */
+  const MpxCatalogItem *first = mpx_list_at(&here->list, here->items, 0u);
+  const bool named = shape == MPX_SHAPE_AVATAR ||
+                     (first != NULL && first->type == MPX_ITEM_SEASON);
+  int16_t y = (int16_t)(ui->tile_y + size.h + ui->rim + ui->lift +
+                        mpx_ui_px(ui, 20));
+  if (named)
+    y = (int16_t)(ui->tile_y + size.h + mpx_ui_name_drop(ui, size) +
+                  mpx_ui_line(ui->font.body) + mpx_ui_line(ui->font.caption) +
+                  mpx_ui_px(ui, 20));
+  y = even(y);
+  const int16_t tiles = (int16_t)(y + ui->tile_y - ui->shelf_y);
+  /* A quarter of a tile is enough to know it by. Less looks like a mistake, and
+   * then the heading is there alone. */
+  const bool shows =
+      !ui->sd && next != NULL &&
+      tiles + mpx_ui_tile_size(ui, next->list.shape).h / 4 <= ui->floor;
+  const bool peeks = shows || (!ui->sd && next != NULL && named &&
+                               y + mpx_ui_line(ui->font.title) <= ui->floor);
+  /* The shelf that was under the last one comes up from where it stood. */
+  int16_t from = 0;
+  const uint64_t age = app->now_ms - app->shelf_ms;
+  if (ui->glass && app->shelf_way != 0 && age < MPX_MOTION_LIFT_MS)
+    from = (int16_t)mpx_lerp_i32_q16(
+        app->shelf_way * mpx_ui_px(ui, 96), 0,
+        mpx_ease_out_cubic_q16(
+            (mpx_q16_t)(age * MPX_Q16_ONE / MPX_MOTION_LIFT_MS)));
+  const int16_t row = ui->row;
+  ui->uncaptioned = peeks && !named;
+  mpx_ui_shelf(ui, &here->list, here->items, ui->x, ui->w,
+               (int16_t)(ui->shelf_y + from), focused);
+  ui->uncaptioned = true;
+  if (shows) {
+    ui->row = row < 0 ? row : (int16_t)(row + 1);
+    mpx_ui_shelf(ui, &next->list, next->items, ui->x, ui->w,
+                 (int16_t)(y + from), false);
+    /* The cut melts instead of ending in a hard line. */
+    const int16_t melt = mpx_ui_px(ui, 24);
+    mpx_ui_shade(ui, (MpxRect){0, (int16_t)(ui->floor - melt), ui->vp.w, melt},
+                 0u, 0u, 255u, 255u);
+  } else if (peeks) {
+    mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(y + from), ui->w,
+                              mpx_ui_line(ui->font.title)},
+                next->list.heading, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
+                MPX_ALIGN_LEFT);
+  }
+  ui->uncaptioned = false;
+  ui->row = row;
+  return peeks;
 }
 
 void mpx_ui_empty(MpxUi *ui, const char *title, const char *text) {
@@ -919,11 +1043,10 @@ void mpx_ui_message(MpxUi *ui) {
       mpx_ui_width(ui, app->message, ui->font.body) > ui->w ? 2 : 1;
   const int16_t y = even(ui->safe.y + ui->safe.h - lines * line);
   const int16_t rise = even(ui->vp.h / 12);
-  const MpxColor back = mpx_ui_backdrop_at(ui, y);
-  mpx_ui_fade(ui, (MpxRect){0, even(y - rise), ui->vp.w, rise},
-              mpx_ui_alpha(back, 0u), mpx_ui_alpha(back, 0u), back, back);
-  mpx_ui_fade(ui, (MpxRect){0, y, ui->vp.w, (int16_t)(ui->vp.h - y)}, back, back,
-              back, back);
+  mpx_ui_shade(ui, (MpxRect){0, even(y - rise), ui->vp.w, rise}, 0u, 0u, 255u,
+               255u);
+  mpx_ui_shade(ui, (MpxRect){0, y, ui->vp.w, (int16_t)(ui->vp.h - y)}, 255u, 255u,
+               255u, 255u);
   mpx_ui_paragraph(ui, (MpxRect){ui->x, y, ui->w, line}, app->message,
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, lines);
 }

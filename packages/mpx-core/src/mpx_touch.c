@@ -111,6 +111,9 @@ static uint32_t focus_on(MpxApp *app, const MpxTouchTarget *t, int16_t x) {
     } else {
       t->list->focus = t->index;
       mpx_nav_scroll_shelf(app, t->list);
+      for (size_t i = 0u; i < app->home_count; ++i)
+        if (t->list == &app->home[i].list)
+          app->home_row = (uint8_t)i;
     }
     break;
   case MPX_TOUCH_TAB:

@@ -295,15 +295,16 @@ static int16_t render_keyboard(MpxUi *ui, int16_t y) {
   const MpxKeys keys = ui->app->keys;
   const int16_t gap = ui->sd ? 4 : 8, columns = (int16_t)alphabets[keys].columns;
   /* Seven rows between the field and the hints. */
-  int16_t key = (int16_t)(((ui->hint_y - y - 8) / 7 - gap) & ~1);
-  const int16_t most = mpx_ui_px(ui, 80);
+  int16_t key = (int16_t)(((ui->floor - y) / 7 - gap) & ~1);
+  const int16_t most = mpx_ui_px(ui, 108);
   if (!ui->sd && key > most)
     key = most;
-  /* Six are square. Eight are narrower, and on SD no wider together. */
-  int16_t w = key;
+  /* Tall on HD, where there is room below, and square on SD. Eight are narrower
+   * than six, and on SD no wider together. */
+  int16_t w = ui->sd ? key : mpx_ui_px(ui, 84);
   if (columns > 6)
     w = ui->sd ? (int16_t)((6 * (key + gap) - gap * columns) / columns)
-               : (int16_t)(key * 5 / 6);
+               : mpx_ui_px(ui, 68);
   const int16_t all = (int16_t)(columns * (w + gap) - gap);
   char letter[5];
   const size_t count = letters_of(keys, 0u, letter);
@@ -393,7 +394,7 @@ void mpx_page_search_render(MpxUi *ui) {
                                             mpx_ui_px(ui, 20)));
     ui->row = (int16_t)(row + 2u);
     if (row + 1u < app->shelf_count &&
-        below + mpx_ui_line(ui->font.title) < ui->hint_y)
+        below + mpx_ui_line(ui->font.title) <= ui->floor)
       mpx_ui_shelf(ui, &app->shelves[row + 1u].list,
                    app->shelves[row + 1u].items, x, w, (int16_t)(below & ~1),
                    false);

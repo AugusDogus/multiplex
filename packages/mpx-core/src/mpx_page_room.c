@@ -94,9 +94,13 @@ void mpx_page_room_render(MpxUi *ui) {
   const MpxPresence room = mpx_room_presence(app);
   mpx_ui_ambient(ui, true);
   const int16_t line = mpx_ui_line(ui->font.body);
-  /* The title where every page has it, with a line over it. */
-  const int16_t title_y =
-      ui->sd ? (int16_t)((ui->top + line) & ~1) : ui->title_y;
+  const int16_t title_y = (int16_t)((ui->top + line) & ~1);
+  if (!ui->sd) {
+    /* Nothing comes under the people, so they need not make room for it. */
+    const int16_t down = (int16_t)((ui->vp.h - ui->floor) & ~1);
+    ui->shelf_y = (int16_t)(ui->shelf_y + down);
+    ui->tile_y = (int16_t)(ui->tile_y + down);
+  }
   mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(title_y - line), ui->w, line},
               "Watch Together", MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
               MPX_ALIGN_LEFT);
@@ -177,7 +181,7 @@ void mpx_page_room_render(MpxUi *ui) {
       const int16_t rim = (int16_t)(size * 6 / 7 - mark / 2);
       const MpxRect badge = {(int16_t)(r.x + rim), (int16_t)((r.y + rim) & ~1),
                              mark, mark};
-      mpx_ui_fill(ui, badge, mpx_ui_backdrop_at(ui, badge.y),
+      mpx_ui_fill(ui, badge, mpx_ui_backdrop_at(ui, badge.x, badge.y),
                   (int16_t)(mark / 2));
       mpx_ui_icon(ui, badge,
                   person->ready ? MPX_ICON_CHECK_ON : MPX_ICON_MORE,

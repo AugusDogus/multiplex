@@ -38,7 +38,7 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 | `mpx_loader.c`                                            | Fills the state from Plex                                               |
 | `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_account.c` | Requests and parsing                                                    |
 
-`sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`).
+`sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`). Backdrops are 960x540 at 1080p, 640x360 at 720p and 240x136 on SD. A console that defines a smaller `MPX_ART_RGBA_BYTES` also gets a 64 KB answer buffer instead of 256 KB.
 
 ### Chinese, Japanese and Korean
 
@@ -79,13 +79,13 @@ podman run --rm -v "$PWD":/w:ro mpx-estimate \
 
 | Console       | Still page | Focus moves on Home | Focus moves in a library | Video | Video and controls |
 | ------------- | ---------- | ------------------- | ------------------------ | ----- | ------------------ |
-| PS2           | 0.1        | 266                 | 124                      | 74    | 115                |
-| Xbox          | 0.03       | 77                  | 38                       | 29    | 42                 |
-| PS3           | 0.02       | 47                  | 41                       | 11    | 17                 |
-| Xbox 360      | 0.02       | 49                  | 43                       | 13    | 19                 |
-| Switch        | 0.02       | 36                  | 29                       | 9     | 13                 |
-| PS4, Xbox One | 0.02       | 81                  | 43                       | 24    | 33                 |
-| PS5           | 0.01       | 20                  | 12                       | 7     | 9                  |
+| PS2           | 0.1        | 216                 | 124                      | 74    | 115                |
+| Xbox          | 0.03       | 64                  | 38                       | 29    | 42                 |
+| PS3           | 0.02       | 49                  | 42                       | 11    | 17                 |
+| Xbox 360      | 0.02       | 51                  | 44                       | 13    | 19                 |
+| Switch        | 0.02       | 38                  | 32                       | 9     | 13                 |
+| PS4, Xbox One | 0.02       | 86                  | 49                       | 24    | 33                 |
+| PS5           | 0.01       | 23                  | 13                       | 7     | 9                  |
 
 The slowest focus frame is one that changes the whole page: a new backdrop on Home, or a library that scrolls. At 1080p a new backdrop fades in, so each frame of the fade costs that much. Xbox One has nearly the PS4's CPU, 9% faster, and was not estimated on its own.
 

@@ -445,7 +445,7 @@ static MpxStatus load_tabs(MpxPlexClient *c, MpxApp *app) {
     MpxLibraryTab tab;
   } tabs[] = {{"/library/sections/%s/collections", MPX_TAB_COLLECTIONS},
               {"/playlists?playlistType=video&sectionID=%s", MPX_TAB_PLAYLISTS},
-              {"/library/sections/%s/genre", MPX_TAB_CATEGORIES}};
+              {"/library/sections/%s/categories", MPX_TAB_CATEGORIES}};
   for (size_t i = 0u; i < sizeof(tabs) / sizeof(tabs[0]); ++i) {
     char path[128];
     uint32_t total = 0u;
@@ -912,13 +912,15 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   uint32_t start = 0u;
   switch (app->screen) {
   case MPX_SCREEN_HOME:
-    if (app->home_row < app->home_count &&
-        wants_rows(app, &app->home[app->home_row], &start)) {
-      MpxShelf *shelf = &app->home[app->home_row];
-      if (c != NULL)
-        *st = load_rows(ld, c, app, &shelf->list, shelf->items, start);
-      return true;
-    }
+    /* The focused shelf first, then the one under it. */
+    for (size_t i = app->home_row; i < app->home_count && i < app->home_row + 2u;
+         ++i)
+      if (wants_rows(app, &app->home[i], &start)) {
+        MpxShelf *shelf = &app->home[i];
+        if (c != NULL)
+          *st = load_rows(ld, c, app, &shelf->list, shelf->items, start);
+        return true;
+      }
     return false;
   case MPX_SCREEN_LIBRARY:
     if (app->tab == MPX_TAB_RECOMMENDED) {

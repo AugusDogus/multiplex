@@ -33,7 +33,7 @@ static inline void fake_art_everywhere(MpxApp *app) {
 /* The picture the page wants most, as the console runner loads one per frame.
  * False when nothing is missing. */
 static inline bool fake_art_step(MpxApp *app, MpxFbRenderer *renderer) {
-  static uint8_t art[512 * 288 * 4];
+  static uint8_t art[960 * 540 * 4];
   static uint32_t next;
   if (app->want_count == 0u)
     return false;
