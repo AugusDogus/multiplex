@@ -1509,6 +1509,130 @@ static void test_page_options(void) {
   EXPECT(mpx_panel_top(&app) == MPX_PANEL_ITEM, "Back returns to the options");
 }
 
+static void choose_row(const char *label) {
+  for (int i = 0; i < 30 && !mpx_panel_focused(&app, label); ++i)
+    press(MPX_BTN_DOWN);
+  EXPECT(mpx_panel_focused(&app, label), "'%s' is there", label);
+  press(MPX_BTN_ACCEPT);
+}
+
+static void test_playlists(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "101", "Tideline");
+    fill(&app.home[0], "Row", "/r", &item, 1u);
+    app.home_count = 1u;
+    press(MPX_BTN_MENU);
+    choose_row("Add to Playlist");
+    EXPECT(app.request.kind == MPX_REQUEST_PLAYLISTS, "asks for the playlists");
+    app.request.kind = MPX_REQUEST_NONE;
+    strcpy(app.people[0].name, "Friday Night");
+    strcpy(app.people[0].note, "2 items");
+    app.people_count = 1u;
+    render("playlists");
+    EXPECT(says("New Playlist") && says("Friday Night") && says("2 items"),
+           "lists them under a new one");
+    choose_row("Friday Night");
+    EXPECT(app.request.kind == MPX_REQUEST_PLAYLIST_ADD &&
+               app.request.index == 0u,
+           "adds the title to it");
+    app.request.kind = MPX_REQUEST_NONE;
+    app.panel[app.panel_depth - 1u].focus = 0u;
+    choose_row("New Playlist");
+    render("a name to type");
+    EXPECT(says("Name") && says("Create"), "asks for a name");
+    /* a, b, space, c, down to Create. */
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_PLAY_PAUSE);
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(!strcmp(app.panel_name, "Ab C"), "words begin with a capital: '%s'",
+           app.panel_name);
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_LEFT);
+    EXPECT(!app.menu_open && mpx_panel_top(&app) == MPX_PANEL_NAME,
+           "Left stops at the edge");
+    press(MPX_BTN_BACK);
+    EXPECT(!strcmp(app.panel_name, "Ab "), "Back deletes");
+    for (int i = 0; i < 10; ++i)
+      press(MPX_BTN_DOWN);
+    render("on Create");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.request.kind == MPX_REQUEST_PLAYLIST_CREATE &&
+               !strcmp(app.panel_name, "Ab"),
+           "Create asks the server for '%s'", app.panel_name);
+    app.request.kind = MPX_REQUEST_NONE;
+    press(MPX_BTN_BACK);
+    press(MPX_BTN_BACK);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.request.kind == MPX_REQUEST_NONE && app.message[0] != '\0',
+           "not without a name");
+    press(MPX_BTN_BACK);
+    EXPECT(mpx_panel_top(&app) == MPX_PANEL_PLAYLISTS, "then Back leaves");
+  }
+}
+
+static void test_delete_playlist(void) {
+  start_live(MPX_TIER_2);
+  mpx_nav_open_list(&app, "/playlists", "Playlists", MPX_ITEM_PLAYLIST);
+  MpxList *grid = &app.grid.list;
+  for (uint32_t i = 0u; i < 3u; ++i) {
+    const char *keys[] = {"801", "802", "803"};
+    const MpxCatalogItem item = title(MPX_ITEM_PLAYLIST, keys[i], keys[i]);
+    mpx_list_put(grid, app.grid.items, i, &item);
+  }
+  grid->total = 3u;
+  grid->load = MPX_LOAD_READY;
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_MENU);
+  choose_row("Delete Playlist");
+  render("sure?");
+  EXPECT(says("Press again to delete") && app.request.kind == MPX_REQUEST_NONE,
+         "asks first");
+  press(MPX_BTN_UP);
+  render("not sure");
+  EXPECT(says("Delete Playlist"), "moving away takes it back");
+  choose_row("Delete Playlist");
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_PLAYLIST_DELETE &&
+             !strcmp(app.panel_item.rating_key, "802"),
+         "the second press deletes");
+  mpx_app_drop_playlist(&app, "802");
+  EXPECT(grid->total == 2u && grid->focus == 1u &&
+             !strcmp(mpx_app_focused_item(&app)->rating_key, "803"),
+         "the next one takes its place");
+}
+
+/* The last of a long cast runs off the screen as a circle. */
+static void test_cut_circle(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem people[12];
+    for (size_t i = 0u; i < 12u; ++i)
+      people[i] = title(MPX_ITEM_PERSON, "actor=1", "Ana Reyes");
+    fill(&app.home[0], "Cast", "", people, 12u);
+    app.home[0].list.shape = MPX_SHAPE_AVATAR;
+    app.home_count = 1u;
+    render("a long cast");
+    size_t cut = 0u;
+    for (size_t i = 0u; i < list.cmd_count; ++i) {
+      const MpxDrawCmd *cmd = &list.cmds[i];
+      if ((cmd->flags & MPX_DRAW_FLAG_OVERHANG) == 0u)
+        continue;
+      ++cut;
+      EXPECT(cmd->rect.w == cmd->rect.h &&
+                 cmd->data.round_rect.radius_px == cmd->rect.w / 2 &&
+                 cmd->rect.x + cmd->rect.w > list.layout.viewport.w,
+             "whole, and past the edge");
+    }
+    EXPECT(cut == (tiers[t] == MPX_TIER_4 ? 0u : 1u), "%zu cut circles, tier %u",
+           cut, (unsigned)tiers[t]);
+  }
+}
+
 static void test_player_settings(void) {
   start_demo(MPX_TIER_2);
   app.screen = MPX_SCREEN_PLAYER;
@@ -1693,10 +1817,10 @@ static void test_watched_options(void) {
     uint8_t pct;
     bool resume, mark, unmark, remove;
     size_t rows;
-  } cases[] = {{false, 0u, 0u, false, true, false, false, 5u},
-               {false, 1800000u, 30u, true, true, true, true, 8u},
-               {false, 0u, 20u, true, true, true, false, 7u},
-               {true, 0u, 0u, false, false, true, false, 5u}};
+  } cases[] = {{false, 0u, 0u, false, true, false, false, 6u},
+               {false, 1800000u, 30u, true, true, true, true, 9u},
+               {false, 0u, 20u, true, true, true, false, 8u},
+               {true, 0u, 0u, false, false, true, false, 6u}};
   for (size_t t = 0u; t < TIERS; ++t)
     for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
       start_live(tiers[t]);
@@ -3270,6 +3394,9 @@ int main(void) {
   test_chapters();
   test_playback_failed();
   test_page_options();
+  test_playlists();
+  test_delete_playlist();
+  test_cut_circle();
   test_player_settings();
   test_lobby();
   test_room_follows_host();

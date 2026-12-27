@@ -684,7 +684,18 @@ export function library(fixture: EmulateFixture = "default") {
         const Metadata = matches.filter((i) => i.type === type).map(decorate);
         return Metadata.length ? [{ type, title, size: Metadata.length, Metadata }] : [];
       });
-      return Response.json({ MediaContainer: { size: Hub.length, Hub } });
+      const found =
+        q.get("includeCollections") === "1"
+          ? collections
+              .filter((c) => c.title.toLowerCase().includes(query))
+              .map(({ itemKeys: _keys, sectionId: _section, ...shown }) => shown)
+          : [];
+      const Collections = found.length
+        ? [{ type: "collection", title: "Collections", size: found.length, Metadata: found }]
+        : [];
+      return Response.json({
+        MediaContainer: { size: Hub.length + Collections.length, Hub: [...Hub, ...Collections] },
+      });
     }
     const section = /^\/library\/sections\/(\d+)\/all$/.exec(path)?.[1];
     const sectionInfo = sections.find((s) => s.key === section);

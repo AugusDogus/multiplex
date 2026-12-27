@@ -451,22 +451,24 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
       const MpxCatalogItem *item = mpx_list_at(list, shelf->items, i);
       if (item == NULL || strcmp(item->rating_key, wanted) != 0)
         continue;
-      /* Close the gap in what is loaded; the rest arrives as it scrolls in. */
-      for (uint32_t j = i; j + 1u < list->total; ++j) {
-        const MpxCatalogItem *next = mpx_list_at(list, shelf->items, j + 1u);
-        if (next == NULL) {
-          shelf->items[j % list->cap].slot = 0u;
-          break;
-        }
-        mpx_list_put(list, shelf->items, j, next);
-      }
-      --list->total;
-      shelf->items[list->total % list->cap].slot = 0u;
-      if (list->focus >= list->total && list->focus > 0u)
-        list->focus = list->total - 1u;
+      mpx_list_drop(list, shelf->items, i);
       mpx_nav_scroll_shelf(app, list);
       if (list->total == 0u)
         drop_home_shelf(app, s);
+      return;
+    }
+  }
+}
+
+void mpx_app_drop_playlist(MpxApp *app, const char *key) {
+  char wanted[MPX_APP_KEY_MAX];
+  mpx_copy_text(wanted, sizeof(wanted), key);
+  MpxList *list = &app->grid.list;
+  for (uint32_t i = 0u; i < list->total; ++i) {
+    const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
+    if (item != NULL && item->type == MPX_ITEM_PLAYLIST &&
+        !strcmp(item->rating_key, wanted)) {
+      mpx_list_drop(list, app->grid.items, i);
       return;
     }
   }

@@ -875,8 +875,8 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
   for (int limit = 10; limit > 1 && st == MPX_ERR_BUFFER_TOO_SMALL;
        limit /= 2) {
     snprintf(path, sizeof(path),
-             "/hubs/search?query=%s&limit=%d&" MPX_PX_TRIM, query, limit,
-             mpx_px_no_logos(c));
+             "/hubs/search?query=%s&limit=%d&" MPX_PX_TRIM "&includeCollections=1",
+             query, limit, mpx_px_no_logos(c));
     st = mpx_px_collection(c, path, "Hub", &arr, NULL);
   }
   if (st != MPX_OK)
@@ -889,7 +889,9 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
                 {"show", "Shows", MPX_SHAPE_POSTER, MPX_ITEM_SHOW},
                 {"episode", "Episodes", MPX_SHAPE_STILL, MPX_ITEM_EPISODE},
                 {"actor", "People", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON},
-                {"director", "Directors", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON}};
+                {"director", "Directors", MPX_SHAPE_AVATAR, MPX_ITEM_PERSON},
+                {"collection", "Collections", MPX_SHAPE_POSTER,
+                 MPX_ITEM_COLLECTION}};
   const CatalogCollection hubs = arr;
   size_t used = 0;
   for (size_t g = 0;

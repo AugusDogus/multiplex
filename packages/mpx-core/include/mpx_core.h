@@ -235,7 +235,9 @@ typedef enum MpxDrawCmdType {
 enum {
   MPX_DRAW_FLAG_NONE = 0u,
   /* Non-interactive textures, video and scrims may reach viewport edges. */
-  MPX_DRAW_FLAG_FULL_BLEED = 1u
+  MPX_DRAW_FLAG_FULL_BLEED = 1u,
+  /* A circle that goes on past the screen, whose edge cuts it. */
+  MPX_DRAW_FLAG_OVERHANG = 2u
 };
 
 enum {
@@ -338,6 +340,12 @@ MpxStatus mpx_draw_texture_quad_rounded_bleed(MpxDrawList *list, MpxRect rect,
                                               uint32_t texture_id,
                                               MpxColor tint, uint16_t radius_px,
                                               uint8_t layer);
+/* A round picture, or a plain color when texture_id is 0, of which the right
+ * part may lie past the screen. */
+MpxStatus mpx_draw_circle_overhang(MpxDrawList *list, MpxRect rect,
+                                   uint32_t texture_id, MpxColor color,
+                                   uint8_t layer);
+
 MpxStatus mpx_draw_texture_quad_full_bleed(MpxDrawList *list, MpxRect rect,
                                            uint32_t texture_id, MpxColor tint,
                                            uint8_t layer);

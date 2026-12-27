@@ -16,6 +16,9 @@ typedef enum RowAction {
   ROW_HISTORY,
   ROW_SHOW,
   ROW_DETAILS,
+  ROW_NEW_PLAYLIST,
+  ROW_PLAYLIST,
+  ROW_DELETE_PLAYLIST,
   ROW_SEASON,
   ROW_PIN,
   ROW_SORT,
@@ -98,6 +101,16 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
     add(rows, n, (Row){.label = "Watch Together",
                        .icon = MPX_ICON_PEOPLE,
                        .action = ROW_ROOM});
+  if (plays && !app->is_demo_mode)
+    add(rows, n, (Row){.label = "Add to Playlist",
+                       .icon = MPX_ICON_LIBRARY,
+                       .action = ROW_OPEN,
+                       .arg = MPX_PANEL_PLAYLISTS});
+  if (item->type == MPX_ITEM_PLAYLIST && !app->is_demo_mode)
+    add(rows, n, (Row){.label = app->panel_sure ? "Press again to delete"
+                                                : "Delete Playlist",
+                       .icon = MPX_ICON_CROSS,
+                       .action = ROW_DELETE_PLAYLIST});
   if (titled && !app->is_demo_mode) {
     if (!item->watched && !page)
       add(rows, n, (Row){.label = "Mark Watched",
@@ -159,7 +172,16 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                           .checked = app->people[i].chosen,
                           .locked = app->people[i].locked});
     break;
+  case MPX_PANEL_PLAYLISTS:
+    add(rows, &n, (Row){.label = "New Playlist", .action = ROW_NEW_PLAYLIST});
+    for (size_t i = 0u; i < app->people_count; ++i)
+      add(rows, &n, (Row){.label = app->people[i].name,
+                          .value = app->people[i].note,
+                          .action = ROW_PLAYLIST,
+                          .arg = (uint32_t)i});
+    break;
   case MPX_PANEL_PROFILE_PIN:
+  case MPX_PANEL_NAME:
     break;
   case MPX_PANEL_ITEM:
     item_rows(app, rows, &n);
@@ -268,6 +290,10 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
     return "Sort";
   case MPX_PANEL_INFO:
     return "Media Info";
+  case MPX_PANEL_PLAYLISTS:
+    return "Add to Playlist";
+  case MPX_PANEL_NAME:
+    return "New Playlist";
   case MPX_PANEL_FILTER:
     return "Filter";
   case MPX_PANEL_PLAYER:
@@ -289,6 +315,7 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
 void mpx_panel_options(MpxApp *app, const MpxCatalogItem *item, bool on_page) {
   app->panel_item = *item;
   app->panel_on_page = on_page;
+  app->panel_sure = false;
   mpx_panel_open(app, MPX_PANEL_ITEM);
 }
 
@@ -300,7 +327,9 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
     app->panel_ms = app->now_ms;
   MpxPanelLevel *level = &app->panel[app->panel_depth++];
   *level = (MpxPanelLevel){.kind = kind};
-  app->people_count = kind == MPX_PANEL_PROFILE_PIN ? app->people_count : 0u;
+  app->people_count = kind == MPX_PANEL_PROFILE_PIN || kind == MPX_PANEL_NAME
+                          ? app->people_count
+                          : 0u;
   if (kind == MPX_PANEL_PROFILES)
     mpx_nav_request(app, MPX_REQUEST_PROFILES);
   else if (kind == MPX_PANEL_SERVERS)
@@ -309,7 +338,12 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
     mpx_nav_request(app, MPX_REQUEST_FRIENDS);
   else if (kind == MPX_PANEL_PROFILE_PIN)
     app->panel_pin[0] = '\0';
-  else if (kind == MPX_PANEL_INFO) {
+  else if (kind == MPX_PANEL_PLAYLISTS)
+    mpx_nav_request(app, MPX_REQUEST_PLAYLISTS);
+  else if (kind == MPX_PANEL_NAME) {
+    app->panel_name[0] = '\0';
+    app->composing = false;
+  } else if (kind == MPX_PANEL_INFO) {
     app->info_count = 0u;
     mpx_nav_request(app, MPX_REQUEST_INFO);
     mpx_copy_text(app->request.key, sizeof(app->request.key),
@@ -395,6 +429,18 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     mpx_copy_text(app->request.key, sizeof(app->request.key),
                   app->panel_item.rating_key);
     return;
+  case ROW_NEW_PLAYLIST:
+    mpx_panel_open(app, MPX_PANEL_NAME);
+    return;
+  case ROW_PLAYLIST:
+    mpx_nav_request(app, MPX_REQUEST_PLAYLIST_ADD);
+    app->request.index = row->arg;
+    return;
+  case ROW_DELETE_PLAYLIST:
+    if (app->panel_sure)
+      mpx_nav_request(app, MPX_REQUEST_PLAYLIST_DELETE);
+    app->panel_sure = !app->panel_sure;
+    return;
   case ROW_DETAILS: {
     const MpxCatalogItem item = app->panel_item;
     app->panel_depth = 0u;
@@ -461,8 +507,50 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
   }
 }
 
+static void create_playlist(MpxApp *app) {
+  size_t len = strlen(app->panel_name);
+  while (len > 0u && app->panel_name[len - 1u] == ' ')
+    app->panel_name[--len] = '\0';
+  if (len == 0u)
+    mpx_app_say(app, "Name the playlist first. Nothing was created.");
+  else
+    mpx_nav_request(app, MPX_REQUEST_PLAYLIST_CREATE);
+}
+
+/* The keyboard of search, and Create under it. False when Back leaves. */
+static bool tick_name(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
+  if (app->request.kind != MPX_REQUEST_NONE)
+    return (pressed & MPX_BTN_BACK) == 0u;
+  if ((pressed & MPX_BTN_BACK) != 0u) {
+    if (app->panel_name[0] == '\0')
+      return false;
+    mpx_keys_type(app, MPX_KEY_DELETE, app->panel_name, sizeof(app->panel_name),
+                  true);
+  } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
+    mpx_keys_type(app, MPX_KEY_SPACE, app->panel_name, sizeof(app->panel_name),
+                  true);
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    if (level->focus == MPX_KEY_DONE)
+      create_playlist(app);
+    else
+      mpx_keys_type(app, level->focus, app->panel_name, sizeof(app->panel_name),
+                    true);
+  } else if (level->focus == MPX_KEY_DONE) {
+    if ((pressed & MPX_BTN_UP) != 0u)
+      level->focus = MPX_KEY_SPACE;
+  } else if (mpx_keys_move(app, &level->focus, pressed) == MPX_KEYS_DOWN) {
+    level->focus = MPX_KEY_DONE;
+  }
+  return true;
+}
+
 void mpx_panel_tick(MpxApp *app, uint32_t pressed) {
   MpxPanelLevel *level = &app->panel[app->panel_depth - 1u];
+  if (level->kind == MPX_PANEL_NAME && (pressed & MPX_BTN_MENU) == 0u &&
+      (pressed == 0u || tick_name(app, level, pressed)))
+    return;
+  if (pressed != 0u && (pressed & MPX_BTN_ACCEPT) == 0u)
+    app->panel_sure = false;
   if ((pressed & (MPX_BTN_BACK | MPX_BTN_MENU)) != 0u) {
     app->panel_depth = (pressed & MPX_BTN_MENU) != 0u
                            ? 0u
@@ -473,6 +561,7 @@ void mpx_panel_tick(MpxApp *app, uint32_t pressed) {
     case MPX_REQUEST_SERVERS:
     case MPX_REQUEST_FRIENDS:
     case MPX_REQUEST_INFO:
+    case MPX_REQUEST_PLAYLISTS:
       app->request.kind = MPX_REQUEST_NONE;
       break;
     default:
@@ -659,6 +748,18 @@ void mpx_ui_panel(MpxUi *ui) {
 
   if (level->kind == MPX_PANEL_PROFILE_PIN) {
     render_pin_pad(ui, (MpxRect){x, y, w, 0});
+    return;
+  }
+  if (level->kind == MPX_PANEL_NAME) {
+    const int16_t foot = (int16_t)(ui->safe.y + ui->safe.h - ui->action);
+    (void)mpx_ui_keyboard(ui, (MpxRect){x, y, w, (int16_t)(foot - 8 - y)},
+                          app->panel_name, "Name", level->focus, MPX_TOUCH_PANEL);
+    const int16_t bw =
+        mpx_ui_button(ui, x, (int16_t)(foot & ~1), ui->action, NULL, "Create",
+                      level->focus == MPX_KEY_DONE,
+                      mpx_nav_busy(app, MPX_REQUEST_PLAYLIST_CREATE));
+    touch_row(ui, (MpxRect){x, (int16_t)(foot & ~1), bw, ui->action},
+              MPX_KEY_DONE);
     return;
   }
   if (level->kind == MPX_PANEL_INFO) {

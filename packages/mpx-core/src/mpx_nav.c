@@ -45,6 +45,37 @@ uint32_t mpx_list_missing(const MpxList *list, const MpxCatalogItem *items,
   return list->total;
 }
 
+bool mpx_nav_has_options(const MpxCatalogItem *item) {
+  if (item == NULL)
+    return false;
+  switch (item->type) {
+  case MPX_ITEM_MOVIE:
+  case MPX_ITEM_SHOW:
+  case MPX_ITEM_SEASON:
+  case MPX_ITEM_EPISODE:
+  case MPX_ITEM_PLAYLIST:
+    return true;
+  default:
+    return false;
+  }
+}
+
+void mpx_list_drop(MpxList *list, MpxCatalogItem *items, uint32_t index) {
+  /* Close the gap in what is loaded; the rest arrives as it scrolls in. */
+  for (uint32_t j = index; j + 1u < list->total; ++j) {
+    const MpxCatalogItem *next = mpx_list_at(list, items, j + 1u);
+    if (next == NULL) {
+      items[j % list->cap].slot = 0u;
+      break;
+    }
+    mpx_list_put(list, items, j, next);
+  }
+  --list->total;
+  items[list->total % list->cap].slot = 0u;
+  if (list->focus >= list->total && list->focus > 0u)
+    list->focus = list->total - 1u;
+}
+
 int mpx_nav_grid_columns(const MpxApp *app) {
   if (app->grid.list.shape == MPX_SHAPE_CARD)
     return app->tier != MPX_TIER_4 && app->grid.list.assume == MPX_ITEM_CATEGORY
