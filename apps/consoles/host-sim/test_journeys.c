@@ -6,6 +6,7 @@
  * shows its effect.
  */
 #include "../console_app.h"
+#include "../../../packages/tokens/generated/mpx_tokens.h"
 #include "mpx_console_io.h"
 #include "../../../packages/mpx-core/src/mpx_ui.h"
 
@@ -409,6 +410,38 @@ static void journey_browse(void) {
   CHECK(app()->grid.list.focus == kept, "Back keeps the place: %u is %u",
         (unsigned)kept, (unsigned)app()->grid.list.focus);
   no_freeze("while browsing");
+}
+
+/* The title block's own picture: the only one drawn against the column's edge
+ * above the actions. */
+static bool logo_shown(void) {
+  if (!detail_ready() || says(app()->item.title))
+    return false;
+  for (size_t i = 0u; i < g_list->cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &g_list->cmds[i];
+    if (cmd->type == MPX_DRAW_TEXTURE_QUAD && (cmd->color & 0xFFu) == 255u &&
+        cmd->rect.h > 0 && cmd->rect.h <= (int16_t)MPX_FRAME_SHELF_TOP_PX / 5 &&
+        cmd->rect.w > cmd->rect.h)
+      return true;
+  }
+  return false;
+}
+static bool name_shown(void) {
+  return detail_ready() && says(app()->item.title) && !logo_shown();
+}
+
+static void journey_logos(void) {
+  puts("Titles with and without a logo");
+  sign_in();
+  open_grid(0u);
+  while (strcmp(app()->grid.items[app()->grid.list.focus].title, "Afterglow"))
+    moves(MPX_BTN_RIGHT, "Right in the grid");
+  prompt(MPX_BTN_ACCEPT, on_detail, "a title opens");
+  eventually(logo_shown, "its logo in place of its name");
+  press(MPX_BTN_BACK);
+  moves(MPX_BTN_RIGHT, "Right in the grid");
+  prompt(MPX_BTN_ACCEPT, on_detail, "a title without one opens");
+  eventually(name_shown, "its name");
 }
 
 static uint64_t g_mark_ms;
@@ -968,6 +1001,7 @@ int main(int argc, char **argv) {
     void (*run)(void);
   } journeys[] = {{"first-start", journey_first_start},
                   {"browse", journey_browse},
+                  {"logos", journey_logos},
                   {"play", journey_play},
                   {"episodes", journey_episodes},
                   {"back", journey_back},

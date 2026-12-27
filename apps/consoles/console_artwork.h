@@ -3,6 +3,7 @@
 
 #include "mpx_jpeg.h"
 #include "mpx_plex.h"
+#include "mpx_png.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -44,6 +45,16 @@ static inline uint32_t mpx_artwork_average(const uint8_t *rgba, size_t pixels) {
                       (uint32_t)(b / n) << 8;
 }
 
+/* Whether a logo can be read on our dark pages: a quarter of it is not dark. */
+static inline bool mpx_artwork_reads(const uint8_t *rgba, size_t pixels) {
+  size_t solid = 0u, light = 0u;
+  for (const uint8_t *p = rgba; p < rgba + pixels * 4u; p += 4) {
+    solid += p[3] > 127u;
+    light += p[3] > 127u && p[0] * 2u + p[1] * 5u + p[2] > 96u * 8u;
+  }
+  return solid > 0u && light * 4u >= solid;
+}
+
 /* A free slot, or the one unseen for longest. Never one on screen. */
 static inline MpxArtSlot *mpx_artwork_slot(MpxApp *app, const MpxGfxHal *gfx) {
   MpxArtSlot *best = NULL;
@@ -79,11 +90,17 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   size_t len = 0u;
   MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba)
                      ? MPX_ERR_CAPACITY
-                     : mpx_plex_fetch_artwork(plex, want.path, want.w, want.h,
-                                              plex->io_buf, plex->io_cap, &len);
+                     : mpx_plex_fetch_artwork(plex, want.path, want.logo, want.w,
+                                              want.h, plex->io_buf, plex->io_cap,
+                                              &len);
   if (st == MPX_ERR_CANCELLED)
     return;
-  if (st == MPX_OK)
+  if (st == MPX_OK && want.logo) {
+    st = mpx_png_decode_rgba(plex->io_buf, len, art->rgba, sizeof(art->rgba),
+                             want.w, want.h, &w, &h);
+    if (st == MPX_OK && !mpx_artwork_reads(art->rgba, (size_t)w * h))
+      st = MPX_ERR_UNSUPPORTED;
+  } else if (st == MPX_OK)
     st = mpx_jpeg_decode_rgba(&art->jpeg, plex->io_buf, len, art->rgba, want.w,
                               want.h, &w, &h);
   MpxArtSlot *slot = mpx_artwork_slot(app, gfx);
@@ -117,6 +134,9 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   /* A picture that failed is remembered, so it is not asked for every frame. */
   slot->hash = want.hash;
   slot->ready = st == MPX_OK;
+  slot->w = (uint16_t)w;
+  slot->h = (uint16_t)h;
+  slot->ready_ms = app->now_ms;
   slot->rgb = slot->ready ? mpx_artwork_average(art->rgba, (size_t)w * h) : 0u;
   slot->used_frame = app->perf.frame_index;
   ++*(slot->ready ? &art->loaded : &art->failed);

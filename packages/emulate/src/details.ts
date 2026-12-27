@@ -3,6 +3,8 @@
  * genres and ratings only; credits come with an item's own `/library/metadata/:id`, so a client
  * that never loads the full item shows no cast here, just as it would show a short one on Plex.
  */
+import { logoOf } from "./catalog";
+
 const genres = ["Action", "Animation", "Comedy", "Drama", "Mystery", "Science Fiction"] as const;
 const contentRatings = ["PG", "PG-13", "R"] as const;
 const cast = [
@@ -47,6 +49,10 @@ export function describe(entry: Entry) {
     Genre: genresOf(entry),
     // Backdrops reuse the poster, so pages that lay text over one can be checked.
     ...(entry.thumb === undefined ? {} : { art: entry.thumb }),
+    // One title has its name as artwork; the others show what a page does without.
+    ...(entry.ratingKey === "102"
+      ? { Image: [{ alt: "Afterglow", type: "clearLogo", url: logoOf(entry.ratingKey) }] }
+      : {}),
     ...(entry.year === undefined ? {} : { originallyAvailableAt: `${entry.year}-06-15` }),
   };
 }

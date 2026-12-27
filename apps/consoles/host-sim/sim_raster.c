@@ -852,7 +852,8 @@ static void draw_shadow_rect_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
 }
 
 /* Bilinear-sampled texture quad with anti-aliased rounded corners */
-static RgbF sample_bilinear_f(const SimTexture *tex, double u, double v) {
+static RgbF sample_bilinear_f(const SimTexture *tex, double u, double v,
+                              double *alpha) {
   double fx = clamp01(u) * (double)(tex->w - 1u);
   double fy = clamp01(v) * (double)(tex->h - 1u);
   uint32_t x0 = (uint32_t)fx;
@@ -879,6 +880,8 @@ static RgbF sample_bilinear_f(const SimTexture *tex, double u, double v) {
           ((c01 >> 16) & 0xFFu) * w01 + ((c11 >> 16) & 0xFFu) * w11;
   out.b = ((c00 >> 8) & 0xFFu) * w00 + ((c10 >> 8) & 0xFFu) * w10 +
           ((c01 >> 8) & 0xFFu) * w01 + ((c11 >> 8) & 0xFFu) * w11;
+  *alpha = (c00 & 0xFFu) * w00 + (c10 & 0xFFu) * w10 + (c01 & 0xFFu) * w01 +
+           (c11 & 0xFFu) * w11;
   return out;
 }
 
@@ -886,7 +889,8 @@ static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
                                    bool is_video, uint16_t u0_q12,
                                    uint16_t v0_q12, uint16_t u1_q12,
                                    uint16_t v1_q12, uint16_t radius,
-                                   uint8_t corner_mask, bool mark_ui) {
+                                   uint8_t corner_mask, uint8_t alpha,
+                                   bool mark_ui) {
   const SimTexture *tex = sim_get_texture(r, tex_id, is_video);
   if (tex == NULL) {
     return;
@@ -933,8 +937,10 @@ static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
       double u = u0 + (u1 - u0) * (px / (double)rc.w);
       /* Float bilinear sample + 4x4 Bayer output dither on every textured
        * quad (backdrops AND posters) so upscaled gradients never band. */
-      RgbF cf = sample_bilinear_f(tex, u, v);
-      put_pixel_clipped_dither(r, x, y, cf.r, cf.g, cf.b, cov * 255.0, mark_ui);
+      double own;
+      RgbF cf = sample_bilinear_f(tex, u, v, &own);
+      put_pixel_clipped_dither(r, x, y, cf.r, cf.g, cf.b, cov * own * alpha / 255.0,
+                               mark_ui);
       if (!is_video && tex_id >= MPX_APP_ART_FIRST_ID && x >= 0 && y >= 0 &&
           (uint32_t)x < r->w && (uint32_t)y < r->h) {
         r->photo_mask[(size_t)y * r->w + (size_t)x] = 1u;
@@ -970,7 +976,7 @@ static void draw_video_plane_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
                  (int16_t)(rc.y + (rc.h - fit_h) / 2), (int16_t)fit_w,
                  (int16_t)fit_h};
   draw_textured_quad_cmd(r, fit, plane_id, true, 0u, 0u, 4096u, 4096u, radius,
-                         MPX_CORNER_ALL, mark_ui);
+                         MPX_CORNER_ALL, 255u, mark_ui);
 }
 
 /* ============================================================================
@@ -1229,7 +1235,7 @@ MpxStatus sim_gfx_submit(void *ctx, const MpxDrawList *list) {
             c->data.texture_quad.u0_q12, c->data.texture_quad.v0_q12,
             c->data.texture_quad.u1_q12, c->data.texture_quad.v1_q12,
             c->data.texture_quad.radius_px, c->data.texture_quad.corner_mask,
-            (c->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u);
+            (uint8_t)c->color, (c->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u);
         break;
       case MPX_DRAW_VIDEO_PLANE:
         draw_video_plane_cmd(r, c);

@@ -54,10 +54,16 @@ MpxStatus mpx_px_catalog_id(bool xml, MpxStrSlice obj, const char *key,
 /* One row as an item. MPX_ERR_NOT_FOUND skips a row nothing can show. */
 MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
                            MpxCatalogItem *out);
-/* Leaves out what no list shows, so a page fits the response buffer. */
+/* Leaves out what no list shows, so a page fits the response buffer. The %s is
+ * mpx_px_no_logos. */
 #define MPX_PX_TRIM                                                            \
   "excludeElements=Media,Genre,Country,Director,Writer,Role,Producer,"         \
-  "Collection,Label,Guid,Field,Rating,Location,Image,UltraBlurColors"          \
+  "Collection,Label,Guid,Field,Rating,Location,UltraBlurColors%s"              \
   "&excludeFields=tagline,file"
+
+/* Where title logos are named, for a client that shows none. */
+static inline const char *mpx_px_no_logos(const MpxPlexClient *c) {
+  return c->logos ? "" : ",Image";
+}
 
 #endif

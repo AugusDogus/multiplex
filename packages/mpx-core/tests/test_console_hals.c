@@ -299,7 +299,7 @@ static bool server_handle(int fd) {
                                "\"hal-test-pms\",\"version\":\"1.40.0\"}}";
     server_respond(fd, "200 OK", "application/json", body, sizeof(body) - 1u);
   } else if (strstr(req, "GET /photo/:/transcode?")) {
-    SERVER_CHECK(strstr(req, "Accept: image/jpeg\r\n") &&
+    SERVER_CHECK(strstr(req, "Accept: image/jpeg,image/png\r\n") &&
                      strstr(req, "X-Plex-Token: test-token\r\n"),
                  "PMS artwork request headers");
     if (strstr(req, "&url=%2Fmissing ")) {
@@ -1460,6 +1460,15 @@ int main(void) {
   for (size_t i = 0u; i < 700u; ++i)
     memset(&still[i * 4u], 90, 3u);
   CHECK(mpx_artwork_average(still, 700u) == UINT32_C(0x5A5A5A00), "grey tint");
+
+  /* A black logo would vanish on our pages, a light one with a dark edge not. */
+  memset(still, 0, sizeof(still));
+  for (size_t i = 0u; i < 300u; ++i)
+    still[i * 4u + 3u] = 255u;
+  CHECK(!mpx_artwork_reads(still, 700u), "a black logo cannot be read");
+  for (size_t i = 0u; i < 100u; ++i)
+    still[i * 4u] = still[i * 4u + 1u] = 240u;
+  CHECK(mpx_artwork_reads(still, 700u), "a light logo can");
 
   /* 4. Original Xbox (NV2A quads) */
   static MpxXboxContext xb_ctx;

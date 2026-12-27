@@ -87,3 +87,46 @@ export function artworkPng(source: string, width: number, height: number, blur =
     chunk("IEND", new Uint8Array()),
   ]);
 }
+
+const letters: Readonly<Record<string, readonly number[]>> = {
+  A: [14, 17, 17, 31, 17, 17, 17],
+  F: [31, 16, 16, 30, 16, 16, 16],
+  T: [31, 4, 4, 4, 4, 4, 4],
+  E: [31, 16, 16, 30, 16, 16, 31],
+  R: [30, 17, 17, 30, 20, 18, 17],
+  G: [14, 17, 16, 23, 17, 17, 14],
+  L: [16, 16, 16, 16, 16, 16, 31],
+  O: [14, 17, 17, 17, 17, 17, 14],
+  W: [17, 17, 17, 21, 21, 27, 17],
+};
+
+/** "AFTERGLOW" in light letters on a clear background, as large as fits. */
+export function logoPng(width: number, height: number) {
+  const word = "AFTERGLOW";
+  const across = word.length * 6 - 1;
+  const w = Math.min(width, Math.floor((height * across) / 7));
+  const h = Math.max(1, Math.round((w * 7) / across));
+  const rows = new Uint8Array((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const column = Math.floor((x * across) / w);
+      const line = letters[word[Math.floor(column / 6)] ?? ""]?.[Math.floor((y * 7) / h)] ?? 0;
+      const on = column % 6 < 5 && (line >> (4 - (column % 6))) & 1;
+      rows.set(
+        on ? [255, 214 - Math.round((90 * y) / h), 120, 255] : [0, 0, 0, 0],
+        y * (w * 4 + 1) + 1 + x * 4,
+      );
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(w, 0);
+  header.writeUInt32BE(h, 4);
+  // 8 bits a channel, colour type 6 (RGBA).
+  header.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([
+    signature,
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", new Uint8Array()),
+  ]);
+}

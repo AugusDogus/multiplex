@@ -412,6 +412,7 @@ static inline MpxStatus mpx_console_configure(MpxConsoleAppState *s,
   if (st == MPX_OK) {
     st = mpx_plex_init(&s->plex, hal->net, hal->storage, s->auth_url,
                        cfg->local_device_id, s->plex_io, sizeof(s->plex_io));
+    s->plex.logos = cfg->tier != MPX_TIER_4;
   }
   if (st == MPX_OK) {
     st = mpx_plex_set_endpoints(&s->plex, s->auth_url, base,
