@@ -710,6 +710,10 @@ const fixture = (name: string) => Bun.file(new URL("../fixtures/" + name, import
 const clip = (i: number) => fixture(`clip${i % 4}.mpegts`);
 const png = (data: Buffer<ArrayBuffer>) =>
   new Response(data, { headers: { "Content-Type": "image/png" } });
+const jpeg = async (data: Buffer<ArrayBuffer>) =>
+  new Response(await new Bun.Image(data).jpeg({ quality: 90 }).blob(), {
+    headers: { "Content-Type": "image/jpeg" },
+  });
 function photo(q: URLSearchParams, format: "png" | "svg") {
   const width = Number(q.get("width") ?? 320),
     height = Number(q.get("height") ?? 180),
@@ -721,7 +725,10 @@ function photo(q: URLSearchParams, format: "png" | "svg") {
     blur > 100
   )
     return Response.json({ error: "Invalid dimensions or blur" }, { status: 400 });
-  if (format === "png") return png(artworkPng(q.get("url") ?? "", width, height, blur));
+  if (format === "png") {
+    const art = artworkPng(q.get("url") ?? "", width, height, blur);
+    return /^jpe?g$/.test(q.get("format") ?? "") ? jpeg(art) : png(art);
+  }
   return new Response(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 320 180"><filter id="b"><feGaussianBlur stdDeviation="${blur}"/></filter><circle cx="160" cy="90" r="72" filter="url(#b)"/></svg>`,
     { headers: { "Content-Type": "image/svg+xml" } },
