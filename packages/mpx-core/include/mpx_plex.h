@@ -25,7 +25,7 @@ typedef struct MpxPlexClient {
   /* The signed-in Plex account, once /api/v2/user has answered. */
   uint64_t account_id;
   char live_item[24]; /* Rating key of the channel tuned last. */
-  char account_name[32], server_name[40];
+  char account_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
   /* Discovery takes only this server when set. */
   char wanted_machine[128];
   uint16_t last_status; /* Of the last answer, to explain a refusal. */
@@ -40,7 +40,7 @@ enum { MPX_PLEX_MAX_PINNED_SOURCES = 16 };
 
 /* A row of titles the server puts together, named by where to page it from. */
 typedef struct MpxPlexHub {
-  char title[48], key[200];
+  char title[MPX_APP_SUBTITLE_MAX], key[200];
   bool resumes; /* Continue Watching, which Home already shows. */
 } MpxPlexHub;
 

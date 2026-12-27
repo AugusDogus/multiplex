@@ -490,9 +490,10 @@ bool sim_init(SimRaster *r, uint32_t w, uint32_t h, bool even_scanlines) {
   r->ui_mask = (uint8_t *)malloc((size_t)w * (size_t)h);
   r->photo_mask = (uint8_t *)calloc((size_t)w, (size_t)h);
   r->rule_mask = (uint8_t *)calloc((size_t)w, (size_t)h);
+  r->dense_mask = (uint8_t *)calloc((size_t)w, (size_t)h);
   r->ink = (uint16_t *)calloc((size_t)w * (size_t)h, sizeof(*r->ink));
   if (r->fb == NULL || r->ui_mask == NULL || r->photo_mask == NULL ||
-      r->rule_mask == NULL || r->ink == NULL) {
+      r->rule_mask == NULL || r->dense_mask == NULL || r->ink == NULL) {
     sim_free(r);
     return false;
   }
@@ -511,11 +512,13 @@ void sim_free(SimRaster *r) {
   free(r->ui_mask);
   free(r->photo_mask);
   free(r->rule_mask);
+  free(r->dense_mask);
   free(r->ink);
   r->fb = NULL;
   r->ui_mask = NULL;
   r->photo_mask = NULL;
   r->rule_mask = NULL;
+  r->dense_mask = NULL;
   r->ink = NULL;
 }
 
@@ -527,6 +530,7 @@ static void sim_clear(SimRaster *r, uint32_t color) {
   memset(r->ui_mask, 0, total);
   memset(r->photo_mask, 0, total);
   memset(r->rule_mask, 0, total);
+  memset(r->dense_mask, 0, total);
   memset(r->ink, 0, total * sizeof(*r->ink));
   r->clip_top = 0;
   r->clip_stack[0].x = 0;
@@ -608,6 +612,7 @@ static MpxRect current_clip(const SimRaster *r) {
 static void cover_pixel(SimRaster *r, size_t idx) {
   r->photo_mask[idx] = 0u;
   r->rule_mask[idx] = 0u;
+  r->dense_mask[idx] = 0u;
   r->ink[idx] = 0u;
 }
 
@@ -1095,6 +1100,33 @@ static void draw_glyph_run_cmd(SimRaster *r, const MpxDrawList *list,
 
   while (p < end) {
     uint32_t cp = mpx_utf8_next(&p, end);
+    if (mpx_cjk_has(cp)) {
+      static MpxCjkInk ink;
+      const int32_t x = (int32_t)floor(pen_x + 0.5);
+      pen_x += mpx_cjk_advance(cp, font_px, is_t4 != 0u);
+      if (!mpx_cjk_draw(cp, font_px, is_t4 != 0u, &ink)) {
+        continue;
+      }
+      const int32_t x0 = x + ink.bearing_x, y0 = baseline_y + ink.bearing_y;
+      for (int32_t gy = 0; gy < ink.height; ++gy) {
+        for (int32_t gx = 0; gx < ink.width; ++gx) {
+          uint8_t a =
+              mpx_cjk_alpha(ink.rows, ink.stride, (size_t)gx, (size_t)gy);
+          if (a > 0u) {
+            put_ink(r, cmd->rect, x0 + gx, y0 + gy, cmd->color, a, run,
+                    &faults);
+          }
+        }
+      }
+      for (int32_t my = y0 - 1; my <= y0 + ink.height; ++my) {
+        for (int32_t mx = x0; mx < x0 + ink.width; ++mx) {
+          if (mx >= 0 && my >= 0 && mx < (int32_t)r->w && my < (int32_t)r->h) {
+            r->dense_mask[(size_t)my * r->w + (size_t)mx] = 1u;
+          }
+        }
+      }
+      continue;
+    }
     const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(cp)];
 
     if (g->width > 0u && g->height > 0u) {
@@ -1267,7 +1299,11 @@ GateReport sim_gate_480i(const SimRaster *r, const char *label) {
       double yd = perceptual_luma_255(r->fb[(size_t)(y + 1u) * r->w + x]);
       double du = yc - yu;
       double dd = yc - yd;
-      if ((du >= 24.0 && dd >= 24.0) || (du <= -24.0 && dd <= -24.0)) {
+      /* Characters of a dozen strokes in twenty lines cannot be this calm and
+       * still be read (see CALM in mpx_cjk.c). They are held to less. */
+      const double limit =
+          r->dense_mask[(size_t)y * r->w + x] != 0u ? 112.0 : 24.0;
+      if ((du >= limit && dd >= limit) || (du <= -limit && dd <= -limit)) {
         if (rep.interlace_flicker_pixels < 6u) {
           fprintf(stderr, "    [flicker %s] (%u,%u) u=%.1f c=%.1f d=%.1f\n",
                   label, x, y, yu, yc, yd);

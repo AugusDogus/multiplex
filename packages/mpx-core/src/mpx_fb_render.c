@@ -692,6 +692,61 @@ static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
   }
 }
 
+/* Letters of mpx_cjk.h that were drawn before. Their pictures go around a ring of
+ * bytes, so the oldest give way, and one that has been written over is known by
+ * how far the ring has gone since. Each is used before the next is asked for. */
+#if defined(__DREAMCAST__)
+enum { INK_BYTES = 4 * 1024 }; /* Its own sheet draws the text. */
+#elif defined(_EE) || defined(NXDK)
+enum { INK_BYTES = 96 * 1024 };
+#else
+enum { INK_BYTES = 384 * 1024 };
+#endif
+enum { INK_SETS = 256, INK_WAYS = 4 };
+typedef struct InkEntry {
+  uint32_t key; /* 0 is empty. */
+  uint32_t at;  /* Bytes ever written to the ring before it. */
+  uint8_t width, height, stride;
+  int8_t bearing_x, bearing_y;
+} InkEntry;
+static InkEntry g_inks[INK_SETS][INK_WAYS];
+static uint8_t g_ink_ring[INK_BYTES];
+static uint32_t g_ink_at;
+
+static bool ink_kept(const InkEntry *e, uint32_t key) {
+  return e->key == key && g_ink_at - e->at <= INK_BYTES;
+}
+
+static const InkEntry *ink_of(uint32_t cp, uint8_t font_px, bool crt) {
+  static MpxCjkInk ink;
+  const uint32_t key = cp | (uint32_t)font_px << 20 | (crt ? 1u << 27 : 0u);
+  InkEntry *set = g_inks[(key * UINT32_C(2654435761) >> 16) % INK_SETS];
+  InkEntry *slot = &set[0];
+  for (size_t i = 0u; i < INK_WAYS; ++i) {
+    if (ink_kept(&set[i], key))
+      return &set[i];
+    /* The one drawn longest ago, or an empty one. */
+    if (set[i].key == 0u ||
+        (slot->key != 0u && g_ink_at - set[i].at > g_ink_at - slot->at))
+      slot = &set[i];
+  }
+  if (!mpx_cjk_draw(cp, font_px, crt, &ink))
+    return NULL;
+  const uint32_t bytes = (uint32_t)ink.stride * ink.height;
+  /* A picture is never in two pieces. */
+  if (g_ink_at % INK_BYTES + bytes > INK_BYTES)
+    g_ink_at += INK_BYTES - g_ink_at % INK_BYTES;
+  if (g_ink_at > UINT32_MAX - 2u * INK_BYTES) {
+    memset(g_inks, 0, sizeof(g_inks));
+    g_ink_at = 0u;
+  }
+  *slot = (InkEntry){key,        g_ink_at,      ink.width,    ink.height,
+                     ink.stride, ink.bearing_x, ink.bearing_y};
+  memcpy(&g_ink_ring[g_ink_at % INK_BYTES], ink.rows, bytes);
+  g_ink_at += bytes;
+  return slot;
+}
+
 static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
                            const MpxDrawList *list, const MpxDrawCmd *cmd,
                            int32_t vw, int32_t vh, FbRectI32 clip) {
@@ -753,6 +808,28 @@ static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
 
   while (p < end) {
     uint32_t cp = mpx_utf8_next(&p, end);
+    if (mpx_cjk_has(cp)) {
+      const InkEntry *ink = ink_of(cp, font_px, is_t4 != 0u);
+      const int32_t gx0 = (pen_x_q8 + 128) / 256, gy0 = baseline_y;
+      pen_x_q8 += 256 * mpx_cjk_advance(cp, font_px, is_t4 != 0u);
+      if (ink == NULL)
+        continue;
+      const uint8_t *rows = &g_ink_ring[ink->at % INK_BYTES];
+      for (int32_t gy = 0; gy < ink->height; ++gy) {
+        const int32_t py = gy0 + ink->bearing_y + gy;
+        for (int32_t gx = 0; gx < ink->width; ++gx) {
+          const int32_t px = gx0 + ink->bearing_x + gx;
+          if (py < vis.y0 || py >= vis.y1 || px < vis.x0 || px >= vis.x1)
+            continue;
+          const uint8_t ga =
+              mpx_cjk_alpha(rows, ink->stride, (size_t)gx, (size_t)gy);
+          blend_pixel(t, px, py, fg_r, fg_g, fg_b,
+                      (uint8_t)(((uint32_t)fg_a * ga + 127u) / 255u));
+        }
+      }
+      r->glyphs_rendered++;
+      continue;
+    }
     const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(cp)];
     if (g->width > 0u && g->height > 0u) {
       const uint8_t *gpix = atlas + g->offset;

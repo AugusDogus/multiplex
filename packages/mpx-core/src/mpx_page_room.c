@@ -166,7 +166,7 @@ void mpx_page_room_render(MpxUi *ui) {
     const MpxRoomSeat *person = &app->seats[i];
     if (seat_x + size > ui->safe.x + ui->safe.w)
       break;
-    char name[24];
+    char name[MPX_APP_NAME_MAX];
     first_name(person->display_name, name, sizeof(name));
     const bool here = person->participant.is_present;
     MpxRect r = {seat_x, ui->tile_y, size, size};

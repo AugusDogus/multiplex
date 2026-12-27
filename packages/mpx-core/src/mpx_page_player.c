@@ -284,7 +284,7 @@ static int16_t render_chip(MpxUi *ui) {
   const MpxApp *app = ui->app;
   const MpxPresence room = mpx_room_presence(app);
   const bool synced = room.present > 0u && room.waiting == 0u && app->sync_ok;
-  char text[64];
+  char text[96];
   if (!app->room_linked)
     mpx_copy_text(text, sizeof(text), "Reconnecting");
   else if (room.waiting == 1u && room.slow != NULL)
@@ -319,7 +319,7 @@ static void render_skip(MpxUi *ui, int16_t bottom, bool focused) {
   if (marker == NULL)
     return;
   const MpxCatalogItem *next = up_next(ui->app);
-  char label[96];
+  char label[MPX_APP_TITLE_MAX + 16];
   if (next != NULL)
     snprintf(label, sizeof(label), "Up Next: %s", next->title);
   else

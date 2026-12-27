@@ -111,7 +111,7 @@ void mpx_page_guide_tick(MpxApp *app, uint32_t pressed) {
     if (guide->channel_count == 0u)
       return;
     if (program != NULL && program->begins_s > now) {
-      char when[24], text[96];
+      char when[24], text[144];
       (void)mpx_format_time(program->begins_s, app->utc_offset_min, when,
                             sizeof(when));
       snprintf(text, sizeof(text), "%s starts at %s.", program->title, when);
@@ -169,7 +169,7 @@ static void cell_text(MpxUi *ui, MpxRect cell, int16_t now_x, int16_t gap,
       fits && note != NULL ? mpx_ui_width(ui, note, ui->font.caption) : 0;
   wide = wide > below ? wide : below;
   /* Letters stand well inside their line, and the line comes up to them. */
-  const int16_t slack = (int16_t)((line - ui->font.body) / 2);
+  const int16_t slack = (int16_t)(ui->sd ? 1 : (line - ui->font.body) / 2);
   now_line(ui, cell, now_x, gap,
            (MpxRect){r.x, (int16_t)(r.y + slack), wide < r.w ? wide : r.w,
                      (int16_t)(line + under - 2 * slack)});

@@ -26,6 +26,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_plex_items.c"
   "${MPX_CORE}/src/mpx_plex_live.c"
   "${MPX_CORE}/src/mpx_plex_account.c"
+  "${MPX_CORE}/src/mpx_cjk.c"
   "${MPX_CORE}/src/mpx_loader.c"
   "${MPX_CORE}/src/mpx_format.c"
   "${MPX_CORE}/src/mpx_app.c"
@@ -70,6 +71,13 @@ if(MPX_XBOX_ONE_X)
 endif()
 
 if(MSVC)
+  # MSVC cannot include a file as bytes, so it gets the letters as an array.
+  file(READ "${MPX_CORE}/src/mpx_cjk.c.bin" MPX_CJK_HEX HEX)
+  string(REGEX REPLACE "(................)" "\\1\n" MPX_CJK_HEX "${MPX_CJK_HEX}")
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," MPX_CJK_HEX "${MPX_CJK_HEX}")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mpx_cjk_bytes.h" "${MPX_CJK_HEX}")
+  target_compile_definitions(multiplex PRIVATE
+    MPX_CJK_ARRAY="${CMAKE_CURRENT_BINARY_DIR}/mpx_cjk_bytes.h")
   target_compile_options(multiplex PRIVATE /W4 /WX)
   target_link_libraries(multiplex PRIVATE d3d12 dxgi mfplat mfuuid)
 else()

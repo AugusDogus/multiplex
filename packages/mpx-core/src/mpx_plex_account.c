@@ -430,7 +430,7 @@ MpxStatus mpx_plex_find_watchlisted(MpxPlexClient *c,
                                     MpxCatalogItem *out) {
   if (!c || !entry || !out)
     return MPX_ERR_INVALID_ARG;
-  char query[3 * MPX_APP_TITLE_MAX], path[640];
+  char query[3 * MPX_APP_TITLE_MAX], path[1024];
   MpxStatus st = mpx_px_percent_encode(entry->title, query, sizeof(query));
   if (st != MPX_OK)
     return st;

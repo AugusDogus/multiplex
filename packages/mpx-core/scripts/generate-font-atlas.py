@@ -60,7 +60,7 @@ ICONS = [
 ICON_BASE = 0xE000
 
 # Letters no other glyph can stand in for.
-EXTRA_LETTERS = "\u0131ßÆæŒœÞþðÐĐđØøŁł"
+EXTRA_LETTERS = "\u0131ßÆæŒœÞþðÐĐđØøŁł\u2014"
 
 # Accented letters are drawn as their plain letter and then its accent, so a
 # hundred of them cost a handful of small bitmaps and their metrics.
@@ -849,7 +849,7 @@ def main() -> int:
             glyphs.append((shared[key], w, h, bx, by, adv))
         face_bytes = len(alpha_blob) - face_start
         face_records.append(
-            {**metrics, "name": name, "px_size": px_size, "deflicker": deflicker, "glyphs": glyphs}
+            {**metrics, "name": name, "px_size": px_size, "deflicker": deflicker, "glyphs": glyphs, "end": len(alpha_blob)}
         )
         print(f"  Rasterized {name:14s}: {face_bytes:6d} B ({face_bytes / 1024.0:5.1f} KiB)")
 
@@ -870,6 +870,8 @@ def main() -> int:
     lines.append("#ifndef MPX_FONT_ATLAS_H")
     lines.append("#define MPX_FONT_ATLAS_H")
     lines.append("")
+    lines.append('#include "mpx_cjk.h"')
+    lines.append("")
     lines.append("#include <stddef.h>")
     lines.append("#include <stdint.h>")
     lines.append("")
@@ -877,10 +879,23 @@ def main() -> int:
     lines.append('extern "C" {')
     lines.append("#endif")
     lines.append("")
+    crt = [fr for fr in face_records if fr["deflicker"]]
+    assert face_records[: len(crt)] == crt
+    crt_bytes = crt[-1]["end"]
+    lines.append("/* These only ever drive a CRT, and leave out the sizes for other screens. */")
+    lines.append("#if defined(__DREAMCAST__) || defined(__GAMECUBE__) || defined(__WII__)")
+    lines.append("#define MPX_FONT_CRT_ONLY 1")
+    lines.append("#endif")
+    lines.append("")
     lines.append("enum {")
+    lines.append("#ifdef MPX_FONT_CRT_ONLY")
+    lines.append(f"  MPX_FONT_FACE_COUNT = {len(crt)},")
+    lines.append(f"  MPX_FONT_ATLAS_BYTES = {crt_bytes},")
+    lines.append("#else")
     lines.append(f"  MPX_FONT_FACE_COUNT = {len(face_records)},")
-    lines.append(f"  MPX_FONT_GLYPH_COUNT = {GLYPH_COUNT},")
-    lines.append(f"  MPX_FONT_ATLAS_BYTES = {len(alpha_blob)}")
+    lines.append(f"  MPX_FONT_ATLAS_BYTES = {len(alpha_blob)},")
+    lines.append("#endif")
+    lines.append(f"  MPX_FONT_GLYPH_COUNT = {GLYPH_COUNT}")
     lines.append("};")
     lines.append("")
     lines.append("typedef struct MpxFontGlyph {")
@@ -906,8 +921,9 @@ def main() -> int:
     lines.append("size_t mpx_font_atlas_slot(uint32_t codepoint);")
     lines.append("")
     lines.append("/* What to draw for one character of a text: a letter, a letter and its accent,")
-    lines.append(" * or a few letters for one of another alphabet. Nothing for an emoji, and a box")
-    lines.append(" * for a script the font does not have. Returns how many. */")
+    lines.append(" * or a few letters for one of another alphabet. A Chinese, Japanese or Korean")
+    lines.append(" * one is itself, and drawn by mpx_cjk.h. Nothing for an emoji, and a box for a")
+    lines.append(" * script the fonts do not have. Returns how many. */")
     lines.append("enum { MPX_FONT_SPELLING_MAX = 4 };")
     lines.append("size_t mpx_font_spell(uint32_t codepoint, uint32_t out[MPX_FONT_SPELLING_MAX]);")
     lines.append("")
@@ -931,28 +947,38 @@ def main() -> int:
 
     # Emit glyph tables per face
     for fr in face_records:
+        if fr is face_records[len(crt)]:
+            lines.append("#ifndef MPX_FONT_CRT_ONLY")
         lines.append(f"static const MpxFontGlyph mpx_glyphs_{fr['name']}[MPX_FONT_GLYPH_COUNT] = {{")
         for off, w, h, bx, by, adv in fr["glyphs"]:
             lines.append(f"  {{{off}u, {w}u, {h}u, {bx}, {by}, {adv}u}},")
         lines.append("};")
         lines.append("")
 
+    lines.append("#endif")
+    lines.append("")
     lines.append("static const MpxFontFace mpx_font_faces[MPX_FONT_FACE_COUNT] = {")
     for fr in face_records:
+        if fr is face_records[len(crt)]:
+            lines.append("#ifndef MPX_FONT_CRT_ONLY")
         lines.append(
             f"  {{{fr['px_size']}u, {fr['ascent']}u, {fr['descent']}u, "
             f"{fr['cap_height']}u, {fr['line_height']}u, "
             f"{1 if fr['deflicker'] else 0}u, mpx_glyphs_{fr['name']}}},"
         )
+    lines.append("#endif")
     lines.append("};")
     lines.append("")
 
     lines.append("static const uint8_t mpx_font_alpha_pixels[MPX_FONT_ATLAS_BYTES] = {")
     chunk_size = 16
-    for i in range(0, len(alpha_blob), chunk_size):
-        chunk = alpha_blob[i : i + chunk_size]
-        hex_vals = ",".join(f"0x{b:02X}u" for b in chunk)
-        lines.append(f"  {hex_vals},")
+    for first, last in ((0, crt_bytes), (crt_bytes, len(alpha_blob))):
+        if first:
+            lines.append("#ifndef MPX_FONT_CRT_ONLY")
+        for i in range(first, last, chunk_size):
+            hex_vals = ",".join(f"0x{b:02X}u" for b in alpha_blob[i : min(last, i + chunk_size)])
+            lines.append(f"  {hex_vals},")
+    lines.append("#endif")
     lines.append("};")
     lines.append("")
 
@@ -1038,7 +1064,11 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
   out[0] = cp;
   if ((cp >= 32u && cp <= 126u) || cp == 0xB7u || cp == 0x25B6u ||
       cp == 0x2318u || cp == 0x2026u || cp == 0x2022u || cp == 0x203Au ||
-      (cp >= 0xE000u && cp < 0xE200u)) {
+      cp == 0x2014u || (cp >= 0xE000u && cp < 0xE200u) || mpx_cjk_has(cp)) {
+    return 1u;
+  }
+  if (cp == 0x2015u || cp == 0x2500u) { /* Other codes for the same dash. */
+    out[0] = 0x2014u;
     return 1u;
   }
   if (cp >= 0xC0u && cp < 0x180u) {
@@ -1084,6 +1114,7 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
   case 0x2009u:
   case 0x202Fu:
   case 0x3000u:
+  case 0x3164u:
     out[0] = ' ';
     return 1u;
   case 0x2018u:
@@ -1102,7 +1133,6 @@ size_t mpx_font_spell(uint32_t cp, uint32_t out[MPX_FONT_SPELLING_MAX]) {
   case 0x2011u:
   case 0x2012u:
   case 0x2013u:
-  case 0x2014u:
   case 0x2212u:
     out[0] = '-';
     return 1u;
@@ -1156,6 +1186,9 @@ const MpxFontFace *mpx_font_atlas_select(uint8_t requested_px,
   int nearest = 256;
   for (size_t i = 0; i < MPX_FONT_FACE_COUNT; ++i) {
     const MpxFontFace *face = &mpx_font_faces[i];
+#ifdef MPX_FONT_CRT_ONLY
+    is_tier4 = 1u;
+#endif
     if (face->deflicker_480i != (is_tier4 != 0u)) {
       continue;
     }
@@ -1195,8 +1228,12 @@ int32_t mpx_font_measure_text_px(const char *text, size_t len,
   int32_t total_q8 = 0;
   while (p < end) {
     uint32_t spelled[MPX_FONT_SPELLING_MAX];
-    size_t n = mpx_font_spell(mpx_utf8_next(&p, end), spelled);
+    size_t n = mpx_font_spell(mpx_cjk_next(&p, end), spelled);
     for (size_t i = 0u; i < n; ++i) {
+      if (mpx_cjk_has(spelled[i])) {
+        total_q8 += 256 * mpx_cjk_advance(spelled[i], requested_px, is_tier4 != 0u);
+        continue;
+      }
       const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(spelled[i])];
       total_q8 += (int32_t)g->advance_px * (int32_t)scale_q8;
     }

@@ -15,7 +15,7 @@ build() {
     -I. -I"$core/include" "$@" -lm -o "$tmp/$out"
 }
 build platform tests/test_platform.c dreamcast_vmu.c dreamcast_pvr.c \
-  "$core/src/mpx_console_io.c" "$core/src/mpx_drawlist.c" \
+  "$core/src/mpx_console_io.c" "$core/src/mpx_drawlist.c" "$core/src/mpx_cjk.c" \
   "$core/src/mpx_fb_render.c"
 "$tmp/platform"
 # shellcheck disable=SC2046

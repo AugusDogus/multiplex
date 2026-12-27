@@ -22,7 +22,7 @@ enum {
   MPX_DC_FB_WIDTH = 640,
   MPX_DC_FB_HEIGHT = 480,
   MPX_DC_MAX_QUADS = 6144,
-  MPX_DC_MAX_RADIUS = 40,
+  MPX_DC_MAX_RADIUS = 60, /* A face in the cast row, with its outline. */
   /* 8-bit alpha sheet: glyphs, the shadow falloff and one opaque texel. */
   MPX_DC_SHEET_W = 512,
   MPX_DC_SHEET_H = 512,
@@ -35,7 +35,11 @@ enum {
   /* mpx_fb_render.c placeholder palettes: 8 posters, then 8 backdrops. */
   MPX_DC_FALLBACK_SLOTS = 16,
   MPX_DC_TEX_VIDEO = MPX_DC_TEX_FALLBACK + MPX_DC_FALLBACK_SLOTS,
-  MPX_DC_TEX_COUNT = MPX_DC_TEX_VIDEO + 1,
+  /* 16 by 16 cells of 4-bit alpha, for the letters of mpx_cjk.h on screen. */
+  MPX_DC_TEX_CJK = MPX_DC_TEX_VIDEO + 1,
+  MPX_DC_CJK_DIM = 512,
+  MPX_DC_CJK_CELL_BYTES = MPX_CJK_CELL * MPX_CJK_CELL / 2,
+  MPX_DC_TEX_COUNT = MPX_DC_TEX_CJK + 1,
   MPX_DC_TEX_DIM_MAX = 256,
   /* The decoded picture sits in the top-left corner of this texture. */
   MPX_DC_VIDEO_TEX_W = 512,
@@ -61,7 +65,14 @@ typedef struct MpxDcGlyphPos {
   uint16_t x, y;
 } MpxDcGlyphPos;
 
+/* Puts the twiddled texels of one cell in the texture, at cell times
+ * MPX_DC_CJK_CELL_BYTES: a cell is one piece of a twiddled texture. */
+typedef void (*MpxDcStoreCell)(void *ctx, uint32_t cell, const uint8_t *texels);
+
 typedef struct MpxDcQuadList {
+  MpxCjkSheet cjk;
+  MpxDcStoreCell store_cell; /* NULL draws boxes. */
+  void *store_ctx;
   MpxDcTexture textures[MPX_DC_TEX_COUNT];
   const MpxFontFace *faces[MPX_DC_SHEET_FACES];
   MpxDcGlyphPos glyphs[MPX_DC_SHEET_FACES][MPX_FONT_GLYPH_COUNT];
@@ -75,6 +86,10 @@ typedef struct MpxDcQuadList {
 /* Resets the translator and paints the alpha sheet. */
 MpxStatus mpx_dc_quads_init(MpxDcQuadList *q,
                             uint8_t sheet[MPX_DC_SHEET_W * MPX_DC_SHEET_H]);
+
+/* A cell's place in the texture, and where a pixel of it is among its texels, in
+ * the order the PVR keeps them. */
+uint32_t mpx_dc_twiddle(uint32_t x, uint32_t y);
 
 /* Smallest valid PVR texture dimension (8..256) holding size, or 0. */
 uint16_t mpx_dc_texture_dim(uint16_t size);

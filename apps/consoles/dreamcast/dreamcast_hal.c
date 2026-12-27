@@ -102,6 +102,14 @@ static void dc_free_vram(uint8_t slot) {
   }
 }
 
+static void dc_store_cell(void *ctx, uint32_t cell, const uint8_t *texels) {
+  (void)ctx;
+  pvr_txr_load(texels,
+               (uint8_t *)g_dc_vram[MPX_DC_TEX_CJK] +
+                   cell * MPX_DC_CJK_CELL_BYTES,
+               MPX_DC_CJK_CELL_BYTES);
+}
+
 static bool dc_pvr_start(MpxDreamcastContext *ctx) {
   const pvr_init_params_t params = {
       .opb_sizes = {PVR_BINSIZE_0, PVR_BINSIZE_0, PVR_BINSIZE_32,
@@ -120,6 +128,9 @@ static bool dc_pvr_start(MpxDreamcastContext *ctx) {
   for (uint32_t i = 0u; i < 256u; ++i) {
     pvr_set_pal_entry(i, (i << 24) | UINT32_C(0x00FFFFFF));
   }
+  for (uint32_t i = 0u; i < 16u; ++i) {
+    pvr_set_pal_entry(256u + i, (i * 17u << 24) | UINT32_C(0x00FFFFFF));
+  }
   g_dc_vram[MPX_DC_TEX_SHEET] = pvr_mem_malloc(sizeof(g_dc_staging.sheet));
   if (g_dc_vram[MPX_DC_TEX_SHEET] == NULL) {
     pvr_shutdown();
@@ -130,6 +141,16 @@ static bool dc_pvr_start(MpxDreamcastContext *ctx) {
   dc_compile_header(MPX_DC_TEX_SHEET,
                     PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(0),
                     PVR_FILTER_NONE, &ctx->quads.textures[MPX_DC_TEX_SHEET]);
+  /* Without room for it, Chinese, Japanese and Korean letters are boxes. */
+  g_dc_vram[MPX_DC_TEX_CJK] =
+      pvr_mem_malloc(MPX_CJK_CELLS * MPX_DC_CJK_CELL_BYTES);
+  if (g_dc_vram[MPX_DC_TEX_CJK] != NULL) {
+    dc_compile_header(MPX_DC_TEX_CJK,
+                      PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(16) |
+                          PVR_TXRFMT_TWIDDLED,
+                      PVR_FILTER_NONE, &ctx->quads.textures[MPX_DC_TEX_CJK]);
+    ctx->quads.store_cell = dc_store_cell;
+  }
   for (size_t i = 0u; i < 2u; ++i) {
     g_dc_video.vram[i] =
         pvr_mem_malloc((size_t)MPX_DC_VIDEO_TEX_W * MPX_DC_VIDEO_TEX_H * 2u);
@@ -420,6 +441,7 @@ static MpxStatus dc_begin_frame(void *vctx, MpxRect *out_vp) {
   }
   ctx->quads.quad_count = 0u;
   ctx->quads.video_planes = 0u;
+  mpx_cjk_sheet_next(&ctx->quads.cjk);
   *out_vp = (MpxRect){0, 0, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT};
   return MPX_OK;
 }

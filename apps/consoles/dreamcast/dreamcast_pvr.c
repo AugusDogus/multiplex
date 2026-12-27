@@ -161,6 +161,12 @@ MpxStatus mpx_dc_quads_init(MpxDcQuadList *q,
   }
   q->textures[MPX_DC_TEX_SHEET] = (MpxDcTexture){
       true, 0u, MPX_DC_SHEET_W, MPX_DC_SHEET_H, MPX_DC_SHEET_W, MPX_DC_SHEET_H};
+  q->textures[MPX_DC_TEX_CJK] = (MpxDcTexture){
+      true, 0u, MPX_DC_CJK_DIM, MPX_DC_CJK_DIM, MPX_DC_CJK_DIM, MPX_DC_CJK_DIM};
+  /* The last frame may still be drawing while this one is put together. */
+  q->cjk.safe = 1u;
+  /* A new page fills in over a few frames, and none of them is late. */
+  q->cjk.most = 8u;
   return MPX_OK;
 }
 
@@ -469,6 +475,46 @@ static DcPaint dc_image(const MpxDcQuadList *q, const MpxDrawCmd *cmd) {
   return p;
 }
 
+uint32_t mpx_dc_twiddle(uint32_t x, uint32_t y) {
+  uint32_t out = 0u;
+  for (unsigned i = 0u; i < 10u; ++i) {
+    out |= (y >> i & 1u) << (2u * i) | (x >> i & 1u) << (2u * i + 1u);
+  }
+  return out;
+}
+
+/* The cell of a letter, its texels in place. NULL leaves it to the box. */
+static const MpxCjkCell *dc_cjk_cell(MpxDcQuadList *q, uint32_t cp, uint8_t px,
+                                     uint32_t *x, uint32_t *y) {
+  enum { ACROSS = MPX_DC_CJK_DIM / MPX_CJK_CELL };
+  const MpxCjkInk *ink;
+  if (q->store_cell == NULL) {
+    return NULL;
+  }
+  const MpxCjkCell *cell = mpx_cjk_cell(&q->cjk, cp, px, &ink);
+  if (cell == NULL || cell->key == 0u) {
+    return cell; /* No room, or a later frame. */
+  }
+  const uint32_t index = (uint32_t)(cell - q->cjk.cells);
+  *x = index % ACROSS * MPX_CJK_CELL;
+  *y = index / ACROSS * MPX_CJK_CELL;
+  if (ink != NULL) {
+    static _Alignas(32) uint8_t texels[MPX_DC_CJK_CELL_BYTES];
+    memset(texels, 0, sizeof(texels));
+    for (uint32_t row = 0u; row < ink->height; ++row) {
+      for (uint32_t col = 0u; col < ink->width; ++col) {
+        const uint32_t at = mpx_dc_twiddle(col, row);
+        const uint8_t four =
+            (uint8_t)(mpx_cjk_alpha(ink->rows, ink->stride, col, row) / 17u);
+        texels[at / 2u] |= (uint8_t)((at & 1u) != 0u ? four << 4 : four);
+      }
+    }
+    q->store_cell(q->store_ctx, mpx_dc_twiddle(index % ACROSS, index / ACROSS),
+                  texels);
+  }
+  return cell;
+}
+
 /* Tier 4 faces are always drawn 1:1, so glyph texels land on pixels. */
 static void dc_emit_glyphs(MpxDcQuadList *q, const MpxDrawList *list,
                            const MpxDrawCmd *cmd, DcBox clip) {
@@ -506,10 +552,36 @@ static void dc_emit_glyphs(MpxDcQuadList *q, const MpxDrawList *list,
   const char *end = text + len;
   DcPaint paint = dc_solid(cmd->color);
   while (p < end && pen < vis.x1) {
-    size_t slot = mpx_font_atlas_slot(mpx_utf8_next(&p, end));
+    const uint32_t cp = mpx_utf8_next(&p, end);
+    size_t slot = mpx_font_atlas_slot(cp);
     const MpxFontGlyph *g = &face->glyphs[slot];
     MpxDcGlyphPos at = q->glyphs[f][slot];
     DcBox glyph;
+    if (mpx_cjk_has(cp)) {
+      const int32_t start = pen;
+      uint32_t x = 0u, y = 0u;
+      const MpxCjkCell *cell = dc_cjk_cell(q, cp, px, &x, &y);
+      pen += mpx_cjk_advance(cp, px, true);
+      if (cell != NULL) {
+        glyph.x0 = start + cell->bearing_x;
+        glyph.y0 = baseline + cell->bearing_y;
+        glyph.x1 = glyph.x0 + cell->width;
+        glyph.y1 = glyph.y0 + cell->height;
+        if (dc_empty(glyph)) {
+          continue;
+        }
+        DcPaint letter = dc_solid(cmd->color);
+        letter.texture = MPX_DC_TEX_CJK;
+        letter.u0 = (float)x / MPX_DC_CJK_DIM;
+        letter.v0 = (float)y / MPX_DC_CJK_DIM;
+        letter.u1 = (float)(x + cell->width) / MPX_DC_CJK_DIM;
+        letter.v1 = (float)(y + cell->height) / MPX_DC_CJK_DIM;
+        dc_emit(q, &letter, glyph, glyph, 255u, vis);
+        continue;
+      }
+      /* The box, in the room the letter has. */
+      pen -= g->advance_px;
+    }
     glyph.x0 = pen + g->bearing_x;
     glyph.y0 = baseline + g->bearing_y;
     glyph.x1 = glyph.x0 + g->width;

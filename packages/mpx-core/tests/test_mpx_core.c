@@ -1104,6 +1104,196 @@ static void run_hls_tests(void) {
   printf("  [PASS] mpx_hls (512B URIs + start.m3u8-only waitForSegments + 120-seg VOD + live)\n");
 }
 
+/* ---- Chinese, Japanese and Korean ----------------------------------------- */
+
+static uint32_t only(const char *text) {
+  return mpx_cjk_next(&text, text + strlen(text));
+}
+
+static void run_cjk_tests(void) {
+  static MpxCjkInk ink, again;
+  /* What is promised: all of GBK's ideographs, all of modern Hangul, and kana.
+   * JIS X 0208, GB 2312, Big5 and KS X 1001 lie within. */
+  size_t letters = 0u;
+  static const uint32_t promised[][2] = {
+      {0x4E00, 0x9FA5}, {0xAC00, 0xD7A3}, {0x3041, 0x3096}, {0x30A1, 0x30FE},
+      {0x3001, 0x3003}, {0x3005, 0x3017}, {0xFF01, 0xFF5E}, {0xFF61, 0xFF9F},
+      {0x3105, 0x3129}, {0x3131, 0x3163}, {0x2160, 0x2169}, {0x2460, 0x2473}};
+  for (size_t i = 0u; i < sizeof(promised) / sizeof(promised[0]); ++i)
+    for (uint32_t cp = promised[i][0]; cp <= promised[i][1]; ++cp, ++letters)
+      EXPECT(mpx_cjk_has(cp), "U+%04" PRIX32 " can be drawn", cp);
+  /* Names use a few from beyond them. */
+  EXPECT(mpx_cjk_has(only("\u9ad9")) && mpx_cjk_has(only("\ufa11")) &&
+             mpx_cjk_has(only("\u5586")) && mpx_cjk_has(only("\u5803")),
+         "the characters of common names");
+  EXPECT(!mpx_cjk_has(0x25B6u) && !mpx_cjk_has('A') && !mpx_cjk_has(0x20BB7u) &&
+             !mpx_cjk_has(0x0E01u) && !mpx_cjk_has(0xFFFFFFFFu),
+         "and nothing that is Inter's or that nobody has");
+
+  /* Each has ink, inside its line and its place, at every size of text. The
+   * CRT's fit the cells of a GPU sheet. */
+  static const struct {
+    uint8_t px;
+    bool crt;
+  } sizes[] = {{20, true}, {29, true}, {20, false}, {23, false}, {26, false},
+               {28, false}, {39, false}, {43, false}, {65, false}};
+  for (size_t s = 0u; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
+    const int px = sizes[s].px;
+    int tall = 0, broad = 0, above = 0, below = 0;
+    for (uint32_t cp = 0x3041u; cp <= 0xD7A3u; cp += cp < 0x4E00u ? 1u : 11u) {
+      if (!mpx_cjk_has(cp))
+        continue;
+      EXPECT(mpx_cjk_draw(cp, sizes[s].px, sizes[s].crt, &ink) &&
+                 ink.width > 0u,
+             "U+%04" PRIX32 " has ink at %d px", cp, px);
+      tall = ink.height > tall ? ink.height : tall;
+      broad = ink.width > broad ? ink.width : broad;
+      above = -ink.bearing_y > above ? -ink.bearing_y : above;
+      below = ink.bearing_y + ink.height > below ? ink.bearing_y + ink.height
+                                                 : below;
+    }
+    EXPECT(!sizes[s].crt || (tall <= MPX_CJK_CELL && broad <= MPX_CJK_CELL),
+           "%d px letters fit a cell: %dx%d", px, broad, tall);
+    EXPECT(above <= px + 1 && below * 4 <= px + 4,
+           "%d px letters stay in their line: %d up, %d down", px, above, below);
+  }
+
+  /* One character, as each country writes it. */
+  const uint32_t bone = only("\u9aa8");
+  EXPECT(mpx_cjk_in(bone, MPX_CJK_FORM_CHINA) == bone + MPX_CJK_CHINA &&
+             mpx_cjk_in(bone, MPX_CJK_FORM_JAPAN) == bone &&
+             mpx_cjk_in(only("\u4e00"), MPX_CJK_FORM_CHINA) == only("\u4e00"),
+         "a second shape only where there is one");
+  EXPECT(mpx_cjk_draw(bone, 28u, false, &ink) &&
+             mpx_cjk_draw(bone + MPX_CJK_CHINA, 28u, false, &again) &&
+             memcmp(&ink, &again, sizeof(ink)) != 0,
+         "and it is another shape");
+  static const struct {
+    const char *text;
+    MpxCjkForm otherwise, form;
+  } texts[] = {
+      {"\u9b3c\u6ec5\u306e\u5203", MPX_CJK_FORM_CHINA, MPX_CJK_FORM_JAPAN},
+      {"\u5367\u864e\u85cf\u9f99", MPX_CJK_FORM_JAPAN, MPX_CJK_FORM_CHINA},
+      {"\u6211\u5011\u8207\u60e1\u7684\u8ddd\u96e2", MPX_CJK_FORM_CHINA,
+       MPX_CJK_FORM_TAIWAN},
+      {"\u6771\u4eac", MPX_CJK_FORM_TAIWAN, MPX_CJK_FORM_TAIWAN},
+      {"Inception", MPX_CJK_FORM_CHINA, MPX_CJK_FORM_CHINA}};
+  for (size_t i = 0u; i < sizeof(texts) / sizeof(texts[0]); ++i)
+    EXPECT(mpx_cjk_form_of(texts[i].text, strlen(texts[i].text),
+                           texts[i].otherwise) == texts[i].form,
+           "'%s' is written the way of %d", texts[i].text, (int)texts[i].form);
+
+  /* File names from a Mac take letters apart. */
+  EXPECT(only("\u304b\u3099") == 0x304Cu && only("\u30cf\u309a") == 0x30D1u &&
+             only("\u30a6\u3099") == 0x30F4u && only("\u3064\u3099") == 0x3065u &&
+             only("\u3042\u3099") == 0x3042u && only("\u30f3\u3099") == 0x30F3u,
+         "kana and their marks");
+  EXPECT(only("\u1100\u1175") == 0xAE30u &&
+             only("\u110e\u116e\u11bc") == 0xCDA9u && only("\u1100x") == 0x1100u,
+         "the letters of a syllable");
+
+  /* A sheet with far fewer cells than there are letters. In every frame, what
+   * a cell showed in this one and the last is still in it at the end. */
+  static MpxCjkSheet sheet;
+  static MpxCjkInk held[MPX_CJK_CELLS];
+  static uint32_t shown[3][400], cell_of[3][400];
+  memset(&sheet, 0, sizeof(sheet));
+  sheet.safe = 1u;
+  size_t refused = 0u, right = 0u;
+  for (uint32_t f = 0u; f < 60u; ++f) {
+    mpx_cjk_sheet_next(&sheet);
+    const uint32_t count = f % 5u == 4u ? 400u : 90u;
+    for (uint32_t i = 0u; i < 400u; ++i) {
+      shown[f % 2u][i] = 0u;
+      if (i >= count)
+        continue;
+      const uint32_t cp = 0x4E00u + (f / 3u * 53u + i * 7u) % 20000u;
+      const MpxCjkInk *fresh;
+      const MpxCjkCell *cell = mpx_cjk_cell(&sheet, cp, 20u, &fresh);
+      if (cell == NULL) {
+        ++refused;
+        continue;
+      }
+      const size_t at = (size_t)(cell - sheet.cells);
+      if (fresh != NULL)
+        held[at] = *fresh;
+      shown[f % 2u][i] = cp;
+      cell_of[f % 2u][i] = (uint32_t)at;
+    }
+    for (uint32_t old = 0u; old < 2u; ++old)
+      for (uint32_t i = 0u; i < 400u; ++i)
+        if (shown[old][i] != 0u) {
+          (void)mpx_cjk_draw(shown[old][i], 20u, true, &ink);
+          const MpxCjkInk *was = &held[cell_of[old][i]];
+          const bool same = was->width == ink.width &&
+                            was->height == ink.height &&
+                            !memcmp(was->rows, ink.rows,
+                                    (size_t)ink.stride * ink.height);
+          right += same;
+          EXPECT(same, "frame %" PRIu32 " still shows U+%04" PRIX32, f,
+                 shown[old][i]);
+        }
+  }
+  EXPECT(refused > 0u && right > 5000u,
+         "letters over the limit are turned away (%zu), never mixed up", refused);
+
+  /* The software renderer's own cache: a page of more letters than it holds,
+   * drawn twice, and once more by a cache that has seen another page between.
+   * Titles take the most room, so their letters are overwritten soonest. */
+  enum { ROWS = 22, COLS = 46, LINE = 46, PX = 39 };
+  static MpxDrawList list;
+  static MpxFbRenderer renderer;
+  static uint32_t frame[3][1920 * 1080];
+  mpx_fb_renderer_init(&renderer, NULL, 0u);
+  for (size_t pass = 0u; pass < 3u; ++pass) {
+    for (size_t page = pass == 2u ? 0u : 1u; page < 2u; ++page) {
+      EXPECT(mpx_drawlist_reset(&list, MPX_TIER_2) == MPX_OK, "reset");
+      uint32_t cp = page == 0u ? 0x4E00u : 0xAC00u;
+      for (int row = 0; row < ROWS; ++row) {
+        char text[COLS * 3 + 1];
+        size_t n = 0u;
+        for (int col = 0; col < COLS; ++col, cp += 3u) {
+          text[n++] = (char)(0xE0u | cp >> 12);
+          text[n++] = (char)(0x80u | (cp >> 6 & 63u));
+          text[n++] = (char)(0x80u | (cp & 63u));
+        }
+        text[n] = '\0';
+        EXPECT(mpx_draw_glyph_run(&list,
+                                  (MpxRect){48, (int16_t)(30 + row * LINE), 1824, LINE},
+                                  text, UINT32_C(0xFFFFFFFF), PX,
+                                  MPX_ALIGN_LEFT, 0u) == MPX_OK,
+               "row %d", row);
+      }
+      MpxFbTarget target = {frame[pass], 1920, 1080, 1920,
+                            MPX_FB_PIX_RGBA8888, false};
+      EXPECT(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
+             "render");
+    }
+  }
+  EXPECT(!memcmp(frame[0], frame[1], sizeof(frame[0])) &&
+             !memcmp(frame[0], frame[2], sizeof(frame[0])),
+         "a thousand large letters are the same whatever was drawn before");
+  const uint32_t one = 0xAC00u + 3u * (COLS * 20u + 11u);
+  (void)mpx_cjk_draw(one, PX, false, &ink);
+  size_t off = 0u;
+  const int32_t x0 = 48 + 11 * mpx_cjk_advance(one, PX, false) + ink.bearing_x;
+  const int32_t baseline =
+      30 + 20 * LINE +
+      (LINE + mpx_font_atlas_select(PX, 0u, NULL)->cap_height) / 2;
+  const uint32_t under = mpx_multiplex_palette().bg_canvas >> 24;
+  for (size_t y = 0u; y < ink.height; ++y)
+    for (size_t x = 0u; x < ink.width; ++x) {
+      const uint32_t a = mpx_cjk_alpha(ink.rows, ink.stride, x, y);
+      const uint32_t want = (255u * a + under * (255u - a) + 127u) / 255u;
+      off += frame[0][(size_t)(baseline + ink.bearing_y + (int32_t)y) * 1920u +
+                      (size_t)x0 + x] >> 24 != want;
+    }
+  EXPECT(off == 0u, "and are the letters asked for (%zu px off)", off);
+  printf("  [PASS] mpx_cjk (%zu promised letters, 9 sizes, 3 regions, caches "
+         "past their limit)\n",
+         letters);
+}
+
 static void run_atlas_tests(void) {
   {
     /* An emoji is one character the font does not have, not four. */
@@ -2166,6 +2356,7 @@ int main(int argc, char **argv) {
   run_http_and_extractors_tests();
   run_hls_tests();
   run_atlas_tests();
+  run_cjk_tests();
   run_live_parity_tests();
   run_roster_tests();
   run_jpeg_tests();

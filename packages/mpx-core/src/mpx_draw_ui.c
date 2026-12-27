@@ -17,9 +17,22 @@ int16_t mpx_ui_px(const MpxUi *ui, int32_t reference) {
 
 int16_t mpx_ui_line(uint8_t font_px) { return even(font_px * 5 / 4 + 1); }
 
+/* Whose shapes characters get when a title does not tell: the open library's,
+ * or on pages of several, those of the first one kept in Chinese. */
+static MpxCjkForm language_of(const MpxApp *app) {
+  if ((app->screen == MPX_SCREEN_LIBRARY || app->screen == MPX_SCREEN_LIST) &&
+      app->library < app->library_count)
+    return app->libraries[app->library].form;
+  for (size_t i = 0u; i < app->library_count; ++i)
+    if (app->libraries[i].form != MPX_CJK_FORM_JAPAN)
+      return app->libraries[i].form;
+  return MPX_CJK_FORM_JAPAN;
+}
+
 MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
   MpxUi ui = {.app = app, .list = list};
   ui.status = mpx_drawlist_reset(list, app->tier);
+  list->cjk_form = language_of(app);
   const MpxLayoutMetrics *m = &list->layout;
   ui.vp = m->viewport;
   ui.safe = m->safe_rect;
@@ -181,32 +194,50 @@ void mpx_ui_text(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
                                            align, ui->layer));
 }
 
+/* How much of a text goes on one line: up to a space, or between two characters
+ * where their script allows it. */
+static size_t line_end(const MpxUi *ui, const char *text, size_t len, int16_t w,
+                       uint8_t font_px) {
+  const char *p = text, *end = text + len;
+  size_t fits = 0u, whole = 0u;
+  int32_t wide = 2;
+  uint32_t before = ' ';
+  bool letters = false;
+  while (p < end) {
+    const char *from = p;
+    const uint32_t cp = mpx_cjk_next(&p, end);
+    if (cp == ' ' || cp == '\n' || mpx_cjk_breaks(before, cp))
+      whole = (size_t)(from - text);
+    wide += mpx_font_measure_text_px(from, (size_t)(p - from), font_px, ui->sd);
+    if (wide > w && whole > 0u)
+      return whole;
+    if (wide > w && letters)
+      return fits; /* Korean without a space; a Latin word is ellipsized. */
+    letters = mpx_cjk_has(cp);
+    fits = (size_t)(p - text);
+    if (wide > w)
+      return fits + strcspn(p, " \n");
+    before = cp == '\n' ? ' ' : cp;
+  }
+  return len;
+}
+
 int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
                          uint8_t font_px, int lines) {
   const int16_t h = mpx_ui_line(font_px);
   int16_t y = r.y;
   while (text != NULL && *text != '\0' && lines-- > 0) {
     char line[MPX_TEXT_LINE_MAX];
-    size_t end = 0u, n = 0u;
-    if (lines == 0) {
-      mpx_copy_text(line, sizeof(line), text);
-    } else {
-      /* Take words while they fit; a single long word is ellipsized. */
-      while (text[n] != '\0') {
-        size_t word = n + strspn(text + n, " \n");
-        word += strcspn(text + word, " \n");
-        if (word >= sizeof(line))
-          break;
-        memcpy(line, text, word);
-        line[word] = '\0';
-        if (end > 0u && mpx_ui_width(ui, line, font_px) > r.w)
-          break;
-        end = n = word;
-      }
-      line[end] = '\0';
-      text += end;
-      text += strspn(text, " \n");
-    }
+    size_t take = strlen(text);
+    if (lines > 0)
+      take = line_end(ui, text, take, r.w, font_px);
+    if (take >= sizeof(line))
+      take = sizeof(line) - 1u;
+    memcpy(line, text, take);
+    line[take] = '\0';
+    mpx_copy_text(line, sizeof(line), line);
+    text += take;
+    text += strspn(text, " \n");
     mpx_ui_text(ui, (MpxRect){r.x, y, r.w, h}, line, color, font_px,
                 MPX_ALIGN_LEFT);
     y = (int16_t)(y + h);
@@ -880,21 +911,33 @@ void mpx_ui_message(MpxUi *ui) {
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, lines);
 }
 
-/* The first letter of a name without its accent, or none for other scripts. */
-static char initial_of(const char *name) {
+/* The first letter of a name, without its accent. Empty when there is none. */
+static void initial_of(const char *name, char out[8]) {
   uint32_t spelled[MPX_FONT_SPELLING_MAX];
-  if (name == NULL || name[0] == '\0' ||
-      mpx_font_spell(mpx_utf8_next(&name, name + strlen(name)), spelled) == 0u)
-    return '\0';
+  out[0] = '\0';
+  if (name == NULL || name[0] == '\0')
+    return;
+  const char *p = name;
+  const uint32_t cp = mpx_cjk_next(&p, name + strlen(name));
+  if (mpx_cjk_has(cp) && (size_t)(p - name) < 8u) {
+    memcpy(out, name, (size_t)(p - name));
+    out[p - name] = '\0';
+    return;
+  }
+  if (mpx_font_spell(cp, spelled) == 0u)
+    return;
   const uint32_t c = spelled[0];
   if (c >= 'a' && c <= 'z')
-    return (char)(c - 'a' + 'A');
-  return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? (char)c : '\0';
+    out[0] = (char)(c - 'a' + 'A');
+  else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+    out[0] = (char)c;
+  out[1] = '\0';
 }
 
 void mpx_ui_avatar(MpxUi *ui, MpxRect r, const char *name) {
   mpx_ui_fill(ui, r, MPX_COLOR_SURFACE4_RGBA8, (int16_t)(r.w / 2));
-  char initial[2] = {initial_of(name), '\0'};
+  char initial[8];
+  initial_of(name, initial);
   if (initial[0] == '\0')
     mpx_ui_icon(ui, r, MPX_ICON_PERSON, MPX_COLOR_TEXT_PRIMARY_RGBA8);
   else

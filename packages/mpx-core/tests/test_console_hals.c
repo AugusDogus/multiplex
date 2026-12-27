@@ -847,6 +847,16 @@ static void flatten_images(MpxDrawList *list) {
   }
 }
 
+/* What the PVR would find in the texture of mpx_cjk.h letters. */
+static uint8_t g_dc_cells[MPX_CJK_CELLS * MPX_DC_CJK_CELL_BYTES];
+
+static void store_cell(void *ctx, uint32_t cell, const uint8_t *texels) {
+  (void)ctx;
+  CHECK(cell < MPX_CJK_CELLS, "dreamcast cell is in the texture");
+  memcpy(&g_dc_cells[cell * MPX_DC_CJK_CELL_BYTES], texels,
+         MPX_DC_CJK_CELL_BYTES);
+}
+
 /* Rasterizes Dreamcast quads the way the PVR does (presorted, source-over,
  * point-sampled alpha sheet) and compares them with the software renderer. */
 static void verify_dreamcast_frame(const char *name, const MpxDcQuadList *q,
@@ -867,10 +877,13 @@ static void verify_dreamcast_frame(const char *name, const MpxDcQuadList *q,
 
   for (size_t i = 0u; i < q->quad_count; ++i) {
     const MpxDcQuad *d = &q->quads[i];
-    if (d->texture != MPX_DC_TEX_SHEET) {
-      CHECK(false, "dreamcast flattened frame samples only the sheet");
+    const bool cjk = d->texture == MPX_DC_TEX_CJK;
+    if (d->texture != MPX_DC_TEX_SHEET && !cjk) {
+      CHECK(false, "dreamcast flattened frame samples only letters");
       return;
     }
+    const int across = cjk ? MPX_DC_CJK_DIM : MPX_DC_SHEET_W;
+    const int down = cjk ? MPX_DC_CJK_DIM : MPX_DC_SHEET_H;
     for (int y = d->y0; y < d->y1; ++y) {
       for (int x = d->x0; x < d->x1; ++x) {
         float s = ((float)(x - d->x0) + 0.5f) / (float)(d->x1 - d->x0);
@@ -883,9 +896,13 @@ static void verify_dreamcast_frame(const char *name, const MpxDcQuadList *q,
             argb[c] +=
                 weight[v] * (float)((d->argb[v] >> (24 - 8 * c)) & 255u);
         size_t at = (size_t)y * W + (size_t)x;
-        size_t tx = (size_t)((d->u0 + (d->u1 - d->u0) * s) * MPX_DC_SHEET_W);
-        size_t ty = (size_t)((d->v0 + (d->v1 - d->v0) * t) * MPX_DC_SHEET_H);
-        float a = argb[0] * (float)sheet[ty * MPX_DC_SHEET_W + tx] / 65025.0f;
+        size_t tx = (size_t)((d->u0 + (d->u1 - d->u0) * s) * (float)across);
+        size_t ty = (size_t)((d->v0 + (d->v1 - d->v0) * t) * (float)down);
+        const uint32_t twiddled = mpx_dc_twiddle((uint32_t)tx, (uint32_t)ty);
+        const unsigned texel =
+            !cjk ? sheet[ty * MPX_DC_SHEET_W + tx]
+                 : (g_dc_cells[twiddled / 2u] >> (twiddled % 2u * 4u) & 15u) * 17u;
+        float a = argb[0] * (float)texel / 65025.0f;
         for (int c = 0; c < 3; ++c)
           got[at][c] += (argb[c + 1] - got[at][c]) * a;
       }
@@ -944,6 +961,53 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
           screens[i].name);
     verify_dreamcast_frame(screens[i].name, &ctx->quads, sheet, &list);
   }
+
+  /* Pages in Japanese, Chinese and Korean, one after another, so that letters
+   * of the last give their cells to the next. */
+  static const char *const titles[][3] = {
+      {"\u5343\u3068\u5343\u5c0b\u306e\u795e\u96a0\u3057",
+       "\u5287\u5834\u7248\u300c\u9b3c\u6ec5\u306e\u5203\u300d", "\u9b31\u9f8d\u8b66\u5bdf"},
+      {"\u5367\u864e\u85cf\u9f99", "\u8ba9\u5b50\u5f39\u98de",
+       "\u6d41\u6d6a\u5730\u74032 \u89d2\u76f4\u9aa8"},
+      {"\uae30\uc0dd\ucda9", "\uc774\uc0c1\ud55c \ubcc0\ud638\uc0ac",
+       "\ubdc1 \ud5e4\uc5b4\uc9c8 \uacb0\uc2ec"}};
+  ctx->quads.store_cell = store_cell;
+  for (size_t i = 0u; i < 3u; ++i) {
+    MpxRect vp;
+    CHECK(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK, "home");
+    for (uint32_t n = 0u; n < 3u; ++n) {
+      mpx_copy_text(app.home[0].items[n].title,
+                    sizeof(app.home[0].items[n].title), titles[i][n]);
+      mpx_copy_text(app.home[0].items[n].summary,
+                    sizeof(app.home[0].items[n].summary), titles[(i + n) % 3u][2]);
+    }
+    CHECK(mpx_app_render(&app, &list, 16667u) == MPX_OK, "home renders");
+    flatten_images(&list);
+    /* Eight new letters a frame, until the page is whole. */
+    const uint32_t before = ctx->quads.cjk.drawn;
+    unsigned frames = 0u;
+    do {
+      CHECK(hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK &&
+                hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK,
+            "dreamcast page");
+      ++frames;
+      CHECK(ctx->quads.cjk.now <= 8u, "dreamcast draws a few letters at once");
+    } while (ctx->quads.cjk.now > 0u && frames < 20u);
+    CHECK(frames > 1u && frames < 20u && ctx->quads.cjk.drawn > before,
+          "dreamcast finishes the page");
+    size_t letters = 0u;
+    for (size_t q = 0u; q < ctx->quads.quad_count; ++q)
+      letters += ctx->quads.quads[q].texture == MPX_DC_TEX_CJK;
+    CHECK(letters > 10u && ctx->quads.cjk.full == 0u,
+          "dreamcast draws the letters themselves");
+    verify_dreamcast_frame(i == 0u   ? "japanese"
+                           : i == 1u ? "chinese"
+                                     : "korean",
+                           &ctx->quads, sheet, &list);
+  }
+  ctx->quads.store_cell = NULL;
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
+  CHECK(mpx_app_render(&app, &list, 16667u) == MPX_OK, "player renders");
 
   /* The PVR takes 8..256 power-of-two textures; a refused replacement keeps
    * the previous image. */
