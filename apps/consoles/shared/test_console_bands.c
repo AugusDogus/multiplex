@@ -87,6 +87,23 @@ static void over_video(uint64_t now_ms) {
   }
 }
 
+/* Nothing of a video shows through a page without one. */
+static void over_nothing(uint64_t now_ms) {
+  static const MpxScreen pages[] = {MPX_SCREEN_HOME, MPX_SCREEN_DETAIL};
+  const MpxInputState none = {0};
+  for (size_t page = 0u; page < sizeof(pages) / sizeof(pages[0]); ++page) {
+    assert(mpx_app_set_screen(&app, pages[page]) == MPX_OK);
+    assert(mpx_app_tick(&app, &none, now_ms) == MPX_OK);
+    assert(mpx_app_render(&app, &list, 16667u) == MPX_OK);
+    MpxFbTarget target = {whole, W, H, W, MPX_FB_PIX_ABGR8888, true};
+    assert(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK);
+    target.pixels = kept;
+    target.format = MPX_FB_PIX_ABGR8888_OVER_VIDEO;
+    assert(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK);
+    assert(memcmp(whole, kept, sizeof(kept)) == 0);
+  }
+}
+
 int main(void) {
   static const uint32_t presses[] = {
       MPX_BTN_DOWN,  MPX_BTN_RIGHT, MPX_BTN_RIGHT, MPX_BTN_DOWN,
@@ -162,6 +179,7 @@ int main(void) {
   assert(mpx_bands_draw_alone(&gpu, &renderer, &target, &list) == MPX_OK);
   assert(!gpu.any_stale && gpu.only_video[0] && gpu.only_video[11]);
   over_video(now);
+  over_nothing(now);
   puts("console bands: PASS");
   return 0;
 }

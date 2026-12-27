@@ -237,7 +237,7 @@ static void scale_alpha(uint32_t *px, int32_t n, uint32_t even,
     if (coverage != NULL && coverage[i] != 255u) {
       a = mul_u8(a, coverage[i]);
     }
-    px[i] = (px[i] & f.colors) | a << f.a;
+    px[i] = (px[i] & ~f.whole) | a << f.a;
   }
 }
 
