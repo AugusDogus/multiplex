@@ -2100,7 +2100,9 @@ impl Worker {
                     player.set_rate(1.0)?;
                 }
                 let (position, pause) = if let Command::Seek(target) = cmd {
-                    let position = target.resolve(&tel);
+                    let Some(position) = target.resolve(&tel) else {
+                        return Ok(());
+                    };
                     player.seek_ms(position)?;
                     (position, None)
                 } else {

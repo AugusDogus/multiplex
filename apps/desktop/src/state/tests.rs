@@ -1954,3 +1954,32 @@ fn the_volume_set_on_a_download_reaches_the_next_stream() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_wheel_turns_the_volume_and_a_channel_skips_only_where_it_can() -> TestResult {
+    let mut state = DesktopState::demo();
+    state.set_volume(50);
+    state.scroll_volume(Some(1.0), 0.0);
+    assert_eq!(state.audible_volume(), 60);
+    state.scroll_volume(None, -3.0);
+    assert_eq!(state.audible_volume(), 59);
+    for _ in 0..12 {
+        state.scroll_volume(Some(-1.0), 0.0);
+    }
+    assert_eq!((state.audible_volume(), state.muted), (0, true));
+
+    let mut tel = state.video.telemetry();
+    tel.media_kind = MediaKind::LiveTv;
+    tel.duration_ms = 0;
+    let mut resolve = |position_ms, delta| {
+        tel.position_ms = position_ms;
+        tel.live_range_ms = Some((2_000, 60_000));
+        SeekTarget::Relative(delta).resolve(&tel)
+    };
+    assert_eq!(resolve(50_000, -SKIP_MS), Some(40_000));
+    assert_eq!(resolve(8_000, -SKIP_MS), Some(2_000));
+    assert_eq!(resolve(3_000, -SKIP_MS), None);
+    assert_eq!(resolve(52_000, SKIP_MS), Some(60_000));
+    assert_eq!(resolve(58_000, SKIP_MS), None);
+    Ok(())
+}

@@ -2003,7 +2003,7 @@ impl DesktopState {
                 }
                 Command::Toggle => player.play(),
                 Command::Close => player.pause(),
-                Command::Seek(target) => player.seek_ms(target.resolve(&t)),
+                Command::Seek(target) => target.resolve(&t).map_or(Ok(()), |to| player.seek_ms(to)),
                 Command::Audio { volume, muted } => player.volume(volume, muted),
                 Command::Configure(setting) => player.configure(setting).map(|()| {
                     self.cinema.apply_setting(setting);
@@ -2826,7 +2826,9 @@ impl DesktopState {
             self.send(Command::Seek(target));
             return;
         }
-        let next = target.resolve(&self.video.telemetry());
+        let Some(next) = target.resolve(&self.video.telemetry()) else {
+            return;
+        };
         let _ = self.video.seek_ms(next);
         let _ = self.room.local_seek(next);
     }
@@ -2864,6 +2866,17 @@ impl DesktopState {
 
     fn toggle_mute(&mut self) {
         self.set_volume(if self.muted { self.volume } else { 0 });
+    }
+
+    /// Turns the volume by a wheel over the picture: a tenth for each notch, up being louder.
+    /// `points` are a trackpad's, ten to the percent.
+    pub(crate) fn scroll_volume(&mut self, notches: Option<f32>, points: f32) {
+        let change = notches.map_or(points / 10.0, |n| n * 10.0);
+        // However little a trackpad moves, it moves the volume.
+        let change = change.clamp(-10.0, 10.0);
+        let change = change.abs().ceil().copysign(change) as i32;
+        let level = (i32::from(self.audible_volume()) + change).clamp(0, 100);
+        self.set_volume(level as u8);
     }
 
     /// Keep the last audible level when the slider reaches silence.

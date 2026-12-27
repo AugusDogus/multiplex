@@ -264,6 +264,7 @@ impl InWindowPlayer {
                 media_kind: MediaKind::Movie,
                 position_ms: 0,
                 duration_ms: 0,
+                live_range_ms: None,
                 buffered_ms: 0,
                 volume: 100,
                 muted: false,
@@ -355,6 +356,20 @@ impl InWindowPlayer {
                     .query_position::<ClockTime>()
                     .map(|t| t.mseconds())
             })
+    }
+    fn seekable(&self) -> Option<(u64, u64)> {
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        if !self.pipeline.query(&mut query) {
+            return None;
+        }
+        match query.result() {
+            (
+                true,
+                gst::GenericFormattedValue::Time(Some(oldest)),
+                gst::GenericFormattedValue::Time(Some(newest)),
+            ) => Some((oldest.mseconds(), newest.mseconds())),
+            _ => None,
+        }
     }
     fn seek(&mut self, ms: u64, rate: f64) -> Result<()> {
         if ms > ClockTime::MAX.mseconds() {
@@ -464,6 +479,9 @@ impl PlaybackBackend for InWindowPlayer {
         if let Some(duration) = self.pipeline.query_duration::<ClockTime>() {
             self.info.duration_ms = duration.mseconds();
         }
+        self.info.live_range_ms = (self.info.media_kind == MediaKind::LiveTv)
+            .then(|| self.seekable())
+            .flatten();
         let mut buffer = gst::query::Buffering::new(gst::Format::Time);
         if self.pipeline.query(&mut buffer)
             && let (_, gst::GenericFormattedValue::Time(Some(end)), _) = buffer.range()

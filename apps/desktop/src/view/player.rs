@@ -48,6 +48,11 @@ pub(super) fn screen(
         .role("main")
         .label("Multiplex Player")
         .on_pointer_move(|s: &mut DesktopState, _| s.reveal_controls())
+        .on_wheel(|s: &mut DesktopState, wheel, _| {
+            s.scroll_volume(wheel.ticks, wheel.dy);
+            s.reveal_controls();
+            true
+        })
         .w_full()
         .h_full()
         .fill(c(p().canvas))
@@ -289,6 +294,20 @@ fn transport_button(s: &DesktopState, control: TransportControl) -> El {
             s.activate_focused();
         },
     );
+    let goes = |delta| {
+        let playing = s.player.as_ref();
+        playing.is_none_or(|(_, tel)| tel.can_skip(delta))
+    };
+    let stuck = match control {
+        TransportControl::SeekBack => !goes(-SKIP_MS),
+        TransportControl::SeekForward => !goes(SKIP_MS),
+        _ => false,
+    };
+    let button = if stuck {
+        button.disabled(true).opacity(veil::TRACK * 2.0)
+    } else {
+        button
+    };
     if s.focus_visible && s.focus == FocusTarget::Transport(control) {
         button.scale(focus::HOVER_SCALE).outline(
             tokens::focus_outline_width() - space::LINE,
