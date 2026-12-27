@@ -355,6 +355,8 @@ test("real segment bytes, precise offsets, tuner, live window, music and photos"
   const live = await (await request("/livetv/301/live.m3u8")).text();
   expect(live).toContain("#EXTINF");
   expect(live).not.toContain("#EXT-X-ENDLIST");
+  const broadcast = Date.parse(live.match(/#EXT-X-PROGRAM-DATE-TIME:(.+)/)?.[1] ?? "");
+  expect(Math.abs(Date.now() - broadcast)).toBeLessThan(15_000);
   const reader = (await request("/livetv/301/live.ts")).body?.getReader();
   expect((await reader?.read())?.value?.[0]).toBe(0x47);
   await reader?.cancel();
