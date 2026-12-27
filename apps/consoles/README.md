@@ -22,15 +22,16 @@ All 11 console targets share one pure C11 zero-malloc core (`packages/mpx-core`;
 
 One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on every console. `MpxAppConfig.pad` picks the button symbols. It lives in `packages/mpx-core` and never touches the network:
 
-| File                                                      | Holds                                                      |
-| --------------------------------------------------------- | ---------------------------------------------------------- |
-| `mpx_app.h`, `mpx_app.c`                                  | State, input, playback and room state, the offline catalog |
-| `mpx_nav.c`                                               | Lists, page stack and focus restore, menu, item actions    |
-| `mpx_panel.c`                                             | Side panel: options, pickers, player settings              |
-| `mpx_draw_ui.c`, `mpx_ui.h`                               | Frame, tiles, shelves, ambient artwork, button hints       |
-| `mpx_page_*.c`                                            | One file per page                                          |
-| `mpx_loader.c`                                            | Fills the state from Plex                                  |
-| `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_account.c` | Requests and parsing                                       |
+| File                                                      | Holds                                                                   |
+| --------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `mpx_app.h`, `mpx_app.c`                                  | State, input, playback and room state, the offline catalog              |
+| `mpx_nav.c`                                               | Lists, page stack and focus restore, menu, item actions                 |
+| `mpx_panel.c`                                             | Side panel: options, pickers, player settings                           |
+| `mpx_touch.c`                                             | Taps, holds and swipes on a touch screen, turned into focus and buttons |
+| `mpx_draw_ui.c`, `mpx_ui.h`                               | Frame, tiles, shelves, ambient artwork, button hints                    |
+| `mpx_page_*.c`                                            | One file per page                                                       |
+| `mpx_loader.c`                                            | Fills the state from Plex                                               |
+| `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_account.c` | Requests and parsing                                                    |
 
 `sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`).
 
@@ -97,7 +98,7 @@ Without a server `host-sim` draws 43 fixed scenes at each tier (`scenes.c`), amo
 - `recovery`: a token refused during playback, or on the final `stopped` report, leads to a new PIN, rediscovery and clean playback.
 - `library`: unpin and re-pin a library, resume from Continue Watching, skip intro and credits, Mark Unwatched and Remove from Continue Watching.
 
-It also runs `test_journeys.c`: ten journeys with the controller through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, playing, episodes, Back from everywhere, search, Live TV with two DVRs, a room, a server that goes away, and a revoked sign-in.
+It also runs `test_journeys.c`: eleven journeys, ten with the controller and one with a finger, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, playing, episodes, Back from everywhere, search, Live TV with two DVRs, a room, a server that goes away, and a revoked sign-in.
 
 Requires `bun`, `openssl`, Mbed TLS and OpenSSL development files.
 

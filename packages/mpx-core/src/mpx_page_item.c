@@ -52,9 +52,15 @@ static int16_t render_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
     const char *label = here || (!focused && i == 0u)
                             ? mpx_nav_action_label(app, item, actions[i])
                             : NULL;
-    x = (int16_t)(x + mpx_ui_px(ui, 16) +
-                  mpx_ui_button(ui, x, y, ui->action, action_icon(app, actions[i]),
-                                label, here, action_busy(app, actions[i])));
+    const int16_t w =
+        mpx_ui_button(ui, x, y, ui->action, action_icon(app, actions[i]), label,
+                      here, action_busy(app, actions[i]));
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, ui->action},
+                                      .kind = MPX_TOUCH_CELL,
+                                      .press = MPX_BTN_ACCEPT,
+                                      .row = ui->row,
+                                      .col = (int16_t)i});
+    x = (int16_t)(x + mpx_ui_px(ui, 16) + w);
   }
   return x;
 }
@@ -190,9 +196,11 @@ void mpx_page_item_render(MpxUi *ui) {
   (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
   mpx_ui_text(ui, (MpxRect){ui->x, credit_y, ui->copy_w, line}, credit,
               MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  ui->row = 0;
   int16_t x = render_actions(ui, item, y, app->row == 0u);
   render_tracks(ui, x, y);
   size_t shelf = app->row > 0u ? app->row - 1u : 0u;
+  ui->row = (int16_t)(shelf + 1u);
   if (shelf < app->shelf_count)
     mpx_ui_shelf(ui, &app->shelves[shelf].list, app->shelves[shelf].items,
                  ui->x, ui->w, ui->shelf_y, app->row > 0u);
@@ -218,15 +226,15 @@ static uint32_t season_at(const MpxApp *app) {
   return 0u;
 }
 
-static void step_season(MpxApp *app, int by) {
+void mpx_page_season_step(MpxApp *app, int by) {
   if (app->shelf_count < 2u)
     return;
   const MpxShelf *seasons = &app->shelves[1];
-  uint32_t at = season_at(app);
-  if ((by < 0 && at == 0u) || (by > 0 && at + 1u >= seasons->list.total))
+  const int64_t to = (int64_t)season_at(app) + by;
+  if (by == 0 || to < 0 || to >= (int64_t)seasons->list.total)
     return;
   const MpxCatalogItem *next =
-      mpx_list_at(&seasons->list, seasons->items, by < 0 ? at - 1u : at + 1u);
+      mpx_list_at(&seasons->list, seasons->items, (uint32_t)to);
   if (next == NULL)
     return;
   uint8_t row = app->row;
@@ -243,7 +251,7 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
     if (!mpx_nav_back(app))
       (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
   } else if ((pressed & (MPX_BTN_L1 | MPX_BTN_R1)) != 0u) {
-    step_season(app, (pressed & MPX_BTN_L1) != 0u ? -1 : 1);
+    mpx_page_season_step(app, (pressed & MPX_BTN_L1) != 0u ? -1 : 1);
   } else if ((pressed & MPX_BTN_UP) != 0u) {
     if (app->row > (app->shelf_count > 1u ? SEASON_TABS : SEASON_EPISODES))
       --app->row;
@@ -263,7 +271,7 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
     if ((pressed & MPX_BTN_LEFT) != 0u && season_at(app) == 0u)
       mpx_nav_open_menu(app);
     else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u)
-      step_season(app, (pressed & MPX_BTN_LEFT) != 0u ? -1 : 1);
+      mpx_page_season_step(app, (pressed & MPX_BTN_LEFT) != 0u ? -1 : 1);
     else if ((pressed & MPX_BTN_ACCEPT) != 0u)
       app->row = SEASON_EPISODES;
   } else if (app->row == SEASON_ACTIONS) {
@@ -303,13 +311,14 @@ void mpx_page_season_render(MpxUi *ui) {
   if (n == 0u)
     labels[n++] = app->item.title;
   mpx_ui_tabs(ui, labels, n, selected, app->row == SEASON_TABS);
-  const MpxShelf *episodes = &app->shelves[0];
+  MpxShelf *episodes = &app->shelves[0];
   const MpxCatalogItem *episode =
       mpx_list_at(&episodes->list, episodes->items, episodes->list.focus);
   if (episodes->list.load == MPX_LOAD_READY && episodes->list.total == 0u) {
     mpx_ui_empty(ui, "No episodes", "This season is empty on the server.");
   } else {
     mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 2 : 4);
+    ui->row = SEASON_EPISODES;
     mpx_ui_shelf(ui, &episodes->list, episodes->items, ui->x, ui->w,
                  ui->shelf_y, app->row == SEASON_EPISODES);
     if (episode != NULL) {
@@ -318,6 +327,7 @@ void mpx_page_season_render(MpxUi *ui) {
                              mpx_ui_px(ui, 24)) &
                             ~1);
       int16_t last = (int16_t)((ui->hint_y - ui->action - 4) & ~1);
+      ui->row = SEASON_ACTIONS;
       (void)render_actions(ui, episode, y < last ? y : last,
                            app->row == SEASON_ACTIONS);
     }

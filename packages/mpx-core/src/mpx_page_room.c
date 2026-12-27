@@ -142,10 +142,15 @@ void mpx_page_room_render(MpxUi *ui) {
                                    : "Resume")
                         : actions[i] == LOBBY_INVITE ? "Invite Friends"
                                                      : "Leave Room";
-    x = (int16_t)(x + mpx_ui_px(ui, 16) +
-                  mpx_ui_button(ui, x, y, ui->action, icons[actions[i]], label,
-                                i == (app->col < n ? app->col : n - 1u),
-                                false));
+    const int16_t w =
+        mpx_ui_button(ui, x, y, ui->action, icons[actions[i]], label,
+                      i == (app->col < n ? app->col : n - 1u), false);
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, ui->action},
+                                      .kind = MPX_TOUCH_CELL,
+                                      .press = MPX_BTN_ACCEPT,
+                                      .row = -1,
+                                      .col = (int16_t)i});
+    x = (int16_t)(x + mpx_ui_px(ui, 16) + w);
   }
 
   /* Who is here, as the cast row of any other page. */

@@ -84,7 +84,7 @@ void mpx_page_home_render(MpxUi *ui) {
     mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->title_y,
                        ui->sd ? 2 : 3);
     if (app->home_row < app->home_count) {
-      const MpxShelf *shelf = &app->home[app->home_row];
+      MpxShelf *shelf = &app->home[app->home_row];
       mpx_ui_shelf(ui, &shelf->list, shelf->items, ui->x, ui->w, ui->shelf_y,
                    true);
     } else {
@@ -141,6 +141,14 @@ static void step_tab(MpxApp *app, int by, bool wrap) {
     mpx_nav_set_tab(app, tabs[at]);
 }
 
+void mpx_page_library_step(MpxApp *app, int by) {
+  uint8_t tabs[MPX_TAB_COUNT];
+  size_t at, n = shown_tabs(app, tabs, &at);
+  const int to = (int)at + by;
+  if (by != 0 && to >= 0 && to < (int)n)
+    mpx_nav_set_tab(app, tabs[to]);
+}
+
 static void scroll_grid(MpxApp *app) {
   MpxList *list = &app->grid.list;
   int32_t row = (int32_t)list->focus / mpx_nav_grid_columns(app);
@@ -154,6 +162,11 @@ static void scroll_grid(MpxApp *app) {
   list->scroll_from = list->scroll_to;
   list->scroll_to = to;
   list->scroll_ms = app->now_ms;
+}
+
+void mpx_page_grid_focus(MpxApp *app, uint32_t index) {
+  app->grid.list.focus = index;
+  scroll_grid(app);
 }
 
 static bool has_letters(const MpxApp *app) {
@@ -322,13 +335,18 @@ static int16_t render_chips(MpxUi *ui, int16_t y) {
   const int16_t h = (int16_t)((ui->font.body + (ui->sd ? 8 : 16)) & ~1);
   const bool here = app->row == ROW_CHIPS;
   int16_t x = ui->x;
-  x = (int16_t)(x + 8 +
-                mpx_ui_button(ui, x, y, h, MPX_ICON_SORT, sorts[app->sort & 3u],
-                              here && app->col == 0u, false));
-  x = (int16_t)(x + 16 +
-                mpx_ui_button(ui, x, y, h, NULL,
-                              app->filter != 0u ? "Unwatched" : "All",
-                              here && app->col == 1u, false));
+  for (int16_t i = 0; i < 2; ++i) {
+    const int16_t w = mpx_ui_button(
+        ui, x, y, h, i == 0 ? MPX_ICON_SORT : NULL,
+        i == 0 ? sorts[app->sort & 3u] : app->filter != 0u ? "Unwatched" : "All",
+        here && app->col == i, false);
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, h},
+                                      .kind = MPX_TOUCH_CELL,
+                                      .press = MPX_BTN_ACCEPT,
+                                      .row = ROW_CHIPS,
+                                      .col = i});
+    x = (int16_t)(x + w + (i == 0 ? 8 : 16));
+  }
   if (app->grid.list.load == MPX_LOAD_READY) {
     char count[24];
     (void)mpx_format_item_count(app->grid.list.total, count, sizeof(count));
@@ -362,6 +380,11 @@ static void render_letters(MpxUi *ui, int16_t top) {
   for (size_t i = first; i < count && i < first + fit; ++i) {
     MpxRect r = {x, (int16_t)((top + (int16_t)(i - first) * step) & ~1), w,
                  (int16_t)(step & ~1)};
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                      .kind = MPX_TOUCH_LETTER,
+                                      .row = ROW_GRID,
+                                      .col = -1,
+                                      .index = app->letters[i].offset});
     const bool up = i == first && first > 0u;
     const bool down = i + 1u == first + fit && first + fit < count;
     if (up || down) {
@@ -418,8 +441,8 @@ static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
 }
 
 static void render_grid(MpxUi *ui, int16_t top, bool focused) {
-  const MpxApp *app = ui->app;
-  const MpxList *list = &app->grid.list;
+  MpxApp *app = ui->app;
+  MpxList *list = &app->grid.list;
   const int16_t letters =
       has_letters(app) ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift) : 0;
   const int16_t room = (int16_t)(ui->w - letters);
@@ -495,6 +518,14 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
                    (int16_t)(y & ~1), grid.size.w, grid.size.h};
       const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
       mpx_ui_tile(ui, r, list->shape, item, here, true);
+      mpx_ui_touch(ui, (MpxTouchTarget){
+                           .rect = r,
+                           .kind = MPX_TOUCH_TILE,
+                           .press = MPX_BTN_ACCEPT,
+                           .row = app->screen == MPX_SCREEN_LIBRARY ? ROW_GRID : -1,
+                           .col = -1,
+                           .index = i,
+                           .list = list});
       if (y + grid.size.h > end)
         cut = true;
       else if (poster && y + grid.size.h + caption <= end && y >= grid.top - reach)
@@ -538,8 +569,9 @@ void mpx_page_library_render(MpxUi *ui) {
     } else {
       mpx_ui_title_block(ui, item, ui->title_y, ui->sd ? 2 : 3);
       if (app->shelf_count > 0u) {
-        const MpxShelf *shelf =
-            &app->shelves[row < app->shelf_count ? row : 0u];
+        row = row < app->shelf_count ? row : 0u;
+        MpxShelf *shelf = &app->shelves[row];
+        ui->row = (int16_t)(row + 1u);
         mpx_ui_shelf(ui, &shelf->list, shelf->items, ui->x, ui->w, ui->shelf_y,
                      app->row > 0u);
       } else {

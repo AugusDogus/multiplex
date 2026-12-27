@@ -1971,10 +1971,201 @@ static void test_loader_history(void) {
          "an accepted one closes the panel and drops the finished title");
 }
 
+/* ---- Touch ---------------------------------------------------------------- */
+
+static void finger(bool down, int x, int y, uint32_t ms) {
+  const MpxInputState input = {
+      .touching = down, .touch_x = (int16_t)x, .touch_y = (int16_t)y};
+  EXPECT(mpx_app_tick(&app, &input, app.now_ms + ms) == MPX_OK, "touch tick");
+}
+
+static void tap_at(int x, int y) {
+  finger(true, x, y, 16u);
+  finger(false, 0, 0, 60u);
+}
+
+static void tap_middle(MpxRect r) { tap_at(r.x + r.w / 2, r.y + r.h / 2); }
+
+static void tap_text(const char *text) {
+  const MpxDrawCmd *cmd = find_text(text);
+  EXPECT(cmd != NULL, "'%s' is on screen to tap", text);
+  if (cmd != NULL)
+    tap_middle(cmd->rect);
+}
+
+static const MpxTouchTarget *target(MpxTouchKind kind, uint32_t index) {
+  for (size_t i = app.touch.count; i > 0u; --i)
+    if (app.touch.targets[i - 1u].kind == kind &&
+        app.touch.targets[i - 1u].index == index)
+      return &app.touch.targets[i - 1u];
+  EXPECT(false, "a target of kind %d for %u", (int)kind, (unsigned)index);
+  return &app.touch.targets[0];
+}
+
+static void swipe(int dx, int dy) {
+  enum { STEPS = 10 };
+  const MpxRect vp = list.layout.viewport;
+  for (int i = 0; i <= STEPS; ++i)
+    finger(true, vp.w / 2 + dx * i / STEPS, vp.h / 2 + dy * i / STEPS, 16u);
+  finger(false, 0, 0, 16u);
+}
+
+static void test_touch_browse(void) {
+  start_demo(MPX_TIER_3);
+  press(MPX_BTN_DOWN);
+  render("home");
+  tap_middle(target(MPX_TOUCH_TILE, 2u)->rect);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL &&
+             !strcmp(app.item.title, "Kestrel Run"),
+         "a tap opens the title under the finger, not the focused one");
+  render("title");
+  tap_text("Back");
+  EXPECT(app.screen == MPX_SCREEN_HOME && app.home[1].list.focus == 2u,
+         "the Back hint goes back");
+  render("home again");
+  const MpxTouchTarget first = *target(MPX_TOUCH_TILE, 0u);
+  finger(true, first.rect.x + 5, first.rect.y + 5, 16u);
+  finger(true, first.rect.x + 7, first.rect.y + 5, 600u);
+  EXPECT(app.panel_depth == 1u && app.home[1].list.focus == 0u,
+         "a long press opens the options of what it is on");
+  finger(false, 0, 0, 16u);
+  EXPECT(app.screen == MPX_SCREEN_HOME && app.panel_depth == 1u,
+         "and letting go does nothing more");
+  render("options");
+  tap_at(first.rect.x + 5, first.rect.y + 5);
+  EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_HOME,
+         "a tap beside the panel closes it and reaches nothing under it");
+  render("home without options");
+  tap_middle(target(MPX_TOUCH_RAIL, 0u)->rect);
+  EXPECT(app.menu_open, "the rail opens the menu");
+  render("menu");
+  tap_text("Search");
+  EXPECT(!app.menu_open && app.screen == MPX_SCREEN_SEARCH, "a menu row opens");
+  render("search");
+  tap_text("m");
+  EXPECT(!strcmp(app.query, "m"), "a key types its letter");
+}
+
+static void test_touch_swipe(void) {
+  start_demo(MPX_TIER_3);
+  render("home");
+  swipe(0, -150);
+  EXPECT(app.home_row == 1u && app.screen == MPX_SCREEN_HOME,
+         "a swipe up brings the next shelf and opens nothing");
+  swipe(-300, 0);
+  EXPECT(app.home[1].list.focus == 2u, "a swipe left moves two tiles on (%u)",
+         (unsigned)app.home[1].list.focus);
+  swipe(10, 4);
+  EXPECT(app.screen == MPX_SCREEN_HOME || app.screen == MPX_SCREEN_DETAIL,
+         "a shaky tap is still a tap");
+  /* The finger went down and up while a request held up the tick. */
+  start_demo(MPX_TIER_3);
+  press(MPX_BTN_DOWN);
+  render("home");
+  const MpxRect r = target(MPX_TOUCH_TILE, 1u)->rect;
+  MpxInputState input = {.touching = true,
+                         .touch_x = (int16_t)(r.x + 9),
+                         .touch_y = (int16_t)(r.y + 9)};
+  mpx_app_touch(&app, &input, app.now_ms + 10u);
+  input.touching = false;
+  mpx_app_touch(&app, &input, app.now_ms + 20u);
+  wait_ms(30u);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL, "a tap during a wait is not lost");
+}
+
+static void test_touch_player(void) {
+  start_demo(MPX_TIER_3);
+  render("home");
+  press(MPX_BTN_PLAY_PAUSE);
+  EXPECT(app.screen == MPX_SCREEN_PLAYER, "playing");
+  wait_ms(6000u);
+  render("player");
+  EXPECT(app.hud == MPX_HUD_HIDDEN, "controls are hidden");
+  tap_at(640, 300);
+  EXPECT(app.hud == MPX_HUD_BAR && !app.player_paused,
+         "a tap on the picture shows the controls and does not pause");
+  render("controls");
+  const MpxTouchTarget track = *target(MPX_TOUCH_SEEK, 0u);
+  tap_at(track.rect.x + track.rect.w / 2, track.rect.y + track.rect.h / 2);
+  wait_ms(500u);
+  EXPECT(app.player_seek && app.player_pos_ms > app.player_dur_ms * 49u / 100u &&
+             app.player_pos_ms < app.player_dur_ms * 51u / 100u,
+         "a tap halfway along the track goes there");
+  render("controls after a seek");
+  const uint64_t before = app.player_pos_ms;
+  swipe(260, 0);
+  EXPECT(app.scrubbing && app.scrub_ms > before, "a swipe right goes ahead");
+  wait_ms(500u);
+  render("controls");
+  tap_middle(target(MPX_TOUCH_HUD, MPX_HUD_BUTTONS)->rect);
+  EXPECT(app.panel_depth > 0u, "a button opens its panel");
+  while (app.panel_depth > 0u)
+    press(MPX_BTN_BACK);
+  app.hud = MPX_HUD_BAR;
+  render("controls");
+  tap_at(640, 300);
+  EXPECT(app.hud == MPX_HUD_HIDDEN && app.screen == MPX_SCREEN_PLAYER,
+         "and a tap on the picture hides them again");
+}
+
+static void test_touch_pages(void) {
+  start(MPX_TIER_3);
+  mpx_copy_text(app.pin_code, sizeof(app.pin_code), "Z9Q2");
+  render("sign-in");
+  tap_middle(find_text("New Code")->rect);
+  EXPECT(app.new_code, "the button asks for a new code");
+
+  start_live(MPX_TIER_3);
+  open_first_library();
+  app.tab_mask = 31u;
+  render("tabs");
+  tap_text("Library");
+  EXPECT(app.tab == MPX_TAB_LIBRARY && app.row == 0u, "a tab opens");
+  render("library");
+  tap_text("Title");
+  EXPECT(app.panel_depth == 1u && app.panel[0].kind == MPX_PANEL_SORT,
+         "a chip opens its choices");
+
+  enum { NOW = 1798059000 };
+  start_live(MPX_TIER_3);
+  app.unix_origin_s = NOW - (int64_t)(app.now_ms / 1000u);
+  MpxGuide *guide = &app.guide;
+  guide->load = MPX_LOAD_READY;
+  guide->channel_count = 2u;
+  strcpy(guide->channels[0].title, "Open Ocean");
+  strcpy(guide->channels[1].title, "Kitchen");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  render("guide before its listings");
+  const uint32_t window = guide->window_s;
+  guide->rows[0] =
+      (MpxGuideRow){.channel = 1u, .window_s = window, .count = 2u};
+  guide->rows[0].programs[0] =
+      (MpxProgram){window, window + 3600u, "Reef", "", "", ""};
+  guide->rows[0].programs[1] =
+      (MpxProgram){window + 3600u, window + 7200u, "Tides", "", "", ""};
+  render("guide");
+  tap_text("Tides");
+  EXPECT(strstr(app.message, "Tides starts at") != NULL,
+         "a tap on a later program says when it starts: %s", app.message);
+  render("guide");
+  tap_text("Kitchen");
+  EXPECT(app.request.kind == MPX_REQUEST_TUNE && app.request.index == 1u,
+         "a tap on a channel tunes it");
+  render("tuning");
+  tap_text("Reef");
+  EXPECT(app.request.index == 1u, "nothing else is tuned meanwhile");
+  tap_text("Back");
+  EXPECT(app.request.kind == MPX_REQUEST_NONE, "Back calls it off");
+}
+
 int main(void) {
   test_start();
   test_home_focus();
   test_held_button();
+  test_touch_browse();
+  test_touch_swipe();
+  test_touch_player();
+  test_touch_pages();
   test_menu();
   test_grid();
   test_focused_poster_is_whole();

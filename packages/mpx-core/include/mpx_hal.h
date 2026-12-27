@@ -101,6 +101,10 @@ typedef struct MpxInputState {
   uint32_t buttons_pressed;
   int16_t stick_x;
   int16_t stick_y;
+  /* The first finger on a touch screen, in the pixels of the tier's layout. */
+  bool touching;
+  int16_t touch_x;
+  int16_t touch_y;
 } MpxInputState;
 
 typedef struct MpxInputHal {

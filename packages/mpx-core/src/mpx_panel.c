@@ -441,6 +441,15 @@ size_t mpx_app_panel_labels(const MpxApp *app, const char **labels,
   return n;
 }
 
+static void touch_row(MpxUi *ui, MpxRect r, uint32_t index) {
+  mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                    .kind = MPX_TOUCH_PANEL,
+                                    .press = MPX_BTN_ACCEPT,
+                                    .row = -1,
+                                    .col = -1,
+                                    .index = index});
+}
+
 static void render_pin_pad(MpxUi *ui, MpxRect area) {
   static const char *const keys[] = {"1", "2", "3", "4", "5",
                                      "6", "7", "8", "9", MPX_ICON_DELETE,
@@ -466,6 +475,7 @@ static void render_pin_pad(MpxUi *ui, MpxRect area) {
     MpxRect r = {(int16_t)(area.x + i % 3 * (size + gap)),
                  (int16_t)((area.y + 2 * dot + i / 3 * (size + gap)) & ~1),
                  size, (int16_t)(size & ~1)};
+    touch_row(ui, r, (uint32_t)i);
     bool on = focus == i;
     mpx_ui_fill(ui, r, on ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE3_RGBA8,
                 ui->radius);
@@ -499,8 +509,9 @@ void mpx_ui_panel(MpxUi *ui) {
   const int16_t left = (int16_t)(rest + shift);
   /* Solid on every tier: without a blur, the page's words show through glass. */
   const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu);
-  mpx_ui_fade(ui, (MpxRect){left, 0, (int16_t)(ui->vp.w - left), ui->vp.h},
-              face, face, face, face);
+  const MpxRect sheet = {left, 0, (int16_t)(ui->vp.w - left), ui->vp.h};
+  mpx_ui_touch_only(ui, sheet);
+  mpx_ui_fade(ui, sheet, face, face, face, face);
   const int16_t x = (int16_t)(rest + pad), w = (int16_t)(edge - x);
   int16_t y = (int16_t)((ui->safe.y + (ui->sd ? 4 : pad / 2)) & ~1);
   const int16_t head = mpx_ui_line(ui->font.title);
@@ -544,6 +555,7 @@ void mpx_ui_panel(MpxUi *ui) {
     const Row *row = &rows[i];
     const bool on = i == level->focus;
     MpxRect r = {x, y, w, row_h};
+    touch_row(ui, r, (uint32_t)i);
     mpx_ui_fill(ui, r, on ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE2_RGBA8,
                 (int16_t)(ui->radius));
     const MpxColor ink =

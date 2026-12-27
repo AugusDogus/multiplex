@@ -317,6 +317,12 @@ static MpxStatus sw_input_poll(void *vctx, MpxInputState *out) {
   out->buttons_pressed = sw_buttons(padGetButtonsDown(&ctx->pad));
   out->stick_x = (int16_t)stick.x;
   out->stick_y = (int16_t)stick.y;
+  /* The touch screen counts in the same 1280x720 as the picture. It is behind
+   * the dock when docked, and then reports nothing. */
+  HidTouchScreenState touch = {0};
+  out->touching = hidGetTouchScreenStates(&touch, 1) > 0u && touch.count > 0;
+  out->touch_x = (int16_t)touch.touches[0].x;
+  out->touch_y = (int16_t)touch.touches[0].y;
   return MPX_OK;
 #else
   memset(out, 0, sizeof(*out));
@@ -379,6 +385,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
   }
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
   padInitializeDefault(&ctx->pad);
+  hidInitializeTouchScreen();
   ctx->audout_ready = sw_audout_init();
 #endif
 

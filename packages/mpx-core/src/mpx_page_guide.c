@@ -307,6 +307,16 @@ void mpx_page_guide_render(MpxUi *ui) {
                 (int16_t)(ui->radius / 2));
     if (ready)
       channel_cell(ui, name, &guide->channels[index]);
+    /* The name is what is on now. */
+    MpxTouchTarget channel_now = {.rect = {ui->x, y, ui->w, row_h},
+                                  .kind = MPX_TOUCH_GUIDE,
+                                  .press = MPX_BTN_ACCEPT,
+                                  .row = -1,
+                                  .col = -1,
+                                  .index = index,
+                                  .time_s = now};
+    if (ready)
+      mpx_ui_touch(ui, channel_now);
     const MpxGuideRow *row = ready ? mpx_guide_row(app, index) : NULL;
     const bool here = ready && index == guide->focus;
     if (row == NULL || row->count == 0u) {
@@ -341,6 +351,10 @@ void mpx_page_guide_render(MpxUi *ui) {
       MpxRect cell = {x0, y, (int16_t)(x1 - x0 - (ends ? 0 : gap)), row_h};
       const bool on = here && cell_program == program;
       const bool live = cell_program->begins_s <= now;
+      MpxTouchTarget touch = channel_now;
+      touch.rect = cell;
+      touch.time_s = live ? now : cell_program->begins_s;
+      mpx_ui_touch(ui, touch);
       mpx_ui_fill(ui, cell,
                   on ? MPX_COLOR_ACCENT_RGBA8
                      : mpx_ui_surface(ui,

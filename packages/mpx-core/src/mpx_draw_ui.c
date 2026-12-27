@@ -85,6 +85,8 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
     ui.panel_w = even(ui.vp.w * 9 / 16);
     ui.copy_w = even(ui.vp.w * 11 / 16);
   }
+  ui.row = -1;
+  app->touch.count = 0u;
   return ui;
 }
 
@@ -489,6 +491,13 @@ int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
   return y;
 }
 
+static void touch_tab(MpxUi *ui, MpxRect r, int away) {
+  mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                    .kind = MPX_TOUCH_TAB,
+                                    .row = -1,
+                                    .col = (int16_t)away});
+}
+
 void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
                  size_t selected, bool focused) {
   const int16_t inset = ui->sd ? 2 : 4;
@@ -532,11 +541,14 @@ void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
               (int16_t)(pill.h / 2));
   MpxRect tab = {(int16_t)(pill.x + inset), even(pill.y + inset), before,
                  (int16_t)(pill.h - 2 * inset)};
-  if (before > 0)
+  if (before > 0) {
     mpx_ui_icon(ui, tab, MPX_ICON_LEFT, MPX_COLOR_TEXT_SECONDARY_RGBA8);
+    touch_tab(ui, tab, -1);
+  }
   for (size_t i = first; i < last; ++i) {
     tab.x = (int16_t)(tab.x + tab.w);
     tab.w = widths[i];
+    touch_tab(ui, tab, (int)i - (int)selected);
     const bool on = i == selected;
     if (on)
       mpx_ui_fill(ui, tab,
@@ -551,9 +563,12 @@ void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
                               : MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_CENTER);
   }
-  if (after > 0)
-    mpx_ui_icon(ui, (MpxRect){(int16_t)(tab.x + tab.w), tab.y, after, tab.h},
-                MPX_ICON_RIGHT, MPX_COLOR_TEXT_SECONDARY_RGBA8);
+  if (after > 0) {
+    tab.x = (int16_t)(tab.x + tab.w);
+    tab.w = after;
+    mpx_ui_icon(ui, tab, MPX_ICON_RIGHT, MPX_COLOR_TEXT_SECONDARY_RGBA8);
+    touch_tab(ui, tab, 1);
+  }
 }
 
 int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
@@ -759,7 +774,7 @@ static void episode_badge(MpxUi *ui, MpxRect r, uint32_t episode) {
               MPX_ALIGN_CENTER);
 }
 
-void mpx_ui_shelf(MpxUi *ui, const MpxList *list, const MpxCatalogItem *items,
+void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused) {
   const MpxApp *app = ui->app;
   const MpxRect size = mpx_ui_tile_size(ui, list->shape);
@@ -807,6 +822,13 @@ void mpx_ui_shelf(MpxUi *ui, const MpxList *list, const MpxCatalogItem *items,
       bool whole = at >= x - 1 && at + size.w <= x + w;
       const MpxCatalogItem *item = mpx_list_at(list, items, i);
       mpx_ui_tile(ui, r, list->shape, item, here, whole);
+      mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                        .kind = MPX_TOUCH_TILE,
+                                        .press = MPX_BTN_ACCEPT,
+                                        .row = ui->row,
+                                        .col = -1,
+                                        .index = i,
+                                        .list = list});
       if (whole && !list->numbered && list->shape != MPX_SHAPE_CARD) {
         const bool person = list->shape == MPX_SHAPE_AVATAR;
         /* A name may use most of the gap beside a circle. */
@@ -910,7 +932,22 @@ static const PadButton pads[][5] = {
                            {"L / R", PAD_WIDE}},
 };
 
+/* The hints are small to read and too small to hit, so what is around them
+ * counts too. */
+static void touch_hint(MpxUi *ui, int16_t x, int16_t w, uint32_t press) {
+  const int16_t air = (int16_t)(ui->hint_h * 2 / 5);
+  mpx_ui_touch(ui, (MpxTouchTarget){
+                       .rect = {(int16_t)(x - air), (int16_t)(ui->hint_y - air),
+                                (int16_t)(w + 2 * air),
+                                (int16_t)(ui->vp.h - ui->hint_y + air)},
+                       .press = press,
+                       .row = -1,
+                       .col = -1});
+}
+
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
+  static const uint32_t presses[] = {MPX_BTN_ACCEPT, MPX_BTN_BACK, MPX_BTN_MENU,
+                                     MPX_BTN_PLAY_PAUSE, MPX_BTN_R1};
   const int16_t h = ui->hint_h;
   int16_t x = ui->x;
   ui->hint_end = x;
@@ -928,6 +965,7 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
     /* SD leaves two lines between the symbol and an outline above it. */
     const int16_t air = ui->sd ? 2 : 0;
     MpxRect r = {x, ui->hint_y, mark, h};
+    touch_hint(ui, x, (int16_t)(mark + h / 3 + text), presses[hints[i].button]);
     mpx_ui_fill(ui, (MpxRect){x, (int16_t)(r.y + air), mark, (int16_t)(h - air)},
                 MPX_COLOR_SURFACE4_RGBA8,
                 (int16_t)(b.shape == PAD_TALL ? h / 4 : h / 2));
@@ -952,6 +990,8 @@ void mpx_ui_below(MpxUi *ui, const char *heading) {
   if (room < 4 * mark)
     return;
   w = w > room ? room : w;
+  touch_hint(ui, (int16_t)(right - mark - gap - w), (int16_t)(w + gap + mark),
+             MPX_BTN_DOWN);
   mpx_ui_text(ui, (MpxRect){(int16_t)(right - mark - gap - w), ui->hint_y, w,
                             ui->hint_h},
               heading, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,

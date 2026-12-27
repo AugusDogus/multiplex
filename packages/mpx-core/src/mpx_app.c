@@ -595,13 +595,17 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   uint64_t delta_ms = now_ms > app->now_ms ? now_ms - app->now_ms : 0u;
   app->now_ms = now_ms;
   app->player_seek = false;
-  input = input != NULL ? input : &idle;
-  uint32_t pressed = with_repeat(app, input);
-  app->held = input->buttons_held | input->buttons_pressed;
+  const MpxRequestKind busy = app->request.kind;
+  MpxInputState now = input != NULL ? *input : idle;
+  mpx_touch_follow(app, &now, now_ms);
+  now.buttons_pressed |=
+      mpx_touch_take(app, busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE ||
+                              busy == MPX_REQUEST_OPEN_WATCHLISTED);
+  uint32_t pressed = with_repeat(app, &now);
+  app->held = now.buttons_held | now.buttons_pressed;
   if (pressed != 0u)
     app->message_ms = 0u;
 
-  const MpxRequestKind busy = app->request.kind;
   if (busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE ||
       busy == MPX_REQUEST_OPEN_WATCHLISTED) {
     /* About to change the page. Back calls it off; nothing else applies. */
