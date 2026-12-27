@@ -87,8 +87,11 @@ test("one question by time covers every channel; a broken guide hides no other",
             { title: "Nowhere", Media: [airs("nine", 0, 60)] },
           ),
   );
-  expect(requests).toHaveLength(2);
-  expect(requests[0]?.pathname).toBe("/tv.plex.providers.epg.xmltv:73/grid");
+  // The guides are asked at once, so either may arrive first.
+  expect(requests.map((url) => url.pathname).toSorted()).toEqual([
+    `/${other}/grid`,
+    "/tv.plex.providers.epg.xmltv:73/grid",
+  ]);
   // A `date` is a day in UTC, so an evening in America would ask for a day already over.
   expect(Object.fromEntries(requests[0]?.searchParams ?? [])).toEqual({
     type: "1,4",
