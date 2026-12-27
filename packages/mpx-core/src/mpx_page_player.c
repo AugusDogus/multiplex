@@ -323,10 +323,14 @@ void mpx_page_player_render(MpxUi *ui) {
     right = render_chip(ui);
   const MpxCatalogItem *item = &app->playing;
   const bool episode = item->show_title[0] != '\0';
+  /* The guide's own times decide what a channel has on. */
+  const MpxProgram *on_air = live ? mpx_guide_on_air(app) : NULL;
   const int16_t head = mpx_ui_line(ui->font.title);
   const int16_t left = ui->sd ? ui->safe.x : ui->x;
   mpx_ui_text(ui, (MpxRect){left, ui->top, (int16_t)(right - left - 16), head},
-              episode ? item->show_title : item->title,
+              on_air != NULL ? on_air->title
+              : episode      ? item->show_title
+                             : item->title,
               MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
   char facts[128] = "";
   if (episode) {
@@ -338,6 +342,8 @@ void mpx_page_player_render(MpxUi *ui) {
     mpx_join_text(facts, sizeof(facts), item->title);
   } else {
     mpx_join_text(facts, sizeof(facts), item->subtitle);
+    if (on_air != NULL)
+      mpx_join_text(facts, sizeof(facts), on_air->episode);
   }
   mpx_ui_text(ui,
               (MpxRect){left, (int16_t)((ui->top + head) & ~1),
@@ -362,8 +368,25 @@ void mpx_page_player_render(MpxUi *ui) {
               MPX_COLOR_TEXT_PRIMARY_RGBA8);
   x = (int16_t)(x + mark + 10);
   if (live) {
-    mpx_ui_text(ui, (MpxRect){x, bar_y, 200, line}, "Live",
+    const int16_t live_w = mpx_ui_width(ui, "Live", ui->font.body);
+    mpx_ui_text(ui, (MpxRect){x, bar_y, live_w, line}, "Live",
                 MPX_COLOR_LIVE_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+    /* A listing longer than a day fills a channel without a guide. */
+    if (on_air != NULL && on_air->ends_s - on_air->begins_s <= 86400u) {
+      const uint32_t now = mpx_app_unix_s(app);
+      remaining[0] = '-';
+      (void)mpx_format_clock((uint64_t)(on_air->ends_s - now) * 1000u,
+                             remaining + 1, sizeof(remaining) - 1u);
+      const int16_t left_w = mpx_ui_width(ui, "-0:00:00", ui->font.body);
+      const int16_t end = (int16_t)(ui->safe.x + ui->safe.w - left_w);
+      mpx_ui_text(ui, (MpxRect){end, bar_y, left_w, line}, remaining,
+                  MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, MPX_ALIGN_RIGHT);
+      const int16_t track_x = (int16_t)(x + live_w + 14);
+      mpx_ui_progress(ui,
+                      (MpxRect){track_x, (int16_t)((bar_y + (line - 6) / 2) & ~1),
+                                (int16_t)(end - 14 - track_x), 6},
+                      now - on_air->begins_s, on_air->ends_s - on_air->begins_s);
+    }
   } else {
     int16_t time_w = mpx_ui_width(ui, "0:00:00", ui->font.body);
     mpx_ui_text(ui, (MpxRect){x, bar_y, time_w, line}, elapsed,

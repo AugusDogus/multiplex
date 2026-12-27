@@ -455,6 +455,7 @@ typedef struct MpxApp {
   /* Player: a copy of the title, so browsing data can change under it. */
   MpxCatalogItem playing;
   char stream_path[96]; /* A tuned live session; empty for library items. */
+  uint16_t live_channel; /* The channel it is, as an index plus one. */
   MpxMediaKind player_kind;
   uint64_t player_pos_ms, player_dur_ms;
   bool player_paused, player_in_room, player_reopen;
@@ -558,6 +559,8 @@ void mpx_app_grid_window(const MpxApp *app, uint32_t *from, uint32_t *count);
 
 /* A channel's listings if they cover the guide's window, else NULL. */
 const MpxGuideRow *mpx_guide_row(const MpxApp *app, uint16_t channel);
+/* What the channel playing has on now, or NULL when the guide does not say. */
+const MpxProgram *mpx_guide_on_air(const MpxApp *app);
 /* Channels the guide shows around the focused one. */
 enum { MPX_APP_GUIDE_SHOWN = 8 };
 

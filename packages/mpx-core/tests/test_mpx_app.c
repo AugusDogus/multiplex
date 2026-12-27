@@ -1544,6 +1544,33 @@ static void test_loader_tune(void) {
              !strcmp(app.stream_path, "/livetv/sessions/abc") &&
              app.player_kind == MPX_MEDIA_LIVE_TV,
          "a tuned channel plays its live session");
+  EXPECT(app.live_channel == 1u && !strcmp(client.live_item, "9"),
+         "it is known which channel plays, and as what");
+  server.logged = 0u;
+  (void)mpx_plex_end_live(&client, app.stream_path);
+  EXPECT(count_requests(&server,
+                        "GET /:/timeline?ratingKey=9&key=%2Flivetv%2Fsessions"
+                        "%2Fabc&state=stopped&time=0&duration=1") == 1u,
+         "a channel that stops hands its tuner back");
+  EXPECT(mpx_plex_end_live(&client, "/library/metadata/1") ==
+             MPX_ERR_INVALID_ARG,
+         "only a live session has a tuner");
+
+  /* The guide says what is on, not the tune, and ends it on the dot. */
+  const uint32_t now = mpx_app_unix_s(&app);
+  MpxGuideRow *row = &app.guide.rows[0];
+  row->channel = 1u;
+  row->count = 2u;
+  row->programs[0] = (MpxProgram){now - 60u, now + 1u, "First", "", "", ""};
+  row->programs[1] = (MpxProgram){now + 1u, now + 60u, "Second", "", "", ""};
+  app.guide.window_s = now + 7200u;
+  const MpxProgram *on_air = mpx_guide_on_air(&app);
+  EXPECT(on_air != NULL && !strcmp(on_air->title, "First"),
+         "the player knows its program after the guide has moved on");
+  row->programs[0].ends_s = row->programs[1].begins_s = now;
+  on_air = mpx_guide_on_air(&app);
+  EXPECT(on_air != NULL && !strcmp(on_air->title, "Second"),
+         "the next program starts where the last one ends");
 }
 
 static void test_loader_search(void) {

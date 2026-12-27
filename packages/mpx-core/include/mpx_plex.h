@@ -24,6 +24,7 @@ typedef struct MpxPlexClient {
   uint64_t ws_local_position_ms;
   /* The signed-in Plex account, once /api/v2/user has answered. */
   uint64_t account_id;
+  char live_item[24]; /* Rating key of the channel tuned last. */
   char account_name[32], server_name[40];
   /* Discovery takes only this server when set. */
   char wanted_machine[128];
@@ -127,6 +128,9 @@ MpxStatus mpx_plex_load_on_now(MpxPlexClient *client, const MpxGuide *guide,
 MpxStatus mpx_plex_tune(MpxPlexClient *client, const MpxGuide *guide,
                         uint16_t channel, char *stream, size_t stream_cap,
                         char *reason, size_t reason_cap);
+/* Hands back the tuner of a session mpx_plex_tune wrote. The server otherwise
+ * keeps it for minutes after the last viewer is gone. */
+MpxStatus mpx_plex_end_live(MpxPlexClient *client, const char *stream);
 
 /* The account: Plex Home profiles, its servers, friends and watchlist. */
 const char *mpx_plex_discover_url(const MpxPlexClient *client);

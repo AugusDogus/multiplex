@@ -148,6 +148,7 @@ void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms) {
   if (item != &app->playing)
     app->playing = *item;
   app->stream_path[0] = '\0';
+  app->live_channel = 0u;
   start_player(app, from);
 }
 
@@ -192,6 +193,7 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->marker_count = 0u;
   app->scrobble = MPX_SCROBBLE_PENDING;
   app->stream_path[0] = '\0';
+  app->live_channel = 0u;
   app->sync_ok = true;
   app->last_drift_ms = 0;
   app->prev_screen = app->screen;

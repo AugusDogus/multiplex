@@ -628,6 +628,7 @@ static MpxStatus do_tune(MpxPlexClient *c, MpxApp *app) {
   app->request.kind = MPX_REQUEST_NONE;
   mpx_app_play(app, &item, 0u);
   mpx_copy_text(app->stream_path, sizeof(app->stream_path), stream);
+  app->live_channel = (uint16_t)(channel + 1u);
   return MPX_OK;
 }
 

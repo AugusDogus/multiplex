@@ -39,8 +39,11 @@ MpxStatus mpx_plex_load_channels(MpxPlexClient *c, MpxGuide *guide) {
   read_text(obj, "epgIdentifier", guide->epg, sizeof(guide->epg));
   read_text(obj, "lineup", guide->lineup, sizeof(guide->lineup));
   char lineup[3 * sizeof(guide->lineup)], path[640];
-  if (st != MPX_OK || !guide_id(guide->epg) ||
-      mpx_px_percent_encode(guide->lineup, lineup, sizeof(lineup)) != MPX_OK)
+  /* An antenna can be set up without a guide. Its channels still tune. */
+  if (!guide_id(guide->epg))
+    guide->epg[0] = 0;
+  if (st != MPX_OK || mpx_px_percent_encode(guide->lineup, lineup, sizeof(lineup)) !=
+                         MPX_OK)
     return MPX_ERR_PARSE;
   snprintf(path, sizeof(path),
            "/livetv/epg/channels?lineup=%s&X-Plex-Container-Start=0"
@@ -109,6 +112,8 @@ static MpxStatus grid(MpxPlexClient *c, const MpxGuide *guide,
                       const char *key, uint32_t from_s, uint32_t to_s,
                       int size, CatalogCollection *arr) {
   char path[640], channel[3 * MPX_APP_KEY_MAX * 2 + 24] = "";
+  if (!guide->epg[0])
+    return MPX_ERR_NOT_FOUND;
   if (key) {
     char encoded[3 * MPX_APP_KEY_MAX * 2];
     MpxStatus st = mpx_px_percent_encode(key, encoded, sizeof(encoded));
@@ -220,7 +225,8 @@ MpxStatus mpx_plex_load_on_now(MpxPlexClient *c, const MpxGuide *guide,
 
 /* MediaSubscription[].MediaGrabOperation[].Metadata.key, where Metadata may be
  * one object or an array of them. */
-static bool live_session(MpxStrSlice container, char *out, size_t cap) {
+static bool live_session(MpxStrSlice container, char *out, size_t cap,
+                         char *item, size_t item_cap) {
   MpxStrSlice subs, sub, grabs, grab, program;
   bool first = true;
   if (mpx_json_find_value(container, "MediaSubscription", &subs) != MPX_OK)
@@ -243,6 +249,8 @@ static bool live_session(MpxStrSlice container, char *out, size_t cap) {
       read_text(row, "key", key, sizeof(key));
       if (!strncmp(key, "/livetv/sessions/", 17) && strlen(key) < cap) {
         memcpy(out, key, strlen(key) + 1);
+        if (mpx_px_catalog_id(false, row, "ratingKey", item, item_cap) != MPX_OK)
+          item[0] = 0;
         return true;
       }
     }
@@ -276,9 +284,27 @@ MpxStatus mpx_plex_tune(MpxPlexClient *c, const MpxGuide *guide,
     return st;
   if (mpx_json_find_value(body, "MediaContainer", &container) != MPX_OK)
     return MPX_ERR_PARSE;
-  if (live_session(container, stream, stream_cap))
+  if (live_session(container, stream, stream_cap, c->live_item,
+                   sizeof(c->live_item)))
     return MPX_OK;
   /* A refusal is still HTTP 200, with the reason in message. */
   read_text(container, "message", reason, reason_cap);
   return MPX_ERR_NOT_FOUND;
+}
+
+MpxStatus mpx_plex_end_live(MpxPlexClient *c, const char *stream) {
+  char key[3 * 128], path[512];
+  if (!c || !stream || strncmp(stream, "/livetv/sessions/", 17))
+    return MPX_ERR_INVALID_ARG;
+  MpxStatus st = mpx_px_percent_encode(stream, key, sizeof(key));
+  if (st != MPX_OK)
+    return st;
+  /* The server takes no report without a duration. */
+  int n = snprintf(path, sizeof(path),
+                   "/:/timeline?ratingKey=%s&key=%s&state=stopped&time=0"
+                   "&duration=1",
+                   c->live_item[0] ? c->live_item : "0", key);
+  if (n < 0 || (size_t)n >= sizeof(path))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  return mpx_px_request(c, PMS, "GET", path, NULL);
 }
