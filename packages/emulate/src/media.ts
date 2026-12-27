@@ -728,6 +728,8 @@ function photo(q: URLSearchParams, format: "png" | "svg") {
   );
 }
 const tsHeaders = { "Content-Type": "video/mp2t" };
+/** A live playlist keeps its last minute, so a viewer can go back a little. */
+const liveSegments = 30;
 async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<string>) {
   const offset = Number(q.get("offset") ?? 0);
   if (!Number.isFinite(offset) || offset < 0 || offset >= 120)
@@ -735,7 +737,7 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
   // Register before waiting for segments so a concurrent stop or reset wins.
   const session = q.get("session");
   if (session) transcodes?.add(session);
-  const first = live ? Math.floor(Date.now() / 2000) - 3 : Math.floor(offset / 2);
+  const first = live ? Math.floor(Date.now() / 2000) - liveSegments + 1 : Math.floor(offset / 2);
   const lines = [
     "#EXTM3U",
     "#EXT-X-VERSION:6",
@@ -747,7 +749,7 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
   // The four pre-encoded segments share one continuous eight-second timeline.
   if (q.get("waitForSegments") === "1")
     await Promise.all([0, 1, 2, 3].map((i) => clip(i).arrayBuffer()));
-  for (let i = first; i < (live ? first + 4 : 60); i++) {
+  for (let i = first; i < (live ? first + liveSegments : 60); i++) {
     if (i > first && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
     // Live segments are numbered by the clock, two seconds each.
     if (live) lines.push(`#EXT-X-PROGRAM-DATE-TIME:${new Date(i * 2000).toISOString()}`);
