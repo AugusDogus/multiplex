@@ -205,6 +205,12 @@ describe("Library tabs", () => {
     expect(page).not.toContain("Delete");
   });
 
+  test("a collection opened from search goes back to where it was opened", () => {
+    const page = body({ kind: "Collection", collection }, { backLabel: "Back" });
+    expect(page).toContain("Back");
+    expect(page).not.toContain("All items");
+  });
+
   test("an opened playlist renders Delete, its confirming state and a failed delete", () => {
     expect(body(friday)).toContain(">Delete playlist<");
     const confirming = body(friday, { deleting: { kind: "Confirming" } });

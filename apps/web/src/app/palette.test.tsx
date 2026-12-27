@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import { Palette, type PaletteAction } from "./palette";
-import { ShortcutsDialog } from "./CommandPalette";
+import { ShortcutsDialog, subtitle } from "./CommandPalette";
 
 const noop = () => {};
 const action = (id: string, label: string, keywords: readonly string[] = []): PaletteAction => ({
@@ -74,6 +74,40 @@ describe("command palette", () => {
       "item-cabin-20",
     ]);
     expect(found[0]?.found.map((f) => f.server.name)).toEqual(["Haus", "Cabin"]);
+  });
+
+  test("groups keep one order, whichever server had them", () => {
+    const collection: MediaItem = {
+      ...item("30", "Home Movies"),
+      key: "/library/collections/30/children",
+      type: "collection",
+      childCount: 4,
+    };
+    const cabin = server("Cabin");
+    const found = Palette.merge([
+      {
+        server: server("Haus"),
+        groups: [{ kind: "photos", label: "Photos", items: [item("40", "Home")] }],
+      },
+      {
+        server: cabin,
+        groups: [{ kind: "collections", label: "Collections", items: [collection] }],
+      },
+    ]);
+    expect(found.map((group) => group.label)).toEqual(["Collections", "Photos"]);
+    // The result keeps the server it came from, which is where it opens.
+    expect(found[0]?.found).toEqual([{ server: cabin, item: collection }]);
+    expect(subtitle(collection)).toBe("4 items · Collection");
+  });
+
+  test("a collection opens its own page and other results do not", () => {
+    const collection: MediaItem = { ...item("30", "Home Movies"), type: "collection" };
+    expect(Palette.collectionPage(collection)).toEqual({
+      kind: "Collection",
+      ratingKey: "30",
+      title: "Home Movies",
+    });
+    expect(Palette.collectionPage(item("10", "Home Alone"))).toBeUndefined();
   });
 
   test("arrow keys wrap at both ends and an empty list stays put", () => {

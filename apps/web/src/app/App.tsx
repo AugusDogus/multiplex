@@ -37,9 +37,9 @@ import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
 import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
-import { LibraryTabs, LibraryView } from "./LibraryView";
+import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { GridSkelly, ListSkelly, LoadingShell, Spinner } from "./Loading";
-import type { Found, PaletteAction } from "./palette";
+import { type Found, Palette, type PaletteAction } from "./palette";
 import { PageActions } from "./pageActions";
 import { gridClass, PagedGrid } from "./PagedGrid";
 import { Invite } from "./People";
@@ -1273,6 +1273,7 @@ export function App() {
       case "Library":
       case "Section":
       case "Hub":
+      case "Collection":
       case "Watchlist":
       case "Rooms":
       case "Settings":
@@ -1375,7 +1376,8 @@ export function App() {
     setNotice(result.success.notice);
     // The page and its server change together: a section key means nothing on the old server.
     if (next.kind === "Details") remember(next.item);
-    go(nextView, next, next.kind === "None" ? "replace" : "push", () =>
+    const opened = next.kind !== "None" || nextView.kind === "Collection";
+    go(nextView, next, opened ? "push" : "replace", () =>
       setScreen((now) =>
         now.kind === "Ready" && now.ready.session.token === token
           ? {
@@ -1403,9 +1405,13 @@ export function App() {
 
   /** Open a search result, on whichever server has it. */
   function openFound({ server, item }: Found) {
-    if (server.machineIdentifier === catalog.server.machineIdentifier) return openDetails(item);
+    const page = Palette.collectionPage(item);
+    if (server.machineIdentifier === catalog.server.machineIdentifier)
+      return page === undefined ? openDetails(item) : open(page);
     setModal(closed);
-    void switchServer(server.machineIdentifier, home, { kind: "Details", item });
+    if (page === undefined)
+      void switchServer(server.machineIdentifier, home, { kind: "Details", item });
+    else void switchServer(server.machineIdentifier, page);
   }
 
   /** Swap in a pin list. Pins are account-wide, so they apply whichever server is shown. */
@@ -1572,6 +1578,7 @@ export function App() {
       case "Section":
         return [{ label: activeLibraryTitle ?? "Library" }];
       case "Hub":
+      case "Collection":
         return [{ label: view.title }];
       case "Watchlist":
         return [{ label: "Watchlist" }];
@@ -1741,6 +1748,22 @@ export function App() {
                     label={view.title}
                     shape="poster"
                     emptyMessage={`${view.title} is empty.`}
+                    onSelect={openDetails}
+                    onPlay={play}
+                    onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                  />
+                </GridPage>
+              ) : view.kind === "Collection" ? (
+                <GridPage>
+                  <ListView
+                    key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
+                    client={client}
+                    server={catalog.server}
+                    list={{ kind: "Collection", collection: view }}
+                    shape="poster"
+                    backLabel="Back"
+                    onBack={() => back(home)}
+                    onDeleted={() => {}}
                     onSelect={openDetails}
                     onPlay={play}
                     onWatchTogether={(item) => setModal({ kind: "Invite", item })}

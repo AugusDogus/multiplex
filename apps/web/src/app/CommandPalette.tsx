@@ -15,6 +15,7 @@ import {
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import { Facts } from "../client/facts";
+import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
 import { Button } from "../components/ui/button";
@@ -108,9 +109,12 @@ const actionIcons: Record<PaletteAction["icon"], LucideIcon> = {
   system: Monitor,
 };
 
-/** `The Show · S1 · E2 · 2024 · Episode` */
-const subtitle = (item: MediaItem) =>
+/** `The Show · S1 · E2 · 2024 · Episode`, `2 items · Collection` */
+export const subtitle = (item: MediaItem) =>
   [
+    item.type === "collection" && item.childCount !== undefined
+      ? Format.itemCount(item.childCount)
+      : undefined,
     item.type === "episode" ? item.grandparentTitle : item.parentTitle,
     Library.episodeCode(item),
     item.year === undefined ? undefined : String(item.year),
