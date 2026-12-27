@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     metadata::{Kind, Media, Metadata, number},
-    net::{Error, PinnedSource, Result, Session, now_ms},
+    net::{Error, PinnedSource, Result, Session, Tuned, now_ms},
     servers::ServerLibrary,
 };
 use mpx_core_rs::{EpisodeProgress, LibraryMeta, LibraryQuery, episode_to_play};
@@ -704,7 +704,9 @@ impl Catalog {
         &mut self,
         parts: HashMap<String, String>,
         tuners: HashMap<String, String>,
+        guide: Vec<EpgAiring>,
     ) {
+        self.guide = guide;
         self.channels.extend(parts);
         self.tuners.extend(tuners);
     }
@@ -1556,6 +1558,24 @@ impl Session {
         })
     }
 
+    /// Tunes `item` under the name `id` when it is a channel with a tuner.
+    pub(crate) fn tune_channel(
+        &self,
+        catalog: &Catalog,
+        item: &MediaItem,
+        id: uuid::Uuid,
+    ) -> Result<Option<Tuned>> {
+        let MediaItem::LiveTv(channel) = item else {
+            return Ok(None);
+        };
+        if channel.server_machine_id != self.endpoint.machine_identifier {
+            return Err(Error::Media);
+        }
+        let dvr = catalog.tuners.get(&channel.channel_key);
+        dvr.map(|dvr| self.tune(dvr, &channel.channel_key, id))
+            .transpose()
+    }
+
     pub fn playback_url(&self, catalog: &Catalog, item: &MediaItem) -> Result<Url> {
         let machine = match item {
             MediaItem::Movie(m) => &m.server_machine_id,
@@ -1572,15 +1592,14 @@ impl Session {
             MediaItem::Tv(t) => &t.part_key,
             MediaItem::Music(m) => &m.part_key,
             MediaItem::Photo(p) => &p.part_key,
-            MediaItem::LiveTv(c) => {
-                let part = catalog.channels.get(&c.channel_key);
-                if let Some(dvr) = catalog.tuners.get(&c.channel_key)
-                    && (self.emulator_origin().is_none() || part.is_none())
-                {
-                    return self.tune(dvr, &c.channel_key);
+            // A guide may list a channel's stream. Without one, only a tuner has it.
+            MediaItem::LiveTv(c) => match catalog.channels.get(&c.channel_key) {
+                Some(part) => part,
+                None => {
+                    let tuned = self.tune_channel(catalog, item, uuid::Uuid::new_v4())?;
+                    return Ok(tuned.ok_or(Error::Media)?.url);
                 }
-                part.ok_or(Error::Media)?
-            }
+            },
         };
         self.stream(key)
     }
