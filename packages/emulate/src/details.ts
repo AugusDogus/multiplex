@@ -73,6 +73,8 @@ export function credit(entry: Entry, items: readonly Entry[]) {
   };
 }
 
+const decadeOf = (year: number) => String(Math.floor(year / 10) * 10);
+
 const typeNames = new Map([
   ["1", "movie"],
   ["2", "show"],
@@ -88,6 +90,8 @@ export function rowFilter(q: URLSearchParams) {
   const type = typeNames.get(q.get("type") ?? "");
   const genre = q.get("genre");
   const year = q.get("year");
+  const decade = q.get("decade");
+  const director = q.get("director");
   const contentRating = q.get("contentRating");
   const unwatched = q.get("unwatched") === "1" || q.get("unwatchedLeaves") === "1";
   type Watched = { viewCount?: number; leafCount?: number; viewedLeafCount?: number };
@@ -98,6 +102,8 @@ export function rowFilter(q: URLSearchParams) {
     (type === undefined || entry.type === type) &&
     (genre === null || genresOf(entry).some((g) => String(g.id) === genre)) &&
     (year === null || String(entry.year) === year) &&
+    (decade === null || (entry.year !== undefined && decadeOf(entry.year) === decade)) &&
+    (director === null || director === "1") &&
     (contentRating === null || contentRatingOf(entry) === contentRating) &&
     (!unwatched || !watched(entry));
 }
@@ -133,7 +139,9 @@ export function browseMeta(sectionKey: string, sectionType: string) {
       Filter: [
         ["genre", "string", "Genre"],
         ["year", "integer", "Year"],
+        ["decade", "integer", "Decade"],
         ["contentRating", "string", "Content Rating"],
+        ["director", "tag", "Director"],
         [type === "show" ? "unwatchedLeaves" : "unwatched", "boolean", "Unwatched"],
       ].map(([filter, filterType, name]) => ({
         filter,
@@ -153,7 +161,7 @@ export function browseMeta(sectionKey: string, sectionType: string) {
   };
 }
 
-/** `/library/sections/:id/{genre,year,contentRating,categories}`: the values rows can be filtered by. */
+/** `/library/sections/:id/{genre,year,decade,contentRating,director,categories}`: the values rows can be filtered by. */
 export function browseValues(sectionKey: string, name: string, entries: readonly Entry[]) {
   const all = `/library/sections/${sectionKey}/all`;
   const used = genres.flatMap((tag, index) => {
@@ -184,6 +192,20 @@ export function browseValues(sectionKey: string, name: string, entries: readonly
           title: String(year),
           type: "year",
         }));
+    case "decade":
+      return Array.from(
+        new Set(entries.flatMap((entry) => (entry.year ? decadeOf(entry.year) : []))),
+      )
+        .toSorted()
+        .toReversed()
+        .map((decade) => ({
+          key: decade,
+          fastKey: `${all}?decade=${decade}`,
+          title: `${decade}s`,
+          type: "decade",
+        }));
+    case "director":
+      return [{ key: "1", fastKey: `${all}?director=1`, title: "Mara Voss", type: "director" }];
     case "contentRating":
       return contentRatings
         .filter((rating) => entries.some((entry) => contentRatingOf(entry) === rating))

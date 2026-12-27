@@ -29,6 +29,8 @@ enum {
   MPX_APP_INFO_ROWS = 72,
   MPX_INFO_VALUE_MAX = 112,
   MPX_APP_CHAPTERS = 60,
+  MPX_APP_FILTERS = 24,
+  MPX_APP_VALUES = 48, /* As many of a filter's as are loaded at once. */
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
@@ -226,6 +228,18 @@ typedef struct MpxLetter {
   uint32_t offset;
 } MpxLetter;
 
+/* One value of a filter, such as a year. The key is ready for a query. */
+typedef struct MpxFilterValue {
+  char key[64], title[48];
+} MpxFilterValue;
+
+/* Something to narrow a library by. A flag is on or off. */
+typedef struct MpxFilter {
+  char name[24], title[32], path[72];
+  bool flag;
+  MpxFilterValue set; /* What it is set to. No key is anything. */
+} MpxFilter;
+
 typedef struct MpxStream {
   enum { MPX_STREAM_AUDIO, MPX_STREAM_SUBTITLE } type;
   uint32_t id;
@@ -330,6 +344,7 @@ typedef enum MpxPanelKind {
   MPX_PANEL_LIBRARY,
   MPX_PANEL_SORT,
   MPX_PANEL_FILTER,
+  MPX_PANEL_VALUES,
   MPX_PANEL_PLAYER,
   MPX_PANEL_QUALITY,
   MPX_PANEL_SUBTITLES,
@@ -350,6 +365,7 @@ typedef struct MpxInfoRow {
 typedef struct MpxPanelLevel {
   MpxPanelKind kind;
   uint8_t focus, scroll;
+  uint32_t at; /* The focused value of a filter, which can have thousands. */
 } MpxPanelLevel;
 
 /* Work the interface asks the loader for. The control that asked shows a
@@ -369,6 +385,7 @@ typedef enum MpxRequestKind {
   MPX_REQUEST_PLAYLIST_ADD,    /* To people[index]. */
   MPX_REQUEST_PLAYLIST_CREATE, /* Named panel_name, with the title in it. */
   MPX_REQUEST_PLAYLIST_DELETE,
+  MPX_REQUEST_VALUES, /* Of panel_filter, from index on. */
   MPX_REQUEST_INFO,      /* What an item's files are made of. */
   MPX_REQUEST_PROFILES,
   MPX_REQUEST_SWITCH_PROFILE,
@@ -522,6 +539,7 @@ typedef struct MpxApp {
   uint32_t panel_person;
   char panel_pin[8];
   char panel_name[MPX_APP_NAME_MAX]; /* Of a playlist being made. */
+  uint8_t panel_filter; /* Whose values are listed. */
   bool panel_sure; /* Pressed once: the next press deletes. */
   MpxPerson people[MPX_APP_PEOPLE];
   size_t people_count;
@@ -552,8 +570,12 @@ typedef struct MpxApp {
   uint16_t library;
   uint8_t tab;
   uint8_t tab_mask; /* Tabs that have content; bit per MpxLibraryTab. */
-  MpxLoad tabs_load, letters_load;
-  uint8_t sort, filter;
+  MpxLoad tabs_load, letters_load, filters_load;
+  uint8_t sort;
+  MpxFilter filters[MPX_APP_FILTERS];
+  size_t filter_count;
+  MpxFilterValue values[MPX_APP_VALUES]; /* From value_first on. */
+  uint32_t value_first, value_count, value_total;
   bool sort_back; /* The other way round than each sort usually goes. */
   bool play_one;  /* The next episode waits to be asked for. */
   MpxLetter letters[MPX_APP_LETTERS];
@@ -737,6 +759,8 @@ const MpxProgram *mpx_guide_on_air(const MpxApp *app);
 /* Channels the guide shows around the focused one. */
 enum { MPX_APP_GUIDE_SHOWN = 8 };
 
+/* The library is narrowed by something. */
+bool mpx_app_filtered(const MpxApp *app);
 /* Artwork slots. The texture ID is MPX_APP_ART_FIRST_ID plus the slot. */
 size_t mpx_app_art_slots(MpxTier tier);
 void mpx_app_art_reset(MpxApp *app);

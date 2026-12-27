@@ -138,6 +138,7 @@ static uint32_t focus_on(MpxApp *app, const MpxTouchTarget *t, int16_t x) {
     if (app->panel_depth == 0u)
       return 0u;
     app->panel[app->panel_depth - 1u].focus = (uint8_t)t->index;
+    app->panel[app->panel_depth - 1u].at = t->index;
     break;
   case MPX_TOUCH_LETTER:
     mpx_page_grid_focus(app, t->index);

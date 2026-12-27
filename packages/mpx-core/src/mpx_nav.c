@@ -197,6 +197,37 @@ static void grid_open(MpxApp *app, const char *path, const char *heading,
   grid->list.load = MPX_LOAD_WANTED;
 }
 
+bool mpx_app_filtered(const MpxApp *app) {
+  for (size_t i = 0u; i < app->filter_count; ++i)
+    if (app->filters[i].set.key[0] != '\0')
+      return true;
+  return false;
+}
+
+/* Whole or not at all: half a value would find something else. */
+static void add_filters(const MpxApp *app, char *path, size_t cap) {
+  for (size_t i = 0u; i < app->filter_count; ++i) {
+    const MpxFilter *f = &app->filters[i];
+    if (f->set.key[0] == '\0' ||
+        strlen(path) + strlen(f->name) + strlen(f->set.key) + 3u > cap)
+      continue;
+    strcat(path, "&");
+    strcat(path, f->name);
+    strcat(path, "=");
+    strcat(path, f->set.key);
+  }
+}
+
+/* What every server can do, until this one says what else it can. */
+static void plain_filters(MpxApp *app) {
+  const bool show = app->libraries[app->library].type == MPX_ITEM_SHOW;
+  app->filters[0] = (MpxFilter){.title = "Unwatched", .flag = true};
+  mpx_copy_text(app->filters[0].name, sizeof(app->filters[0].name),
+                show ? "unwatchedLeaves" : "unwatched");
+  app->filter_count = 1u;
+  app->filters_load = MPX_LOAD_WANTED;
+}
+
 void mpx_nav_reload_grid(MpxApp *app) {
   const MpxLibrary *lib = &app->libraries[app->library];
   const unsigned type = lib->type == MPX_ITEM_SHOW ? 2u : 1u;
@@ -205,16 +236,14 @@ void mpx_nav_reload_grid(MpxApp *app) {
   app->letter_count = 0u;
   switch (app->tab) {
   case MPX_TAB_LIBRARY:
-    snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&sort=%s%s",
+    snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&sort=%s",
              lib->key, type,
              sort_queries[app->sort % (sizeof(sort_queries) /
                                        sizeof(sort_queries[0]))]
-                         [app->sort_back],
-             app->filter == 0u               ? ""
-             : lib->type == MPX_ITEM_SHOW ? "&unwatchedLeaves=1"
-                                             : "&unwatched=1");
+                         [app->sort_back]);
+    add_filters(app, path, sizeof(path));
     grid_open(app, path, lib->title, MPX_SHAPE_POSTER, lib->type);
-    if (app->sort == 0u && !app->sort_back && app->filter == 0u)
+    if (app->sort == 0u && !app->sort_back && !mpx_app_filtered(app))
       app->letters_load = MPX_LOAD_WANTED;
     break;
   case MPX_TAB_COLLECTIONS:
@@ -476,7 +505,8 @@ void mpx_nav_open_library(MpxApp *app, uint16_t library) {
     return;
   app->stack_depth = 0u;
   app->library = library;
-  app->sort = app->filter = 0u;
+  app->sort = 0u;
+  plain_filters(app);
   app->sort_back = false;
   app->tab = MPX_TAB_RECOMMENDED;
   mpx_nav_go(app, MPX_SCREEN_LIBRARY);

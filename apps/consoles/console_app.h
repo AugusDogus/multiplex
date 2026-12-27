@@ -1345,6 +1345,7 @@ static inline MpxConsoleWait mpx_console_browse_wait(const MpxApp *app) {
   case MPX_REQUEST_FRIENDS:
   case MPX_REQUEST_INFO:
   case MPX_REQUEST_PLAYLISTS:
+  case MPX_REQUEST_VALUES:
     return MPX_CONSOLE_WAIT_PAGE;
   case MPX_REQUEST_HISTORY:
   case MPX_REQUEST_STREAM:

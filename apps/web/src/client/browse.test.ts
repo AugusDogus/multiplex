@@ -42,7 +42,9 @@ test("a section offers its own types, filters and sorts", async () => {
   expect(shows[0]?.filters.map((f) => f.title)).toEqual([
     "Genre",
     "Year",
+    "Decade",
     "Content Rating",
+    "Director",
     "Unwatched",
   ]);
 });

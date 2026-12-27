@@ -97,7 +97,7 @@ static void library_grid(MpxApp *app) {
   press(app, MPX_BTN_DOWN);
   press(app, MPX_BTN_ACCEPT); /* Movies. */
   app->tab_mask = 31u;
-  app->tabs_load = MPX_LOAD_READY;
+  app->tabs_load = app->filters_load = MPX_LOAD_READY;
   press(app, MPX_BTN_R1); /* Library. */
   MpxList *list = &app->grid.list;
   list->load = MPX_LOAD_READY;
@@ -440,6 +440,34 @@ static void playlists(MpxApp *app) {
              (unsigned)(i + 1u) * 7u);
   }
   app->people_count = 3u;
+}
+
+static void filters(MpxApp *app) {
+  static const char *const names[] = {"Genre", "Year", "Decade",
+                                      "Content Rating", "Director", "Country"};
+  library_grid(app);
+  app->filter_count = 7u;
+  for (size_t i = 0u; i < 6u; ++i) {
+    app->filters[i + 1u] = (MpxFilter){.path = "/v"};
+    strcpy(app->filters[i + 1u].title, names[i]);
+  }
+  app->filters[0].set = (MpxFilterValue){.key = "1"};
+  app->filters[3].set = (MpxFilterValue){"1990", "1990s"};
+  show_panel(app, MPX_PANEL_FILTER);
+  app->panel[0].focus = 4u;
+}
+
+static void filter_values(MpxApp *app) {
+  filters(app);
+  app->panel_filter = 3u;
+  show_panel(app, MPX_PANEL_VALUES);
+  app->value_total = app->value_count = 9u;
+  for (unsigned i = 0u; i < 9u; ++i) {
+    snprintf(app->values[i].key, sizeof(app->values[i].key), "%u", 2020u - i * 10u);
+    snprintf(app->values[i].title, sizeof(app->values[i].title), "%us",
+             2020u - i * 10u);
+  }
+  app->panel[1].at = 3u;
 }
 
 static void playlist_name(MpxApp *app) {
@@ -1119,6 +1147,8 @@ const Scene scenes[] = {
     {"media-info", media_info},
     {"playlists", playlists},
     {"playlist-name", playlist_name},
+    {"filters", filters},
+    {"filter-values", filter_values},
     {"message", message},
     {"pin-no-code", pin_no_code},
     {"home-empty", home_empty},

@@ -465,6 +465,28 @@ static MpxStatus load_tabs(MpxPlexClient *c, MpxApp *app) {
   return MPX_OK;
 }
 
+/* Without an answer Unwatched stays, which every server knows. */
+static MpxStatus load_filters(MpxPlexClient *c, MpxApp *app) {
+  const MpxLibrary *lib = &app->libraries[app->library];
+  MpxFilter filters[MPX_APP_FILTERS];
+  size_t count = 0u;
+  const MpxStatus st = mpx_plex_load_filters(c, lib->key, lib->type, filters,
+                                             MPX_APP_FILTERS, &count);
+  if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
+    return st;
+  if (st == MPX_OK) {
+    /* What was chosen meanwhile stays chosen. */
+    for (size_t i = 0u; i < count; ++i)
+      for (size_t j = 0u; j < app->filter_count; ++j)
+        if (!strcmp(filters[i].name, app->filters[j].name))
+          filters[i].set = app->filters[j].set;
+    memcpy(app->filters, filters, count * sizeof(filters[0]));
+    app->filter_count = count;
+  }
+  app->filters_load = MPX_LOAD_READY;
+  return MPX_OK;
+}
+
 static MpxStatus load_recommended(MpxPlexClient *c, MpxApp *app) {
   const MpxLibrary *lib = &app->libraries[app->library];
   MpxPlexHub hubs[MPX_APP_PAGE_SHELVES];
@@ -896,6 +918,15 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   case MPX_REQUEST_STREAM:
     st = do_stream(c, app);
     break;
+  case MPX_REQUEST_VALUES: {
+    size_t count = 0u;
+    st = mpx_plex_load_values(c, &app->filters[app->panel_filter],
+                              app->request.index, app->values, MPX_APP_VALUES,
+                              &count, &app->value_total);
+    app->value_first = app->request.index;
+    app->value_count = (uint32_t)count;
+    break;
+  }
   case MPX_REQUEST_PLAYLISTS:
     st = mpx_plex_load_playlists(c, app->people, MPX_APP_PEOPLE,
                                  &app->people_count);
@@ -947,7 +978,7 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   }
   if ((kind == MPX_REQUEST_PROFILES || kind == MPX_REQUEST_SERVERS ||
        kind == MPX_REQUEST_FRIENDS || kind == MPX_REQUEST_INFO ||
-       kind == MPX_REQUEST_PLAYLISTS) &&
+       kind == MPX_REQUEST_PLAYLISTS || kind == MPX_REQUEST_VALUES) &&
       st != MPX_OK && st != MPX_ERR_CANCELLED)
     mpx_app_say(app, "Plex did not answer. Go back and try again.");
   /* Whatever happened has been shown. The next one is the viewer's to ask. */
@@ -999,6 +1030,11 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     if (app->tabs_load == MPX_LOAD_WANTED) {
       if (c != NULL)
         *st = failed(ld, app, load_tabs(c, app));
+      return true;
+    }
+    if (app->filters_load == MPX_LOAD_WANTED) {
+      if (c != NULL)
+        *st = failed(ld, app, load_filters(c, app));
       return true;
     }
     if (app->letters_load == MPX_LOAD_WANTED) {

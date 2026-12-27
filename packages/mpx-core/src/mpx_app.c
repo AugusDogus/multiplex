@@ -540,7 +540,7 @@ uint32_t mpx_app_page_key(const MpxApp *app) {
                                app->stream_path};
   const uint32_t numbers[] = {
       (uint32_t)app->screen, app->stack_depth, app->library, app->tab,
-      app->sort,             app->filter,      (uint32_t)app->request.kind,
+      app->sort,             (uint32_t)app->request.kind,
       app->in_room};
   uint32_t hash = 2166136261u;
   for (size_t i = 0u; i < sizeof(numbers) / sizeof(numbers[0]); ++i)

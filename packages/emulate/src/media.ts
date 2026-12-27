@@ -516,7 +516,10 @@ export function library(fixture: EmulateFixture = "default") {
       });
       return Response.json({ MediaContainer: { size: Hub.length, Hub } });
     }
-    const values = /^\/library\/sections\/(\d+)\/(genre|year|contentRating|categories)$/.exec(path);
+    const values =
+      /^\/library\/sections\/(\d+)\/(genre|year|decade|contentRating|director|categories)$/.exec(
+        path,
+      );
     if (values?.[1] && values[2]) {
       const sec = sections.find((s) => s.key === values[1]);
       if (!sec) return Response.json({ error: "Unknown library section." }, { status: 404 });

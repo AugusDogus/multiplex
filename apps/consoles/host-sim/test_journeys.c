@@ -473,6 +473,53 @@ static void choose_row(const char *label) {
   CHECK(mpx_panel_focused(app(), label), "'%s' is there", label);
 }
 
+static bool offers_decade(void) { return says("Decade") && says("Director"); }
+static bool lists_decades(void) {
+  return mpx_panel_top(app()) == MPX_PANEL_VALUES && says("2020s");
+}
+static bool narrowed(void) {
+  return mpx_panel_top(app()) == MPX_PANEL_FILTER && says("2020s") &&
+         strstr(app()->grid.list.path, "&decade=2020") != NULL &&
+         app()->grid.list.load == MPX_LOAD_READY;
+}
+static bool all_again(void) {
+  return grid_ready() && !mpx_app_filtered(app()) && says("All");
+}
+
+static void journey_filters(void) {
+  puts("A library narrowed by decade and rating");
+  sign_in();
+  open_grid(0u);
+  const uint32_t all = app()->grid.list.total;
+  press(MPX_BTN_UP);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(offers_decade, "the filters its server offers");
+  choose_row("Decade");
+  press(MPX_BTN_ACCEPT);
+  eventually(lists_decades, "the decades");
+  press(MPX_BTN_ACCEPT);
+  eventually(narrowed, "it lists that decade");
+  CHECK(app()->grid.list.total == all, "both are from then");
+  choose_row("Content Rating");
+  press(MPX_BTN_ACCEPT);
+  while (app()->value_total == 0u)
+    frame();
+  press(MPX_BTN_ACCEPT);
+  while (app()->grid.list.load != MPX_LOAD_READY)
+    frame();
+  CHECK(app()->grid.list.total < all, "a rating leaves fewer: %u",
+        (unsigned)app()->grid.list.total);
+  for (int i = 0; i < 20 && app()->panel[0].focus > 0u; ++i)
+    press(MPX_BTN_UP);
+  choose_row("Unwatched");
+  press(MPX_BTN_ACCEPT);
+  for (int i = 0; i < 20 && app()->panel[0].focus > 0u; ++i)
+    press(MPX_BTN_UP);
+  prompt(MPX_BTN_ACCEPT, all_again, "All lets go of them");
+  CHECK(app()->grid.list.total == all, "and lists everything");
+}
+
 static void journey_playlists(void) {
   puts("A playlist from beginning to end, and a collection from a search");
   sign_in();
@@ -1145,6 +1192,7 @@ int main(int argc, char **argv) {
   } journeys[] = {{"first-start", journey_first_start},
                   {"browse", journey_browse},
                   {"logos", journey_logos},
+                  {"filters", journey_filters},
                   {"playlists", journey_playlists},
                   {"play", journey_play},
                   {"episodes", journey_episodes},
