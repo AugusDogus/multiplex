@@ -111,6 +111,7 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   slot->rgb = slot->ready ? mpx_artwork_average(art->rgba, (size_t)w * h) : 0u;
   slot->used_frame = app->perf.frame_index;
   ++*(slot->ready ? &art->loaded : &art->failed);
+  printf("MPX_ART loaded=%u failed=%u\n", art->loaded, art->failed);
 }
 
 #endif

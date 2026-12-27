@@ -13,6 +13,10 @@
 #define MPX_PLEX_SYNCPLAY_URL MPX_GX_SYNCPLAY_URL
 #endif
 #include "../console_app.h"
+#include "../smoke/console_log.h"
+#ifdef MPX_GALLERY
+#include "../smoke/gallery.h"
+#endif
 
 #if defined(__GAMECUBE__) || defined(__WII__)
 #include <gccore.h>
@@ -102,6 +106,9 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
   MpxConsoleAppState *s = &mpx_console_state;
   if (mpx_gx_hal_init(&g_gx, model, &g_hal) != MPX_OK)
     return 1;
+#ifdef MPX_GALLERY
+  mpx_gallery(&g_hal, cfg);
+#endif
   if (mpx_dc_media_attach(&g_decoder, &g_gx.media_ctx, decoder_now_us) !=
       MPX_OK) {
     mpx_gx_hal_shutdown(&g_gx);
@@ -110,6 +117,7 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
   g_gx.decoder = &g_decoder;
   g_gx_poll = g_hal.input.poll;
   g_hal.input.poll = poll_input;
+  mpx_console_log_init(&g_hal, s, &g_decoder, decoder_now_us);
   g_hal.media.open_stream = open_gx_stream;
   log_memory();
   if (start(s, cfg) != MPX_OK) {
@@ -122,7 +130,7 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
     if (g_hal.input.poll(g_hal.input.ctx, &input) != MPX_OK)
       memset(&input, 0, sizeof(input));
     mpx_console_app_frame(s, &g_hal, cfg, input, gx_now_us(NULL));
-    if (s->app.perf.frame_index % 60u == 0u && s->playing_key[0] != '\0')
+    if (mpx_console_log(g_gx.heard))
       log_memory();
   }
 }

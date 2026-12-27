@@ -1,0 +1,342 @@
+# Shared by the console smoke tests; source it. The host half serves the local
+# Plex emulator over HTTPS and WSS, and the container half reads the console's
+# log and checks its picture.
+#
+# HOST_ALIAS is a documentation address (RFC 5737) that the container's network
+# maps to the host's loopback, where the emulator listens.
+#
+# With PODMAN=docker the container shares the host's network instead. Give the
+# host the address first: sudo ip addr add 192.0.2.2/32 dev lo
+HOST_ALIAS=192.0.2.2
+PORT=${MPX_SMOKE_PORT:-32426}
+PODMAN=${PODMAN:-podman}
+URL="https://$HOST_ALIAS:$PORT"
+
+# ---- On the host ----------------------------------------------------------
+
+# certificates <out>: a throwaway CA for this build to trust, and a certificate
+# from it. Leaves tls/ca.pem and tls/ca.h, a C string literal, in <out>.
+certificates() {
+  tls="$1/tls"
+  # A build stays valid as long as its CA does.
+  ! openssl x509 -checkend 7200 -noout -in "$tls/server.pem" >/dev/null 2>&1 ||
+    return 0
+  mkdir -p "$tls"
+  {
+    openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -days 2 -subj '/CN=Multiplex console smoke CA' \
+      -addext basicConstraints=critical,CA:TRUE \
+      -keyout "$tls/ca.key" -out "$tls/ca.pem"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -subj /CN=emulator -keyout "$tls/server.key" -out "$tls/server.csr"
+    printf 'subjectAltName=IP:%s,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' \
+      "$HOST_ALIAS" >"$tls/ext"
+    openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" \
+      -CAkey "$tls/ca.key" -days 2 -extfile "$tls/ext" -out "$tls/server.pem"
+  } 2>"$tls/openssl.log"
+  sed 's/.*/"&\\n"/' "$tls/ca.pem" >"$tls/ca.h"
+}
+
+# emulated [options] <image> <command...>: runs a console emulator in a container of its
+# own, without a display, for at most four minutes. It sees the host at
+# HOST_ALIAS, or at HOST_SEEN_AT when it needs that address itself.
+emulated() {
+  case $PODMAN in
+    *docker) set -- --network host "$@" ;;
+    *) set -- --timeout 240 \
+      --network "pasta:--map-host-loopback,${HOST_SEEN_AT:-$HOST_ALIAS}" "$@" ;;
+  esac
+  # --init: as PID 1, xvfb-run would never see Xvfb's ready signal.
+  # --shm-size: the emulators map the console's memory there.
+  env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 250 "$PODMAN" run --rm --init \
+    --shm-size 512m -v "$ROOT_DIR:/workspace" -e MPX_SMOKE_PORT="$PORT" \
+    -e TZ=UTC "$@"
+}
+
+# serve <out>: starts the emulator and stops it when the script ends.
+serve() {
+  listen=127.0.0.1
+  case $PODMAN in *docker) listen=$HOST_ALIAS ;; esac
+  local_url=https://$listen:$PORT
+  tls="$1/tls"
+  emulator=
+  trap '[ -z "$emulator" ] || kill "$emulator" 2>/dev/null || true' EXIT
+  trap 'exit 130' HUP INT TERM
+  if curl -ks -o /dev/null "$local_url/identity" ||
+    curl -s -o /dev/null "http://$listen:$PORT/identity"; then
+    echo "Port $PORT is already in use. Stop what listens there, or choose" \
+      "another port with MPX_SMOKE_PORT." >&2
+    exit 1
+  fi
+  bun "$SMOKE_DIR/emulate-tls.ts" "$tls/server.pem" "$tls/server.key" "$1" \
+    "$PORT" "$listen" >"$1/emulate.log" 2>&1 &
+  emulator=$!
+  n=0
+  until curl -fsS --cacert "$tls/ca.pem" -o /dev/null "$local_url/identity" \
+    2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -ge 100 ] || ! kill -0 "$emulator" 2>/dev/null; then
+      echo "The Plex emulator did not start ($1/emulate.log)." >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+}
+
+# ---- In the container -----------------------------------------------------
+# The script sets OUT, NAME, LOG (the console's log) and guest (its process).
+
+fail() {
+  echo "$NAME smoke FAIL: $1" >&2
+  capture failed 2>/dev/null || true
+  grep -v MPX_PERF "$LOG" | tail -n 60 >&2
+  exit 1
+}
+
+# mark: the next wait_log only looks at what is logged from here on.
+mark() {
+  seen=$(wc -l <"$LOG")
+}
+
+since_mark() {
+  tail -n "+$((seen + 1))" "$LOG"
+}
+
+# wait_log <seconds> <pattern> <what>
+wait_log() {
+  tries=$(($1 * 10))
+  until since_mark | grep -Eq "$2"; do
+    kill -0 "$guest" 2>/dev/null || fail "the emulator exited before: $3"
+    [ -n "${EXPECT_OFFLINE:-}" ] || ! grep -q 'MPX_PLEX offline_demo' "$LOG" ||
+      fail "the app fell back to the offline demo before: $3"
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || fail "timed out waiting for: $3"
+    sleep 0.1
+  done
+}
+
+# artwork <directory>: a JPEG in every size an SD console asks for: backdrops,
+# stills and posters. The server names any other size in emulate.log.
+artwork() {
+  for size in 240x136 228x128 112x168; do
+    $CONVERT -size "$size" plasma:tomato-steelblue -quality 85 \
+      "$1/art-$size.jpg"
+  done
+}
+
+# shot <name>: a blank or one-color picture is no picture.
+shot() {
+  capture "$1"
+  colors=$($IDENTIFY -format %k "$OUT/$1.png")
+  [ "$colors" -gt 64 ] || fail "$1.png is blank ($colors colors)"
+}
+
+# pixel <name> <x> <y> <r> <g> <b>: checks one color, give or take a tenth.
+pixel() {
+  near=$($CONVERT "$OUT/$1.png[1x1+$2+$3]" -format \
+    "%[fx:abs(r-$4/255)<0.1&&abs(g-$5/255)<0.1&&abs(b-$6/255)<0.1]" info:)
+  [ "$near" = 1 ] || fail "$1.png at $2,$3 is not rgb($4,$5,$6)"
+}
+
+# moved <name> <name> <geometry>: the picture there is not a still.
+moved() {
+  changed=$($COMPARE -metric AE -extract "$3" "$OUT/$1.png" "$OUT/$2.png" \
+    null: 2>&1 || true)
+  [ "${changed%%[!0-9]*}" -gt 1000 ] ||
+    fail "the video is a still image ($changed pixels changed)"
+}
+
+# server <method> <path>
+server() {
+  curl -fsS --cacert "$OUT/tls/ca.pem" -X "$1" "$URL$2" ||
+    fail "the Plex emulator refused $1 $2"
+}
+
+# ---- What a viewer does ----------------------------------------------------
+# The same steps on every console. PLAY is the button that pauses. The script
+# provides:
+#   boot <name>, shutdown   start and stop the console, with <name>.log
+#   capture <name>          a 640x480 picture in $OUT/<name>.png
+#   press <button>          up down left right accept back menu play l r
+#   hold <button> <seconds>
+
+# Screen numbers are MpxScreen in mpx_app.h; link 1 is the PIN, 2 is online.
+screen() {
+  wait_log "$1" "MPX_SCREEN id=$2( |\$)" "$3"
+}
+
+# plays <seconds>: pictures and audible samples since the last mark.
+plays() {
+  wait_log "$1" 'MPX_PLAY .*shown=([5-9]|[1-9][0-9]+) .*heard=[1-9]' \
+    "$2 with pictures and sound"
+}
+
+# position: where the player last said it was, in milliseconds.
+position() {
+  grep -o 'MPX_PLAY pos=[0-9]*' "$LOG" | tail -n 1 | cut -d= -f2
+}
+
+# goes <back|on> <what>: the position jumps by more than playing explains.
+goes() {
+  tries=100
+  until now=$(position) && { [ "$1" = back ] && [ "$now" -lt $((at - 3000)) ] ||
+    { [ "$1" = on ] && [ "$now" -gt $((at + 6000)) ]; }; }; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || fail "$2 (was at $at ms, now at $now ms)"
+    sleep 0.1
+  done
+}
+
+journey_sign_in() {
+  boot first
+  wait_log 40 'MPX_PLEX pin_request=0' 'a sign-in code over HTTPS'
+  sleep 1
+  shot pin
+  mark
+  server POST /emulate/pins/1/approve >/dev/null
+  wait_log 20 'MPX_PLEX discover=0' 'server discovery over HTTPS'
+  wait_log 20 'MPX_PLEX approved credentials_save=0' 'the sign-in to be saved'
+  screen 20 1 'Home after approval'
+  wait_log 40 'MPX_ART loaded=[2-9] failed=0' 'artwork on Home'
+  sleep 2
+  shot home
+  ! grep -Eq 'MPX_ART .*failed=[1-9]' "$LOG" || fail 'some artwork failed'
+}
+
+journey_title() {
+  mark
+  press accept
+  screen 20 2 'the title page'
+  sleep 2
+  shot title
+  mark
+  press accept
+  screen 20 3 'the player'
+  plays 30 'the title'
+  # The controls hide by themselves.
+  sleep 5
+  shot player
+  sleep 1
+  shot player-later
+  # The fixture is color bars with a moving gradient and clock. The idle
+  # backdrop has none of these, and any plane or range mix-up shows here.
+  pixel player 212 200 255 0 255
+  pixel player 284 200 0 0 255
+  pixel player 356 200 255 255 0
+  pixel player 428 200 0 255 0
+  moved player player-later 576x320+32+80
+  mark
+  at=$(position)
+  press r
+  goes on 'R did not skip ahead'
+  shot skipped
+  press back
+  press back
+  screen 20 2 'the title page after Back'
+}
+
+journey_together() {
+  mark
+  press right
+  press accept
+  screen 30 4 'the Watch Together lobby'
+  wait_log 30 'MPX_SYNC connect=0' 'Watch Together over WSS'
+  wait_log 30 'MPX_SYNC ready=1 st=0' 'the title to be ready in the lobby'
+  sleep 1
+  shot room
+  mark
+  press accept
+  screen 20 3 'the player from the lobby'
+  plays 30 'the title in the room'
+  shot room-player
+  mark
+  press "$PLAY"
+  wait_log 10 'MPX_SYNC send .*paused=1 .*st=0' 'Pause to reach the room'
+  press "$PLAY"
+  wait_log 10 'MPX_SYNC send .*paused=0 .*st=0' 'Play to reach the room'
+  mark
+  leave_player
+  wait_log 20 'MPX_SYNC close=0' 'a clean goodbye to the room'
+}
+
+# Back hides the controls first, and a room goes back to its lobby.
+leave_player() {
+  for _ in 1 2 3 4; do
+    press back
+    sleep 0.7
+    ! since_mark | grep -Eq 'MPX_SYNC close=|MPX_SCREEN id=[1259] ' || return 0
+  done
+}
+
+journey_live() {
+  mark
+  for _ in 1 2 3; do
+    ! grep 'MPX_SCREEN' "$LOG" | tail -n 1 | grep -q 'id=1 ' || break
+    press back
+    sleep 0.7
+  done
+  press left
+  sleep 0.5
+  shot menu
+  # Home, two libraries, Live TV.
+  press down
+  press down
+  press down
+  press accept
+  screen 20 9 'the guide'
+  sleep 3
+  shot guide
+  mark
+  press accept
+  screen 30 3 'the channel'
+  plays 30 'the channel'
+  sleep 6
+  at=$(position)
+  press l
+  goes back 'L did not go back within the channel'
+  shot live-behind
+  sleep 2
+  at=$(position)
+  press r
+  goes on 'R did not return to live'
+  sleep 2
+  plays 10 'the channel after returning to live'
+  shot live
+  mark
+  leave_player
+  screen 20 9 'the guide after Back'
+  shutdown
+}
+
+# The console is off in between, and a sign-in the server forgot is refused.
+journey_restart() {
+  boot second
+  screen 40 1 'Home'
+  ! grep -q 'MPX_PLEX pin_request' "$LOG" ||
+    fail 'the second start asked for a sign-in code'
+  wait_log 40 'MPX_ART loaded=[1-9]' 'artwork on the second start'
+  shot restart
+  mark
+  server POST /emulate/reset >/dev/null
+  press accept
+  press accept
+  wait_log 40 'MPX_PLEX unauthorized' 'the refused sign-in to be noticed'
+  wait_log 40 'MPX_PLEX pin_request=0' 'a new code'
+  sleep 1
+  shot refused
+  shutdown
+}
+
+# Every reference scene on the console's own renderer: scene-<name>.png.
+gallery() {
+  boot gallery
+  while :; do
+    wait_log 20 'MPX_SCENE [a-z-]+' 'the next scene'
+    scene=$(since_mark | grep -o 'MPX_SCENE [a-z-]*' | tail -n 1 | cut -d' ' -f2)
+    [ "$scene" != end ] || break
+    capture "scene-$scene"
+    mark
+    press accept
+  done
+  shutdown
+}
