@@ -1,6 +1,7 @@
 #ifndef MPX_XBOX360_HAL_H
 #define MPX_XBOX360_HAL_H
 
+#include "../shared/mpx_console_bands.h"
 #include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_fb_render.h"
@@ -54,6 +55,7 @@ typedef struct MpxXbox360Context {
    * the Xenon PPU). On __XENON__ end_frame swizzles it into the tiled Xenos
    * scanout surface. One live context per process (static storage). */
   MpxFbRenderer fb_renderer;
+  MpxBands bands; /* redraws only what changed */
   uint32_t *fb_pixels;
   uint32_t fb_render_w;
   uint32_t fb_render_h;

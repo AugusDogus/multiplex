@@ -1474,9 +1474,8 @@ int main(void) {
   verify_hal_contract("xbox360", &hal, MPX_TIER_3, port);
   CHECK(x360_ctx.submitted_quads > 0u && x360_ctx.submitted_video_planes == 1u,
         "xbox360 quads + video plane");
-  verify_fb_rendered("xbox360-fb", &hal, &x360_ctx.fb_renderer,
-                     x360_ctx.fb_pixels, x360_ctx.fb_width, x360_ctx.fb_height,
-                     x360_ctx.fb_stride_px);
+  verify_fb_pixels("xbox360-fb", &hal, x360_ctx.fb_pixels, x360_ctx.fb_width,
+                   x360_ctx.fb_height, x360_ctx.fb_stride_px);
   CHECK(mpx_xbox360_hal_shutdown(&x360_ctx) == MPX_OK, "xbox360 shutdown");
 
   /* 7. Nintendo Switch (libnx NWindow RGBA8 framebuffer) */

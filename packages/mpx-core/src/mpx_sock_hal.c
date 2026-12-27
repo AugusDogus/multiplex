@@ -26,6 +26,7 @@
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
 #include <sys/time.h>
+#include <time.h>
 #endif
 #define MPX_LWIP
 #define SOCK(name) lwip_##name
@@ -267,7 +268,7 @@ uint64_t mpx_sock_now_ms(void) {
   return GetTickCount64();
 #elif defined(NXDK)
   return (uint64_t)GetTickCount();
-#elif defined(MPX_OGC) || defined(MPX_LWIP) || defined(__PS3__)
+#elif defined(MPX_OGC) || defined(_EE) || defined(__PS3__)
   struct timeval t;
   gettimeofday(&t, NULL);
   return (uint64_t)t.tv_sec * 1000 + t.tv_usec / 1000;
