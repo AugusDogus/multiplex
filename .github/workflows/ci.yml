@@ -286,7 +286,8 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml `
-              apps/consoles/xbox-one apps/consoles/shared `
+              apps/consoles/xbox-one apps/consoles/shared apps/consoles/smoke `
+              apps/consoles/dreamcast/dreamcast_media.c apps/consoles/dreamcast/dreamcast_media.h `
               apps/consoles/console_app.h apps/consoles/console_artwork.h `
               packages/mpx-core packages/tokens/generated
             if ($LASTEXITCODE -eq 0) {
@@ -303,12 +304,39 @@ jobs:
           cmake -S apps/consoles/xbox-one -B build/pc -A x64
           cmake --build build/pc --config Release
 
+      - uses: actions/cache/restore@v4
+        id: ffmpeg
+        if: steps.changes.outputs.build
+        with:
+          path: build/ffmpeg-uwp
+          key: xbox-one-ffmpeg-${{ hashFiles('apps/consoles/xbox-one/ffmpeg.sh') }}
+
+      - name: Build FFmpeg
+        if: steps.changes.outputs.build && steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc 'pacman -S --noconfirm --needed make nasm diffutils'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" |
+            Where-Object { $_ -match '^([^=]+)=(.*)$' } |
+            ForEach-Object { Set-Item "env:$($Matches[1])" $Matches[2] }
+          $env:MSYS2_PATH_TYPE = 'inherit'
+          C:\msys64\usr\bin\bash.exe -l "$PWD/apps/consoles/xbox-one/ffmpeg.sh" "$PWD/build/ffmpeg-uwp"
+          exit $LASTEXITCODE
+
+      # Even if a later step fails, so that the next run need not build it.
+      - uses: actions/cache/save@v4
+        if: steps.changes.outputs.build && steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          path: build/ffmpeg-uwp
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+
       - name: Build and package the console app
         if: steps.changes.outputs.build
         run: |
           cmake -S apps/consoles/xbox-one -B build/uwp -A x64 -DMPX_XBOX_UWP=ON
           cmake --build build/uwp --config Release
-          ./apps/consoles/xbox-one/package.ps1 -Exe build/uwp/Release/multiplex.exe -Out build/Multiplex.msix
+          ./apps/consoles/xbox-one/package.ps1 -Exe build/uwp/Release/multiplex.exe `
+            -Out build/Multiplex.msix -Version 1.0.${{ github.run_number }}.0
 
       # Holds no certificate file, only the signature of one that is gone.
       - uses: actions/upload-artifact@v4
@@ -323,18 +351,24 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # The same app, built for the local test server, on Windows itself.
-      - name: Install it, sign in and see the libraries
+      # The same app, built for the local test server, on Windows itself. There
+      # is no sound device, so sound goes nowhere at its usual speed.
+      - name: Install it and use it as a viewer would
         if: steps.changes.outputs.build
+        shell: bash
         run: |
-          $server = 'http://127.0.0.1:32401'
-          cmake -S apps/consoles/xbox-one -B build/uwp "-DPLEX_SERVER_URL=$server" "-DPLEX_AUTH_URL=$server"
-          cmake --build build/uwp --config Release
-          ./apps/consoles/xbox-one/package.ps1 -Exe build/uwp/Release/multiplex.exe -Out build/test.msix -Trust
+          pwsh -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' >/dev/null
           bun install --frozen-lockfile
-          Start-Process bun -ArgumentList 'run', 'emulate'
-          Start-Sleep 5
-          ./apps/consoles/xbox-one/scripts/smoke-uwp.ps1 -Package build/test.msix -Server $server
+          apps/consoles/xbox-one/scripts/smoke-uwp.sh
+
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.changes.outputs.build
+        with:
+          name: xbox-one-smoke
+          path: |
+            build/xbox-one-smoke/*.png
+            build/xbox-one-smoke/*.log
+          if-no-files-found: ignore
 
   android:
     name: Android (Kotlin & APK)

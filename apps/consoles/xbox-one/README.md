@@ -1,46 +1,90 @@
 # Xbox One, One S and One X
 
-Any retail Xbox One can switch to Developer Mode and run apps you made. It needs no exploit, and one package serves all three models.
+Any retail Xbox One can switch to Developer Mode and run apps you made. It needs no exploit, and one package serves all three models. Nobody has tried this one on a console yet, so the first thing to do with it is to say how it went.
 
 ## Put it on your own Xbox
 
-Steps 1 to 3 are Microsoft's, from their [activation](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/devkit-activation) and [Device Portal](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/device-portal-xbox) pages. Nobody has tried this package on a console yet.
+You need the console with a Microsoft account signed in, a computer on the same network, and about half an hour. While the console is in Developer Mode, your own games and apps do not run. They come back when you leave it.
 
-1. On the Xbox, install **Xbox Dev Mode** from the Microsoft Store and open it. It shows a code. In a browser, enter the code at `partner.microsoft.com/xboxconfig/devices`, signed in with a registered app developer account.
-2. Back in Xbox Dev Mode, choose **Switch and restart**. Retail games and apps do not run until you choose **Leave Dev Mode** in Dev Home.
-3. In **Dev Home**, open **Remote Access Settings**, check **Enable Xbox Device Portal**, and set a user name and password. Dev Home then shows the portal's address, like `https://192.168.1.20:11443`.
-4. On GitHub, open the newest green **CI** run on `main` and download **xbox-one-developer-mode**. Unzip it to get `Multiplex.msix`.
-5. Open the portal's address on a computer on the same network, continue past the certificate warning, and add `Multiplex.msix` under **My games & apps**. Or run:
+### 1. Get a developer account (free)
+
+At [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com), choose **Get started for free**, then **Individual developer**. Microsoft checks an identity document and a selfie, and [charges nothing](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/open-a-developer-account). Other sign-up pages lead to the older form. You are done once the Partner Center overview shows **Apps & Games**.
+
+### 2. Switch the console to Developer Mode
+
+[Microsoft's page](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/devkit-activation) has pictures of each step.
+
+1. On the Xbox, install **Xbox Dev Mode** from the Microsoft Store and open it. It shows a code.
+2. On the computer, sign in to [partner.microsoft.com/xboxconfig/devices](https://partner.microsoft.com/xboxconfig/devices) with the developer account, enter the code and select **Agree and activate**.
+3. The Xbox shows its progress. When it is done, open Xbox Dev Mode again and select **Switch and restart**. This restart takes longer than usual and ends in **Dev Home**.
+4. In Dev Home, sign in under **Test accounts**. Your usual account will do. Without one, installing fails with `0x87e10008`.
+
+### 3. Open the console's web page
+
+[Microsoft's page](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/device-portal-xbox) calls it the Xbox Device Portal.
+
+1. In Dev Home, on the **Home** tab under **Remote Access**, select **Remote Access Settings**.
+2. Check **Enable Xbox Device Portal**. Under **Authentication**, select **Set username and password**, make up both, and select **Save**, then **Close**.
+3. The Home tab now shows an address like `https://192.168.1.20:11443`. Open it on the computer. The browser warns about the certificate, because the console made it itself: go on to the page, and sign in with the name and password from step 2.
+4. In the portal's **Settings**, under **Preference Settings**, check **Treat UWP apps as games by default**. Multiplex then gets [six processor cores instead of two to four](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/system-resource-allocation), which 1080p video needs.
+
+### 4. Download and install Multiplex
+
+1. Sign in to GitHub and open the [CI runs on `main`](https://github.com/AugusDogus/multiplex/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess). Open the newest one, and under **Artifacts** at the bottom of its page download **xbox-one-developer-mode**. Unzip it to get `Multiplex.msix`.
+2. On the portal's **Home** page, under **My games & apps**, select **Add**, choose `Multiplex.msix`, and go on until it installs. It needs no certificate and no other packages. (Microsoft does not describe this window, so its words may differ.) Or, from a checkout of this repository:
 
    ```sh
    XBOX_IP=192.168.1.20 XBOX_USER=you XBOX_PASS=secret \
      apps/consoles/xbox-one/scripts/deploy-xbox-device-portal.sh Multiplex.msix
    ```
 
-6. In the portal's **Settings**, check **Treat UWP apps as games by default**. Games get more of the processor and memory.
-7. Start **Multiplex** from Dev Home and sign in with the code it shows.
+3. Start **Multiplex** from Dev Home, and enter the code it shows at [plex.tv/link](https://plex.tv/link).
 
-If it does not start, the portal's file explorer has its log: `LocalAppData`, `Multiplex.Console`, `LocalState`, `multiplex.log`.
+A newer package installs over an older one, and you stay signed in.
+
+### 5. If something goes wrong
+
+Send back the log. In the portal, open **File explorer**, then `LocalAppData`, `Multiplex.Console`, `LocalState`, and download `multiplex.log` before you start the app again, which begins a new one. It names your Plex server and what you played, but holds no password or sign-in. **Media capture** in the portal takes a picture of the screen. If there is no log, send the text of the error instead.
+
+To go back to your games, select **Leave Dev Mode** in Dev Home. To leave for good, open Xbox Dev Mode afterwards and select [**Deactivate**](https://learn.microsoft.com/en-us/windows/uwp/xbox-apps/devkit-deactivation).
+
+## How it plays video
+
+FFmpeg 7.1.1 (LGPL; H.264, MPEG-2 and AAC only) decodes on four threads, in the queue that the other consoles share. Seeking, Live TV and the timing of sound are proven there. Microsoft's Media Foundation would decode on the console's video chip, but no machine in CI has one, so it could not be tried before it reached a console. FFmpeg can drive the same chip through Direct3D 11 if the processor turns out too slow.
+
+- Several cores draw the interface at 1080p, and only the parts that changed.
+- The graphics chip scales the picture, converts its colors and lays the interface over it (`xbox_one_screen.cpp`).
+- The picture waits for the sound: it is chosen for the sample being heard, not the newest one decoded.
+- A PC or console without a sound device plays on in silence at the same speed.
 
 ## What works
 
-|                         | Seen working                                                                                         | Not there yet                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Console app (UWP)       | On Windows, in CI: installs, starts, signs in to the test server, loads the libraries and draws Home | Any run on an Xbox. Video and sound: there is no decoder, so a title opens to an empty picture |
-| Desktop version (Win32) | Builds with MSVC and MinGW-w64                                                                       |                                                                                                |
+On Windows, in CI, a script uses the installed app like a viewer, over HTTPS and WSS against the local test server, with a certificate made for the run. The runner has no graphics chip and no sound device, so Windows draws in software and the sound is counted, not heard.
 
-The interface is drawn at 1080p on the CPU, and only the parts that changed. Its speed on the console is unknown.
+| Seen working there                                                                  | Not there yet or not known                                    |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Signs in with a code, stays signed in after a restart, asks again when refused      | Any run on an Xbox, and with it the speed and the gamepad     |
+| Plays a title with moving pictures in the right place and colors, and decoded sound | Sound from a real device                                      |
+| Skips, changes quality and goes on from the same place                              | HEVC, AC3 and DTS as they are: the server converts them first |
+| Watch Together: the lobby, playing in a room, and its pauses reaching the server    | 4K and HDR                                                    |
+| Live TV: tunes, goes back and returns to live                                       |                                                               |
+
+A 1080p film-like clip of 12 Mbps played there at its 24 pictures a second with no errors and no gaps in the sound, on four cores that also did the graphics chip's work. A flash and a beep recorded at the same moment came out within 16 ms of each other.
 
 ## Build
 
-The console app needs Visual Studio 2022 with C++ and a Windows 10 or 11 SDK:
+It needs Visual Studio 2022 with C++, a Windows 10 or 11 SDK, and MSYS2 with `make`, `nasm` and `diffutils` for FFmpeg. In a Visual Studio x64 PowerShell prompt:
 
 ```powershell
+$env:MSYS2_PATH_TYPE = 'inherit'
+C:\msys64\usr\bin\bash.exe -l "$PWD/apps/consoles/xbox-one/ffmpeg.sh" "$PWD/build/ffmpeg-uwp"
 cmake -S apps/consoles/xbox-one -B build/uwp -A x64 -DMPX_XBOX_UWP=ON
 cmake --build build/uwp --config Release
 apps/consoles/xbox-one/package.ps1 -Exe build/uwp/Release/multiplex.exe -Out build/Multiplex.msix
 ```
 
-`package.ps1` signs with a certificate it makes and deletes, since Developer Mode accepts any. Mbed TLS 3.6.3 is downloaded by checksum. `scripts/smoke-uwp.ps1` installs a package on the PC and waits for it to draw.
+`package.ps1` signs with a certificate it makes and deletes, since Developer Mode accepts any. FFmpeg and Mbed TLS 3.6.3 are downloaded by checksum.
 
-The desktop version is for testing without a console: the same `cmake` command without `-DMPX_XBOX_UWP=ON`, or `make -C apps/consoles/xbox-one run` on Linux with MinGW-w64 and Wine.
+`scripts/smoke-uwp.sh`, in Git Bash, builds the app for the local Plex emulator, installs it on the PC and uses it with a keyboard. The keys are the arrows, Enter (A), Escape (B), Space (X), M (Y), Q and E (the bumpers).
+
+The desktop version is for testing without a console. It has no decoder: the same `cmake` command without `-DMPX_XBOX_UWP=ON`, or `make -C apps/consoles/xbox-one run` on Linux with MinGW-w64 and Wine.

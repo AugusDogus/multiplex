@@ -1,13 +1,11 @@
 /*
- * Universal Windows Platform layer for Xbox One: CoreWindow, Direct3D 11,
+ * Universal Windows Platform layer for Xbox One: CoreWindow,
  * Windows.Gaming.Input and XAudio2. Clean-room MIT implementation.
  */
 #include "xbox_one_uwp.h"
 
 #include <windows.h>
 
-#include <d3d11.h>
-#include <dxgi1_4.h>
 #include <gamingdeviceinformation.h>
 #include <xaudio2.h>
 
@@ -16,6 +14,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
@@ -29,13 +28,7 @@ namespace view = winrt::Windows::UI::ViewManagement;
 
 namespace {
 
-constexpr UINT32 kAudioBuffers = 4;
-
-struct Screen {
-  winrt::com_ptr<ID3D11Device> device;
-  winrt::com_ptr<ID3D11DeviceContext> context;
-  winrt::com_ptr<IDXGISwapChain1> chain;
-};
+constexpr UINT32 kAudioBuffers = 8;
 
 struct Sound {
   winrt::com_ptr<IXAudio2> engine;
@@ -43,11 +36,16 @@ struct Sound {
   IXAudio2SourceVoice *voice = nullptr;
   int16_t pcm[kAudioBuffers][X1_UWP_AUDIO_FRAMES * 2];
   UINT32 next = 0;
+  uint64_t written = 0; /* frames */
+  /* Without a device, when the sound written so far would have ended. */
+  int64_t silent_until = 0;
 };
 
-Screen g_screen;
 Sound g_sound;
 bool g_closed;
+/* Buttons that a keyboard holds, and those pressed since the last look: a key
+ * can go down and up again within one frame. */
+uint32_t g_keys_held, g_keys_pressed;
 
 void log_failure(const char *what, const winrt::hresult_error &e) {
   std::printf("MPX_X1 %s=unavailable hresult=0x%08x\n", what,
@@ -74,6 +72,47 @@ void open_log() {
   }
 }
 
+int64_t ticks_per_second() {
+  LARGE_INTEGER f;
+  (void)QueryPerformanceFrequency(&f);
+  return f.QuadPart;
+}
+
+int64_t ticks_now() {
+  LARGE_INTEGER t;
+  (void)QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+
+uint32_t key_button(winrt::Windows::System::VirtualKey key) {
+  using K = winrt::Windows::System::VirtualKey;
+  switch (key) {
+  case K::Up:
+    return MPX_BTN_UP;
+  case K::Down:
+    return MPX_BTN_DOWN;
+  case K::Left:
+    return MPX_BTN_LEFT;
+  case K::Right:
+    return MPX_BTN_RIGHT;
+  case K::Enter:
+    return MPX_BTN_ACCEPT;
+  case K::Escape:
+  case K::Back:
+    return MPX_BTN_BACK;
+  case K::Space:
+    return MPX_BTN_PLAY_PAUSE;
+  case K::M:
+    return MPX_BTN_MENU;
+  case K::Q:
+    return MPX_BTN_L1;
+  case K::E:
+    return MPX_BTN_R1;
+  default:
+    return 0u;
+  }
+}
+
 int16_t axis(double v) { return static_cast<int16_t>(v * 32767.0); }
 
 struct App : winrt::implements<App, core::IFrameworkViewSource,
@@ -89,6 +128,14 @@ struct App : winrt::implements<App, core::IFrameworkViewSource,
   void SetWindow(const ui::CoreWindow &window) {
     std::printf("MPX_X1 window\n");
     window.Closed([](auto &&, auto &&) { g_closed = true; });
+    window.KeyDown([](auto &&, const ui::KeyEventArgs &e) {
+      const uint32_t button = key_button(e.VirtualKey());
+      g_keys_pressed |= button & ~g_keys_held;
+      g_keys_held |= button;
+    });
+    window.KeyUp([](auto &&, const ui::KeyEventArgs &e) {
+      g_keys_held &= ~key_button(e.VirtualKey());
+    });
     /* B is the interface's own Back; unhandled, it would leave the app. */
     ui::SystemNavigationManager::GetForCurrentView().BackRequested(
         [](auto &&, const ui::BackRequestedEventArgs &e) { e.Handled(true); });
@@ -104,6 +151,8 @@ struct App : winrt::implements<App, core::IFrameworkViewSource,
   void Run() {
     std::printf("MPX_X1 run\n");
     ui::CoreWindow::GetForCurrentThread().Activate();
+    /* On a PC. A console has no other mode. */
+    (void)view::ApplicationView::GetForCurrentView().TryEnterFullScreenMode();
     char name[] = "multiplex";
     char *argv[] = {name, nullptr};
     std::printf("MPX_X1 exit=%d\n", mpx_x1_main(1, argv));
@@ -112,60 +161,27 @@ struct App : winrt::implements<App, core::IFrameworkViewSource,
   void Uninitialize() {}
 };
 
+void close_sound() {
+  if (g_sound.voice != nullptr) {
+    g_sound.voice->DestroyVoice();
+    g_sound.voice = nullptr;
+  }
+  if (g_sound.master != nullptr) {
+    g_sound.master->DestroyVoice();
+    g_sound.master = nullptr;
+  }
+  g_sound.engine = nullptr;
+}
+
 } // namespace
 
 bool x1_uwp_open_screen(uint32_t w, uint32_t h) {
-  try {
-    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    HRESULT hr = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0,
-        D3D11_SDK_VERSION, g_screen.device.put(), nullptr,
-        g_screen.context.put());
-    if (FAILED(hr)) { /* A PC without a GPU. */
-      winrt::check_hresult(D3D11CreateDevice(
-          nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0,
-          D3D11_SDK_VERSION, g_screen.device.put(), nullptr,
-          g_screen.context.put()));
-    }
-    winrt::com_ptr<IDXGIAdapter> adapter;
-    winrt::check_hresult(
-        g_screen.device.as<IDXGIDevice>()->GetAdapter(adapter.put()));
-    winrt::com_ptr<IDXGIFactory2> factory;
-    winrt::check_hresult(
-        adapter->GetParent(__uuidof(IDXGIFactory2), factory.put_void()));
-    DXGI_SWAP_CHAIN_DESC1 desc = {};
-    desc.Width = w;
-    desc.Height = h;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
-    desc.Scaling = DXGI_SCALING_STRETCH;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    winrt::check_hresult(factory->CreateSwapChainForCoreWindow(
-        g_screen.device.get(),
-        winrt::get_unknown(ui::CoreWindow::GetForCurrentThread()), &desc,
-        nullptr, g_screen.chain.put()));
-    return true;
-  } catch (const winrt::hresult_error &e) {
-    log_failure("window", e);
-    g_screen = {};
-    return false;
+  const HRESULT hr = x1_screen_open(
+      winrt::get_unknown(ui::CoreWindow::GetForCurrentThread()), w, h);
+  if (FAILED(hr)) {
+    log_failure("window", winrt::hresult_error(hr));
   }
-}
-
-void x1_uwp_present(const uint32_t *pixels, uint32_t stride_px) {
-  if (!g_screen.chain) {
-    return;
-  }
-  winrt::com_ptr<ID3D11Texture2D> back;
-  if (SUCCEEDED(g_screen.chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                          back.put_void()))) {
-    g_screen.context->UpdateSubresource(back.get(), 0, nullptr, pixels,
-                                        stride_px * 4u, 0);
-    (void)g_screen.chain->Present(1, 0);
-  }
+  return SUCCEEDED(hr);
 }
 
 bool x1_uwp_open_audio(void) {
@@ -186,14 +202,34 @@ bool x1_uwp_open_audio(void) {
     return true;
   } catch (const winrt::hresult_error &e) {
     log_failure("audio", e);
-    x1_uwp_close();
+    close_sound();
     return false;
   }
 }
 
+uint32_t x1_uwp_audio_queued(void) {
+  if (g_sound.voice == nullptr) {
+    const int64_t left = g_sound.silent_until - ticks_now();
+    return left > 0 ? static_cast<uint32_t>(left * 48000 / ticks_per_second())
+                    : 0u;
+  }
+  XAUDIO2_VOICE_STATE state = {};
+  g_sound.voice->GetState(&state);
+  return static_cast<uint32_t>(g_sound.written - state.SamplesPlayed);
+}
+
+uint32_t x1_uwp_audio_device_lag(void) {
+  if (g_sound.engine == nullptr) {
+    return 0u;
+  }
+  XAUDIO2_PERFORMANCE_DATA data = {};
+  g_sound.engine->GetPerformanceData(&data);
+  return data.CurrentLatencyInSamples;
+}
+
 bool x1_uwp_audio_ready(void) {
   if (g_sound.voice == nullptr) {
-    return false;
+    return true;
   }
   XAUDIO2_VOICE_STATE state = {};
   g_sound.voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
@@ -201,29 +237,30 @@ bool x1_uwp_audio_ready(void) {
 }
 
 void x1_uwp_audio_write(const int16_t *stereo, size_t frames) {
-  if (g_sound.voice == nullptr || frames == 0u ||
-      frames > X1_UWP_AUDIO_FRAMES) {
+  if (frames == 0u || frames > X1_UWP_AUDIO_FRAMES) {
+    return;
+  }
+  if (g_sound.voice == nullptr) {
+    const int64_t now = ticks_now();
+    g_sound.silent_until =
+        (g_sound.silent_until > now ? g_sound.silent_until : now) +
+        static_cast<int64_t>(frames) * ticks_per_second() / 48000;
     return;
   }
   int16_t *pcm = g_sound.pcm[g_sound.next];
-  g_sound.next = (g_sound.next + 1u) % kAudioBuffers;
   std::memcpy(pcm, stereo, frames * 2u * sizeof(*pcm));
   XAUDIO2_BUFFER buffer = {};
   buffer.AudioBytes = static_cast<UINT32>(frames * 2u * sizeof(*pcm));
   buffer.pAudioData = reinterpret_cast<const BYTE *>(pcm);
-  (void)g_sound.voice->SubmitSourceBuffer(&buffer);
+  if (SUCCEEDED(g_sound.voice->SubmitSourceBuffer(&buffer))) {
+    g_sound.next = (g_sound.next + 1u) % kAudioBuffers;
+    g_sound.written += frames;
+  }
 }
 
 void x1_uwp_close(void) {
-  if (g_sound.voice != nullptr) {
-    g_sound.voice->DestroyVoice();
-    g_sound.voice = nullptr;
-  }
-  if (g_sound.master != nullptr) {
-    g_sound.master->DestroyVoice();
-    g_sound.master = nullptr;
-  }
-  g_sound.engine = nullptr;
+  close_sound();
+  x1_screen_close();
 }
 
 bool x1_uwp_pump(void) {
@@ -245,6 +282,8 @@ void x1_uwp_input(MpxInputState *out) {
       {B::Menu, MPX_BTN_MENU},       {B::View, MPX_BTN_MENU},
       {B::LeftShoulder, MPX_BTN_L1}, {B::RightShoulder, MPX_BTN_R1},
   };
+  out->buttons_held |= g_keys_held | g_keys_pressed;
+  g_keys_pressed = 0u;
   constexpr double kStick = 0.5, kTrigger = 0.5;
   for (const gaming::Gamepad &pad : gaming::Gamepad::Gamepads()) {
     const gaming::GamepadReading r = pad.GetCurrentReading();

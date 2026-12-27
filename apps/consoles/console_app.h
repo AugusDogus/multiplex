@@ -235,7 +235,12 @@ static inline uint64_t mpx_console_now_us(void) {
   last_us += MPX_CONSOLE_NOMINAL_FRAME_US;
   return last_us;
 #elif defined(MPX_CONSOLE_CLOCK_WIN32)
-  uint64_t now = (uint64_t)GetTickCount64() * UINT64_C(1000);
+  /* GetTickCount64 moves in steps of 16 ms, which shows in a moving picture. */
+  LARGE_INTEGER ticks, hz;
+  (void)QueryPerformanceCounter(&ticks);
+  (void)QueryPerformanceFrequency(&hz);
+  const uint64_t t = (uint64_t)ticks.QuadPart, f = (uint64_t)hz.QuadPart;
+  const uint64_t now = t / f * UINT64_C(1000000) + t % f * UINT64_C(1000000) / f;
   last_us = now > last_us ? now : last_us;
   return last_us;
 #else
@@ -278,6 +283,15 @@ static inline MpxStatus mpx_console_load_ca(MpxConsoleAppState *s,
     *out_len = n + 1u;
     return MPX_OK;
   }
+#elif defined(MPX_CONSOLE_CA_HEADER)
+  /* A C string literal, for a test build's throwaway CA. */
+  static const char pem[] =
+#include MPX_CONSOLE_CA_HEADER
+      ;
+  _Static_assert(sizeof(pem) <= sizeof(s->tls_ca_pem), "the test CA is too big");
+  memcpy(s->tls_ca_pem, pem, sizeof(pem));
+  *out_len = sizeof(pem);
+  return MPX_OK;
 #else
   (void)s;
 #endif

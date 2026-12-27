@@ -67,6 +67,11 @@ foreach(var PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL)
   endif()
 endforeach()
 
+# A test build's own certificate authority, as a C string literal in a header.
+if(DEFINED MPX_CA_HEADER)
+  target_compile_definitions(multiplex PRIVATE MPX_CONSOLE_CA_HEADER="${MPX_CA_HEADER}")
+endif()
+
 # Optional Mbed TLS for https:// and wss://: -DMPX_ENABLE_TLS=ON. Finds the
 # MbedTLS CMake package (3.6 or 4.x); MbedTLS::mbedtls pulls in X.509/crypto.
 # The console app always has it, built here, because plex.tv takes nothing else.
@@ -120,8 +125,35 @@ endif()
 if(MPX_XBOX_UWP)
   enable_language(CXX)
   # Of its own, since the options for C above are not for C++.
-  add_library(multiplex_uwp OBJECT xbox_one_uwp.cpp)
-  target_include_directories(multiplex_uwp PRIVATE "${MPX_CORE}/include")
+  add_library(multiplex_uwp OBJECT xbox_one_uwp.cpp xbox_one_screen.cpp
+    shaders/screen_vs.hlsl shaders/video_ps.hlsl shaders/interface_ps.hlsl)
+  foreach(shader screen_vs video_ps interface_ps)
+    set(stage Pixel)
+    if(shader STREQUAL "screen_vs")
+      set(stage Vertex)
+    endif()
+    set_source_files_properties(shaders/${shader}.hlsl PROPERTIES
+      VS_SHADER_TYPE ${stage} VS_SHADER_MODEL 4.0 VS_SHADER_ENTRYPOINT main
+      VS_SHADER_VARIABLE_NAME g_${shader}
+      VS_SHADER_OUTPUT_HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/${shader}.h")
+  endforeach()
+  target_include_directories(multiplex_uwp PRIVATE "${MPX_CORE}/include"
+    "${CMAKE_CURRENT_BINARY_DIR}")
+
+  # ffmpeg.sh builds it.
+  set(MPX_FFMPEG "${MPX_ROOT}/build/ffmpeg-uwp" CACHE PATH "Where ffmpeg.sh installed FFmpeg")
+  if(NOT EXISTS "${MPX_FFMPEG}/lib/libavcodec.a")
+    message(FATAL_ERROR "No FFmpeg in ${MPX_FFMPEG}. Build it with apps/consoles/xbox-one/ffmpeg.sh.")
+  endif()
+  target_sources(multiplex PRIVATE ../shared/mpx_console_codec.c)
+  target_include_directories(multiplex PRIVATE ../dreamcast)
+  target_include_directories(multiplex SYSTEM PRIVATE "${MPX_FFMPEG}/include")
+  # A segment of 12 Mbps and the end of the last one fit in 32 MB.
+  target_compile_definitions(multiplex PRIVATE MPX_ENABLE_CODECS=1
+    MPX_CODEC_MAX_W=1920 MPX_CODEC_MAX_H=1080
+    MPX_CODEC_VIDEO_FIFO_BYTES=33554432 MPX_CODEC_THREADS=4)
+  target_link_libraries(multiplex PRIVATE "${MPX_FFMPEG}/lib/libavcodec.a"
+    "${MPX_FFMPEG}/lib/libavutil.a")
   set_target_properties(multiplex_uwp PROPERTIES CXX_STANDARD 17)
   target_compile_options(multiplex_uwp PRIVATE /W3 /WX /utf-8 /EHsc /permissive-)
   target_link_libraries(multiplex PRIVATE multiplex_uwp)

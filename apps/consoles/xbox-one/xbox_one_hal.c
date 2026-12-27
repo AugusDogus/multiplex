@@ -30,6 +30,7 @@
 #include <xinput.h>
 #else
 #define MPX_X1_UWP 1
+#include "../../../packages/mpx-core/src/mpx_fb_prims.h"
 #include "xbox_one_uwp.h"
 #endif
 #endif
@@ -47,6 +48,95 @@ MpxXboxOneModel mpx_xbox_one_detect_model(void) {
   return MPX_XBOX_ONE_X;
 #else
   return MPX_XBOX_ONE_ORIGINAL;
+#endif
+}
+
+/* ============================================================================
+ * Drawing on several cores (see mpx_console_bands.h).
+ * ============================================================================ */
+#if defined(MPX_X1_WINDOWS)
+
+/* The console gives a game six cores. The main thread draws too, and the video
+ * decoder needs the last one. */
+enum { X1_DRAW_HELPERS = 4 };
+static HANDLE g_x1_draw_threads[X1_DRAW_HELPERS];
+static HANDLE g_x1_draw_go, g_x1_draw_done;
+static LONG g_x1_draw_helpers;
+static MpxAtomicUInt g_x1_drawing;
+
+static DWORD WINAPI x1_draw_main(void *arg) {
+  for (;;) {
+    (void)WaitForSingleObjectEx(g_x1_draw_go, INFINITE, FALSE);
+    if (!atomic_load_explicit(&g_x1_drawing, memory_order_acquire)) {
+      return 0u;
+    }
+    /* The main thread draws the same list and reports what is wrong. */
+    (void)mpx_bands_draw(arg);
+    (void)ReleaseSemaphore(g_x1_draw_done, 1, NULL);
+  }
+}
+
+static void x1_draw_stop(void) {
+  atomic_store_explicit(&g_x1_drawing, 0u, memory_order_release);
+  if (g_x1_draw_helpers > 0) {
+    (void)ReleaseSemaphore(g_x1_draw_go, g_x1_draw_helpers, NULL);
+  }
+  while (g_x1_draw_helpers > 0) {
+    HANDLE thread = g_x1_draw_threads[--g_x1_draw_helpers];
+    (void)WaitForSingleObjectEx(thread, INFINITE, FALSE);
+    (void)CloseHandle(thread);
+  }
+  if (g_x1_draw_go != NULL) {
+    (void)CloseHandle(g_x1_draw_go);
+  }
+  if (g_x1_draw_done != NULL) {
+    (void)CloseHandle(g_x1_draw_done);
+  }
+  g_x1_draw_go = g_x1_draw_done = NULL;
+}
+
+/* With no helpers the main thread draws every band itself. */
+static void x1_draw_start(MpxXboxOneContext *ctx) {
+  SYSTEM_INFO info;
+  GetNativeSystemInfo(&info);
+  g_x1_draw_go = CreateSemaphoreExW(NULL, 0, X1_DRAW_HELPERS, NULL, 0u,
+                                    SEMAPHORE_ALL_ACCESS);
+  g_x1_draw_done = CreateSemaphoreExW(NULL, 0, X1_DRAW_HELPERS, NULL, 0u,
+                                      SEMAPHORE_ALL_ACCESS);
+  if (g_x1_draw_go != NULL && g_x1_draw_done != NULL) {
+    atomic_store_explicit(&g_x1_drawing, 1u, memory_order_release);
+    while (g_x1_draw_helpers < X1_DRAW_HELPERS &&
+           (DWORD)g_x1_draw_helpers + 1u < info.dwNumberOfProcessors) {
+      HANDLE thread = CreateThread(NULL, 0u, x1_draw_main, &ctx->bands, 0u, NULL);
+      if (thread == NULL) {
+        break;
+      }
+      g_x1_draw_threads[g_x1_draw_helpers++] = thread;
+    }
+  }
+  ctx->draw_threads = (uint32_t)g_x1_draw_helpers + 1u;
+}
+
+#endif /* MPX_X1_WINDOWS */
+
+static MpxStatus x1_draw(MpxXboxOneContext *ctx, const MpxFbTarget *target,
+                         const MpxDrawList *list) {
+  MpxStatus st = mpx_bands_begin(&ctx->bands, &ctx->fb_renderer, target, list);
+  if (st != MPX_OK || !ctx->bands.any_stale) {
+    return st;
+  }
+#if defined(MPX_X1_WINDOWS)
+  const LONG helpers = g_x1_draw_helpers;
+  if (helpers > 0) {
+    (void)ReleaseSemaphore(g_x1_draw_go, helpers, NULL);
+  }
+  st = mpx_bands_draw(&ctx->bands);
+  for (LONG i = 0; i < helpers; ++i) {
+    (void)WaitForSingleObjectEx(g_x1_draw_done, INFINITE, FALSE);
+  }
+  return st;
+#else
+  return mpx_bands_draw(&ctx->bands);
 #endif
 }
 
@@ -460,12 +550,14 @@ static void x1_platform_init(MpxXboxOneContext *ctx, MpxStorageHal *storage) {
   x1_storage_init(ctx, storage);
   x1_wave_open(ctx);
   x1_win32_open_window(ctx);
+  x1_draw_start(ctx);
   printf("MPX_X1 platform window=%d audio=%d storage=%s\n",
          (int)ctx->window_open, (int)ctx->audio_open,
          ctx->storage_persistent ? g_x1_storage_dir : "ram");
 }
 
 static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
+  x1_draw_stop();
   x1_wave_close(ctx);
   if (g_x1_win.hwnd != NULL) {
     HWND hwnd = g_x1_win.hwnd;
@@ -488,37 +580,83 @@ static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
 #endif /* MPX_X1_WIN32 */
 
 #if defined(MPX_X1_UWP)
+enum {
+  /* Sound starts once this much waits, so that one late frame is not heard. */
+  X1_SOUND_CUSHION = 2400, /* 50 ms */
+  X1_SOUND_PER_MS = 48
+};
+
+static uint32_t x1_ring_frames(const MpxPcmRingAudio *ring) {
+  return atomic_load_explicit(&ring->write_pos, memory_order_acquire) -
+         atomic_load_explicit(&ring->read_pos, memory_order_relaxed);
+}
+
 static void x1_uwp_drain_audio(MpxXboxOneContext *ctx) {
   static int16_t pcm[X1_UWP_AUDIO_FRAMES * 2];
-  if (!ctx->audio_open || !ctx->audio_ctx.open) {
-    return;
-  }
-  while (x1_uwp_audio_ready()) {
-    size_t frames =
-        mpx_pcm_ring_pop(&ctx->audio_ctx, pcm, (size_t)X1_UWP_AUDIO_FRAMES);
-    if (frames == 0u) {
-      return;
-    }
-    if (ctx->audio_ctx.channels == 1u) {
-      for (size_t f = frames; f-- > 0u;) {
-        pcm[f * 2u + 1u] = pcm[f];
-        pcm[f * 2u] = pcm[f];
+  uint32_t lag = 0u;
+  if (ctx->audio_ctx.open) {
+    const bool dry = x1_uwp_audio_queued() == 0u;
+    if (!dry || x1_ring_frames(&ctx->audio_ctx) >= X1_SOUND_CUSHION) {
+      ctx->sound_gaps += dry && ctx->sound_heard > 0u;
+      while (x1_uwp_audio_ready()) {
+        const size_t frames = mpx_pcm_ring_pop(&ctx->audio_ctx, pcm,
+                                               (size_t)X1_UWP_AUDIO_FRAMES);
+        if (frames == 0u) {
+          break;
+        }
+        if (ctx->audio_ctx.channels == 1u) {
+          for (size_t f = frames; f-- > 0u;) {
+            pcm[f * 2u + 1u] = pcm[f];
+            pcm[f * 2u] = pcm[f];
+          }
+        }
+        for (size_t i = 0u; i < frames * 2u; ++i) {
+          ctx->sound_heard += pcm[i] != 0;
+        }
+        x1_uwp_audio_write(pcm, frames);
       }
     }
-    x1_uwp_audio_write(pcm, frames);
+    lag = x1_ring_frames(&ctx->audio_ctx) + x1_uwp_audio_queued() +
+          x1_uwp_audio_device_lag();
   }
+  /* The device reports in steps of 10 ms. Do not shake the picture with it. */
+  const int32_t now_q4 = (int32_t)(lag * 16u / X1_SOUND_PER_MS);
+  ctx->sound_lag_q4 += (now_q4 - ctx->sound_lag_q4) / 8;
+}
+
+/* Hands over what was drawn, and the picture that goes under it. */
+static void x1_uwp_show(MpxXboxOneContext *ctx) {
+  const MpxBands *b = &ctx->bands;
+  const int32_t height = (int32_t)ctx->fb_height;
+  for (int32_t i = 0; i * MPX_BANDS_ROWS < height; ++i) {
+    if (b->stale[i]) {
+      const int32_t y1 = (i + 1) * MPX_BANDS_ROWS;
+      x1_screen_update(ctx->fb_pixels, ctx->fb_stride_px,
+                       (X1Rect){b->x0[i], i * MPX_BANDS_ROWS, b->x1[i],
+                                y1 < height ? y1 : height});
+    }
+  }
+  const X1Rect at = {ctx->video_at[0], ctx->video_at[1], ctx->video_at[2],
+                     ctx->video_at[3]};
+  const bool playing =
+      ctx->submitted_video_planes > 0u && b->video_status == MPX_OK;
+  x1_screen_present(playing ? &b->video : NULL, at, ctx->video_behind);
 }
 
 static void x1_platform_init(MpxXboxOneContext *ctx, MpxStorageHal *storage) {
   x1_storage_init(ctx, storage);
   ctx->audio_open = x1_uwp_open_audio();
   ctx->window_open = x1_uwp_open_screen(ctx->fb_width, ctx->fb_height);
-  printf("MPX_X1 platform window=%d audio=%d storage=%s model=%d\n",
+  x1_draw_start(ctx);
+  printf("MPX_X1 platform window=%d audio=%d storage=%s model=%d "
+         "draw_threads=%u\n",
          (int)ctx->window_open, (int)ctx->audio_open,
-         ctx->storage_persistent ? g_x1_storage_dir : "ram", (int)ctx->model);
+         ctx->storage_persistent ? g_x1_storage_dir : "ram", (int)ctx->model,
+         (unsigned)ctx->draw_threads);
 }
 
 static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
+  x1_draw_stop();
   x1_uwp_close();
   ctx->audio_open = false;
   ctx->window_open = false;
@@ -560,6 +698,7 @@ static MpxStatus x1_submit_drawlist(void *vctx, const MpxDrawList *list) {
   if (vst != MPX_OK) {
     return vst;
   }
+  const MpxDrawCmd *video = NULL;
   for (size_t i = 0u; i < list->cmd_count; ++i) {
     const MpxDrawCmd *c = &list->cmds[i];
     switch ((MpxDrawCmdType)c->type) {
@@ -574,10 +713,8 @@ static MpxStatus x1_submit_drawlist(void *vctx, const MpxDrawList *list) {
       x1_push_quad(ctx, c->rect, c->color, c->data.texture_quad.texture_id);
       break;
     case MPX_DRAW_VIDEO_PLANE:
-      if (ctx->mf_hook.copy_nv12_to_dx12_srv != NULL) {
-        (void)ctx->mf_hook.copy_nv12_to_dx12_srv(ctx->mf_hook.ctx, 0u);
-      }
       x1_push_quad(ctx, c->rect, c->color, 0u);
+      video = c;
       ctx->submitted_video_planes += 1u;
       break;
     case MPX_DRAW_CLIP_PUSH:
@@ -585,9 +722,35 @@ static MpxStatus x1_submit_drawlist(void *vctx, const MpxDrawList *list) {
       break;
     }
   }
+  const uint64_t position = ctx->media_ctx.position_ms;
+  const uint64_t lag = (uint64_t)ctx->sound_lag_q4 / 16u;
+  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
+                                        position > lag ? position - lag : 0u);
   MpxFbTarget target = {ctx->fb_pixels,    ctx->fb_width,       ctx->fb_height,
                         ctx->fb_stride_px, MPX_FB_PIX_ARGB8888, false};
-  return mpx_bands_draw_alone(&ctx->bands, &ctx->fb_renderer, &target, list);
+#if defined(MPX_X1_UWP)
+  /* The graphics chip draws the video, under the interface. */
+  target.format = MPX_FB_PIX_ABGR8888_OVER_VIDEO;
+  const MpxStatus st = x1_draw(ctx, &target, list);
+  if (st == MPX_OK && video != NULL) {
+    ctx->video_behind = video->data.video_plane.letterbox_color;
+  }
+  if (st == MPX_OK && video != NULL && ctx->bands.video_status == MPX_OK) {
+    /* One unit of the interface is one pixel here. */
+    const FbRectI32 plane = {video->rect.x, video->rect.y,
+                             video->rect.x + video->rect.w,
+                             video->rect.y + video->rect.h};
+    const FbRectI32 at = mpx_fb_fit_video(plane, &ctx->bands.video);
+    ctx->video_at[0] = at.x0;
+    ctx->video_at[1] = at.y0;
+    ctx->video_at[2] = at.x1;
+    ctx->video_at[3] = at.y1;
+  }
+  return st;
+#else
+  (void)video;
+  return x1_draw(ctx, &target, list);
+#endif
 }
 
 static MpxStatus x1_end_frame(void *vctx) {
@@ -601,7 +764,7 @@ static MpxStatus x1_end_frame(void *vctx) {
   x1_win32_pump(ctx);
   x1_win32_pace();
 #elif defined(MPX_X1_UWP)
-  x1_uwp_present(ctx->fb_pixels, ctx->fb_stride_px);
+  x1_uwp_show(ctx);
   x1_uwp_drain_audio(ctx);
   ctx->quit_requested = !x1_uwp_pump();
 #endif
@@ -735,15 +898,6 @@ MpxStatus mpx_xbox_one_hal_init(MpxXboxOneContext *ctx, MpxXboxOneModel model,
   out_hal->input.poll = x1_input_poll;
 
   ctx->initialized = true;
-  return MPX_OK;
-}
-
-MpxStatus mpx_xbox_one_hal_attach_mf(MpxXboxOneContext *ctx,
-                                     MpxXboxOneMediaFoundationHook hook) {
-  if (ctx == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  ctx->mf_hook = hook;
   return MPX_OK;
 }
 
