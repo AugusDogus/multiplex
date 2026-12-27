@@ -180,6 +180,26 @@ void mpx_nav_step_shelf(MpxApp *app, uint8_t *row, int way);
 /* Moves along a shelf. False at the left end, where the menu opens. */
 bool mpx_nav_move_shelf(MpxApp *app, MpxList *list, uint32_t pressed);
 int mpx_nav_grid_columns(const MpxApp *app);
+/* Something can be done with it besides opening it. */
+bool mpx_nav_has_options(const MpxCatalogItem *item);
+
+/* A drawn keyboard, for search and for names. */
+typedef enum MpxKeysEdge {
+  MPX_KEYS_STAY,
+  MPX_KEYS_LEFT,
+  MPX_KEYS_RIGHT,
+  MPX_KEYS_DOWN
+} MpxKeysEdge;
+/* What key does to text. Words of a name begin with a capital. */
+void mpx_keys_type(MpxApp *app, unsigned key, char *text, size_t cap,
+                   bool name);
+/* Moves *at, or says over which edge the press leads. */
+MpxKeysEdge mpx_keys_move(const MpxApp *app, uint8_t *at, uint32_t pressed);
+/* The field and the keys under it. key has focus, or none has below 0. Returns
+ * how wide it is. */
+int16_t mpx_ui_keyboard(MpxUi *ui, MpxRect area, const char *text,
+                        const char *prompt, int key, MpxTouchKind kind);
+uint32_t mpx_ui_capital(uint32_t cp);
 
 /* Side panel */
 void mpx_panel_open(MpxApp *app, MpxPanelKind kind);

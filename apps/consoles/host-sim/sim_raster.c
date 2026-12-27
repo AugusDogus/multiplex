@@ -698,7 +698,8 @@ static void draw_fill_cmd(SimRaster *r, const MpxDrawCmd *cmd, uint32_t border,
       crossed = crossed || r->ink[(size_t)y * r->w + (size_t)x] != 0u;
     }
   }
-  draw_rect_aa(r, rc, cmd->color, border, cmd->stroke_px, radius, true);
+  draw_rect_aa(r, rc, cmd->color, border, cmd->stroke_px, radius,
+               (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u);
   for (int32_t y = y0; line && y < y1; ++y) {
     for (int32_t x = x0; x < x1; ++x) {
       r->rule_mask[(size_t)y * r->w + (size_t)x] = 1u;

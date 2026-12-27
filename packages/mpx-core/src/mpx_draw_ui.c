@@ -859,7 +859,19 @@ void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
                          ? item->art
                          : item->thumb;
   const size_t wanted = ui->app->want_count;
-  const bool drawn = image(ui, r, path, radius, ask);
+  bool drawn;
+  if (shape == MPX_SHAPE_AVATAR && r.x + r.w > ui->vp.w) {
+    /* Cut by the screen, half a circle stays half a circle. */
+    const uint32_t id = art_id(ui, path, ask.w, ask.h, NULL);
+    if (ui->status == MPX_OK)
+      keep(ui, mpx_draw_circle_overhang(ui->list, r, id,
+                                        id != 0u ? MPX_COLOR_TEXT_PRIMARY_RGBA8
+                                                 : MPX_COLOR_SURFACE4_RGBA8,
+                                        ui->layer));
+    drawn = true;
+  } else {
+    drawn = image(ui, r, path, radius, ask);
+  }
   if (focused && ui->app->want_count > wanted) {
     /* Drawn last, on top of its neighbours, but looked at first. */
     MpxArtWant *wants = ui->app->wants;
@@ -1013,9 +1025,9 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
       bool here = focused && i == list->focus;
       if (at + size.w <= clip.x || here != (pass == 1))
         continue;
-      /* Half a circle would come out as a narrow card, so an arrow says that
-       * there are more. */
-      if (list->shape == MPX_SHAPE_AVATAR && at + size.w > x + w) {
+      /* SD ends where every television shows it, and half a circle there would
+       * come out as a narrow card, so an arrow says that there are more. */
+      if (ui->sd && list->shape == MPX_SHAPE_AVATAR && at + size.w > x + w) {
         const int16_t left = (int16_t)(x + w - at);
         if (pass == 0 && left >= ui->font.body)
           mpx_ui_icon(ui, (MpxRect){(int16_t)at, top, left, size.h},
@@ -1143,7 +1155,7 @@ void mpx_ui_message(MpxUi *ui) {
 }
 
 /* The capital of a Greek, Cyrillic or Armenian letter, or the letter itself. */
-static uint32_t capital_of(uint32_t cp) {
+uint32_t mpx_ui_capital(uint32_t cp) {
   if ((cp >= 0x3B1u && cp <= 0x3C9u && cp != 0x3C2u) ||
       (cp >= 0x430u && cp <= 0x44Fu) || (cp >= 'a' && cp <= 'z'))
     return cp - 0x20u;
@@ -1161,7 +1173,7 @@ static void initial_of(const char *name, char out[8]) {
   const char *p = name;
   if (mpx_font_spell(mpx_cjk_next(&p, name + strlen(name)), spelled) == 0u)
     return;
-  const uint32_t c = capital_of(spelled[0]);
+  const uint32_t c = mpx_ui_capital(spelled[0]);
   /* Letters and digits, not marks or the box. */
   if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
         (c >= 0xC0u && (c < 0x2000u || mpx_cjk_wide(c)))))

@@ -444,6 +444,92 @@ static void journey_logos(void) {
   eventually(name_shown, "its name");
 }
 
+static bool lists_playlists(void) {
+  return says("New Playlist") && says("Friday Night");
+}
+static bool names_one(void) { return says("Create"); }
+static bool added(void) {
+  return app()->panel_depth == 0u && says("Added Afterglow to ");
+}
+static bool on_playlists(void) {
+  return in_library() && app()->tab == MPX_TAB_PLAYLISTS &&
+         app()->grid.list.load == MPX_LOAD_READY && app()->grid.list.total == 2u;
+}
+static bool one_left(void) {
+  return app()->panel_depth == 0u && app()->grid.list.total == 1u;
+}
+static bool sure(void) { return says("Press again to delete"); }
+static bool finds_collection(void) {
+  return app()->shelf_count > 0u && says("Collections") && !app()->search_due_ms;
+}
+static bool lists_collection(void) {
+  return app()->screen == MPX_SCREEN_LIST && says("Sci-Fi Classics") &&
+         app()->grid.list.load == MPX_LOAD_READY && app()->grid.list.total == 2u;
+}
+
+static void choose_row(const char *label) {
+  for (int i = 0; i < 20 && !mpx_panel_focused(app(), label); ++i)
+    press(MPX_BTN_DOWN);
+  CHECK(mpx_panel_focused(app(), label), "'%s' is there", label);
+}
+
+static void journey_playlists(void) {
+  puts("A playlist from beginning to end, and a collection from a search");
+  sign_in();
+  open_grid(0u);
+  while (strcmp(app()->grid.items[app()->grid.list.focus].title, "Afterglow"))
+    press(MPX_BTN_RIGHT);
+  for (int fresh = 1; fresh >= 0; --fresh) {
+    press(MPX_BTN_MENU);
+    choose_row("Add to Playlist");
+    press(MPX_BTN_ACCEPT);
+    eventually(lists_playlists, "the playlists there are");
+    if (fresh == 1) {
+      prompt(MPX_BTN_ACCEPT, names_one, "a new one needs a name");
+      press(MPX_BTN_ACCEPT); /* a */
+      for (int i = 0; i < 8; ++i)
+        press(MPX_BTN_DOWN);
+    } else {
+      choose_row("Friday Night");
+    }
+    press(MPX_BTN_ACCEPT);
+    eventually(added, fresh ? "it is made with the title in it"
+                            : "added to one there was");
+  }
+  while (app()->tab != MPX_TAB_PLAYLISTS)
+    press(MPX_BTN_R1);
+  eventually(on_playlists, "both are in the library");
+  while (app()->row < 2u)
+    press(MPX_BTN_DOWN);
+  if (strcmp(app()->grid.items[app()->grid.list.focus].title, "A"))
+    press(MPX_BTN_RIGHT);
+  press(MPX_BTN_MENU);
+  choose_row("Delete Playlist");
+  prompt(MPX_BTN_ACCEPT, sure, "it asks once more");
+  press(MPX_BTN_ACCEPT);
+  eventually(one_left, "and is gone");
+  CHECK(!strcmp(app()->grid.items[0].title, "Friday Night"), "not the other one");
+  go(MPX_MENU_SEARCH, 0u);
+  /* "sci", from a: three rows down, then two up and to the left. */
+  static const uint32_t to_s[] = {MPX_BTN_DOWN, MPX_BTN_DOWN, MPX_BTN_DOWN},
+                        to_c[] = {MPX_BTN_UP, MPX_BTN_UP, MPX_BTN_UP,
+                                  MPX_BTN_RIGHT, MPX_BTN_RIGHT},
+                        to_i[] = {MPX_BTN_DOWN};
+  for (size_t i = 0u; i < 3u; ++i)
+    press(to_s[i]);
+  press(MPX_BTN_ACCEPT);
+  for (size_t i = 0u; i < 5u; ++i)
+    press(to_c[i]);
+  press(MPX_BTN_ACCEPT);
+  press(to_i[0]);
+  press(MPX_BTN_ACCEPT);
+  eventually(finds_collection, "a search finds a collection");
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(lists_collection, "which opens");
+}
+
 static uint64_t g_mark_ms;
 static bool played_on(void) {
   return playing() && g_player.position_ms > g_mark_ms;
@@ -1059,6 +1145,7 @@ int main(int argc, char **argv) {
   } journeys[] = {{"first-start", journey_first_start},
                   {"browse", journey_browse},
                   {"logos", journey_logos},
+                  {"playlists", journey_playlists},
                   {"play", journey_play},
                   {"episodes", journey_episodes},
                   {"trouble", journey_trouble},

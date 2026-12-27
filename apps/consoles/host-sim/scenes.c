@@ -423,6 +423,32 @@ static void media_info(MpxApp *app) {
   app->info_count = sizeof(rows) / sizeof(rows[0]);
 }
 
+static void show_panel(MpxApp *app, MpxPanelKind kind) {
+  app->panel[app->panel_depth++] = (MpxPanelLevel){.kind = kind};
+}
+
+static void playlists(MpxApp *app) {
+  static const char *const names[] = {"Friday Night", "Slow Sundays",
+                                      "Films With Boats In Them"};
+  app->is_demo_mode = false;
+  rest(app);
+  app->panel_item = *movie(app, 0u);
+  show_panel(app, MPX_PANEL_PLAYLISTS);
+  for (size_t i = 0u; i < 3u; ++i) {
+    strcpy(app->people[i].name, names[i]);
+    snprintf(app->people[i].note, sizeof(app->people[i].note), "%u items",
+             (unsigned)(i + 1u) * 7u);
+  }
+  app->people_count = 3u;
+}
+
+static void playlist_name(MpxApp *app) {
+  playlists(app);
+  show_panel(app, MPX_PANEL_NAME);
+  strcpy(app->panel_name, "Rainy Af");
+  app->panel[app->panel_depth - 1u].focus = 19u;
+}
+
 static void message(MpxApp *app) {
   rest(app);
   mpx_app_say(app, "The server is not answering. Trying again.");
@@ -1091,6 +1117,8 @@ const Scene scenes[] = {
     {"player-up-next", player_up_next},
     {"player-failed", player_failed},
     {"media-info", media_info},
+    {"playlists", playlists},
+    {"playlist-name", playlist_name},
     {"message", message},
     {"pin-no-code", pin_no_code},
     {"home-empty", home_empty},

@@ -172,6 +172,13 @@ MpxStatus mpx_plex_select_stream(MpxPlexClient *client, uint32_t part_id,
                                  bool subtitles, uint32_t stream_id);
 MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *client, MpxApp *app,
                                  const MpxCatalogItem *item);
+/* Playlists of films and episodes that a title can be added to. */
+MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, MpxPerson *out,
+                                  size_t cap, size_t *count);
+/* Adds the title to a playlist, or to a new one when playlist is NULL. */
+MpxStatus mpx_plex_add_to_playlist(MpxPlexClient *client, const char *playlist,
+                                   const char *name, const char *key);
+MpxStatus mpx_plex_delete_playlist(MpxPlexClient *client, const char *playlist);
 /* What Media Info lists. No rows for a title without files. */
 MpxStatus mpx_plex_load_info(MpxPlexClient *client, const char *key,
                              MpxInfoRow *rows, size_t cap, size_t *count);

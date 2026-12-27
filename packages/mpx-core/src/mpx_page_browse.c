@@ -8,11 +8,7 @@
 
 /* Only titles on this server have options. */
 static bool has_options(const MpxApp *app) {
-  const MpxCatalogItem *item = mpx_app_focused_item(app);
-  return item != NULL && item->type != MPX_ITEM_UNKNOWN &&
-         item->type != MPX_ITEM_ROOM && item->type != MPX_ITEM_CHANNEL &&
-         item->type != MPX_ITEM_CATEGORY && item->type != MPX_ITEM_COLLECTION &&
-         item->type != MPX_ITEM_PLAYLIST;
+  return mpx_nav_has_options(mpx_app_focused_item(app));
 }
 
 static void open_options(MpxApp *app) {

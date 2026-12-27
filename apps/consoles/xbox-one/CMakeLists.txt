@@ -31,6 +31,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_plex_live.c"
   "${MPX_CORE}/src/mpx_plex_account.c"
   "${MPX_CORE}/src/mpx_plex_info.c"
+  "${MPX_CORE}/src/mpx_plex_playlists.c"
   "${MPX_CORE}/src/mpx_cjk.c"
   "${MPX_CORE}/src/mpx_loader.c"
   "${MPX_CORE}/src/mpx_format.c"

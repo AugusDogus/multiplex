@@ -352,6 +352,34 @@ MpxStatus mpx_draw_texture_quad_rounded_bleed(MpxDrawList *list, MpxRect rect,
                                     (uint8_t)MPX_DRAW_FLAG_FULL_BLEED, layer);
 }
 
+MpxStatus mpx_draw_circle_overhang(MpxDrawList *list, MpxRect rect,
+                                   uint32_t texture_id, MpxColor color,
+                                   uint8_t layer) {
+  if (list == NULL)
+    return MPX_ERR_INVALID_ARG;
+  if (rect.w <= 0 || rect.h <= 0 ||
+      rect.x >= list->layout.viewport.x + list->layout.viewport.w)
+    return MPX_OK;
+  MpxDrawCmd cmd;
+  memset(&cmd, 0, sizeof(cmd));
+  cmd.layer = layer;
+  cmd.flags = (uint8_t)(MPX_DRAW_FLAG_FULL_BLEED | MPX_DRAW_FLAG_OVERHANG);
+  cmd.rect = rect;
+  cmd.color = color;
+  if (texture_id == 0u) {
+    cmd.type = (uint8_t)MPX_DRAW_ROUND_RECT_9SLICE;
+    cmd.data.round_rect.border_color = color;
+    cmd.data.round_rect.radius_px = (uint16_t)(rect.w / 2);
+  } else {
+    cmd.type = (uint8_t)MPX_DRAW_TEXTURE_QUAD;
+    cmd.data.texture_quad.texture_id = texture_id;
+    cmd.data.texture_quad.u1_q12 = cmd.data.texture_quad.v1_q12 = 4096u;
+    cmd.data.texture_quad.radius_px = (uint16_t)(rect.w / 2);
+    cmd.data.texture_quad.corner_mask = (uint8_t)MPX_CORNER_ALL;
+  }
+  return push_cmd(list, &cmd);
+}
+
 MpxStatus mpx_draw_texture_quad_full_bleed(MpxDrawList *list, MpxRect rect,
                                            uint32_t texture_id, MpxColor tint,
                                            uint8_t layer) {
@@ -742,6 +770,12 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
     }
 
     const bool full_bleed = (c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
+    if ((c->flags & MPX_DRAW_FLAG_OVERHANG) != 0u) {
+      if (c->rect.x < vp.x || c->rect.x >= vp.x + vp.w || c->rect.y < vp.y ||
+          c->rect.y + c->rect.h > vp.y + vp.h)
+        return MPX_ERR_OUT_OF_SAFE_AREA;
+      continue;
+    }
     if (full_bleed &&
         c->type != (uint8_t)MPX_DRAW_TEXTURE_QUAD &&
         c->type != (uint8_t)MPX_DRAW_GRADIENT_QUAD &&

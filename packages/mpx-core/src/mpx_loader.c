@@ -559,6 +559,45 @@ static MpxStatus do_history(MpxPlexClient *c, MpxApp *app) {
   return MPX_OK;
 }
 
+static MpxStatus do_playlist(MpxPlexClient *c, MpxApp *app) {
+  const MpxRequest *r = &app->request;
+  const MpxCatalogItem *item = &app->panel_item;
+  char said[2 * MPX_APP_TITLE_MAX + 96], name[MPX_APP_NAME_MAX];
+  MpxStatus st;
+  if (r->kind == MPX_REQUEST_PLAYLIST_DELETE) {
+    st = mpx_plex_delete_playlist(c, item->rating_key);
+    if (st == MPX_OK) {
+      mpx_app_drop_playlist(app, item->rating_key);
+      app->panel_depth = 0u;
+    } else {
+      snprintf(said, sizeof(said),
+               "%s was not deleted: the server did not accept it. The playlist "
+               "is unchanged.",
+               item->title);
+      mpx_app_say(app, said);
+    }
+    return st;
+  }
+  const bool fresh = r->kind == MPX_REQUEST_PLAYLIST_CREATE;
+  mpx_copy_text(name, sizeof(name),
+                fresh ? app->panel_name : app->people[r->index].name);
+  st = mpx_plex_add_to_playlist(c, fresh ? NULL : app->people[r->index].key, name,
+                                item->rating_key);
+  if (st == MPX_OK) {
+    if (fresh)
+      app->tab_mask |= (uint8_t)(1u << MPX_TAB_PLAYLISTS);
+    app->panel_depth = 0u;
+    snprintf(said, sizeof(said), "Added %s to %s.", item->title, name);
+  } else {
+    snprintf(said, sizeof(said),
+             fresh ? "%s was not created: the server did not accept it. Try again."
+                   : "%s is unchanged: the server did not accept it. Try again.",
+             name);
+  }
+  mpx_app_say(app, said);
+  return st;
+}
+
 static MpxStatus do_pin(MpxPlexClient *c, MpxApp *app) {
   const MpxLibrary *lib = &app->libraries[app->request.index];
   MpxPlexPinnedSource source = {0};
@@ -857,6 +896,15 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   case MPX_REQUEST_STREAM:
     st = do_stream(c, app);
     break;
+  case MPX_REQUEST_PLAYLISTS:
+    st = mpx_plex_load_playlists(c, app->people, MPX_APP_PEOPLE,
+                                 &app->people_count);
+    break;
+  case MPX_REQUEST_PLAYLIST_ADD:
+  case MPX_REQUEST_PLAYLIST_CREATE:
+  case MPX_REQUEST_PLAYLIST_DELETE:
+    st = do_playlist(c, app);
+    break;
   case MPX_REQUEST_INFO:
     st = mpx_plex_load_info(c, app->request.key, app->info, MPX_APP_INFO_ROWS,
                             &app->info_count);
@@ -898,7 +946,8 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     break;
   }
   if ((kind == MPX_REQUEST_PROFILES || kind == MPX_REQUEST_SERVERS ||
-       kind == MPX_REQUEST_FRIENDS || kind == MPX_REQUEST_INFO) &&
+       kind == MPX_REQUEST_FRIENDS || kind == MPX_REQUEST_INFO ||
+       kind == MPX_REQUEST_PLAYLISTS) &&
       st != MPX_OK && st != MPX_ERR_CANCELLED)
     mpx_app_say(app, "Plex did not answer. Go back and try again.");
   /* Whatever happened has been shown. The next one is the viewer's to ask. */

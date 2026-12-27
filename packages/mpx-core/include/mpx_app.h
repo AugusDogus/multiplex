@@ -41,7 +41,7 @@ enum {
   MPX_APP_GRID_ITEMS = 48,
   MPX_APP_GRID_PAGE = 12,
   MPX_APP_HOME_SHELVES = 10,
-  MPX_APP_PAGE_SHELVES = 4,
+  MPX_APP_PAGE_SHELVES = 6,
   MPX_APP_STACK_DEPTH = 8,
   MPX_APP_LETTERS = 96, /* Kana and first characters go past the alphabet. */
   MPX_APP_STREAMS = 24,
@@ -199,7 +199,8 @@ enum {
   MPX_KEY_SPACE = 64,
   MPX_KEY_DELETE,
   MPX_KEY_CLEAR,
-  MPX_KEY_ALPHABET /* Goes on to the next one. */
+  MPX_KEY_ALPHABET, /* Goes on to the next one. */
+  MPX_KEY_DONE      /* Under a name being typed. */
 };
 
 typedef struct MpxLibrary {
@@ -311,6 +312,7 @@ typedef struct MpxRoomSeat {
 typedef struct MpxPerson {
   uint64_t id;
   char key[64], name[MPX_APP_NAME_MAX];
+  char note[16]; /* How much a playlist holds. */
   bool locked, chosen;
 } MpxPerson;
 
@@ -323,6 +325,8 @@ typedef enum MpxPanelKind {
   MPX_PANEL_ITEM,
   MPX_PANEL_SUMMARY,
   MPX_PANEL_INFO,
+  MPX_PANEL_PLAYLISTS,
+  MPX_PANEL_NAME,
   MPX_PANEL_LIBRARY,
   MPX_PANEL_SORT,
   MPX_PANEL_FILTER,
@@ -361,6 +365,10 @@ typedef enum MpxRequestKind {
   MPX_REQUEST_ROOM,      /* Find or make the room for an item. */
   MPX_REQUEST_ROOM_ITEM, /* Load the item of a listed room. */
   MPX_REQUEST_STREAM,    /* Save an audio or subtitle choice. */
+  MPX_REQUEST_PLAYLISTS, /* Those a title can go in, into people. */
+  MPX_REQUEST_PLAYLIST_ADD,    /* To people[index]. */
+  MPX_REQUEST_PLAYLIST_CREATE, /* Named panel_name, with the title in it. */
+  MPX_REQUEST_PLAYLIST_DELETE,
   MPX_REQUEST_INFO,      /* What an item's files are made of. */
   MPX_REQUEST_PROFILES,
   MPX_REQUEST_SWITCH_PROFILE,
@@ -513,6 +521,8 @@ typedef struct MpxApp {
   uint16_t panel_library;
   uint32_t panel_person;
   char panel_pin[8];
+  char panel_name[MPX_APP_NAME_MAX]; /* Of a playlist being made. */
+  bool panel_sure; /* Pressed once: the next press deletes. */
   MpxPerson people[MPX_APP_PEOPLE];
   size_t people_count;
   MpxRequest request;
@@ -665,6 +675,8 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
                            MpxHistoryAction action);
 
 /* Where playback stopped, until the server's copy is read again. */
+/* A playlist that was deleted leaves the grid. */
+void mpx_app_drop_playlist(MpxApp *app, const char *key);
 void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms);
 
 /* How many bytes of the query to search for: all but a Korean letter that is not a
@@ -708,6 +720,8 @@ const MpxCatalogItem *mpx_list_at(const MpxList *list,
                                   const MpxCatalogItem *items, uint32_t index);
 void mpx_list_put(MpxList *list, MpxCatalogItem *items, uint32_t index,
                   const MpxCatalogItem *item);
+/* Takes a row out, and moves focus to what took its place. */
+void mpx_list_drop(MpxList *list, MpxCatalogItem *items, uint32_t index);
 /* First index in [from, from + count) with no row loaded, or total. */
 uint32_t mpx_list_missing(const MpxList *list, const MpxCatalogItem *items,
                           uint32_t from, uint32_t count);
