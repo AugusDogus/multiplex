@@ -6,7 +6,7 @@ use crate::net::now_ms;
 
 /// A listing longer than this fills a channel without a guide; it is not a program.
 const LONGEST_PROGRAM_MS: u64 = 24 * 3_600_000;
-/// Every stream runs a little behind its server; only a pause puts it this far back.
+/// Every stream runs a little behind its server; only a pause or a skip puts it this far back.
 const PAUSED_BEHIND_MS: u64 = 60_000;
 
 /// What `channel` shows at `at_ms`.
@@ -57,9 +57,18 @@ pub(crate) struct LiveNow {
 
 impl LiveNow {
     /// `channel` at `moment_ms` of its broadcast, seen at `now_ms`.
-    fn of(channel: &LiveTvChannel, guide: &[EpgAiring], moment_ms: u64, now_ms: u64) -> Self {
+    ///
+    /// `newest` says the player is as near live as it gets.
+    fn of(
+        channel: &LiveTvChannel,
+        guide: &[EpgAiring],
+        moment_ms: u64,
+        now_ms: u64,
+        newest: bool,
+    ) -> Self {
         let name = format!("{} {}", channel.number, channel.title);
-        let behind_ms = Some(now_ms.saturating_sub(moment_ms)).filter(|ms| *ms > PAUSED_BEHIND_MS);
+        let behind_ms =
+            Some(now_ms.saturating_sub(moment_ms)).filter(|ms| !newest || *ms > PAUSED_BEHIND_MS);
         let Some(program) = airing(guide, &channel.channel_key, moment_ms) else {
             return Self {
                 title: name,
@@ -106,7 +115,8 @@ impl DesktopState {
             .cinema
             .live_since_ms
             .map_or(now, |since| (since + tel.position_ms).min(now));
-        Some(LiveNow::of(channel, &self.guide, moment, now))
+        let newest = !tel.can_skip(super::SKIP_MS);
+        Some(LiveNow::of(channel, &self.guide, moment, now, newest))
     }
 }
 
@@ -145,16 +155,16 @@ mod tests {
     #[test]
     fn a_channel_shows_its_program_and_how_long_the_guide_says_is_left() {
         let guide = [program("A", "c", 0, 20), program("B", "c", 20, 45)];
-        let live = LiveNow::of(&channel(), &guide, 5 * MINUTE, 5 * MINUTE);
+        let live = LiveNow::of(&channel(), &guide, 5 * MINUTE, 5 * MINUTE, true);
         assert_eq!(live.title, "A");
         assert_eq!(live.detail.as_deref(), Some("2 Sitcoms · S3 · E4 · Pilot"));
         assert_eq!(live.progress, Some((0.25, 15 * MINUTE)));
         assert_eq!(live.behind_ms, None);
         // One ends on the dot, and the next has the screen.
-        let next = LiveNow::of(&channel(), &guide, 20 * MINUTE, 20 * MINUTE);
+        let next = LiveNow::of(&channel(), &guide, 20 * MINUTE, 20 * MINUTE, true);
         assert_eq!(next.title, "B");
         // Paused, it stays with the program it was paused in.
-        let paused = LiveNow::of(&channel(), &guide, 19 * MINUTE, 23 * MINUTE);
+        let paused = LiveNow::of(&channel(), &guide, 19 * MINUTE, 23 * MINUTE, true);
         assert_eq!(
             (paused.title.as_str(), paused.behind_ms),
             ("A", Some(4 * MINUTE))
@@ -163,14 +173,21 @@ mod tests {
 
     #[test]
     fn without_real_times_nothing_is_claimed_to_be_left() {
-        let bare = LiveNow::of(&channel(), &[], 0, 0);
+        let bare = LiveNow::of(&channel(), &[], 0, 0, true);
         assert_eq!((bare.title.as_str(), bare.progress), ("2 Sitcoms", None));
         // A channel without a guide can be one listing that lasts two years.
         let filler = [program("Sitcoms", "c", 0, 1_000_000)];
         assert_eq!(
-            LiveNow::of(&channel(), &filler, MINUTE, MINUTE).progress,
+            LiveNow::of(&channel(), &filler, MINUTE, MINUTE, true).progress,
             None
         );
+    }
+
+    #[test]
+    fn skipping_back_a_little_says_how_far() {
+        let live = |newest| LiveNow::of(&channel(), &[], MINUTE - 24_000, MINUTE, newest);
+        assert_eq!(live(true).behind_ms, None);
+        assert_eq!(live(false).behind_ms, Some(24_000));
     }
 
     #[test]

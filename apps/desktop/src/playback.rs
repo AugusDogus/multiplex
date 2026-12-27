@@ -78,6 +78,8 @@ pub struct PlaybackTelemetry {
     pub media_kind: MediaKind,
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// Where a live stream can go: from the oldest part the server still has to its newest.
+    pub live_range_ms: Option<(u64, u64)>,
     /// Playable time cached ahead of the current position.
     pub buffered_ms: u64,
     pub volume: u8,
@@ -93,12 +95,39 @@ pub(crate) enum SeekTarget {
 }
 
 impl SeekTarget {
-    pub fn resolve(self, tel: &PlaybackTelemetry) -> u64 {
-        match self {
+    /// Where to go, or `None` when a live stream has nowhere to go that way.
+    pub fn resolve(self, tel: &PlaybackTelemetry) -> Option<u64> {
+        let target = match self {
+            Self::Relative(delta) if !tel.can_skip(delta) => return None,
             Self::Relative(delta) => tel.position_ms.saturating_add_signed(delta),
             Self::Absolute(position) => position,
+        };
+        match (tel.media_kind, tel.live_range_ms) {
+            (MediaKind::LiveTv, range) => {
+                range.map(|(oldest, newest)| target.clamp(oldest, newest.max(oldest)))
+            }
+            _ => Some(target.min(tel.duration_ms)),
         }
-        .min(tel.duration_ms)
+    }
+}
+
+/// Less than this left on one side is nowhere to skip to: a live stream's end moves in steps.
+const LEAST_SKIP_MS: u64 = 5_000;
+
+impl PlaybackTelemetry {
+    /// Whether skipping `delta_ms` gets anywhere. A recording can always go to its start or end.
+    pub(crate) fn can_skip(&self, delta_ms: i64) -> bool {
+        if self.media_kind != MediaKind::LiveTv {
+            return true;
+        }
+        self.live_range_ms.is_some_and(|(oldest, newest)| {
+            let room = if delta_ms < 0 {
+                self.position_ms.saturating_sub(oldest)
+            } else {
+                newest.saturating_sub(self.position_ms)
+            };
+            room >= LEAST_SKIP_MS
+        })
     }
 }
 
@@ -325,6 +354,7 @@ impl PlaybackBackend for MockVideoSurface {
             media_kind: self.media_kind,
             position_ms: self.position_ms,
             duration_ms: self.duration_ms,
+            live_range_ms: (self.media_kind == MediaKind::LiveTv).then_some((0, self.duration_ms)),
             buffered_ms: 0,
             volume: self.volume,
             muted: self.muted,
@@ -454,6 +484,7 @@ impl MpvIpcBackend {
                 media_kind: MediaKind::Movie,
                 position_ms: 0,
                 duration_ms: 0,
+                live_range_ms: None,
                 buffered_ms: 0,
                 volume: 100,
                 muted: false,

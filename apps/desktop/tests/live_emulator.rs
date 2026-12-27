@@ -1125,3 +1125,93 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
     assert!(rt.find(&id).is_none());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+fn a_channel_skips_back_and_returns_to_live() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    let origin = std::env::var("MPX_TEST_EMULATOR")?;
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state = DesktopState::interactive(Client::new(Some(&origin))?);
+    build_app_spec().setup.ok_or("setup")?(&mut rt.state, std::sync::Arc::new(|| {}));
+    let poll = |rt: &mut rune::Runtime<DesktopState>| {
+        rt.update(|s, _| {
+            s.poll_live();
+        });
+        rt.frame(0.);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let wait = |rt: &mut rune::Runtime<DesktopState>,
+                what: &str,
+                ready: &dyn Fn(&rune::Runtime<DesktopState>) -> bool|
+     -> TestResult {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready(rt) {
+            poll(rt);
+            let tel = rt.state.player.as_ref().map(|(_, tel)| tel);
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {what}: {} {tel:?}",
+                rt.state.status
+            );
+        }
+        Ok(())
+    };
+    wait(&mut rt, "the channels", &|rt| {
+        rt.state
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.items)
+            .any(|item| item.media_kind() == MediaKind::LiveTv)
+    })?;
+    let at = |rt: &rune::Runtime<DesktopState>, kind| {
+        let shelves = rt.state.shelves.iter().enumerate();
+        shelves
+            .flat_map(|(shelf, s)| {
+                s.items
+                    .iter()
+                    .enumerate()
+                    .map(move |(tile, i)| (shelf, tile, i))
+            })
+            .find(|(_, _, item)| item.media_kind() == kind)
+            .map(|(shelf, tile, _)| (shelf, tile))
+    };
+    let (shelf, tile) = at(&rt, MediaKind::LiveTv).ok_or("no channel")?;
+    rt.update(|state, _| {
+        // Real playback reaches the speakers of whoever runs this.
+        state.set_volume(0);
+        state.selection = (shelf, tile);
+        state.play_selected();
+    });
+    let playing = |rt: &rune::Runtime<DesktopState>| {
+        let (_, tel) = rt.state.player.as_ref()?;
+        Some((tel.position_ms, tel.live_range_ms?))
+    };
+    let room_back = |rt: &rune::Runtime<DesktopState>, ms| {
+        playing(rt).is_some_and(|(at, (oldest, _))| at >= oldest + ms)
+    };
+    wait(&mut rt, "ten seconds to go back through", &|rt| {
+        room_back(rt, 15_000)
+    })?;
+    let (before, _) = playing(&rt).ok_or("not playing")?;
+    rt.click("transport-seek-back");
+    wait(&mut rt, "the skip back", &|rt| {
+        playing(rt).is_some_and(|(at, _)| at + 5_000 < before)
+    })?;
+    // It plays on from there, rather than from where the channel was opened.
+    let (landed, (oldest, _)) = playing(&rt).ok_or("not playing")?;
+    assert!(landed > oldest, "{landed} {oldest}");
+    wait(&mut rt, "playing on", &|rt| {
+        playing(rt).is_some_and(|(at, _)| at > landed + 1_000)
+    })?;
+    for _ in 0..3 {
+        rt.click("transport-seek-forward");
+        let until = Instant::now() + Duration::from_millis(1_500);
+        while Instant::now() < until {
+            poll(&mut rt);
+        }
+    }
+    let (after, (_, newest)) = playing(&rt).ok_or("not playing")?;
+    assert!(after + 6_000 > newest, "{after} is not near live, {newest}");
+    Ok(())
+}
