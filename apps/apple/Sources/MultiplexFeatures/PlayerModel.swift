@@ -82,6 +82,12 @@ public final class PlayerModel {
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
     @ObservationIgnored private var isPlayingLocalFile = false
     @ObservationIgnored private let trackSession = PlayerTrackSession()
+    /// The tuned channel playing, whose tuner Plex holds until it hears it stopped.
+    @ObservationIgnored private(set) var tunedSession: TunedSession?
+    /// How far into its program the channel is, and how long that program runs; `nil` when unknown.
+    @ObservationIgnored var liveTiming: ((Date) -> (timeMs: UInt64, durationMs: UInt64)?)?
+    /// Tunes the playing channel again; its old session is gone once its stream is. Returns whether it does.
+    @ObservationIgnored var onRetune: (() -> Bool)?
     @ObservationIgnored private var streamReopening = StreamReopening()
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
@@ -229,6 +235,32 @@ public final class PlayerModel {
         updateRemoteControls(for: item)
     }
 
+    /// Plays a tuned channel. Tuning the one already playing opens the same session again, which stays.
+    func play(_ session: TunedSession) {
+        if let tunedSession, tunedSession.item.key != session.item.key { release(tunedSession) }
+        tunedSession = session
+        play(session.item)
+    }
+
+    /// Hands the tuner of `session` back.
+    func release(_ session: TunedSession) {
+        report(session, .stopped)
+    }
+
+    private func report(_ session: TunedSession, _ state: TimelineState) {
+        let positionMs = controller.state.positionMs
+        // Plex takes no report without a duration.
+        let timing = liveTiming?(Date()) ?? (positionMs, max(1, positionMs))
+        let context = self.context
+        Task {
+            do throws(PlexError) {
+                try await LibraryClient.timeline(context, session: session, state: state, timeMs: timing.timeMs, durationMs: timing.durationMs)
+            } catch {
+                Self.log.error("Live TV report failed: \(error.description, privacy: .public)")
+            }
+        }
+    }
+
     /// Plans and starts `item`. Tracks start a queue (`queue` defaults to just this track).
     public func play(_ item: MediaItem, queue tracks: [MediaItem] = [], episodeQueue episodes: [MediaItem] = []) {
         if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
@@ -337,6 +369,10 @@ public final class PlayerModel {
         preserveTrackSelection: Bool = false
     ) {
         stopActiveTranscodeSession()
+        if let tunedSession, tunedSession.item.key != item.key {
+            release(tunedSession)
+            self.tunedSession = nil
+        }
         timelineTask?.cancel()
         enrichTask?.cancel()
         subtitleTask?.cancel()
@@ -411,7 +447,8 @@ public final class PlayerModel {
                 subtitleMode: subtitleDeliveryMode,
                 selectedAudio: selectedAudio,
                 selectedSubtitle: selectedSubtitle,
-                forceHLSAudioRemux: forceHLSAudioRemux
+                forceHLSAudioRemux: forceHLSAudioRemux,
+                tuned: tunedSession?.id
             )
             isPlayingLocalFile = false
             if let sessionID = intent.transcodeSessionID {
@@ -592,7 +629,7 @@ public final class PlayerModel {
 
     private func beginTimelineReporting(for item: MediaItem) {
         timelineTask?.cancel()
-        guard item.playable != .live else { return }
+        guard item.playable != .live else { return beginLiveReporting() }
         let ratingKey = item.ratingKey
         timelineTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -609,11 +646,32 @@ public final class PlayerModel {
         }
     }
 
+    /// Keeps Plex told that the channel is being watched, paused or not.
+    private func beginLiveReporting() {
+        guard let session = tunedSession else { return }
+        timelineTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.tunedSession == session else { return }
+                self.report(session, self.controller.state.isUnderWay ? .playing : .paused)
+                do {
+                    try await Task.sleep(for: Self.timelineInterval)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
     public func reportTimelineNow(state: TimelineState) {
         guard let snapshot = snapshotCurrentTimeline() else { return }
         Task { [weak self] in
             await self?.sendTimeline(state: state, snapshot: snapshot)
         }
+    }
+
+    /// The moment of the broadcast on screen at `now`: earlier than now once a channel was paused.
+    public func broadcastTime(at now: Date) -> Date {
+        now.addingTimeInterval(-Double(controller.state.behindLiveMs) / 1000)
     }
 
     /// How long the current item runs; `nil` for Live TV or when nobody knows.
@@ -858,12 +916,22 @@ public final class PlayerModel {
 
     /// Retries loading the active item at the current position (e.g. after switching quality),
     /// serialized strictly behind any in-flight `PUT /library/parts/{id}` stream switch.
-    public func retryCurrent() { retryCurrent(at: nil) }
+    public func retryCurrent() {
+        if current?.playable == .live, onRetune?() == true { return }
+        retryCurrent(at: nil)
+    }
+
+    /// Shows `failure` over the player, which stays open.
+    func fail(_ failure: PlexError) { error = failure }
 
     /// Reopens a stream the server dropped, such as after a long pause. One that is lost again
     /// straight away is not coming back, so its error shows instead.
     private func reopenLostStream(at snapshot: LivePlaybackSnapshot) -> Bool {
-        guard let current, streamReopening.reopens(current.ratingKey) else { return false }
+        guard let current else { return false }
+        // Every tune names its session anew, so one name stands for all of Live TV.
+        let isLive = current.playable == .live
+        guard streamReopening.reopens(isLive ? "live" : current.ratingKey) else { return false }
+        if isLive, onRetune?() == true { return true }
         retryCurrent(at: snapshot)
         return true
     }
@@ -1414,6 +1482,10 @@ public final class PlayerModel {
             flushStopped(outgoing)
         }
         stopActiveTranscodeSession()
+        if let tunedSession {
+            release(tunedSession)
+            self.tunedSession = nil
+        }
         timelineTask?.cancel()
         timelineTask = nil
         enrichTask?.cancel()

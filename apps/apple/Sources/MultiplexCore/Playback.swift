@@ -192,7 +192,8 @@ public enum PlaybackPlanner {
         selectedAudio: MediaStream? = nil,
         forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
-        session: String = UUID().uuidString
+        session: String = UUID().uuidString,
+        tuned: String? = nil
     ) throws(PlexError) -> URL {
         _ = offsetSeconds
         let effectiveSubtitleMode: SubtitleDeliveryMode? = subtitleMode ?? (burnSubtitles ? .burn : nil)
@@ -228,7 +229,9 @@ public enum PlaybackPlanner {
             ("session", session),
         ]
         // PMS serves no media for a tuned channel to an identifier it was not tuned with.
-        if !item.isTunedSession { items.append(("X-Plex-Session-Identifier", session)) }
+        if let identifier = item.isTunedSession ? tuned : session {
+            items.append(("X-Plex-Session-Identifier", identifier))
+        }
         if media == .video, let bitrate = quality.maxVideoBitrate {
             items.append(("maxVideoBitrate", String(bitrate)))
             items.append(("videoQuality", "100"))
@@ -302,7 +305,8 @@ public enum PlaybackPlanner {
         selectedSubtitle: MediaStream? = nil,
         forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
-        transcodeSession: String = UUID().uuidString
+        transcodeSession: String = UUID().uuidString,
+        tuned: String? = nil
     ) throws(PlexError) -> PlaybackIntent {
         guard let playable = item.playable, let found = item.firstPart else {
             throw .playbackUnsupported(ratingKey: item.ratingKey, title: item.title, reason: "it has no playable media part")
@@ -326,7 +330,8 @@ public enum PlaybackPlanner {
                 decoder: decoder,
                 quality: quality,
                 forceHLSAudioRemux: true,
-                session: transcodeSession
+                session: transcodeSession,
+                tuned: tuned
             )
             return .hls(url: url, media: .video, live: true, startSeconds: 0)
         case .live:

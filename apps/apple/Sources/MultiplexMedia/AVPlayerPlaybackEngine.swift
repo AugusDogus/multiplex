@@ -35,6 +35,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var fallbackAudioTracks: [MediaTrackOption] = []
     @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var isLive = false
     @ObservationIgnored private var pendingResumeSeekMs: UInt64?
     @ObservationIgnored private var pendingAutoplay = false
     /// The resume point from load until the player has reached it. Reported as the position
@@ -155,6 +156,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
         loadGeneration &+= 1
         let generation = loadGeneration
+        isLive = source.isLive
 
         let item = AVPlayerItem(url: source.url)
         if let subtitleRule = Self.makeNativeSubtitleStyleRule() {
@@ -247,6 +249,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 self.isAwaitingDecision = false
                 if let failure {
                     self.pendingAutoplay = false
+                    if self.isLive, self.onStreamLost?(self.lostSnapshot(autoplay: true)) == true { return }
                     self.state.status = .failed(failure)
                     return
                 }
@@ -300,6 +303,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             pendingResumeSeekMs = nil
             resumeTargetMs = nil
             pendingAutoplay = false
+            // A channel that did not open the first time often does the second, once the tuner is ready.
+            if isLive, onStreamLost?(lostSnapshot(autoplay: true)) == true { return }
             let detail = player.currentItem?.error?.localizedDescription ?? "Unable to open media stream"
             state.status = .failed("Playback stopped: \(detail). Try again, or pick a lower quality.")
         case .unknown:
@@ -579,6 +584,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         } else {
             state.durationMs = nil
         }
+        if isLive, time.isNumeric, let newest = player.currentItem?.seekableTimeRanges.last?.timeRangeValue.end, newest.isNumeric {
+            state.behindLiveMs = UInt64(max(0, newest.seconds - time.seconds) * 1000)
+        }
         if player.rate > 0 {
             state.rate = Double(player.rate)
         }
@@ -589,7 +597,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         case .ended, .failed: return
         case .idle, .loading, .playing, .paused: break
         }
-        if let error = player.currentItem?.error {
+        // A channel's failure arrives through its status, which may open it again.
+        if !isLive, let error = player.currentItem?.error {
             state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
             return
         }

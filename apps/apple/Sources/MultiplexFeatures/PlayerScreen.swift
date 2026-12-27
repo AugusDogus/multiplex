@@ -139,6 +139,8 @@ private struct PlayerContent: View {
             try? await Task.sleep(for: Self.chromeIdle)
             if !Task.isCancelled { chromeVisible = false }
         }
+        // A channel left on outlasts the listings it was opened with.
+        .task(id: isLive) { if isLive { await app.keepGuideCurrent() } }
         .task(id: skipIndicator) {
             guard skipIndicator != nil else { return }
             try? await Task.sleep(for: .milliseconds(650))
@@ -302,7 +304,30 @@ private struct PlayerContent: View {
         .padding(.horizontal, sideMargin)
     }
 
-    private var titleBlock: some View {
+    @ViewBuilder private var titleBlock: some View {
+        if isLive {
+            LiveClock { now in
+                let live = app.liveTitle(at: now)
+                VStack(alignment: .leading, spacing: theme.gap / 4) {
+                    Text(live.title)
+                        .font(theme.font(.title).weight(.bold))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                    if let detail = live.detail {
+                        Text(detail)
+                            .font(theme.font(.caption))
+                            .foregroundStyle(theme.palette.textPrimary.color.opacity(0.9))
+                            .lineLimit(1)
+                    }
+                }
+            }
+        } else {
+            itemTitle
+        }
+    }
+
+    private var itemTitle: some View {
         VStack(alignment: .leading, spacing: theme.gap / 4) {
             Text(item?.detailTitle ?? "")
                 .font(theme.font(.title).weight(.bold))
@@ -435,10 +460,7 @@ private struct PlayerContent: View {
     private var bottomBar: some View {
         Group {
             if isLive {
-                Label("LIVE", systemImage: "dot.radiowaves.left.and.right")
-                    .font(theme.font(.caption).weight(.semibold))
-                    .foregroundStyle(theme.palette.live.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                LiveClock { now in LiveProgressBar(progress: app.liveProgress(at: now)) }
             } else {
                 Scrubber(positionMs: state.positionMs, durationMs: durationMs ?? 0) { position in
                     activity += 1

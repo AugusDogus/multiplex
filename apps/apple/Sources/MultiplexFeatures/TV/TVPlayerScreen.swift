@@ -20,6 +20,7 @@ public struct PlayerScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private enum Chrome {
         case hidden
@@ -111,6 +112,12 @@ public struct PlayerScreen: View {
             try? await Task.sleep(for: Self.idle)
             if !Task.isCancelled { hide() }
         }
+        // Nothing plays in the background, and a channel left open there would keep a tuner from others.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background, isLive { app.closePlayer() }
+        }
+        // A channel left on outlasts the listings it was opened with.
+        .task(id: isLive) { if isLive { await app.keepGuideCurrent() } }
         .task(id: scrubMs) {
             guard let target = scrubMs else { return }
             try? await Task.sleep(for: Self.scrubSettle)
@@ -226,22 +233,33 @@ public struct PlayerScreen: View {
 
     private var titles: some View {
         HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: theme.gap / 4) {
-                Text(app.player.current?.detailTitle ?? "")
-                    .font(theme.font(.title))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                if let detail = subtitle {
-                    Text(detail)
-                        .font(theme.font(.caption))
-                        .foregroundStyle(theme.palette.textSecondary.color)
+            if isLive {
+                LiveClock { now in
+                    let live = app.liveTitle(at: now)
+                    titleBlock(live.title, detail: live.detail)
                 }
+            } else {
+                titleBlock(app.player.current?.detailTitle ?? "", detail: subtitle)
             }
-            .lineLimit(1)
-            .accessibilityElement(children: .combine)
             Spacer()
             if app.room.isActive { TVSyncChip() }
         }
         .padding(.horizontal, TVFrame.inset)
+    }
+
+    private func titleBlock(_ title: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: theme.gap / 4) {
+            Text(title)
+                .font(theme.font(.title))
+                .foregroundStyle(theme.palette.textPrimary.color)
+            if let detail {
+                Text(detail)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
     }
 
     private var subtitle: String? {
@@ -301,7 +319,11 @@ public struct PlayerScreen: View {
                 .frame(width: theme.gap)
                 .accessibilityHidden(true)
             Button { togglePlay() } label: {
-                TVScrubber(positionMs: scrubMs ?? state.positionMs, durationMs: isLive ? nil : durationMs, isScrubbing: scrubMs != nil)
+                if isLive {
+                    LiveClock { now in TVScrubber(reading: .live(app.liveProgress(at: now)), isScrubbing: false) }
+                } else {
+                    TVScrubber(reading: .title(positionMs: scrubMs ?? state.positionMs, durationMs: durationMs ?? 0), isScrubbing: scrubMs != nil)
+                }
             }
             .buttonStyle(TVBareStyle())
             .focused($focus, equals: .scrubber)
@@ -390,23 +412,35 @@ struct TVBareStyle: ButtonStyle {
 
 /// The position bar with elapsed and remaining time under it. It thickens while it has focus.
 private struct TVScrubber: View {
-    let positionMs: UInt64
-    /// `nil` for Live TV.
-    let durationMs: UInt64?
+    enum Reading {
+        case title(positionMs: UInt64, durationMs: UInt64)
+        case live(LiveProgress)
+    }
+
+    let reading: Reading
     let isScrubbing: Bool
     @Environment(\.isFocused) private var isFocused
     @Environment(\.multiplexTheme) private var theme
+
+    private var isLive: Bool { if case .live = reading { true } else { false } }
+
+    private var fraction: CGFloat {
+        switch reading {
+        case let .title(positionMs, durationMs): durationMs == 0 ? 0 : min(1, CGFloat(positionMs) / CGFloat(durationMs))
+        // Without the program's times there is nothing to measure, so the bar is full.
+        case let .live(progress): CGFloat(progress.fraction ?? 1)
+        }
+    }
 
     var body: some View {
         let thin = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
         let height = isFocused ? thin * 3 : thin * 1.5
         VStack(spacing: theme.gap / 3) {
             GeometryReader { proxy in
-                let fraction = durationMs.map { $0 == 0 ? 0 : min(1, CGFloat(positionMs) / CGFloat($0)) } ?? 1
                 ZStack(alignment: .leading) {
                     Capsule().fill(theme.palette.textPrimary.color.opacity(0.25))
                     Capsule()
-                        .fill(durationMs == nil ? theme.palette.live.color : theme.palette.textPrimary.color)
+                        .fill(isLive ? theme.palette.live.color : theme.palette.textPrimary.color)
                         .frame(width: max(height, proxy.size.width * fraction))
                 }
                 .frame(height: height)
@@ -414,15 +448,17 @@ private struct TVScrubber: View {
             }
             .frame(height: thin * 3)
             HStack {
-                if let durationMs {
+                switch reading {
+                case let .title(positionMs, durationMs):
                     Text(PlaybackClock.text(positionMs))
                         .foregroundStyle(isScrubbing ? theme.palette.textPrimary.color : theme.palette.textSecondary.color)
                     Spacer()
                     Text("−\(PlaybackClock.text(durationMs > positionMs ? durationMs - positionMs : 0))")
                         .foregroundStyle(theme.palette.textSecondary.color)
-                } else {
-                    Text("LIVE").foregroundStyle(theme.palette.live.color)
+                case let .live(progress):
+                    Text(progress.label).foregroundStyle(theme.palette.live.color)
                     Spacer()
+                    if let left = progress.remaining { Text(left).foregroundStyle(theme.palette.textSecondary.color) }
                 }
             }
             .font(theme.font(.overline).weight(.semibold).monospacedDigit())

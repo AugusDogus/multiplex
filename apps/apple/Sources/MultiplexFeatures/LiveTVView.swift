@@ -9,6 +9,7 @@ public struct LiveTVView: View {
     let embedded: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
 
     public init(embedded: Bool = false) {
         self.embedded = embedded
@@ -36,7 +37,7 @@ public struct LiveTVView: View {
                     let now = context.date
                     guide(now: now)
                         // The guide starts at the top of the hour, so each new hour needs its own listings.
-                        .task(id: EpgGuide.windowStart(containing: now, slotMinutes: Self.hour)) { await app.refreshGuide() }
+                        .task(id: EpgGuide.windowStart(containing: now, slotMinutes: Self.hour)) { await app.keepGuideCurrent() }
                 }
             }
         }
@@ -113,6 +114,15 @@ public struct LiveTVView: View {
             ForEach(app.channels) { channel in
                 Button { Task { await app.tune(channel) } } label: {
                     VStack(alignment: .leading, spacing: 0) {
+                        if channel.thumb != nil {
+                            AsyncImage(url: app.artwork(channel.thumb, width: grid.rowHeight * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) {
+                                $0.resizable().scaledToFit()
+                            } placeholder: {
+                                Color.clear
+                            }
+                            .frame(width: theme.gap * 1.2, height: theme.gap * 1.2, alignment: .leading)
+                            .accessibilityHidden(true)
+                        }
                         Text(channel.displayName)
                             .font(theme.font(.overline).weight(.medium))
                             .foregroundStyle(theme.palette.textPrimary.color)

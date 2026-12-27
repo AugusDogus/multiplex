@@ -14,7 +14,6 @@ struct TVHomeView: View {
     private static let onNowLimit = 16
 
     var body: some View {
-        let onNow = Array(EpgGuide.onNow(app.guide, at: Date()).prefix(Self.onNowLimit))
         TVShelfPage(resting: isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) }) {
             if !app.room.rooms.isEmpty {
                 TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
@@ -27,8 +26,16 @@ struct TVHomeView: View {
             if !app.watchlist.isEmpty {
                 TVShelf("Watchlist", items: app.watchlist) { TVWatchlistTile(entry: $0) }
             }
-            if !onNow.isEmpty {
-                TVShelf("On Now", items: onNow, onSeeAll: openGuide) { TVAiringTile(airing: $0) }
+            if !app.channels.isEmpty {
+                TimelineView(.everyMinute) { context in
+                    let onNow = Array(EpgGuide.onNow(app.guide, at: context.date).prefix(Self.onNowLimit))
+                    if !onNow.isEmpty {
+                        TVShelf("On Now", items: onNow, onSeeAll: openGuide) { TVAiringTile(airing: $0, now: context.date) }
+                    }
+                }
+                .task(id: scenePhase == .active) {
+                    if scenePhase == .active { await app.keepGuideCurrent() }
+                }
             }
             ForEach(app.homeHubs) { TVHubShelf(hub: $0) }
         }
@@ -155,14 +162,14 @@ private struct TVWatchlistTile: View {
 /// A program on now. Tuning can take over ten seconds, so the tile shows it.
 private struct TVAiringTile: View {
     let airing: EpgAiring
+    let now: Date
     @Environment(AppModel.self) private var app
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let now = Date()
         TVTile(
             label: airing.title,
-            artwork: app.artwork(airing.item.art ?? airing.item.thumb ?? airing.item.grandparentThumb, width: TVFrame.still * displayScale, aspect: MultiplexTile.Shape.still.aspect),
+            artwork: app.artwork(airing.artworkPaths.first, width: TVFrame.still * displayScale, aspect: MultiplexTile.Shape.still.aspect),
             shape: .still,
             progress: airing.progress(at: now),
             badge: .live,

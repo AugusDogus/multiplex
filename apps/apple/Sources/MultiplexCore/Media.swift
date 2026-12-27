@@ -109,11 +109,18 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         if let extendedDisplayTitle, !extendedDisplayTitle.isEmpty { return extendedDisplayTitle }
         if let displayTitle, !displayTitle.isEmpty { return displayTitle }
         var parts: [String] = []
-        if let language, !language.isEmpty { parts.append(language) }
+        let language = if let language, !language.isEmpty { language } else { languageCode.flatMap(Self.languageName) }
+        if let language { parts.append(language) }
         if let title, !title.isEmpty, title != language { parts.append(title) }
         if let codec, !codec.isEmpty { parts.append(codec.uppercased()) }
         if forced { parts.append("Forced") }
         return parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · ")
+    }
+
+    /// `English` for `eng`; nothing for `und`, which says nobody knows.
+    private static func languageName(_ code: String) -> String? {
+        guard !code.isEmpty, code != "und" else { return nil }
+        return Locale.current.localizedString(forLanguageCode: code)
     }
 
     private var subtitleBaseLabel: String {
@@ -1745,6 +1752,45 @@ public struct DVR: Codable, Sendable, Equatable {
     }
 }
 
+/// A channel Plex tuned for this device. It holds one of the server's tuners until it is reported stopped.
+public struct TunedSession: Sendable, Equatable {
+    public let item: MediaItem
+    /// What the tune, the stream and every report call it.
+    public let id: String
+    public let server: VerifiedServer
+
+    public init(item: MediaItem, id: String, server: VerifiedServer) {
+        self.item = item
+        self.id = id
+        self.server = server
+    }
+}
+
+/// Every DVR a server has, and the channels of all of them.
+public struct LiveTVLineup: Sendable, Equatable {
+    public let dvrs: [DVR]
+    public let channels: [LiveChannel]
+    private let owners: [LiveChannel.ID: DVR]
+
+    /// A channel two DVRs both carry is listed once, on the first of them.
+    public init(_ lineups: [(dvr: DVR, channels: [LiveChannel])]) {
+        var owners: [LiveChannel.ID: DVR] = [:]
+        var channels: [LiveChannel] = []
+        for lineup in lineups {
+            for channel in lineup.channels where owners[channel.id] == nil {
+                owners[channel.id] = lineup.dvr
+                channels.append(channel)
+            }
+        }
+        dvrs = lineups.map(\.dvr)
+        self.channels = channels
+        self.owners = owners
+    }
+
+    /// The DVR that tunes `channel`.
+    public func dvr(for channel: LiveChannel.ID) -> DVR? { owners[channel] }
+}
+
 /// One program airing on a channel, projected from an EPG grid entry.
 public struct EpgAiring: Sendable, Equatable, Identifiable {
     public let id: String
@@ -1753,41 +1799,43 @@ public struct EpgAiring: Sendable, Equatable, Identifiable {
     public let beginsAt: Date
     public let endsAt: Date
     public let onAir: Bool
+    /// Whether the guide gave real times. Without them the program is on, but how far along it is
+    /// nobody knows.
+    public let isTimed: Bool
     public let item: MediaItem
 
-    public init?(gridItem item: MediaItem) {
-        guard let media = item.media?.first,
-              let channel = media.channelIdentifier,
-              let begins = media.beginsAt,
-              let ends = media.endsAt, ends > begins
-        else { return nil }
-        id = "\(channel)-\(begins)-\(item.ratingKey)"
+    /// A listing longer than this is a filler for a channel without a guide, not a program.
+    private static let longestProgram: TimeInterval = 24 * 60 * 60
+
+    private init(_ item: MediaItem, channel: String, begins: Date, ends: Date, onAir: Bool, isExact: Bool) {
+        id = "\(channel)-\(Int(begins.timeIntervalSince1970))-\(item.ratingKey)"
         channelIdentifier = channel
         title = item.title
-        beginsAt = Date(timeIntervalSince1970: TimeInterval(begins))
-        endsAt = Date(timeIntervalSince1970: TimeInterval(ends))
-        onAir = media.onAir ?? false
+        beginsAt = begins
+        endsAt = ends
+        self.onAir = onAir
+        isTimed = isExact && ends.timeIntervalSince(begins) <= Self.longestProgram
         self.item = item
     }
 
-    /// Fallback initializer for `/hubs/onnow/all` items that may omit `beginsAt`/`endsAt`.
-    public init?(onNowItem item: MediaItem, fallbackStart: Date, fallbackEnd: Date) {
-        if let exact = EpgAiring(gridItem: item) {
-            self = exact
-            return
+    /// Every airing of a grid entry. One program can air on several channels, or again later.
+    public static func all(gridItem item: MediaItem) -> [EpgAiring] {
+        (item.media ?? []).compactMap { media in
+            guard let channel = media.channelIdentifier, let begins = media.beginsAt, let ends = media.endsAt, ends > begins else { return nil }
+            return EpgAiring(
+                item, channel: channel,
+                begins: Date(timeIntervalSince1970: TimeInterval(begins)), ends: Date(timeIntervalSince1970: TimeInterval(ends)),
+                onAir: media.onAir ?? false, isExact: true
+            )
         }
-        guard let media = item.media?.first,
-              let channel = media.channelIdentifier,
-              fallbackEnd > fallbackStart
-        else { return nil }
-        let begins = Int(fallbackStart.timeIntervalSince1970)
-        id = "\(channel)-\(begins)-\(item.ratingKey)"
-        channelIdentifier = channel
-        title = item.title
-        beginsAt = fallbackStart
-        endsAt = fallbackEnd
-        onAir = media.onAir ?? true
-        self.item = item
+    }
+
+    /// The airings of an `/hubs/onnow/all` entry, which may leave out the times. It then fills the window.
+    public static func all(onNowItem item: MediaItem, fallbackStart: Date, fallbackEnd: Date) -> [EpgAiring] {
+        let exact = all(gridItem: item)
+        guard exact.isEmpty else { return exact }
+        guard let media = item.media?.first, let channel = media.channelIdentifier, fallbackEnd > fallbackStart else { return [] }
+        return [EpgAiring(item, channel: channel, begins: fallbackStart, ends: fallbackEnd, onAir: media.onAir ?? true, isExact: false)]
     }
 }
 
@@ -1803,15 +1851,50 @@ extension EpgAiring {
 
     /// How far through a program on now is; `nil` before it starts and after it ends.
     public func progress(at now: Date) -> Double? {
-        guard isOn(at: now) else { return nil }
+        guard isTimed, isOn(at: now) else { return nil }
         return now.timeIntervalSince(beginsAt) / endsAt.timeIntervalSince(beginsAt)
+    }
+
+    /// Milliseconds until it ends, while it is on.
+    public func remainingMs(at now: Date) -> UInt64? {
+        guard isTimed, isOn(at: now) else { return nil }
+        return UInt64(endsAt.timeIntervalSince(now) * 1000)
+    }
+
+    /// Wide artwork, best first. The server keeps its own library's; a guide's icon comes from
+    /// wherever its maker put it, which the server may not reach.
+    public var artworkPaths: [String] {
+        let all = [item.art, item.grandparentArt, item.type == "episode" ? item.grandparentThumb : nil, item.thumb, item.grandparentThumb].compactMap { $0 }
+        return all.filter { $0.hasPrefix("/") } + all.filter { !$0.hasPrefix("/") }
     }
 
     /// `22m left` while it is on, else its times, `8:00 PM to 8:30 PM`.
     public func timing(at now: Date) -> String {
+        guard isTimed else { return "On now" }
         if isOn(at: now), let left = MediaFormat.duration(ms: endsAt.timeIntervalSince(now) * 1000) { return "\(left) left" }
         let clock = Date.FormatStyle(date: .omitted, time: .shortened)
         return "\(beginsAt.formatted(clock)) to \(endsAt.formatted(clock))"
+    }
+}
+
+/// What a player calls a channel: the show or movie on it, then the channel and the episode.
+public struct LiveTitle: Sendable, Equatable {
+    public let title: String
+    public let detail: String?
+
+    /// `program` is the guide's. `tuned` is what the tune named, until the guide knows better; Plex
+    /// calls a channel without listings an unknown airing, which says less than the channel's name.
+    public init(channel: LiveChannel?, program: MediaItem?, tuned: MediaItem?) {
+        let name = channel.map { [$0.vcn, $0.displayName].compactMap { $0 }.joined(separator: " ") }
+        guard let item = program ?? tuned.flatMap({ $0.title == "Unknown Airing" ? nil : $0 }) else {
+            title = name ?? tuned?.title ?? ""
+            detail = nil
+            return
+        }
+        title = item.grandparentTitle ?? item.title
+        let episode = item.grandparentTitle.map { _ in [item.episodeCode, item.title].compactMap { $0 }.joined(separator: " · ") }
+        let line = [name, episode].compactMap { $0 }.joined(separator: " · ")
+        detail = line.isEmpty ? nil : line
     }
 }
 
@@ -1826,6 +1909,22 @@ public enum EpgGuide {
     /// decide, not what the server said was on back then.
     public static func onNow(_ airings: [EpgAiring], at now: Date) -> [EpgAiring] {
         airings.filter { $0.isOn(at: now) }
+    }
+
+    /// The program on `channel` at `now`.
+    public static func airing(on channel: LiveChannel.ID, at now: Date, in airings: [EpgAiring]) -> EpgAiring? {
+        airings.first { $0.channelIdentifier == channel && $0.isOn(at: now) }
+    }
+
+    /// `fresh`, with the programs that ended since `start` and that it leaves out. Plex drops a
+    /// program from its guide once it is over, though its half hour is still on screen.
+    public static func refreshed(_ known: [EpgAiring], with fresh: [EpgAiring], from start: Date, at now: Date) -> [EpgAiring] {
+        let ended = known.filter { old in
+            old.endsAt <= now && old.endsAt > start && !fresh.contains {
+                $0.channelIdentifier == old.channelIdentifier && $0.beginsAt < old.endsAt && $0.endsAt > old.beginsAt
+            }
+        }
+        return ended + fresh
     }
 
     /// Clips airings for one channel to `[start, start + slots * slotMinutes)` in start order.
@@ -2394,6 +2493,48 @@ public enum LibraryClient {
         ).MediaContainer.Channel ?? []
     }
 
+    /// The channels of every DVR; `nil` without one. A DVR that fails hides only its own.
+    public static func lineup(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> LiveTVLineup? {
+        let dvrs = try await dvrs(ctx, server)
+        guard !dvrs.isEmpty else { return nil }
+        var lineups: [(dvr: DVR, channels: [LiveChannel])] = []
+        var failure: PlexError?
+        for dvr in dvrs {
+            do throws(PlexError) {
+                lineups.append((dvr, try await channels(ctx, server, dvr: dvr)))
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        if lineups.isEmpty, let failure { throw failure }
+        return LiveTVLineup(lineups)
+    }
+
+    /// What airs on every channel of `lineup` in `[start, end)`. A DVR whose guide fails hides only its own.
+    public static func guide(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        lineup: LiveTVLineup,
+        from start: Date,
+        to end: Date
+    ) async throws(PlexError) -> [EpgAiring] {
+        var airings: [EpgAiring] = []
+        var failure: PlexError?
+        var answered = false
+        for dvr in lineup.dvrs {
+            do throws(PlexError) {
+                let listed = try await guide(ctx, server, dvr: dvr, from: start, to: end)
+                // Two DVRs can use one name for different channels.
+                airings += listed.filter { lineup.dvr(for: $0.channelIdentifier).map { $0 == dvr } ?? true }
+                answered = true
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        if !answered, let failure { throw failure }
+        return airings
+    }
+
     /// Path of the Plex tune request for `channel` on `dvr`.
     /// PMS answers a tune once the tuner delivers, which can take well over ten seconds.
     private static let tuneTimeout: Duration = .seconds(30)
@@ -2404,15 +2545,49 @@ public enum LibraryClient {
 
     /// Tunes `channel` on `dvr` (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`) and returns
     /// the live session item to hand to the player.
-    public static func tune(_ ctx: PlexContext, _ server: VerifiedServer, dvr: DVR, channel: LiveChannel) async throws(PlexError) -> MediaItem {
+    public static func tune(_ ctx: PlexContext, _ server: VerifiedServer, dvr: DVR, channel: LiveChannel, id: String = UUID().uuidString) async throws(PlexError) -> TunedSession {
         let op = "Tune \(channel.displayName) on DVR \(dvr.key)"
         let path = tunePath(dvr: dvr, channel: channel)
         let url = try PlexURL.server(server.uri, key: path, operation: op)
-        let tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken, timeout: tuneTimeout)
+        // Playback and its reports name the tune's own identifier, so Plex knows whose tuner to free.
+        let headers = ["X-Plex-Session-Identifier": id]
+        let tuned: Tuned
+        do throws(PlexError) {
+            tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken, timeout: tuneTimeout, headers: headers)
+        } catch where error.isTransient && !Task.isCancelled {
+            // A disk waking up can outlast one request. Plex hands the same device the same session,
+            // so asking again takes no second tuner.
+            tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken, timeout: tuneTimeout, headers: headers)
+        }
         guard let item = tuned.item else {
             throw .tuneRefused(channel: channel.displayName, server: server.name, reason: tuned.MediaContainer.message)
         }
-        return item
+        return TunedSession(item: item, id: id, server: server)
+    }
+
+    /// Tells Plex how `session` is doing. `stopped` frees its tuner, which Plex otherwise holds for
+    /// minutes after the last viewer is gone.
+    public static func timeline(
+        _ ctx: PlexContext,
+        session: TunedSession,
+        state: TimelineState,
+        timeMs: UInt64,
+        durationMs: UInt64
+    ) async throws(PlexError) {
+        let op = "Update playback of \(session.item.title)"
+        let url = try PlexURL.server(
+            session.server.uri,
+            key: "/:/timeline",
+            items: [
+                ("ratingKey", session.item.ratingKey),
+                ("key", session.item.key),
+                ("state", state.rawValue),
+                ("time", String(timeMs)),
+                ("duration", String(durationMs)),
+            ],
+            operation: op
+        )
+        _ = try await ctx.send(op, .get, url: url, token: session.server.accessToken, headers: ["X-Plex-Session-Identifier": session.id])
     }
 
     /// Downloads an external sidecar subtitle stream (WebVTT or SRT) from a verified server.
@@ -2460,7 +2635,7 @@ public enum LibraryClient {
                 ],
                 as: Metadata.self
             ).MediaContainer.Metadata ?? []
-            gridAirings = items.compactMap(EpgAiring.init(gridItem:))
+            gridAirings = items.flatMap(EpgAiring.all(gridItem:))
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             gridAirings = []
         } catch {
@@ -2476,8 +2651,8 @@ public enum LibraryClient {
                 as: HubMetadata.self
             ).MediaContainer
             let fallbackItems = onNow.Metadata ?? onNow.Hub?.flatMap(\.items) ?? []
-            return fallbackItems.compactMap {
-                EpgAiring(onNowItem: $0, fallbackStart: start, fallbackEnd: end)
+            return fallbackItems.flatMap {
+                EpgAiring.all(onNowItem: $0, fallbackStart: start, fallbackEnd: end)
             }
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             return []

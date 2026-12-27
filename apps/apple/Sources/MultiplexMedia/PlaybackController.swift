@@ -56,6 +56,8 @@ public struct PlaybackState: Sendable, Equatable {
     public var positionMs: UInt64 = 0
     /// `nil` while unknown or for live streams.
     public var durationMs: UInt64?
+    /// How far a live stream plays behind the newest part the server has.
+    public var behindLiveMs: UInt64 = 0
     public var rate: Double = 1
     /// True when the current video is HDR, so chrome withdraws Liquid Glass over it.
     public var isHDR = false
