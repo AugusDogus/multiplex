@@ -44,6 +44,15 @@ static void home_down(MpxApp *app) {
   rest(app);
 }
 
+/* A remote points at the second tile. */
+static void home_pointer(MpxApp *app) {
+  home_down(app);
+  const MpxRect vp = mpx_layout_for_tier(app->tier).viewport;
+  app->pointer = (MpxPointer){.shown = true,
+                              .x = (int16_t)(vp.w * 2 / 5),
+                              .y = (int16_t)(vp.h * 7 / 10)};
+}
+
 static void home_loading(MpxApp *app) {
   app->home_count = 0u;
   app->home_load = MPX_LOAD_WANTED;
@@ -1242,6 +1251,7 @@ const Scene scenes[] = {
     {"pin", pin},
     {"home", home},
     {"home-down", home_down},
+    {"home-pointer", home_pointer},
     {"home-loading", home_loading},
     {"menu", menu},
     {"options", item_options},

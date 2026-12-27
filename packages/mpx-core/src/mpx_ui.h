@@ -239,6 +239,16 @@ bool mpx_item_started(const MpxCatalogItem *item);
  * buttons to press. only_back leaves everything else alone. */
 void mpx_touch_follow(MpxApp *app, const MpxInputState *input, uint64_t now_ms);
 uint32_t mpx_touch_take(MpxApp *app, bool only_back);
+/* A remote that points. follow moves it, and focus too unless aim is false. It
+ * returns the direction to step in, while the pointer rests at an edge. */
+uint32_t mpx_pointer_follow(MpxApp *app, const MpxInputState *input,
+                            uint64_t now_ms, bool aim);
+/* Turns Accept into a tap on what is under the pointer. Returns what is left. */
+uint32_t mpx_pointer_take(MpxApp *app, uint32_t pressed);
+void mpx_pointer_draw(MpxUi *ui);
+/* The first row to show of n: derived, unless a pointer is choosing one. */
+size_t mpx_pointer_first(const MpxApp *app, uint16_t *kept, size_t derived,
+                         size_t focus, size_t fit, size_t n);
 
 /* Music */
 void mpx_music_tick(MpxApp *app);

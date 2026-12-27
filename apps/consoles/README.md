@@ -143,7 +143,9 @@ GameCube, Dreamcast and the Wii Remote have one pair, so it does both jobs: a pr
 | Options        | HOME                  | HOME                  | HOME               |
 | Play / Pause   | A in the player       | 2 in the player       | +                  |
 
-Pressing 1 or 2 turns the Remote on its side, and A or B turns it back. The Nunchuk's stick moves like the control pad. A GameCube controller works too, and the hints on screen follow the controller in use. Pointing at the screen is not supported.
+Pressing 1 or 2 turns the Remote on its side, and A or B turns it back. The Nunchuk's stick moves like the control pad. A GameCube controller works too, and the hints on screen follow the controller in use.
+
+Pointing the Remote at the screen moves focus to what is under the pointer, and A presses what is lit up. Tabs, letters, the seek bar and a tile that is cut off do nothing until A is pressed on them. Holding the pointer past an edge of the page, or on a tile that is cut off, moves on one step every 0.65 seconds. The pointer never argues with the control pad: a direction hides it, focus only follows it while it moves, and it takes a deliberate swing to bring it back, a wider one during a film. It also hides when the Remote is put down or points away.
 
 ## Host Verification Oracle & 480i Degradation Gate
 

@@ -1337,7 +1337,7 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
   /* Some consoles draw with the CPU. The answer comes first there: unless a
    * button was pressed, drawing takes a third of the wait at most. */
   if (now_ms >= s->idle_draw_ms || input.buttons_pressed != 0u ||
-      input.touching) {
+      input.touching || s->app.pointer.shown) {
     mpx_console_draw(s);
     const uint64_t done_ms =
         (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000);

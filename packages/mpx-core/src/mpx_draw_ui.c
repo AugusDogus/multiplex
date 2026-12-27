@@ -106,6 +106,7 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
   }
   ui.row = -1;
   app->touch.count = 0u;
+  app->touch.floor = ui.hint_y;
   return ui;
 }
 

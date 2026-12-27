@@ -39,6 +39,7 @@ Not in Multiplex: Discover, On Demand, Plex's own free channels, Trending, Activ
 ## Focus
 
 - Exactly one element has focus and it is obvious from across a room: artwork lifts (`focus.scale`) with an outline, and buttons and rows fill with the accent.
+- A pointer (Wii Remote) moves the same focus. Nothing scrolls, opens or changes because it passed over it, and the control pad always wins.
 - Focus is never lost. Loading, refreshing or removing an item moves it to the nearest neighbor. Going back restores the exact item.
 - Menus list only what can be used now, and nothing the page already has as a button. Away from its page a title's options begin with Resume or Play, then Details. Get Info lists its versions, files and streams under Media Info. Add to Playlist, for films and episodes, lists the playlists that do not fill themselves under New Playlist, which asks for a name; consoles draw the search keyboard for it. Deleting a playlist takes a second press. Play Next and Add to Queue show only while music plays: leaving a video closes it on a TV, so there is no video queue to join.
 - Loading uses shape-matched skeletons that hold focus, or a spinner on the control that was pressed. Never text with an ellipsis.

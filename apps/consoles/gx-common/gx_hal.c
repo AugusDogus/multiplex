@@ -1141,6 +1141,14 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
     }
   }
 #endif
+#if defined(__WII__)
+  /* The library smooths this, and knows where the sensor bar is. A wide screen
+   * goes on beside the page's 640 columns. */
+  out_state->pointing = remote->ir.valid != 0;
+  out_state->pointer_x =
+      (int16_t)(remote->ir.x - (g_widescreen ? GX_WIDE_PAD : 0));
+  out_state->pointer_y = (int16_t)remote->ir.y;
+#endif
   if (sy > STICK) mapped |= MPX_BTN_UP;
   if (sy < -STICK) mapped |= MPX_BTN_DOWN;
   if (sx < -STICK) mapped |= MPX_BTN_LEFT;
@@ -1533,6 +1541,9 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   if (CONF_GetAspectRatio() == CONF_ASPECT_16_9) {
     g_widescreen = true;
   }
+  WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
+  WPAD_SetVRes(WPAD_CHAN_0, g_widescreen ? GX_WIDE_W : MPX_TIER4_LOGICAL_W,
+               MPX_TIER4_LOGICAL_H);
 #endif
   ctx->progressive_480p = (g_rmode->viTVMode & VI_PROGRESSIVE) != 0;
   if (VIDEO_GetFrameBufferSize(g_rmode) > sizeof(g_scanout[0])) {

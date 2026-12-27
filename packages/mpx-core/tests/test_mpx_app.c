@@ -3813,7 +3813,290 @@ static void test_touch_pages(void) {
   EXPECT(app.request.kind == MPX_REQUEST_NONE, "Back calls it off");
 }
 
+/* ---- Pointing -------------------------------------------------------------- */
+
+static void point(int x, int y, uint32_t ms) {
+  const MpxInputState input = {
+      .pointing = true, .pointer_x = (int16_t)x, .pointer_y = (int16_t)y};
+  EXPECT(mpx_app_tick(&app, &input, app.now_ms + ms) == MPX_OK, "pointer tick");
+}
+
+/* From the middle of nowhere, in the steps a hand makes. */
+static void sweep(int x, int y) {
+  const int from_x = app.pointer.x, from_y = app.pointer.y;
+  for (int i = 1; i <= 12; ++i)
+    point(from_x + (x - from_x) * i / 12, from_y + (y - from_y) * i / 12, 16u);
+}
+
+static void point_press(uint32_t button) {
+  const MpxInputState input = {.buttons_pressed = button,
+                               .buttons_held = button,
+                               .pointing = true,
+                               .pointer_x = app.pointer.x,
+                               .pointer_y = app.pointer.y};
+  EXPECT(mpx_app_tick(&app, &input, app.now_ms + 16u) == MPX_OK, "press");
+}
+
+static void test_pointer_focus(void) {
+  start_demo(MPX_TIER_4);
+  press(MPX_BTN_DOWN); /* Posters: four whole ones and a cut one. */
+  render("posters");
+  const MpxRect second = target(MPX_TOUCH_TILE, 1u)->rect;
+  const MpxRect third = target(MPX_TOUCH_TILE, 2u)->rect;
+  const int32_t scroll = app.home[1].list.scroll_to;
+  point(300, 60, 16u);
+  point(302, 61, 16u);
+  EXPECT(!app.pointer.shown, "a hand at rest shows no pointer");
+  sweep(third.x + 20, third.y + 40);
+  EXPECT(app.pointer.shown && app.home[1].list.focus == 2u &&
+             app.home[1].list.scroll_to == scroll,
+         "pointing moves focus and scrolls nothing");
+  render("pointing");
+  sweep(second.x + 20, second.y + 40);
+  EXPECT(app.home[1].list.focus == 1u, "and on to the next");
+
+  const MpxRect cut = target(MPX_TOUCH_TILE, 4u)->rect;
+  EXPECT(cut.x + cut.w > list.layout.viewport.w, "the fifth is cut off");
+  sweep(cut.x + 10, cut.y + 40);
+  EXPECT(app.home[1].list.focus == 3u,
+         "passing over a cut one leaves focus on the last whole one");
+  sweep(second.x + 20, second.y + 40);
+
+  /* The pad takes over, and the hand that still trembles does not. */
+  point_press(MPX_BTN_RIGHT);
+  EXPECT(!app.pointer.shown && app.home[1].list.focus == 2u,
+         "a direction hides the pointer");
+  for (int i = 0; i < 200; ++i)
+    point(second.x + 20 + i % 5, second.y + 40 - i % 4, 16u);
+  EXPECT(!app.pointer.shown && app.home[1].list.focus == 2u,
+         "trembling does not bring it back");
+  for (int i = 0; i < 200; ++i)
+    point(second.x + 20 + i / 4, second.y + 40, 50u);
+  EXPECT(!app.pointer.shown, "nor does a slow drift");
+  /* The page moves under a still pointer, and focus stays with the pad. */
+  sweep(second.x + 90, second.y + 120);
+  EXPECT(app.pointer.shown, "a swing does");
+  const uint32_t focus = app.home[1].list.focus;
+  render("again");
+  for (int i = 0; i < 20; ++i)
+    point(app.pointer.x + i % 2, app.pointer.y, 16u);
+  EXPECT(app.home[1].list.focus == focus, "a still pointer moves nothing");
+
+  for (int i = 0; i < 300; ++i)
+    point(app.pointer.x, app.pointer.y, 16u);
+  EXPECT(!app.pointer.shown, "put down, it hides");
+  sweep(second.x + 10, second.y + 10);
+  EXPECT(app.pointer.shown, "and comes back when picked up");
+  wait_ms(100u);
+  EXPECT(app.pointer.shown, "a glitch does not hide it");
+  wait_ms(300u);
+  EXPECT(!app.pointer.shown, "pointing away does");
+}
+
+static void test_pointer_press(void) {
+  start_demo(MPX_TIER_4);
+  press(MPX_BTN_DOWN);
+  render("posters");
+  const MpxRect third = target(MPX_TOUCH_TILE, 2u)->rect;
+  point(300, 60, 16u);
+  sweep(third.x + 20, third.y + 40);
+  render("pointing");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL &&
+             !strcmp(app.item.title, "Kestrel Run"),
+         "A opens what it points at");
+  render("title");
+  const uint8_t col = app.col;
+  sweep(400, 330);
+  render("title");
+  sweep(330, 90);
+  render("title");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL && app.col == col &&
+             app.request.kind == MPX_REQUEST_NONE,
+         "A on nothing does nothing");
+
+  /* Play shrinks as it loses focus, and its neighbours move under the pointer. */
+  app.col = 0u;
+  render("title");
+  const MpxTouchTarget *more = NULL;
+  for (size_t i = 0u; i < app.touch.count; ++i)
+    if (app.touch.targets[i].kind == MPX_TOUCH_CELL &&
+        (more == NULL || app.touch.targets[i].col > more->col))
+      more = &app.touch.targets[i];
+  EXPECT(more != NULL && more->col > 1, "there are several buttons");
+  const int16_t last = more != NULL ? more->col : 0;
+  if (more != NULL)
+    point(more->rect.x + more->rect.w - 4, more->rect.y + 10, 16u);
+  EXPECT(app.col == last, "the last one lights up");
+  render("title");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.panel_depth == 1u, "and A presses it, though it moved away");
+  point_press(MPX_BTN_BACK);
+  while (app.screen != MPX_SCREEN_DETAIL && app.screen != MPX_SCREEN_HOME)
+    point_press(MPX_BTN_BACK);
+  if (app.screen == MPX_SCREEN_DETAIL)
+    point_press(MPX_BTN_BACK);
+  EXPECT(app.screen == MPX_SCREEN_HOME, "B goes back wherever it points");
+}
+
+static void test_pointer_edges(void) {
+  start_demo(MPX_TIER_4);
+  press(MPX_BTN_DOWN);
+  render("posters");
+  MpxList *shelf = &app.home[1].list;
+  point(300, 60, 16u);
+  sweep(300, 300);
+  render("pointing");
+  sweep(630, 300);
+  const uint32_t from = shelf->focus;
+  uint32_t steps = 0u, soonest = UINT32_MAX, since = 0u, was = from;
+  for (int i = 0; i < 240; ++i) { /* 3.8 s, with the tremble of a hand. */
+    point(630 + i % 5, 300 - i % 5, 16u);
+    render("at the edge");
+    since += 16u;
+    if (shelf->focus != was) {
+      soonest = since < soonest ? since : soonest;
+      since = 0u;
+      was = shelf->focus;
+      ++steps;
+    }
+  }
+  EXPECT(shelf->focus > from && soonest >= 440u && steps <= 6u,
+         "the edge goes on one at a time (%u steps, %u ms apart)", steps,
+         soonest);
+  for (int i = 0; i < 400; ++i) {
+    point(630, 300, 16u);
+    render("held still at the edge");
+  }
+  EXPECT(shelf->focus + 1u == shelf->total && app.pointer.shown,
+         "a steady hand goes on to the end");
+  while (shelf->focus + 1u < shelf->total)
+    point_press(MPX_BTN_RIGHT);
+  render("end");
+  point(300, 60, 16u);
+  sweep(10, 300);
+  for (int i = 0; i < 700; ++i) {
+    point(10 + i % 5, 300 - i % 5, 16u);
+    render("at the left edge");
+  }
+  EXPECT(shelf->focus == 0u && !app.menu_open,
+         "the left edge goes back to the start and opens no menu");
+}
+
+static void test_pointer_lists(void) {
+  start_demo(MPX_TIER_4);
+  render("home");
+  press(MPX_BTN_MENU);
+  render("options");
+  MpxPanelLevel *level = &app.panel[0];
+  point(300, 60, 16u);
+  const MpxRect last = target(MPX_TOUCH_PANEL, 3u)->rect;
+  sweep(last.x + 40, last.y + 10);
+  render("options");
+  EXPECT(level->focus == 3u && target(MPX_TOUCH_PANEL, 3u)->rect.y == last.y,
+         "rows stay under the pointer");
+  point_press(MPX_BTN_BACK);
+  EXPECT(app.panel_depth == 0u, "B closes it");
+
+  /* More channels than fit: the pad keeps focus near the top of the guide. */
+  start_live(MPX_TIER_4);
+  app.unix_origin_s = 1798059000 - (int64_t)(app.now_ms / 1000u);
+  app.guide.load = MPX_LOAD_READY;
+  app.guide.channel_count = 20u;
+  for (uint32_t i = 0u; i < 20u; ++i)
+    snprintf(app.guide.channels[i].title, sizeof(app.guide.channels[i].title),
+             "Channel %u", (unsigned)i);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+  render("guide");
+  const MpxRect fifth = target(MPX_TOUCH_GUIDE, 4u)->rect;
+  point(300, 60, 16u);
+  sweep(fifth.x + 30, fifth.y + 10);
+  render("guide");
+  EXPECT(app.guide.focus == 4u &&
+             target(MPX_TOUCH_GUIDE, 4u)->rect.y == fifth.y,
+         "channels stay under the pointer");
+}
+
+static void test_pointer_player(void) {
+  start_demo(MPX_TIER_4);
+  render("home");
+  press(MPX_BTN_PLAY_PAUSE);
+  wait_ms(6000u);
+  render("player");
+  EXPECT(app.hud == MPX_HUD_HIDDEN, "controls are hidden");
+  point(300, 200, 16u);
+  sweep(340, 210);
+  EXPECT(!app.pointer.shown && app.hud == MPX_HUD_HIDDEN,
+         "a small move does not disturb a film");
+  sweep(500, 300);
+  EXPECT(app.pointer.shown && app.hud == MPX_HUD_BAR, "a swing does");
+  render("controls");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_paused, "A on the picture pauses");
+  render("controls");
+  const MpxTouchTarget track = *target(MPX_TOUCH_SEEK, 0u);
+  sweep(track.rect.x + track.rect.w / 2, track.rect.y + track.rect.h / 2);
+  EXPECT(!app.scrubbing, "passing over the track seeks nowhere");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.scrubbing || app.player_seek, "A on it does");
+
+  /* The card that says why playback stopped. */
+  mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+  press(0u);
+  render("stopped");
+  EXPECT(app.quality == 0u && app.prompt_col == 0u, "Retry is lit first");
+  const MpxTouchTarget lower = *target(MPX_TOUCH_PROMPT, 1u);
+  sweep(lower.rect.x + lower.rect.w / 2, lower.rect.y + lower.rect.h / 2);
+  EXPECT(app.prompt_col == 1u && app.player_failed != MPX_FAILURE_NONE,
+         "pointing lights a button of the card, and does not press it");
+  render("stopped");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_failed == MPX_FAILURE_NONE && app.quality == 1u,
+         "A presses it");
+}
+
+/* Pointing at the side of a wide screen, where the page has no columns. */
+/* The bar that says what plays, on a page of songs. */
+static void test_pointer_song(void) {
+  open_songs(MPX_TIER_4, 3u);
+  press(MPX_BTN_PLAY_PAUSE);
+  render("songs");
+  const MpxRect bar = target(MPX_TOUCH_SONG, 0u)->rect;
+  const MpxRect second = target(MPX_TOUCH_TILE, 1u)->rect;
+  point(300, 60, 16u);
+  sweep(bar.x + bar.w / 2, bar.y + bar.h / 2);
+  EXPECT(app.on_song, "pointing at the bar lights it up");
+  sweep(second.x + 20, second.y + second.h / 2);
+  EXPECT(!app.on_song && app.grid.list.focus == 1u,
+         "and a song takes the light back");
+  sweep(bar.x + bar.w / 2, bar.y + bar.h / 2);
+  render("the bar");
+  point_press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_MUSIC && app.music_on,
+         "A opens what plays, in large");
+}
+
+static void test_pointer_beside(void) {
+  start_demo(MPX_TIER_4);
+  render("home");
+  point(300, 60, 16u);
+  sweep(-90, 200);
+  render("beside the page");
+  EXPECT(app.pointer.shown &&
+             list.cmds[list.cmd_count - 1u].flags == MPX_DRAW_FLAG_ANYWHERE &&
+             list.cmds[list.cmd_count - 1u].rect.x < 0,
+         "the pointer is drawn there");
+}
+
 int main(void) {
+  test_pointer_focus();
+  test_pointer_press();
+  test_pointer_edges();
+  test_pointer_lists();
+  test_pointer_player();
+  test_pointer_song();
+  test_pointer_beside();
   test_start();
   test_home_focus();
   test_hint_space();
