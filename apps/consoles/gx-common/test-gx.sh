@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host ASan/UBSan tests of the GameCube and Wii code: a room through the real
-# frame loop. ../dreamcast/scripts/test-host.sh
+# frame loop, and the Wii's controllers. ../dreamcast/scripts/test-host.sh
 # covers the decoder they share.
 set -eu
 cd "$(dirname "$0")"
@@ -16,6 +16,7 @@ build_test() {
     -I../dreamcast "test_gx_$name.c" "$@" -o "$tmp/$name"
   "$tmp/$name"
 }
+build_test wii
 sources=
 for src in "$core"/src/*.c; do
   case "$src" in

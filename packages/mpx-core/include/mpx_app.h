@@ -77,7 +77,9 @@ typedef enum MpxPad {
   MPX_PAD_SWITCH,
   MPX_PAD_GAMECUBE,
   MPX_PAD_WII,
-  MPX_PAD_DREAMCAST
+  MPX_PAD_DREAMCAST,
+  MPX_PAD_WII_SIDEWAYS, /* The Remote on its side, like a NES pad. */
+  MPX_PAD_WII_CLASSIC
 } MpxPad;
 
 typedef enum MpxItemType {
@@ -546,6 +548,7 @@ typedef struct MpxApp {
   /* Skips add up here and seek once, shortly after the last press. */
   bool scrubbing;
   uint64_t scrub_ms, scrub_due_ms;
+  uint64_t shoulder_ms; /* How long L1 or R1 has been down. */
   uint64_t trigger_ms; /* How long a trigger has been scrubbing. */
   /* A channel, on the player's clock: the oldest moment the server has, the
    * nearest to live playback can go, and how far behind the broadcast it is. */

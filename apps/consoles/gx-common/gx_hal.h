@@ -2,6 +2,7 @@
 #define MPX_GX_HAL_H
 
 #include "dreamcast_media.h"
+#include "mpx_app.h"
 #include "mpx_console_io.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
@@ -47,6 +48,7 @@ typedef struct MpxGxContext {
   uint32_t yuv_quads, yuv_uploads;
   uint32_t yuv_serial; /* The picture in the video textures. */
   uint32_t last_buttons_held;
+  MpxPad pad; /* The controller last used. */
   MpxGxTexSlot textures[MPX_GX_MAX_TEXTURES];
   MpxDcMedia *decoder; /* NULL shows the idle backdrop. */
   MpxSockNetContext net_ctx;

@@ -105,11 +105,29 @@ static void skip(MpxApp *app, int64_t by_ms) {
   app->scrub_due_ms = app->now_ms + SCRUB_PAUSE_MS;
 }
 
+static bool one_pair_of_shoulders(MpxPad pad) {
+  return pad == MPX_PAD_GAMECUBE || pad == MPX_PAD_DREAMCAST ||
+         pad == MPX_PAD_WII || pad == MPX_PAD_WII_SIDEWAYS;
+}
+
+/* The triggers held down. With one pair of shoulders, a press skips and
+ * holding it goes on from there as the trigger would. */
+static uint32_t held_triggers(MpxApp *app, uint64_t delta_ms) {
+  enum { HOLD_MS = 400 };
+  const uint32_t shoulders = app->held & (MPX_BTN_L1 | MPX_BTN_R1);
+  app->shoulder_ms = shoulders != 0u ? app->shoulder_ms + delta_ms : 0u;
+  uint32_t held = app->held & (MPX_BTN_L2 | MPX_BTN_R2);
+  if (one_pair_of_shoulders(app->pad) && app->shoulder_ms >= HOLD_MS)
+    held |= ((shoulders & MPX_BTN_L1) != 0u ? MPX_BTN_L2 : 0u) |
+            ((shoulders & MPX_BTN_R1) != 0u ? MPX_BTN_R2 : 0u);
+  return held;
+}
+
 /* A held trigger runs through the title, faster the longer it is held: a two
  * hour film takes about half a minute from end to end. */
 static void tick_triggers(MpxApp *app, uint64_t delta_ms) {
   enum { SLOW_MS = 800, MIDDLE_MS = 2500, FRAME_MS = 100 };
-  const uint32_t held = app->held & (MPX_BTN_L2 | MPX_BTN_R2);
+  const uint32_t held = held_triggers(app, delta_ms);
   if (held == 0u || held == (MPX_BTN_L2 | MPX_BTN_R2) || app->panel_depth > 0u) {
     app->trigger_ms = 0u;
     return;

@@ -26,6 +26,7 @@
 static MpxGxContext g_gx;
 static MpxPlatformHal g_hal;
 static MpxDcMedia g_decoder;
+static MpxStatus (*g_gx_poll)(void *ctx, MpxInputState *out);
 
 _Static_assert(sizeof(MpxConsoleAppState) + sizeof(g_hal) + sizeof(g_decoder) <=
                    4u * 1024u * 1024u,
@@ -75,6 +76,13 @@ static MpxStatus open_gx_stream(void *ctx, MpxMediaKind kind, const char *url,
   return st == MPX_OK ? g_gx.media.open_stream(ctx, kind, capped, start) : st;
 }
 
+/* The hints show the buttons of the controller in use. */
+static MpxStatus poll_input(void *ctx, MpxInputState *out) {
+  MpxStatus st = g_gx_poll(ctx, out);
+  mpx_console_state.app.pad = g_gx.pad;
+  return st;
+}
+
 static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
   MpxStatus st = mpx_gx_hal_init_network(&g_gx, true, 20);
   printf("MPX_NET status=%d ip=%s gateway=%s\n", st, g_gx.local_ip,
@@ -100,6 +108,8 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
     return 1;
   }
   g_gx.decoder = &g_decoder;
+  g_gx_poll = g_hal.input.poll;
+  g_hal.input.poll = poll_input;
   g_hal.media.open_stream = open_gx_stream;
   log_memory();
   if (start(s, cfg) != MPX_OK) {
