@@ -8,6 +8,9 @@
  * frames of an interface change little or nothing, and a 24 fps film leaves
  * the picture as it is more often than not on a 60 Hz screen.
  *
+ * Of a band that did change, only the columns between the first and the last
+ * change are drawn. Moving focus between two posters leaves most of the page.
+ *
  * A console whose graphics chip can scale video sets video_elsewhere, and draws
  * the bands marked only_video itself. Controls over the picture still need
  * blending, so bands that show both are drawn here.
@@ -23,7 +26,7 @@
 
 #include <string.h>
 
-enum { MPX_BANDS_ROWS = 40, MPX_BANDS_MAX = 32 };
+enum { MPX_BANDS_ROWS = 40, MPX_BANDS_MAX = 32, MPX_BANDS_COLUMNS = 16 };
 
 /* Two unrelated 32-bit hashes. The PS2 has no 64-bit multiply. */
 typedef struct MpxBandHash {
@@ -41,6 +44,9 @@ typedef struct MpxBands {
   MpxAtomicUInt next;
   MpxBandHash drawn[MPX_BANDS_MAX]; /* what each band shows */
   bool stale[MPX_BANDS_MAX];        /* and whether that is out of date */
+  /* The same for each sixteenth of a band's width, and where to draw. */
+  MpxBandHash column[MPX_BANDS_MAX][MPX_BANDS_COLUMNS];
+  uint16_t x0[MPX_BANDS_MAX], x1[MPX_BANDS_MAX];
   bool any_stale;
   bool video_elsewhere;
   bool only_video[MPX_BANDS_MAX];
@@ -73,7 +79,17 @@ static inline MpxBandHash mpx_band_hash_command(const MpxBands *bands,
     }
     copy.data.glyph_run.text_offset = 0u;
   } else if (cmd->type == MPX_DRAW_TEXTURE_QUAD) {
-    mpx_band_mix(&h, &bands->renderer->texture_changes, sizeof(uint32_t));
+    /* Which picture the id stands for now, if any. */
+    uint32_t version = 0u;
+    for (size_t i = 0u; i < MPX_FB_MAX_TEXTURES; ++i) {
+      const MpxFbTexSlot *slot = &bands->renderer->textures[i];
+      if (slot->in_use &&
+          slot->texture_id == cmd->data.texture_quad.texture_id) {
+        version = slot->version;
+        break;
+      }
+    }
+    mpx_band_mix(&h, &version, sizeof(version));
   } else if (cmd->type == MPX_DRAW_VIDEO_PLANE) {
     mpx_band_mix(&h, &bands->video_status, sizeof(bands->video_status));
     mpx_band_mix(&h, &bands->video.pts_ms, sizeof(bands->video.pts_ms));
@@ -87,6 +103,86 @@ static inline MpxBandHash mpx_band_hash_command(const MpxBands *bands,
   }
   mpx_band_mix(&h, &copy, sizeof(copy));
   return h;
+}
+
+/* Calls each of the stale bands' columns out of date that a command reaches. A
+ * band is only looked at here once it is stale, so its columns were last worked
+ * out for what is on it now. */
+static inline void mpx_bands_find_columns(MpxBands *bands, MpxBandHash base) {
+  const MpxDrawList *list = bands->list;
+  const int32_t height = (int32_t)bands->target.height;
+  const int32_t width = (int32_t)bands->target.width;
+  const int32_t view_h =
+      list->layout.viewport.h > 0 ? list->layout.viewport.h : height;
+  const int32_t view_w =
+      list->layout.viewport.w > 0 ? list->layout.viewport.w : width;
+  const int32_t count = (height + MPX_BANDS_ROWS - 1) / MPX_BANDS_ROWS;
+  const int32_t wide = (width + MPX_BANDS_COLUMNS - 1) / MPX_BANDS_COLUMNS;
+  MpxBandHash now[MPX_BANDS_MAX][MPX_BANDS_COLUMNS];
+  for (int32_t i = 0; i < count; ++i) {
+    for (int32_t c = 0; c < MPX_BANDS_COLUMNS; ++c) {
+      now[i][c] = base;
+    }
+  }
+  MpxBandHash clips[MPX_MAX_CLIP_DEPTH + 1] = {{0u, 0u}};
+  int depth = 0;
+  for (size_t i = 0u; i < list->cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list->cmds[i];
+    if (cmd->type == MPX_DRAW_CLIP_POP) {
+      depth -= depth > 0;
+      continue;
+    }
+    if (cmd->type == MPX_DRAW_CLIP_PUSH) {
+      if (depth < MPX_MAX_CLIP_DEPTH) {
+        clips[depth + 1] = clips[depth];
+        mpx_band_mix(&clips[++depth], &cmd->rect, sizeof(cmd->rect));
+      }
+      continue;
+    }
+    const int32_t top = cmd->rect.y * height / view_h - 2;
+    const int32_t bottom = (cmd->rect.y + cmd->rect.h) * height / view_h + 2;
+    const int32_t left = cmd->rect.x * width / view_w - 2;
+    const int32_t right = (cmd->rect.x + cmd->rect.w) * width / view_w + 2;
+    MpxBandHash h = {0u, 0u};
+    bool hashed = false;
+    for (int32_t at = top > 0 ? top / MPX_BANDS_ROWS : 0;
+         at < count && at * MPX_BANDS_ROWS < bottom; ++at) {
+      if (!bands->stale[at]) {
+        continue;
+      }
+      if (!hashed) {
+        h = mpx_band_hash_command(bands, cmd);
+        mpx_band_mix(&h, &clips[depth], sizeof(clips[depth]));
+        hashed = true;
+      }
+      for (int32_t c = left > 0 ? left / wide : 0;
+           c < MPX_BANDS_COLUMNS && c * wide < right; ++c) {
+        mpx_band_mix(&now[at][c], &h, sizeof(h));
+      }
+    }
+  }
+  for (int32_t i = 0; i < count; ++i) {
+    if (!bands->stale[i]) {
+      continue;
+    }
+    int32_t first = MPX_BANDS_COLUMNS, last = -1;
+    for (int32_t c = 0; c < MPX_BANDS_COLUMNS; ++c) {
+      if (now[i][c].a != bands->column[i][c].a ||
+          now[i][c].b != bands->column[i][c].b) {
+        first = c < first ? c : first;
+        last = c;
+        bands->column[i][c] = now[i][c];
+      }
+    }
+    if (last < 0) {
+      /* The band's own hash says otherwise. Believe it. */
+      first = 0;
+      last = MPX_BANDS_COLUMNS - 1;
+    }
+    const int32_t end = (last + 1) * wide;
+    bands->x0[i] = (uint16_t)(first * wide);
+    bands->x1[i] = (uint16_t)(end < width ? end : width);
+  }
 }
 
 static inline void mpx_bands_find_stale(MpxBands *bands) {
@@ -139,6 +235,9 @@ static inline void mpx_bands_find_stale(MpxBands *bands) {
         !(bands->video_elsewhere && bands->only_video[i]);
     bands->any_stale = bands->any_stale || bands->stale[i];
     bands->drawn[i] = now[i];
+  }
+  if (bands->any_stale) {
+    mpx_bands_find_columns(bands, base);
   }
 }
 
@@ -193,6 +292,8 @@ static inline MpxStatus mpx_bands_draw(MpxBands *bands) {
     if (!bands->stale[band]) {
       continue;
     }
+    renderer.band_x0 = bands->x0[band];
+    renderer.band_x1 = bands->x1[band];
     renderer.band_y0 = y0;
     renderer.band_y1 =
         y0 + MPX_BANDS_ROWS < height ? y0 + MPX_BANDS_ROWS : height;

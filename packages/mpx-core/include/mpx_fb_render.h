@@ -73,6 +73,8 @@ enum {
 
 typedef struct MpxFbTexSlot {
   bool in_use;
+  bool opaque; /* Every pixel. */
+  uint32_t version; /* Which upload it was: an id can get another picture. */
   uint32_t texture_id;
   uint16_t width;
   uint16_t height;
@@ -89,11 +91,9 @@ typedef struct MpxFbRenderer {
   uint64_t video_position_ms;
   /* Draws only these rows, so several cores can share a frame, each with a
    * renderer of its own. The bands of a frame add up to exactly the whole one.
-   * band_y1 0 means every row. */
-  uint32_t band_y0, band_y1;
-  /* Counts uploads and removals, so a caller can tell that a texture id may
-   * stand for another picture now. */
-  uint32_t texture_changes;
+   * band_y1 0 means every row, and band_x1 0 every column. */
+  uint32_t band_y0, band_y1, band_x0, band_x1;
+  uint32_t texture_changes; /* Uploads so far. */
   uint32_t frames_rendered;
   uint32_t cmds_rendered;
   uint32_t glyphs_rendered;
