@@ -138,6 +138,7 @@ echo "Auditing all 12 console HAL implementations under strict C11 + zero-malloc
 HAL_SRCS="
   $CONSOLES_DIR/gx-common/gx_hal.c
   $CONSOLES_DIR/ps2/ps2_hal.c
+  $CONSOLES_DIR/ps2/ps2_card.c
   $CONSOLES_DIR/xbox/xbox_hal.c
   $CONSOLES_DIR/ps3/ps3_hal.c
   $CONSOLES_DIR/xbox360/xbox360_hal.c
@@ -187,6 +188,7 @@ $CC $CFLAGS -fsanitize=address,undefined -DMPX_HOST_CONTRACT_CHECK \
 
 "$BUILD_DIR/test_console_hals"
 
+CC="$CC" sh "$CONSOLES_DIR/ps2/scripts/test-host.sh"
 CC="$CC" sh "$CONSOLES_DIR/shared/test-console-bands.sh"
 CC="$CC" sh "$CONSOLES_DIR/xbox360/tests/test-host.sh"
 if command -v pkg-config >/dev/null && pkg-config --exists libavcodec libavutil; then

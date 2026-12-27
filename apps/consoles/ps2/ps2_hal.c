@@ -9,6 +9,7 @@
 #include "../shared/mpx_console_bands.h"
 #include "../shared/mpx_console_tls.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Real EE hardware path. Host contract builds (MPX_HOST_CONTRACT_CHECK) keep
@@ -806,11 +807,6 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
-  st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
-  if (st != MPX_OK) {
-    mpx_sock_net_shutdown(&ctx->net_ctx);
-    return st;
-  }
   st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
                        g_ps2_media_buf.net_buf, sizeof(g_ps2_media_buf.net_buf),
                        &out_hal->media);
@@ -829,10 +825,23 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
 #if MPX_PS2_HW
   ctx->gs_ready = ps2_gs_init();
   ctx->pad_ready = ps2_pad_init();
+  const MpxPs2CardIo *card = mpx_ps2_card_io();
   ctx->audio_ready =
       ps2_audio_init(ctx) && ps2_audio_start(ctx, &out_hal->audio);
   /* The player took a copy before the lock was put around these. */
   ctx->audio_hal = ctx->media_ctx.audio = out_hal->audio;
+#endif
+
+#if !MPX_PS2_HW
+  const MpxPs2CardIo *card = NULL;
+#endif
+  st = mpx_ps2_card_init(&ctx->storage_ctx, card, &out_hal->storage);
+  if (st != MPX_OK) {
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    return st;
+  }
+#if MPX_PS2_HW
+  printf("MPX_CARD signed_in=%d\n", (int)ctx->storage_ctx.saved);
 #endif
 
   out_hal->gfx.ctx = ctx;
