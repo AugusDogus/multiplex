@@ -23,7 +23,7 @@ extern "C" {
 #define MPX_DC_VIDEO_MAX_H 240
 #define MPX_DC_VIDEO_KBPS 500
 #endif
-/* Over 10 s of video at that rate, and 8 s of 256 kbps audio. */
+/* Over 10 s of video at 500 kbps, and 8 s of 256 kbps audio. */
 #ifndef MPX_DC_VIDEO_FIFO_BYTES
 #define MPX_DC_VIDEO_FIFO_BYTES (768 * 1024)
 #define MPX_DC_AUDIO_FIFO_BYTES (256 * 1024)
@@ -44,12 +44,16 @@ enum {
   /* Holds one HE-AAC unit (2048 frames) resampled from 8 kHz. */
   MPX_DC_PCM_FRAMES = 16384,
   MPX_DC_ADTS_MAX = 8191,
-  MPX_DC_CODEC_PAD = 64
+  MPX_DC_CODEC_PAD = 64,
+  /* The player gets the next segment this long before it is due. Together with
+   * a segment of 8 s it still fits the queue. */
+  MPX_DC_AHEAD_MS = 4000
 };
 
 typedef struct MpxDcUnit {
-  int64_t time_ms; /* playback time, not the raw PTS */
-  size_t bytes;    /* not read yet */
+  int64_t time_ms;     /* playback time, not the raw PTS */
+  uint64_t segment_ms; /* start of the segment it came with */
+  size_t bytes;        /* not read yet */
 } MpxDcUnit;
 
 /* Byte ring plus the PES units it holds, oldest first. */

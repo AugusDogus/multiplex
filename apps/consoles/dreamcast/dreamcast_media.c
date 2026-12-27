@@ -42,8 +42,8 @@ static MpxDcUnit *fifo_unit(MpxDcFifo *f, size_t index) {
 }
 
 /* A unit that does not fit is dropped whole: half an access unit is noise. */
-static void fifo_push(MpxDcFifo *f, uint64_t pes_count, int64_t time_ms,
-                      const uint8_t *data, size_t len) {
+static void fifo_push(MpxDcFifo *f, uint64_t pes_count, uint64_t segment_ms,
+                      int64_t time_ms, const uint8_t *data, size_t len) {
   if (f->pes_count != pes_count) {
     f->pes_count = pes_count;
     f->open = f->unit_count < MPX_DC_FIFO_UNITS;
@@ -51,7 +51,7 @@ static void fifo_push(MpxDcFifo *f, uint64_t pes_count, int64_t time_ms,
       f->dropped_units++;
       return;
     }
-    *fifo_unit(f, f->unit_count++) = (MpxDcUnit){time_ms, 0u};
+    *fifo_unit(f, f->unit_count++) = (MpxDcUnit){time_ms, segment_ms, 0u};
   }
   if (!f->open)
     return;
@@ -91,6 +91,15 @@ static MpxDcUnit *fifo_front(MpxDcFifo *f) {
     f->unit_count--;
   }
   return NULL;
+}
+
+/* The oldest unit that may be decoded. A segment is only touched once all of
+ * it is here: while it downloads, its times can still move, and running dry
+ * would cut a picture in half. */
+static MpxDcUnit *next_unit(MpxDcMedia *m, MpxDcFifo *f) {
+  MpxDcUnit *unit = fifo_front(f);
+  return unit != NULL && unit->segment_ms == m->player->segment_end_ms ? NULL
+                                                                      : unit;
 }
 
 /* Reads from the front unit only, so its time covers every byte returned. */
@@ -139,7 +148,7 @@ static void on_pes(void *ctx, uint16_t pid, bool video, uint64_t pts_ms,
   m->segment_ms = p->segment_end_ms;
   fifo_push(video ? &m->video_fifo : &m->audio_fifo,
             video ? p->ts.video_pes_count : p->ts.audio_pes_count,
-            (int64_t)pts_ms + m->base_ms, data, len);
+            p->segment_end_ms, (int64_t)pts_ms + m->base_ms, data, len);
 }
 
 /* ---- Video ---- */
@@ -320,7 +329,7 @@ static void choose_effort(MpxDcMedia *m, int64_t late_ms) {
  * queue runs dry, an empty chunk releases the picture the parser holds back:
  * HLS segments end on whole pictures, and the next one is not here yet. */
 static MpxStatus decode_video(MpxDcMedia *m, int64_t position_ms) {
-  const MpxDcUnit *unit = fifo_front(&m->video_fifo);
+  const MpxDcUnit *unit = next_unit(m, &m->video_fifo);
   if (unit == NULL && !m->parser_holds)
     return MPX_ERR_INCOMPLETE;
   MpxStatus st = ensure_video(m);
@@ -542,14 +551,14 @@ static MpxStatus feed_adts(MpxDcMedia *m, const uint8_t *data, size_t len) {
 
 static MpxStatus decode_audio(MpxDcMedia *m, int64_t position_ms) {
   /* After a seek, skip units that end well before the target undecoded. */
-  while (fifo_front(&m->audio_fifo) != NULL && m->audio_fifo.unit_count > 1u &&
+  while (next_unit(m, &m->audio_fifo) != NULL && m->audio_fifo.unit_count > 1u &&
          fifo_unit(&m->audio_fifo, 1u)->time_ms + AUDIO_JITTER_MS <
              position_ms) {
     fifo_skip(&m->audio_fifo, fifo_unit(&m->audio_fifo, 0u)->bytes);
     m->adts_used = 0u;
     m->unit_timed = false;
   }
-  const MpxDcUnit *unit = fifo_front(&m->audio_fifo);
+  const MpxDcUnit *unit = next_unit(m, &m->audio_fifo);
   if (unit == NULL)
     return MPX_ERR_INCOMPLETE;
   MpxStatus st = ensure_buffers(m);
@@ -626,6 +635,7 @@ MpxStatus mpx_dc_media_attach(MpxDcMedia *m, MpxMediaPlayer *player,
   player->read_pcm = read_pcm;
   player->on_seek = on_seek;
   player->on_seek_ctx = m;
+  player->ahead_ms = MPX_DC_AHEAD_MS;
   av_log_set_level(AV_LOG_QUIET);
   return MPX_OK;
 }

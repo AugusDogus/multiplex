@@ -288,6 +288,23 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
   }
 }
 
+MpxStatus mpx_player_fetch_ahead(MpxMediaPlayer *p) {
+  if (!p)
+    return MPX_ERR_INVALID_ARG;
+  const uint64_t left = p->segment_end_ms > p->position_ms
+                            ? p->segment_end_ms - p->position_ms
+                            : 0;
+  /* The end of the title is for mpx_player_step to notice, when it is due. */
+  const bool last = !p->hls.count && p->hls.endlist && !p->full_window;
+  if (p->state != MPX_PLAYER_PLAYING || !p->playlist_url[0] || p->restarting ||
+      last || left >= p->ahead_ms)
+    return MPX_OK;
+  MpxStatus st = next_segment(p, p->segment_end_ms);
+  if (p->state == MPX_PLAYER_ENDED) /* A newer playlist had nothing more. */
+    p->state = MPX_PLAYER_PLAYING;
+  return st;
+}
+
 /* Moves a live stream to target, or as near as the server's playlist goes. */
 static MpxStatus live_enter(MpxMediaPlayer *p, uint64_t *target) {
   const uint64_t newest = p->live_newest_ms, slack = MPX_PLAYER_LIVE_SLACK_MS;

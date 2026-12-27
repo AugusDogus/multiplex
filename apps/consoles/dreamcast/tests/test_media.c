@@ -81,6 +81,88 @@ static void open_at(uint64_t start) {
   assert(hal.play(&player) == MPX_OK);
 }
 
+/* A server that takes its time over a segment, in pieces that cut pictures
+ * anywhere. As in console_app.h, playback goes on between them, short of the
+ * end of what is there. */
+static struct {
+  int64_t last, worst;
+  unsigned pictures;
+  size_t piece; /* Bytes that arrive every 16 ms. */
+} seen;
+
+static void play_on(void) {
+  if (player.state != MPX_PLAYER_PLAYING)
+    return;
+  if (player.position_ms + 17u < player.segment_end_ms)
+    assert(mpx_player_step(&player, 16) == MPX_OK);
+  clock_us += 16000;
+  int64_t t = due(player.position_ms);
+  assert(t >= seen.last);
+  seen.pictures += t != seen.last;
+  seen.last = t;
+  if ((int64_t)player.position_ms - t > seen.worst)
+    seen.worst = (int64_t)player.position_ms - t;
+}
+
+static MpxStatus trickle(void *ctx, const char *method, const char *url,
+                         const char *headers, const uint8_t *body, size_t len,
+                         MpxHttpBodySink sink, void *sink_ctx,
+                         MpxHttpResponse *response) {
+  static uint8_t file[65536];
+  assert(fetch(ctx, method, url, headers, body, len, file, sizeof(file),
+               response) == MPX_OK);
+  for (size_t at = 0; at < response->body_len; at += seen.piece) {
+    size_t n = response->body_len - at;
+    MpxStatus st = sink(sink_ctx, file + at, n < seen.piece ? n : seen.piece);
+    if (st != MPX_OK)
+      return st;
+    play_on();
+  }
+  return MPX_OK;
+}
+
+static void ahead_of_a_slow_server(void) {
+  player.net.http_stream = trickle;
+  seen.piece = 197; /* About 1.4 s for a segment of 2 s. */
+  open_at(0);
+  seen.last = -1;
+  seen.worst = 0;
+  seen.pictures = 0;
+  const uint32_t underruns = media.stats.pcm_underruns;
+  while (player.position_ms < 9000) {
+    const uint64_t before = player.position_ms;
+    play_on();
+    assert(mpx_player_fetch_ahead(&player) == MPX_OK);
+    assert(player.position_ms > before); /* It never stands still. */
+  }
+  printf("slow server: pictures=%u worst_lag=%" PRId64 "ms underruns=%u "
+         "errors=%u/%u\n",
+         seen.pictures, seen.worst, media.stats.pcm_underruns - underruns,
+         media.stats.video_errors, media.stats.audio_errors);
+  assert(seen.pictures >= 105 && seen.worst < 200);
+  assert(media.stats.video_errors == 0 && media.stats.audio_errors == 0);
+  assert(media.stats.pcm_underruns == underruns);
+  /* All five segments are here. The end is still played to, not jumped to. */
+  assert(player.state == MPX_PLAYER_PLAYING && player.segments_fetched == 5);
+  while (player.state == MPX_PLAYER_PLAYING)
+    assert(mpx_player_step(&player, 16) == MPX_OK);
+  assert(player.position_ms == 10000);
+
+  /* Over 4 s for a segment: playback runs out and waits, looking for a picture
+   * in what is still arriving. It must not take half of one. */
+  seen.piece = 63;
+  open_at(0);
+  seen.last = -1;
+  while (player.segments_fetched < 4) {
+    play_on();
+    assert(mpx_player_fetch_ahead(&player) == MPX_OK);
+  }
+  printf("slower still: errors=%u/%u\n", media.stats.video_errors,
+         media.stats.audio_errors);
+  assert(media.stats.video_errors == 0 && media.stats.audio_errors == 0);
+  player.net.http_stream = NULL;
+}
+
 /* Silent AAC frames are so small that one unit holds more of them than fit in
  * the PCM ring. What follows them is still heard. */
 static void silence_then_tone(void) {
@@ -107,6 +189,7 @@ static void silence_then_tone(void) {
                      unit->bytes);
     at += unit->bytes;
   }
+  player.segment_end_ms += 2000; /* All of it is here. */
   size_t heard = 0, frames = 0;
   for (uint64_t pos = 0; pos < 1000; pos += 5) {
     int16_t pcm[480];
@@ -198,6 +281,7 @@ int main(void) {
          total > used && total <= MPX_DC_VIDEO_FIFO_BYTES);
 
   silence_then_tone();
+  ahead_of_a_slow_server();
 
   char url[256];
   assert(mpx_dc_media_cap_url("https://s/start.m3u8?maxVideoBitrate=1&protocol="
