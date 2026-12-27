@@ -1061,14 +1061,14 @@ static void yuv_words(uint32_t *out, int32_t n, const uint8_t *luma,
     mem[BIG_ENDIAN_CPU ? 3 - f.r / 8 : f.r / 8] = fb8_pack(r[0], r[1]);
     mem[BIG_ENDIAN_CPU ? 3 - f.g / 8 : f.g / 8] = fb8_pack(g[0], g[1]);
     mem[BIG_ENDIAN_CPU ? 3 - f.b / 8 : f.b / 8] = fb8_pack(b[0], b[1]);
-    const Fb16 lo01 = (Fb16)fb8_zip_lo(mem[0], mem[1]);
-    const Fb16 hi01 = (Fb16)fb8_zip_hi(mem[0], mem[1]);
-    const Fb16 lo23 = (Fb16)fb8_zip_lo(mem[2], mem[3]);
-    const Fb16 hi23 = (Fb16)fb8_zip_hi(mem[2], mem[3]);
-    fb8_store(out + i, (Fb8)fb16_zip_lo(lo01, lo23));
-    fb8_store(out + i + 4, (Fb8)fb16_zip_hi(lo01, lo23));
-    fb8_store(out + i + 8, (Fb8)fb16_zip_lo(hi01, hi23));
-    fb8_store(out + i + 12, (Fb8)fb16_zip_hi(hi01, hi23));
+    const Fb16 lo01 = fb16_of(fb8_zip_lo(mem[0], mem[1]));
+    const Fb16 hi01 = fb16_of(fb8_zip_hi(mem[0], mem[1]));
+    const Fb16 lo23 = fb16_of(fb8_zip_lo(mem[2], mem[3]));
+    const Fb16 hi23 = fb16_of(fb8_zip_hi(mem[2], mem[3]));
+    fb8_store(out + i, fb8_of(fb16_zip_lo(lo01, lo23)));
+    fb8_store(out + i + 4, fb8_of(fb16_zip_hi(lo01, lo23)));
+    fb8_store(out + i + 8, fb8_of(fb16_zip_lo(hi01, hi23)));
+    fb8_store(out + i + 12, fb8_of(fb16_zip_hi(hi01, hi23)));
   }
 #endif
   const int32_t gain = full ? 256 : 298, rv = full ? 359 : 409;

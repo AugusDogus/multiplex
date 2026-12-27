@@ -21,6 +21,10 @@
 typedef __m128i Fb8;
 typedef __m128i Fb16;
 
+/* The same 128 bits as the other type. MSVC has no cast between vectors. */
+static inline Fb16 fb16_of(Fb8 v) { return v; }
+static inline Fb8 fb8_of(Fb16 v) { return v; }
+
 static inline Fb8 fb8_load(const void *p) {
   return _mm_loadu_si128((const __m128i *)p);
 }
@@ -72,6 +76,9 @@ static inline Fb8 fb8_load_pair(const void *p) {
 
 typedef uint8x16_t Fb8;
 typedef uint16x8_t Fb16;
+
+static inline Fb16 fb16_of(Fb8 v) { return vreinterpretq_u16_u8(v); }
+static inline Fb8 fb8_of(Fb16 v) { return vreinterpretq_u8_u16(v); }
 
 static inline Fb8 fb8_load(const void *p) {
   return vld1q_u8((const uint8_t *)p);
@@ -126,6 +133,9 @@ static inline Fb8 fb8_load_pair(const void *p) {
 
 typedef __vector unsigned char Fb8;
 typedef __vector unsigned short Fb16;
+
+static inline Fb16 fb16_of(Fb8 v) { return (Fb16)v; }
+static inline Fb8 fb8_of(Fb16 v) { return (Fb8)v; }
 
 /* VMX loads and stores whole aligned blocks, so an unaligned one takes two. */
 static inline Fb8 fb8_load(const void *p) {
