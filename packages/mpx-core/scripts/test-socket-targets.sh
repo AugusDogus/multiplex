@@ -37,11 +37,18 @@ cat > "$tmp/kos/net.h" <<'HEADERS'
 typedef struct { uint8_t ip_addr[4]; } netif_t;
 extern netif_t *net_default_dev;
 HEADERS
-for target in __XENON__ __PS3__ __DREAMCAST__; do
+# On the PS2, fcntl() reports success and leaves sockets blocking.
+{
+  cat "$tmp/lwip/sockets.h"
+  printf 'int no_nonblocking;\n#define fcntl no_nonblocking\n'
+} > "$tmp/ps2ip.h"
+printf 'int _ps2sdk_ioctl(int fd, int request, void *data);\n' > "$tmp/ps2sdkapi.h"
+for target in _EE __XENON__ __PS3__ __DREAMCAST__; do
   # The stub SDK headers must be used even when the host defines __unix__.
   "$CC" $flags -I"$tmp" -D"$target" -D_XBOX -MD -MF "$tmp/deps" \
     -c src/mpx_sock_hal.c -o "$tmp/socket.o"
   case "$target" in
+    _EE) grep -q 'ps2ip.h' "$tmp/deps" ;;
     __XENON__) grep -q 'lwip/sockets.h' "$tmp/deps"; grep -q 'lwip/netdb.h' "$tmp/deps" ;;
     __PS3__) grep -q 'net/net.h' "$tmp/deps" ;;
     __DREAMCAST__) grep -q 'kos/net.h' "$tmp/deps"; grep -q '/poll.h' "$tmp/deps" ;;
