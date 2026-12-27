@@ -57,7 +57,7 @@ JOURNEYS := first-start browse play episodes back search letters live room touch
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer
 
-.PHONY: all run test clean $(addprefix test-,$(SYNC_GROUPS)) \
+.PHONY: all run bench test clean $(addprefix test-,$(SYNC_GROUPS)) \
 	$(addprefix journey-,$(JOURNEYS))
 
 all: $(TARGET)
@@ -73,7 +73,7 @@ SAN_OBJS := $(patsubst %.c,$(BUILD_DIR)/san/%.o,\
 	$(notdir $(CORE_SRCS) $(TLS_SRCS) $(SYNC_TEST_SRCS)))
 JOURNEY_OBJS := $(patsubst %.c,$(BUILD_DIR)/san/%.o,\
 	$(notdir $(CORE_SRCS) $(TLS_SRCS) test_journeys.c))
-vpath %.c $(sort $(dir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(SYNC_TEST_SRCS) \
+vpath %.c $(sort $(CURDIR)/ $(CORE_DIR)/tests/ $(dir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(SYNC_TEST_SRCS) \
 	$(CURDIR)/test_journeys.c))
 
 $(BUILD_DIR)/rel/%.o: %.c Makefile
@@ -100,11 +100,41 @@ endif
 $(JOURNEY_TEST): $(JOURNEY_OBJS)
 	$(CC) $(SANITIZE) $(JOURNEY_OBJS) $(TLS_LIBS) -lm -o $@
 
-test: $(addprefix test-,$(SYNC_GROUPS)) $(addprefix journey-,$(JOURNEYS))
+test: $(addprefix test-,$(SYNC_GROUPS)) $(addprefix journey-,$(JOURNEYS)) \
+	$(addprefix draw-,$(DRAWN))
 $(addprefix journey-,$(JOURNEYS)): journey-%: $(JOURNEY_TEST)
 	sh $(CURDIR)/test-journeys.sh $(JOURNEY_TEST) $*
 $(addprefix test-,$(SYNC_GROUPS)): test-%: $(SYNC_TEST)
 	sh $(CURDIR)/test-console-sync.sh $(SYNC_TEST) $*
+
+# How long drawing takes on one core. BENCH_TIER=4 (480p), 3 (720p) or 2
+# (1080p) picks one tier.
+BENCH := $(BUILD_DIR)/fb-bench
+$(BENCH): $(addprefix $(BUILD_DIR)/rel/,bench.o scenes.o \
+	$(patsubst %.c,%.o,$(notdir $(CORE_SRCS))))
+	$(CC) $^ -lm -o $@
+
+bench: $(BENCH)
+	$(BENCH) $(BENCH_TIER)
+
+# The fast renderer against the plain one, pixel for pixel. Its integer code is
+# a second path, for CPUs without vectors.
+FAST_SRCS := test_fast_draw.c scenes.c fb_reference.c fb_reference_render.c
+FAST_TESTS := $(BUILD_DIR)/test-fast-draw $(BUILD_DIR)/test-fast-draw-integer
+$(BUILD_DIR)/test-fast-draw: $(addprefix $(BUILD_DIR)/rel/,\
+	$(FAST_SRCS:.c=.o) $(patsubst %.c,%.o,$(notdir $(CORE_SRCS))))
+	$(CC) $^ -lm -o $@
+$(BUILD_DIR)/rel/integer_%.o: %.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(REL_FLAGS) -DMPX_FB_NO_SIMD -MMD -c $< -o $@
+$(BUILD_DIR)/test-fast-draw-integer: $(addprefix $(BUILD_DIR)/rel/,\
+	$(FAST_SRCS:.c=.o) $(patsubst %.c,%.o,$(notdir \
+	$(filter-out %/mpx_fb_prims.c,$(CORE_SRCS)))) integer_mpx_fb_prims.o)
+	$(CC) $^ -lm -o $@
+DRAWN := 4 3 2
+$(addprefix draw-,$(DRAWN)): draw-%: $(FAST_TESTS)
+	$(BUILD_DIR)/test-fast-draw $* $(if $(filter 2,$*),12,40)
+	$(BUILD_DIR)/test-fast-draw-integer $* $(if $(filter 2,$*),4,15)
 
 run: $(TARGET)
 	@mkdir -p $(OUT_DIR)

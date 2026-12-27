@@ -16,7 +16,7 @@ build() {
 }
 build platform tests/test_platform.c dreamcast_vmu.c dreamcast_pvr.c \
   "$core/src/mpx_console_io.c" "$core/src/mpx_drawlist.c" "$core/src/mpx_cjk.c" \
-  "$core/src/mpx_fb_render.c"
+  "$core/src/mpx_fb_render.c" "$core/src/mpx_fb_prims.c"
 "$tmp/platform"
 # shellcheck disable=SC2046
 build media tests/test_media.c dreamcast_media.c "$core/src/mpx_player.c" \
