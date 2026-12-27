@@ -1,5 +1,41 @@
-# Cross-compile environment for Nintendo Switch (devkitA64 + libnx + deko3d)
-FROM docker.io/devkitpro/devkita64:latest
+# Cross-compile environment for Nintendo Switch: devkitA64, libnx and
+# devkitPro's switch-mbedtls 2.28.10 (the digest is the 20260219 tag, which
+# pins them all), with a minimal LGPL FFmpeg 7.1.1.
+FROM docker.io/devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+
+ENV SWITCH_LIBS=/opt/switch-libs
+
+# H.264, MPEG-2 and AAC only, with FFmpeg's NEON code. devkitPro's own FFmpeg is
+# built with GPL parts, so it is removed: nothing can link it by accident.
+# FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only
+# for HEVC.
+RUN set -eu; \
+    rm -rf /opt/devkitpro/portlibs/switch/lib/libav*.a \
+      /opt/devkitpro/portlibs/switch/lib/libsw*.a \
+      /opt/devkitpro/portlibs/switch/lib/libpostproc.a \
+      /opt/devkitpro/portlibs/switch/include/libav* \
+      /opt/devkitpro/portlibs/switch/include/libsw*; \
+    curl -fsSL -o /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz; \
+    echo "733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/src; tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/src; \
+    cd /tmp/src/ffmpeg-7.1.1; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >> libavcodec/Makefile; \
+    . /opt/devkitpro/switchvars.sh; \
+    ./configure --prefix=${SWITCH_LIBS} --enable-cross-compile \
+      --cross-prefix=aarch64-none-elf- --arch=aarch64 --cpu=cortex-a57 \
+      --target-os=none --enable-pic --disable-runtime-cpudetect \
+      --extra-cflags="-D__SWITCH__ -D_GNU_SOURCE ${ARCH} -O2 -ffunction-sections -fdata-sections -isystem ${DEVKITPRO}/libnx/include" \
+      --extra-ldflags="-specs=${DEVKITPRO}/libnx/switch.specs -L${DEVKITPRO}/libnx/lib" \
+      --extra-libs=-lnx \
+      --disable-everything --disable-programs --disable-doc --disable-network \
+      --disable-autodetect --disable-pthreads --disable-avdevice \
+      --disable-avformat --disable-swresample --disable-swscale \
+      --disable-avfilter --disable-postproc --enable-avcodec --enable-avutil \
+      --enable-asm --enable-neon --enable-decoder=h264,mpeg2video,aac \
+      --enable-parser=h264,mpegvideo,aac; \
+    make -j"$(nproc)" libavutil/libavutil.a libavcodec/libavcodec.a; \
+    make install-libs install-headers; \
+    rm -rf /tmp/src /tmp/ffmpeg.tar.xz
 
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/switch"]

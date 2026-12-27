@@ -1428,8 +1428,8 @@ int main(void) {
 
   /* 7. Nintendo Switch (libnx NWindow RGBA8 framebuffer) */
   static MpxSwitchContext sw_ctx;
-  CHECK(mpx_switch_hal_init(&sw_ctx, true, &hal) == MPX_OK, "switch");
-  verify_hal_contract("switch", &hal, MPX_TIER_2, port);
+  CHECK(mpx_switch_hal_init(&sw_ctx, &hal) == MPX_OK, "switch");
+  verify_hal_contract("switch", &hal, MPX_TIER_3, port);
   CHECK(sw_ctx.submitted_quads > 0u && sw_ctx.submitted_nv12_planes == 1u,
         "switch quads + nv12 plane");
   verify_fb_rendered("switch-fb", &hal, &sw_ctx.fb_renderer, sw_ctx.fb_pixels,
