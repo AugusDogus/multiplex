@@ -651,7 +651,7 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
   }
 
   int32_t baseline_y =
-      cmd->rect.y +
+      cmd->rect.y + cmd->data.glyph_run.drop +
       (cmd->rect.h * 256 + face->cap_height * scale_q8 + 256) / 512;
   int32_t max_x = cmd->rect.x + cmd->rect.w;
   int32_t max_y = cmd->rect.y + cmd->rect.h;

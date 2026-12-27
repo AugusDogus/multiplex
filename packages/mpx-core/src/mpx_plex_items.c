@@ -310,6 +310,25 @@ static MpxCjkForm form_of(const char *language) {
              : MPX_CJK_FORM_CHINA;
 }
 
+/* The alphabet of a language such as "uk" or "el-GR". */
+static MpxKeys keys_of(const char *language) {
+  static const struct {
+    char code[3];
+    MpxKeys keys;
+  } known[] = {{"ru", MPX_KEYS_CYRILLIC}, {"uk", MPX_KEYS_CYRILLIC},
+               {"be", MPX_KEYS_CYRILLIC}, {"bg", MPX_KEYS_CYRILLIC},
+               {"mk", MPX_KEYS_CYRILLIC}, {"sr", MPX_KEYS_CYRILLIC},
+               {"kk", MPX_KEYS_CYRILLIC}, {"ky", MPX_KEYS_CYRILLIC},
+               {"mn", MPX_KEYS_CYRILLIC}, {"tt", MPX_KEYS_CYRILLIC},
+               {"el", MPX_KEYS_GREEK},    {"ka", MPX_KEYS_GEORGIAN},
+               {"hy", MPX_KEYS_ARMENIAN}};
+  for (size_t i = 0; i < sizeof(known) / sizeof(*known); ++i)
+    if (!strncmp(language, known[i].code, 2) &&
+        (language[2] == 0 || language[2] == '-'))
+      return known[i].keys;
+  return MPX_KEYS_LATIN;
+}
+
 MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
@@ -343,6 +362,7 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     char language[16];
     read_text(arr.xml, obj, "language", language, sizeof(language));
     lib.form = form_of(language);
+    lib.keys = keys_of(language);
     found[count++] = lib;
   }
   /* The account decides which are pinned and in what order. Without its
@@ -713,7 +733,7 @@ MpxStatus mpx_plex_find_next(MpxPlexClient *c, const char *key,
 MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
-  char query[3 * MPX_APP_QUERY_MAX], path[512];
+  char query[3 * MPX_APP_QUERY_MAX], path[640];
   MpxStatus st = mpx_px_percent_encode(app->query, query, sizeof(query));
   if (st != MPX_OK)
     return st;

@@ -1242,8 +1242,8 @@ static void run_alphabet_tests(void) {
   EXPECT(!strcmp(spelled_out("ᲡᲢᲐᲢᲘ"), "სტატი"),
          "Georgian headline letters read as the usual ones");
 
-  /* A line grows for a capital with two accents, evenly, so its letters stay
-   * level with others. At the bottom of the safe area it moves up instead. */
+  /* A line grows for a capital with two accents, and its letters stay level with
+   * those of others, at the bottom of the safe area too. */
   static MpxDrawList list;
   EXPECT(mpx_drawlist_reset(&list, MPX_TIER_4) == MPX_OK, "reset");
   const MpxRect safe = list.layout.safe_rect;
@@ -1259,12 +1259,16 @@ static void run_alphabet_tests(void) {
   const MpxRect plain = list.cmds[0].rect, grown = list.cmds[1].rect,
                 raised = list.cmds[2].rect;
   EXPECT(plain.y == mid.y && plain.h == mid.h, "a plain line keeps its box");
-  EXPECT(grown.h >= mid.h + 8 && 2 * grown.y + grown.h == 2 * mid.y + mid.h &&
-             (grown.y & 1) == 0 && (grown.h & 1) == 0,
-         "a tall one grows around its middle: %d+%d", grown.y, grown.h);
-  EXPECT(raised.h > low.h && raised.y + raised.h <= safe.y + safe.h &&
-             (raised.y & 1) == 0,
-         "and stays on the screen: %d+%d", raised.y, raised.h);
+  const int drops[] = {list.cmds[1].data.glyph_run.drop,
+                       list.cmds[2].data.glyph_run.drop};
+  EXPECT(grown.y <= mid.y - 4 && (grown.y & 1) == 0 && (grown.h & 1) == 0 &&
+             grown.y + grown.h / 2 + drops[0] == mid.y + mid.h / 2,
+         "a tall one grows, and its text stays level: %d+%d, %d", grown.y,
+         grown.h, drops[0]);
+  EXPECT(raised.y < low.y && raised.y + raised.h == low.y + low.h &&
+             raised.y + raised.h / 2 + drops[1] == low.y + low.h / 2,
+         "even at the edge of the screen: %d+%d, %d", raised.y, raised.h,
+         drops[1]);
   printf("  [PASS] alphabets (%zu promised letters, 9 sizes, Vietnamese, "
          "composed text, room for accents)\n",
          letters);

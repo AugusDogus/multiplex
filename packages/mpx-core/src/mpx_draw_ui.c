@@ -82,9 +82,10 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
    * that no single dark one is left between them. */
   ui.tile_y = even(ui.shelf_y + mpx_ui_line(ui.font.title) + ui.rim + ui.lift +
                    (ui.sd ? 4 : mpx_ui_px(&ui, 6)));
-  /* Tall enough for descenders, which the safe area would cut. */
+  /* Tall enough for descenders, which the safe area would cut, and on SD off its
+   * edge by what the deeper ones of Georgian and Armenian add. */
   ui.hint_h = even(ui.font.caption + (ui.sd ? 4 : 8));
-  ui.hint_y = even(ui.safe.y + ui.safe.h - ui.hint_h);
+  ui.hint_y = even(ui.safe.y + ui.safe.h - ui.hint_h - (ui.sd ? 2 : 0));
   ui.copy_w = mpx_ui_px(&ui, MPX_FRAME_COPY_MAX_WIDTH_PX);
   ui.action = mpx_ui_px(&ui, MPX_FRAME_ACTION_BUTTON_PX);
   ui.menu_row = mpx_ui_px(&ui, MPX_FRAME_MENU_ITEM_HEIGHT_PX);

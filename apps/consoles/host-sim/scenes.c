@@ -837,10 +837,48 @@ static void movie_vietnamese(MpxApp *app) {
 
 static void search_russian(MpxApp *app) {
   search(app);
+  app->keys = MPX_KEYS_CYRILLIC;
+  strcpy(app->query, "сталк");
   for (uint32_t i = 0u; i < 6u; ++i) {
     put_foreign(&app->shelves[0].items[i], &russian[i]);
     put_foreign(&app->shelves[1].items[i], &georgian[i]);
   }
+}
+
+static void typing(MpxApp *app, MpxKeys keys, const char *query, uint8_t key) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_SEARCH);
+  app->keys = keys;
+  app->keys_offered = keys == MPX_KEYS_LATIN ? MPX_KEYS_CYRILLIC : keys;
+  app->key_index = key;
+  strcpy(app->query, query);
+  if (query[0] != '\0')
+    app->shelves_load = MPX_LOAD_READY;
+  rest(app);
+}
+
+static void search_cyrillic(MpxApp *app) {
+  typing(app, MPX_KEYS_CYRILLIC, "", 27u);
+}
+
+static void search_greek(MpxApp *app) {
+  search(app);
+  typing(app, MPX_KEYS_GREEK, "θιασ", 7u);
+  for (uint32_t i = 0u; i < 6u; ++i)
+    put_foreign(&app->shelves[0].items[i], &greek[i]);
+}
+
+static void search_georgian(MpxApp *app) {
+  typing(app, MPX_KEYS_GEORGIAN, "მონანიება", 42u);
+}
+
+static void search_armenian(MpxApp *app) {
+  typing(app, MPX_KEYS_ARMENIAN, "նռան գույնը", MPX_KEY_DELETE);
+}
+
+/* On the key that changes the alphabet, under a field that is full. */
+static void search_alphabet(MpxApp *app) {
+  typing(app, MPX_KEYS_LATIN, "the unbearable lightness of being and ш щ ю",
+         MPX_KEY_ALPHABET);
 }
 
 /* A library of every language, with the strip a Japanese one has. */
@@ -1006,6 +1044,11 @@ const Scene scenes[] = {
     {"movie-russian", movie_russian},
     {"movie-vietnamese", movie_vietnamese},
     {"search-russian", search_russian},
+    {"search-cyrillic", search_cyrillic},
+    {"search-greek", search_greek},
+    {"search-georgian", search_georgian},
+    {"search-armenian", search_armenian},
+    {"search-alphabet", search_alphabet},
     {"library-foreign", library_foreign},
     {"movie-japanese", movie_japanese},
     {"season-japanese", season_japanese},

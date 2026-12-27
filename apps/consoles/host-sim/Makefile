@@ -53,7 +53,7 @@ SYNC_GROUPS := watch rooms recovery library
 # What the controller feels like: real journeys against a server that can be
 # slow, large or gone.
 JOURNEY_TEST := $(BUILD_DIR)/test-journeys
-JOURNEYS := first-start browse play episodes back search live room touch away revoked
+JOURNEYS := first-start browse play episodes back search letters live room touch away revoked
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer
 

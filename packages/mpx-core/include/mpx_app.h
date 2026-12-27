@@ -28,7 +28,7 @@ enum {
   MPX_APP_PATH_MAX = 128,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_QUERY_MAX = 48,
+  MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
   MPX_APP_MAX_MARKERS = 8,
   MPX_APP_LIBRARIES = 16,
   /* A list keeps a window of its rows: item i lives in slot i % capacity, so a
@@ -172,12 +172,30 @@ typedef struct MpxGrid {
   MpxCatalogItem items[MPX_APP_GRID_ITEMS];
 } MpxGrid;
 
+/* The alphabets the search keyboard types. */
+typedef enum MpxKeys {
+  MPX_KEYS_LATIN = 0,
+  MPX_KEYS_CYRILLIC,
+  MPX_KEYS_GREEK,
+  MPX_KEYS_GEORGIAN,
+  MPX_KEYS_ARMENIAN,
+  MPX_KEYS_COUNT
+} MpxKeys;
+/* Its keys that are not letters, after any number of those. */
+enum {
+  MPX_KEY_SPACE = 64,
+  MPX_KEY_DELETE,
+  MPX_KEY_CLEAR,
+  MPX_KEY_ALPHABET /* Goes on to the next one. */
+};
+
 typedef struct MpxLibrary {
   char key[16], title[MPX_APP_NAME_MAX];
   MpxItemType type; /* MOVIE or SHOW: what a grid of it lists. */
   MpxMediaKind kind;
   bool pinned;
-  MpxCjkForm form; /* The language it is kept in. */
+  MpxCjkForm form; /* The language it is kept in, */
+  MpxKeys keys;    /* and the alphabet of that. */
 } MpxLibrary;
 
 typedef enum MpxLibraryTab {
@@ -498,6 +516,11 @@ typedef struct MpxApp {
   /* Search */
   char query[MPX_APP_QUERY_MAX];
   uint8_t key_index;
+  /* The keyboard's alphabet, and the one that comes after Latin. Once chosen by
+   * hand it stays for as long as the app runs. One that has been typed in leads
+   * back to Latin, others on to the next. */
+  MpxKeys keys, keys_offered;
+  bool keys_chosen, keys_used;
   uint64_t search_due_ms;
 
   MpxGuide guide;

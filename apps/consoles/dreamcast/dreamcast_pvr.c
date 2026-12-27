@@ -546,7 +546,9 @@ static void dc_emit_glyphs(MpxDcQuadList *q, const MpxDrawList *list,
     pen += cmd->rect.w - total;
   }
   pen = pen < box.x0 ? box.x0 : pen;
-  int32_t baseline = box.y0 + (cmd->rect.h + (int32_t)face->cap_height) / 2;
+  int32_t baseline = box.y0 +
+                     (cmd->rect.h + (int32_t)face->cap_height) / 2 +
+                     cmd->data.glyph_run.drop;
 
   const char *p = text;
   const char *end = text + len;

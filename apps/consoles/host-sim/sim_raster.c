@@ -1071,7 +1071,8 @@ static void draw_glyph_run_cmd(SimRaster *r, const MpxDrawList *list,
   /* Optical vertical centering using face cap_height */
   double cap_h = (double)face->cap_height * scale;
   int32_t baseline_y =
-      cmd->rect.y + (int32_t)floor(((double)cmd->rect.h + cap_h) * 0.5 + 0.5);
+      cmd->rect.y + cmd->data.glyph_run.drop +
+      (int32_t)floor(((double)cmd->rect.h + cap_h) * 0.5 + 0.5);
 
   /* Sample actual background behind text center BEFORE drawing for WCAG audit */
   int32_t sample_x = start_x + (total_w < cmd->rect.w ? total_w : cmd->rect.w) / 2;
