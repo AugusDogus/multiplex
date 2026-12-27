@@ -566,7 +566,7 @@ private struct TVPlayerPanel: View {
         ForEach(available) { option in
             TVPanelRow(title: option.rawValue, detail: value(of: option)) { setting = option }
         }
-        if app.player.current?.type == "episode" {
+        if app.player.current?.type == "episode", app.player.current?.playable != .live {
             TVPanelRow(title: "Auto Play", detail: player.autoPlaysNextEpisode ? "On" : "Off") { player.autoPlaysNextEpisode.toggle() }
         }
     }

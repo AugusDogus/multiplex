@@ -94,6 +94,13 @@ public struct PlaybackState: Sendable, Equatable {
         DispatchTime.now().uptimeNanoseconds / 1_000_000
     }
 
+    /// How far behind the broadcast a live stream is at `nowMs`. The player samples nothing while it is
+    /// paused, and the broadcast goes on without it.
+    public func behindLiveMs(at nowMs: UInt64) -> UInt64 {
+        guard status == .paused, sampledAtMs > 0, nowMs > sampledAtMs else { return behindLiveMs }
+        return behindLiveMs + (nowMs - sampledAtMs)
+    }
+
     /// `positionMs` projected to `nowMs` while playing, so a 250ms sample never reads as drift.
     public func positionMs(at nowMs: UInt64) -> UInt64 {
         guard status == .playing, sampledAtMs > 0, nowMs > sampledAtMs else { return positionMs }

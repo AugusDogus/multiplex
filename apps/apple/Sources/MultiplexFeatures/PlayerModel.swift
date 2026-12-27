@@ -671,8 +671,10 @@ public final class PlayerModel {
 
     /// The moment of the broadcast on screen at `now`: earlier than now once a channel was paused.
     public func broadcastTime(at now: Date) -> Date {
-        now.addingTimeInterval(-Double(controller.state.behindLiveMs) / 1000)
+        now.addingTimeInterval(-Double(behindLiveMs) / 1000)
     }
+
+    var behindLiveMs: UInt64 { controller.state.behindLiveMs(at: PlaybackState.clockMs()) }
 
     /// How long the current item runs; `nil` for Live TV or when nobody knows.
     public var durationMs: UInt64? {

@@ -25,7 +25,7 @@ extension AppModel {
     func liveProgress(at now: Date) -> LiveProgress {
         let moment = player.broadcastTime(at: now)
         let program = liveProgram(at: now)
-        let behindMs = player.controller.state.behindLiveMs
+        let behindMs = player.behindLiveMs
         return LiveProgress(
             fraction: program?.progress(at: moment),
             remaining: program?.remainingMs(at: moment).map { "−\(PlaybackClock.text($0))" },
