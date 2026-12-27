@@ -1,3 +1,4 @@
+#include "mpx_font_atlas.h"
 #include "mpx_ui.h"
 
 #include <string.h>
@@ -5,33 +6,133 @@
 /* Search: a drawn keyboard on the left, results on the right, grouped and
  * updating as you type. */
 
-enum {
-  KEY_COLUMNS = 6,
-  KEY_LETTERS = 36, /* a to z, then 0 to 9: six rows of six. */
-  KEY_SPACE = KEY_LETTERS,
-  KEY_DELETE,
-  KEY_CLEAR,
-  KEY_COUNT,
-  TYPING_PAUSE_MS = 450
-};
+enum { KEY_ROWS = 6, TYPING_PAUSE_MS = 450 };
 
-static char key_char(unsigned key) {
-  return key < 26u ? (char)('a' + key) : (char)('0' + (key - 26u));
+/* What each alphabet has, row by row, and then the digits. The letters of
+ * Ukrainian and Belarusian are with the Russian ones. There are no keys for
+ * accents: a server's index of titles leaves them out (spec/design/tv.md). */
+static const struct {
+  const char *name; /* On the key that leads to it. */
+  int columns;
+  const char *letters;
+} alphabets[MPX_KEYS_COUNT] = {
+    [MPX_KEYS_LATIN] = {"ABC", 6, "abcdefghijklmnopqrstuvwxyz0123456789"},
+    [MPX_KEYS_CYRILLIC] = {"АБВ", 8,
+                           "абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґў0123456789"},
+    [MPX_KEYS_GREEK] = {"αβγ", 6, "αβγδεζηθικλμνξοπρσςτυφχψω0123456789"},
+    [MPX_KEYS_GEORGIAN] = {"აბგ", 8,
+                           "აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ0123456789"},
+    [MPX_KEYS_ARMENIAN] = {"ԱԲԳ", 8,
+                           "աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ0123456789"}};
+
+/* The letter on a key, and how many letters there are. */
+static size_t letters_of(MpxKeys keys, size_t key, char out[5]) {
+  const char *p = alphabets[keys].letters, *end = p + strlen(p);
+  size_t n = 0u;
+  for (; p < end; ++n) {
+    const char *from = p;
+    (void)mpx_utf8_next(&p, end);
+    if (n == key) {
+      memcpy(out, from, (size_t)(p - from));
+      out[p - from] = '\0';
+    }
+  }
+  return n;
+}
+
+/* The alphabet of the first letter of a title that is in any. */
+static MpxKeys alphabet_of(const char *text) {
+  const char *p = text, *end = text + strlen(text);
+  while (p < end) {
+    const uint32_t cp = mpx_utf8_next(&p, end);
+    if (cp >= 0x400u && cp < 0x530u)
+      return MPX_KEYS_CYRILLIC;
+    if ((cp >= 0x370u && cp < 0x400u) || (cp >= 0x1F00u && cp < 0x2000u))
+      return MPX_KEYS_GREEK;
+    if ((cp >= 0x10A0u && cp < 0x1100u) || (cp >= 0x1C90u && cp < 0x1CC0u))
+      return MPX_KEYS_GEORGIAN;
+    if (cp >= 0x530u && cp < 0x590u)
+      return MPX_KEYS_ARMENIAN;
+    if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
+        (cp >= 0xC0u && cp < 0x250u) || (cp >= 0x1E00u && cp < 0x1F00u))
+      return MPX_KEYS_LATIN;
+  }
+  return MPX_KEYS_COUNT;
+}
+
+void mpx_page_search_open(MpxApp *app) {
+  app->key_index = 0u;
+  if (app->keys_chosen)
+    return;
+  /* What the libraries are kept in, and the titles on Home are written in. */
+  enum { A_LIBRARY = 4 };
+  unsigned votes[MPX_KEYS_COUNT + 1] = {0u};
+  for (size_t i = 0u; i < app->library_count; ++i)
+    votes[app->libraries[i].keys] += A_LIBRARY;
+  for (size_t s = 0u; s < app->home_count; ++s)
+    for (uint32_t i = 0u; i < app->home[s].list.total; ++i) {
+      const MpxCatalogItem *item =
+          i < app->home[s].list.cap
+              ? mpx_list_at(&app->home[s].list, app->home[s].items, i)
+              : NULL;
+      if (item == NULL)
+        break;
+      ++votes[alphabet_of(item->title)];
+    }
+  app->keys_offered = MPX_KEYS_CYRILLIC;
+  for (int k = MPX_KEYS_CYRILLIC; k < MPX_KEYS_COUNT; ++k)
+    if (votes[k] > votes[app->keys_offered])
+      app->keys_offered = (MpxKeys)k;
+  app->keys = votes[app->keys_offered] > votes[MPX_KEYS_LATIN]
+                  ? app->keys_offered
+                  : MPX_KEYS_LATIN;
+  app->keys_used = true;
+}
+
+/* Between Latin and the one in use, or to look for another, through them all. */
+static MpxKeys next_alphabet(const MpxApp *app) {
+  if (app->keys == MPX_KEYS_LATIN)
+    return app->keys_offered;
+  if (app->keys_used)
+    return MPX_KEYS_LATIN;
+  int next = app->keys == app->keys_offered ? MPX_KEYS_LATIN : (int)app->keys;
+  do
+    ++next;
+  while (next == (int)app->keys_offered);
+  return next < MPX_KEYS_COUNT ? (MpxKeys)next : MPX_KEYS_LATIN;
 }
 
 static void type_key(MpxApp *app) {
   size_t len = strlen(app->query);
   const unsigned key = app->key_index;
-  if (key == KEY_CLEAR) {
+  char letter[5] = " ";
+  if (key == MPX_KEY_ALPHABET) {
+    app->keys = next_alphabet(app);
+    app->keys_chosen = true;
+    app->keys_used = false;
+    return;
+  }
+  if (key == MPX_KEY_CLEAR) {
     app->query[0] = '\0';
-  } else if (key == KEY_DELETE) {
-    if (len > 0u)
-      app->query[len - 1u] = '\0';
-  } else if (len + 1u < sizeof(app->query)) {
-    if (key == KEY_SPACE && (len == 0u || app->query[len - 1u] == ' '))
+  } else if (key == MPX_KEY_DELETE) {
+    /* All the bytes of the last letter. */
+    while (len > 0u && ((uint8_t)app->query[--len] & 0xC0u) == 0x80u) {
+    }
+    app->query[len] = '\0';
+  } else {
+    if (key == MPX_KEY_SPACE) {
+      if (len == 0u || app->query[len - 1u] == ' ')
+        return;
+    } else if (key >= letters_of(app->keys, key, letter)) {
       return;
-    app->query[len] = key == KEY_SPACE ? ' ' : key_char(key);
-    app->query[len + 1u] = '\0';
+    } else if (app->keys != MPX_KEYS_LATIN) {
+      app->keys_offered = app->keys;
+      app->keys_used = true;
+    }
+    /* A letter that does not fit is not begun. */
+    if (len + strlen(letter) >= sizeof(app->query))
+      return;
+    strcpy(app->query + len, letter);
   }
   app->search_due_ms = app->now_ms + TYPING_PAUSE_MS;
   if (app->query[0] == '\0') {
@@ -41,32 +142,48 @@ static void type_key(MpxApp *app) {
   }
 }
 
-/* The last row is three wide keys under columns 0-1, 2-3 and 4-5. */
+/* Under the letters are three wide keys, each below a third of the columns. The
+ * key for the alphabet is above them all, where only Up leads. */
 static void move_key(MpxApp *app, uint32_t pressed) {
-  int key = app->key_index;
-  const bool wide = key >= KEY_LETTERS;
-  int row = wide ? 6 : key / KEY_COLUMNS;
-  int col = wide ? (key - KEY_LETTERS) * 2 : key % KEY_COLUMNS;
+  char letter[5];
+  const int columns = alphabets[app->keys].columns;
+  const int count = (int)letters_of(app->keys, 0u, letter);
+  const int key = app->key_index;
+  const bool above = key == MPX_KEY_ALPHABET;
+  const bool wide = !above && key >= MPX_KEY_SPACE;
+  int row = above ? -1 : wide ? KEY_ROWS : key / columns;
+  int col = above ? columns - 1 : wide ? key - MPX_KEY_SPACE : key % columns;
   if ((pressed & MPX_BTN_LEFT) != 0u) {
-    if (col == 0) {
+    if (col == 0 || above) {
       mpx_nav_open_menu(app);
       return;
     }
-    col -= wide ? 2 : 1;
+    --col;
   } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
-    if (col + (wide ? 2 : 1) >= KEY_COLUMNS) {
+    if (above || col + 1 >= (wide ? 3 : columns) || (!wide && key + 1 >= count)) {
       if (app->shelf_count > 0u)
         app->row = 1u;
       return;
     }
-    col += wide ? 2 : 1;
-  } else if ((pressed & MPX_BTN_UP) != 0u && row > 0) {
+    ++col;
+  } else if ((pressed & MPX_BTN_UP) != 0u) {
+    /* Holding Up stops at the letters. */
+    if (above || (row == 0 && app->repeating))
+      return;
+    if (wide)
+      col = col * columns / 3;
     --row;
-  } else if ((pressed & MPX_BTN_DOWN) != 0u && row < 6) {
+  } else if ((pressed & MPX_BTN_DOWN) != 0u && !wide) {
     ++row;
+    if (row == KEY_ROWS)
+      col = col * 3 / columns;
   }
-  app->key_index = (uint8_t)(row == 6 ? KEY_LETTERS + col / 2
-                                      : row * KEY_COLUMNS + col);
+  int to = row < 0           ? MPX_KEY_ALPHABET
+           : row == KEY_ROWS ? MPX_KEY_SPACE + col
+                             : row * columns + col;
+  if (row >= 0 && row < KEY_ROWS && to >= count)
+    to = count - 1;
+  app->key_index = (uint8_t)to;
 }
 
 void mpx_page_search_tick(MpxApp *app, uint32_t pressed) {
@@ -82,7 +199,7 @@ void mpx_page_search_tick(MpxApp *app, uint32_t pressed) {
     if (app->row > 0u)
       app->row = 0u;
     else if (app->query[0] != '\0') {
-      app->key_index = KEY_DELETE;
+      app->key_index = MPX_KEY_DELETE;
       type_key(app);
     } else {
       mpx_nav_open_menu(app);
@@ -93,7 +210,7 @@ void mpx_page_search_tick(MpxApp *app, uint32_t pressed) {
     if ((pressed & MPX_BTN_ACCEPT) != 0u)
       type_key(app);
     else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
-      app->key_index = KEY_SPACE;
+      app->key_index = MPX_KEY_SPACE;
       type_key(app);
     } else {
       move_key(app, pressed);
@@ -121,42 +238,59 @@ void mpx_page_search_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
+static void render_key(MpxUi *ui, MpxRect r, unsigned key, const char *mark) {
+  const bool on = ui->app->row == 0u && key == ui->app->key_index;
+  mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
+                                    .kind = MPX_TOUCH_KEY,
+                                    .press = MPX_BTN_ACCEPT,
+                                    .row = 0,
+                                    .col = -1,
+                                    .index = key});
+  mpx_ui_fill(ui, r,
+              on ? MPX_COLOR_ACCENT_RGBA8
+                 : mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xD0u),
+              (int16_t)(ui->radius / 2));
+  mpx_ui_icon(ui, r, mark,
+              on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8);
+}
+
 static int16_t render_keyboard(MpxUi *ui, int16_t y) {
-  const MpxApp *app = ui->app;
-  const int16_t gap = ui->sd ? 4 : 8;
+  const MpxKeys keys = ui->app->keys;
+  const int16_t gap = ui->sd ? 4 : 8, columns = (int16_t)alphabets[keys].columns;
   /* Seven rows between the field and the hints. */
   int16_t key = (int16_t)(((ui->hint_y - y - 8) / 7 - gap) & ~1);
   const int16_t most = mpx_ui_px(ui, 80);
   if (!ui->sd && key > most)
     key = most;
-  const bool here = app->row == 0u;
-  for (unsigned i = 0u; i < KEY_COUNT; ++i) {
-    const bool wide = i >= KEY_LETTERS;
-    int16_t col = (int16_t)(wide ? (i - KEY_LETTERS) * 2u : i % KEY_COLUMNS);
-    int16_t row = (int16_t)(wide ? 6u : i / KEY_COLUMNS);
-    MpxRect r = {(int16_t)(ui->x + col * (key + gap)),
-                 (int16_t)(y + row * (key + gap)),
-                 (int16_t)(wide ? 2 * key + gap : key), key};
-    mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
-                                      .kind = MPX_TOUCH_KEY,
-                                      .press = MPX_BTN_ACCEPT,
-                                      .row = 0,
-                                      .col = -1,
-                                      .index = i});
-    const bool on = here && i == app->key_index;
-    mpx_ui_fill(ui, r,
-                on ? MPX_COLOR_ACCENT_RGBA8
-                   : mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xD0u),
-                (int16_t)(ui->radius / 2));
-    char letter[2] = {wide ? ' ' : key_char(i), '\0'};
-    const char *mark = i == KEY_SPACE    ? MPX_ICON_SPACE
-                       : i == KEY_DELETE ? MPX_ICON_DELETE
-                       : i == KEY_CLEAR  ? MPX_ICON_CROSS
-                                         : letter;
-    mpx_ui_icon(ui, r, mark,
-                on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8);
+  /* Six are square. Eight are narrower, and on SD no wider together. */
+  int16_t w = key;
+  if (columns > 6)
+    w = ui->sd ? (int16_t)((6 * (key + gap) - gap * columns) / columns)
+               : (int16_t)(key * 5 / 6);
+  const int16_t all = (int16_t)(columns * (w + gap) - gap);
+  char letter[5];
+  const size_t count = letters_of(keys, 0u, letter);
+  for (size_t i = 0u; i < count; ++i) {
+    const int16_t col = (int16_t)(i % (size_t)columns);
+    const int16_t row = (int16_t)(i / (size_t)columns);
+    (void)letters_of(keys, i, letter);
+    render_key(ui,
+               (MpxRect){(int16_t)(ui->x + col * (w + gap)),
+                         (int16_t)(y + row * (key + gap)), w, key},
+               (unsigned)i, letter);
   }
-  return (int16_t)(KEY_COLUMNS * (key + gap) - gap);
+  static const char *const marks[] = {MPX_ICON_SPACE, MPX_ICON_DELETE,
+                                      MPX_ICON_CROSS};
+  for (int i = 0; i < 3; ++i) {
+    const int16_t from = (int16_t)(i * (all + gap) / 3);
+    const int16_t to = (int16_t)((i + 1) * (all + gap) / 3 - gap);
+    render_key(ui,
+               (MpxRect){(int16_t)(ui->x + from),
+                         (int16_t)(y + KEY_ROWS * (key + gap)),
+                         (int16_t)(to - from), key},
+               MPX_KEY_SPACE + (unsigned)i, marks[i]);
+  }
+  return all;
 }
 
 void mpx_page_search_render(MpxUi *ui) {
@@ -171,23 +305,37 @@ void mpx_page_search_render(MpxUi *ui) {
   const int16_t field_h = (int16_t)(mpx_ui_line(ui->font.title) + 4);
   const int16_t y = (int16_t)((ui->top + field_h + (ui->sd ? 8 : 20)) & ~1);
   const int16_t keys = render_keyboard(ui, y);
+  /* What the alphabet key leads to, at the end of the field. */
+  const char *next = alphabets[next_alphabet(app)].name;
+  const int16_t key_w =
+      (int16_t)(mpx_ui_width(ui, next, ui->font.body) + (ui->sd ? 14 : 24));
+  const int16_t key_h = (int16_t)((mpx_ui_line(ui->font.body) + 6) & ~1);
+  render_key(ui,
+             (MpxRect){(int16_t)(ui->x + keys - key_w),
+                       (int16_t)((ui->top + (field_h - key_h) / 2) & ~1), key_w,
+                       key_h},
+             MPX_KEY_ALPHABET, next);
   const bool empty = app->query[0] == '\0';
   /* Past the caret, which stands where the first letter will. */
   const int16_t hint = empty ? 10 : 0;
+  const int16_t field_w = (int16_t)(keys - key_w - (ui->sd ? 8 : 16));
+  /* A long one shows its end, where it is typed. */
+  const char *shown = app->query, *end = app->query + strlen(app->query);
+  while (mpx_ui_width(ui, shown, ui->font.title) > field_w)
+    (void)mpx_utf8_next(&shown, end);
   mpx_ui_text(ui, (MpxRect){(int16_t)(ui->x + hint), ui->top,
-                            (int16_t)(keys - hint), field_h},
-              empty ? "Search" : app->query,
+                            (int16_t)(field_w - hint), field_h},
+              empty ? "Search" : shown,
               empty ? MPX_COLOR_TEXT_TERTIARY_RGBA8
                     : MPX_COLOR_TEXT_PRIMARY_RGBA8,
               ui->font.title, MPX_ALIGN_LEFT);
   /* A caret after what was typed. */
-  int16_t caret = empty ? 0 : mpx_ui_width(ui, app->query, ui->font.title);
-  if (caret < keys)
-    mpx_ui_fill(ui,
-                (MpxRect){(int16_t)(ui->x + caret + 2),
-                          (int16_t)((ui->top + 6) & ~1), ui->sd ? 2 : 3,
-                          (int16_t)((field_h - 12) & ~1)},
-                MPX_COLOR_ACCENT_RGBA8, 1);
+  const int16_t caret = empty ? 0 : mpx_ui_width(ui, shown, ui->font.title);
+  mpx_ui_fill(ui,
+              (MpxRect){(int16_t)(ui->x + caret + 2),
+                        (int16_t)((ui->top + 6) & ~1), ui->sd ? 2 : 3,
+                        (int16_t)((field_h - 12) & ~1)},
+              MPX_COLOR_ACCENT_RGBA8, 1);
 
   const int16_t x = (int16_t)(ui->x + keys + (ui->sd ? 28 : 2 * ui->gap));
   const int16_t w = (int16_t)(ui->safe.x + ui->safe.w - x);

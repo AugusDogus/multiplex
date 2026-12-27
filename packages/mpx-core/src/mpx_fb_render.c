@@ -850,7 +850,9 @@ static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
   }
 
   int32_t cap_h = ((int32_t)face->cap_height * (int32_t)scale_q8 + 128) >> 8;
-  int32_t baseline_y = rc.y0 + ((rc.y1 - rc.y0) + cap_h) / 2;
+  int32_t baseline_y =
+      rc.y0 + ((rc.y1 - rc.y0) + cap_h) / 2 +
+      scale_coord(cmd->data.glyph_run.drop, vh, (int32_t)t->height);
 
   uint8_t fg_r = (uint8_t)((cmd->color >> 24) & 0xFFu);
   uint8_t fg_g = (uint8_t)((cmd->color >> 16) & 0xFFu);

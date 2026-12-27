@@ -128,9 +128,11 @@ static void start_live(MpxTier tier) {
   mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Sam");
   mpx_copy_text(app.server_name, sizeof(app.server_name), "Attic");
   app.libraries[0] =
-      (MpxLibrary){"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, false, MPX_CJK_FORM_JAPAN};
+      (MpxLibrary){"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, false, MPX_CJK_FORM_JAPAN,
+       MPX_KEYS_LATIN};
   app.libraries[1] =
-      (MpxLibrary){"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, false, MPX_CJK_FORM_JAPAN};
+      (MpxLibrary){"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, false, MPX_CJK_FORM_JAPAN,
+       MPX_KEYS_LATIN};
   app.library_count = 2u;
 }
 
@@ -513,10 +515,169 @@ static void test_search(void) {
   }
   EXPECT(strlen(app.query) == MPX_APP_QUERY_MAX - 1u, "the field is bounded");
   render("full search field");
-  app.key_index = 38u; /* Clear */
+  app.key_index = MPX_KEY_CLEAR;
   press(MPX_BTN_ACCEPT);
   press(MPX_BTN_BACK);
   EXPECT(app.query[0] == '\0' && app.menu_open, "then back opens the menu");
+}
+
+static const MpxTouchTarget *target(MpxTouchKind kind, uint32_t index);
+static void tap_middle(MpxRect r);
+
+/* To a key by arrows, as a thumb goes: up or down first, then along. */
+static void steer(uint32_t key) {
+  for (int i = 0; i < 30 && app.key_index != key; ++i) {
+    render("a keyboard");
+    const MpxRect at = target(MPX_TOUCH_KEY, app.key_index)->rect,
+                  to = target(MPX_TOUCH_KEY, key)->rect;
+    press(to.y + to.h <= at.y   ? MPX_BTN_UP
+          : to.y >= at.y + at.h ? MPX_BTN_DOWN
+          : to.x < at.x         ? MPX_BTN_LEFT
+                                : MPX_BTN_RIGHT);
+  }
+  EXPECT(app.key_index == key && !app.menu_open, "key %u is reached, not %u",
+         (unsigned)key, app.key_index);
+}
+
+/* From the menu, as someone would. */
+static void open_search(void) {
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+  press(MPX_BTN_LEFT);
+  for (int i = 0; i < 20 && app.screen == MPX_SCREEN_HOME; ++i) {
+    render("the menu");
+    const MpxTouchTarget *row = target(MPX_TOUCH_MENU, 1u);
+    tap_middle(row->rect);
+  }
+  EXPECT(app.screen == MPX_SCREEN_SEARCH, "the menu opens Search");
+}
+
+static void use_titles(const char *const *names, uint32_t count) {
+  MpxCatalogItem items[8];
+  for (uint32_t i = 0u; i < count; ++i)
+    items[i] = title(MPX_ITEM_MOVIE, "1", names[i]);
+  fill(&app.home[0], "Row", "/r", items, count);
+  app.home_count = 1u;
+}
+
+static void test_alphabets(void) {
+  static const struct {
+    const char *all, *name;
+  } typed[MPX_KEYS_COUNT] = {
+      {"abcdefghijklmnopqrstuvwxyz0123456789", "ABC"},
+      {"абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґў0123456789", "АБВ"},
+      {"αβγδεζηθικλμνξοπρσςτυφχψω0123456789", "αβγ"},
+      {"აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ0123456789", "აბგ"},
+      {"աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ0123456789", "ԱԲԳ"}};
+  static const char *const english[] = {"Tideline", "Amélie", "千と千尋の神隠し"};
+  for (size_t t = 0u; t < TIERS; ++t) {
+    /* An English library starts in Latin, and nothing there is new: the key for
+     * alphabets is only above the top row, and holding Up does not lead to it. */
+    start_live(tiers[t]);
+    use_titles(english, 3u);
+    open_search();
+    EXPECT(app.keys == MPX_KEYS_LATIN && app.key_index == 0u, "Latin first");
+    steer(18u);
+    const MpxInputState held = {.buttons_held = MPX_BTN_UP};
+    press(MPX_BTN_UP);
+    for (int i = 0; i < 40; ++i)
+      EXPECT(mpx_app_tick(&app, &held, app.now_ms + 50u) == MPX_OK, "held");
+    EXPECT(app.key_index == 0u, "holding Up stops at a, not %u", app.key_index);
+    press(MPX_BTN_DOWN);
+
+    /* Round all of them, reaching each key by arrows and typing with it. */
+    for (int k = MPX_KEYS_LATIN; k < MPX_KEYS_COUNT; ++k) {
+      EXPECT((int)app.keys == k, "alphabet %d follows, not %d", k,
+             (int)app.keys);
+      char joined[128] = "";
+      const char *p = typed[k].all, *end = p + strlen(p);
+      for (uint32_t key = 0u; p < end; ++key) {
+        const char *from = p;
+        (void)mpx_utf8_next(&p, end);
+        steer(key);
+        const size_t before = strlen(app.query);
+        press(MPX_BTN_ACCEPT);
+        EXPECT(strlen(app.query) == before + (size_t)(p - from) &&
+                   !memcmp(app.query + before, from, (size_t)(p - from)),
+               "key %u of %s types its letter", (unsigned)key, typed[k].name);
+        strcat(joined, app.query + before);
+        /* All of it goes, and nothing before it. */
+        press(MPX_BTN_BACK);
+        EXPECT(strlen(app.query) == before, "and Back takes it away whole");
+      }
+      EXPECT(!strcmp(joined, typed[k].all), "%s has every letter",
+             typed[k].name);
+      steer(MPX_KEY_CLEAR);
+      steer(MPX_KEY_ALPHABET);
+      render("the alphabet key");
+      EXPECT(find_text(typed[k == 0 ? 1 : 0].name) != NULL,
+             "one that was typed in leads back to Latin");
+      if (k + 1 < MPX_KEYS_COUNT) {
+        /* Past those already seen, without typing. */
+        for (int i = 0; i < 12 && (int)app.keys != k + 1; ++i)
+          press(MPX_BTN_ACCEPT);
+      }
+    }
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.keys == MPX_KEYS_LATIN, "back to Latin");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.keys == MPX_KEYS_ARMENIAN, "and to the last one used");
+
+    /* It stays, and a finger does the same. */
+    open_search();
+    EXPECT(app.keys == MPX_KEYS_ARMENIAN, "the choice is remembered");
+    while (app.keys != MPX_KEYS_CYRILLIC) {
+      render("tapping through");
+      tap_middle(target(MPX_TOUCH_KEY, MPX_KEY_ALPHABET)->rect);
+    }
+    render("Cyrillic to tap");
+    const MpxDrawCmd *key = find_text("ж");
+    EXPECT(key != NULL, "a key to tap");
+    if (key != NULL)
+      tap_middle(key->rect);
+    EXPECT(!strcmp(app.query, "ж"), "a tap types: '%s'", app.query);
+    render("Delete to tap");
+    tap_middle(target(MPX_TOUCH_KEY, MPX_KEY_DELETE)->rect);
+    EXPECT(app.query[0] == '\0', "and deletes the letter");
+
+    /* A full field takes no part of a letter, and is still drawn. */
+    static const struct {
+      MpxKeys keys;
+      size_t bytes;
+    } fits[] = {{MPX_KEYS_CYRILLIC, 94u}, {MPX_KEYS_GEORGIAN, 93u}};
+    for (size_t f = 0u; f < 2u; ++f) {
+      app.keys = fits[f].keys;
+      app.query[0] = '\0';
+      app.key_index = 24u;
+      for (int i = 0; i < MPX_APP_QUERY_MAX; ++i)
+        press(MPX_BTN_ACCEPT);
+      EXPECT(strlen(app.query) == fits[f].bytes, "%zu bytes are whole letters",
+             strlen(app.query));
+      render("a full field");
+      press(MPX_BTN_BACK);
+      EXPECT(strlen(app.query) == fits[f].bytes - 2u - f, "one letter less");
+    }
+  }
+
+  /* What the server keeps decides where it starts, and what comes next. */
+  static const char *const russian[] = {"Сталкер", "Брат 2", "Alien"};
+  static const char *const some[] = {"Alien", "2001", "Brazil", "Ο Θίασος"};
+  start_live(MPX_TIER_2);
+  app.library_count = 0u;
+  use_titles(russian, 3u);
+  open_search();
+  EXPECT(app.keys == MPX_KEYS_CYRILLIC, "mostly Russian titles");
+  render("Russian first");
+  EXPECT(find_text("ABC") != NULL, "with Latin one press away");
+  start_live(MPX_TIER_2);
+  use_titles(some, 4u);
+  open_search();
+  EXPECT(app.keys == MPX_KEYS_LATIN && app.keys_offered == MPX_KEYS_GREEK,
+         "a few Greek ones are offered next");
+  start_live(MPX_TIER_2);
+  for (size_t i = 0u; i < app.library_count; ++i)
+    app.libraries[i].keys = MPX_KEYS_GEORGIAN;
+  open_search();
+  EXPECT(app.keys == MPX_KEYS_GEORGIAN, "the libraries' language counts");
 }
 
 static void test_guide(void) {
@@ -1389,8 +1550,9 @@ static void test_tall_lines(void) {
         if (strstr(run_text(cmd), "gjpqy") == NULL)
           continue;
         if (above != NULL)
-          apart[i] = cmd->rect.y + cmd->rect.h / 2 - above->rect.y -
-                     above->rect.h / 2;
+          apart[i] = cmd->rect.y + cmd->rect.h / 2 +
+                     cmd->data.glyph_run.drop - above->rect.y -
+                     above->rect.h / 2 - above->data.glyph_run.drop;
         above = cmd;
       }
     }
@@ -1664,7 +1826,8 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
       !strcmp(path, "/library/sections"))
     json = "{\"MediaContainer\":{\"Directory\":["
            "{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Movies\"},"
-           "{\"key\":\"2\",\"type\":\"show\",\"title\":\"TV Shows\"},"
+           "{\"key\":\"2\",\"type\":\"show\",\"title\":\"TV Shows\","
+           "\"language\":\"uk-UA\"},"
            "{\"key\":\"3\",\"type\":\"artist\",\"title\":\"Music\"}]}}";
   else if (!strncmp(path, "/library/sections/1/all", 23)) {
     size_t len = (size_t)snprintf(
@@ -2109,6 +2272,26 @@ static void test_loader_search(void) {
   settle(&server);
   render("search again");
   EXPECT(says("Alpha"), "it is asked again when the server is back");
+
+  EXPECT(app.libraries[0].keys == MPX_KEYS_LATIN &&
+             app.libraries[1].keys == MPX_KEYS_CYRILLIC,
+         "a library's language says its alphabet");
+
+  /* Every byte of a letter is encoded, however long the text. */
+  strcpy(app.query, "ст");
+  app.shelves_load = MPX_LOAD_WANTED;
+  settle(&server);
+  EXPECT(strstr(server.last, "/hubs/search?query=%D1%81%D1%82&limit=10&") != NULL,
+         "Cyrillic is encoded: %s", server.last);
+  app.query[0] = '\0';
+  for (int i = 0; i < 31; ++i)
+    strcat(app.query, "ჰ");
+  app.shelves_load = MPX_LOAD_WANTED;
+  settle(&server);
+  EXPECT(strstr(server.last, "%E1%83%B0&limit=10&excludeElements=") != NULL &&
+             strstr(server.last, "excludeFields=tagline,file") != NULL &&
+             app.shelves_load == MPX_LOAD_READY,
+         "so is a full field, with all that follows it");
 }
 
 /* Plex switched, but the profile's server could not be asked for. */
@@ -2361,6 +2544,7 @@ int main(void) {
   test_tabs_say_there_are_more();
   test_rail_stands_clear();
   test_search();
+  test_alphabets();
   test_guide();
   test_guide_now_line();
   test_titles_of_other_languages();

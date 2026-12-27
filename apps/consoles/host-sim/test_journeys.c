@@ -622,7 +622,7 @@ static void journey_back(void) {
   there_and_back("a search result");
 }
 
-static char g_typed[8];
+static char g_typed[32];
 static bool typed(void) { return !strcmp(app()->query, g_typed); }
 static bool results(void) {
   return app()->shelf_count > 0u && app()->shelves_load == MPX_LOAD_READY &&
@@ -650,6 +650,95 @@ static void journey_search(void) {
   CHECK(typed(), "for what was typed");
   prompt(MPX_BTN_RIGHT, on_results, "Right leads to the results");
   prompt(MPX_BTN_ACCEPT, on_detail, "a result opens");
+  no_freeze("while searching");
+}
+
+static const char *g_letter;
+static bool letter_on(void) { return says(g_letter); }
+static bool in_cyrillic(void) {
+  return app()->keys == MPX_KEYS_CYRILLIC && says("ж");
+}
+static bool in_latin(void) {
+  return app()->keys == MPX_KEYS_LATIN && says("w");
+}
+
+/* The key that a letter is drawn on. */
+static uint32_t key_of(const char *letter) {
+  const MpxRect r = text_at(letter);
+  for (size_t i = 0u; i < app()->touch.count; ++i) {
+    const MpxTouchTarget *t = &app()->touch.targets[i];
+    if (t->kind == MPX_TOUCH_KEY && r.x + r.w / 2 >= t->rect.x &&
+        r.x + r.w / 2 < t->rect.x + t->rect.w && r.y + r.h / 2 >= t->rect.y &&
+        r.y + r.h / 2 < t->rect.y + t->rect.h)
+      return t->index;
+  }
+  CHECK(false, "'%s' is on a key", letter);
+  return 0u;
+}
+
+/* Along the keyboard to a key, one arrow at a time. */
+static void steer(uint32_t key) {
+  for (int i = 0; i < 30 && app()->key_index != key; ++i) {
+    const MpxRect at = touch_at(MPX_TOUCH_KEY, app()->key_index),
+                  to = touch_at(MPX_TOUCH_KEY, key);
+    press(to.y + to.h <= at.y   ? MPX_BTN_UP
+          : to.y >= at.y + at.h ? MPX_BTN_DOWN
+          : to.x < at.x         ? MPX_BTN_LEFT
+                                : MPX_BTN_RIGHT);
+  }
+  CHECK(app()->key_index == key, "key %u is reached", (unsigned)key);
+}
+
+static void journey_letters(void) {
+  puts("Searching for a Russian title, slow server");
+  server("{\"title\":\"Сталкер\"}");
+  sign_in();
+  slow();
+  go(MPX_MENU_SEARCH, 0u);
+  CHECK(app()->keys == MPX_KEYS_LATIN, "one Russian title among many");
+  steer(MPX_KEY_ALPHABET);
+  prompt(MPX_BTN_ACCEPT, in_cyrillic, "the Cyrillic keys");
+  static const char *const letters[] = {"с", "т", "а", "л"};
+  g_typed[0] = '\0';
+  for (size_t i = 0u; i < 4u; ++i) {
+    steer(key_of(letters[i]));
+    strcat(g_typed, letters[i]);
+    prompt(MPX_BTN_ACCEPT, typed, "a letter");
+  }
+  eventually(results, "results");
+  CHECK(typed() && says("Сталкер"), "the title, for what was typed");
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  prompt(MPX_BTN_ACCEPT, on_detail, "it opens");
+  server("{\"delayMs\":0}");
+  eventually(detail_ready, "all of it");
+  CHECK(!strcmp(app()->item.title, "Сталкер"), "the same: %s",
+        app()->item.title);
+  press(MPX_BTN_BACK);
+  CHECK(app()->screen == MPX_SCREEN_SEARCH && typed() && in_cyrillic(),
+        "Back finds the search as it was");
+  slow();
+  press(MPX_BTN_BACK); /* From the results to the keys. */
+  strcpy(g_typed, "ста");
+  prompt(MPX_BTN_BACK, typed, "Back deletes one letter");
+
+  /* The same with a finger, in the alphabet of the last time. */
+  server("{\"delayMs\":0}");
+  go(MPX_MENU_HOME, 0u);
+  go(MPX_MENU_SEARCH, 0u);
+  CHECK(until(in_cyrillic) < PATIENCE_MS, "still Cyrillic");
+  g_typed[0] = '\0';
+  for (size_t i = 0u; i < 3u; ++i) {
+    g_letter = letters[i];
+    CHECK(until(letter_on) < PATIENCE_MS, "the keys");
+    strcat(g_typed, letters[i]);
+    taps(touch_at(MPX_TOUCH_KEY, key_of(letters[i])), typed, "a tapped letter");
+  }
+  taps(touch_at(MPX_TOUCH_KEY, MPX_KEY_ALPHABET), in_latin,
+       "one tap back to Latin");
+  eventually(results, "results");
+  taps(touch_at(MPX_TOUCH_TILE, 0u), on_detail, "a tap opens it");
+  CHECK(!strcmp(app()->item.title, "Сталкер"), "it is %s", app()->item.title);
   no_freeze("while searching");
 }
 
@@ -844,6 +933,7 @@ int main(int argc, char **argv) {
                   {"episodes", journey_episodes},
                   {"back", journey_back},
                   {"search", journey_search},
+                  {"letters", journey_letters},
                   {"live", journey_live},
                   {"room", journey_room},
                   {"touch", journey_touch},

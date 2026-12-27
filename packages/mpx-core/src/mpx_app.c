@@ -802,8 +802,10 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   mpx_copy_text(app->server_name, sizeof(app->server_name), "Offline Demo");
 
   static const MpxLibrary libraries[] = {
-      {"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, true, MPX_CJK_FORM_JAPAN},
-      {"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, true, MPX_CJK_FORM_JAPAN}};
+      {"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, true, MPX_CJK_FORM_JAPAN,
+       MPX_KEYS_LATIN},
+      {"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, true, MPX_CJK_FORM_JAPAN,
+       MPX_KEYS_LATIN}};
   memcpy(app->libraries, libraries, sizeof(libraries));
   app->library_count = sizeof(libraries) / sizeof(libraries[0]);
   app->has_live_tv = false;

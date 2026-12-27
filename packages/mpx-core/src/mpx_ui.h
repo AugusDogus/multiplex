@@ -197,6 +197,8 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_item_render(MpxUi *ui);
 void mpx_page_season_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_season_render(MpxUi *ui);
+/* Before the page is gone to: which alphabet its keyboard starts in. */
+void mpx_page_search_open(MpxApp *app);
 void mpx_page_search_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_search_render(MpxUi *ui);
 void mpx_page_guide_tick(MpxApp *app, uint32_t pressed);

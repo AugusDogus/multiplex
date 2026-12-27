@@ -282,6 +282,7 @@ typedef struct MpxDrawCmd {
       uint16_t text_len;
       uint8_t font_size_px;
       uint8_t align;
+      int8_t drop; /* How far below the middle of the box the text sits. */
     } glyph_run;
     struct {
       uint16_t plane_id;

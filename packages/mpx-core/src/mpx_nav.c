@@ -732,7 +732,7 @@ void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed) {
       break;
     case MPX_MENU_SEARCH:
       app->query[0] = '\0';
-      app->key_index = 0u;
+      mpx_page_search_open(app);
       mpx_nav_go(app, MPX_SCREEN_SEARCH);
       break;
     case MPX_MENU_HOME:

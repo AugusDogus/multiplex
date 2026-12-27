@@ -476,31 +476,34 @@ static size_t spell_text(const char *text, MpxCjkForm form, char *out,
   return n;
 }
 
-/* Gives letters that reach out of their line the room for it, evenly on both
- * sides, so the text stays where it was. Only at the edge of the safe area does
- * it move, by as much as is missing there. */
-static void make_room(const MpxLayoutMetrics *layout, const char *text,
-                      size_t len, uint8_t font_size_px, MpxRect *r) {
+/* Gives letters that reach out of their line the room for it, above and below,
+ * and returns how far the text then sits below the middle, so that it stays level
+ * with others. Only where the safe area ends does it move. */
+static int8_t make_room(const MpxLayoutMetrics *layout, const char *text,
+                        size_t len, uint8_t font_size_px, MpxRect *r) {
   int32_t over, under;
   if (len == 0u || (uint8_t)text[0] == 0xEEu)
-    return; /* An icon, centered on its box. */
+    return 0; /* An icon, centered on its box. */
   mpx_font_outgrows(text, len, font_size_px, layout->tier == MPX_TIER_4 ? 1u : 0u,
                     r->h, &over, &under);
-  int32_t more = over > under ? over : under;
-  if (more <= 0)
-    return;
+  over = over > 0 ? over : 0;
+  under = under > 0 ? under : 0;
+  if (layout->even_scanlines) {
+    over = (over + 1) & ~1;
+    under = (under + 1) & ~1;
+  }
+  over += (over + under) & 1; /* The middle is on a pixel. */
   const MpxRect safe = layout->safe_rect;
-  const int32_t step = layout->even_scanlines ? 2 : 1;
-  more = (more + step - 1) / step * step;
   const int32_t above = r->y - safe.y;
   const int32_t below = safe.y + safe.h - r->y - r->h;
-  if (above + below < 2 * more)
-    return; /* Taller than the screen. */
-  const int32_t moved = more > below ? below - more
-                        : more > above ? more - above
+  if (above + below < over + under)
+    return 0; /* Taller than the screen. */
+  const int32_t moved = under > below ? below - under
+                        : over > above ? over - above
                                        : 0;
-  r->y = (int16_t)(r->y + moved - more);
-  r->h = (int16_t)(r->h + 2 * more);
+  r->y = (int16_t)(r->y + moved - over);
+  r->h = (int16_t)(r->h + over + under);
+  return (int8_t)((over - under) / 2);
 }
 
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
@@ -528,8 +531,8 @@ MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
   list->text_arena[list->text_used + len] = '\0';
   list->text_used += len + 1u;
 
-  make_room(&list->layout, &list->text_arena[offset], len, font_size_px,
-            &clipped);
+  const int8_t drop = make_room(&list->layout, &list->text_arena[offset], len,
+                                font_size_px, &clipped);
 
   MpxDrawCmd cmd;
   memset(&cmd, 0, sizeof(cmd));
@@ -541,6 +544,7 @@ MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
   cmd.data.glyph_run.text_len = (uint16_t)len;
   cmd.data.glyph_run.font_size_px = font_size_px;
   cmd.data.glyph_run.align = (uint8_t)align;
+  cmd.data.glyph_run.drop = drop;
   return push_cmd(list, &cmd);
 }
 
