@@ -1,4 +1,4 @@
-#if canImport(SwiftUI)
+#if os(iOS) || os(tvOS)
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
