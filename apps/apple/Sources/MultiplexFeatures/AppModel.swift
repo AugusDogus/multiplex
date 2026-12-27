@@ -448,7 +448,7 @@ public final class AppModel {
         switch item.playable {
         case .image: router.lightbox = item
         case .audio, .live: play(item)
-        case .video, nil: router.push(.item(item))
+        case .video, nil: router.push(PlexCollection(item).map { AppRoute.curated(.collection($0)) } ?? .item(item))
         }
     }
 

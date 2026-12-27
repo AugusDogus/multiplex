@@ -34,6 +34,15 @@ public struct PlexCollection: Codable, Sendable, Hashable, Identifiable {
         self.childCount = childCount
     }
 
+    /// The collection a listed item stands for, such as a search result; `nil` for anything else.
+    public init?(_ item: MediaItem) {
+        guard item.type == "collection" else { return nil }
+        self.init(
+            ratingKey: item.ratingKey, key: item.key, title: item.title, summary: item.summary,
+            thumb: item.thumb, art: item.art, childCount: item.childCount
+        )
+    }
+
     /// PMS sends `childCount` as a number or a numeric string depending on version.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

@@ -358,6 +358,24 @@ struct SearchAcrossServersTests {
         #expect(await Set(http.requests.map { $0.headers["X-Plex-Token"] }) == ["server-token", "archive-token"])
     }
 
+    @Test func collectionsAreAskedForAndOpenOnTheServerTheyAreOn() async throws {
+        let http = FakeHTTP([
+            "\(pms)/hubs/search": FakeHTTP.json(#"{"MediaContainer":{"Hub":[{"type":"photo","title":"Photos","Metadata":[{"ratingKey":"7","key":"/k","type":"photo","title":"Heist"}]},{"type":"collection","title":"Collections","size":0}]}}"#),
+            "10-0-0-3.abc.plex.direct/hubs/search": FakeHTTP.json(#"{"MediaContainer":{"Hub":[{"type":"collection","title":"Collections","size":1,"Metadata":[{"ratingKey":"901","key":"/library/collections/901/children","type":"collection","title":"Heists","thumb":"/c/901","childCount":"4"}]}]}}"#),
+        ])
+        let found = try await LibraryClient.search(context(http), [Fixtures.server, archive], query: "heist")
+        #expect(await http.requests.allSatisfy { query($0.url)["includeCollections"] == "1" })
+        #expect(found.sections.map(\.group.label) == ["Collections", "Photos"])
+        let hit = try #require(found.sections.first?.results.first)
+        #expect(hit.server == archive)
+        #expect(hit.detail == "4 items · Collection")
+        #expect(hit.item.posterPath == "/c/901")
+        #expect(hit.item.detailFacts == ["4 items"])
+        let collection = try #require(PlexCollection(hit.item))
+        #expect(collection.ratingKey == "901" && collection.title == "Heists" && collection.childCount == 4)
+        #expect(PlexCollection(try #require(found.sections.last?.results.first?.item)) == nil)
+    }
+
     @Test func oneServerDownStillShowsTheRest() async throws {
         let http = FakeHTTP(["\(pms)/hubs/search": FakeHTTP.json(Self.hubs)])
         let found = try await LibraryClient.search(context(http), [Fixtures.server, archive], query: "light")

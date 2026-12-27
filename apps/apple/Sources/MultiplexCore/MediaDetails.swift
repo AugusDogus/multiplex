@@ -62,7 +62,8 @@ extension MediaItem {
         return names.isEmpty ? nil : "Directed by \(names.joined(separator: ", "))"
     }
 
-    /// Year, runtime and rating; `2 seasons`, `5 episodes` for shows; `S1 · E1` last for episodes.
+    /// Year, runtime and rating; `2 seasons`, `5 episodes` for shows; `S1 · E1` last for episodes;
+    /// `2 items` for collections.
     public var detailFacts: [String] {
         let facts: [String?] = switch type {
         case "show":
@@ -74,6 +75,8 @@ extension MediaItem {
             ]
         case "season":
             [leafCount.flatMap { MediaFormat.count($0, "episode") }]
+        case "collection":
+            [childCount.map(MediaFormat.itemCount)]
         default:
             [year.map(String.init), runtimeLabel, contentRating, episodeCode]
         }
