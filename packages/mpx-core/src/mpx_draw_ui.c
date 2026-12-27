@@ -213,7 +213,7 @@ static size_t line_end(const MpxUi *ui, const char *text, size_t len, int16_t w,
       return whole;
     if (wide > w && letters)
       return fits; /* Korean without a space; a Latin word is ellipsized. */
-    letters = mpx_cjk_has(cp);
+    letters = mpx_cjk_wide(cp);
     fits = (size_t)(p - text);
     if (wide > w)
       return fits + strcspn(p, " \n");
@@ -226,6 +226,7 @@ int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
                          uint8_t font_px, int lines) {
   const int16_t h = mpx_ui_line(font_px);
   int16_t y = r.y;
+  int32_t before = -h; /* How far the line above goes past its own height. */
   while (text != NULL && *text != '\0' && lines-- > 0) {
     char line[MPX_TEXT_LINE_MAX];
     size_t take = strlen(text);
@@ -238,6 +239,14 @@ int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
     mpx_copy_text(line, sizeof(line), line);
     text += take;
     text += strspn(text, " \n");
+    /* A capital with two accents moves off the line above, if that has a letter
+     * that goes down to it. */
+    int32_t over, under;
+    mpx_font_outgrows(line, strlen(line), font_px, ui->sd, h, &over, &under);
+    const int32_t air = over + before + (ui->sd ? 2 : 1);
+    if (air > 0)
+      y = (int16_t)(y + (ui->sd ? (air + 1) & ~1 : air));
+    before = under;
     mpx_ui_text(ui, (MpxRect){r.x, y, r.w, h}, line, color, font_px,
                 MPX_ALIGN_LEFT);
     y = (int16_t)(y + h);
@@ -777,8 +786,15 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
   const int16_t end = (int16_t)(ui->hint_y - ui->hint_h / 2);
   if (item == NULL || at.y + line > end)
     return;
+  const char *name = mpx_ui_tile_name(shape, item);
+  int32_t over, under;
+  mpx_font_outgrows(name, strlen(name), ui->font.body, ui->sd, line, &over,
+                    &under);
+  /* Two dark lines on a CRT between the focus outline and a capital's accents. */
+  if (ui->sd && over > 2)
+    at.y = (int16_t)(at.y + 2);
   at.h = line;
-  mpx_ui_text(ui, at, mpx_ui_tile_name(shape, item),
+  mpx_ui_text(ui, at, name,
               focused ? MPX_COLOR_TEXT_PRIMARY_RGBA8
                       : MPX_COLOR_TEXT_SECONDARY_RGBA8,
               ui->font.body, align);
@@ -911,6 +927,16 @@ void mpx_ui_message(MpxUi *ui) {
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, lines);
 }
 
+/* The capital of a Greek, Cyrillic or Armenian letter, or the letter itself. */
+static uint32_t capital_of(uint32_t cp) {
+  if ((cp >= 0x3B1u && cp <= 0x3C9u && cp != 0x3C2u) ||
+      (cp >= 0x430u && cp <= 0x44Fu) || (cp >= 'a' && cp <= 'z'))
+    return cp - 0x20u;
+  if (cp >= 0x450u && cp <= 0x45Fu)
+    return cp - 0x50u;
+  return cp >= 0x561u && cp <= 0x586u ? cp - 0x30u : cp;
+}
+
 /* The first letter of a name, without its accent. Empty when there is none. */
 static void initial_of(const char *name, char out[8]) {
   uint32_t spelled[MPX_FONT_SPELLING_MAX];
@@ -918,20 +944,27 @@ static void initial_of(const char *name, char out[8]) {
   if (name == NULL || name[0] == '\0')
     return;
   const char *p = name;
-  const uint32_t cp = mpx_cjk_next(&p, name + strlen(name));
-  if (mpx_cjk_has(cp) && (size_t)(p - name) < 8u) {
-    memcpy(out, name, (size_t)(p - name));
-    out[p - name] = '\0';
+  if (mpx_font_spell(mpx_cjk_next(&p, name + strlen(name)), spelled) == 0u)
+    return;
+  const uint32_t c = capital_of(spelled[0]);
+  /* Letters and digits, not marks or the box. */
+  if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        (c >= 0xC0u && (c < 0x2000u || mpx_cjk_wide(c)))))
+    return;
+  if (c < 0x80u) {
+    out[0] = (char)c;
+    out[1] = '\0';
     return;
   }
-  if (mpx_font_spell(cp, spelled) == 0u)
-    return;
-  const uint32_t c = spelled[0];
-  if (c >= 'a' && c <= 'z')
-    out[0] = (char)(c - 'a' + 'A');
-  else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
-    out[0] = (char)c;
-  out[1] = '\0';
+  size_t n = 0u;
+  if (c < 0x800u) {
+    out[n++] = (char)(0xC0u | c >> 6);
+  } else {
+    out[n++] = (char)(0xE0u | c >> 12);
+    out[n++] = (char)(0x80u | (c >> 6 & 0x3Fu));
+  }
+  out[n++] = (char)(0x80u | (c & 0x3Fu));
+  out[n] = '\0';
 }
 
 void mpx_ui_avatar(MpxUi *ui, MpxRect r, const char *name) {

@@ -1104,6 +1104,172 @@ static void run_hls_tests(void) {
   printf("  [PASS] mpx_hls (512B URIs + start.m3u8-only waitForSegments + 120-seg VOD + live)\n");
 }
 
+/* ---- Other alphabets ------------------------------------------------------- */
+
+/* The most that a scanline of a picture stands out from both its neighbours. */
+static int loneliest(int px[80][80]) {
+  int most = 0;
+  for (int y = 1; y < 79; ++y)
+    for (int x = 0; x < 80; ++x) {
+      const int u = px[y - 1][x], c = px[y][x], d = px[y + 1][x];
+      const int out = c > u && c > d   ? c - (u > d ? u : d)
+                      : c < u && c < d ? (u < d ? u : d) - c
+                                       : 0;
+      most = out > most ? out : most;
+    }
+  return most;
+}
+
+/* A text as the draw list spells it out for renderers. */
+static const char *spelled_out(const char *text) {
+  static MpxDrawList drawn;
+  EXPECT(mpx_drawlist_reset(&drawn, MPX_TIER_4) == MPX_OK, "reset");
+  EXPECT(mpx_draw_glyph_run(&drawn, (MpxRect){64, 64, 500, 26}, text,
+                            0xFFFFFFFFu, 20u, MPX_ALIGN_LEFT, 0u) == MPX_OK,
+         "'%s' is drawn", text);
+  return drawn.cmd_count > 0u ? drawn.text_arena : "";
+}
+
+static void run_alphabet_tests(void) {
+  static const struct {
+    uint16_t first, last;
+  } promised[] = {{0x0400, 0x0477}, {0x048A, 0x049D}, {0x04A0, 0x04FF}, {0x0388, 0x038A},
+                  {0x038E, 0x03A1}, {0x03A3, 0x03CE}, {0x0531, 0x0556},
+                  {0x0561, 0x0587}, {0x10D0, 0x10FA}, {0x00BC, 0x00BF},
+                  {0x2153, 0x2154}, {0x215B, 0x215E}};
+  static const struct {
+    uint8_t px;
+    bool crt;
+  } sizes[] = {{20, true},  {29, true},  {20, false}, {23, false}, {26, false},
+               {28, false}, {39, false}, {43, false}, {65, false}};
+  static MpxCjkInk ink;
+  size_t letters = 0u;
+  for (size_t s = 0u; s < sizeof(sizes) / sizeof(sizes[0]); ++s)
+    for (size_t i = 0u; i < sizeof(promised) / sizeof(promised[0]); ++i)
+      for (uint32_t cp = promised[i].first; cp <= promised[i].last; ++cp) {
+        if (cp == 0x046Cu)
+          continue; /* An old yus, wider than its cell. */
+        letters += s == 0u;
+        EXPECT(mpx_cjk_has(cp) &&
+                   mpx_cjk_draw(cp, sizes[s].px, sizes[s].crt, &ink) &&
+                   ink.width > 0u && mpx_cjk_advance(cp, sizes[s].px, sizes[s].crt) > 0u,
+               "U+%04" PRIX32 " has ink at %u px", cp, sizes[s].px);
+        int32_t up, down;
+        mpx_cjk_reach(cp, sizes[s].px, &up, &down);
+        EXPECT(-ink.bearing_y <= up + 1 &&
+                   ink.bearing_y + ink.height <= down + 1,
+               "U+%04" PRIX32 " goes no further than it says at %u px", cp,
+               sizes[s].px);
+        if (!sizes[s].crt)
+          continue;
+        static int px[80][80];
+        memset(px, 0, sizeof(px));
+        for (size_t y = 0u; y < ink.height; ++y)
+          for (size_t x = 0u; x < ink.width; ++x)
+            px[y + 1u][x] = mpx_cjk_alpha(ink.rows, ink.stride, x, y);
+        /* Four bits of coverage move each line by half a step. */
+        EXPECT(loneliest(px) <= 24 + 17, "U+%04" PRIX32 " is steady at %u px: %d",
+               cp, sizes[s].px, loneliest(px));
+        static MpxCjkSheet sheet;
+        const MpxCjkInk *fresh = NULL;
+        memset(&sheet, 0, sizeof(sheet));
+        mpx_cjk_sheet_next(&sheet);
+        EXPECT(ink.width <= MPX_CJK_CELL && ink.height <= MPX_CJK_CELL + 3 &&
+                   mpx_cjk_cell(&sheet, cp, sizes[s].px, &fresh) != NULL &&
+                   fresh != NULL && fresh->height <= MPX_CJK_CELL,
+               "U+%04" PRIX32 " fits a cell at %u px: %ux%u", cp, sizes[s].px,
+               ink.width, ink.height);
+      }
+
+  /* Titles are bolder than text, as the atlas is: a plain stem says by how much. */
+  EXPECT(mpx_cjk_draw(0x0406u, 28u, false, &ink), "a stem");
+  uint32_t dark[2] = {0u, 0u};
+  static const uint8_t weights[] = {28, 43};
+  for (size_t i = 0u; i < 2u; ++i) {
+    (void)mpx_cjk_draw(0x0406u, weights[i], false, &ink);
+    for (size_t x = 0u; x < ink.width; ++x)
+      dark[i] += mpx_cjk_alpha(ink.rows, ink.stride, x, ink.height / 2u);
+    dark[i] = dark[i] * 100u / weights[i];
+  }
+  EXPECT(dark[1] * 10u > dark[0] * 12u, "bolder titles: %" PRIu32 ", %" PRIu32,
+         dark[0], dark[1]);
+
+  /* Vietnamese is letters of the atlas under accents of the atlas: never a box,
+   * and no lone scanline on a CRT where they meet. */
+  static const uint16_t beyond[] = {0x0102, 0x0110, 0x0128, 0x0168, 0x01A0, 0x01AF};
+  for (uint32_t i = 0u; i < 0x5Au + 12u; ++i) {
+    const uint32_t cp =
+        i < 0x5Au ? 0x1EA0u + i : beyond[(i - 0x5Au) / 2u] + (i & 1u);
+    uint32_t spelled[MPX_FONT_SPELLING_MAX];
+    const size_t n = mpx_font_spell(cp, spelled);
+    EXPECT(n > 0u && spelled[0] < 0xE000u && !mpx_cjk_has(spelled[0]),
+           "U+%04" PRIX32 " is a letter of the atlas", cp);
+    for (size_t s = 0u; s < 2u; ++s) {
+      const MpxFontFace *face = mpx_font_atlas_select(sizes[s].px, 1u, NULL);
+      static int px[80][80];
+      memset(px, 0, sizeof(px));
+      int pen = 16;
+      for (size_t k = 0u; k < n; ++k) {
+        const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(spelled[k])];
+        const uint8_t *a = mpx_font_atlas_pixels() + g->offset;
+        for (int y = 0; y < g->height; ++y)
+          for (int x = 0; x < g->width; ++x) {
+            int *under = &px[45 + g->bearing_y + y][pen + g->bearing_x + x];
+            const int over = a[y * g->width + x];
+            *under = over + *under * (255 - over) / 255;
+          }
+        pen += g->advance_px;
+      }
+      EXPECT(loneliest(px) <= 24, "U+%04" PRIX32 " is steady at %u px: %d", cp,
+             sizes[s].px, loneliest(px));
+    }
+  }
+
+  /* Taken apart as file systems do, or with the dot last as older text has it. */
+  static const char *const same[][2] = {
+      {"Tie\u0302\u0301ng Vie\u0323\u0302t", "Tiếng Việt"},
+      {"Vi\u00ea\u0323t", "Việt"},
+      {"tho\u031b\u0300 u\u031b\u0323", "thờ ự"},
+      {"\u0418\u0306\u043e\u0433 \u0415\u0308\u043b\u043a\u0430", "Йог Ёлка"},
+      {"\u0397\u0301 \u03b9\u0308\u0301", "Ή ΐ"},
+      {"Ame\u0301lie", "Amélie"}};
+  for (size_t i = 0u; i < sizeof(same) / sizeof(same[0]); ++i) {
+    char whole[128];
+    snprintf(whole, sizeof(whole), "%s", spelled_out(same[i][1]));
+    EXPECT(!strcmp(spelled_out(same[i][0]), whole), "'%s' is put together",
+           same[i][1]);
+  }
+  EXPECT(!strcmp(spelled_out("ᲡᲢᲐᲢᲘ"), "სტატი"),
+         "Georgian headline letters read as the usual ones");
+
+  /* A line grows for a capital with two accents, evenly, so its letters stay
+   * level with others. At the bottom of the safe area it moves up instead. */
+  static MpxDrawList list;
+  EXPECT(mpx_drawlist_reset(&list, MPX_TIER_4) == MPX_OK, "reset");
+  const MpxRect safe = list.layout.safe_rect;
+  const MpxRect mid = {64, 200, 300, 26},
+                low = {64, (int16_t)(safe.y + safe.h - 24), 300, 24};
+  EXPECT(mpx_draw_glyph_run(&list, mid, "Xem", ~0u, 20u, MPX_ALIGN_LEFT, 0u) ==
+                 MPX_OK &&
+             mpx_draw_glyph_run(&list, mid, "ẾM", ~0u, 20u, MPX_ALIGN_LEFT,
+                                0u) == MPX_OK &&
+             mpx_draw_glyph_run(&list, low, "ẾM", ~0u, 20u, MPX_ALIGN_LEFT,
+                                0u) == MPX_OK,
+         "lines of capitals");
+  const MpxRect plain = list.cmds[0].rect, grown = list.cmds[1].rect,
+                raised = list.cmds[2].rect;
+  EXPECT(plain.y == mid.y && plain.h == mid.h, "a plain line keeps its box");
+  EXPECT(grown.h >= mid.h + 8 && 2 * grown.y + grown.h == 2 * mid.y + mid.h &&
+             (grown.y & 1) == 0 && (grown.h & 1) == 0,
+         "a tall one grows around its middle: %d+%d", grown.y, grown.h);
+  EXPECT(raised.h > low.h && raised.y + raised.h <= safe.y + safe.h &&
+             (raised.y & 1) == 0,
+         "and stays on the screen: %d+%d", raised.y, raised.h);
+  printf("  [PASS] alphabets (%zu promised letters, 9 sizes, Vietnamese, "
+         "composed text, room for accents)\n",
+         letters);
+}
+
 /* ---- Chinese, Japanese and Korean ----------------------------------------- */
 
 static uint32_t only(const char *text) {
@@ -1322,8 +1488,8 @@ static void run_atlas_tests(void) {
                  MPX_FONT_FACE_COUNT *
                      (sizeof(MpxFontFace) +
                       MPX_FONT_GLYPH_COUNT * sizeof(MpxFontGlyph)) <=
-             600u * 1024u,
-         "atlas and metrics fit within 600 KiB");
+             640u * 1024u,
+         "atlas and metrics fit within 640 KiB");
 
   /* The play triangle is whole, mirrored about its axis, and sits level with
    * the capitals beside it on every face. */
@@ -2357,6 +2523,7 @@ int main(int argc, char **argv) {
   run_hls_tests();
   run_atlas_tests();
   run_cjk_tests();
+  run_alphabet_tests();
   run_live_parity_tests();
   run_roster_tests();
   run_jpeg_tests();

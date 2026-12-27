@@ -1302,8 +1302,8 @@ static void test_titles_of_other_languages(void) {
       /* The letter, and then its accent. */
       {"Am\xC3\xA9lie", "Ame\xEE\x84"},
       {"\xC5\x81\xC3\xB8", "\xC5\x81\xC3\xB8"},
-      {"\xD0\xA9\xD0\xB8\xD1\x82", "Shchit"},
-      {"\xCE\x96\xCE\xBF\xCF\x81\xCE\xBC\xCF\x80\xCE\xAC\xCF\x82", "Zormpas"},
+      {"Щит", "Щит"},
+      {"Ζορμπάς", "Ζορμπάς"},
       {"\xF0\x9F\x8E\x84 Christmas", "Christmas"}};
   for (size_t t = 0u; t < TIERS; ++t)
     for (size_t n = 0u; n < sizeof(names) / sizeof(names[0]); ++n) {
@@ -1346,6 +1346,58 @@ static size_t lines_of(const char *start, char out[8][256]) {
     snprintf(out[n++], 256u, "%s", text);
   }
   return n;
+}
+
+/* A person without a photo shows their initial, in whatever alphabet. */
+static void test_initials(void) {
+  static const char *const people[][2] = {
+      {"щедрин", "Щ"}, {"ђорђе", "Ђ"},   {"θόδωρος", "Θ"}, {"արամ", "Ա"},
+      {"ვახტანგ", "ვ"}, {"Đặng", "Đ"},   {"Ưng", "Ư"},     {"émile", "E"},
+      {"Øystein", "Ø"}, {"髙橋", "髙"}};
+  for (size_t i = 0u; i < sizeof(people) / sizeof(people[0]); ++i) {
+    start_live(MPX_TIER_2);
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", people[i][0]);
+    item.poster[0] = item.thumb[0] = item.art[0] = '\0';
+    fill(&app.home[0], "Row", "/r", &item, 1u);
+    app.home[0].list.shape = MPX_SHAPE_AVATAR;
+    app.home_count = 1u;
+    render("a person without a photo");
+    EXPECT(find_text(people[i][1]) != NULL, "%s is %s", people[i][0],
+           people[i][1]);
+  }
+}
+
+/* Two accents on a capital do not run into a letter of the line above. */
+static void test_tall_lines(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    int apart[2] = {0, 0};
+    for (size_t i = 0u; i < 2u; ++i) {
+      start_live(tiers[t]);
+      app.panel_item = title(MPX_ITEM_MOVIE, "1", "Tideline");
+      app.panel_item.summary[0] = '\0';
+      for (size_t word = 0u; word < 24u; ++word)
+        strcat(app.panel_item.summary, i == 0u ? "gjpqy Xem " : "gjpqy ẤẾ ");
+      const MpxCatalogItem behind = title(MPX_ITEM_MOVIE, "1", "Tideline");
+      fill(&app.home[0], "Row", "/r", &behind, 1u);
+      app.home_count = 1u;
+      app.panel_depth = 1u;
+      app.panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_SUMMARY};
+      render("a summary of two lines");
+      const MpxDrawCmd *above = NULL;
+      for (size_t c = 0u; c < list.cmd_count && apart[i] == 0; ++c) {
+        const MpxDrawCmd *cmd = &list.cmds[c];
+        if (strstr(run_text(cmd), "gjpqy") == NULL)
+          continue;
+        if (above != NULL)
+          apart[i] = cmd->rect.y + cmd->rect.h / 2 - above->rect.y -
+                     above->rect.h / 2;
+        above = cmd;
+      }
+    }
+    EXPECT(apart[1] > apart[0] && apart[1] <= apart[0] + 10,
+           "tall capitals move down a little: %d, %d, tier %u", apart[0],
+           apart[1], (unsigned)tiers[t]);
+  }
 }
 
 static void test_wrapping(void) {
@@ -2312,6 +2364,8 @@ int main(void) {
   test_guide();
   test_guide_now_line();
   test_titles_of_other_languages();
+  test_initials();
+  test_tall_lines();
   test_wrapping();
   test_cutting();
   test_artwork_that_failed();

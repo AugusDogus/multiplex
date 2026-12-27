@@ -618,6 +618,82 @@ static const Foreign mixed[] = {
     {"ＢＬＥＡＣＨ 千年血戦篇", "ﾊﾝｶｸ ｶﾀｶﾅ と、全角ＡＢＣ。"},
     {"포켓몬스터 XY&Z", "지우와 피카츄, 칼로스 리그!"}};
 
+/* Two accents on a letter, and on capitals, the tallest there are. */
+static const Foreign vietnamese[] = {
+    {"Mắt Biếc", "Chuyện tình đơn phương của Ngạn dành cho Hà Lan, cô bạn có đôi "
+                 "mắt tuyệt đẹp, bắt đầu từ ngôi làng Đo Đo thuở ấu thơ."},
+    {"ẤM ÁP Ở CUỐI ĐƯỜNG HẦM",
+     "Ẩn sau những bức tường là một kho báu, Ế ẩm và Ỗ ạch, Ẵm bồng, Ặc, Ợ, Ữ."},
+    {"Tôi thấy hoa vàng trên cỏ xanh",
+     "Tuổi thơ nghèo khó của hai anh em Thiều và Tường ở một làng quê miền Trung."},
+    {"Bố già", "Ông Sang luôn lo chuyện bao đồng của cả xóm lao động nghèo."},
+    {"Những đứa trẻ trong sương", "Di, một cô bé người Mông, lớn lên giữa núi rừng."},
+    {"Đất rừng phương Nam", "Cậu bé An đi tìm cha khắp miền Tây sông nước."},
+    {"Lật mặt 7: Một điều ước", "Năm người con, một người mẹ và một điều ước giản dị."},
+    {"Người vợ cuối cùng", "Linh gặp lại người yêu cũ ở một ngôi làng Bắc Bộ."}};
+static const Foreign russian[] = {
+    {"Сталкер", "Проводник ведёт Писателя и Профессора через Зону к комнате, где, "
+                "говорят, исполняются самые заветные желания."},
+    {"Щелкунчик и Мышиный король", "Юная Маша получает в подарок деревянную игрушку."},
+    {"Ирония судьбы, или С лёгким паром!",
+     "Женя Лукашин просыпается в чужом городе, в квартире на такой же улице."},
+    {"Москва слезам не верит", "Три подруги приезжают покорять столицу."},
+    {"Брат 2", "Данила Багров отправляется в Чикаго."},
+    {"ЁЛКИ", "Одна ночь, одиннадцать городов и ЦЕЛЫЙ ЭКИПАЖ ЮЖНЫХ ЩЕДРЫХ ЙОГОВ."},
+    {"Служебный роман", "Новосельцев решает приударить за своей начальницей."},
+    {"Иди и смотри", "Белоруссия, 1943 год. Подросток Флёра уходит к партизанам."}};
+/* Ukrainian, Belarusian, Serbian, Macedonian, Bulgarian, Kazakh, Tatar and
+ * Mongolian, which have letters of their own. */
+static const Foreign cyrillic[] = {
+    {"Тіні забутих предків", "Їхнє кохання живе серед гір, де ґрунт і є пам’ять."},
+    {"Паляванне на ліс", "Ён ідзе ў лес, і лес маўчыць. Дзе ўсе?"},
+    {"Ко то тамо пева", "Љубав, Њива, Ђак, Ћуприја и Џез, једног пролећа 1941."},
+    {"Пред дождот", "Ѓорѓи и Ќирил, ѕвезди над Македонија."},
+    {"Козият рог", "Каракачанът и дъщеря му в планината."},
+    {"Көшпенділер", "Қазақ даласының ұлы ғасыры, әңгіме мен үн, өмір һәм іңір."},
+    {"Татар җыры", "Әнинең җырлары, җиңел һәм моңлы, өйдә яңгырый."},
+    {"Монгол өв", "Өвөг дээдсийн түүх, үеийн үед."}};
+static const Foreign greek[] = {
+    {"Ο Θίασος", "Ένας θίασος περιοδεύει στην Ελλάδα από το 1939 ως το 1952, "
+                 "παίζοντας την «Γκόλφω» μέσα από πολέμους και απώλειες."},
+    {"Αλέξης Ζορμπάς", "Ένας Άγγλος συγγραφέας φτάνει στην Κρήτη."},
+    {"Ποτέ την Κυριακή", "Η Ίλια, η ψυχή του λιμανιού του Πειραιά."},
+    {"Μια αιωνιότητα και μια μέρα", "Ο ποιητής Αλέξανδρος και η τελευταία του μέρα."},
+    {"ΚΥΝΟΔΟΝΤΑΣ", "Ένα ζευγάρι κρατά τα παιδιά του μακριά από τον κόσμο."},
+    {"Το βλέμμα του Οδυσσέα", "Τρεις χαμένες μπομπίνες, ΰλη ΐ ϊ ϋ ώ."},
+    {"Ἰλιάς", "Μῆνιν ἄειδε θεὰ Πηληϊάδεω Ἀχιλῆος, ἣ μυρί’ Ἀχαιοῖς ἄλγε’ ἔθηκε."},
+    {"Στέλλα", "Μια τραγουδίστρια που δεν θέλει να παντρευτεί."}};
+static const Foreign georgian[] = {
+    {"მონანიება", "ქალაქის ქუჩებში ვარლამ არავიძის ცხედარი ისევ და ისევ ჩნდება, "
+                  "სანამ ერთი ქალი სიმართლეს არ იტყვის."},
+    {"მანდარინები", "ივო და მარგუსი მანდარინის მოსავალს აგროვებენ."},
+    {"ნატვრის ხე", "სოფელი, სიყვარული და ძველი ადათი."},
+    {"არაჩვეულებრივი გამოფენა", "მოქანდაკე აგული ერისთავი და მისი მარმარილო."},
+    {"ᲓᲘᲓᲝᲡᲢᲐᲢᲘ", "ᲛᲗᲐᲕᲠᲣᲚᲘ და მხედრული ერთად."},
+    {"ჯარისკაცის მამა", "გიორგი მახარაშვილი შვილის საძებნელად მიდის."},
+    {"ფიროსმანი", "მხატვრის ცხოვრება ძველ თბილისში."},
+    {"ცისფერი მთები", "ავტორს თავისი მოთხრობა გამომცემლობაში მოაქვს."}};
+static const Foreign armenian[] = {
+    {"Նռան գույնը", "Բանաստեղծ Սայաթ-Նովայի կյանքը՝ պատկերների, գույների և "
+                    "երաժշտության միջոցով։"},
+    {"Տղամարդիկ", "Չորս ընկեր Երևանում օգնում են հինգերորդին սիրո հարցում։"},
+    {"Մենք ենք, մեր սարերը", "Հովիվները, ոչխարները և օրենքը։"},
+    {"Հին օրերի երգը", "Պատերազմի տարիները Լենինականում։"},
+    {"ՊԵՊՈ", "Ձկնորսը և վաճառականը, 1935 թ․։"},
+    {"Կտոր մը երկինք", "Որբ տղան և իր ձին։"},
+    {"Եռանկյունի", "Դարբնոցի հինգ վարպետները։"},
+    {"Բարև, ես եմ", "Ֆիզիկոս Արտյոմի հիշողությունները։"}};
+/* What titles have besides letters. */
+static const Foreign symbols[] = {
+    {"8½", "Naked Gun 33⅓, 9½ Weeks, ⅔ of a story, ¼ mile, ¾ time and ⅛ inch."},
+    {"SPY×FAMILY", "Alien³, E=mc², 98.6°, 5′ 10″, ±1, 10 µm and ÷."},
+    {"¿Quién sabe?", "¡Átame! «Le Prénom» †2020‡, ¿sí? ¡No!"},
+    {"€uro £ife ¥en", "$9.99, €5, £3, ¥100, ₽20, ₴7, ₹50, ₩900, ₺4 and 5¢."},
+    {"© ® ™ § ¶ №", "I ♥ Huckabees, ∞, √2, ≠, ≤ and ≥."},
+    {"Əhməd harada?", "Azərbaycan, Ŋ ŋ, ẞ, Ǆ and Ɓ ɓ Ɗ ɗ Ƙ ƙ."},
+    {"Rāmāyaṇa", "Mahābhārata, Kṛṣṇa, Ḥusayn and Ṭabarī."},
+    {"Întâlnire în Țara Ștefan", "Cymru Ẁ Ẃ Ŵ, nǐ hǎo, nǚ and ș ț."}};
+
 static void put_foreign(MpxCatalogItem *item, const Foreign *f) {
   mpx_copy_text(item->title, sizeof(item->title), f->title);
   mpx_copy_text(item->summary, sizeof(item->summary), f->summary);
@@ -656,6 +732,115 @@ static void home_korean(MpxApp *app) {
 
 static void home_mixed(MpxApp *app) {
   foreign_home(app, mixed, MPX_CJK_FORM_JAPAN, "混ぜて Mixed 섞어서", "最近 Added");
+}
+
+static void home_vietnamese(MpxApp *app) {
+  foreign_home(app, vietnamese, MPX_CJK_FORM_JAPAN, "Tiếp tục xem Ộ Ặ Ỹ",
+               "Phim mới thêm gần đây");
+}
+
+/* Titles, a summary and names in capitals with two accents. */
+static void home_vietnamese_capitals(MpxApp *app) {
+  static const Foreign capitals[8] = {
+      {"ẤẦẨẪẬ ẮẰẲẴẶ ẾỀỂỄỆ", "ỐỒỔỖỘ ỚỜỞỠỢ ỨỪỬỮỰ ẢẠẺẸỈỊ ỎỌỦỤỶỴỸ gjpqy ẤẦẨẪẬ ẮẰẲẴẶ "
+                            "ẾỀỂỄỆ gjpqy ỐỒỔỖỘ gjpqy ẤẦẨẪẬ"},
+      {"ỐỒỔỖỘ ỚỜỞỠỢ", "ấầẩẫậ"}, {"ỨỪỬỮỰ", "ắằẳẵặ"}, {"ẾỀỂỄỆ", "ếềểễệ"},
+      {"ấầẩẫậ ắằẳẵặ", "ốồổỗộ"}, {"ếềểễệ ốồổỗộ", "ớờởỡợ"},
+      {"ớờởỡợ ứừửữự", "ứừửữự"}, {"ảạẻẹỉịỏọủụỷỵỹ", "đĐ ơƠ ưƯ"}};
+  foreign_home(app, capitals, MPX_CJK_FORM_JAPAN, "Tiếp tục Ớ Ữ Ộ Ặ", "ẤẨẪ ẾỂỄ");
+}
+
+static void home_russian(MpxApp *app) {
+  foreign_home(app, russian, MPX_CJK_FORM_JAPAN, "Продолжить просмотр",
+               "Недавно добавленные фильмы");
+}
+
+static void home_cyrillic(MpxApp *app) {
+  foreign_home(app, cyrillic, MPX_CJK_FORM_JAPAN, "Продовжити перегляд",
+               "Жақында қосылған");
+}
+
+static void home_greek(MpxApp *app) {
+  foreign_home(app, greek, MPX_CJK_FORM_JAPAN, "Συνέχεια παρακολούθησης",
+               "Πρόσφατα προστέθηκαν");
+}
+
+static void home_georgian(MpxApp *app) {
+  foreign_home(app, georgian, MPX_CJK_FORM_JAPAN, "ყურების გაგრძელება",
+               "ახლახან დამატებული");
+}
+
+static void home_armenian(MpxApp *app) {
+  foreign_home(app, armenian, MPX_CJK_FORM_JAPAN, "Շարունակել դիտումը",
+               "Վերջերս ավելացված");
+}
+
+static void home_symbols(MpxApp *app) {
+  foreign_home(app, symbols, MPX_CJK_FORM_JAPAN, "½ price & ⅓ off", "€5 × 2");
+}
+
+/* A Russian library, whose strip goes from one alphabet on to the other. */
+static void library_russian(MpxApp *app) {
+  static const char alphabet[] = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЭЮЯ";
+  library_grid(app);
+  for (uint32_t i = 0u; i < MPX_APP_GRID_ITEMS; ++i) {
+    MpxCatalogItem item = *movie(app, i);
+    put_foreign(&item, i % 7u == 6u ? &cyrillic[i % 8u] : &russian[i % 8u]);
+    if (i % 4u == 3u)
+      item.poster[0] = item.thumb[0] = item.art[0] = '\0';
+    mpx_list_put(&app->grid.list, app->grid.items, i, &item);
+  }
+  for (size_t i = 0u; i < 29u; ++i) {
+    memcpy(app->letters[27u + i].label, &alphabet[2u * i], 2u);
+    app->letters[27u + i].label[2] = '\0';
+    app->letters[27u + i].offset = 27u * 32u + (uint32_t)i;
+  }
+  app->letter_count = 56u;
+  app->grid.list.focus = 1u;
+  app->grid.list.scroll_from = app->grid.list.scroll_to = 0;
+  rest(app);
+}
+
+static void movie_people(MpxApp *app, const Foreign *film,
+                         const char *const cast[8][2], const char *director,
+                         const char *heading) {
+  movie_page(app);
+  put_foreign(&app->item, film);
+  mpx_copy_text(app->detail.director, sizeof(app->detail.director), director);
+  for (uint32_t i = 0u; i < 8u; ++i) {
+    mpx_copy_text(app->shelves[0].items[i].title,
+                  sizeof(app->shelves[0].items[i].title), cast[i][0]);
+    mpx_copy_text(app->shelves[0].items[i].subtitle,
+                  sizeof(app->shelves[0].items[i].subtitle), cast[i][1]);
+  }
+  strcpy(app->shelves[0].list.heading, heading);
+  rest(app);
+}
+
+static void movie_russian(MpxApp *app) {
+  static const char *const cast[8][2] = {
+      {"Александр Кайдановский", "Сталкер"}, {"Юрий Йовович", "Щукин"},
+      {"щедрин", "без заглавной"},          {"Їжакевич Іван", "Дід"},
+      {"Θόδωρος", "Ο ποιητής"},             {"Ձախորդ Փանոս", "Փանոս"},
+      {"ვახტანგ კიკაბიძე", "მიმინო"},       {"Đặng Lê Nguyên", "Ngạn"}};
+  movie_people(app, &russian[0], cast, "Режиссёр: Андрей Тарковский", "В ролях");
+}
+
+static void movie_vietnamese(MpxApp *app) {
+  static const char *const cast[8][2] = {
+      {"Trần Nghĩa", "Ngạn"},     {"Trúc Anh", "Hà Lan"},
+      {"Đỗ Khánh Vân", "Cô Thịnh"}, {"Ưng Hoàng Phúc", "Dũng"},
+      {"Ơn Thị Ế", "Bà nội"},     {"Nguyễn Thị Ánh", "Mẹ"},
+      {"ưng", "Bạn"},              {"Ẩn Sĩ", "Thầy"}};
+  movie_people(app, &vietnamese[0], cast, "Đạo diễn: Victor Vũ", "Diễn viên");
+}
+
+static void search_russian(MpxApp *app) {
+  search(app);
+  for (uint32_t i = 0u; i < 6u; ++i) {
+    put_foreign(&app->shelves[0].items[i], &russian[i]);
+    put_foreign(&app->shelves[1].items[i], &georgian[i]);
+  }
 }
 
 /* A library of every language, with the strip a Japanese one has. */
@@ -809,6 +994,18 @@ const Scene scenes[] = {
     {"home-taiwanese", home_taiwanese},
     {"home-korean", home_korean},
     {"home-mixed", home_mixed},
+    {"home-vietnamese", home_vietnamese},
+    {"home-vietnamese-capitals", home_vietnamese_capitals},
+    {"home-russian", home_russian},
+    {"home-cyrillic", home_cyrillic},
+    {"home-greek", home_greek},
+    {"home-georgian", home_georgian},
+    {"home-armenian", home_armenian},
+    {"home-symbols", home_symbols},
+    {"library-russian", library_russian},
+    {"movie-russian", movie_russian},
+    {"movie-vietnamese", movie_vietnamese},
+    {"search-russian", search_russian},
     {"library-foreign", library_foreign},
     {"movie-japanese", movie_japanese},
     {"season-japanese", season_japanese},

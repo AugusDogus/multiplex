@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Generate packages/mpx-core/src/mpx_cjk.c.bin: Chinese, Japanese and Korean
-letters as compact outlines, which mpx_cjk.c draws at whatever size is asked.
+Generate letters as compact outlines, which mpx_cjk.c draws at whatever size is
+asked: packages/mpx-core/src/mpx_cjk.c.bin for Chinese, Japanese and Korean, and
+mpx_cjk.c.letters.bin for the other alphabets that the font atlas does not have.
 
 Usage:
-  python3 packages/mpx-core/scripts/generate-cjk-outlines.py [font.ttc]
+  python3 packages/mpx-core/scripts/generate-cjk-outlines.py [cjk | letters]
 
-Reads Noto Sans CJK Medium 2.004 (SIL OFL 1.1, packages/mpx-core/fonts), from
-the given file or downloaded to the user's cache, and refuses any other file.
-Only outlines are read and only integers are written, so the same script and
-font give the same bytes everywhere. Needs fontTools.
+Downloads the fonts of FONTS (all SIL OFL 1.1, packages/mpx-core/fonts) to the
+user's cache, and refuses any other file. Only outlines are read and only
+integers are written, so the same script and fonts give the same bytes
+everywhere. Needs fontTools.
 
-What is in it:
+What is in mpx_cjk.c.bin:
   - every ideograph of U+4E00..U+9FA5, which is all of GBK and contains JIS X
     0208, GB 2312, Big5 and KS X 1001, and the later ones of JIS X 0213
   - all 11172 modern Hangul syllables
@@ -37,29 +38,67 @@ Layout, all little-endian:
            symbols in order
   blocks   u32 byte offset in bits of every 32nd glyph
   lengths  u8 length of every glyph, in units of 2 bytes
+
+What is in mpx_cjk.c.letters.bin: Greek, Cyrillic, Armenian, Georgian, the Latin
+letters and the symbols that Inter has and the atlas does not, in the three
+weights of the atlas. Layout:
+  "MPXABC01", then u32: grid, letters, runs, and the byte offsets of runs,
+  advances, reaches, codes, blocks, lengths and bits.
+  advances u8 of every glyph, in 1/128 em
+  reaches  u8 of every letter, how far it goes above the baseline in any weight,
+           and then of every letter, how far below, in 1/128 em
+  The rest is as above. Glyphs are all letters in one weight, then in the next.
 """
 
 from __future__ import annotations
 
 import hashlib
 import heapq
+import math
 import os
 import struct
 import sys
 import urllib.request
+import zipfile
 from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
 
-URL = "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTC/NotoSansCJK-Medium.ttc"
-SHA256 = "197d5e1e019faca33a4d55931c7d68b8056f3b97cb862049f5cb8de9efdfb8ce"
+# Where each font is: the download, the file in it, and the SHA-256 of the font.
+FONTS = {
+    "cjk": (
+        "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTC/NotoSansCJK-Medium.ttc",
+        None,
+        "197d5e1e019faca33a4d55931c7d68b8056f3b97cb862049f5cb8de9efdfb8ce",
+    ),
+    "inter": (
+        "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+        "InterVariable.ttf",
+        "4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf",
+    ),
+    "armenian": (
+        "https://github.com/notofonts/armenian/releases/download/NotoSansArmenian-v2.008/NotoSansArmenian-v2.008.zip",
+        "NotoSansArmenian/unhinted/slim-variable-ttf/NotoSansArmenian[wght].ttf",
+        "e979dfaed56ddb4bfd05121958b25425eb7593253d64b6b3654c77c11c5cda94",
+    ),
+    "georgian": (
+        "https://github.com/notofonts/georgian/releases/download/NotoSansGeorgian-v2.005/NotoSansGeorgian-v2.005.zip",
+        "NotoSansGeorgian/unhinted/slim-variable-ttf/NotoSansGeorgian[wght].ttf",
+        "42f4a8bf4fe0af8afd91ee3c19e81e14f1bc74ddbd9b6a59a4182f67a596adb4",
+    ),
+}
 OUT = Path(__file__).resolve().parents[1] / "src" / "mpx_cjk.c.bin"
+OUT_LETTERS = OUT.with_name("mpx_cjk.c.letters.bin")
 
-# Units per em of the stored outlines; the font has 1000. The origin moves up so
-# that nothing is negative.
-GRID = 128
-DROP = 200
+# Units per em of the stored outlines, and how far the baseline is below their
+# origin in 1/1000 em, so that nothing is above it.
+GRID, BASELINE = 128, 1080
+LETTER_GRID, LETTER_BASELINE = 256, 960
+# What mpx_cjk.c has room for around a letter, in 1/1000 em.
+LETTER_ROOM = (-105, -250, 1105, LETTER_BASELINE)
 REGIONS = {"jp": 0, "kr": 1, "cn": 2, "tw": 3}
+# The weights of the atlas: text, headings and all text on a CRT, and titles.
+WEIGHTS = {"text": (500, 24), "heading": (600, 24), "title": (700, 32)}
 
 # What a contour does next. LIKE says it has the shape of one at an earlier bit.
 START, H, V, LINE, CURVE, END, LIKE = range(7)
@@ -127,19 +166,66 @@ def characters() -> tuple[dict[int, str], *tuple[list[int], ...]]:
     return region, china, taiwan, *map(ideograph, own)
 
 
-def font_file() -> Path:
-    given = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+def in_atlas() -> set[int]:
+    """What the atlas draws itself, or stands in for."""
+    from importlib import util
+
+    spec = util.spec_from_file_location("atlas", Path(__file__).with_name("generate-font-atlas.py"))
+    sys.dont_write_bytecode = True
+    atlas = util.module_from_spec(spec)
+    spec.loader.exec_module(atlas)
+    drawn = {ord(c) for c in atlas.ACCENTED + atlas.EXTRA_LETTERS} | set(atlas.STACKED)
+    return drawn | set(atlas.SPECIAL_CODEPOINTS) | set(range(0x0218, 0x021C))
+
+
+def in_cjk() -> set[int]:
+    """What mpx_cjk.c.bin has."""
+    data = OUT.read_bytes()
+    count, at = struct.unpack_from("<I", data, 8 + 4 * 2)[0], struct.unpack_from("<I", data, 8 + 4 * 8)[0]
+    runs = struct.iter_unpack("<IHH", data[at : at + 8 * count])
+    return {c for first, n, _ in runs for c in range(first, first + n)}
+
+
+def letters() -> dict[int, str]:
+    """Codepoints outside mpx_cjk.c.bin with the font that draws them."""
+    inter = [
+        (0x00A1, 0x00BF),  # Latin-1 symbols
+        (0x00D7, 0x00D7), (0x00F7, 0x00F7),
+        (0x0180, 0x02AF),  # Latin Extended-B and phonetic letters
+        (0x0370, 0x03FF),  # Greek
+        (0x0400, 0x0482), (0x048A, 0x052F),  # Cyrillic, without its combining marks
+        (0x1E00, 0x1EFF),  # Latin Extended Additional
+        (0x1F00, 0x1FFF),  # Polytonic Greek
+        (0x2020, 0x2021), (0x2030, 0x2034), (0x203B, 0x203D), (0x2042, 0x2044), (0x2047, 0x2049),
+        (0x2070, 0x209C),  # Superscripts and subscripts
+        (0x20A0, 0x20BF),  # Currencies
+        (0x2100, 0x218B), (0x2200, 0x22FF), (0x25A0, 0x27BF),
+    ]
+    out = {c: "inter" for first, last in inter for c in range(first, last + 1)}
+    out |= {c: "armenian" for c in [*range(0x0531, 0x0590), *range(0xFB13, 0xFB18)]}
+    out |= {c: "georgian" for c in range(0x10D0, 0x1100)}
+    # A minus and the play mark are the atlas's, as are a soft hyphen and a dot.
+    drop = in_atlas() | in_cjk() | {0x00AD, 0x00B7, 0x2212, 0x25B6}
+    return {c: f for c, f in out.items() if c not in drop}
+
+
+def font_file(name: str) -> Path:
+    url, member, sha256 = FONTS[name]
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "multiplex"
-    path = given or cache / "NotoSansCJK-Medium-2.004.ttc"
-    if given is None and not path.exists():
+    path = cache / f"{sha256[:16]}-{Path(member or url).name}"
+    if not path.exists():
         cache.mkdir(parents=True, exist_ok=True)
-        print(f"Downloading {URL}")
+        print(f"Downloading {url}")
         part = path.with_suffix(".part")
-        urllib.request.urlretrieve(URL, part)
+        urllib.request.urlretrieve(url, part)
+        if member is not None:
+            with zipfile.ZipFile(part) as archive:
+                data = archive.read(member)
+            part.write_bytes(data)
         part.rename(path)
     found = hashlib.sha256(path.read_bytes()).hexdigest()
-    if found != SHA256:
-        sys.exit(f"{path} is not Noto Sans CJK Medium 2.004 (sha256 {found}). Delete it and run again.")
+    if found != sha256:
+        sys.exit(f"{path} is not the {name} font asked for (sha256 {found}). Delete it and run again.")
     return path
 
 
@@ -148,20 +234,37 @@ def font_file() -> Path:
 _fonts: dict = {}
 
 
-def open_font(path: str) -> None:
+def open_cjk(path: str) -> None:
     from fontTools.ttLib import TTCollection
 
     collection = TTCollection(path, lazy=True)
     for name, index in REGIONS.items():
         font = collection.fonts[index]
-        _fonts[name] = (font.getGlyphSet(), font.getBestCmap())
+        _fonts[name] = (font.getGlyphSet(), font.getBestCmap(), 1000, GRID, BASELINE)
 
 
-def grid(p: tuple[float, float]) -> tuple[int, int]:
+def open_letters(paths: dict[str, str]) -> None:
+    from fontTools.ttLib import TTFont
+
+    for name, path in paths.items():
+        font = TTFont(path)
+        axes = {axis.axisTag for axis in font["fvar"].axes}
+        for weight, (wght, opsz) in WEIGHTS.items():
+            at = {tag: value for tag, value in (("wght", wght), ("opsz", opsz)) if tag in axes}
+            _fonts[name, weight] = (
+                font.getGlyphSet(location=at),
+                font.getBestCmap(),
+                font["head"].unitsPerEm,
+                LETTER_GRID,
+                LETTER_BASELINE,
+            )
+
+
+def gridded(p: tuple[float, float], em: int, grid: int, baseline: int) -> tuple[int, int]:
     """Font units, y up, to grid units, y down."""
     return (
-        (round(p[0]) * GRID * 2 + 1000) // 2000,
-        ((880 + DROP - round(p[1])) * GRID * 2 + 1000) // 2000,
+        (round(p[0]) * grid * 2 + em) // (2 * em),
+        ((baseline * em // 1000 - round(p[1])) * grid * 2 + em) // (2 * em),
     )
 
 
@@ -201,11 +304,13 @@ def straighten(segments):
     return tuple(out)
 
 
-def outline(job: tuple[str, int]):
+def outline(job):
     """A glyph as contours: a start, then segments relative to where it is."""
+    from fontTools.pens.basePen import decomposeQuadraticSegment
     from fontTools.pens.recordingPen import DecomposingRecordingPen
 
-    glyphs, names = _fonts[job[0]]
+    glyphs, names, *scale = _fonts[job[0]]
+    grid = lambda p: gridded(p, *scale)
     pen = DecomposingRecordingPen(glyphs)
     glyphs[names[job[1]]].draw(pen)
     contours = []
@@ -220,6 +325,10 @@ def outline(job: tuple[str, int]):
             points.append((None, grid(now)))
         elif op == "curveTo":
             for middle, end in split(now, *args):
+                points.append((grid(middle), grid(end)))
+            now = args[-1]
+        elif op == "qCurveTo":
+            for middle, end in decomposeQuadraticSegment(args):
                 points.append((grid(middle), grid(end)))
             now = args[-1]
         elif op in ("closePath", "endPath"):
@@ -320,15 +429,8 @@ def spell(contour) -> list[tuple[int, int]]:
     return out
 
 
-def main() -> int:
-    region, china, taiwan, own_china, own_taiwan, older = characters()
-    path = font_file()
-    with Pool(4, open_font, (str(path),)) as pool:
-        names = pool.apply(_lookup, ((region, china, taiwan),))
-        base, china, taiwan = names
-        jobs = [(region[c], c) for c in base] + [("cn", c) for c in china] + [("tw", c) for c in taiwan]
-        glyphs = pool.map(outline, jobs, 128)
-
+def encode(glyphs):
+    """The codes, blocks, lengths and bits of the layout above."""
     # Shapes that come back are written once, if that is shorter.
     seen: set = set()
     plan = []
@@ -388,54 +490,99 @@ def main() -> int:
         for i in range(0, size, 80000)
     )
 
-    runs = []
-    for i, c in enumerate(base):
-        if runs and runs[-1][0] + runs[-1][1] == c:
-            runs[-1][1] += 1
-        else:
-            runs.append([c, 1, i])
-    parts = [
-        b"".join(struct.pack("<IHH", *r) for r in runs),
-        struct.pack(f"<{len(china)}H", *china),
-        struct.pack(f"<{len(taiwan)}H", *taiwan),
-        struct.pack(f"<{len(own_china)}H", *own_china),
-        struct.pack(f"<{len(own_taiwan)}H", *own_taiwan),
-        struct.pack(f"<{len(older)}H", *older),
+    return [
         b"".join(t for _, t in coded),
         struct.pack(f"<{(len(sizes) + 31) // 32}I", *(2 * sum(sizes[:i]) for i in range(0, len(sizes), 32))),
         bytes(sizes),
         packed,
     ]
-    head = 8 + 4 * 18
+
+
+def runs_of(chars: list[int]) -> bytes:
+    runs = []
+    for i, c in enumerate(chars):
+        if runs and runs[-1][0] + runs[-1][1] == c:
+            runs[-1][1] += 1
+        else:
+            runs.append([c, 1, i])
+    return b"".join(struct.pack("<IHH", *r) for r in runs)
+
+
+def write(path: Path, magic: bytes, numbers: list[int], parts: list[bytes], what: str) -> None:
+    head = 8 + 4 * (len(numbers) + len(parts))
     offsets = []
     body = b""
     for part in parts:
         body += b"\0" * (-(head + len(body)) % 4)
         offsets.append(head + len(body))
         body += part
-    data = (
-        b"MPXCJK01"
-        + struct.pack(
-            "<18I",
-            GRID,
-            len(glyphs),
-            len(runs),
-            len(china),
-            len(taiwan),
-            len(own_china),
-            len(own_taiwan),
-            len(older),
-            *offsets,
-        )
-        + body
+    data = magic + struct.pack(f"<{len(numbers) + len(parts)}I", *numbers, *offsets) + body
+    path.write_bytes(data)
+    print(f"{path.name}: {len(data)} bytes. {what} sha256 {hashlib.sha256(data).hexdigest()}")
+
+
+def write_cjk() -> None:
+    region, china, taiwan, *own = characters()
+    with Pool(4, open_cjk, (str(font_file("cjk")),)) as pool:
+        base, china, taiwan = pool.apply(_lookup, ((region, china, taiwan),))
+        jobs = [(region[c], c) for c in base] + [("cn", c) for c in china] + [("tw", c) for c in taiwan]
+        glyphs = pool.map(outline, jobs, 128)
+    lists = [china, taiwan, *own]
+    runs = runs_of(base)
+    write(
+        OUT,
+        b"MPXCJK01",
+        [GRID, len(glyphs), len(runs) // 8, *map(len, lists)],
+        [runs, *(struct.pack(f"<{len(chars)}H", *chars) for chars in lists), *encode(glyphs)],
+        f"{len(base)} characters, {len(china)} again for China and {len(taiwan)} for Taiwan.",
     )
-    OUT.write_bytes(data)
-    print(
-        f"{OUT.name}: {len(data)} bytes. {len(base)} characters in {len(runs)} runs, "
-        f"{len(china)} again for China and {len(taiwan)} for Taiwan. "
-        f"Outlines {len(packed)} bytes, {len(packed) / len(glyphs):.1f} each. sha256 {hashlib.sha256(data).hexdigest()}"
+
+
+def write_letters() -> None:
+    fonts = letters()
+    paths = {name: str(font_file(name)) for name in sorted(set(fonts.values()))}
+    with Pool(4, open_letters, (paths,)) as pool:
+        fits = pool.map(_measure, sorted(fonts.items()), 64)
+        base = [c for c, advances, *_ in fits if advances]
+        glyphs = pool.map(outline, [((fonts[c], w), c) for w in WEIGHTS for c in base], 64)
+    tall = [c for c, advances, *_ in fits if advances == []]
+    print("too large, left out:", " ".join(f"U+{c:04X}" for c in tall))
+    fits = [f for f in fits if f[1]]
+    advances = bytes(f[1][i] for i in range(len(WEIGHTS)) for f in fits)
+    reaches = bytes(f[i] for i in (2, 3) for f in fits)
+    runs = runs_of(base)
+    write(
+        OUT_LETTERS,
+        b"MPXABC01",
+        [LETTER_GRID, len(base), len(runs) // 8],
+        [runs, advances, reaches, *encode(glyphs)],
+        f"{len(base)} letters in {len(WEIGHTS)} weights.",
     )
-    return 0
+
+
+def _measure(job):
+    """How wide a letter is in each weight, and how far it goes up and down. No
+    widths if there is no room for it, or None if it is not in its font."""
+    from fontTools.pens.boundsPen import BoundsPen
+
+    c, name = job
+    advances = []
+    up = down = 0
+    for weight in WEIGHTS:
+        glyphs, names, em, *_ = _fonts[name, weight]
+        if c not in names:
+            return c, None
+        pen = BoundsPen(glyphs)
+        glyphs[names[c]].draw(pen)
+        if pen.bounds is None:
+            return c, None
+        x0, y0, x1, y1 = (v * 1000 / em for v in pen.bounds)
+        if x0 < LETTER_ROOM[0] or y0 < LETTER_ROOM[1] or x1 > LETTER_ROOM[2] or y1 > LETTER_ROOM[3]:
+            return c, []
+        up = max(up, math.ceil(y1 * 128 / 1000))
+        down = max(down, math.ceil(-y0 * 128 / 1000))
+        advances.append((round(glyphs[names[c]].width) * 256 + em) // (2 * em))
+    return c, advances, up, down
 
 
 def _lookup(job):
@@ -447,6 +594,15 @@ def _lookup(job):
         print("not in the font:", " ".join(f"U+{c:04X}" for c in missing))
     differ = lambda c, r: _fonts[r][1].get(c) != _fonts[region[c]][1].get(c) and c in _fonts[r][1]
     return base, [c for c in china if differ(c, "cn")], [c for c in taiwan if differ(c, "tw")]
+
+
+def main() -> int:
+    what = sys.argv[1:] or ["cjk", "letters"]
+    if "cjk" in what:
+        write_cjk()
+    if "letters" in what:
+        write_letters()
+    return 0
 
 
 if __name__ == "__main__":

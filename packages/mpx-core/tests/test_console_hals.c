@@ -962,24 +962,28 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
     verify_dreamcast_frame(screens[i].name, &ctx->quads, sheet, &list);
   }
 
-  /* Pages in Japanese, Chinese and Korean, one after another, so that letters
-   * of the last give their cells to the next. */
+  /* Pages in Japanese, Chinese, Korean and other alphabets, one after another, so
+   * that letters of the last give their cells to the next. */
   static const char *const titles[][3] = {
       {"\u5343\u3068\u5343\u5c0b\u306e\u795e\u96a0\u3057",
        "\u5287\u5834\u7248\u300c\u9b3c\u6ec5\u306e\u5203\u300d", "\u9b31\u9f8d\u8b66\u5bdf"},
       {"\u5367\u864e\u85cf\u9f99", "\u8ba9\u5b50\u5f39\u98de",
        "\u6d41\u6d6a\u5730\u74032 \u89d2\u76f4\u9aa8"},
       {"\uae30\uc0dd\ucda9", "\uc774\uc0c1\ud55c \ubcc0\ud638\uc0ac",
-       "\ubdc1 \ud5e4\uc5b4\uc9c8 \uacb0\uc2ec"}};
+       "\ubdc1 \ud5e4\uc5b4\uc9c8 \uacb0\uc2ec"},
+      {"Сталкер", "Щелкунчик", "Ирония судьбы, или С лёгким паром!"},
+      {"მონანიება", "Նռան գույնը", "ẤM ÁP Ở CUỐI ĐƯỜNG, Ο Θίασος ⅓"}};
+  static const char *const names[] = {"japanese", "chinese", "korean", "russian",
+                                      "alphabets"};
   ctx->quads.store_cell = store_cell;
-  for (size_t i = 0u; i < 3u; ++i) {
+  for (size_t i = 0u; i < 5u; ++i) {
     MpxRect vp;
     CHECK(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK, "home");
     for (uint32_t n = 0u; n < 3u; ++n) {
       mpx_copy_text(app.home[0].items[n].title,
                     sizeof(app.home[0].items[n].title), titles[i][n]);
       mpx_copy_text(app.home[0].items[n].summary,
-                    sizeof(app.home[0].items[n].summary), titles[(i + n) % 3u][2]);
+                    sizeof(app.home[0].items[n].summary), titles[(i + n) % 5u][2]);
     }
     CHECK(mpx_app_render(&app, &list, 16667u) == MPX_OK, "home renders");
     flatten_images(&list);
@@ -1000,10 +1004,7 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
       letters += ctx->quads.quads[q].texture == MPX_DC_TEX_CJK;
     CHECK(letters > 10u && ctx->quads.cjk.full == 0u,
           "dreamcast draws the letters themselves");
-    verify_dreamcast_frame(i == 0u   ? "japanese"
-                           : i == 1u ? "chinese"
-                                     : "korean",
-                           &ctx->quads, sheet, &list);
+    verify_dreamcast_frame(names[i], &ctx->quads, sheet, &list);
   }
   ctx->quads.store_cell = NULL;
   (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
