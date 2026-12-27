@@ -57,6 +57,12 @@ typedef struct MpxHlsSegmentRing {
   /* With resume_ms set, EXT-X-START says how much of it lies inside this
    * playlist, and skip_ms follows from it. */
   uint64_t resume_ms;
+  /* What the last playlist listed: its first and one past its last sequence
+   * number, how long that is, and how much of it is new since the one before. */
+  uint64_t listed_from, listed_to, listed_ms, newer_ms;
+  /* Set for a live playlist that is entered part way: skip_ms applies, and
+   * the oldest segments stay when the ring is full. */
+  bool from_oldest;
   char init_map_uri[MPX_HLS_URI_MAX];
 } MpxHlsSegmentRing;
 

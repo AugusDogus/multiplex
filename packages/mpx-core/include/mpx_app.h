@@ -40,7 +40,8 @@ enum {
   MPX_APP_STACK_DEPTH = 8,
   MPX_APP_LETTERS = 28,
   MPX_APP_STREAMS = 24,
-  MPX_APP_CHANNELS = 96,
+  MPX_APP_CHANNELS = 192,
+  MPX_APP_DVRS = 4,
   MPX_APP_GUIDE_ROWS = 12,
   MPX_APP_GUIDE_PROGRAMS = 10,
   MPX_APP_GUIDE_SPAN_S = 4 * 3600, /* Loaded from the window's left edge. */
@@ -217,7 +218,12 @@ typedef struct MpxChannel {
   char key[64]; /* Guide key; it also tunes the channel. */
   char title[32], number[10];
   char thumb[MPX_APP_PATH_MAX]; /* Its logo. */
+  uint8_t dvr; /* Index into MpxGuide.dvrs. */
 } MpxChannel;
+
+typedef struct MpxDvr {
+  char key[16], epg[64], lineup[160];
+} MpxDvr;
 
 typedef struct MpxProgram {
   uint32_t begins_s, ends_s; /* Unix time. */
@@ -235,7 +241,8 @@ typedef struct MpxGuideRow {
 
 typedef struct MpxGuide {
   MpxLoad load;
-  char dvr[16], epg[64], lineup[160];
+  MpxDvr dvrs[MPX_APP_DVRS];
+  size_t dvr_count;
   MpxChannel channels[MPX_APP_CHANNELS];
   uint16_t channel_count, focus;
   uint32_t window_s; /* Left edge; whole half hours. */
@@ -323,6 +330,8 @@ typedef struct MpxRequest {
   MpxHistoryAction history;
   bool on, in_room;
   uint32_t index;
+  /* MPX_REQUEST_PLAY: only an episode after this one will do. 0 is any. */
+  uint32_t after_season, after_episode;
   char key[64], pin[8];
 } MpxRequest;
 
@@ -375,6 +384,9 @@ typedef struct MpxApp {
   int64_t unix_origin_s;
   int32_t utc_offset_min;
   uint64_t repeat_ms; /* When a held direction moves again. */
+  uint64_t held_since_ms;
+  uint32_t held;  /* Buttons down now. */
+  bool repeating; /* This tick's direction is held, not pressed. */
 
   /* PIN sign-in */
   char pin_code[MPX_APP_PIN_CODE_MAX];
@@ -460,11 +472,16 @@ typedef struct MpxApp {
   MpxMediaKind player_kind;
   uint64_t player_pos_ms, player_dur_ms;
   bool player_paused, player_in_room, player_reopen;
-  bool player_waiting; /* For a picture: opening, after a seek, or late. */
+  bool player_waiting; /* For a picture: opening, after a seek, or stalled. */
+  bool player_late;    /* The next segment is, so far only a little. */
   bool player_seek; /* player_pos_ms was changed by the viewer this tick. */
   /* Skips add up here and seek once, shortly after the last press. */
   bool scrubbing;
   uint64_t scrub_ms, scrub_due_ms;
+  uint64_t trigger_ms; /* How long a trigger has been scrubbing. */
+  /* A channel, on the player's clock: the oldest moment the server has, the
+   * nearest to live playback can go, and how far behind the broadcast it is. */
+  uint64_t live_oldest_ms, live_edge_ms, live_behind_ms;
   MpxHud hud;
   uint64_t hud_until_ms;
   uint8_t quality;
@@ -539,7 +556,17 @@ void mpx_app_leave_room(MpxApp *app);
 void mpx_app_rejoin_room(MpxApp *app);
 /* A finished title goes back to the page or lobby it was started from. */
 void mpx_app_stop_player(MpxApp *app);
+/* At the end of an episode the next one plays; otherwise as above. */
+void mpx_app_finish_player(MpxApp *app);
 void mpx_app_say(MpxApp *app, const char *message);
+/* Changes when what the page has to load does. Moving focus keeps it. */
+uint32_t mpx_app_page_key(const MpxApp *app);
+/* How far behind live a channel plays, or 0 while it is as near as it gets. */
+uint64_t mpx_app_live_lag_ms(const MpxApp *app);
+/* How far into its program a channel is, and how long that lasts. Without a
+ * guide these stay as they are. */
+void mpx_app_live_times(const MpxApp *app, uint64_t *into_ms,
+                        uint64_t *length_ms);
 /* Unix time in seconds, or 0 when no server has said. */
 uint32_t mpx_app_unix_s(const MpxApp *app);
 

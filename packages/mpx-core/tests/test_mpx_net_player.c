@@ -923,6 +923,98 @@ static void test_real_resume(void) {
 }
 
 /* PMS drops a transcode that was paused long enough. */
+/* A channel: two-second segments, of which the server lists [from, to). */
+typedef struct LiveServer {
+  unsigned from, to, playlists, last;
+} LiveServer;
+
+static MpxStatus live_request(void *ctx, const char *method, const char *url,
+                              const char *headers, const uint8_t *body,
+                              size_t len, uint8_t *buf, size_t cap,
+                              MpxHttpResponse *resp) {
+  (void)method, (void)headers, (void)body, (void)len;
+  LiveServer *live = ctx;
+  *resp = (MpxHttpResponse){.status_code = 200};
+  if (strstr(url, "/start.m3u8?")) {
+    int n = snprintf((char *)buf, cap,
+                     "#EXTM3U\n#EXT-X-TARGETDURATION:2\n"
+                     "#EXT-X-MEDIA-SEQUENCE:%u\n",
+                     live->from);
+    for (unsigned i = live->from; i < live->to; ++i)
+      n += snprintf((char *)buf + n, cap - (size_t)n, "#EXTINF:2,\n/%u.ts\n", i);
+    resp->body_len = (size_t)n;
+    ++live->playlists;
+    return MPX_OK;
+  }
+  const char *name = strstr(url, ".ts");
+  if (!name)
+    return MPX_OK;
+  while (name[-1] != '/')
+    --name;
+  live->last = (unsigned)strtoul(name, NULL, 10);
+  if (live->last < live->from || live->last >= live->to) {
+    resp->status_code = 404;
+    return MPX_OK;
+  }
+  assert(clip_len <= cap);
+  memcpy(buf, clip, clip_len);
+  resp->body_len = clip_len;
+  return MPX_OK;
+}
+
+static void test_live_window(void) {
+  LiveServer live = {.from = 100, .to = 200};
+  MpxNetHal net = {.ctx = &live, .http_request = live_request};
+  static MpxMediaPlayer player;
+  static MpxPlayerBuffer work;
+  MpxMediaHal media;
+  OK(mpx_player_init(&player, net, NULL, work.net_buf, sizeof(work.net_buf),
+                     &media));
+  OK(media.open_stream(&player, MPX_MEDIA_LIVE_TV,
+                       "https://pms/video/:/transcode/universal/start.m3u8?"
+                       "waitForSegments=1&session=l&X-Plex-Token=t",
+                       0));
+  /* 200 seconds are listed. It begins three segments from the newest. */
+  assert(player.live_oldest_ms == 0 && player.live_newest_ms == 200000 &&
+         player.position_ms == 194000 && live.last == 197);
+  OK(media.play(&player));
+  OK(mpx_player_step(&player, 1000));
+
+  /* Back, further than the ring of segments is long, and on from there. */
+  OK(media.seek_ms(&player, 10000));
+  assert(player.position_ms == 10000 && live.last == 105);
+  for (int i = 0; i < 80; ++i)
+    OK(mpx_player_step(&player, 2000));
+  assert(player.position_ms == 170000 && live.last == 185);
+  OK(media.seek_ms(&player, 500000));
+  assert(player.position_ms == 199000 && live.last == 199);
+
+  /* The list moves on by 20 segments, and the clock with it. */
+  live = (LiveServer){.from = 120, .to = 220};
+  OK(media.seek_ms(&player, 0));
+  assert(player.live_oldest_ms == 40000 && player.live_newest_ms == 240000 &&
+         player.position_ms == 40000 && live.last == 120);
+
+  /* Paused until everything it knew of is gone. */
+  OK(media.pause(&player));
+  live = (LiveServer){.from = 300, .to = 400};
+  OK(media.play(&player));
+  OK(mpx_player_step(&player, 2500));
+  assert(player.state == MPX_PLAYER_PLAYING && live.last == 300 &&
+         player.live_oldest_ms == 400000 && player.live_newest_ms == 600000 &&
+         player.position_ms == 400000);
+  OK(mpx_player_step(&player, 2500));
+  assert(live.last == 301 && player.position_ms == 402500);
+
+  /* The same, when what was listed had just run out. */
+  OK(media.seek_ms(&player, 599000));
+  live = (LiveServer){.from = 500, .to = 510};
+  OK(mpx_player_step(&player, 1500));
+  assert(live.last == 500 && player.position_ms == player.live_oldest_ms &&
+         player.position_ms == 800000);
+  OK(media.close(&player));
+}
+
 static void test_dropped_transcode(void) {
   RealServer real = {0};
   MpxNetHal net = {.ctx = &real, .http_request = real_request};
@@ -2420,6 +2512,7 @@ int main(int argc, char **argv) {
   test_two_pending_stops();
   test_real_resume();
   test_dropped_transcode();
+  test_live_window();
   test_live_sync();
   test_live_ticks();
   test_liveness();

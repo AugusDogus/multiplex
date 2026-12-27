@@ -685,21 +685,125 @@ static void test_player_frame(void) {
     render("hidden controls");
     EXPECT(list.cmd_count == 1u, "nothing but the picture when hidden");
 
-    /* Live has no clock to show or move. */
+    /* A channel shows how near live it is, and has no settings. */
     app.player_kind = MPX_MEDIA_LIVE_TV;
     app.hud = MPX_HUD_BAR;
     render("live player");
-    EXPECT(says("Live") && !says("25:00") && !says("Settings"),
+    EXPECT(says("Live") && !says("25:00") && !says("Settings") && says("Skip"),
            "live offers only what live can do");
-    const uint64_t at = app.player_pos_ms;
-    press(MPX_BTN_R1);
-    press(MPX_BTN_ACCEPT);
     press(MPX_BTN_MENU);
-    wait_ms(500u);
-    EXPECT(app.player_pos_ms == at && !app.player_paused &&
-               app.panel_depth == 0u,
-           "and ignores the rest");
+    EXPECT(app.panel_depth == 0u, "and no settings");
   }
+}
+
+/* Where a channel can go: seekRange.ts and LiveReach.swift have the rules. */
+static void test_live_skip(void) {
+  start_live(MPX_TIER_2);
+  const MpxCatalogItem channel = {.type = MPX_ITEM_CHANNEL,
+                                  .kind = MPX_MEDIA_LIVE_TV,
+                                  .rating_key = "live",
+                                  .title = "Open Ocean"};
+  mpx_app_play(&app, &channel, 0u);
+  app.player_waiting = false;
+  /* 40 seconds in, 11 behind the broadcast, as near as it gets. */
+  app.player_pos_ms = app.live_edge_ms = 40000u;
+  app.live_behind_ms = 11000u;
+  press(MPX_BTN_R1);
+  EXPECT(!app.scrubbing, "a skip with nowhere to go does nothing");
+  render("live");
+  EXPECT(says("Live"), "as near live as it gets is live");
+  press(MPX_BTN_L1);
+  render("skipping back");
+  EXPECT(says("0:21 behind live"), "the bar says where a skip leads");
+  wait_ms(500u);
+  EXPECT(app.player_seek && app.player_pos_ms == 30000u, "ten seconds back");
+  app.live_behind_ms = 21000u;
+  render("behind live");
+  EXPECT(says("0:21 behind live") && !says("Live"), "and stays behind");
+  press(MPX_BTN_R1);
+  wait_ms(500u);
+  EXPECT(app.player_pos_ms == 40000u,
+         "forward ends as near live as it was, got %" PRIu64,
+         app.player_pos_ms);
+  app.live_oldest_ms = 35000u;
+  press(MPX_BTN_L1);
+  wait_ms(500u);
+  EXPECT(app.player_pos_ms == 35000u, "back ends where the server's list does");
+  press(MPX_BTN_L1);
+  EXPECT(!app.scrubbing, "and then does nothing");
+  press(MPX_BTN_PLAY_PAUSE);
+  EXPECT(app.player_paused, "a channel can be paused");
+  app.player_pos_ms = app.live_edge_ms = 40000u;
+  app.live_behind_ms = 75000u;
+  render("long paused");
+  EXPECT(says("1:15 behind live"), "a minute behind is said in any case");
+}
+
+static void test_triggers(void) {
+  start_demo(MPX_TIER_2);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_ACCEPT);
+  app.is_demo_mode = false;
+  app.player_waiting = false;
+  const uint64_t from = app.player_pos_ms;
+  MpxInputState held = {.buttons_pressed = MPX_BTN_R2,
+                        .buttons_held = MPX_BTN_R2};
+  uint64_t at[3];
+  for (int s = 0; s < 3; ++s) {
+    for (int i = 0; i < 60; ++i) {
+      (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+      held.buttons_pressed = 0u;
+    }
+    at[s] = app.scrub_ms;
+  }
+  EXPECT(app.scrubbing && !app.player_seek && app.player_pos_ms == from,
+         "nothing seeks while a trigger is held");
+  EXPECT(at[0] > from + 5000u && at[1] - at[0] > at[0] - from &&
+             at[2] - at[1] > at[1] - at[0],
+         "and it runs faster the longer it is held");
+  wait_ms(500u);
+  EXPECT(app.player_seek && app.player_pos_ms == at[2],
+         "letting go plays from there");
+  held.buttons_held = MPX_BTN_L2;
+  for (int i = 0; i < 6000; ++i)
+    (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+  EXPECT(app.scrub_ms == 0u, "back stops at the start");
+}
+
+/* Held directions hurry through a long list, and stop at its edge. */
+static void test_held_pace(void) {
+  start_live(MPX_TIER_2);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_LIBRARY);
+  press(MPX_BTN_R1); /* From the tabs to the Library grid. */
+  app.row = 2u;
+  app.grid.list.total = 2000u;
+  app.grid.list.load = MPX_LOAD_READY;
+  MpxInputState held = {.buttons_pressed = MPX_BTN_DOWN,
+                        .buttons_held = MPX_BTN_DOWN};
+  uint32_t row[6];
+  for (int s = 0; s < 6; ++s) {
+    for (int i = 0; i < 60; ++i) {
+      (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+      held.buttons_pressed = 0u;
+    }
+    row[s] = app.grid.list.focus / (uint32_t)MPX_FRAME_GRID_COLUMNS;
+  }
+  EXPECT(row[0] <= 7u && row[5] - row[4] >= 20u,
+         "slow at first (%u rows), then quick (%u rows a second)", row[0],
+         row[5] - row[4]);
+  held = (MpxInputState){.buttons_pressed = MPX_BTN_LEFT,
+                         .buttons_held = MPX_BTN_LEFT};
+  app.grid.list.focus += 3u;
+  for (int i = 0; i < 120; ++i) {
+    (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+    held.buttons_pressed = 0u;
+  }
+  EXPECT(!app.menu_open &&
+             app.grid.list.focus % (uint32_t)MPX_FRAME_GRID_COLUMNS == 0u,
+         "holding Left stops at the first column");
+  press(MPX_BTN_LEFT);
+  EXPECT(app.menu_open, "and a new press opens the menu");
 }
 
 static void test_next_episode(void) {
@@ -1885,6 +1989,9 @@ int main(void) {
   test_artwork_that_failed();
   test_player();
   test_player_frame();
+  test_live_skip();
+  test_triggers();
+  test_held_pace();
   test_next_episode();
   test_player_settings();
   test_lobby();

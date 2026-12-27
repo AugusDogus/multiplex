@@ -52,6 +52,8 @@ enum {
   PS5_PAD_BUTTON_RIGHT = 0x0020,
   PS5_PAD_BUTTON_DOWN = 0x0040,
   PS5_PAD_BUTTON_LEFT = 0x0080,
+  PS5_PAD_BUTTON_L2 = 0x0100,
+  PS5_PAD_BUTTON_R2 = 0x0200,
   PS5_PAD_BUTTON_L1 = 0x0400,
   PS5_PAD_BUTTON_R1 = 0x0800,
   PS5_PAD_BUTTON_TRIANGLE = 0x1000,
@@ -437,6 +439,12 @@ static uint32_t ps5_map_buttons(const Ps5PadData *data) {
   }
   if ((b & PS5_PAD_BUTTON_R1) != 0u) {
     mapped |= MPX_BTN_R1;
+  }
+  if ((b & PS5_PAD_BUTTON_L2) != 0u) {
+    mapped |= MPX_BTN_L2;
+  }
+  if ((b & PS5_PAD_BUTTON_R2) != 0u) {
+    mapped |= MPX_BTN_R2;
   }
   return mapped;
 }

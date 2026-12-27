@@ -40,7 +40,8 @@ const MpxProgram *mpx_guide_on_air(const MpxApp *app) {
   const MpxGuideRow *row =
       &app->guide.rows[(app->live_channel - 1u) % MPX_APP_GUIDE_ROWS];
   return row->channel == app->live_channel
-             ? program_at(row, mpx_app_unix_s(app))
+             ? program_at(row, mpx_app_unix_s(app) -
+                                   (uint32_t)(mpx_app_live_lag_ms(app) / 1000u))
              : NULL;
 }
 

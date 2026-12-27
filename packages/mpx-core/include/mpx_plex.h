@@ -131,6 +131,11 @@ MpxStatus mpx_plex_tune(MpxPlexClient *client, const MpxGuide *guide,
 /* Hands back the tuner of a session mpx_plex_tune wrote. The server otherwise
  * keeps it for minutes after the last viewer is gone. */
 MpxStatus mpx_plex_end_live(MpxPlexClient *client, const char *stream);
+/* Keeps the tuner of a session while someone watches or has paused it. Times
+ * are those of the program that is on. */
+MpxStatus mpx_plex_report_live(MpxPlexClient *client, const char *stream,
+                               const char *state, uint64_t into_ms,
+                               uint64_t length_ms);
 
 /* The account: Plex Home profiles, its servers, friends and watchlist. */
 const char *mpx_plex_discover_url(const MpxPlexClient *client);

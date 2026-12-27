@@ -539,6 +539,9 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
 
   bool vod_mode =
       ring->is_vod || ring->endlist || prescan_playlist_is_vod(m3u8, len);
+  const uint64_t listed_before = ring->listed_to;
+  bool any_listed = false;
+  ring->listed_ms = ring->newer_ms = 0u;
 
   const char *p = m3u8;
   const char *end = m3u8 + len;
@@ -621,10 +624,18 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
     } else if (pending_extinf) {
       pending_extinf = false;
       uint64_t seq = cur_seq++;
+      if (!any_listed) {
+        ring->listed_from = seq;
+        any_listed = true;
+      }
+      ring->listed_to = seq + 1u;
+      ring->listed_ms += pending_dur_ms;
+      ring->newer_ms += seq >= listed_before ? pending_dur_ms : 0u;
+      const bool hold = vod_mode || ring->from_oldest;
       bool before_window = vod_mode && seq < ring->window_start_seq;
       bool is_new = !before_window &&
                     (!ring->has_seen_seq || seq > ring->highest_seen_seq);
-      if (is_new && vod_mode && ring->count == 0u &&
+      if (is_new && hold && ring->count == 0u &&
           ring->skip_ms >= pending_dur_ms && pending_dur_ms > 0u) {
         ring->skip_ms -= pending_dur_ms;
         ring->skipped_ms += pending_dur_ms;
@@ -634,8 +645,8 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
         continue;
       }
       if (is_new) {
-        if (vod_mode && ring->count >= MPX_HLS_MAX_SEGMENTS) {
-          /* Preserve requested VOD playback window; do not overwrite start */
+        if (hold && ring->count >= MPX_HLS_MAX_SEGMENTS) {
+          /* Preserve the requested playback window; do not overwrite start */
           pending_discontinuity = false;
           continue;
         }

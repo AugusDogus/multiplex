@@ -89,7 +89,11 @@ enum {
   MPX_BTN_PLAY_PAUSE = 1u << 6,
   MPX_BTN_MENU = 1u << 7,
   MPX_BTN_L1 = 1u << 8,
-  MPX_BTN_R1 = 1u << 9
+  MPX_BTN_R1 = 1u << 9,
+  /* Analog triggers, pressed past halfway. Pads with only one pair of
+   * shoulders report them as L1 and R1. */
+  MPX_BTN_L2 = 1u << 10,
+  MPX_BTN_R2 = 1u << 11
 };
 
 typedef struct MpxInputState {

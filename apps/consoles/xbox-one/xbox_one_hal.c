@@ -51,6 +51,7 @@ enum {
   X1_WAVE_CHANNELS = 2,
   X1_WAVE_BUFFERS = 2,
   X1_WAVE_FRAMES = 4096,
+  X1_TRIGGER_PRESSED = 128,
   X1_STICK_NAV = 16384
 };
 
@@ -379,6 +380,8 @@ static uint32_t x1_xinput_buttons(const XINPUT_GAMEPAD *pad) {
       out |= map[i].mpx;
     }
   }
+  out |= pad->bLeftTrigger > X1_TRIGGER_PRESSED ? MPX_BTN_L2 : 0u;
+  out |= pad->bRightTrigger > X1_TRIGGER_PRESSED ? MPX_BTN_R2 : 0u;
   /* The app navigates by buttons only, so a deflected stick acts as a D-pad. */
   if (pad->sThumbLY > X1_STICK_NAV) {
     out |= MPX_BTN_UP;

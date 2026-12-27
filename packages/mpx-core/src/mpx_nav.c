@@ -698,6 +698,9 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
 }
 
 void mpx_nav_open_menu(MpxApp *app) {
+  /* Holding Left runs to the start of a row and stops there. */
+  if (app->repeating)
+    return;
   app->menu_open = true;
   app->panel_ms = app->now_ms;
   app->menu_focus = (uint8_t)mpx_nav_menu_here(app);

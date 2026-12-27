@@ -18,10 +18,74 @@ static bool guide_id(const char *s) {
                            "0123456789._:-")] == 0;
 }
 
+static bool same_channel(const MpxChannel *a, const MpxChannel *b) {
+  return a->dvr == b->dvr && !strcmp(a->key, b->key);
+}
+
+/* One DVR's channels, a page at a time: a cable lineup answers more at once
+ * than the buffer holds. */
+static MpxStatus load_lineup(MpxPlexClient *c, MpxGuide *guide, uint8_t dvr) {
+  enum { PAGE = 96 };
+  char lineup[3 * sizeof(guide->dvrs[0].lineup)], path[640];
+  if (mpx_px_percent_encode(guide->dvrs[dvr].lineup, lineup, sizeof(lineup)) !=
+      MPX_OK)
+    return MPX_ERR_PARSE;
+  const uint16_t first = guide->channel_count;
+  for (unsigned start = 0; guide->channel_count < MPX_APP_CHANNELS;
+       start += PAGE) {
+    snprintf(path, sizeof(path),
+             "/livetv/epg/channels?lineup=%s&X-Plex-Container-Start=%u"
+             "&X-Plex-Container-Size=%d",
+             lineup, start, PAGE);
+    CatalogCollection arr;
+    MpxStrSlice obj;
+    MpxStatus st = mpx_px_collection(c, path, "Channel", &arr, NULL);
+    if (st != MPX_OK)
+      return start > 0 && st != MPX_ERR_UNAUTHORIZED && st != MPX_ERR_CANCELLED
+                 ? MPX_OK
+                 : st;
+    unsigned rows = 0;
+    bool page = true;
+    while (page && guide->channel_count < MPX_APP_CHANNELS &&
+           mpx_px_catalog_next(&arr, "Channel", &obj) == MPX_OK && !arr.xml) {
+      MpxChannel channel = {.dvr = dvr};
+      ++rows;
+      /* key is the guide's own ID, and the only one that tunes. */
+      if (mpx_px_catalog_id(false, obj, "key", channel.key,
+                            sizeof(channel.key)) != MPX_OK &&
+          mpx_px_catalog_id(false, obj, "gridKey", channel.key,
+                            sizeof(channel.key)) != MPX_OK)
+        continue;
+      read_text(obj, "title", channel.title, sizeof(channel.title));
+      if (!channel.title[0])
+        read_text(obj, "callSign", channel.title, sizeof(channel.title));
+      if (mpx_px_catalog_id(false, obj, "channelVcn", channel.number,
+                            sizeof(channel.number)) != MPX_OK)
+        (void)mpx_px_catalog_id(false, obj, "vcn", channel.number,
+                                sizeof(channel.number));
+      /* Never request a partial path: too long is no logo. */
+      char thumb[sizeof(channel.thumb) + 1];
+      read_text(obj, "thumb", thumb, sizeof(thumb));
+      if (strlen(thumb) < sizeof(channel.thumb))
+        memcpy(channel.thumb, thumb, strlen(thumb) + 1);
+      /* A server that ignores paging starts over. */
+      if (start > 0 && guide->channel_count > first &&
+          same_channel(&channel, &guide->channels[first]))
+        page = false;
+      else if (channel.title[0])
+        guide->channels[guide->channel_count++] = channel;
+    }
+    if (!page || rows < PAGE)
+      break;
+  }
+  return MPX_OK;
+}
+
 MpxStatus mpx_plex_load_channels(MpxPlexClient *c, MpxGuide *guide) {
   if (!c || !guide)
     return MPX_ERR_INVALID_ARG;
   guide->channel_count = 0;
+  guide->dvr_count = 0;
   CatalogCollection arr;
   MpxStrSlice obj;
   /* Accounts without Live TV get 403 here, and servers without a DVR 404.
@@ -32,51 +96,33 @@ MpxStatus mpx_plex_load_channels(MpxPlexClient *c, MpxGuide *guide) {
     return MPX_OK;
   if (st != MPX_OK)
     return st;
-  st = mpx_px_catalog_next(&arr, "Dvr", &obj);
-  if (st != MPX_OK || arr.xml)
-    return MPX_OK;
-  st = mpx_px_catalog_id(false, obj, "key", guide->dvr, sizeof(guide->dvr));
-  read_text(obj, "epgIdentifier", guide->epg, sizeof(guide->epg));
-  read_text(obj, "lineup", guide->lineup, sizeof(guide->lineup));
-  char lineup[3 * sizeof(guide->lineup)], path[640];
-  /* An antenna can be set up without a guide. Its channels still tune. */
-  if (!guide_id(guide->epg))
-    guide->epg[0] = 0;
-  if (st != MPX_OK || mpx_px_percent_encode(guide->lineup, lineup, sizeof(lineup)) !=
-                         MPX_OK)
-    return MPX_ERR_PARSE;
-  snprintf(path, sizeof(path),
-           "/livetv/epg/channels?lineup=%s&X-Plex-Container-Start=0"
-           "&X-Plex-Container-Size=%d",
-           lineup, MPX_APP_CHANNELS);
-  st = mpx_px_collection(c, path, "Channel", &arr, NULL);
-  if (st != MPX_OK)
-    return st;
-  while (guide->channel_count < MPX_APP_CHANNELS &&
-         mpx_px_catalog_next(&arr, "Channel", &obj) == MPX_OK && !arr.xml) {
-    MpxChannel channel = {0};
-    /* key is the guide's own ID, and the only one that tunes. */
-    if (mpx_px_catalog_id(false, obj, "key", channel.key,
-                          sizeof(channel.key)) != MPX_OK &&
-        mpx_px_catalog_id(false, obj, "gridKey", channel.key,
-                          sizeof(channel.key)) != MPX_OK)
+  /* The next request reuses the buffer, so note every DVR first. */
+  bool broken = false;
+  while (guide->dvr_count < MPX_APP_DVRS &&
+         mpx_px_catalog_next(&arr, "Dvr", &obj) == MPX_OK && !arr.xml) {
+    MpxDvr *dvr = &guide->dvrs[guide->dvr_count];
+    if (mpx_px_catalog_id(false, obj, "key", dvr->key, sizeof(dvr->key)) !=
+        MPX_OK) {
+      broken = true;
       continue;
-    read_text(obj, "title", channel.title, sizeof(channel.title));
-    if (!channel.title[0])
-      read_text(obj, "callSign", channel.title, sizeof(channel.title));
-    if (mpx_px_catalog_id(false, obj, "channelVcn", channel.number,
-                          sizeof(channel.number)) != MPX_OK)
-      (void)mpx_px_catalog_id(false, obj, "vcn", channel.number,
-                              sizeof(channel.number));
-    /* Never request a partial path: too long is no logo. */
-    char thumb[sizeof(channel.thumb) + 1];
-    read_text(obj, "thumb", thumb, sizeof(thumb));
-    if (strlen(thumb) < sizeof(channel.thumb))
-      memcpy(channel.thumb, thumb, strlen(thumb) + 1);
-    if (channel.title[0])
-      guide->channels[guide->channel_count++] = channel;
+    }
+    read_text(obj, "epgIdentifier", dvr->epg, sizeof(dvr->epg));
+    read_text(obj, "lineup", dvr->lineup, sizeof(dvr->lineup));
+    /* An antenna can be set up without a guide. Its channels still tune. */
+    if (!guide_id(dvr->epg))
+      dvr->epg[0] = 0;
+    ++guide->dvr_count;
   }
-  return MPX_OK;
+  /* One bad DVR does not hide another; only when all fail does this. */
+  MpxStatus worst = broken && guide->dvr_count == 0 ? MPX_ERR_PARSE : MPX_OK;
+  for (size_t i = 0; i < guide->dvr_count; ++i) {
+    st = load_lineup(c, guide, (uint8_t)i);
+    if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
+      return st;
+    if (st != MPX_OK)
+      worst = st;
+  }
+  return guide->channel_count > 0 ? MPX_OK : worst;
 }
 
 /* Guide times can arrive as strings. */
@@ -113,11 +159,10 @@ static void read_program(MpxStrSlice obj, MpxProgram *out) {
   }
 }
 
-static MpxStatus grid(MpxPlexClient *c, const MpxGuide *guide,
-                      const char *key, uint32_t from_s, uint32_t to_s,
+static MpxStatus grid(MpxPlexClient *c, const char *epg, const char *key, uint32_t from_s, uint32_t to_s,
                       int size, CatalogCollection *arr) {
   char path[640], channel[3 * MPX_APP_KEY_MAX * 2 + 24] = "";
-  if (!guide->epg[0])
+  if (!epg[0])
     return MPX_ERR_NOT_FOUND;
   if (key) {
     char encoded[3 * MPX_APP_KEY_MAX * 2];
@@ -134,7 +179,7 @@ static MpxStatus grid(MpxPlexClient *c, const MpxGuide *guide,
                    "&X-Plex-Container-Size=%d&excludeElements=Genre,Country,"
                    "Director,Writer,Role,Producer,Guid,Rating,Image,"
                    "UltraBlurColors",
-                   guide->epg, channel, to_s, from_s, size);
+                   epg, channel, to_s, from_s, size);
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;
   return mpx_px_collection(c, path, "Metadata", arr, NULL);
@@ -148,8 +193,8 @@ MpxStatus mpx_plex_load_programs(MpxPlexClient *c, const MpxGuide *guide,
                        .window_s = guide->window_s};
   const uint32_t end = guide->window_s + MPX_APP_GUIDE_SPAN_S;
   CatalogCollection arr;
-  MpxStatus st = grid(c, guide, guide->channels[channel].key, guide->window_s,
-                      end, 2 * MPX_APP_GUIDE_PROGRAMS, &arr);
+  const MpxChannel *on = &guide->channels[channel];
+  MpxStatus st = grid(c, guide->dvrs[on->dvr].epg, on->key, guide->window_s, end, 2 * MPX_APP_GUIDE_PROGRAMS, &arr);
   if (st != MPX_OK)
     return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
   MpxStrSlice obj, medias, media;
@@ -181,15 +226,10 @@ MpxStatus mpx_plex_load_programs(MpxPlexClient *c, const MpxGuide *guide,
   return MPX_OK;
 }
 
-MpxStatus mpx_plex_load_on_now(MpxPlexClient *c, const MpxGuide *guide,
-                               uint32_t now_s, MpxShelf *shelf) {
-  if (!c || !guide || !shelf || !now_s)
-    return MPX_ERR_INVALID_ARG;
-  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
-                MPX_APP_SHELF_PAGE, MPX_SHAPE_STILL, "On Now");
-  shelf->list.load = MPX_LOAD_READY;
+static MpxStatus add_on_now(MpxPlexClient *c, const char *epg, uint32_t now_s,
+                            MpxShelf *shelf) {
   CatalogCollection arr;
-  MpxStatus st = grid(c, guide, NULL, now_s, now_s, 12, &arr);
+  MpxStatus st = grid(c, epg, NULL, now_s, now_s, 12, &arr);
   if (st != MPX_OK)
     /* A server that ignores the limit answers more than fits. The guide still
      * has every channel, so Home goes without this shelf. */
@@ -224,6 +264,28 @@ MpxStatus mpx_plex_load_on_now(MpxPlexClient *c, const MpxGuide *guide,
     item.progress_pct =
         (uint8_t)((uint64_t)(now_s - begins) * 100u / (ends - begins));
     mpx_list_put(&shelf->list, shelf->items, shelf->list.total++, &item);
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_load_on_now(MpxPlexClient *c, const MpxGuide *guide,
+                               uint32_t now_s, MpxShelf *shelf) {
+  if (!c || !guide || !shelf || !now_s)
+    return MPX_ERR_INVALID_ARG;
+  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                MPX_APP_SHELF_PAGE, MPX_SHAPE_STILL, "On Now");
+  shelf->list.load = MPX_LOAD_READY;
+  /* DVRs may share one guide. */
+  for (size_t d = 0; d < guide->dvr_count && shelf->list.total < 12; ++d) {
+    bool seen = false;
+    for (size_t i = 0; i < d; ++i)
+      seen = seen || !strcmp(guide->dvrs[i].epg, guide->dvrs[d].epg);
+    if (seen)
+      continue;
+    MpxStatus st = add_on_now(c, guide->dvrs[d].epg, now_s, shelf);
+    if (st != MPX_OK && (st == MPX_ERR_UNAUTHORIZED ||
+                         st == MPX_ERR_CANCELLED || shelf->list.total == 0))
+      return st;
   }
   return MPX_OK;
 }
@@ -276,8 +338,8 @@ MpxStatus mpx_plex_tune(MpxPlexClient *c, const MpxGuide *guide,
                                        sizeof(key));
   if (st != MPX_OK)
     return st;
-  snprintf(path, sizeof(path), "/livetv/dvrs/%s/channels/%s/tune", guide->dvr,
-           key);
+  snprintf(path, sizeof(path), "/livetv/dvrs/%s/channels/%s/tune",
+           guide->dvrs[guide->channels[channel].dvr].key, key);
   /* The server answers once the tuner delivers a picture. */
   if (c->net.set_timeout)
     c->net.set_timeout(c->net.ctx, TUNE_TIMEOUT_MS);
@@ -297,19 +359,26 @@ MpxStatus mpx_plex_tune(MpxPlexClient *c, const MpxGuide *guide,
   return MPX_ERR_NOT_FOUND;
 }
 
-MpxStatus mpx_plex_end_live(MpxPlexClient *c, const char *stream) {
+MpxStatus mpx_plex_report_live(MpxPlexClient *c, const char *stream,
+                               const char *state, uint64_t into_ms,
+                               uint64_t length_ms) {
   char key[3 * 128], path[512];
-  if (!c || !stream || strncmp(stream, "/livetv/sessions/", 17))
+  if (!c || !stream || !state || strncmp(stream, "/livetv/sessions/", 17))
     return MPX_ERR_INVALID_ARG;
   MpxStatus st = mpx_px_percent_encode(stream, key, sizeof(key));
   if (st != MPX_OK)
     return st;
   /* The server takes no report without a duration. */
   int n = snprintf(path, sizeof(path),
-                   "/:/timeline?ratingKey=%s&key=%s&state=stopped&time=0"
-                   "&duration=1",
-                   c->live_item[0] ? c->live_item : "0", key);
+                   "/:/timeline?ratingKey=%s&key=%s&state=%s&time=%" PRIu64
+                   "&duration=%" PRIu64,
+                   c->live_item[0] ? c->live_item : "0", key, state, into_ms,
+                   length_ms > 0 ? length_ms : 1);
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;
   return mpx_px_request(c, PMS, "GET", path, NULL);
+}
+
+MpxStatus mpx_plex_end_live(MpxPlexClient *c, const char *stream) {
+  return mpx_plex_report_live(c, stream, "stopped", 0, 1);
 }
