@@ -439,6 +439,36 @@ int32_t mpx_measure_text_px(MpxTier tier, const char *text,
                                   tier == MPX_TIER_4 ? 1u : 0u);
 }
 
+/* Writes a text as the glyphs that draw it, so no renderer needs to know about
+ * accents or other alphabets. Returns the length, or cap when it does not fit. */
+static size_t spell_text(const char *text, char *out, size_t cap) {
+  const char *p = text, *end = text + strlen(text);
+  size_t n = 0u;
+  while (p < end) {
+    uint32_t glyphs[MPX_FONT_SPELLING_MAX];
+    const size_t count = mpx_font_spell(mpx_utf8_next(&p, end), glyphs);
+    for (size_t i = 0u; i < count; ++i) {
+      const uint32_t cp = glyphs[i];
+      /* The space after a picture that is left out has nothing to follow. */
+      if (cp == ' ' && n == 0u && text[0] != ' ')
+        continue;
+      if (n + 4u > cap)
+        return cap;
+      if (cp < 0x80u) {
+        out[n++] = (char)cp;
+      } else if (cp < 0x800u) {
+        out[n++] = (char)(0xC0u | cp >> 6);
+        out[n++] = (char)(0x80u | (cp & 0x3Fu));
+      } else {
+        out[n++] = (char)(0xE0u | cp >> 12);
+        out[n++] = (char)(0x80u | (cp >> 6 & 0x3Fu));
+        out[n++] = (char)(0x80u | (cp & 0x3Fu));
+      }
+    }
+  }
+  return n;
+}
+
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
                              MpxColor color, uint8_t font_size_px,
                              MpxTextAlign align, uint8_t layer) {
@@ -450,16 +480,17 @@ MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
     return MPX_OK;
   }
 
-  size_t len = strlen(text);
+  const size_t room = MPX_DRAWLIST_TEXT_ARENA - list->text_used;
+  const size_t len =
+      spell_text(text, &list->text_arena[list->text_used], room);
+  if (len == room) {
+    return MPX_ERR_CAPACITY;
+  }
   if (len == 0u) {
     return MPX_OK;
   }
-  if (list->text_used + len + 1u > MPX_DRAWLIST_TEXT_ARENA) {
-    return MPX_ERR_CAPACITY;
-  }
 
   uint16_t offset = (uint16_t)list->text_used;
-  memcpy(&list->text_arena[list->text_used], text, len);
   list->text_arena[list->text_used + len] = '\0';
   list->text_used += len + 1u;
 
@@ -507,26 +538,19 @@ MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
   }
 
   int32_t budget = (int32_t)clipped.w - ellip_w;
-  uint16_t scale_q8 = 256u;
-  const MpxFontFace *face =
-      mpx_font_atlas_select(font_size_px, is_t4, &scale_q8);
-
   const char *p = text;
   const char *end = text + len;
   size_t keep_bytes = 0u;
-  int32_t acc_q8 = 0;
+  int32_t used = 0;
   while (p < end) {
-    const char *prev = p;
-    uint32_t cp = mpx_utf8_next(&p, end);
-    const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(cp)];
-    int32_t next_q8 = acc_q8 + (int32_t)g->advance_px * (int32_t)scale_q8;
-    int32_t next_px = (next_q8 + 128) >> 8;
-    if (next_px > budget) {
+    const char *from = p;
+    (void)mpx_utf8_next(&p, end);
+    used += mpx_font_measure_text_px(from, (size_t)(p - from), font_size_px,
+                                     is_t4);
+    if (used > budget) {
       break;
     }
-    acc_q8 = next_q8;
     keep_bytes = (size_t)(p - text);
-    (void)prev;
   }
 
   while (keep_bytes > 0u &&
