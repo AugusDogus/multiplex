@@ -33,6 +33,7 @@ typedef struct MpxUi {
   int16_t copy_w, action, menu_w, menu_row, panel_w;
   int16_t hint_end; /* Where the drawn button hints stop. */
   int16_t row; /* The page row a tap on what is drawn next selects, or -1. */
+  bool unnamed; /* The next shelf draws no heading: something else names it. */
 } MpxUi;
 
 MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);

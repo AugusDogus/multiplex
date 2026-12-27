@@ -779,8 +779,9 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
   const MpxApp *app = ui->app;
   const MpxRect size = mpx_ui_tile_size(ui, list->shape);
   const int16_t head = mpx_ui_line(ui->font.title);
-  mpx_ui_text(ui, (MpxRect){x, y, w, head}, list->heading,
-              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
+  if (!ui->unnamed)
+    mpx_ui_text(ui, (MpxRect){x, y, w, head}, list->heading,
+                MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
   const int16_t top = even(y + (ui->tile_y - ui->shelf_y));
   int32_t scroll = list->scroll_to;
   uint64_t age = app->now_ms - list->scroll_ms;
