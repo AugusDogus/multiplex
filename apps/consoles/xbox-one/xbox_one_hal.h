@@ -1,6 +1,7 @@
 #ifndef MPX_XBOX_ONE_HAL_H
 #define MPX_XBOX_ONE_HAL_H
 
+#include "../shared/mpx_console_bands.h"
 #include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_fb_render.h"
@@ -13,12 +14,12 @@ extern "C" {
 #endif
 
 /* ============================================================================
- * Xbox One (1080p60) & Xbox One X (4K60 HDR10) Retail Dev Mode UWP/GDK DX12 HAL
- *  - Official Retail Dev Mode: zero console exploits required
- *  - Runtime hardware model detection (Durango 1080p60 vs Scorpio 4K60 HDR10)
- *  - DX12 GPU-quad instanced root-signature pipeline + MediaFoundation D3D11VA
- *  - Note: Xbox One / One X can also run the Rune desktop app directly on wgpu DX12
- *  - Win32/GDK build (_WIN32): every DrawList renders through mpx_fb_render into
+ * Xbox One, One S and One X in retail Developer Mode
+ *  - One package for all three. The interface is 1080p on each.
+ *  - Console build (UWP, xbox_one_uwp.cpp): the same software framebuffer
+ *    copied to a Direct3D 11 swap chain, Windows.Gaming.Input, XAudio2 and the
+ *    app's LocalState folder.
+ *  - Desktop build (Win32): every DrawList renders through mpx_fb_render into
  *    a 1920x1080 top-down BGRA8 DIB presented with StretchDIBits, XInput +
  *    keyboard input, waveOut 48 kHz stereo S16LE audio, and %LOCALAPPDATA%
  *    persistent storage. One live context per process (the framebuffer,
@@ -72,6 +73,7 @@ typedef struct MpxXboxOneContext {
   /* Software framebuffer: MPX_FB_PIX_ARGB8888 words, i.e. top-down BI_RGB
    * BGRA8 DIB bytes on x86-64. fb_pixels stays valid until shutdown. */
   MpxFbRenderer fb_renderer;
+  MpxBands bands; /* redraws only what changed */
   uint32_t *fb_pixels;
   uint32_t fb_width;
   uint32_t fb_height;

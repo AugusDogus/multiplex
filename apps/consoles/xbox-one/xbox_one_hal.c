@@ -9,6 +9,9 @@
  * ring into waveOut, and storage persists under %LOCALAPPDATA%\Multiplex.
  * MPX_HOST_CONTRACT_CHECK keeps the pure software path (no window, input
  * reports MPX_ERR_UNSUPPORTED, RAM storage).
+ *
+ * That Win32 layer is for a PC. On the console the app is a UWP app, and
+ * xbox_one_uwp.cpp takes the place of the window, the pad and the sound.
  */
 #include "xbox_one_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
@@ -16,14 +19,19 @@
 #include <string.h>
 
 #if defined(_WIN32) && !defined(MPX_HOST_CONTRACT_CHECK)
-#define MPX_X1_WIN32 1
+#define MPX_X1_WINDOWS 1
 /* windows.h must precede mmsystem.h and xinput.h. */
 #include <windows.h>
 
+#include <stdio.h>
+#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
+#define MPX_X1_WIN32 1
 #include <mmsystem.h>
 #include <xinput.h>
-
-#include <stdio.h>
+#else
+#define MPX_X1_UWP 1
+#include "xbox_one_uwp.h"
+#endif
 #endif
 
 static MpxPlayerBuffer g_xbox_one_media_buf;
@@ -31,7 +39,11 @@ static uint32_t g_x1_fb[MPX_XBOX_ONE_FB_W * MPX_XBOX_ONE_FB_H];
 static uint8_t g_x1_tex_pool[MPX_XBOX_ONE_TEX_POOL_BYTES];
 
 MpxXboxOneModel mpx_xbox_one_detect_model(void) {
-#if defined(_XBOX_ONE_X)
+#if defined(MPX_X1_UWP)
+  return x1_uwp_is_one_x()   ? MPX_XBOX_ONE_X
+         : x1_uwp_is_one_s() ? MPX_XBOX_ONE_S
+                             : MPX_XBOX_ONE_ORIGINAL;
+#elif defined(_XBOX_ONE_X)
   return MPX_XBOX_ONE_X;
 #else
   return MPX_XBOX_ONE_ORIGINAL;
@@ -39,7 +51,92 @@ MpxXboxOneModel mpx_xbox_one_detect_model(void) {
 }
 
 /* ============================================================================
- * Win32 platform layer: window, present, frame pacing, waveOut, storage.
+ * Storage under the app data folder, on a PC and on the console.
+ * ============================================================================ */
+#if defined(MPX_X1_WINDOWS)
+
+static char g_x1_storage_dir[256];
+
+/* Same key grammar as mpx_console_io's file store. */
+static bool x1_valid_key(const char *key) {
+  if (key == NULL || key[0] == '\0') {
+    return false;
+  }
+  size_t n = strspn(
+      key, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+  return key[n] == '\0' && n < MPX_KV_KEY_MAX;
+}
+
+/* The CRT rename() cannot replace an existing file on Windows, so writes go
+ * to <key>.tmp and MoveFileExA(MOVEFILE_REPLACE_EXISTING) swaps them in.
+ * Reads and deletes use the shared mpx_console_io file store. */
+static MpxStatus x1_storage_write(void *vctx, const char *key,
+                                  const uint8_t *data, size_t len) {
+  (void)vctx;
+  if (!x1_valid_key(key) || (data == NULL && len != 0u)) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  char path[sizeof(g_x1_storage_dir) + MPX_KV_KEY_MAX + 8];
+  char tmp[sizeof(path)];
+  int n = snprintf(path, sizeof(path), "%s\\%s", g_x1_storage_dir, key);
+  int t = snprintf(tmp, sizeof(tmp), "%s\\%s.tmp", g_x1_storage_dir, key);
+  if (n < 0 || (size_t)n >= sizeof(path) || t < 0 || (size_t)t >= sizeof(tmp)) {
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  FILE *f = fopen(tmp, "wb");
+  if (f == NULL) {
+    return MPX_ERR_IO;
+  }
+  bool failed = len != 0u && fwrite(data, 1u, len, f) != len;
+  if (fclose(f) != 0 || failed ||
+      !MoveFileExA(tmp, path,
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    (void)DeleteFileA(tmp);
+    return MPX_ERR_IO;
+  }
+  return MPX_OK;
+}
+
+static void x1_storage_init(MpxXboxOneContext *ctx, MpxStorageHal *out) {
+  char base[200];
+#if defined(MPX_X1_UWP)
+  const bool found = x1_uwp_storage_dir(base, sizeof(base));
+#else
+  const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
+  const bool found = n != 0u && n < sizeof(base);
+#endif
+  if (!found) {
+    printf("MPX_X1 storage=ram reason=no app data folder; sign-in will not "
+           "persist across runs\n");
+    return;
+  }
+  int w = snprintf(g_x1_storage_dir, sizeof(g_x1_storage_dir),
+                   "%s\\Multiplex", base);
+  if (w < 0 || (size_t)w >= sizeof(g_x1_storage_dir)) {
+    return;
+  }
+  if (!CreateDirectoryA(g_x1_storage_dir, NULL) &&
+      GetLastError() != ERROR_ALREADY_EXISTS) {
+    printf("MPX_X1 storage=ram reason=CreateDirectoryA(%s) error=%lu; sign-in "
+           "will not persist across runs\n",
+           g_x1_storage_dir, (unsigned long)GetLastError());
+    return;
+  }
+  MpxStorageHal file_hal;
+  if (mpx_kv_storage_init_posix(&ctx->storage_ctx, g_x1_storage_dir,
+                                &file_hal) != MPX_OK) {
+    (void)mpx_kv_storage_init_ram(&ctx->storage_ctx, out);
+    return;
+  }
+  *out = file_hal;
+  out->write_blob = x1_storage_write;
+  ctx->storage_persistent = true;
+}
+
+#endif /* MPX_X1_WINDOWS */
+
+/* ============================================================================
+ * Win32 platform layer: window, present, frame pacing, waveOut.
  * ============================================================================ */
 #if defined(MPX_X1_WIN32)
 
@@ -69,7 +166,6 @@ typedef struct X1Win32 {
   WAVEHDR wave_hdr[X1_WAVE_BUFFERS];
   bool wave_prepared[X1_WAVE_BUFFERS];
   int16_t wave_pcm[X1_WAVE_BUFFERS][X1_WAVE_FRAMES * X1_WAVE_CHANNELS];
-  char storage_dir[256];
 } X1Win32;
 
 static X1Win32 g_x1_win;
@@ -285,77 +381,6 @@ static void x1_wave_close(MpxXboxOneContext *ctx) {
   ctx->audio_open = false;
 }
 
-/* Same key grammar as mpx_console_io's file store. */
-static bool x1_valid_key(const char *key) {
-  if (key == NULL || key[0] == '\0') {
-    return false;
-  }
-  size_t n = strspn(
-      key, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
-  return key[n] == '\0' && n < MPX_KV_KEY_MAX;
-}
-
-/* The CRT rename() cannot replace an existing file on Windows, so writes go
- * to <key>.tmp and MoveFileExA(MOVEFILE_REPLACE_EXISTING) swaps them in.
- * Reads and deletes use the shared mpx_console_io file store. */
-static MpxStatus x1_storage_write(void *vctx, const char *key,
-                                  const uint8_t *data, size_t len) {
-  (void)vctx;
-  if (!x1_valid_key(key) || (data == NULL && len != 0u)) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  char path[sizeof(g_x1_win.storage_dir) + MPX_KV_KEY_MAX + 8];
-  char tmp[sizeof(path)];
-  int n = snprintf(path, sizeof(path), "%s\\%s", g_x1_win.storage_dir, key);
-  int t = snprintf(tmp, sizeof(tmp), "%s\\%s.tmp", g_x1_win.storage_dir, key);
-  if (n < 0 || (size_t)n >= sizeof(path) || t < 0 || (size_t)t >= sizeof(tmp)) {
-    return MPX_ERR_BUFFER_TOO_SMALL;
-  }
-  FILE *f = fopen(tmp, "wb");
-  if (f == NULL) {
-    return MPX_ERR_IO;
-  }
-  bool failed = len != 0u && fwrite(data, 1u, len, f) != len;
-  if (fclose(f) != 0 || failed ||
-      !MoveFileExA(tmp, path,
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    (void)DeleteFileA(tmp);
-    return MPX_ERR_IO;
-  }
-  return MPX_OK;
-}
-
-static void x1_storage_init(MpxXboxOneContext *ctx, MpxStorageHal *out) {
-  char base[200];
-  DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
-  if (n == 0u || n >= sizeof(base)) {
-    printf("MPX_X1 storage=ram reason=LOCALAPPDATA unset; sign-in will not "
-           "persist across runs\n");
-    return;
-  }
-  int w = snprintf(g_x1_win.storage_dir, sizeof(g_x1_win.storage_dir),
-                   "%s\\Multiplex", base);
-  if (w < 0 || (size_t)w >= sizeof(g_x1_win.storage_dir)) {
-    return;
-  }
-  if (!CreateDirectoryA(g_x1_win.storage_dir, NULL) &&
-      GetLastError() != ERROR_ALREADY_EXISTS) {
-    printf("MPX_X1 storage=ram reason=CreateDirectoryA(%s) error=%lu; sign-in "
-           "will not persist across runs\n",
-           g_x1_win.storage_dir, (unsigned long)GetLastError());
-    return;
-  }
-  MpxStorageHal file_hal;
-  if (mpx_kv_storage_init_posix(&ctx->storage_ctx, g_x1_win.storage_dir,
-                                &file_hal) != MPX_OK) {
-    (void)mpx_kv_storage_init_ram(&ctx->storage_ctx, out);
-    return;
-  }
-  *out = file_hal;
-  out->write_blob = x1_storage_write;
-  ctx->storage_persistent = true;
-}
-
 static uint32_t x1_xinput_buttons(const XINPUT_GAMEPAD *pad) {
   static const struct {
     WORD xi;
@@ -367,7 +392,7 @@ static uint32_t x1_xinput_buttons(const XINPUT_GAMEPAD *pad) {
       {XINPUT_GAMEPAD_DPAD_RIGHT, MPX_BTN_RIGHT},
       {XINPUT_GAMEPAD_A, MPX_BTN_ACCEPT},
       {XINPUT_GAMEPAD_B, MPX_BTN_BACK},
-      {XINPUT_GAMEPAD_START, MPX_BTN_PLAY_PAUSE},
+      {XINPUT_GAMEPAD_START, MPX_BTN_MENU}, /* the Menu button */
       {XINPUT_GAMEPAD_X, MPX_BTN_PLAY_PAUSE},
       {XINPUT_GAMEPAD_BACK, MPX_BTN_MENU},
       {XINPUT_GAMEPAD_Y, MPX_BTN_MENU},
@@ -437,7 +462,7 @@ static void x1_platform_init(MpxXboxOneContext *ctx, MpxStorageHal *storage) {
   x1_win32_open_window(ctx);
   printf("MPX_X1 platform window=%d audio=%d storage=%s\n",
          (int)ctx->window_open, (int)ctx->audio_open,
-         ctx->storage_persistent ? g_x1_win.storage_dir : "ram");
+         ctx->storage_persistent ? g_x1_storage_dir : "ram");
 }
 
 static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
@@ -461,6 +486,44 @@ static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
 }
 
 #endif /* MPX_X1_WIN32 */
+
+#if defined(MPX_X1_UWP)
+static void x1_uwp_drain_audio(MpxXboxOneContext *ctx) {
+  static int16_t pcm[X1_UWP_AUDIO_FRAMES * 2];
+  if (!ctx->audio_open || !ctx->audio_ctx.open) {
+    return;
+  }
+  while (x1_uwp_audio_ready()) {
+    size_t frames =
+        mpx_pcm_ring_pop(&ctx->audio_ctx, pcm, (size_t)X1_UWP_AUDIO_FRAMES);
+    if (frames == 0u) {
+      return;
+    }
+    if (ctx->audio_ctx.channels == 1u) {
+      for (size_t f = frames; f-- > 0u;) {
+        pcm[f * 2u + 1u] = pcm[f];
+        pcm[f * 2u] = pcm[f];
+      }
+    }
+    x1_uwp_audio_write(pcm, frames);
+  }
+}
+
+static void x1_platform_init(MpxXboxOneContext *ctx, MpxStorageHal *storage) {
+  x1_storage_init(ctx, storage);
+  ctx->audio_open = x1_uwp_open_audio();
+  ctx->window_open = x1_uwp_open_screen(ctx->fb_width, ctx->fb_height);
+  printf("MPX_X1 platform window=%d audio=%d storage=%s model=%d\n",
+         (int)ctx->window_open, (int)ctx->audio_open,
+         ctx->storage_persistent ? g_x1_storage_dir : "ram", (int)ctx->model);
+}
+
+static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
+  x1_uwp_close();
+  ctx->audio_open = false;
+  ctx->window_open = false;
+}
+#endif /* MPX_X1_UWP */
 
 /* ============================================================================
  * MpxGfxHal / MpxInputHal
@@ -524,7 +587,7 @@ static MpxStatus x1_submit_drawlist(void *vctx, const MpxDrawList *list) {
   }
   MpxFbTarget target = {ctx->fb_pixels,    ctx->fb_width,       ctx->fb_height,
                         ctx->fb_stride_px, MPX_FB_PIX_ARGB8888, false};
-  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+  return mpx_bands_draw_alone(&ctx->bands, &ctx->fb_renderer, &target, list);
 }
 
 static MpxStatus x1_end_frame(void *vctx) {
@@ -537,6 +600,10 @@ static MpxStatus x1_end_frame(void *vctx) {
   x1_wave_drain(ctx);
   x1_win32_pump(ctx);
   x1_win32_pace();
+#elif defined(MPX_X1_UWP)
+  x1_uwp_present(ctx->fb_pixels, ctx->fb_stride_px);
+  x1_uwp_drain_audio(ctx);
+  ctx->quit_requested = !x1_uwp_pump();
 #endif
   return MPX_OK;
 }
@@ -578,6 +645,11 @@ static MpxStatus x1_input_poll(void *vctx, MpxInputState *out) {
   out->buttons_held = held;
   out->buttons_pressed = held & ~ctx->input_prev_buttons;
   ctx->input_prev_buttons = held;
+  return MPX_OK;
+#elif defined(MPX_X1_UWP)
+  x1_uwp_input(out);
+  out->buttons_pressed = out->buttons_held & ~ctx->input_prev_buttons;
+  ctx->input_prev_buttons = out->buttons_held;
   return MPX_OK;
 #else
   return MPX_ERR_UNSUPPORTED;
@@ -635,7 +707,7 @@ MpxStatus mpx_xbox_one_hal_init(MpxXboxOneContext *ctx, MpxXboxOneModel model,
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
-#if defined(MPX_X1_WIN32)
+#if defined(MPX_X1_WINDOWS)
   /* Upgrades out_hal->storage to %LOCALAPPDATA%\Multiplex when available. */
   x1_platform_init(ctx, &out_hal->storage);
 #endif
@@ -643,7 +715,7 @@ MpxStatus mpx_xbox_one_hal_init(MpxXboxOneContext *ctx, MpxXboxOneModel model,
                        g_xbox_one_media_buf.net_buf,
                        sizeof(g_xbox_one_media_buf.net_buf), &out_hal->media);
   if (st != MPX_OK) {
-#if defined(MPX_X1_WIN32)
+#if defined(MPX_X1_WINDOWS)
     x1_platform_shutdown(ctx);
 #endif
     mpx_sock_net_shutdown(&ctx->net_ctx);
@@ -687,7 +759,7 @@ MpxStatus mpx_xbox_one_hal_shutdown(MpxXboxOneContext *ctx) {
     if (ctx->audio_hal.close != NULL && ctx->audio_ctx.open) {
       (void)ctx->audio_hal.close(ctx->audio_hal.ctx);
     }
-#if defined(MPX_X1_WIN32)
+#if defined(MPX_X1_WINDOWS)
     x1_platform_shutdown(ctx);
 #endif
     mpx_sock_net_shutdown(&ctx->net_ctx);
