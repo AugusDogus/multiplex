@@ -272,3 +272,34 @@ struct LiveTVAndHomePinTests {
         #expect(MediaStream(id: 1, streamType: 2, codec: "aac", languageCode: "und").label == "AAC")
     }
 }
+
+@Suite("Skipping on a channel")
+struct LiveReachTests {
+    private func reach(oldestMs: UInt64 = 0, playedMs: UInt64) -> LiveReach {
+        var reach = LiveReach()
+        reach.oldestMs = oldestMs
+        reach.played(behindMs: playedMs)
+        return reach
+    }
+
+    @Test("goes back to what the server still has, and forward as near to live as it played")
+    func bounds() {
+        let reach = reach(oldestMs: 5_000, playedMs: 2_000)
+        #expect(reach.skipped(from: 60_000, behindMs: 2_000, back: true, stepMs: 10_000) == 50_000)
+        #expect(reach.skipped(from: 12_000, behindMs: 50_000, back: true, stepMs: 10_000) == 5_000)
+        #expect(reach.skipped(from: 6_000, behindMs: 56_000, back: true, stepMs: 10_000) == nil)
+        #expect(reach.skipped(from: 60_000, behindMs: 30_000, back: false, stepMs: 10_000) == 70_000)
+        #expect(reach.skipped(from: 60_000, behindMs: 8_000, back: false, stepMs: 10_000) == 66_000)
+        #expect(reach.skipped(from: 60_000, behindMs: 3_000, back: false, stepMs: 10_000) == nil)
+    }
+
+    @Test("a channel that has not played has no live to go to, and never skips onto its very end")
+    func unplayed() {
+        #expect(LiveReach().skipped(from: 0, behindMs: 90_000, back: false, stepMs: 10_000) == nil)
+        #expect(reach(playedMs: 0).nearestMs == 1_000)
+        var closer = reach(playedMs: 9_000)
+        closer.played(behindMs: 4_000)
+        closer.played(behindMs: 60_000)
+        #expect(closer.nearestMs == 4_000)
+    }
+}

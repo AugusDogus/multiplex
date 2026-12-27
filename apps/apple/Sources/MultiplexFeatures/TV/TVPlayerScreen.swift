@@ -184,7 +184,12 @@ public struct PlayerScreen: View {
     }
 
     private func scrub(_ direction: MoveCommandDirection) {
-        guard !isLive, let durationMs else { return }
+        if isLive {
+            presses += 1
+            if let target = app.player.skipTarget(back: direction == .left) { app.seek(to: target) }
+            return
+        }
+        guard let durationMs else { return }
         let from = scrubMs ?? state.positionMs
         let step = Self.scrubStepMs(after: scrubSteps)
         scrubSteps += 1

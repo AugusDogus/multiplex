@@ -162,7 +162,7 @@ private struct PlayerContent: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { location in
-                    skip(back: location.x < proxy.size.width / 2)
+                    guard skip(back: location.x < proxy.size.width / 2) else { return }
                     skipIndicator = SkipIndicator(isBack: location.x < proxy.size.width / 2, count: (skipIndicator?.count ?? 0) + 1)
                 }
                 .onTapGesture {
@@ -202,10 +202,11 @@ private struct PlayerContent: View {
             }
     }
 
-    private func skip(back: Bool) {
-        guard !isLive, let durationMs, durationMs > 0 else { return }
+    @discardableResult private func skip(back: Bool) -> Bool {
+        guard let target = app.player.skipTarget(back: back) else { return false }
         activity += 1
-        app.seek(to: PlaybackClock.skipped(from: state.positionMs, back: back, durationMs: durationMs))
+        app.seek(to: target)
+        return true
     }
 
     // MARK: Over the picture
@@ -252,9 +253,7 @@ private struct PlayerContent: View {
     private var centerControls: some View {
         let side = theme.gap * 3.2, middle = theme.gap * 4.5
         return HStack(spacing: theme.gap * 1.6) {
-            if !isLive {
-                circleButton("gobackward.10", size: side, label: "Back 10 seconds") { skip(back: true) }
-            }
+            skipButton("gobackward.10", size: side, label: "Back 10 seconds", back: true)
             Button {
                 activity += 1
                 app.togglePlay()
@@ -273,11 +272,22 @@ private struct PlayerContent: View {
             }
             .multiplexPressStyle()
             .accessibilityLabel(state.isUnderWay ? "Pause" : "Play")
-            if !isLive {
-                circleButton("goforward.10", size: side, label: "Forward 10 seconds") { skip(back: false) }
-            }
+            skipButton("goforward.10", size: side, label: "Forward 10 seconds", back: false)
         }
         .multiplexGlassGroup()
+    }
+
+    @ViewBuilder private func skipButton(_ symbol: String, size: CGFloat, label: String, back: Bool) -> some View {
+        let button = circleButton(symbol, size: size, label: label) { skip(back: back) }
+        if isLive {
+            // A paused channel falls behind while nothing else changes.
+            LiveClock { _ in
+                let goes = app.player.skipTarget(back: back) != nil
+                button.disabled(!goes).opacity(goes ? 1 : 0.4)
+            }
+        } else {
+            button
+        }
     }
 
     private func circleButton(_ symbol: String, size: CGFloat, label: String, action: @escaping () -> Void) -> some View {
