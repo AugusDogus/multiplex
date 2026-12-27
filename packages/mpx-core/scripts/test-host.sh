@@ -83,6 +83,14 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 
 "$BUILD_DIR/test_mpx_app"
 
+echo "Building TSan text drawing test with $CC..."
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=thread -pthread $INCLUDES \
+  $SRCS "$PKG_DIR/tests/test_text_threads.c" -lm \
+  -o "$BUILD_DIR/test_text_threads"
+
+"$BUILD_DIR/test_text_threads"
+
 echo "Building ASan+UBSan Tear host at $PKG_DIR/build/mpx_tear_host..."
 mkdir -p "$PKG_DIR/build"
 # shellcheck disable=SC2086
