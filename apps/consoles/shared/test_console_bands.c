@@ -44,6 +44,49 @@ static void frame(uint32_t buttons, uint64_t now_ms) {
     redrawn += bands.stale[i];
 }
 
+/* The controls as a picture of their own, laid over a film, look like drawing
+ * them on every picture of it, and are drawn once. */
+static void over_video(uint64_t now_ms) {
+  static uint32_t film[W * H];
+  static MpxBands over = {.video_elsewhere = true};
+  static MpxDrawList bare;
+  const MpxInputState none = {0};
+  app.hud = MPX_HUD_BAR;
+  app.hud_until_ms = now_ms + 5000u;
+  assert(mpx_app_tick(&app, &none, now_ms) == MPX_OK);
+  assert(mpx_app_render(&app, &list, 16667u) == MPX_OK);
+  assert(mpx_drawlist_reset(&bare, MPX_TIER_4) == MPX_OK);
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (list.cmds[i].type == MPX_DRAW_VIDEO_PLANE)
+      bare.cmds[bare.cmd_count++] = list.cmds[i];
+  assert(bare.cmd_count == 1u);
+  for (int shown = 0; shown < 5; ++shown) {
+    video_ms += 40u;
+    MpxFbTarget target = {whole, W, H, W, MPX_FB_PIX_ABGR8888, true};
+    assert(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK);
+    target.pixels = film;
+    assert(mpx_fb_render_drawlist(&renderer, &target, &bare) == MPX_OK);
+    target.pixels = kept;
+    target.format = MPX_FB_PIX_ABGR8888_OVER_VIDEO;
+    assert(mpx_bands_draw_alone(&over, &renderer, &target, &list) == MPX_OK);
+    assert(over.any_stale == (shown == 0));
+    unsigned through = 0u;
+    for (size_t i = 0u; i < W * H; ++i) {
+      const bool alone = over.only_video[i / W / MPX_BANDS_ROWS];
+      const uint32_t top = alone ? 0u : kept[i], left = 255u - (top >> 24);
+      through += left > 0u && left < 255u;
+      for (int bit = 0; bit < 24; bit += 8) {
+        const int32_t lit = (int32_t)((top >> bit & 0xFFu) +
+                                      ((film[i] >> bit & 0xFFu) * left + 127u) /
+                                          255u);
+        const int32_t off = lit - (int32_t)(whole[i] >> bit & 0xFFu);
+        assert(off >= -2 && off <= 2);
+      }
+    }
+    assert(through > W * H / 20u);
+  }
+}
+
 int main(void) {
   static const uint32_t presses[] = {
       MPX_BTN_DOWN,  MPX_BTN_RIGHT, MPX_BTN_RIGHT, MPX_BTN_DOWN,
@@ -118,6 +161,7 @@ int main(void) {
              MPX_OK);
   assert(mpx_bands_draw_alone(&gpu, &renderer, &target, &list) == MPX_OK);
   assert(!gpu.any_stale && gpu.only_video[0] && gpu.only_video[11]);
+  over_video(now);
   puts("console bands: PASS");
   return 0;
 }

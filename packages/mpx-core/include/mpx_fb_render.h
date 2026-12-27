@@ -24,7 +24,11 @@ typedef enum MpxFbPixelFormat {
   MPX_FB_PIX_RGBA8888 = 0,     /* uint32 word: (R<<24)|(G<<16)|(B<<8)|A */
   MPX_FB_PIX_ABGR8888 = 1,     /* uint32 word: (A<<24)|(B<<16)|(G<<8)|R (LE R,G,B,A) */
   MPX_FB_PIX_ARGB8888 = 2,     /* uint32 word: (A<<24)|(R<<16)|(G<<8)|B (LE B,G,R,A / BE A,R,G,B) */
-  MPX_FB_PIX_PS2_ABGR8888 = 3  /* PS2 GS PSMCT32: (A_GS<<24)|(B<<16)|(G<<8)|R, A_GS=0..0x80 */
+  MPX_FB_PIX_PS2_ABGR8888 = 3, /* PS2 GS PSMCT32: (A_GS<<24)|(B<<16)|(G<<8)|R, A_GS=0..0x80 */
+  /* MPX_FB_PIX_ABGR8888 to lay over a video that something else shows: the
+   * video is a hole, and what is drawn on it leaves it to shine through.
+   * shown = picture + video * (255 - A) / 255 */
+  MPX_FB_PIX_ABGR8888_OVER_VIDEO = 4
 } MpxFbPixelFormat;
 
 typedef struct MpxFbTarget {

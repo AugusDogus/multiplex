@@ -64,6 +64,8 @@ Not offered on consoles: Music and Photos libraries, Speed (nothing can stretch 
 
 `shared/mpx_console_bands.h` keeps the last frame and redraws only what changed, on as many cores as a HAL offers. The Switch draws on 3 cores and the PS5 on 5.
 
+A graphics chip that shows the video can also lay the controls over it. With the format `MPX_FB_PIX_ABGR8888_OVER_VIDEO` the frame has a hole where the video is, and the controls are drawn when they change, not for every picture of the film.
+
 ```sh
 make -C apps/consoles/host-sim bench               # this computer, one core
 podman build -t mpx-estimate apps/consoles/host-sim/estimate
