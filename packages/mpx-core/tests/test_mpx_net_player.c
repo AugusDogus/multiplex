@@ -2420,12 +2420,19 @@ static void test_pms_history(void) {
       "{\"type\":\"intro\",\"startTimeOffset\":5000,\"endTimeOffset\":45000},"
       "{\"type\":\"credits\",\"startTimeOffset\":100000,\"endTimeOffset\":"
       "120000}"
-      "]}]}}";
+      "],\"Chapter\":[{\"tag\":\"Opening\",\"startTimeOffset\":0,"
+      "\"thumb\":\"/library/media/9/chapterImages/1\"},"
+      "{\"tag\":\"\",\"startTimeOffset\":60000},"
+      "{\"tag\":\"Twice\",\"startTimeOffset\":60000}]}]}}";
   OK(mpx_plex_prepare_playback(&c, &app));
   assert(app.marker_count == 2 && app.markers[0].type == MPX_MARKER_INTRO &&
          app.markers[0].end_ms == 45000 &&
          app.markers[1].type == MPX_MARKER_CREDITS &&
          app.markers[1].start_ms == 100000);
+  assert(app.chapter_count == 2 && !strcmp(app.chapters[0].title, "Opening") &&
+         !strcmp(app.chapters[0].thumb, "/library/media/9/chapterImages/1") &&
+         !strcmp(app.chapters[1].title, "Chapter 2") &&
+         app.chapters[1].start_ms == 60000);
 
   f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
   f.response = "";
@@ -2440,7 +2447,7 @@ static void test_pms_history(void) {
   f.path = "/library/metadata/42?includeMarkers=1&";
   f.response = "{\"MediaContainer\":{\"Metadata\":[{}]}}";
   OK(mpx_plex_prepare_playback(&c, &app));
-  assert(!app.marker_count && app.scrobble == MPX_SCROBBLE_PENDING);
+  assert(!app.marker_count && !app.chapter_count && app.scrobble == MPX_SCROBBLE_PENDING);
   f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
   f.status = 503;
   assert(mpx_plex_auto_scrobble(&c, &app, movie) == MPX_ERR_PROTOCOL);

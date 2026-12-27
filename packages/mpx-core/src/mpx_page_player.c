@@ -64,6 +64,55 @@ static uint32_t up_next_in(const MpxApp *app) {
   return (uint32_t)((app->player_dur_ms - app->player_pos_ms + 999u) / 1000u);
 }
 
+/* Down leads to the chapters, or without any to the season. */
+static bool has_chapters(const MpxApp *app) { return app->chapter_count > 1u; }
+
+static bool has_episodes(const MpxApp *app) {
+  return !app->in_room && app->episodes.list.load == MPX_LOAD_READY &&
+         app->episodes.list.total > 1u;
+}
+
+/* Fills the row with the chapters around the focused one. */
+static void fill_chapters(MpxApp *app) {
+  MpxShelf *row = &app->chapter_row;
+  const uint32_t at = row->list.focus, ahead = MPX_APP_SHELF_ITEMS / 2u;
+  for (uint32_t i = at > ahead ? at - ahead + 1u : 0u;
+       i < app->chapter_count && i <= at + ahead; ++i) {
+    if (mpx_list_at(&row->list, row->items, i) != NULL)
+      continue;
+    const MpxChapter *chapter = &app->chapters[i];
+    char when[16];
+    (void)mpx_format_clock(chapter->start_ms, when, sizeof(when));
+    MpxCatalogItem item = {.type = MPX_ITEM_EPISODE, .kind = app->player_kind};
+    /* SD and 720p have one line under a tile. */
+    if (app->tier == MPX_TIER_3 || app->tier == MPX_TIER_4)
+      snprintf(item.title, sizeof(item.title), "%s \xC2\xB7 %s", when,
+               chapter->title);
+    else {
+      mpx_copy_text(item.title, sizeof(item.title), chapter->title);
+      mpx_copy_text(item.subtitle, sizeof(item.subtitle), when);
+    }
+    mpx_copy_text(item.thumb, sizeof(item.thumb), chapter->thumb);
+    mpx_list_put(&row->list, row->items, i, &item);
+  }
+}
+
+static void open_chapters(MpxApp *app) {
+  MpxShelf *row = &app->chapter_row;
+  const uint64_t now = app->scrubbing ? app->scrub_ms : app->player_pos_ms;
+  mpx_list_init(&row->list, row->items, MPX_APP_SHELF_ITEMS, MPX_APP_SHELF_PAGE,
+                MPX_SHAPE_STILL, "Chapters");
+  row->list.total = (uint32_t)app->chapter_count;
+  row->list.load = MPX_LOAD_READY;
+  while (row->list.focus + 1u < row->list.total &&
+         app->chapters[row->list.focus + 1u].start_ms <= now)
+    ++row->list.focus;
+  mpx_nav_scroll_shelf(app, &row->list);
+  row->list.scroll_from = row->list.scroll_to;
+  fill_chapters(app);
+  app->hud = MPX_HUD_CHAPTERS;
+}
+
 static bool can_lower(const MpxApp *app) {
   return app->quality + 1u < mpx_app_quality_count(app->tier);
 }
@@ -332,6 +381,18 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
       }
     }
     break;
+  case MPX_HUD_CHAPTERS:
+    if ((pressed & MPX_BTN_UP) != 0u) {
+      app->hud = MPX_HUD_BAR;
+    } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
+      (void)mpx_nav_move_shelf(app, &app->chapter_row.list, pressed);
+      fill_chapters(app);
+    } else if ((pressed & MPX_BTN_ACCEPT) != 0u &&
+               app->chapter_row.list.focus < app->chapter_count) {
+      seek_to(app, app->chapters[app->chapter_row.list.focus].start_ms);
+      app->hud = MPX_HUD_BAR;
+    }
+    break;
   case MPX_HUD_BAR:
   default:
     if ((pressed & MPX_BTN_LEFT) != 0u)
@@ -341,9 +402,9 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
     else if ((pressed & MPX_BTN_UP) != 0u && has_settings(app)) {
       app->hud = MPX_HUD_BUTTONS;
       app->col = 1u;
-    } else if ((pressed & MPX_BTN_DOWN) != 0u && !app->in_room &&
-               app->episodes.list.load == MPX_LOAD_READY &&
-               app->episodes.list.total > 1u)
+    } else if ((pressed & MPX_BTN_DOWN) != 0u && has_chapters(app))
+      open_chapters(app);
+    else if ((pressed & MPX_BTN_DOWN) != 0u && has_episodes(app))
       app->hud = MPX_HUD_EPISODES;
     else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
       if (app->scrubbing)
@@ -532,7 +593,7 @@ void mpx_page_player_render(MpxUi *ui) {
   const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
   /* The bar sits above the hints; an episode row pushes it up. */
   int16_t bar_y = (int16_t)((ui->hint_y - mpx_ui_px(ui, 36) - line) & ~1);
-  if (app->hud == MPX_HUD_EPISODES)
+  if (app->hud >= MPX_HUD_EPISODES)
     bar_y = (int16_t)((ui->shelf_y - mpx_ui_px(ui, 24) - line) & ~1);
   if (app->player_waiting || app->player_late) {
     const int16_t size = mpx_ui_px(ui, 96);
@@ -701,6 +762,9 @@ void mpx_page_player_render(MpxUi *ui) {
   if (app->hud == MPX_HUD_EPISODES)
     mpx_ui_shelf(ui, &app->episodes.list, app->episodes.items, ui->x, ui->w,
                  ui->shelf_y, true);
+  else if (app->hud == MPX_HUD_CHAPTERS)
+    mpx_ui_shelf(ui, &app->chapter_row.list, app->chapter_row.items, ui->x, ui->w,
+                 ui->shelf_y, true);
   MpxHint shown_hints[4];
   memcpy(shown_hints, hints, sizeof(hints));
   if (up_next_in(app) > 0u && app->hud == MPX_HUD_BAR)
@@ -713,10 +777,16 @@ void mpx_page_player_render(MpxUi *ui) {
     shown_hints[0].label = "Select";
   else if (app->player_paused)
     shown_hints[0].label = "Play";
+  const bool leads =
+      app->hud == MPX_HUD_BAR && (has_chapters(app) || has_episodes(app));
+  /* On SD where Down leads takes the place of Back, which explains itself. */
+  const size_t count = ui->sd && leads ? 3u : 4u;
   /* A channel has no settings. A film has a button for them on screen, so that
    * is the hint to leave out when the others need the room. */
-  const bool settings = !live && mpx_ui_hints_fit(ui, shown_hints, 4u);
+  const bool settings = !live && mpx_ui_hints_fit(ui, shown_hints, count);
   if (!settings)
     shown_hints[2] = shown_hints[3];
-  mpx_ui_hints(ui, shown_hints, settings ? 4u : 3u);
+  mpx_ui_hints(ui, shown_hints, settings ? count : count - 1u);
+  if (leads)
+    mpx_ui_below(ui, has_chapters(app) ? "Chapters" : "Episodes");
 }

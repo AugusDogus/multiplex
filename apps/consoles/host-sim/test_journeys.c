@@ -577,13 +577,16 @@ static void journey_episodes(void) {
 
 static bool asks(void) { return in_player() && says("Playback stopped"); }
 static bool asks_no_more(void) { return in_player() && !says("Playback stopped"); }
+static bool chapters_shown(void) {
+  return app()->hud == MPX_HUD_CHAPTERS && says("Chapters") && says("The Signal");
+}
 static bool tells_info(void) {
   return says("Media Info") && says("Container") && says("H.264");
 }
 static bool on_title(void) { return on_detail() && app()->panel_depth == 0u; }
 
 static void journey_trouble(void) {
-  puts("A video that breaks off, and what it is made of");
+  puts("Chapters, a video that breaks off, and what it is made of");
   sign_in();
   open_grid(0u);
   press(MPX_BTN_ACCEPT);
@@ -591,6 +594,14 @@ static void journey_trouble(void) {
   press(MPX_BTN_ACCEPT);
   g_mark_ms = 2500u;
   eventually(played_on, "it plays");
+  for (int i = 0; i < 3 && app()->hud != MPX_HUD_CHAPTERS; ++i)
+    press(MPX_BTN_DOWN);
+  eventually(chapters_shown, "Down shows its chapters");
+  press(MPX_BTN_RIGHT);
+  g_mark_ms = 30500u;
+  press(MPX_BTN_ACCEPT);
+  eventually(played_on, "it goes on from the second one");
+  CHECK(g_player.position_ms < 40000u, "and not further");
   for (int i = 0; i < 2; ++i) {
     server("{\"broken\":true}");
     eventually(asks, "it stops and asks");

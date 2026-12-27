@@ -1370,6 +1370,60 @@ static void test_up_next(void) {
     }
 }
 
+/* Down shows the chapters from the one that plays, however many there are. */
+static void test_chapters(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_demo(tiers[t]);
+    app.is_demo_mode = false;
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "Tideline");
+    mpx_app_play(&app, &item, 0u);
+    app.player_waiting = false;
+    render("a film without chapters");
+    EXPECT(!says("Chapters"), "says nothing of chapters");
+    press(MPX_BTN_DOWN);
+    EXPECT(app.hud == MPX_HUD_BAR, "Down has nowhere to go");
+    app.chapter_count = MPX_APP_CHAPTERS;
+    for (uint32_t i = 0u; i < MPX_APP_CHAPTERS; ++i) {
+      app.chapters[i].start_ms = i * 100000u;
+      snprintf(app.chapters[i].title, sizeof(app.chapters[i].title), "Part %u",
+               (unsigned)i + 1u);
+    }
+    app.player_pos_ms = 3050000u;
+    render("a film with chapters");
+    EXPECT(says("Chapters"), "the hint line says where Down leads");
+    press(MPX_BTN_DOWN);
+    render("chapters");
+    EXPECT(app.hud == MPX_HUD_CHAPTERS && app.chapter_row.list.focus == 30u,
+           "opens on the one that plays, not %u",
+           (unsigned)app.chapter_row.list.focus);
+    for (uint32_t i = 31u; i < MPX_APP_CHAPTERS + 2u; ++i) {
+      press(MPX_BTN_RIGHT);
+      wait_ms(500u);
+      render("further chapters");
+      const uint32_t at = app.chapter_row.list.focus;
+      char name[40];
+      snprintf(name, sizeof(name), "Part %u", (unsigned)at + 1u);
+      if (tiers[t] != MPX_TIER_2) {
+        char clock[16];
+        (void)mpx_format_clock(at * UINT64_C(100000), clock, sizeof(clock));
+        snprintf(name, sizeof(name), "%s \xC2\xB7 Part %u", clock,
+                 (unsigned)at + 1u);
+      }
+      EXPECT(says(name), "'%s' is there, tier %u", name, (unsigned)tiers[t]);
+    }
+    EXPECT(app.chapter_row.list.focus == MPX_APP_CHAPTERS - 1u, "to the last");
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.hud == MPX_HUD_BAR && app.player_seek &&
+               app.player_pos_ms == (MPX_APP_CHAPTERS - 2u) * 100000u,
+           "confirm plays from there: %u", (unsigned)app.player_pos_ms);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_BACK);
+    EXPECT(app.hud == MPX_HUD_BAR && app.screen == MPX_SCREEN_PLAYER,
+           "Back closes them");
+  }
+}
+
 /* Playback that broke off waits for the viewer, at its place. */
 static void test_playback_failed(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
@@ -3213,6 +3267,7 @@ int main(void) {
   test_held_pace();
   test_next_episode();
   test_up_next();
+  test_chapters();
   test_playback_failed();
   test_page_options();
   test_player_settings();

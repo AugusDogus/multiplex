@@ -60,6 +60,15 @@ export const markers = [
   { type: "intro", startTimeOffset: 5000, endTimeOffset: 45000 },
   { type: "credits", startTimeOffset: 100000, endTimeOffset: 120000 },
 ];
+/** Movies have four, one without a name of its own, as files often do. */
+export const chaptersOf = (id: string) =>
+  ["Opening", "The Signal", "", "Credits"].map((tag, i) => ({
+    index: i + 1,
+    ...(tag === "" ? {} : { tag }),
+    startTimeOffset: i * 30_000,
+    endTimeOffset: (i + 1) * 30_000,
+    thumb: `/library/media/${id}/chapterImages/${i + 1}`,
+  }));
 export const channel = {
   ...playable("301", "channel", "Multiplex TV", "/livetv/301/live.m3u8", "m3u8", 0),
   stream: "/livetv/301/live.ts",

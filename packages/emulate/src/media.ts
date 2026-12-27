@@ -5,6 +5,7 @@ import {
   channel,
   type EmulateFixture,
   item,
+  chaptersOf,
   markers,
   sections,
   thumb,
@@ -477,6 +478,9 @@ export function library(fixture: EmulateFixture = "default") {
       ...history.get(entry.ratingKey),
       ...(includeMarkers && (entry.type === "movie" || entry.type === "episode")
         ? { Marker: markers }
+        : {}),
+      ...(q.get("includeChapters") === "1" && entry.type === "movie"
+        ? { Chapter: chaptersOf(entry.ratingKey) }
         : {}),
     });
     // The hub's own `key`, which a client pages it from.

@@ -76,12 +76,12 @@ static inline MpxArtSlot *mpx_artwork_slot(MpxApp *app, const MpxGfxHal *gfx) {
   return best;
 }
 
-/* Playback takes priority: only a paused picture or the episode row waits for
- * artwork. Reuses the client's response buffer between its requests. */
+/* Playback takes priority: only a paused picture or the row under the controls
+ * waits for artwork. Reuses the client's response buffer between its requests. */
 static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
                                     MpxPlexClient *plex, const MpxGfxHal *gfx) {
   if (app->want_count == 0u || gfx->upload_texture == NULL ||
-      (app->screen == MPX_SCREEN_PLAYER && app->hud != MPX_HUD_EPISODES))
+      (app->screen == MPX_SCREEN_PLAYER && app->hud < MPX_HUD_EPISODES))
     return;
   /* Drawing another frame while this waits rewrites the list. */
   const MpxArtWant want = app->wants[0];

@@ -495,7 +495,7 @@ static MpxStatus load_item(MpxPlexClient *c, MpxApp *app) {
   size_t n = show ? 1u : 0u;
   MpxShelf *cast = &app->shelves[n];
   MpxStatus st = mpx_plex_load_detail(c, app->item.rating_key, &app->item,
-                                      &app->detail, cast, NULL, 0u, NULL);
+                                      &app->detail, cast, NULL);
   if (st != MPX_OK)
     return st;
   n += cast->list.total > 0u;
@@ -702,7 +702,7 @@ static MpxStatus do_room(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
 static MpxStatus do_room_item(MpxPlexClient *c, MpxApp *app) {
   MpxCatalogItem item = {0};
   MpxStatus st = mpx_plex_load_detail(c, app->playing.rating_key, &item, NULL,
-                                      NULL, NULL, 0u, NULL);
+                                      NULL, NULL);
   if (st == MPX_OK && item.rating_key[0] != '\0') {
     app->playing = item;
     app->player_kind = item.kind;

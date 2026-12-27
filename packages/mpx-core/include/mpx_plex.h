@@ -106,11 +106,11 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *client, const char *path,
 MpxStatus mpx_plex_load_letters(MpxPlexClient *client, const char *section,
                                 MpxItemType type, MpxLetter *letters,
                                 size_t cap, size_t *out_count);
-/* One title in full. Every output is optional. */
+/* One title in full. Every output is optional. player gets its markers and
+ * chapters. */
 MpxStatus mpx_plex_load_detail(MpxPlexClient *client, const char *rating_key,
                                MpxCatalogItem *item, MpxDetail *detail,
-                               MpxShelf *cast, MpxMarker *markers,
-                               size_t marker_cap, size_t *marker_count);
+                               MpxShelf *cast, MpxApp *player);
 /* The episode a show or season would play. */
 MpxStatus mpx_plex_find_next(MpxPlexClient *client, const char *rating_key,
                              MpxCatalogItem *out);

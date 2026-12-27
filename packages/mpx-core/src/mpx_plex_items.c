@@ -597,6 +597,31 @@ static void read_media(MpxStrSlice item, MpxDetail *detail) {
   }
 }
 
+static size_t read_chapters(MpxStrSlice item, MpxChapter *chapters,
+                            size_t cap) {
+  MpxStrSlice arr, obj;
+  bool first = true;
+  size_t count = 0;
+  if (mpx_json_find_value(item, "Chapter", &arr) != MPX_OK)
+    return 0;
+  while (count < cap && mpx_json_array_next(&arr, &first, &obj) == MPX_OK) {
+    MpxChapter chapter = {.start_ms = number(false, obj, "startTimeOffset")};
+    char path[MPX_APP_PATH_MAX];
+    if (chapter.start_ms <= (count ? chapters[count - 1].start_ms : 0) && count)
+      continue;
+    read_words(false, obj, "tag", chapter.title, sizeof(chapter.title));
+    if (!chapter.title[0])
+      snprintf(chapter.title, sizeof(chapter.title), "Chapter %u",
+               (unsigned)count + 1);
+    path[0] = '\0';
+    if (path_text(false, obj, "thumb", path) &&
+        strlen(path) < sizeof(chapter.thumb))
+      memcpy(chapter.thumb, path, strlen(path) + 1);
+    chapters[count++] = chapter;
+  }
+  return count;
+}
+
 static size_t read_markers(MpxStrSlice item, MpxMarker *markers, size_t cap) {
   MpxStrSlice arr, obj;
   bool first = true;
@@ -660,25 +685,25 @@ static void read_cast(MpxStrSlice item, MpxShelf *cast) {
 
 MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
                                MpxCatalogItem *item, MpxDetail *detail,
-                               MpxShelf *cast, MpxMarker *markers,
-                               size_t marker_cap, size_t *marker_count) {
+                               MpxShelf *cast, MpxApp *player) {
   if (!c || !mpx_px_path_id(key))
     return MPX_ERR_INVALID_ARG;
-  if (marker_count)
-    *marker_count = 0;
+  if (player)
+    player->marker_count = player->chapter_count = 0;
   char path[320];
   /* A long cast can overflow the buffer; the page does without it then. */
   static const char *const trims[] = {
       "&excludeElements=Country,Writer,Producer,Collection,Label,Location,"
-      "UltraBlurColors,Chapter",
+      "UltraBlurColors",
       "&excludeElements=Country,Writer,Producer,Collection,Label,Location,"
-      "UltraBlurColors,Chapter,Role,Similar,Guid,Rating,Field"};
+      "UltraBlurColors,Role,Similar,Guid,Rating,Field"};
   CatalogCollection arr;
   MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
   for (size_t i = 0; i < 2 && st == MPX_ERR_BUFFER_TOO_SMALL; ++i) {
     int n = snprintf(path, sizeof(path),
-                     "/library/metadata/%s?includeMarkers=1&includeOnDeck=1%s%s",
-                     key, trims[i], mpx_px_no_logos(c));
+                     "/library/metadata/%s?includeMarkers=1&includeOnDeck=1%s%s%s",
+                     key, trims[i], mpx_px_no_logos(c),
+                     player ? "&includeChapters=1" : ",Chapter");
     if (n < 0 || (size_t)n >= sizeof(path))
       return MPX_ERR_INVALID_ARG;
     st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
@@ -723,23 +748,26 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   }
   if (cast)
     read_cast(obj, cast);
-  if (marker_count)
-    *marker_count = read_markers(obj, markers, marker_cap);
+  if (player) {
+    player->marker_count =
+        read_markers(obj, player->markers, MPX_APP_MAX_MARKERS);
+    player->chapter_count =
+        read_chapters(obj, player->chapters, MPX_APP_CHAPTERS);
+  }
   return MPX_OK;
 }
 
 MpxStatus mpx_plex_prepare_playback(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
-  app->marker_count = 0;
+  app->marker_count = app->chapter_count = 0;
   app->scrobble = MPX_SCROBBLE_PENDING;
   memset(&app->detail, 0, sizeof(app->detail));
   app->burn_subtitles = false;
   if (app->player_kind != MPX_MEDIA_MOVIE && app->player_kind != MPX_MEDIA_TV)
     return MPX_OK;
-  MpxStatus st = mpx_plex_load_detail(
-      c, app->playing.rating_key, NULL, &app->detail, NULL, app->markers,
-      MPX_APP_MAX_MARKERS, &app->marker_count);
+  MpxStatus st = mpx_plex_load_detail(c, app->playing.rating_key, NULL,
+                                      &app->detail, NULL, app);
   for (size_t i = 0; i < app->detail.stream_count; ++i)
     if (app->detail.streams[i].type == MPX_STREAM_SUBTITLE &&
         app->detail.streams[i].selected)
