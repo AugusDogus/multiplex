@@ -289,8 +289,8 @@ int main(void) {
                               "videoResolution=1280x720&session=a",
                               url, sizeof(url)) == MPX_OK);
   assert(strcmp(url, "https://s/start.m3u8?maxVideoBitrate=1&protocol=hls&"
-                     "maxVideoBitrate=500&videoQuality=100&"
-                     "videoResolution=320x240&session=a") == 0);
+                     "maxVideoBitrate=300&videoQuality=100&"
+                     "videoResolution=256x160&session=a") == 0);
   assert(mpx_dc_media_cap_url("https://s/live.ts", url, sizeof(url)) == MPX_OK &&
          strcmp(url, "https://s/live.ts") == 0);
   assert(mpx_dc_media_cap_url("https://s/live.ts", url, 8) ==

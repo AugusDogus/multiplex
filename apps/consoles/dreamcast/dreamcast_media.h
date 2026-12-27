@@ -17,11 +17,13 @@
 extern "C" {
 #endif
 
-/* The transcode the server is asked for, and the largest picture accepted. */
+/* The transcode the server is asked for, and the largest picture accepted. The
+ * SH-4 shows 7 of 24 pictures a second at 320x180 and 500 kbps. Both 16:9 and
+ * 4:3 come to about 36,000 pixels in this box. */
 #ifndef MPX_DC_VIDEO_MAX_W
-#define MPX_DC_VIDEO_MAX_W 320
-#define MPX_DC_VIDEO_MAX_H 240
-#define MPX_DC_VIDEO_KBPS 500
+#define MPX_DC_VIDEO_MAX_W 256
+#define MPX_DC_VIDEO_MAX_H 160
+#define MPX_DC_VIDEO_KBPS 300
 #endif
 /* Over 10 s of video at 500 kbps, and 8 s of 256 kbps audio. */
 #ifndef MPX_DC_VIDEO_FIFO_BYTES
