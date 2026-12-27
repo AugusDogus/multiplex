@@ -1518,8 +1518,8 @@ int main(void) {
   CHECK(!x1_ctx.hdr10_enabled && x1_ctx.output_width == 1920u &&
             x1_ctx.submitted_quads > 0u && x1_ctx.submitted_video_planes == 1u,
         "xbox-one 1080p SDR");
-  verify_fb_rendered("xbox-one-fb", &hal, &x1_ctx.fb_renderer, x1_ctx.fb_pixels,
-                     x1_ctx.fb_width, x1_ctx.fb_height, x1_ctx.fb_stride_px);
+  verify_fb_pixels("xbox-one-fb", &hal, x1_ctx.fb_pixels, x1_ctx.fb_width,
+                   x1_ctx.fb_height, x1_ctx.fb_stride_px);
   CHECK(mpx_xbox_one_hal_shutdown(&x1_ctx) == MPX_OK, "xbox-one shutdown");
 
   /* 11. Xbox One X (4K60 HDR10 Win32/GDK BGRA8 framebuffer) */
@@ -1530,9 +1530,8 @@ int main(void) {
   CHECK(x1x_ctx.hdr10_enabled && x1x_ctx.output_width == 3840u &&
             x1x_ctx.submitted_quads > 0u && x1x_ctx.submitted_video_planes == 1u,
         "xbox-one-x 4K60 HDR10");
-  verify_fb_rendered("xbox-one-x-fb", &hal, &x1x_ctx.fb_renderer,
-                     x1x_ctx.fb_pixels, x1x_ctx.fb_width, x1x_ctx.fb_height,
-                     x1x_ctx.fb_stride_px);
+  verify_fb_pixels("xbox-one-x-fb", &hal, x1x_ctx.fb_pixels, x1x_ctx.fb_width,
+                   x1x_ctx.fb_height, x1x_ctx.fb_stride_px);
   CHECK(mpx_xbox_one_hal_shutdown(&x1x_ctx) == MPX_OK, "xbox-one-x shutdown");
 
   /* 12. Sega Dreamcast (KallistiOS PVR2 quads) */

@@ -50,10 +50,12 @@ static bool x1_parse_screen(const char *name, MpxScreen *out) {
 
 static bool x1_parse_args(int argc, char **argv, X1Args *out) {
   memset(out, 0, sizeof(*out));
+#ifndef MPX_X1_PACKAGED /* An installed app has no environment. */
   const char *env_dump = getenv("MPX_DUMP_FRAME");
   if (env_dump != NULL && env_dump[0] != '\0') {
     out->dump_path = env_dump;
   }
+#endif
   for (int i = 1; i < argc; ++i) {
     const char *arg = argv[i];
     const char *val = i + 1 < argc ? argv[i + 1] : NULL;
