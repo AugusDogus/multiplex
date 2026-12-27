@@ -1003,8 +1003,15 @@ static const PadButton pads[][5] = {
     /* The GameCube's Y and X are long keys around a big round A. */
     [MPX_PAD_GAMECUBE] = {{"A", PAD_ROUND}, {"B", PAD_ROUND}, {"Y", PAD_WIDE},
                           {"START", PAD_WIDE}, {"L / R", PAD_WIDE}},
+    /* The Remote has no button to spare for play: A does it in the player. */
     [MPX_PAD_WII] = {{"A", PAD_ROUND}, {"B", PAD_TALL}, {"HOME", PAD_WIDE},
-                     {"+", PAD_ROUND}, {"- / 2", PAD_WIDE}},
+                     {NULL, PAD_ROUND}, {"- / +", PAD_WIDE}},
+    [MPX_PAD_WII_SIDEWAYS] = {{"2", PAD_ROUND}, {"1", PAD_ROUND},
+                              {"HOME", PAD_WIDE}, {NULL, PAD_ROUND},
+                              {"- / +", PAD_WIDE}},
+    [MPX_PAD_WII_CLASSIC] = {{"a", PAD_ROUND}, {"b", PAD_ROUND},
+                             {"HOME", PAD_WIDE}, {"+", PAD_ROUND},
+                             {"L / R", PAD_WIDE}},
     [MPX_PAD_DREAMCAST] = {{"A", PAD_ROUND}, {"B", PAD_ROUND},
                            {"Y", PAD_ROUND}, {"START", PAD_WIDE},
                            {"L / R", PAD_WIDE}},
@@ -1031,6 +1038,8 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
   ui->hint_end = x;
   for (size_t i = 0u; i < count; ++i) {
     PadButton b = pads[ui->app->pad][hints[i].button];
+    if (b.mark == NULL)
+      continue;
     int16_t text = mpx_ui_width(ui, hints[i].label, ui->font.caption);
     int16_t mark = b.shape == PAD_ROUND  ? h
                    : b.shape == PAD_TALL ? (int16_t)(h * 3 / 4)

@@ -34,7 +34,13 @@ _Alignas(32) static uint8_t g_isfs_buf[MPX_KV_VALUE_MAX];
 #endif
 #include "gx_cinema.h"
 #if defined(__WII__)
+#include "gx_wii_pad.h"
+#include <math.h>
 #include <wiiuse/wpad.h>
+_Static_assert(MPX_WII_2 == WPAD_BUTTON_2 && MPX_WII_UP == WPAD_BUTTON_UP &&
+                   (uint32_t)MPX_WII_CLASSIC_L << 16 ==
+                       WPAD_CLASSIC_BUTTON_FULL_L,
+               "gx_wii_pad.h must match wpad.h");
 #endif
 
 enum { GX_FONT_TEX_W = 512, GX_FONT_TEX_H = 512, GX_CORNER_SIZE = 64 };
@@ -1098,35 +1104,53 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
   }
   memset(out_state, 0, sizeof(*out_state));
 #if defined(__GAMECUBE__) || defined(__WII__)
+  enum { STICK = 48, TRIGGER = 100 }; /* Past the play around the center. */
   PAD_ScanPads();
   u16 held = PAD_ButtonsHeld(0);
   s8 sx = PAD_StickX(0);
   s8 sy = PAD_StickY(0);
   uint32_t mapped = 0u;
-  if ((held & PAD_BUTTON_UP) || sy > 48) mapped |= MPX_BTN_UP;
-  if ((held & PAD_BUTTON_DOWN) || sy < -48) mapped |= MPX_BTN_DOWN;
-  if ((held & PAD_BUTTON_LEFT) || sx < -48) mapped |= MPX_BTN_LEFT;
-  if ((held & PAD_BUTTON_RIGHT) || sx > 48) mapped |= MPX_BTN_RIGHT;
+  if (held & PAD_BUTTON_UP) mapped |= MPX_BTN_UP;
+  if (held & PAD_BUTTON_DOWN) mapped |= MPX_BTN_DOWN;
+  if (held & PAD_BUTTON_LEFT) mapped |= MPX_BTN_LEFT;
+  if (held & PAD_BUTTON_RIGHT) mapped |= MPX_BTN_RIGHT;
   if (held & PAD_BUTTON_A) mapped |= MPX_BTN_ACCEPT;
   if (held & PAD_BUTTON_B) mapped |= MPX_BTN_BACK;
   if (held & PAD_BUTTON_START) mapped |= MPX_BTN_PLAY_PAUSE;
   if (held & PAD_BUTTON_Y) mapped |= MPX_BTN_MENU;
-  if (held & PAD_TRIGGER_L) mapped |= MPX_BTN_L1;
-  if (held & PAD_TRIGGER_R) mapped |= MPX_BTN_R1;
+  /* Half a press counts: the click at the bottom takes some force. */
+  if (PAD_TriggerL(0) > TRIGGER) mapped |= MPX_BTN_L1;
+  if (PAD_TriggerR(0) > TRIGGER) mapped |= MPX_BTN_R1;
+  if (mapped != 0u || sx > STICK || sx < -STICK || sy > STICK || sy < -STICK)
+    ctx->pad = MPX_PAD_GAMECUBE;
 #if defined(__WII__)
   WPAD_ScanPads();
-  u32 wheld = WPAD_ButtonsHeld(0);
-  if (wheld & (WPAD_BUTTON_UP | WPAD_CLASSIC_BUTTON_UP)) mapped |= MPX_BTN_UP;
-  if (wheld & (WPAD_BUTTON_DOWN | WPAD_CLASSIC_BUTTON_DOWN)) mapped |= MPX_BTN_DOWN;
-  if (wheld & (WPAD_BUTTON_LEFT | WPAD_CLASSIC_BUTTON_LEFT)) mapped |= MPX_BTN_LEFT;
-  if (wheld & (WPAD_BUTTON_RIGHT | WPAD_CLASSIC_BUTTON_RIGHT)) mapped |= MPX_BTN_RIGHT;
-  if (wheld & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) mapped |= MPX_BTN_ACCEPT;
-  if (wheld & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B)) mapped |= MPX_BTN_BACK;
-  if (wheld & (WPAD_BUTTON_PLUS | WPAD_CLASSIC_BUTTON_PLUS)) mapped |= MPX_BTN_PLAY_PAUSE;
-  if (wheld & (WPAD_BUTTON_MINUS | WPAD_CLASSIC_BUTTON_FULL_L)) mapped |= MPX_BTN_L1;
-  if (wheld & (WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_FULL_R)) mapped |= MPX_BTN_R1;
-  if (wheld & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) mapped |= MPX_BTN_MENU;
+  const WPADData *remote = WPAD_Data(0);
+  const MpxWiiPlugged plugged =
+      remote->exp.type == WPAD_EXP_NUNCHUK   ? MPX_WII_PLUGGED_NUNCHUK
+      : remote->exp.type == WPAD_EXP_CLASSIC ? MPX_WII_PLUGGED_CLASSIC
+                                             : MPX_WII_PLUGGED_NONE;
+  const u32 pressed = WPAD_ButtonsHeld(0);
+  if (pressed != 0u)
+    mapped |= mpx_wii_buttons(pressed, plugged, &ctx->pad);
+  if (plugged != MPX_WII_PLUGGED_NONE) {
+    const joystick_t *stick = plugged == MPX_WII_PLUGGED_NUNCHUK
+                                  ? &remote->exp.nunchuk.js
+                                  : &remote->exp.classic.ljs;
+    const float x = 100.0f * stick->mag * sinf(stick->ang * (float)M_PI / 180.0f);
+    const float y = 100.0f * stick->mag * cosf(stick->ang * (float)M_PI / 180.0f);
+    if (fabsf(x) > STICK || fabsf(y) > STICK) {
+      sx = (s8)(x > 100.0f ? 100.0f : x < -100.0f ? -100.0f : x);
+      sy = (s8)(y > 100.0f ? 100.0f : y < -100.0f ? -100.0f : y);
+      ctx->pad = plugged == MPX_WII_PLUGGED_NUNCHUK ? MPX_PAD_WII
+                                                    : MPX_PAD_WII_CLASSIC;
+    }
+  }
 #endif
+  if (sy > STICK) mapped |= MPX_BTN_UP;
+  if (sy < -STICK) mapped |= MPX_BTN_DOWN;
+  if (sx < -STICK) mapped |= MPX_BTN_LEFT;
+  if (sx > STICK) mapped |= MPX_BTN_RIGHT;
   out_state->buttons_held = mapped;
   out_state->buttons_pressed = mapped & ~ctx->last_buttons_held;
   ctx->last_buttons_held = mapped;
@@ -1489,6 +1513,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   ctx->model = model;
   ctx->fb_width = MPX_TIER4_LOGICAL_W;
   ctx->fb_height = MPX_TIER4_LOGICAL_H;
+  ctx->pad = model == MPX_GX_MODEL_WII ? MPX_PAD_WII : MPX_PAD_GAMECUBE;
 
 #if defined(__GAMECUBE__) || defined(__WII__)
   SYS_STDIO_Report(true);

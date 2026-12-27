@@ -932,6 +932,48 @@ static void test_triggers(void) {
   EXPECT(app.scrub_ms == 0u, "back stops at the start");
 }
 
+/* One pair of shoulders does both: a press skips, and holding it scrubs. */
+static void test_held_shoulders(void) {
+  static const MpxPad pads[] = {MPX_PAD_GAMECUBE, MPX_PAD_DREAMCAST,
+                                MPX_PAD_WII, MPX_PAD_WII_CLASSIC};
+  for (size_t i = 0u; i < 4u; ++i) {
+    start_demo(MPX_TIER_4);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_ACCEPT);
+    app.is_demo_mode = false;
+    app.player_waiting = false;
+    app.pad = pads[i];
+    const uint64_t from = app.player_pos_ms;
+    MpxInputState held = {.buttons_pressed = MPX_BTN_R1,
+                          .buttons_held = MPX_BTN_R1};
+    (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+    const uint64_t skipped = app.scrub_ms;
+    EXPECT(app.scrubbing && skipped > from, "a press skips at once");
+    held.buttons_pressed = 0u;
+    for (int f = 0; f < 12; ++f)
+      (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+    EXPECT(app.scrub_ms == skipped, "a short press is one skip");
+    for (int f = 0; f < 60; ++f)
+      (void)mpx_app_tick(&app, &held, app.now_ms + 16u);
+    EXPECT((app.scrub_ms > skipped + 5000u) == (pads[i] != MPX_PAD_WII_CLASSIC),
+           "holding it scrubs, unless the pad has triggers for that");
+  }
+}
+
+/* The Remote has no play button to name. */
+static void test_remote_hints(void) {
+  start_demo(MPX_TIER_4);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  app.pad = MPX_PAD_WII;
+  render("remote");
+  EXPECT(says("A") && says("B") && !says("+"), "upright: A and B");
+  app.pad = MPX_PAD_WII_SIDEWAYS;
+  render("sideways");
+  EXPECT(says("2") && says("1"), "sideways: 2 and 1");
+}
+
 /* Held directions hurry through a long list, and stop at its edge. */
 static void test_held_pace(void) {
   start_live(MPX_TIER_2);
@@ -2557,6 +2599,8 @@ int main(void) {
   test_player_frame();
   test_live_skip();
   test_triggers();
+  test_held_shoulders();
+  test_remote_hints();
   test_held_pace();
   test_next_episode();
   test_player_settings();
