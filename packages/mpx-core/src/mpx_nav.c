@@ -662,8 +662,7 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
     app->request.on = app->detail.watchlist != MPX_WATCHLIST_ON;
     return;
   case MPX_ACTION_MORE:
-    app->panel_item = *item;
-    mpx_panel_open(app, MPX_PANEL_ITEM);
+    mpx_panel_options(app, item, true);
     return;
   }
 }

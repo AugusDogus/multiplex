@@ -1,7 +1,7 @@
 # The interface and its Plex client, for every console Makefile. Set CORE_DIR
 # first. xbox-one/CMakeLists.txt lists the same files.
 MPX_APP_SRCS := $(addprefix $(CORE_DIR)/src/, \
-	mpx_plex.c mpx_plex_items.c mpx_plex_live.c mpx_plex_account.c \
+	mpx_plex.c mpx_plex_items.c mpx_plex_live.c mpx_plex_account.c mpx_plex_info.c \
 	mpx_fb_prims.c \
 	mpx_cjk.c mpx_loader.c mpx_format.c mpx_app.c mpx_nav.c mpx_panel.c mpx_draw_ui.c \
 	mpx_touch.c mpx_png.c \

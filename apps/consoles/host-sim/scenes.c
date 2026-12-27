@@ -364,6 +364,49 @@ static void player_episodes(MpxApp *app) {
   press(app, MPX_BTN_RIGHT);
 }
 
+static void player_up_next(MpxApp *app) {
+  player_episodes(app);
+  for (uint32_t i = 0u; i < 6u; ++i)
+    snprintf(app->episodes.items[i].rating_key,
+             sizeof(app->episodes.items[i].rating_key), "e%u", (unsigned)i);
+  app->player_paused = false;
+  app->player_pos_ms = app->player_dur_ms - 3600u;
+  app->hud = MPX_HUD_HIDDEN;
+}
+
+static void player_failed(MpxApp *app) {
+  player(app);
+  app->player_failed = MPX_FAILURE_SERVER;
+}
+
+static void media_info(MpxApp *app) {
+  static const MpxInfoRow rows[] = {
+      {"", "Media"},
+      {"Container", "MKV"},
+      {"Resolution", "1080 (1920\xC3\x97" "1080)"},
+      {"Video codec", "HEVC"},
+      {"Frame rate", "24p"},
+      {"Bitrate", "8.2 Mbps"},
+      {"File", "/srv/media/Movies/Solaris Drift (2026)/"
+               "Solaris.Drift.2026.1080p.BluRay.x265.DTS-HD.MA.5.1.mkv"},
+      {"Size", "6.1 GB"},
+      {"Duration", "1h 44m"},
+      {"", "Video: 1080p (HEVC Main 10)"},
+      {"Codec", "HEVC"},
+      {"Bit depth", "10-bit"},
+      {"", "Audio: English (DTS-HD MA 5.1)"},
+      {"Channels", "5.1(side)"},
+      {"Language", "English"},
+      {"Default", "Yes"}};
+  app->is_demo_mode = false;
+  rest(app);
+  app->panel_item = *movie(app, 0u);
+  app->panel_depth = 1u;
+  app->panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_INFO};
+  memcpy(app->info, rows, sizeof(rows));
+  app->info_count = sizeof(rows) / sizeof(rows[0]);
+}
+
 static void message(MpxApp *app) {
   rest(app);
   mpx_app_say(app, "The server is not answering. Trying again.");
@@ -1028,6 +1071,9 @@ const Scene scenes[] = {
     {"player-settings-off", player_settings_off},
     {"player-subtitles", player_subtitles},
     {"player-episodes", player_episodes},
+    {"player-up-next", player_up_next},
+    {"player-failed", player_failed},
+    {"media-info", media_info},
     {"message", message},
     {"pin-no-code", pin_no_code},
     {"home-empty", home_empty},

@@ -25,18 +25,18 @@ All 11 console targets share one pure C11 zero-malloc core (`packages/mpx-core`;
 
 One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on every console. `MpxAppConfig.pad` picks the button symbols. It lives in `packages/mpx-core` and never touches the network:
 
-| File                                                      | Holds                                                                   |
-| --------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `mpx_app.h`, `mpx_app.c`                                  | State, input, playback and room state, the offline catalog              |
-| `mpx_nav.c`                                               | Lists, page stack and focus restore, menu, item actions                 |
-| `mpx_panel.c`                                             | Side panel: options, pickers, player settings                           |
-| `mpx_touch.c`                                             | Taps, holds and swipes on a touch screen, turned into focus and buttons |
-| `mpx_draw_ui.c`, `mpx_ui.h`                               | Frame, tiles, shelves, ambient artwork, button hints                    |
-| `mpx_page_*.c`                                            | One file per page                                                       |
-| `mpx_hangul.c`                                            | Puts Korean letters together as they are typed                          |
-| `mpx_cjk.c`                                               | Letters of other scripts, line breaking                                 |
-| `mpx_loader.c`                                            | Fills the state from Plex                                               |
-| `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_account.c` | Requests and parsing                                                    |
+| File                                                                 | Holds                                                                   |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `mpx_app.h`, `mpx_app.c`                                             | State, input, playback and room state, the offline catalog              |
+| `mpx_nav.c`                                                          | Lists, page stack and focus restore, menu, item actions                 |
+| `mpx_panel.c`                                                        | Side panel: options, pickers, player settings                           |
+| `mpx_touch.c`                                                        | Taps, holds and swipes on a touch screen, turned into focus and buttons |
+| `mpx_draw_ui.c`, `mpx_ui.h`                                          | Frame, tiles, shelves, ambient artwork, button hints                    |
+| `mpx_page_*.c`                                                       | One file per page                                                       |
+| `mpx_hangul.c`                                                       | Puts Korean letters together as they are typed                          |
+| `mpx_cjk.c`                                                          | Letters of other scripts, line breaking                                 |
+| `mpx_loader.c`                                                       | Fills the state from Plex                                               |
+| `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_info.c`, `_account.c` | Requests and parsing                                                    |
 
 `sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`). Backdrops are 960x540 at 1080p, 640x360 at 720p and 240x136 on SD. Title logos are PNGs with a clear background (`mpx_png.c`), at 720p and 1080p only. A console that defines a smaller `MPX_ART_RGBA_BYTES` also gets a 64 KB answer buffer instead of 256 KB.
 
@@ -154,7 +154,7 @@ apps/consoles/host-sim/build/mpx-host-sim --out-dir /tmp/mpx-live \
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing).
 
-Without a server `host-sim` draws 72 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws 75 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 
@@ -163,7 +163,7 @@ Without a server `host-sim` draws 72 fixed scenes at each tier (`scenes.c`), amo
 - `recovery`: a token refused during playback, or on the final `stopped` report, leads to a new PIN, rediscovery and clean playback.
 - `library`: unpin and re-pin a library, resume from Continue Watching, skip intro and credits, Mark Unwatched and Remove from Continue Watching.
 
-It also runs `test_journeys.c`: fourteen journeys, with the controller, a finger or both, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, title logos, playing, episodes, Back from everywhere, search, Live TV with two DVRs, a room, a Russian and a Korean title typed in their own letters, a server that goes away, and a revoked sign-in.
+It also runs `test_journeys.c`: fifteen journeys, with the controller, a finger or both, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, title logos, playing, episodes, a video that breaks off, Back from everywhere, search, Live TV with two DVRs, a room, a Russian and a Korean title typed in their own letters, a server that goes away, and a revoked sign-in.
 
 Requires `bun`, `openssl`, Mbed TLS and OpenSSL development files.
 

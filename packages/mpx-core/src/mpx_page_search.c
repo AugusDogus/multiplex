@@ -269,8 +269,7 @@ void mpx_page_search_tick(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
     if (item != NULL) {
-      app->panel_item = *item;
-      mpx_panel_open(app, MPX_PANEL_ITEM);
+      mpx_panel_options(app, item, false);
     }
   }
 }

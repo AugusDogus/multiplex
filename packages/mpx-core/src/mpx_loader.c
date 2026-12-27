@@ -857,6 +857,10 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   case MPX_REQUEST_STREAM:
     st = do_stream(c, app);
     break;
+  case MPX_REQUEST_INFO:
+    st = mpx_plex_load_info(c, app->request.key, app->info, MPX_APP_INFO_ROWS,
+                            &app->info_count);
+    break;
   case MPX_REQUEST_PROFILES:
     st = mpx_plex_load_profiles(c, app->people, MPX_APP_PEOPLE,
                                 &app->people_count);
@@ -894,7 +898,7 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     break;
   }
   if ((kind == MPX_REQUEST_PROFILES || kind == MPX_REQUEST_SERVERS ||
-       kind == MPX_REQUEST_FRIENDS) &&
+       kind == MPX_REQUEST_FRIENDS || kind == MPX_REQUEST_INFO) &&
       st != MPX_OK && st != MPX_ERR_CANCELLED)
     mpx_app_say(app, "Plex did not answer. Go back and try again.");
   /* Whatever happened has been shown. The next one is the viewer's to ask. */

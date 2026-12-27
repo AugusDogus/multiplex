@@ -18,8 +18,7 @@ static bool has_options(const MpxApp *app) {
 static void open_options(MpxApp *app) {
   if (!has_options(app))
     return;
-  app->panel_item = *mpx_app_focused_item(app);
-  mpx_panel_open(app, MPX_PANEL_ITEM);
+  mpx_panel_options(app, mpx_app_focused_item(app), false);
 }
 
 static void render_hints(MpxUi *ui, bool options, bool back, bool tabs) {

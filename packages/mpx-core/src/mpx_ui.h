@@ -55,6 +55,9 @@ int16_t mpx_ui_width(const MpxUi *ui, const char *text, uint8_t font_px);
 void mpx_ui_text(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
                  uint8_t font_px, MpxTextAlign align);
 /* Wraps between words and ends with an ellipsis. Returns the height used. */
+/* How high it would be. */
+int16_t mpx_ui_paragraph_h(MpxUi *ui, int16_t w, const char *text,
+                           uint8_t font_px, int lines);
 int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
                          uint8_t font_px, int lines);
 /* An icon centered in r. */
@@ -180,7 +183,11 @@ int mpx_nav_grid_columns(const MpxApp *app);
 
 /* Side panel */
 void mpx_panel_open(MpxApp *app, MpxPanelKind kind);
+/* The options of item. on_page: from its own page, which has buttons too. */
+void mpx_panel_options(MpxApp *app, const MpxCatalogItem *item, bool on_page);
 MpxPanelKind mpx_panel_top(const MpxApp *app);
+/* The focused row of the open panel says label. */
+bool mpx_panel_focused(const MpxApp *app, const char *label);
 void mpx_panel_tick(MpxApp *app, uint32_t pressed);
 
 /* The actions of a movie, episode or season page. */

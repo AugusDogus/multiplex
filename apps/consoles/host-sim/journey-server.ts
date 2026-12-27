@@ -6,6 +6,7 @@
  *   away         true closes the server, false opens it again on the same port
  *   revoke       true refuses every token seen so far
  *   movies       how many movies library 1 holds
+ *   broken       true refuses every segment of a video
  *   title        what its first movie is called, in place of "First Light"
  */
 import { startEmulator } from "../../../packages/emulate/src/index";
@@ -15,6 +16,7 @@ type Settings = {
   movies?: number;
   away?: boolean;
   revoke?: boolean;
+  broken?: boolean;
   title?: string;
 };
 const field = (ask: object, name: string): unknown => Reflect.get(ask, name);
@@ -26,7 +28,10 @@ function settings(ask: unknown): Settings {
     const value = field(ask, name);
     if ((name === "delayMs" || name === "movies") && typeof value === "number")
       parsed[name] = value;
-    else if ((name === "away" || name === "revoke") && typeof value === "boolean")
+    else if (
+      (name === "away" || name === "revoke" || name === "broken") &&
+      typeof value === "boolean"
+    )
       parsed[name] = value;
     else if (name === "title" && typeof value === "string") parsed[name] = value;
     else throw new Error(`Unknown setting "${name}".`);
@@ -41,7 +46,7 @@ function dvrs(reply: unknown): readonly unknown[] {
 }
 
 const emulator = startEmulator(0);
-const state = { delayMs: 0, movies: 0, title: "" };
+const state = { delayMs: 0, movies: 0, title: "", broken: false };
 const seen = new Set<string>();
 const revoked = new Set<string>();
 let requests = 0;
@@ -106,6 +111,8 @@ async function answer(req: Request) {
   if (state.delayMs > 0) await Bun.sleep(state.delayMs);
   if (token !== "") seen.add(token);
   if (revoked.has(token)) return Response.json({ error: "Revoked" }, { status: 401 });
+  if (state.broken && url.pathname.startsWith("/video/segments/"))
+    return Response.json({ error: "Broken" }, { status: 500 });
   if (state.movies > 0 && url.pathname === "/library/sections/1/all") return movies(url);
   if (url.pathname === "/livetv/epg/channels" && url.searchParams.get("lineup") === "cable")
     return Response.json({ MediaContainer: { size: cable.length, Channel: cable } });
@@ -141,6 +148,7 @@ const control = Bun.serve({
       state.delayMs = ask.delayMs ?? state.delayMs;
       state.movies = ask.movies ?? state.movies;
       state.title = ask.title ?? state.title;
+      state.broken = ask.broken ?? state.broken;
       if (ask.revoke === true) for (const token of seen) revoked.add(token);
       if (ask.away === true) {
         await server?.stop(true);

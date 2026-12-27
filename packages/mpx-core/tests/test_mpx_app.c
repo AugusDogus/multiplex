@@ -5,6 +5,7 @@
 #include "mpx_fb_render.h"
 #include "mpx_font_atlas.h"
 #include "mpx_loader.h"
+#include "../src/mpx_ui.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -1316,6 +1317,144 @@ static void test_next_episode(void) {
          app.playing.rating_key);
 }
 
+/* Five seconds before the end the next episode counts down. Its card has focus
+ * while no control does, and calling it off lasts for this episode. */
+static void test_up_next(void) {
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (int how = 0; how < 4; ++how) {
+      start_demo(tiers[t]);
+      app.is_demo_mode = false;
+      MpxCatalogItem season[2];
+      for (uint32_t i = 0u; i < 2u; ++i) {
+        season[i] = title(MPX_ITEM_EPISODE, i == 0u ? "701" : "702",
+                          i == 0u ? "Other" : "Low Water");
+        season[i].season = 1u;
+        season[i].episode = i + 1u;
+        strcpy(season[i].parent_key, "70");
+      }
+      mpx_app_play(&app, &season[0], 0u);
+      fill(&app.episodes, "Episodes", app.episodes.list.path, season, 2u);
+      app.hud = MPX_HUD_HIDDEN;
+      app.player_waiting = false;
+      app.player_pos_ms = 5994000u;
+      render("six seconds left");
+      EXPECT(!says("Play Now"), "not yet");
+      app.player_pos_ms = 5996400u;
+      app.play_one = how == 3;
+      wait_ms(16u);
+      render("four seconds left");
+      EXPECT(says("Up Next in 4") == (how != 3) &&
+                 says("S1 \xC2\xB7 E2 \xC2\xB7 Low Water") == (how != 3) &&
+                 says("Cancel") == (how != 3),
+             "counts down, unless Auto Play is off, tier %u",
+             (unsigned)tiers[t]);
+      if (how == 0) {
+        press(MPX_BTN_ACCEPT);
+        EXPECT(!strcmp(app.playing.rating_key, "702") && app.player_pos_ms == 0u,
+               "Play Now");
+        continue;
+      }
+      if (how == 1) {
+        press(MPX_BTN_RIGHT);
+        EXPECT(!app.scrubbing && app.hud == MPX_HUD_HIDDEN,
+               "Right goes to Cancel, not ahead");
+        press(MPX_BTN_ACCEPT);
+      } else if (how == 2) {
+        press(MPX_BTN_BACK);
+      }
+      render("called off");
+      EXPECT(app.screen == MPX_SCREEN_PLAYER && !says("Cancel"),
+             "calling it off keeps the credits");
+      mpx_app_finish_player(&app);
+      EXPECT(app.screen == MPX_SCREEN_HOME, "and nothing follows them");
+    }
+}
+
+/* Playback that broke off waits for the viewer, at its place. */
+static void test_playback_failed(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_demo(tiers[t]);
+    app.is_demo_mode = false;
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "Tideline");
+    mpx_app_play(&app, &item, 90000u);
+    for (int why = MPX_FAILURE_LINK; why <= MPX_FAILURE_PICTURE; ++why) {
+      mpx_app_fail_player(&app, (MpxPlayerFailure)why);
+      render("playback stopped");
+      EXPECT(app.screen == MPX_SCREEN_PLAYER && says("Retry") &&
+                 says("Lower Quality") && says_start("Playback stopped: "),
+             "says so and what can be done, tier %u", (unsigned)tiers[t]);
+    }
+    press(MPX_BTN_PLAY_PAUSE);
+    press(MPX_BTN_R1);
+    EXPECT(app.player_failed != MPX_FAILURE_NONE && !app.scrubbing,
+           "nothing else does anything");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.player_failed == MPX_FAILURE_NONE && app.quality == 0u &&
+               app.player_pos_ms == 90000u && app.player_waiting,
+           "Retry starts again from its place");
+    const size_t most = mpx_app_quality_count(app.tier);
+    for (size_t i = 1u; i < most; ++i) {
+      mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+      press(MPX_BTN_RIGHT);
+      press(MPX_BTN_ACCEPT);
+      EXPECT(app.quality == i, "Lower Quality is one step down");
+    }
+    mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+    render("at the lowest quality");
+    EXPECT(!says("Lower Quality") && says("Retry"), "none lower is left");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_HOME &&
+               app.player_failed == MPX_FAILURE_NONE,
+           "Back leaves");
+  }
+}
+
+/* A page's own options leave out what it has buttons for. */
+static void test_page_options(void) {
+  start_live(MPX_TIER_2);
+  MpxCatalogItem item = title(MPX_ITEM_MOVIE, "101", "Tideline");
+  strcpy(item.summary, "The sea comes in.");
+  item.view_offset_ms = 60000u;
+  fill(&app.home[0], "Row", "/r", &item, 1u);
+  app.home_count = 1u;
+  press(MPX_BTN_MENU);
+  while (!mpx_panel_focused(&app, "Details"))
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL && app.panel_depth == 0u &&
+             !strcmp(app.item.rating_key, "101"),
+         "Details opens the title's page");
+  press(MPX_BTN_MENU);
+  render("options of the page");
+  EXPECT(says("Start Over") && says("Read Summary") && says("Get Info") &&
+             says("Mark Unwatched") && !says("Details") &&
+             !says("Watch Together") && !says("Mark Watched"),
+         "only what has no button");
+  while (!mpx_panel_focused(&app, "Get Info"))
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_INFO &&
+             !strcmp(app.request.key, "101"),
+         "Get Info asks the server");
+  app.request.kind = MPX_REQUEST_NONE;
+  render("no files");
+  EXPECT(says("Media Info"), "a panel of its own");
+  for (size_t i = 0u; i < 40u; ++i) {
+    snprintf(app.info[i].label, sizeof(app.info[i].label), "Fact %zu", i);
+    strcpy(app.info[i].value, "Value");
+  }
+  app.info_count = 40u;
+  render("a long list");
+  EXPECT(says("Fact 0") && !says("Fact 39"), "starts at the top");
+  for (int i = 0; i < 40; ++i) {
+    press(MPX_BTN_DOWN);
+    render("further down");
+  }
+  EXPECT(says("Fact 39") && !says("Fact 0"), "Down reaches the end, and stops");
+  press(MPX_BTN_BACK);
+  EXPECT(mpx_panel_top(&app) == MPX_PANEL_ITEM, "Back returns to the options");
+}
+
 static void test_player_settings(void) {
   start_demo(MPX_TIER_2);
   app.screen = MPX_SCREEN_PLAYER;
@@ -1500,10 +1639,10 @@ static void test_watched_options(void) {
     uint8_t pct;
     bool resume, mark, unmark, remove;
     size_t rows;
-  } cases[] = {{false, 0u, 0u, false, true, false, false, 3u},
-               {false, 1800000u, 30u, true, true, true, true, 6u},
-               {false, 0u, 20u, true, true, true, false, 5u},
-               {true, 0u, 0u, false, false, true, false, 3u}};
+  } cases[] = {{false, 0u, 0u, false, true, false, false, 5u},
+               {false, 1800000u, 30u, true, true, true, true, 8u},
+               {false, 0u, 20u, true, true, true, false, 7u},
+               {true, 0u, 0u, false, false, true, false, 5u}};
   for (size_t t = 0u; t < TIERS; ++t)
     for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
       start_live(tiers[t]);
@@ -1515,10 +1654,11 @@ static void test_watched_options(void) {
       press(MPX_BTN_MENU);
       render("title options");
       EXPECT(says(cases[i].resume ? "Resume" : "Play") &&
-                 says("Play from Start") == cases[i].resume &&
+                 says("Start Over") == cases[i].resume &&
                  says("Mark Watched") == cases[i].mark &&
                  says("Mark Unwatched") == cases[i].unmark &&
-                 says("Remove from Continue Watching") == cases[i].remove,
+                 says("Remove from Continue Watching") == cases[i].remove &&
+                 says("Details") && says("Get Info") && !says("Read Summary"),
              "options of case %zu", i);
       expect_panel_rows(cases[i].rows);
     }
@@ -1537,7 +1677,7 @@ static void test_watched_options(void) {
   app.home_count = 2u;
   press(MPX_BTN_RIGHT);
   press(MPX_BTN_MENU);
-  for (int i = 0; i < 4; ++i)
+  while (!mpx_panel_focused(&app, "Mark Unwatched"))
     press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
   EXPECT(app.request.kind == MPX_REQUEST_HISTORY &&
@@ -2832,7 +2972,7 @@ static void test_loader_history(void) {
   press(MPX_BTN_DOWN);
   EXPECT(app.home_row == 1u, "on Continue Watching");
   press(MPX_BTN_MENU);
-  for (int i = 0; i < 3; ++i)
+  while (!mpx_panel_focused(&app, "Mark Watched"))
     press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
   MpxLoaderEvent event;
@@ -3072,6 +3212,9 @@ int main(void) {
   test_remote_hints();
   test_held_pace();
   test_next_episode();
+  test_up_next();
+  test_playback_failed();
+  test_page_options();
   test_player_settings();
   test_lobby();
   test_room_follows_host();

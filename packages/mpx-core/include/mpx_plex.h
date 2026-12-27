@@ -172,6 +172,9 @@ MpxStatus mpx_plex_select_stream(MpxPlexClient *client, uint32_t part_id,
                                  bool subtitles, uint32_t stream_id);
 MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *client, MpxApp *app,
                                  const MpxCatalogItem *item);
+/* What Media Info lists. No rows for a title without files. */
+MpxStatus mpx_plex_load_info(MpxPlexClient *client, const char *key,
+                             MpxInfoRow *rows, size_t cap, size_t *count);
 MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
                                         MpxPlexPinnedSource *sources,
                                         size_t capacity, size_t *out_count);
