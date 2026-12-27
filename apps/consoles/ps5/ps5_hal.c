@@ -178,6 +178,9 @@ int32_t sceAudioOutOpen(int32_t user_id, int32_t type, int32_t index,
                         uint32_t len, uint32_t freq, uint32_t param);
 int32_t sceAudioOutOutput(int32_t handle, const void *ptr);
 int32_t sceAudioOutClose(int32_t handle);
+
+/* libSceRandom: at most 64 bytes a call */
+int32_t sceRandomGetRandomNumber(void *out, size_t len);
 #endif
 
 #define MPX_PS5_PIXEL_FORMAT_BGRA8_SRGB UINT32_C(0x80000000)
@@ -199,26 +202,35 @@ static uint32_t g_ps5_host_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 #endif
 
 #if defined(MPX_PS5_TARGET)
-/* Payload processes cannot rely on /dev/urandom.
- * splitmix64 over the TSC. Only feeds WebSocket nonces and masks; TLS
- * draws from its own entropy source. */
+/* The system generator. A payload cannot rely on /dev/urandom. */
 static MpxStatus ps5_random_bytes(uint8_t *out, size_t len) {
-  static uint64_t state;
+  enum { MAX_CALL = 64 };
   if (out == NULL && len != 0u) {
     return MPX_ERR_INVALID_ARG;
   }
-  state ^= (uint64_t)__builtin_ia32_rdtsc();
   while (len > 0u) {
-    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
-    z ^= z >> 31;
-    size_t n = len < sizeof(z) ? len : sizeof(z);
-    memcpy(out, &z, n);
+    size_t n = len < MAX_CALL ? len : MAX_CALL;
+    if (sceRandomGetRandomNumber(out, n) != 0) {
+      return MPX_ERR_IO;
+    }
     out += n;
     len -= n;
   }
   return MPX_OK;
+}
+
+/* Where Mbed TLS gets its entropy (MBEDTLS_ENTROPY_HARDWARE_ALT). */
+int mbedtls_hardware_poll(void *ctx, unsigned char *out, size_t len,
+                          size_t *out_len);
+int mbedtls_hardware_poll(void *ctx, unsigned char *out, size_t len,
+                          size_t *out_len) {
+  (void)ctx;
+  *out_len = 0u;
+  if (ps5_random_bytes(out, len) != MPX_OK) {
+    return -1;
+  }
+  *out_len = len;
+  return 0;
 }
 
 #define MPX_PS5_STORAGE_DIR "/data/multiplex"
