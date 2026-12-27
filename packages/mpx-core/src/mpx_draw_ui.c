@@ -1121,6 +1121,11 @@ static const PadButton pads[][5] = {
                              {"Options", PAD_WIDE},
                              {MPX_ICON_SQUARE, PAD_ROUND},
                              {"L1 / R1", PAD_WIDE}},
+    [MPX_PAD_PLAYSTATION_START] = {{MPX_ICON_CROSS, PAD_ROUND},
+                                   {MPX_ICON_CIRCLE, PAD_ROUND},
+                                   {"START", PAD_WIDE},
+                                   {MPX_ICON_SQUARE, PAD_ROUND},
+                                   {"L1 / R1", PAD_WIDE}},
     [MPX_PAD_SWITCH] = {{"A", PAD_ROUND}, {"B", PAD_ROUND}, {"+", PAD_ROUND},
                         {"X", PAD_ROUND}, {"L / R", PAD_WIDE}},
     /* The GameCube's Y and X are long keys around a big round A. */
@@ -1160,6 +1165,26 @@ static void touch_hint(MpxUi *ui, int16_t x, int16_t w, uint32_t press) {
                        .col = -1});
 }
 
+static int16_t mark_width(MpxUi *ui, PadButton b) {
+  const int16_t h = ui->hint_h;
+  if (b.shape != PAD_WIDE)
+    return b.shape == PAD_ROUND ? h : (int16_t)(h * 3 / 4);
+  return (int16_t)(mpx_ui_width(ui, b.mark, ui->font.caption) + h * 2 / 3);
+}
+
+bool mpx_ui_hints_fit(MpxUi *ui, const MpxHint *hints, size_t count) {
+  int32_t x = ui->x, end = x;
+  for (size_t i = 0u; i < count; ++i) {
+    const PadButton b = pads[ui->app->pad][hints[i].button];
+    if (b.mark == NULL)
+      continue;
+    end = x + mark_width(ui, b) + ui->hint_h / 3 +
+          mpx_ui_width(ui, hints[i].label, ui->font.caption);
+    x = end + ui->hint_h * 4 / 5;
+  }
+  return end <= ui->safe.x + ui->safe.w;
+}
+
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
   static const uint32_t presses[] = {MPX_BTN_ACCEPT, MPX_BTN_BACK, MPX_BTN_MENU,
                                      MPX_BTN_PLAY_PAUSE, MPX_BTN_R1};
@@ -1167,16 +1192,11 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
   int16_t x = ui->x;
   ui->hint_end = x;
   for (size_t i = 0u; i < count; ++i) {
-    PadButton b = pads[ui->app->pad][hints[i].button];
+    const PadButton b = pads[ui->app->pad][hints[i].button];
     if (b.mark == NULL)
       continue;
-    int16_t text = mpx_ui_width(ui, hints[i].label, ui->font.caption);
-    int16_t mark = b.shape == PAD_ROUND  ? h
-                   : b.shape == PAD_TALL ? (int16_t)(h * 3 / 4)
-                                         : (int16_t)(mpx_ui_width(
-                                                         ui, b.mark,
-                                                         ui->font.caption) +
-                                                     h * 2 / 3);
+    const int16_t text = mpx_ui_width(ui, hints[i].label, ui->font.caption);
+    const int16_t mark = mark_width(ui, b);
     if (x + mark + h / 3 + text > ui->safe.x + ui->safe.w)
       return;
     /* SD leaves two lines between the symbol and an outline above it. */

@@ -1741,6 +1741,7 @@ static void test_hints(void) {
     const char *confirm, *menu;
   } pads[] = {{MPX_PAD_XBOX, "A", "Menu"},
               {MPX_PAD_PLAYSTATION, MPX_ICON_CROSS, "Options"},
+              {MPX_PAD_PLAYSTATION_START, MPX_ICON_CROSS, "START"},
               {MPX_PAD_SWITCH, "A", "+"},
               {MPX_PAD_GAMECUBE, "A", "Y"},
               {MPX_PAD_WII, "A", "HOME"},
@@ -1761,6 +1762,39 @@ static void test_hints(void) {
                  confirm->rect.x < menu->rect.x,
              "pad %u prints its own buttons on one line", (unsigned)p);
     }
+}
+
+/* The hint on the same line as Back. */
+static bool hinted(const char *text) {
+  const MpxDrawCmd *back = find_text("Back");
+  for (size_t i = 0u; back != NULL && i < list.cmd_count; ++i)
+    if (list.cmds[i].type == MPX_DRAW_GLYPH_RUN &&
+        list.cmds[i].rect.y == back->rect.y &&
+        !strcmp(run_text(&list.cmds[i]), text))
+      return true;
+  return false;
+}
+
+/* The longest line of hints there is. On a CRT, settings give way: they have a
+ * button on screen. Nothing else may be dropped for want of room. */
+static void test_skip_hints(void) {
+  static const MpxMarker markers[] = {{MPX_MARKER_INTRO, 0u, 1500000u},
+                                      {MPX_MARKER_CREDITS, 0u, 1500000u}};
+  static const char *const labels[] = {"Skip Intro", "Skip Credits"};
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (int pad = MPX_PAD_XBOX; pad <= MPX_PAD_WII_CLASSIC; ++pad)
+      for (size_t m = 0u; m < 2u; ++m) {
+        start_demo(tiers[t]);
+        app.pad = (MpxPad)pad;
+        app.screen = MPX_SCREEN_PLAYER;
+        app.marker_count = 1u;
+        app.markers[0] = markers[m];
+        render("skip hints");
+        EXPECT(hinted(labels[m]) && hinted("Skip") &&
+                   (hinted("Settings") || tiers[t] == MPX_TIER_4),
+               "pad %d, tier %u: confirm says %s and the rest fits", pad,
+               (unsigned)tiers[t], labels[m]);
+      }
 }
 
 /* ---- Text and pictures a server sends --------------------------------------- */
@@ -2977,6 +3011,7 @@ int main(void) {
   test_offline_label();
   test_perf_line();
   test_hints();
+  test_skip_hints();
   test_artwork_budget();
   test_loader_home();
   test_loader_pages();
