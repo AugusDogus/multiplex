@@ -288,6 +288,11 @@ export function library(fixture: EmulateFixture = "default") {
         ]
       : []),
   ];
+  const collectionEntry = ({
+    itemKeys: _keys,
+    sectionId: _sec,
+    ...entry
+  }: (typeof collections)[0]) => entry;
   interface StoredPlaylist {
     ratingKey: string;
     title: string;
@@ -634,9 +639,7 @@ export function library(fixture: EmulateFixture = "default") {
     }
     const colSection = /^\/library\/sections\/(\d+)\/collections$/.exec(path)?.[1];
     if (colSection && sections.some((s) => s.key === colSection)) {
-      const entries = collections
-        .filter((c) => c.sectionId === colSection)
-        .map(({ itemKeys: _keys, sectionId: _sec, ...rest }) => rest);
+      const entries = collections.filter((c) => c.sectionId === colSection).map(collectionEntry);
       return Response.json({
         MediaContainer: {
           totalSize: entries.length,
@@ -687,17 +690,24 @@ export function library(fixture: EmulateFixture = "default") {
         const Metadata = matches.filter((i) => i.type === type).map(decorate);
         return Metadata.length ? [{ type, title, size: Metadata.length, Metadata }] : [];
       });
+      // A real PMS always lists this hub, and leaves it empty unless it is asked for collections.
       const found =
         q.get("includeCollections") === "1"
-          ? collections
-              .filter((c) => c.title.toLowerCase().includes(query))
-              .map(({ itemKeys: _keys, sectionId: _section, ...shown }) => shown)
+          ? collections.filter((c) => c.title.toLowerCase().includes(query)).map(collectionEntry)
           : [];
-      const Collections = found.length
-        ? [{ type: "collection", title: "Collections", size: found.length, Metadata: found }]
-        : [];
       return Response.json({
-        MediaContainer: { size: Hub.length + Collections.length, Hub: [...Hub, ...Collections] },
+        MediaContainer: {
+          size: Hub.length + 1,
+          Hub: [
+            ...Hub,
+            {
+              type: "collection",
+              title: "Collections",
+              size: found.length,
+              ...(found.length > 0 ? { Metadata: found } : {}),
+            },
+          ],
+        },
       });
     }
     const section = /^\/library\/sections\/(\d+)\/all$/.exec(path)?.[1];

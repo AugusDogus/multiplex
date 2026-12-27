@@ -847,10 +847,11 @@ test("search groups matching titles across the catalog", async () => {
     (await request("/hubs/search?query=" + query, token)).json();
   expect(await search("ORbit")).toMatchObject({
     MediaContainer: {
-      size: 2,
+      size: 3,
       Hub: [
         { type: "show", title: "TV Shows", size: 1, Metadata: [{ title: "Orbital" }] },
         { type: "episode", title: "Episodes", size: 4 },
+        { type: "collection", size: 0 },
       ],
     },
   });
@@ -862,11 +863,41 @@ test("search groups matching titles across the catalog", async () => {
       ["Multiplex", "channel"],
     ].map(async ([query, type]) => {
       expect(await search(query ?? "")).toMatchObject({
-        MediaContainer: { Hub: [{ type, size: 1 }] },
+        MediaContainer: {
+          Hub: [
+            { type, size: 1 },
+            { type: "collection", size: 0 },
+          ],
+        },
       });
     }),
   );
-  expect(await search("absent")).toEqual({ MediaContainer: { size: 0, Hub: [] } });
+  expect(await search("absent")).toEqual({
+    MediaContainer: { size: 1, Hub: [{ type: "collection", title: "Collections", size: 0 }] },
+  });
+});
+
+test("search always lists a collection hub and fills it only when asked to", async () => {
+  const token = await approve();
+  const search = async (query: string) =>
+    (await request("/hubs/search?query=" + query, token)).json();
+  const empty = {
+    MediaContainer: { size: 1, Hub: [{ type: "collection", title: "Collections", size: 0 }] },
+  };
+  expect(await search("sci-fi%20classics")).toEqual(empty);
+  expect(await search("sci-fi%20classics&includeCollections=0")).toEqual(empty);
+  expect(await search("sci-fi%20classics&includeCollections=1")).toMatchObject({
+    MediaContainer: {
+      Hub: [
+        {
+          type: "collection",
+          size: 1,
+          Metadata: [{ ratingKey: "901", type: "collection", childCount: 2 }],
+        },
+      ],
+    },
+  });
+  expect(await search("absent&includeCollections=1")).toEqual(empty);
 });
 
 test("stream selection requires authentication, persists per part and resets", async () => {
