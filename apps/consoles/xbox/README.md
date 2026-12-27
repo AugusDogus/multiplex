@@ -22,7 +22,11 @@ During playback in xemu 18 MB of the 64 MB stay free.
 
 Drawing the interface on the CPU cost 198 million instructions a frame, about 3 frames a second, which is why the NV2A does it.
 
+The sound hardware is up to 0.2 s behind what was decoded, so the picture is chosen for the sound being heard.
+
 ## Logs
+
+Once a second during playback the app logs what was decoded, shown and heard (`MPX_PLAY`, see `../smoke/console_log.h`), and the free memory, how far the sound is behind, and how much of it was missing or dropped (`MPX_XBOX`).
 
 nxdk discards `printf`. The app sends its log to the kernel's debug port, which a debug BIOS writes to the serial line. xemu needs `-device lpc47m157 -serial file:xbox.log` for that; `scripts/smoke-xemu-headless.sh` passes both.
 

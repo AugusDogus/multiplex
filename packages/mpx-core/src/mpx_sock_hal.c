@@ -231,19 +231,21 @@ static MpxStatus resolve(MpxSockNetContext *ctx, const char *host,
   if (!h || h->h_length != 4 || !h->h_addr_list || !h->h_addr_list[0])
     return MPX_ERR_NOT_FOUND;
   memcpy(ip, h->h_addr_list[0], 4);
-#elif defined(MPX_OGC) || defined(MPX_LWIP)
+#elif defined(MPX_OGC) || (defined(MPX_LWIP) && !defined(NXDK))
   struct hostent *h = SOCK(gethostbyname)(host);
   if (!h || h->h_length != 4 || !h->h_addr_list || !h->h_addr_list[0])
     return MPX_ERR_NOT_FOUND;
   memcpy(ip, h->h_addr_list[0], 4);
 #else
+  /* Also for the Xbox: with IPv6 built in, lwIP's gethostbyname gives a length
+   * of more than 4 for an IPv4 address. */
   struct addrinfo hints = {0}, *list = NULL;
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(host, NULL, &hints, &list) || !list)
+  if (SOCK(getaddrinfo)(host, NULL, &hints, &list) || !list)
     return MPX_ERR_NOT_FOUND;
   *addr = ((struct sockaddr_in *)list->ai_addr)->sin_addr;
-  freeaddrinfo(list);
+  SOCK(freeaddrinfo)(list);
 #endif
   return MPX_OK;
 }

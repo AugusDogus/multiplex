@@ -41,6 +41,11 @@ typedef struct MpxXboxContext {
   /* true: E:\UDATA\4d50584d files; false: RAM key-value fallback. */
   bool storage_persistent;
   uint32_t audio_submitted; /* AC97 DMA buffers handed over since the start */
+  uint32_t sound_heard;     /* samples handed over that were not silence */
+  uint32_t sound_padded;    /* frames of silence added for lack of sound */
+  /* Decoded sound is heard this much later, in 1/16 ms, and so must be shown
+   * the picture that goes with it. */
+  int32_t sound_lag_q4;
 } MpxXboxContext;
 
 MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal);
@@ -49,6 +54,8 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal);
 bool mpx_xbox_hal_network_settled(void);
 /* The decoder's first unrecoverable error, which ends playback. */
 MpxStatus mpx_xbox_hal_decoder_status(void);
+/* The decoder, for its counters. NULL without one. */
+const struct MpxDcMedia *mpx_xbox_hal_media(void);
 MpxStatus mpx_xbox_hal_shutdown(MpxXboxContext *ctx);
 
 #ifdef __cplusplus
