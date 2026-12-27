@@ -1406,8 +1406,20 @@ class PlayerSkipTest {
     }
 
     @Test
-    fun `live and unknown-length streams cannot skip`() {
+    fun `streams of unknown length cannot skip`() {
         assertNull(status.copy(durationMs = null).skipTarget(Skip.Forward, nowMs = 1_000))
-        assertNull(status.copy(nowPlaying = nowPlaying.copy(live = true)).skipTarget(Skip.Back, nowMs = 1_000))
+    }
+
+    @Test
+    fun `a channel goes back to what the server has, and forward as near to live as it played`() {
+        val live = status.copy(nowPlaying = nowPlaying.copy(live = true), positionMs = 60_000, durationMs = null, behindLiveMs = 2_000, nearestLiveMs = 2_000)
+        assertEquals(50_000L, live.skipTarget(Skip.Back, nowMs = 1_000))
+        assertNull(live.skipTarget(Skip.Forward, nowMs = 1_000))
+        assertEquals(0L, live.copy(positionMs = 7_000).skipTarget(Skip.Back, nowMs = 1_000))
+        assertNull(live.copy(positionMs = 1_000).skipTarget(Skip.Back, nowMs = 1_000))
+        assertEquals(70_000L, live.copy(behindLiveMs = 30_000).skipTarget(Skip.Forward, nowMs = 1_000))
+        assertEquals(66_000L, live.copy(behindLiveMs = 8_000).skipTarget(Skip.Forward, nowMs = 1_000))
+        // The broadcast goes on while it is paused.
+        assertEquals(65_000L, live.copy(paused = true).skipTarget(Skip.Forward, nowMs = 6_000))
     }
 }

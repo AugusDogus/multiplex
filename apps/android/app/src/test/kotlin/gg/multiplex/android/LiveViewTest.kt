@@ -48,6 +48,8 @@ class LiveViewTest {
         assertEquals("Show", view.title)
         assertEquals("-1:00", view.left)
         assertEquals("4:00 behind live", view.label)
+        assertEquals("0:24 behind live", LiveView.of(channel, guide, 5 * MINUTE, 5 * MINUTE + 24_000, newest = false).label)
+        assertEquals("LIVE", LiveView.of(channel, guide, 5 * MINUTE, 5 * MINUTE + 24_000).label)
         assertEquals(20 * MINUTE, status.copy(paused = false, behindLiveMs = 3 * MINUTE).broadcastAt(23 * MINUTE, 9_999_999))
     }
 
