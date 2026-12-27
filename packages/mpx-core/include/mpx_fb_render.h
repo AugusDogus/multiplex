@@ -50,6 +50,8 @@ typedef struct MpxFbVideoFrame {
   uint16_t height;
   uint16_t y_stride;
   uint16_t uv_stride;
+  uint16_t aspect_w; /* Display shape. 0 means square pixels. */
+  uint16_t aspect_h;
   bool full_range;
   uint64_t pts_ms;
 } MpxFbVideoFrame;

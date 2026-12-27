@@ -1,0 +1,119 @@
+/* Plays the emulator's HLS fixtures through the real player into a
+ * framebuffer, as a console does. Run test-console-codec.sh. */
+#include "mpx_console_codec.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { FB_W = 320, FB_H = 240 };
+
+static MpxConsoleCodec codec;
+static MpxMediaPlayer player;
+static MpxPlayerBuffer buffer;
+static MpxFbRenderer renderer;
+static MpxMediaHal media;
+static uint32_t pixels[FB_W * FB_H];
+static uint64_t audible;
+
+static MpxStatus fetch(void *ctx, const char *method, const char *url,
+                       const char *headers, const uint8_t *body, size_t len,
+                       uint8_t *out, size_t cap, MpxHttpResponse *response) {
+  (void)ctx, (void)method, (void)headers, (void)body, (void)len;
+  response->status_code = 200;
+  if (strstr(url, ".m3u8") != NULL) {
+    static const char playlist[] = "#EXTM3U\n"
+                                   "#EXTINF:2.000,\nclip0.ts\n"
+                                   "#EXTINF:2.000,\nclip1.ts\n"
+                                   "#EXTINF:2.000,\nclip2.ts\n"
+                                   "#EXT-X-ENDLIST\n";
+    response->body_len = sizeof(playlist) - 1u;
+    memcpy(out, playlist, response->body_len);
+    return MPX_OK;
+  }
+  char name[] = "clip0.mpegts";
+  name[4] = strstr(url, "clip")[4];
+  FILE *file = fopen(name, "rb");
+  assert(file != NULL);
+  response->body_len = fread(out, 1, cap, file);
+  assert(feof(file) && !ferror(file));
+  fclose(file);
+  return MPX_OK;
+}
+
+static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
+  (void)ctx, (void)rate, (void)channels;
+  return MPX_OK;
+}
+static MpxStatus pcm_submit(void *ctx, const int16_t *s, size_t frames) {
+  (void)ctx;
+  for (size_t i = 0; i < frames * 2u; ++i)
+    audible += s[i] != 0;
+  return MPX_OK;
+}
+static MpxStatus pcm_close(void *ctx) {
+  (void)ctx;
+  return MPX_OK;
+}
+
+static uint64_t draw(void) {
+  static MpxDrawList list;
+  mpx_drawlist_reset(&list, MPX_TIER_4);
+  assert(mpx_draw_video_plane_full_bleed(&list, 1u, 16u, 9u, 0x000000ffu, 0u) ==
+         MPX_OK);
+  MpxFbTarget target = {pixels, FB_W, FB_H, FB_W, MPX_FB_PIX_ARGB8888, false};
+  mpx_fb_renderer_set_video_position_ms(&renderer, player.position_ms);
+  assert(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK);
+  uint64_t hash = UINT64_C(14695981039346656037);
+  for (size_t i = 0; i < FB_W * FB_H; ++i)
+    hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
+  return hash;
+}
+
+static void open_title(void) {
+  mpx_console_codec_reset(&codec);
+  assert(media.open_stream(&player, MPX_MEDIA_MOVIE, "https://test/a.m3u8",
+                           0u) == MPX_OK);
+  assert(media.play(&player) == MPX_OK);
+}
+
+int main(void) {
+  MpxNetHal net = {.http_request = fetch};
+  MpxAudioHal audio = {.open_pcm = pcm_open,
+                       .submit_pcm16 = pcm_submit,
+                       .close = pcm_close};
+  mpx_fb_renderer_init(&renderer, NULL, 0u);
+  assert(mpx_player_init(&player, net, &audio, buffer.net_buf,
+                         sizeof(buffer.net_buf), &media) == MPX_OK);
+  assert(mpx_console_codec_init(&codec) == MPX_OK);
+  assert(mpx_console_codec_attach(&codec, &player, &renderer) == MPX_OK);
+
+  /* The picture moves all the way through each 2 s segment, not once in it. */
+  open_title();
+  unsigned pictures = 0;
+  uint64_t last = 0;
+  while (player.position_ms < 5900u) {
+    uint64_t now = draw();
+    pictures += now != last;
+    last = now;
+    assert(mpx_player_step(&player, 16u) == MPX_OK);
+  }
+  mpx_console_codec_log(&codec);
+  printf("pictures=%u audible=%" PRIu64 "\n", pictures, audible);
+  assert(pictures >= 65u); /* 12 a second */
+  assert(audible > 5900u * 48u);
+  assert(mpx_console_codec_status(&codec) == MPX_OK);
+
+  /* A new title starts from its own first picture. */
+  assert(media.close(&player) == MPX_OK);
+  open_title();
+  (void)draw();
+  assert(codec.media.stats.video_shown == 1u);
+
+  assert(media.close(&player) == MPX_OK);
+  mpx_console_codec_free(&codec);
+  assert(player.read_pcm == NULL && renderer.video_hook.pull_frame == NULL);
+  puts("console codec: PASS");
+  return 0;
+}

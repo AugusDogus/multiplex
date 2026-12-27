@@ -189,10 +189,13 @@ static MpxStatus open_codec(enum AVCodecID id, AVCodecContext **out) {
   AVCodecContext *c = avcodec_alloc_context3(codec);
   if (c == NULL)
     return MPX_ERR_CAPACITY;
-  c->thread_count = 1;
+  c->thread_count = MPX_DC_VIDEO_THREADS;
   c->pkt_timebase = (AVRational){1, 1000};
-  c->max_pixels = MPX_DC_VIDEO_MAX_W * MPX_DC_VIDEO_MAX_H;
-  c->flags2 |= AV_CODEC_FLAG2_FAST;
+  /* Coded pictures are whole macroblocks: 1080 lines are stored as 1088. */
+  c->max_pixels =
+      ((MPX_DC_VIDEO_MAX_W + 15) & ~15) * ((MPX_DC_VIDEO_MAX_H + 15) & ~15);
+  if (MPX_DC_FAST_DECODE)
+    c->flags2 |= AV_CODEC_FLAG2_FAST;
   if (avcodec_open2(c, codec, NULL) < 0) {
     avcodec_free_context(&c);
     return MPX_ERR_UNSUPPORTED;
@@ -305,7 +308,9 @@ static void choose_effort(MpxDcMedia *m, int64_t late_ms) {
   bool late = late_ms > LATE_MS;
   /* Deblocking costs a quarter of the decode. No other picture is predicted
    * from an unreferenced one, so leaving it out there cannot accumulate. */
-  m->video->skip_loop_filter = late ? AVDISCARD_ALL : AVDISCARD_NONREF;
+  m->video->skip_loop_filter = late                 ? AVDISCARD_ALL
+                               : MPX_DC_FAST_DECODE ? AVDISCARD_NONREF
+                                                    : AVDISCARD_DEFAULT;
   m->video->skip_frame = m->waiting_for_key ? AVDISCARD_NONKEY
                          : late             ? AVDISCARD_NONREF
                                             : AVDISCARD_DEFAULT;
