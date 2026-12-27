@@ -151,8 +151,15 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
                 else -> player.currentPosition
             },
-            behindLiveMs = player.currentLiveOffset.takeIf { entry.nowPlaying.live && it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0,
+            behindLiveMs = if (entry.nowPlaying.live) player.behindLiveMs() else 0,
         )
+    }
+
+    /** By the stream's own clock, or from its newest video when it carries none. */
+    private fun Player.behindLiveMs(): Long {
+        val offset = currentLiveOffset.takeIf { it != C.TIME_UNSET }
+            ?: duration.takeIf { it != C.TIME_UNSET }?.minus(currentPosition)
+        return offset?.coerceAtLeast(0) ?: 0
     }
 
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
