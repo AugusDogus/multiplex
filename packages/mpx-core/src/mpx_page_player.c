@@ -365,7 +365,7 @@ void mpx_page_player_render(MpxUi *ui) {
   /* The guide's own times decide what a channel has on. */
   const MpxProgram *on_air = live ? mpx_guide_on_air(app) : NULL;
   const int16_t head = mpx_ui_line(ui->font.title);
-  const int16_t left = ui->sd ? ui->safe.x : ui->x;
+  const int16_t left = ui->x;
   mpx_ui_text(ui, (MpxRect){left, ui->top, (int16_t)(right - left - 16), head},
               on_air != NULL ? on_air->title
               : episode      ? item->show_title
@@ -403,7 +403,7 @@ void mpx_page_player_render(MpxUi *ui) {
   const int16_t mark = (int16_t)(ui->font.body + 2);
   int16_t x = left;
   mpx_ui_icon(ui, (MpxRect){x, bar_y, mark, line},
-              app->player_paused ? MPX_ICON_PAUSE : MPX_ICON_PLAY,
+              app->player_paused ? MPX_ICON_PLAY : MPX_ICON_PAUSE,
               MPX_COLOR_TEXT_PRIMARY_RGBA8);
   x = (int16_t)(x + mark + 10);
   if (live) {
