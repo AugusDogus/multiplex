@@ -1817,6 +1817,28 @@ static MpxStatus test_pull_anamorphic(void *ctx, uint64_t pos_ms,
   return MPX_OK;
 }
 
+/* A frame drawn band by band is the same frame. */
+static void test_bands(MpxFbRenderer *renderer, const MpxDrawList *list,
+                       const char *what) {
+  static uint32_t whole[640u * 480u], bands[640u * 480u];
+  MpxFbTarget target = {.pixels = whole, .width = 640u, .height = 480u,
+                        .stride_px = 640u, .format = MPX_FB_PIX_ARGB8888};
+  EXPECT(mpx_fb_render_drawlist(renderer, &target, list) == MPX_OK,
+         "%s in one go", what);
+  target.pixels = bands;
+  for (uint32_t y = 0u; y < 480u; y += 37u) {
+    renderer->band_y0 = y;
+    renderer->band_y1 = y + 37u < 480u ? y + 37u : 480u;
+    EXPECT(mpx_fb_render_drawlist(renderer, &target, list) == MPX_OK,
+           "%s band at %u", what, y);
+  }
+  EXPECT(memcmp(whole, bands, sizeof(whole)) == 0, "%s in bands", what);
+  renderer->band_y1 = 481u;
+  EXPECT(mpx_fb_render_drawlist(renderer, &target, list) == MPX_ERR_INVALID_ARG,
+         "band below the screen");
+  renderer->band_y0 = renderer->band_y1 = 0u;
+}
+
 static void test_video_shape(MpxFbRenderer *renderer) {
   static uint32_t fb[640u * 480u];
   static MpxDrawList list;
@@ -1838,6 +1860,7 @@ static void test_video_shape(MpxFbRenderer *renderer) {
       wrong += (fb[y * 640u + x] & 0xffu) != grey;
     }
   }
+  test_bands(renderer, &list, "video");
   EXPECT(wrong == 0u, "16:9 video fills 640x360 of a 4:3 screen (%zu wrong)",
          wrong);
   mpx_fb_renderer_set_video_hook(renderer, before);
@@ -2382,6 +2405,8 @@ static void run_fb_render_tests(void) {
          "fb render Home drawlist");
   EXPECT(renderer.glyphs_rendered > 20u && renderer.cmds_rendered > 10u,
          "fb renderer drew real Inter glyphs and drawlist primitives");
+
+  test_bands(&renderer, &list, "Home");
 
   size_t non_bg = 0u;
   size_t magenta_hits = 0u;

@@ -178,6 +178,7 @@ $CC $CFLAGS -fsanitize=address,undefined -DMPX_HOST_CONTRACT_CHECK \
 
 "$BUILD_DIR/test_console_hals"
 
+CC="$CC" sh "$CONSOLES_DIR/shared/test-console-bands.sh"
 if command -v pkg-config >/dev/null && pkg-config --exists libavcodec libavutil; then
   CC="$CC" sh "$CONSOLES_DIR/shared/test-console-codec.sh"
 else
