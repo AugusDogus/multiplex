@@ -34,9 +34,6 @@ extension AppModel {
     }
 }
 
-/// Redraws what follows the broadcast every second, and keeps the guide it reads from current: a
-/// channel left on outlasts the listings it was opened with.
-
 /// Redraws what follows the broadcast every second.
 struct LiveClock<Content: View>: View {
     @ViewBuilder let content: (Date) -> Content
