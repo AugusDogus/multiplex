@@ -193,6 +193,8 @@ void mpx_page_guide_render(MpxUi *ui);
 void mpx_page_room_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_room_render(MpxUi *ui);
 void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms);
+/* The episode after the one playing, once its season has loaded. */
+const MpxCatalogItem *mpx_player_next(const MpxApp *app);
 void mpx_page_player_render(MpxUi *ui);
 void mpx_page_pin_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_pin_render(MpxUi *ui);

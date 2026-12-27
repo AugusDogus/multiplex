@@ -115,6 +115,8 @@ static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
  * did not answer is asked again. */
 static MpxStatus load_channels(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   MpxStatus st = mpx_plex_load_channels(c, &app->guide);
+  if (st == MPX_ERR_CANCELLED)
+    return st; /* Still wanted. */
   app->has_live_tv = app->guide.channel_count > 0u;
   if (st == MPX_ERR_UNAUTHORIZED)
     return st;
@@ -312,7 +314,6 @@ static MpxStatus refresh_continue(MpxLoader *ld, MpxPlexClient *c,
   if (had) {
     /* Read it again in place; what is on screen stays until it answers. */
     MpxShelf *shelf = &app->home[at];
-    uint32_t focus = shelf->list.focus;
     size_t count = 0u;
     uint32_t total = 0u;
     MpxStatus st = mpx_plex_fetch_page(
@@ -324,6 +325,7 @@ static MpxStatus refresh_continue(MpxLoader *ld, MpxPlexClient *c,
       remove_home(app, at);
       return MPX_OK;
     }
+    const uint32_t focus = shelf->list.focus; /* It may have moved. */
     for (size_t i = 0u; i < MPX_APP_SHELF_ITEMS; ++i)
       shelf->items[i].slot = 0u;
     for (size_t i = 0u; i < count; ++i)
@@ -352,6 +354,9 @@ static MpxStatus refresh_continue(MpxLoader *ld, MpxPlexClient *c,
 
 static MpxStatus home_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   MpxStatus st = MPX_OK;
+  const MpxHomeStage stage = ld->stage;
+  const size_t hub = ld->hub_next;
+  const bool stale = app->home_stale;
   switch (ld->stage) {
   case MPX_HOME_HUBS:
     st = mpx_plex_load_hubs(c, "/hubs", ld->hubs, MPX_APP_HOME_SHELVES,
@@ -416,6 +421,13 @@ static MpxStatus home_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   case MPX_HOME_IDLE:
     break;
   }
+  if (st == MPX_ERR_CANCELLED) {
+    /* Another page came first. This shelf is still to come. */
+    ld->stage = stage;
+    ld->hub_next = hub;
+    app->home_stale = stale;
+    return st;
+  }
   if (ld->stage == MPX_HOME_IDLE) {
     ld->refreshing = false;
     app->home_refresh_ms = app->now_ms + HOME_REFRESH_MS;
@@ -444,7 +456,7 @@ static MpxStatus load_tabs(MpxPlexClient *c, MpxApp *app) {
     snprintf(path, sizeof(path), "%.*s%s%s", (int)len, tabs[i].format, lib->key,
              mark + 2);
     MpxStatus st = mpx_plex_count_rows(c, path, &total);
-    if (st == MPX_ERR_UNAUTHORIZED)
+    if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
       return st;
     if (st == MPX_OK && total > 0u)
       app->tab_mask |= (uint8_t)(1u << tabs[i].tab);
@@ -519,6 +531,10 @@ static MpxStatus load_watchlisted(MpxLoader *ld, MpxPlexClient *c,
     for (size_t i = 0u; i < count; ++i)
       on = on || !strcmp(ld->rows[i].rating_key, id);
   }
+  if (st == MPX_ERR_CANCELLED) {
+    app->detail.watchlist_asked = false;
+    return st;
+  }
   if (st == MPX_OK)
     app->detail.watchlist = on ? MPX_WATCHLIST_ON : MPX_WATCHLIST_OFF;
   return MPX_OK; /* Without an answer the action is not offered. */
@@ -538,7 +554,8 @@ static MpxStatus do_history(MpxPlexClient *c, MpxApp *app) {
     return st;
   }
   mpx_app_apply_history(app, r->key, r->history);
-  app->panel_depth = 0u;
+  if (app->panel_depth > 0u && app->panel[0].kind == MPX_PANEL_ITEM)
+    app->panel_depth = 0u;
   return MPX_OK;
 }
 
@@ -574,8 +591,15 @@ static MpxStatus do_pin(MpxPlexClient *c, MpxApp *app) {
 
 static MpxStatus do_play(MpxPlexClient *c, MpxApp *app) {
   const bool room = app->request.in_room;
+  const uint32_t season = app->request.after_season,
+                 episode = app->request.after_episode;
   MpxCatalogItem next;
   MpxStatus st = mpx_plex_find_next(c, app->request.key, &next);
+  /* Going on by itself, it never starts a show over. */
+  if (season > 0u &&
+      (st != MPX_OK || next.season < season ||
+       (next.season == season && next.episode <= episode)))
+    return st == MPX_ERR_UNAUTHORIZED ? st : MPX_OK;
   if (st != MPX_OK) {
     if (st != MPX_ERR_CANCELLED)
       mpx_app_say(app, st == MPX_ERR_NOT_FOUND
@@ -710,7 +734,9 @@ static MpxStatus do_stream(MpxPlexClient *c, MpxApp *app) {
   if (subtitles)
     app->burn_subtitles = id != 0u;
   app->player_reopen = true;
-  if (app->panel_depth > 0u)
+  if (app->panel_depth > 0u &&
+      app->panel[app->panel_depth - 1u].kind ==
+          (subtitles ? MPX_PANEL_SUBTITLES : MPX_PANEL_AUDIO))
     --app->panel_depth;
   return MPX_OK;
 }
@@ -925,7 +951,8 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       if (c != NULL) {
         *st = mpx_plex_load_letters(c, lib->key, lib->type, app->letters,
                                     MPX_APP_LETTERS, &app->letter_count);
-        app->letters_load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+        if (*st != MPX_ERR_CANCELLED)
+          app->letters_load = *st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
         *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
       }
       return true;
@@ -945,13 +972,21 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     }
     break;
   case MPX_SCREEN_SEARCH:
-    if (app->shelves_load != MPX_LOAD_WANTED)
+    /* Still typing: the pause after the last letter asks. */
+    if (app->shelves_load != MPX_LOAD_WANTED || app->search_due_ms != 0u)
       return false;
     if (c != NULL) {
       *st = mpx_plex_search(c, app);
       if (*st == MPX_OK) {
         app->shelves_load = MPX_LOAD_READY;
-      } else {
+        /* Back from a result, to the one it was opened from. */
+        if (app->row > 0u && app->restore_col > 0u) {
+          MpxList *list = &app->shelves[app->row - 1u].list;
+          if (app->restore_col < list->total)
+            list->focus = app->restore_col;
+          app->restore_col = 0u;
+        }
+      } else if (*st != MPX_ERR_CANCELLED) {
         /* What is listed answers an earlier query. */
         app->shelf_count = 0u;
         app->row = 0u;
@@ -988,7 +1023,9 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
         *st = mpx_plex_load_programs(c, guide, (uint16_t)at, row);
         /* Later than the others, so that one bad channel does not hold them
          * up. */
-        if (*st != MPX_OK)
+        if (*st == MPX_ERR_CANCELLED)
+          row->channel = 0u;
+        else if (*st != MPX_OK)
           row->retry_ms = app->now_ms + GUIDE_RETRY_MS;
         *st = unreachable(*st) || *st == MPX_ERR_UNAUTHORIZED
                   ? failed(ld, app, *st)
@@ -999,7 +1036,7 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     return false;
   }
   case MPX_SCREEN_PLAYER:
-    if (app->hud == MPX_HUD_HIDDEN || !wants_rows(app, &app->episodes, &start))
+    if (!wants_rows(app, &app->episodes, &start))
       return false;
     if (c != NULL)
       *st = load_rows(ld, c, app, &app->episodes.list, app->episodes.items,

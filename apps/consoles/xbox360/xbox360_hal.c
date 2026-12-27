@@ -61,6 +61,7 @@ static MpxStatus x360_random_bytes(uint8_t *out, size_t len) {
 enum {
   X360_SOUND_LOW_WATER_BYTES = 16384,
   X360_SOUND_CHUNK_FRAMES = 2048,
+  X360_TRIGGER_PRESSED = 128,
   X360_STICK_NAV = 16384
 };
 
@@ -150,6 +151,8 @@ static uint32_t x360_controller_buttons(const struct controller_data_s *c) {
   out |= (c->back || c->y) ? MPX_BTN_MENU : 0u;
   out |= c->lb ? MPX_BTN_L1 : 0u;
   out |= c->rb ? MPX_BTN_R1 : 0u;
+  out |= c->lt > X360_TRIGGER_PRESSED ? MPX_BTN_L2 : 0u;
+  out |= c->rt > X360_TRIGGER_PRESSED ? MPX_BTN_R2 : 0u;
   /* The app navigates by buttons only, so a deflected stick acts as a D-pad. */
   if (c->s1_y > X360_STICK_NAV) {
     out |= MPX_BTN_UP;

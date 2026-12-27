@@ -184,7 +184,7 @@ static bool tick_grid(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
     if (col + 1u < columns && list->focus + 1u < list->total)
       ++list->focus;
-    else if (has_letters(app))
+    else if (has_letters(app) && !app->repeating)
       app->row = ROW_LETTERS;
   } else if ((pressed & MPX_BTN_UP) != 0u) {
     if (list->focus < columns)

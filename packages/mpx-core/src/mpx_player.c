@@ -194,6 +194,9 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
     }
   }
   p->hls.skipped_ms = 0;
+  if (p->kind == MPX_MEDIA_LIVE_TV && !first)
+    p->hls.from_oldest = true;
+  const uint64_t listed_to = p->hls.listed_to;
   st = mpx_hls_parse_media(&p->hls, (const char *)p->net_buf, p->media_len,
                            p->playlist_url, NULL);
   if (st != MPX_OK)
@@ -208,7 +211,22 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
     p->origin_ms = p->segment_end_ms = p->hls.resume_ms - inside;
     p->hls.resume_ms = 0;
   }
+  if (p->kind == MPX_MEDIA_LIVE_TV) {
+    /* Whatever came and went unseen lasted about a target duration each. */
+    const uint64_t missed = !first && p->hls.listed_from > listed_to
+                                ? p->hls.listed_from - listed_to
+                                : 0;
+    p->live_newest_ms +=
+        p->hls.newer_ms + missed * p->hls.target_duration_ms;
+    p->live_oldest_ms = p->live_newest_ms > p->hls.listed_ms
+                            ? p->live_newest_ms - p->hls.listed_ms
+                            : 0;
+  }
   p->segment_end_ms += p->hls.skipped_ms;
+  /* What the server dropped meanwhile cannot be played any more. */
+  if (p->kind == MPX_MEDIA_LIVE_TV && !first &&
+      p->segment_end_ms < p->live_oldest_ms)
+    p->segment_end_ms = p->live_oldest_ms;
   p->hls.skip_ms = 0;
   p->full_window = p->hls.count == MPX_HLS_MAX_SEGMENTS;
   return MPX_OK;
@@ -268,6 +286,35 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
     p->segment_end_ms += seg->duration_ms;
     return mpx_hls_ring_pop(&p->hls, NULL);
   }
+}
+
+/* Moves a live stream to target, or as near as the server's playlist goes. */
+static MpxStatus live_enter(MpxMediaPlayer *p, uint64_t *target) {
+  const uint64_t newest = p->live_newest_ms, slack = MPX_PLAYER_LIVE_SLACK_MS;
+  const uint64_t last = newest > p->live_oldest_ms + slack ? newest - slack
+                                                           : p->live_oldest_ms;
+  if (*target > last)
+    *target = last;
+  if (*target < p->live_oldest_ms)
+    *target = p->live_oldest_ms;
+  /* The playlist is still in the buffer: read it again from there. */
+  const uint64_t listed_to = p->hls.listed_to;
+  mpx_hls_ring_init(&p->hls);
+  p->hls.listed_to = listed_to;
+  p->hls.from_oldest = true;
+  p->hls.skip_ms = *target - p->live_oldest_ms;
+  MpxStatus st = mpx_hls_parse_media(&p->hls, (const char *)p->net_buf,
+                                     p->media_len, p->playlist_url, NULL);
+  if (st != MPX_OK)
+    return st;
+  p->segment_end_ms = p->live_oldest_ms + p->hls.skipped_ms;
+  p->hls.skip_ms = 0;
+  return next_segment(p, *target);
+}
+
+static MpxStatus live_seek(MpxMediaPlayer *p, uint64_t *target) {
+  MpxStatus st = playlist(p, false);
+  return st == MPX_OK ? live_enter(p, target) : st;
 }
 
 static uint32_t le32(const uint8_t *b) {
@@ -437,13 +484,25 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
   mpx_hls_ring_init(&p->hls);
   p->hls.resume_ms = start;
+  p->live_oldest_ms = p->live_newest_ms = 0;
   if (strstr(source, ".m3u8")) {
     remember_stop_url(p);
     memcpy(p->playlist_url, source, strlen(source) + 1);
     st = playlist(p, true);
-    if (st == MPX_OK)
+    if (st == MPX_OK && kind == MPX_MEDIA_LIVE_TV) {
+      /* Three segments from the newest, as HLS asks: a server that already
+       * had the channel open lists it from much earlier. */
+      const uint64_t lead = 3u * (uint64_t)p->hls.target_duration_ms;
+      uint64_t from = p->live_newest_ms > lead ? p->live_newest_ms - lead : 0;
+      if (p->hls.count || p->live_newest_ms)
+        st = live_enter(p, &from);
+      else
+        st = MPX_ERR_INCOMPLETE;
+      p->position_ms = from;
+    } else if (st == MPX_OK) {
       st = next_segment(p, start > p->segment_end_ms ? start
                                                      : p->segment_end_ms);
+    }
   } else
     st = direct_media(p);
   if (st == MPX_OK && p->audio.open_pcm)
@@ -549,12 +608,14 @@ static MpxStatus seek(void *v, uint64_t target) {
     /* Drop partial packets and PES data, retaining cumulative statistics. */
     drop_partial_packets(p);
     p->restarting = false;
-    const bool transcode = p->stop_url[0] != 0;
+    const bool live = p->kind == MPX_MEDIA_LIVE_TV;
+    const bool transcode = p->stop_url[0] != 0 && !live;
     const bool reachable = target >= p->origin_ms &&
                            target >= p->transcode_from_ms &&
                            target <= p->segment_end_ms + AHEAD_MS;
-    MpxStatus st = reachable || !transcode ? seek_within(p, target)
-                                           : restart(p, target);
+    MpxStatus st = live                       ? live_seek(p, &target)
+                   : reachable || !transcode ? seek_within(p, target)
+                                             : restart(p, target);
     /* Segments it made earlier may be gone by now. */
     if (reachable && transcode && st != MPX_OK && st != MPX_ERR_UNAUTHORIZED &&
         st != MPX_ERR_CANCELLED) {
@@ -671,10 +732,25 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
       return st;
     p->position_ms = p->segment_end_ms;
     st = next_segment(p, p->segment_end_ms);
-    if (st == MPX_ERR_NOT_FOUND)
+    if (st == MPX_ERR_NOT_FOUND && p->kind == MPX_MEDIA_LIVE_TV) {
+      /* Paused for longer than the server keeps: go on from its oldest. */
+      if (p->on_seek)
+        p->on_seek(p->on_seek_ctx, p->position_ms);
+      drop_partial_packets(p);
+      uint64_t from = p->position_ms;
+      st = live_seek(p, &from);
+      if (st == MPX_OK) {
+        p->position_ms = from;
+        p->fraction = 0;
+        return MPX_OK;
+      }
+    } else if (st == MPX_ERR_NOT_FOUND) {
       st = reopen_dropped(p);
+    }
     if (st != MPX_OK || p->state == MPX_PLAYER_ENDED)
       return st;
+    if (p->kind == MPX_MEDIA_LIVE_TV && target < p->segment_start_ms)
+      target = p->position_ms = p->segment_start_ms;
   }
   MpxStatus st = render_audio(p, audio_start, target);
   if (st != MPX_OK)

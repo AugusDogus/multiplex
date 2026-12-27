@@ -110,8 +110,10 @@ static void start_player(MpxApp *app, uint64_t from_ms) {
   app->player_paused = false;
   app->player_in_room = app->in_room;
   app->scrubbing = false;
+  app->live_oldest_ms = app->live_edge_ms = app->live_behind_ms = 0u;
   /* The runner says when there is a picture. Nothing plays offline. */
   app->player_waiting = !app->is_demo_mode;
+  app->player_late = false;
   app->marker_count = 0u;
   app->scrobble = MPX_SCROBBLE_PENDING;
   app->hud = MPX_HUD_BAR;
@@ -168,6 +170,55 @@ void mpx_app_stop_player(MpxApp *app) {
   }
   if (!mpx_nav_back(app))
     (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+}
+
+void mpx_app_finish_player(MpxApp *app) {
+  const MpxCatalogItem *next = app->in_room ? NULL : mpx_player_next(app);
+  if (next != NULL) {
+    const MpxCatalogItem item = *next;
+    mpx_app_play(app, &item, UINT32_MAX);
+    return;
+  }
+  const MpxCatalogItem last = app->playing;
+  const bool room = app->in_room;
+  /* The season may only be over because its last episode is. */
+  const bool known = app->episodes.list.load == MPX_LOAD_READY;
+  mpx_app_stop_player(app);
+  if (room || !known || last.type != MPX_ITEM_EPISODE ||
+      last.show_key[0] == '\0' || last.season == 0u)
+    return;
+  mpx_nav_request(app, MPX_REQUEST_PLAY);
+  if (app->request.kind != MPX_REQUEST_PLAY)
+    return;
+  app->request.after_season = last.season;
+  app->request.after_episode = last.episode;
+  mpx_copy_text(app->request.key, sizeof(app->request.key), last.show_key);
+}
+
+/* ---- Live ---------------------------------------------------------------- */
+
+uint64_t mpx_app_live_lag_ms(const MpxApp *app) {
+  /* Every stream runs a little behind its server, and the newest moment moves
+   * a segment at a time. Only a pause or a skip puts it further back. */
+  enum { LEAST_MS = 3000, PAUSED_MS = 60000 };
+  const uint64_t room = app->live_edge_ms > app->player_pos_ms
+                            ? app->live_edge_ms - app->player_pos_ms
+                            : 0u;
+  return room >= LEAST_MS || app->live_behind_ms > PAUSED_MS
+             ? app->live_behind_ms
+             : 0u;
+}
+
+void mpx_app_live_times(const MpxApp *app, uint64_t *into_ms,
+                        uint64_t *length_ms) {
+  const MpxProgram *program = mpx_guide_on_air(app);
+  if (program == NULL)
+    return;
+  const uint32_t at =
+      mpx_app_unix_s(app) - (uint32_t)(mpx_app_live_lag_ms(app) / 1000u);
+  *into_ms = at > program->begins_s ? (uint64_t)(at - program->begins_s) * 1000u
+                                    : 0u;
+  *length_ms = (uint64_t)(program->ends_s - program->begins_s) * 1000u;
 }
 
 /* ---- Watch Together ------------------------------------------------------ */
@@ -406,19 +457,71 @@ void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms) {
 
 /* ---- Input --------------------------------------------------------------- */
 
-/* Held directions repeat, slowly at first. */
+/* A list long enough to hurry through. Menus, panels and the keyboard are
+ * short, and a faster repeat would only overshoot there. */
+static bool long_list(const MpxApp *app) {
+  if (app->menu_open || app->panel_depth > 0u)
+    return false;
+  switch (app->screen) {
+  case MPX_SCREEN_LIBRARY:
+  case MPX_SCREEN_LIST:
+  case MPX_SCREEN_SEASON:
+  case MPX_SCREEN_GUIDE:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/* Held directions repeat, slowly at first and then faster. */
 static uint32_t with_repeat(MpxApp *app, const MpxInputState *input) {
-  enum { FIRST_MS = 420, NEXT_MS = 110 };
+  enum {
+    FIRST_MS = 420,
+    NEXT_MS = 110,
+    QUICK_MS = 66,
+    QUICKEST_MS = 40,
+    QUICK_AFTER_MS = 1500,
+    QUICKEST_AFTER_MS = 3500
+  };
   const uint32_t arrows =
       MPX_BTN_UP | MPX_BTN_DOWN | MPX_BTN_LEFT | MPX_BTN_RIGHT;
   uint32_t pressed = input->buttons_pressed;
+  app->repeating = false;
   if ((pressed & arrows) != 0u || (input->buttons_held & arrows) == 0u) {
+    app->held_since_ms = app->now_ms;
     app->repeat_ms = app->now_ms + FIRST_MS;
   } else if (app->now_ms >= app->repeat_ms) {
-    app->repeat_ms = app->now_ms + NEXT_MS;
+    const uint64_t held = app->now_ms - app->held_since_ms;
+    const uint64_t pace = !long_list(app) || held < QUICK_AFTER_MS ? NEXT_MS
+                          : held < QUICKEST_AFTER_MS               ? QUICK_MS
+                                                                   : QUICKEST_MS;
+    /* Keep the pace over frames that do not divide it, but never catch up. */
+    app->repeat_ms += pace;
+    if (app->repeat_ms <= app->now_ms)
+      app->repeat_ms = app->now_ms + pace;
+    app->repeating = true;
     pressed |= input->buttons_held & arrows;
   }
   return pressed;
+}
+
+uint32_t mpx_app_page_key(const MpxApp *app) {
+  const char *const names[] = {app->item.rating_key, app->grid.list.path,
+                               app->query, app->playing.rating_key,
+                               app->stream_path};
+  const uint32_t numbers[] = {
+      (uint32_t)app->screen, app->stack_depth, app->library, app->tab,
+      app->sort,             app->filter,      (uint32_t)app->request.kind,
+      app->in_room};
+  uint32_t hash = 2166136261u;
+  for (size_t i = 0u; i < sizeof(numbers) / sizeof(numbers[0]); ++i)
+    hash = (hash ^ numbers[i]) * 16777619u;
+  for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+    for (const char *p = names[i]; *p != '\0'; ++p)
+      hash = (hash ^ (uint8_t)*p) * 16777619u;
+    hash = (hash ^ 0xFFu) * 16777619u;
+  }
+  return hash;
 }
 
 /* The artwork follows focus once it has rested for a moment. */
@@ -492,12 +595,15 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   uint64_t delta_ms = now_ms > app->now_ms ? now_ms - app->now_ms : 0u;
   app->now_ms = now_ms;
   app->player_seek = false;
-  uint32_t pressed = with_repeat(app, input != NULL ? input : &idle);
+  input = input != NULL ? input : &idle;
+  uint32_t pressed = with_repeat(app, input);
+  app->held = input->buttons_held | input->buttons_pressed;
   if (pressed != 0u)
     app->message_ms = 0u;
 
   const MpxRequestKind busy = app->request.kind;
-  if (busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE) {
+  if (busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE ||
+      busy == MPX_REQUEST_OPEN_WATCHLISTED) {
     /* About to change the page. Back calls it off; nothing else applies. */
     if ((pressed & MPX_BTN_BACK) != 0u)
       app->request.kind = MPX_REQUEST_NONE;

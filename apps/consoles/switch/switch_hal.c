@@ -271,6 +271,8 @@ static uint32_t sw_buttons(u64 buttons) {
       {HidNpadButton_Minus | HidNpadButton_Y, MPX_BTN_MENU},
       {HidNpadButton_L, MPX_BTN_L1},
       {HidNpadButton_R, MPX_BTN_R1},
+      {HidNpadButton_ZL, MPX_BTN_L2},
+      {HidNpadButton_ZR, MPX_BTN_R2},
   };
   uint32_t mapped = 0;
   for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {

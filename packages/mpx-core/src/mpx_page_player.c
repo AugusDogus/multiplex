@@ -11,7 +11,9 @@ enum {
   SKIP_BACK_MS = 10000,
   SKIP_AHEAD_MS = 30000,
   STEP_MS = 10000,
-  SCRUB_PAUSE_MS = 450
+  SCRUB_PAUSE_MS = 450,
+  /* Less than this on one side of a channel is nowhere to skip to. */
+  LEAST_LIVE_SKIP_MS = 3000
 };
 
 static const MpxMarker *active_marker(const MpxApp *app) {
@@ -27,7 +29,7 @@ static const MpxMarker *active_marker(const MpxApp *app) {
 }
 
 /* The episode after this one, once its season has loaded. */
-static const MpxCatalogItem *next_episode(const MpxApp *app) {
+const MpxCatalogItem *mpx_player_next(const MpxApp *app) {
   const MpxShelf *shelf = &app->episodes;
   for (uint32_t i = 0u; i < shelf->list.total; ++i) {
     const MpxCatalogItem *item = mpx_list_at(&shelf->list, shelf->items, i);
@@ -45,7 +47,7 @@ static const MpxCatalogItem *next_episode(const MpxApp *app) {
 static const MpxCatalogItem *up_next(const MpxApp *app) {
   const MpxMarker *marker = active_marker(app);
   return marker != NULL && marker->type == MPX_MARKER_CREDITS && !app->in_room
-             ? next_episode(app)
+             ? mpx_player_next(app)
              : NULL;
 }
 
@@ -64,8 +66,6 @@ static void seek_to(MpxApp *app, uint64_t to_ms) {
 }
 
 static void toggle(MpxApp *app) {
-  if (app->player_kind == MPX_MEDIA_LIVE_TV)
-    return; /* A tuner keeps no picture to come back to. */
   app->player_paused = !app->player_paused;
   if (!app->player_in_room)
     return;
@@ -76,19 +76,56 @@ static void toggle(MpxApp *app) {
   (void)mpx_sync_apply(&app->sync, &evt);
 }
 
+/* Moves what the bar shows. Playback follows once it has rested. */
 static void skip(MpxApp *app, int64_t by_ms) {
-  if (app->player_kind == MPX_MEDIA_LIVE_TV)
-    return;
-  uint64_t at = app->scrubbing ? app->scrub_ms : app->player_pos_ms;
-  if (by_ms < 0)
-    at = at > (uint64_t)-by_ms ? at - (uint64_t)-by_ms : 0u;
-  else
-    at += (uint64_t)by_ms;
-  if (app->player_dur_ms > 0u && at > app->player_dur_ms)
-    at = app->player_dur_ms;
+  const uint64_t from = app->scrubbing ? app->scrub_ms : app->player_pos_ms;
+  const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
+  /* A channel goes back as far as the server keeps it, and forward to as near
+   * live as it has been playing. */
+  const uint64_t first = live ? app->live_oldest_ms : 0u;
+  const uint64_t last = live                       ? app->live_edge_ms
+                        : app->player_dur_ms > 0u ? app->player_dur_ms
+                                                   : UINT64_MAX;
+  uint64_t to;
+  if (by_ms < 0) {
+    if (live && !app->scrubbing && from < first + LEAST_LIVE_SKIP_MS)
+      return;
+    const uint64_t by = (uint64_t)-by_ms;
+    to = from > by && from - by > first ? from - by : first;
+  } else {
+    if (live && !app->scrubbing && last < from + LEAST_LIVE_SKIP_MS)
+      return;
+    const uint64_t by = (uint64_t)by_ms;
+    to = last > by && from < last - by ? from + by : last;
+    if (to < from)
+      to = from;
+  }
   app->scrubbing = true;
-  app->scrub_ms = at;
+  app->scrub_ms = to;
   app->scrub_due_ms = app->now_ms + SCRUB_PAUSE_MS;
+}
+
+/* A held trigger runs through the title, faster the longer it is held: a two
+ * hour film takes about half a minute from end to end. */
+static void tick_triggers(MpxApp *app, uint64_t delta_ms) {
+  enum { SLOW_MS = 800, MIDDLE_MS = 2500, FRAME_MS = 100 };
+  const uint32_t held = app->held & (MPX_BTN_L2 | MPX_BTN_R2);
+  if (held == 0u || held == (MPX_BTN_L2 | MPX_BTN_R2) || app->panel_depth > 0u) {
+    app->trigger_ms = 0u;
+    return;
+  }
+  const uint64_t step = delta_ms > FRAME_MS ? FRAME_MS : delta_ms;
+  const uint64_t most = app->player_dur_ms / 30000u;
+  const uint64_t speed = app->trigger_ms < SLOW_MS     ? 15u
+                         : app->trigger_ms < MIDDLE_MS ? 45u
+                         : most > 90u                  ? most
+                                                       : 90u;
+  app->trigger_ms += step;
+  if (app->hud == MPX_HUD_HIDDEN)
+    app->hud = MPX_HUD_BAR;
+  app->hud_until_ms = app->now_ms + HUD_MS;
+  const int64_t by = (int64_t)(step * speed);
+  skip(app, held == MPX_BTN_L2 ? -by : by);
 }
 
 static bool has_settings(const MpxApp *app) {
@@ -102,6 +139,7 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
     if (app->player_dur_ms > 0u && app->player_pos_ms > app->player_dur_ms)
       app->player_pos_ms = app->player_dur_ms;
   }
+  tick_triggers(app, delta_ms);
   if (app->scrubbing && app->now_ms >= app->scrub_due_ms)
     seek_to(app, app->scrub_ms);
   const bool visible = app->hud != MPX_HUD_HIDDEN;
@@ -122,7 +160,8 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
       app->hud = MPX_HUD_BAR;
     else if (app->scrubbing)
       app->scrubbing = false;
-    else if (visible && !app->player_paused && app->hud == MPX_HUD_BAR)
+    else if (visible && !app->player_paused && !app->player_waiting &&
+             app->hud == MPX_HUD_BAR)
       app->hud = MPX_HUD_HIDDEN;
     else
       mpx_app_stop_player(app);
@@ -292,7 +331,7 @@ void mpx_page_player_render(MpxUi *ui) {
   int16_t bar_y = (int16_t)((ui->hint_y - mpx_ui_px(ui, 36) - line) & ~1);
   if (app->hud == MPX_HUD_EPISODES)
     bar_y = (int16_t)((ui->shelf_y - mpx_ui_px(ui, 24) - line) & ~1);
-  if (app->player_waiting) {
+  if (app->player_waiting || app->player_late) {
     const int16_t size = mpx_ui_px(ui, 96);
     mpx_ui_spinner(ui,
                    (MpxRect){(int16_t)((ui->vp.w - size) / 2),
@@ -368,12 +407,25 @@ void mpx_page_player_render(MpxUi *ui) {
               MPX_COLOR_TEXT_PRIMARY_RGBA8);
   x = (int16_t)(x + mark + 10);
   if (live) {
-    const int16_t live_w = mpx_ui_width(ui, "Live", ui->font.body);
-    mpx_ui_text(ui, (MpxRect){x, bar_y, live_w, line}, "Live",
-                MPX_COLOR_LIVE_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+    /* Where the picture is, or would be once a skip lands. */
+    uint64_t lag = mpx_app_live_lag_ms(app);
+    if (app->scrubbing)
+      lag = app->live_behind_ms + app->player_pos_ms > at
+                ? app->live_behind_ms + app->player_pos_ms - at
+                : 0u;
+    char where[40] = "Live";
+    if (lag > 0u) {
+      (void)mpx_format_clock(lag, elapsed, sizeof(elapsed));
+      snprintf(where, sizeof(where), "%s behind live", elapsed);
+    }
+    const int16_t live_w = mpx_ui_width(ui, where, ui->font.body);
+    mpx_ui_text(ui, (MpxRect){x, bar_y, live_w, line}, where,
+                lag > 0u ? MPX_COLOR_TEXT_PRIMARY_RGBA8 : MPX_COLOR_LIVE_RGBA8,
+                ui->font.body, MPX_ALIGN_LEFT);
     /* A listing longer than a day fills a channel without a guide. */
     if (on_air != NULL && on_air->ends_s - on_air->begins_s <= 86400u) {
-      const uint32_t now = mpx_app_unix_s(app);
+      const uint32_t now =
+          mpx_app_unix_s(app) - (uint32_t)(mpx_app_live_lag_ms(app) / 1000u);
       remaining[0] = '-';
       (void)mpx_format_clock((uint64_t)(on_air->ends_s - now) * 1000u,
                              remaining + 1, sizeof(remaining) - 1u);
@@ -441,5 +493,7 @@ void mpx_page_player_render(MpxUi *ui) {
     shown_hints[0].label = "Select";
   else if (app->player_paused)
     shown_hints[0].label = "Play";
-  mpx_ui_hints(ui, live ? &shown_hints[3] : shown_hints, live ? 1u : 4u);
+  if (live) /* It has no settings. */
+    shown_hints[2] = shown_hints[3];
+  mpx_ui_hints(ui, shown_hints, live ? 3u : 4u);
 }

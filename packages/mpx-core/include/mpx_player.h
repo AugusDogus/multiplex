@@ -29,7 +29,11 @@ typedef struct MpxPlayerBuffer {
  * MPX_OK means the reader filled every requested stereo frame. */
 typedef MpxStatus (*MpxPcmReader)(void *ctx, uint64_t position_ms,
                                   int16_t *stereo, size_t frames);
-enum { MPX_PLAYER_MAX_PENDING_STOPS = 4 };
+enum {
+  MPX_PLAYER_MAX_PENDING_STOPS = 4,
+  /* Nearer than this to its newest part, a live stream would run dry. */
+  MPX_PLAYER_LIVE_SLACK_MS = 1000
+};
 typedef struct MpxPendingStop {
   char url[MPX_HLS_URI_MAX], headers[288];
 } MpxPendingStop;
@@ -61,6 +65,8 @@ typedef struct MpxMediaPlayer {
   /* origin_ms is where the playlist's zero lies in the title, and
    * transcode_from_ms where the server began making segments. */
   uint64_t segment_start_ms, segment_end_ms, origin_ms, transcode_from_ms;
+  /* Live: what the server listed last, on the same clock. */
+  uint64_t live_oldest_ms, live_newest_ms;
   int32_t rate_milli;
   uint32_t fraction;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
