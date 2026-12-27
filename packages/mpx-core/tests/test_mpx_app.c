@@ -567,7 +567,9 @@ static void test_alphabets(void) {
       {"абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґў0123456789", "АБВ"},
       {"αβγδεζηθικλμνξοπρσςτυφχψω0123456789", "αβγ"},
       {"აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ0123456789", "აბგ"},
-      {"աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ0123456789", "ԱԲԳ"}};
+      {"աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ0123456789", "ԱԲԳ"},
+      {"ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅛㅜㅠㅡㅣ0123456789",
+       "가나다"}};
   static const char *const english[] = {"Tideline", "Amélie", "千と千尋の神隠し"};
   for (size_t t = 0u; t < TIERS; ++t) {
     /* An English library starts in Latin, and nothing there is new: the key for
@@ -620,11 +622,11 @@ static void test_alphabets(void) {
     press(MPX_BTN_ACCEPT);
     EXPECT(app.keys == MPX_KEYS_LATIN, "back to Latin");
     press(MPX_BTN_ACCEPT);
-    EXPECT(app.keys == MPX_KEYS_ARMENIAN, "and to the last one used");
+    EXPECT(app.keys == MPX_KEYS_KOREAN, "and to the last one used");
 
     /* It stays, and a finger does the same. */
     open_search();
-    EXPECT(app.keys == MPX_KEYS_ARMENIAN, "the choice is remembered");
+    EXPECT(app.keys == MPX_KEYS_KOREAN, "the choice is remembered");
     while (app.keys != MPX_KEYS_CYRILLIC) {
       render("tapping through");
       tap_middle(target(MPX_TOUCH_KEY, MPX_KEY_ALPHABET)->rect);
@@ -678,6 +680,165 @@ static void test_alphabets(void) {
     app.libraries[i].keys = MPX_KEYS_GEORGIAN;
   open_search();
   EXPECT(app.keys == MPX_KEYS_GEORGIAN, "the libraries' language counts");
+}
+
+/* One press of the Korean key with this letter. */
+static void korean_key(uint32_t letter) {
+  static const char keys[] = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅛㅜㅠㅡㅣ";
+  const char *p = keys, *end = keys + strlen(keys);
+  for (uint8_t key = 0u; p < end; ++key)
+    if (mpx_utf8_next(&p, end) == letter) {
+      app.key_index = key;
+      press(MPX_BTN_ACCEPT);
+      return;
+    }
+  EXPECT(false, "U+%04X has a key", (unsigned)letter);
+}
+
+static void korean_keys(const char *letters) {
+  const char *p = letters, *end = p + strlen(p);
+  while (p < end)
+    korean_key(mpx_utf8_next(&p, end));
+}
+
+static void korean_start(MpxTier tier) {
+  start_live(tier);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_SEARCH);
+  app.keys = MPX_KEYS_KOREAN;
+}
+
+/* U+AC00 and what follows it, in UTF-8. */
+static void put_syllable(char out[4], unsigned lead, unsigned vowel,
+                         unsigned tail) {
+  const uint32_t cp = 0xAC00u + (lead * 21u + vowel) * 28u + tail;
+  out[0] = (char)(0xE0u | cp >> 12);
+  out[1] = (char)(0x80u | (cp >> 6 & 0x3Fu));
+  out[2] = (char)(0x80u | (cp & 0x3Fu));
+  out[3] = '\0';
+}
+
+static void test_korean(void) {
+  /* Every syllable there is: typed, then with a vowel after it, then deleted. */
+  static const char *const leads[] = {"ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ",
+                                      "ㅂ", "ㅃ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅉ",
+                                      "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"};
+  static const char *const vowels[] = {
+      "ㅏ", "ㅐ",   "ㅑ",   "ㅒ",   "ㅓ", "ㅔ", "ㅕ",   "ㅖ",   "ㅗ",   "ㅗㅏ", "ㅗㅐ",
+      "ㅗㅣ", "ㅛ", "ㅜ", "ㅜㅓ", "ㅜㅔ", "ㅜㅣ", "ㅠ", "ㅡ", "ㅡㅣ", "ㅣ"};
+  /* The keys of an ending; what stays of it, and what a vowel takes along. */
+  static const struct {
+    const char *keys;
+    uint8_t stays, goes;
+  } tails[] = {{"", 0, 0},     {"ㄱ", 0, 0},   {"ㄲ", 0, 1},   {"ㄱㅅ", 1, 9},
+               {"ㄴ", 0, 2},   {"ㄴㅈ", 4, 12}, {"ㄴㅎ", 4, 18}, {"ㄷ", 0, 3},
+               {"ㄹ", 0, 5},   {"ㄹㄱ", 8, 0}, {"ㄹㅁ", 8, 6}, {"ㄹㅂ", 8, 7},
+               {"ㄹㅅ", 8, 9}, {"ㄹㅌ", 8, 16}, {"ㄹㅍ", 8, 17}, {"ㄹㅎ", 8, 18},
+               {"ㅁ", 0, 6},   {"ㅂ", 0, 7},   {"ㅂㅅ", 17, 9}, {"ㅅ", 0, 9},
+               {"ㅆ", 0, 10},  {"ㅇ", 0, 11},  {"ㅈ", 0, 12},  {"ㅊ", 0, 14},
+               {"ㅋ", 0, 15},  {"ㅌ", 0, 16},  {"ㅍ", 0, 17},  {"ㅎ", 0, 18}};
+  korean_start(MPX_TIER_4);
+  size_t wrong = 0u;
+  for (unsigned l = 0u; l < 19u; ++l)
+    for (unsigned v = 0u; v < 21u; ++v)
+      for (unsigned t = 0u; t < 28u; ++t) {
+        char keys[20], whole[4], moved[8];
+        snprintf(keys, sizeof(keys), "%s%s%s", leads[l], vowels[v],
+                 tails[t].keys);
+        korean_keys(keys);
+        put_syllable(whole, l, v, t);
+        wrong += strcmp(app.query, whole) != 0;
+        if (t > 0u) {
+          korean_key(0x314Fu); /* ㅏ */
+          put_syllable(moved, l, v, tails[t].stays);
+          put_syllable(moved + 3, tails[t].goes, 0u, 0u);
+          wrong += strcmp(app.query, moved) != 0;
+          press(MPX_BTN_BACK); /* Its vowel, */
+          press(MPX_BTN_BACK); /* its first letter, */
+          put_syllable(whole, l, v, tails[t].stays);
+          wrong += strcmp(app.query, whole) != 0;
+          press(MPX_BTN_BACK); /* and the whole one before. */
+        } else {
+          for (size_t i = 0u; i < strlen(keys) / 3u; ++i) {
+            wrong += app.query[0] == '\0';
+            press(MPX_BTN_BACK);
+          }
+        }
+        wrong += app.query[0] != '\0' || app.menu_open;
+        app.query[0] = '\0';
+      }
+  EXPECT(wrong == 0u, "%zu of 11172 syllables go wrong", wrong);
+
+  static const struct {
+    const char *keys, *text;
+  } words[] = {{"ㄱㅣㅅㅐㅇㅊㅜㅇ", "기생충"},
+               {"ㄱㅗㅐㄴㅊㅏㄴㅎㅇㅏ", "괜찮아"},
+               {"ㅇㅓㅂㅅㅇㅓ", "없어"},
+               {"ㄱㅏㅂㅅㅇㅣ", "값이"},
+               {"ㄷㅏㄹㄱㅣ", "달기"},
+               {"ㅂㅜㅔㄹㄱ", "뷁"},
+               {"ㅃㅏㅇㅈㅣㅂ", "빵집"},
+               {"ㅇㅣㅆㅇㅓ", "있어"},
+               {"ㅇㅏㅃㅏ", "아빠"},      /* No syllable ends in ㅃ. */
+               {"ㅋㅋㅋ", "ㅋㅋㅋ"},      /* Not a word, but it can be typed. */
+               {"ㅗㅏㄱㅏ", "ㅘ가"}};
+  for (size_t i = 0u; i < sizeof(words) / sizeof(words[0]); ++i) {
+    korean_start(tiers[i % TIERS]);
+    korean_keys(words[i].keys);
+    EXPECT(!strcmp(app.query, words[i].text), "'%s' types '%s', not '%s'",
+           words[i].keys, words[i].text, app.query);
+    render("a Korean word");
+  }
+
+  /* One key at a time out of the syllable being typed, then whole ones. */
+  static const char *const less[] = {"안달", "안다", "안ㄷ", "안", ""};
+  korean_start(MPX_TIER_2);
+  korean_keys("ㅇㅏㄴㄷㅏㄹㄱ");
+  EXPECT(!strcmp(app.query, "안닭"), "two syllables: %s", app.query);
+  for (size_t i = 0u; i < 5u; ++i) {
+    press(MPX_BTN_BACK);
+    EXPECT(!strcmp(app.query, less[i]), "Back leaves '%s', not '%s'", less[i],
+           app.query);
+  }
+  /* A space, another alphabet or a deletion before it finishes a syllable. */
+  korean_keys("ㄱㅏ");
+  press(MPX_BTN_PLAY_PAUSE);
+  press(MPX_BTN_BACK);
+  korean_keys("ㄴ");
+  EXPECT(!strcmp(app.query, "가ㄴ"), "a finished one takes no more: %s",
+         app.query);
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_BACK);
+  EXPECT(app.query[0] == '\0', "and goes whole");
+
+  /* Only syllables are searched for, and what is listed stays meanwhile. */
+  korean_keys("ㄱ");
+  wait_ms(2000u);
+  EXPECT(app.shelves_load == MPX_LOAD_IDLE && mpx_app_query_len(&app) == 0u,
+         "a first letter alone asks for nothing");
+  render("one letter");
+  EXPECT(says_start("Find movies"), "nor says that nothing was found");
+  korean_keys("ㅣ");
+  wait_ms(500u);
+  EXPECT(app.shelves_load == MPX_LOAD_WANTED, "a syllable does");
+  app.shelves_load = MPX_LOAD_READY;
+  korean_keys("ㅗ"); /* 기ㅗ */
+  wait_ms(500u);
+  EXPECT(app.shelves_load == MPX_LOAD_READY && mpx_app_query_len(&app) == 3u,
+         "a letter after it changes nothing yet");
+  press(MPX_BTN_BACK);
+  korean_keys("ㅅㅐ");
+  wait_ms(500u);
+  EXPECT(app.shelves_load == MPX_LOAD_WANTED && mpx_app_query_len(&app) == 6u,
+         "the next syllable asks again");
+
+  /* The limit cuts no syllable, and still lets the last one be finished. */
+  korean_start(MPX_TIER_4);
+  for (int i = 0; i < 60; ++i)
+    korean_keys("ㄱㅏ");
+  EXPECT(strlen(app.query) == 93u, "31 syllables: %zu", strlen(app.query));
+  EXPECT(!strcmp(app.query + 90, "각"),
+         "the last took an ending, which cannot move on: %s", app.query + 90);
+  render("a full Korean field");
 }
 
 static void test_guide(void) {
@@ -2319,7 +2480,18 @@ static void test_loader_search(void) {
              app.libraries[1].keys == MPX_KEYS_CYRILLIC,
          "a library's language says its alphabet");
 
+  /* Korean goes out in syllables. */
+  app.keys = MPX_KEYS_KOREAN;
+  app.query[0] = '\0';
+  korean_keys("ㄱㅣㅅㅐㅇㅊ");
+  EXPECT(!strcmp(app.query, "기생ㅊ"), "on the way to a word: %s", app.query);
+  wait_ms(500u);
+  settle(&server);
+  EXPECT(strstr(server.last, "query=%EA%B8%B0%EC%83%9D&limit") != NULL,
+         "without the letter begun: %s", server.last);
+
   /* Every byte of a letter is encoded, however long the text. */
+  app.composing = false;
   strcpy(app.query, "ст");
   app.shelves_load = MPX_LOAD_WANTED;
   settle(&server);
@@ -2587,6 +2759,7 @@ int main(void) {
   test_rail_stands_clear();
   test_search();
   test_alphabets();
+  test_korean();
   test_guide();
   test_guide_now_line();
   test_titles_of_other_languages();

@@ -321,7 +321,7 @@ static MpxKeys keys_of(const char *language) {
                {"kk", MPX_KEYS_CYRILLIC}, {"ky", MPX_KEYS_CYRILLIC},
                {"mn", MPX_KEYS_CYRILLIC}, {"tt", MPX_KEYS_CYRILLIC},
                {"el", MPX_KEYS_GREEK},    {"ka", MPX_KEYS_GEORGIAN},
-               {"hy", MPX_KEYS_ARMENIAN}};
+               {"hy", MPX_KEYS_ARMENIAN}, {"ko", MPX_KEYS_KOREAN}};
   for (size_t i = 0; i < sizeof(known) / sizeof(*known); ++i)
     if (!strncmp(language, known[i].code, 2) &&
         (language[2] == 0 || language[2] == '-'))
@@ -733,8 +733,10 @@ MpxStatus mpx_plex_find_next(MpxPlexClient *c, const char *key,
 MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
-  char query[3 * MPX_APP_QUERY_MAX], path[640];
-  MpxStatus st = mpx_px_percent_encode(app->query, query, sizeof(query));
+  char text[MPX_APP_QUERY_MAX], query[3 * MPX_APP_QUERY_MAX], path[640];
+  mpx_copy_text(text, sizeof(text), app->query);
+  text[mpx_app_query_len(app)] = '\0';
+  MpxStatus st = mpx_px_percent_encode(text, query, sizeof(query));
   if (st != MPX_OK)
     return st;
   /* Big servers answer every group at once, so ask for fewer if it is too

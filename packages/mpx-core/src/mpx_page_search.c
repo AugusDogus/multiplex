@@ -1,4 +1,5 @@
 #include "mpx_font_atlas.h"
+#include "mpx_hangul.h"
 #include "mpx_ui.h"
 
 #include <string.h>
@@ -23,7 +24,11 @@ static const struct {
     [MPX_KEYS_GEORGIAN] = {"აბგ", 8,
                            "აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ0123456789"},
     [MPX_KEYS_ARMENIAN] = {"ԱԲԳ", 8,
-                           "աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ0123456789"}};
+                           "աբգդեզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ0123456789"},
+    /* Compound vowels and endings come from pressing both of their letters. */
+    [MPX_KEYS_KOREAN] = {"가나다", 8,
+                         "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+                         "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅛㅜㅠㅡㅣ0123456789"}};
 
 /* The letter on a key, and how many letters there are. */
 static size_t letters_of(MpxKeys keys, size_t key, char out[5]) {
@@ -53,6 +58,8 @@ static MpxKeys alphabet_of(const char *text) {
       return MPX_KEYS_GEORGIAN;
     if (cp >= 0x530u && cp < 0x590u)
       return MPX_KEYS_ARMENIAN;
+    if ((cp >= 0xAC00u && cp <= 0xD7A3u) || (cp >= 0x1100u && cp < 0x1200u))
+      return MPX_KEYS_KOREAN;
     if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
         (cp >= 0xC0u && cp < 0x250u) || (cp >= 0x1E00u && cp < 0x1F00u))
       return MPX_KEYS_LATIN;
@@ -62,6 +69,7 @@ static MpxKeys alphabet_of(const char *text) {
 
 void mpx_page_search_open(MpxApp *app) {
   app->key_index = 0u;
+  app->composing = false;
   if (app->keys_chosen)
     return;
   /* What the libraries are kept in, and the titles on Home are written in. */
@@ -102,11 +110,25 @@ static MpxKeys next_alphabet(const MpxApp *app) {
   return next < MPX_KEYS_COUNT ? (MpxKeys)next : MPX_KEYS_LATIN;
 }
 
+size_t mpx_app_query_len(const MpxApp *app) {
+  const char *p = app->query, *end = p + strlen(p), *last = p;
+  uint32_t cp = 0u;
+  while (p < end) {
+    last = p;
+    cp = mpx_utf8_next(&p, end);
+  }
+  return (size_t)((app->composing && mpx_hangul_is_letter(cp) ? last : end) -
+                  app->query);
+}
+
 static void type_key(MpxApp *app) {
   size_t len = strlen(app->query);
+  const size_t asked = mpx_app_query_len(app);
   const unsigned key = app->key_index;
-  char letter[5] = " ";
+  char before[MPX_APP_QUERY_MAX], letter[5] = " ";
+  mpx_copy_text(before, sizeof(before), app->query);
   if (key == MPX_KEY_ALPHABET) {
+    app->composing = false;
     app->keys = next_alphabet(app);
     app->keys_chosen = true;
     app->keys_used = false;
@@ -114,11 +136,14 @@ static void type_key(MpxApp *app) {
   }
   if (key == MPX_KEY_CLEAR) {
     app->query[0] = '\0';
+    app->composing = false;
   } else if (key == MPX_KEY_DELETE) {
-    /* All the bytes of the last letter. */
-    while (len > 0u && ((uint8_t)app->query[--len] & 0xC0u) == 0x80u) {
+    /* A letter of the syllable being typed, or all the bytes of the last. */
+    if (!mpx_hangul_delete(app->query, &app->composing)) {
+      while (len > 0u && ((uint8_t)app->query[--len] & 0xC0u) == 0x80u) {
+      }
+      app->query[len] = '\0';
     }
-    app->query[len] = '\0';
   } else {
     if (key == MPX_KEY_SPACE) {
       if (len == 0u || app->query[len - 1u] == ' ')
@@ -129,13 +154,25 @@ static void type_key(MpxApp *app) {
       app->keys_offered = app->keys;
       app->keys_used = true;
     }
+    const char *p = letter;
+    const uint32_t cp = mpx_utf8_next(&p, letter + strlen(letter));
     /* A letter that does not fit is not begun. */
-    if (len + strlen(letter) >= sizeof(app->query))
+    if (mpx_hangul_is_letter(cp)) {
+      if (!mpx_hangul_type(app->query, sizeof(app->query), &app->composing, cp))
+        return;
+    } else if (len + strlen(letter) >= sizeof(app->query)) {
       return;
-    strcpy(app->query + len, letter);
+    } else {
+      strcpy(app->query + len, letter);
+      app->composing = false;
+    }
   }
+  /* What is listed is still the answer until there is another syllable. */
+  const size_t ask = mpx_app_query_len(app);
+  if (ask > 0u && ask == asked && !memcmp(before, app->query, ask))
+    return;
   app->search_due_ms = app->now_ms + TYPING_PAUSE_MS;
-  if (app->query[0] == '\0') {
+  if (ask == 0u) {
     app->shelf_count = 0u;
     app->shelves_load = MPX_LOAD_IDLE;
     app->search_due_ms = 0u;
@@ -369,8 +406,9 @@ void mpx_page_search_render(MpxUi *ui) {
   } else {
     mpx_ui_paragraph(
         ui, (MpxRect){x, (int16_t)(ui->vp.h * 2 / 5 & ~1), w, 0},
-        empty ? "Find movies, shows and episodes on this server."
-              : "Nothing on this server matches. Try fewer letters.",
+        mpx_app_query_len(app) == 0u
+            ? "Find movies, shows and episodes on this server."
+            : "Nothing on this server matches. Try fewer letters.",
         MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
   }
   mpx_ui_rail(ui);

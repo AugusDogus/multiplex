@@ -244,7 +244,7 @@ static void enter(MpxApp *app) {
   case MPX_SCREEN_SEARCH:
     app->shelf_count = 0u;
     app->shelves_load =
-        app->query[0] != '\0' ? MPX_LOAD_WANTED : MPX_LOAD_IDLE;
+        mpx_app_query_len(app) > 0u ? MPX_LOAD_WANTED : MPX_LOAD_IDLE;
     break;
   case MPX_SCREEN_GUIDE:
     if (app->guide.load != MPX_LOAD_READY)
