@@ -1,10 +1,37 @@
-# Cross-compile environment for Xbox 360 (Free60 libxenon)
+# Cross-compile environment for Xbox 360 (Free60 libxenon). The compiler takes
+# a long time to build once; podman keeps the layer after that.
 FROM docker.io/library/ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential git ca-certificates texinfo libgmp-dev libmpfr-dev \
-    libmpc-dev flex bison && rm -rf /var/lib/apt/lists/*
+    build-essential gcc-multilib git ca-certificates curl wget file texinfo \
+    libgmp-dev libmpfr-dev libmpc-dev flex bison && rm -rf /var/lib/apt/lists/*
 
 ENV DEVKITXENON=/usr/local/xenon
+ENV PATH="/usr/local/xenon/bin:${PATH}"
+ENV FREE60_DOCKER_BUILD=true
+ARG LIBXENON_COMMIT=dea952695dddd55ea36061535dc62f5c0210a7fd
+ARG JOBS=4
+
+RUN git clone https://github.com/Free60Project/libxenon.git /opt/libxenon && \
+    git -C /opt/libxenon checkout "${LIBXENON_COMMIT}"
+
+# binutils 2.47, GCC 16.2.0 and newlib 4.6.0 with libxenon's patches. The
+# script skips its own unchecked downloads when the archives are present.
+RUN set -eu; cd /opt/libxenon/toolchain; \
+    curl -fsSLO https://ftp.gnu.org/gnu/binutils/binutils-2.47.tar.gz; \
+    curl -fsSLO https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.gz; \
+    curl -fsSLO https://sourceware.org/pub/newlib/newlib-4.6.0.20260123.tar.gz; \
+    printf '%s  %s\n' \
+      15f5abd0db9cf8ea116f516a9ce12bc1cefef491ef9e50942868093d8f92a6f3 binutils-2.47.tar.gz \
+      071d00a097579e5ef7ce97fc4a9e58e73fd3503c0a013c765c970370a5a53b9b gcc-16.2.0.tar.gz \
+      6ff27e3bf022666f43f7802255be680eeff722ac181b1725d21e2e8318604ee3 newlib-4.6.0.20260123.tar.gz \
+      | sha256sum -c -; \
+    PARALLEL="-j${JOBS}" ./build-xenon-toolchain toolchain || { tail -60 build.log; exit 1; }; \
+    rm -rf binutils-* gcc-16* newlib-4* build build.log; \
+    git checkout -- .
+
+RUN cd /opt/libxenon/toolchain && \
+    { PARALLEL="-j${JOBS}" ./build-xenon-toolchain libxenon || { tail -60 build.log; exit 1; }; }
+
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/xbox360"]

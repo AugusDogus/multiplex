@@ -236,7 +236,7 @@ static MpxStatus x360_submit_drawlist(void *vctx, const MpxDrawList *list) {
   MpxFbTarget target = {ctx->fb_pixels,      ctx->fb_render_w,
                         ctx->fb_render_h,    ctx->fb_stride_px,
                         MPX_FB_PIX_ARGB8888, false};
-  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+  return mpx_bands_draw_alone(&ctx->bands, &ctx->fb_renderer, &target, list);
 }
 
 static MpxStatus x360_end_frame(void *vctx) {
@@ -247,6 +247,8 @@ static MpxStatus x360_end_frame(void *vctx) {
 #if defined(MPX_X360_TARGET)
   x360_target_present(ctx);
   x360_target_drain_audio(ctx);
+  /* lwIP only runs when polled, and waiting for a socket polls it too. */
+  network_poll();
 #endif
   return MPX_OK;
 }
@@ -315,10 +317,11 @@ MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal) 
   xenon_sound_init();
   ctx->sound_ready = true;
 #endif
-  /* libxenon lwIP + DHCP; network_init() reports no status. */
-  network_init();
+  /* Waits up to 15 s for DHCP, then settles for a made-up address. */
+  ctx->network_ready = network_init() == NETWORK_INIT_SUCCESS;
+#else
+  ctx->network_ready = true; /* host contract build: OS network stack */
 #endif
-  ctx->network_ready = true;
 
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {

@@ -58,7 +58,8 @@ build() {
   console=$1
   shift
   make -s -C "$CONSOLES/$console" BUILD_DIR="$TMP/$console" CC="$TMP/bin/cc" \
-    LD="$TMP/bin/cc" EE_CC="$TMP/bin/cc" IRX_C= PS3DEV="$TMP/sdk" \
+    LD="$TMP/bin/cc" EE_CC="$TMP/bin/cc" OBJCOPY="$TMP/bin/cc" \
+    STRIP="$TMP/bin/cc" IRX_C= PS3DEV="$TMP/sdk" \
     OO_PS4_TOOLCHAIN="$TMP/sdk" "$@" > "$TMP/build.log" 2>&1 || {
     cat "$TMP/build.log" >&2
     fail "$console does not build"
