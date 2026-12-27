@@ -2039,7 +2039,8 @@ static void test_loopback(void) {
 }
 
 #ifdef MPX_ENABLE_TLS
-static pid_t tls_server(unsigned *port, const char *cert, const char *key) {
+static pid_t tls_server(unsigned *port, const char *cert, const char *key,
+                        int version) {
   int listener = listen_local(port);
   pid_t child = fork();
   assert(child >= 0);
@@ -2049,7 +2050,8 @@ static pid_t tls_server(unsigned *port, const char *cert, const char *key) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     assert(ctx &&
            SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) == 1 &&
-           SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) == 1);
+           SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) == 1 &&
+           SSL_CTX_set_max_proto_version(ctx, version) == 1);
     /* Trusted HTTPS, streamed HTTPS, WSS, then two negative pairs. */
     for (unsigned i = 0; i < 7; ++i) {
       int fd = accept(listener, NULL, NULL);
@@ -2059,6 +2061,8 @@ static pid_t tls_server(unsigned *port, const char *cert, const char *key) {
       int rc = SSL_accept(peer);
       if (i < 3) {
         assert(rc == 1);
+        /* Only the first handshake with a host is a whole one. */
+        assert(version != TLS1_2_VERSION || SSL_session_reused(peer) == i > 0);
         assert(!handle_request(fd));
         (void)SSL_shutdown(peer);
       } else {
@@ -2094,6 +2098,18 @@ static void reject_tls(MpxNetHal *net, const char *host, unsigned port) {
                            sizeof(buf), &resp) == MPX_ERR_PROTOCOL);
   snprintf(url, sizeof(url), "wss://%s:%u/ws", host, port);
   assert(net->ws_connect(net->ctx, url, &handle) == MPX_ERR_PROTOCOL);
+}
+
+/* A console that takes 20 ms over every piece. */
+static MpxStatus count_slowly(void *ctx, const uint8_t *data, size_t n) {
+  const struct timespec work = {0, 20000000};
+  (void)nanosleep(&work, NULL);
+  return count_chunk(ctx, data, n);
+}
+
+static MpxStatus count_idle(void *ctx) {
+  ++*(unsigned *)ctx;
+  return MPX_OK;
 }
 
 static MpxStatus call_off(void *ctx) {
@@ -2139,9 +2155,10 @@ static void test_tls_transport(MpxNetHal *net) {
          WEXITSTATUS(status) == 0);
 }
 
-static void test_tls(const char *ca_file, const char *cert, const char *key) {
+static void test_tls(const char *ca_file, const char *cert, const char *key,
+                     int version) {
   unsigned port;
-  pid_t child = tls_server(&port, cert, key);
+  pid_t child = tls_server(&port, cert, key, version);
   MpxSockNetContext ctx;
   MpxNetHal net;
   OK(mpx_sock_net_init(&ctx, 5000, &net));
@@ -2177,8 +2194,13 @@ static void test_tls(const char *ca_file, const char *cert, const char *key) {
   assert(resp.status_code == 200 && strstr((char *)buf, "server-1"));
   snprintf(url, sizeof(url), "https://127.0.0.1:%u/video/segments/0.ts", port);
   size_t received = 0;
-  OK(net.http_stream(&ctx, "GET", url, NULL, NULL, 0, count_chunk, &received,
+  /* The interface gets its turns although the data never keeps it waiting. */
+  unsigned turns = 0;
+  mpx_sock_set_idle(count_idle, &turns);
+  OK(net.http_stream(&ctx, "GET", url, NULL, NULL, 0, count_slowly, &received,
                      &resp));
+  mpx_sock_set_idle(NULL, NULL);
+  assert(turns >= 3);
   assert(received == clip_len && resp.body_len == clip_len);
   uint32_t handle;
   snprintf(url, sizeof(url), "wss://127.0.0.1:%u/ws", port);
@@ -2529,7 +2551,8 @@ int main(int argc, char **argv) {
   assert(!rmdir(dir));
   test_loopback();
 #ifdef MPX_ENABLE_TLS
-  test_tls(argv[2], argv[3], argv[4]);
+  test_tls(argv[2], argv[3], argv[4], TLS1_3_VERSION);
+  test_tls(argv[2], argv[3], argv[4], TLS1_2_VERSION);
 #endif
   puts("PASS: RFC 6455, MPEG-TS, PCM, RAM/file storage, loopback Plex, HLS and "
        "SyncPlay");
