@@ -1419,9 +1419,11 @@ impl Session {
         Ok(())
     }
 
+    /// Plex leaves collections out of its results unless asked for them.
     pub fn search(&self, query: &str) -> Result<SearchPage> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("query", query.trim())
+            .append_pair("includeCollections", "1")
             .finish();
         let mut data = self.pms::<Response>(&format!("/hubs/search?{query}"))?.data;
         let mut people: Vec<Person> = vec![];

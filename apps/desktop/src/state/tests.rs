@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     catalog::{Collection, Watchlist},
-    live::{Opening, SectionContent},
+    live::{ListSource, Opening, SectionContent},
 };
 #[test]
 fn removal_clears_resume_without_changing_watched() -> TestResult {
@@ -290,6 +290,52 @@ fn search_opens_titles_here_or_on_the_server_that_has_them() -> TestResult {
                     if server == "there" && item.rating_key == "7"
             )));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_found_collection_opens_its_titles_on_the_server_that_has_it() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    rt.state.machine_id = Some("here".into());
+    for machine in ["here", "there"] {
+        rt.state.search_for("heists");
+        let request = commands.try_iter().find_map(|cmd| match cmd {
+            Command::Search(request, _) => Some(request),
+            _ => None,
+        });
+        let request = request.ok_or("search request")?;
+        let page = crate::catalog::SearchPage {
+            items: vec![Metadata::named(
+                crate::metadata::Kind::Collection,
+                "901",
+                "Heists",
+            )],
+            people: vec![],
+        };
+        deliver(
+            &mut rt,
+            &updates,
+            Update::Found(request, machine.into(), Ok(page)),
+        )?;
+        rt.state.handle_key(&Key::Enter);
+        if machine == "there" {
+            let elsewhere = commands.try_iter().find_map(|cmd| match cmd {
+                Command::OpenElsewhere(server, open) if server == "there" => Some(open),
+                _ => None,
+            });
+            rt.state.machine_id = Some("there".into());
+            rt.state.pages.clear();
+            rt.state.open_now(elsewhere.ok_or("switch to the server")?);
+        }
+        assert!(matches!(
+            rt.state.page(),
+            Some(Page::Titles { title, .. }) if title == "Heists"
+        ));
+        assert!(commands.try_iter().any(|cmd| matches!(
+            cmd,
+            Command::List(_, ListSource::Collection(key)) if key == "901"
+        )));
     }
     Ok(())
 }
