@@ -15,7 +15,7 @@ PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 # Mbed TLS and FFmpeg for the console, built by the Containerfile.
 PS5_LIBS ?= /opt/ps5-libs
-LIBS := -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService -lSceRandom
+LIBS := -lSceVideoOut -lSceSystemService -lScePad -lSceAudioOut -lSceUserService -lSceRandom
 
 SRCS := \
 	$(CURDIR)/main.c \

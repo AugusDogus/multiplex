@@ -14,6 +14,10 @@ static MpxPs5Context g_ps5;
 static MpxPlatformHal g_hal;
 
 int main(void) {
+  /* Each line goes to whoever sent the payload as it is written, or the last
+   * ones before a crash would be missing. */
+  static char line[512];
+  (void)setvbuf(stdout, line, _IOLBF, sizeof(line));
   MpxStatus st = mpx_ps5_hal_init(&g_ps5, true, &g_hal);
   if (st != MPX_OK) {
     printf("MPX_HAL init=%d\n", (int)st);

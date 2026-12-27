@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 /*
  * PlayStation 5 ps5-payload-dev/sdk HAL
- *  - Real libSceVideoOut double-buffered 1920x1080 linear BGRA8 direct-memory
+ *  - Real libSceVideoOut double-buffered 1920x1080 tiled RGBA8 direct-memory
  *    scanout rendered by the pure-C11 zero-malloc MpxFbRenderer
  *  - Real DualSense input via libSceUserService + libScePad
  *  - Real 48 kHz stereo S16LE PCM audio via libSceAudioOut
@@ -10,6 +10,7 @@
  */
 #include "ps5_hal.h"
 #include "../shared/mpx_console_bands.h"
+#include "ps5_tiles.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
@@ -22,7 +23,6 @@
 #include <errno.h>
 #include <pthread.h>
 #include <ps5/kernel.h>
-#include <semaphore.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -42,8 +42,7 @@ enum {
   PS5_VIDEO_OUT_BUS_MAIN = 0,
   PS5_VIDEO_OUT_FLIP_VSYNC = 1,
   PS5_VIDEO_OUT_FLIP_60HZ = 0,
-  PS5_VIDEO_OUT_TILING_LINEAR = 1,
-  PS5_VIDEO_OUT_ASPECT_16_9 = 0,
+  PS5_VIDEO_OUT_TILED = 0,
 
   PS5_USER_SERVICE_USER_ID_SYSTEM = 0xFF,
   PS5_USER_SERVICE_USER_ID_INVALID = -1,
@@ -81,15 +80,16 @@ typedef struct Ps5KernelEvent {
   uint64_t ext[4];
 } Ps5KernelEvent;
 
+/* Filled in by sceVideoOutSetBufferAttribute2(). */
 typedef struct Ps5VideoOutBufferAttribute {
-  int32_t format;
-  int32_t tmode;
-  int32_t aspect;
-  uint32_t width;
-  uint32_t height;
-  uint32_t pixel_pitch;
-  uint64_t reserved[4];
+  uint8_t opaque[80];
 } Ps5VideoOutBufferAttribute;
+
+typedef struct Ps5VideoOutBuffer {
+  void *data;
+  void *metadata; /* None without compression. */
+  void *reserved[2];
+} Ps5VideoOutBuffer;
 
 typedef struct Ps5VideoOutFlipStatus {
   uint64_t num;
@@ -142,18 +142,31 @@ int32_t sceKernelDeleteEqueue(Ps5KernelEqueue eq);
 int32_t sceKernelWaitEqueue(Ps5KernelEqueue eq, Ps5KernelEvent *ev, int32_t num,
                             int32_t *out, uint32_t *timeout);
 int32_t sceKernelUsleep(uint32_t microseconds);
+int32_t sceKernelCreateSema(void **sema, const char *name, uint32_t attr,
+                            int32_t initial, int32_t most, const void *option);
+int32_t sceKernelDeleteSema(void *sema);
+int32_t sceKernelSignalSema(void *sema, int32_t count);
+int32_t sceKernelWaitSema(void *sema, int32_t count, uint32_t *timeout);
+
+/* libSceSystemService */
+int32_t sceSystemServiceHideSplashScreen(void);
 
 /* libSceVideoOut */
 int32_t sceVideoOutOpen(int32_t user_id, int32_t bus_type, int32_t index,
                         const void *param);
 int32_t sceVideoOutClose(int32_t handle);
-void sceVideoOutSetBufferAttribute(Ps5VideoOutBufferAttribute *attr,
-                                   uint32_t pixel_format, uint32_t tiling_mode,
-                                   uint32_t aspect_ratio, uint32_t width,
-                                   uint32_t height, uint32_t pitch_in_pixel);
-int32_t sceVideoOutRegisterBuffers(int32_t handle, int32_t start_index,
-                                   void *const *addresses, int32_t buffer_num,
-                                   const Ps5VideoOutBufferAttribute *attr);
+/* The calls without the 2 are the PS4's, and take rows of pixels. */
+void sceVideoOutSetBufferAttribute2(Ps5VideoOutBufferAttribute *attr,
+                                    uint64_t pixel_format, uint32_t tiling_mode,
+                                    uint32_t width, uint32_t height,
+                                    uint64_t option, uint32_t dcc_control,
+                                    uint64_t dcc_clear_color);
+int32_t sceVideoOutRegisterBuffers2(int32_t handle, int32_t set_index,
+                                    int32_t start_index,
+                                    const Ps5VideoOutBuffer *buffers,
+                                    int32_t buffer_num,
+                                    const Ps5VideoOutBufferAttribute *attr,
+                                    int32_t category, void *option);
 int32_t sceVideoOutUnregisterBuffers(int32_t handle, int32_t attr_index);
 int32_t sceVideoOutSetFlipRate(int32_t handle, int32_t flip_rate);
 int32_t sceVideoOutAddFlipEvent(Ps5KernelEqueue eq, int32_t handle,
@@ -186,7 +199,7 @@ int32_t sceAudioOutClose(int32_t handle);
 int32_t sceRandomGetRandomNumber(void *out, size_t len);
 #endif
 
-#define MPX_PS5_PIXEL_FORMAT_BGRA8_SRGB UINT32_C(0x80000000)
+#define MPX_PS5_PIXEL_FORMAT_RGBA8_SRGB UINT64_C(0x8000000022000000)
 
 enum {
   MPX_PS5_TEX_POOL_BYTES = MPX_ART_POOL_FHD,
@@ -211,33 +224,28 @@ enum { MPX_PS5_DRAW_HELPERS = 4 };
 static pthread_t g_ps5_draw_threads[MPX_PS5_DRAW_HELPERS];
 static int g_ps5_draw_helpers;
 static MpxAtomicUInt g_ps5_drawing;
-static sem_t g_ps5_draw_go, g_ps5_draw_done;
-
-static void ps5_wait(sem_t *sem) {
-  while (sem_wait(sem) != 0 && errno == EINTR) {
-  }
-}
+static void *g_ps5_draw_go, *g_ps5_draw_done;
 
 static void *ps5_draw_main(void *arg) {
   (void)arg;
-  for (;;) {
-    ps5_wait(&g_ps5_draw_go);
-    if (!atomic_load_explicit(&g_ps5_drawing, memory_order_acquire)) {
-      return NULL;
-    }
+  while (sceKernelWaitSema(g_ps5_draw_go, 1, NULL) == 0 &&
+         atomic_load_explicit(&g_ps5_drawing, memory_order_acquire)) {
     /* The main thread draws the same list and reports what is wrong. */
     (void)mpx_bands_draw(&g_ps5_bands);
-    (void)sem_post(&g_ps5_draw_done);
+    (void)sceKernelSignalSema(g_ps5_draw_done, 1);
   }
+  return NULL;
 }
 
 /* With no helpers the main thread draws every band itself. */
 static void ps5_draw_start(void) {
-  if (sem_init(&g_ps5_draw_go, 0, 0u) != 0) {
+  if (sceKernelCreateSema(&g_ps5_draw_go, "mpx_draw_go", 0u, 0,
+                          MPX_PS5_DRAW_HELPERS, NULL) != 0) {
     return;
   }
-  if (sem_init(&g_ps5_draw_done, 0, 0u) != 0) {
-    (void)sem_destroy(&g_ps5_draw_go);
+  if (sceKernelCreateSema(&g_ps5_draw_done, "mpx_draw_done", 0u, 0,
+                          MPX_PS5_DRAW_HELPERS, NULL) != 0) {
+    (void)sceKernelDeleteSema(g_ps5_draw_go);
     return;
   }
   atomic_store_explicit(&g_ps5_drawing, 1u, memory_order_release);
@@ -252,14 +260,14 @@ static void ps5_draw_stop(void) {
   if (!atomic_exchange(&g_ps5_drawing, 0u)) {
     return;
   }
-  for (int i = 0; i < g_ps5_draw_helpers; ++i) {
-    (void)sem_post(&g_ps5_draw_go);
+  if (g_ps5_draw_helpers > 0) {
+    (void)sceKernelSignalSema(g_ps5_draw_go, g_ps5_draw_helpers);
   }
   while (g_ps5_draw_helpers > 0) {
     (void)pthread_join(g_ps5_draw_threads[--g_ps5_draw_helpers], NULL);
   }
-  (void)sem_destroy(&g_ps5_draw_go);
-  (void)sem_destroy(&g_ps5_draw_done);
+  (void)sceKernelDeleteSema(g_ps5_draw_go);
+  (void)sceKernelDeleteSema(g_ps5_draw_done);
 }
 #endif
 
@@ -271,12 +279,12 @@ static MpxStatus ps5_draw(MpxFbRenderer *renderer, const MpxFbTarget *target,
   }
 #if defined(MPX_PS5_TARGET)
   g_ps5_copies_due = MPX_PS5_FB_COUNT;
-  for (int i = 0; i < g_ps5_draw_helpers; ++i) {
-    (void)sem_post(&g_ps5_draw_go);
+  if (g_ps5_draw_helpers > 0) {
+    (void)sceKernelSignalSema(g_ps5_draw_go, g_ps5_draw_helpers);
   }
   st = mpx_bands_draw(&g_ps5_bands);
-  for (int i = 0; i < g_ps5_draw_helpers; ++i) {
-    ps5_wait(&g_ps5_draw_done);
+  if (g_ps5_draw_helpers > 0) {
+    (void)sceKernelWaitSema(g_ps5_draw_done, g_ps5_draw_helpers, NULL);
   }
   return st;
 #else
@@ -353,13 +361,13 @@ static void ps5_video_shutdown(MpxPs5Context *ctx) {
 }
 
 static MpxStatus ps5_video_init(MpxPs5Context *ctx) {
-  const size_t fb_bytes =
-      (size_t)ctx->fb_width * (size_t)ctx->fb_height * sizeof(uint32_t);
-  const size_t total_bytes = fb_bytes * (size_t)MPX_PS5_FB_COUNT;
-  const size_t alloc_size = ((total_bytes + MPX_PS5_DMEM_ALIGN - 1u) /
-                             MPX_PS5_DMEM_ALIGN) *
-                            MPX_PS5_DMEM_ALIGN;
+  const size_t tiled = mpx_ps5_tiled_bytes(ctx->fb_width, ctx->fb_height);
+  const size_t fb_bytes = (tiled + MPX_PS5_DMEM_ALIGN - 1u) /
+                          MPX_PS5_DMEM_ALIGN * MPX_PS5_DMEM_ALIGN;
+  const size_t alloc_size = fb_bytes * (size_t)MPX_PS5_FB_COUNT;
 
+  /* A title's picture stays under its splash screen until it says so. */
+  (void)sceSystemServiceHideSplashScreen();
   ctx->video_handle =
       sceVideoOutOpen(PS5_VIDEO_USER_MAIN, PS5_VIDEO_OUT_BUS_MAIN, 0, NULL);
   if (ctx->video_handle < 0) {
@@ -401,15 +409,14 @@ static MpxStatus ps5_video_init(MpxPs5Context *ctx) {
 
   Ps5VideoOutBufferAttribute attr;
   memset(&attr, 0, sizeof(attr));
-  sceVideoOutSetBufferAttribute(&attr, MPX_PS5_PIXEL_FORMAT_BGRA8_SRGB,
-                                PS5_VIDEO_OUT_TILING_LINEAR,
-                                PS5_VIDEO_OUT_ASPECT_16_9, ctx->fb_width,
-                                ctx->fb_height, ctx->fb_width);
+  sceVideoOutSetBufferAttribute2(&attr, MPX_PS5_PIXEL_FORMAT_RGBA8_SRGB,
+                                 PS5_VIDEO_OUT_TILED, ctx->fb_width,
+                                 ctx->fb_height, 0u, 0u, 0u);
 
-  void *buf_ptrs[MPX_PS5_FB_COUNT] = {ctx->video_buffers[0],
-                                      ctx->video_buffers[1]};
-  if (sceVideoOutRegisterBuffers(ctx->video_handle, 0, buf_ptrs,
-                                 MPX_PS5_FB_COUNT, &attr) < 0) {
+  const Ps5VideoOutBuffer buffers[MPX_PS5_FB_COUNT] = {
+      {.data = ctx->video_buffers[0]}, {.data = ctx->video_buffers[1]}};
+  if (sceVideoOutRegisterBuffers2(ctx->video_handle, 0, 0, buffers,
+                                  MPX_PS5_FB_COUNT, &attr, 0, NULL) < 0) {
     ps5_video_shutdown(ctx);
     return MPX_ERR_IO;
   }
@@ -623,7 +630,7 @@ static MpxStatus ps5_submit_drawlist(void *vctx, const MpxDrawList *list) {
                           ctx->fb_height,
                           ctx->fb_stride_px != 0u ? ctx->fb_stride_px
                                                   : ctx->fb_width,
-                          MPX_FB_PIX_ARGB8888,
+                          MPX_FB_PIX_ABGR8888,
                           false};
     mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
                                           ctx->media_ctx.position_ms);
@@ -640,8 +647,8 @@ static MpxStatus ps5_end_frame(void *vctx) {
 #if defined(MPX_PS5_TARGET)
   if (ctx->video_handle >= 0 && ctx->buffers_registered) {
     if (g_ps5_copies_due > 0) {
-      memcpy(ctx->video_buffers[ctx->active_fb], g_ps5_pixels,
-             sizeof(g_ps5_pixels));
+      mpx_ps5_tile_picture(ctx->video_buffers[ctx->active_fb], g_ps5_pixels,
+                           ctx->fb_width, ctx->fb_height);
       g_ps5_copies_due--;
     }
     ctx->flip_arg += 1;

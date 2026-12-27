@@ -1608,7 +1608,7 @@ int main(void) {
         "ps5 quads + video plane");
   verify_fb_kept("ps5-fb", &hal, &ps5_ctx.fb_renderer,
                  (MpxFbTarget){ps5_ctx.fb_pixels, ps5_ctx.fb_width, ps5_ctx.fb_height,
-                               ps5_ctx.fb_stride_px, MPX_FB_PIX_ARGB8888, false});
+                               ps5_ctx.fb_stride_px, MPX_FB_PIX_ABGR8888, false});
   CHECK(mpx_ps5_hal_shutdown(&ps5_ctx) == MPX_OK, "ps5 shutdown");
 
   /* 10. Xbox One (1080p60 Win32/GDK BGRA8 framebuffer) */

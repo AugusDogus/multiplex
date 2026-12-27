@@ -14,7 +14,7 @@ extern "C" {
 
 /* ============================================================================
  * PlayStation 5 (ps5-payload-dev/sdk + libSceVideoOut + libScePad + AudioOut)
- *  - Tier 2 (1920x1080@60) double-buffered linear BGRA8 direct-memory scanout
+ *  - Tier 2 (1920x1080@60) double-buffered tiled RGBA8 direct-memory scanout
  *  - Pure-C11 zero-malloc MpxFbRenderer DrawList rasterizer
  *  - libSceVideodec2 VCN 2.0 HEVC/VP9/AV1 hardware decode hook
  *  - Native FreeBSD POSIX sockets + DualSense libScePad + 48 kHz libSceAudioOut
