@@ -317,10 +317,13 @@ void mpx_page_season_render(MpxUi *ui) {
   if (episodes->list.load == MPX_LOAD_READY && episodes->list.total == 0u) {
     mpx_ui_empty(ui, "No episodes", "This season is empty on the server.");
   } else {
-    mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 2 : 4);
+    mpx_ui_title_block(ui, episode, ui->title_y, ui->sd ? 3 : 4);
     ui->row = SEASON_EPISODES;
+    /* The selected tab names the season. SD gives that line to the summary. */
+    ui->unnamed = ui->sd;
     mpx_ui_shelf(ui, &episodes->list, episodes->items, ui->x, ui->w,
                  ui->shelf_y, app->row == SEASON_EPISODES);
+    ui->unnamed = false;
     if (episode != NULL) {
       MpxRect still = mpx_ui_tile_size(ui, MPX_SHAPE_STILL);
       int16_t y = (int16_t)((ui->tile_y + still.h + ui->rim + ui->lift +
