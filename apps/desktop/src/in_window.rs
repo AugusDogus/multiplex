@@ -3,7 +3,7 @@
 use crate::playback::{
     PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState, ZeroCopyInteropHandle,
 };
-use crate::subtitles::Captions;
+use crate::subtitles::{Captions, Embedded};
 use gstreamer::{self as gst, ClockTime, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks};
 use gstreamer_video::{VideoColorRange, VideoFormat, VideoFrameRef, VideoInfo, prelude::*};
@@ -197,15 +197,20 @@ fn track_label(tags: &gst::TagList) -> Option<String> {
     tags.get::<Title>().map(|v| v.get().to_owned())
 }
 
+/// The subtitles on screen.
+enum Subtitle {
+    Off,
+    Embedded(i32),
+    Sidecar(Captions),
+}
+
 pub struct InWindowPlayer {
     pipeline: gst::Element,
-    captions: Captions,
-    external: Option<Captions>,
+    embedded: Embedded,
+    subtitle: Subtitle,
     surface: NativeSurface,
     info: PlaybackTelemetry,
     pending_seek: Option<u64>,
-    /// This playbin has shown embedded subtitles, so it cannot load again. See `renew`.
-    text_used: bool,
     /// The first preroll after a load, which always targets PAUSED. Given a PLAYING target, a
     /// playbin that finishes it queues its own step to PLAYING. A pause that lands before that
     /// step cancels it and leaves the playbin changing state for ever, so no later play works.
@@ -247,19 +252,23 @@ impl InWindowPlayer {
                     .build(),
             )
             .build();
-        let captions = Captions::default();
         let pipeline = gst::ElementFactory::make("playbin")
             .property("video-sink", &sink)
-            .property("text-sink", captions.sink())
+            .property("text-sink", Embedded::sink())
+            .property_from_str(
+                "flags",
+                "video+audio+soft-volume+deinterlace+soft-colorbalance",
+            )
             .build()
             .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
-        let mut player = Self {
+        let embedded = Embedded::default();
+        embedded.collect(&pipeline);
+        Ok(Self {
             pipeline,
-            captions,
-            external: None,
+            embedded,
+            subtitle: Subtitle::Off,
             surface,
             pending_seek: None,
-            text_used: false,
             preroll: false,
             seeking: false,
             buffering: false,
@@ -281,27 +290,11 @@ impl InWindowPlayer {
                     height: 0,
                 },
             },
-        };
-        player.subtitle(None)?;
-        Ok(player)
+        })
     }
     #[cfg(test)]
     pub(crate) fn playbin(&self) -> gst::Element {
         self.pipeline.clone()
-    }
-    /// A playbin that has shown embedded subtitles now and then never finishes loading another
-    /// stream, or aborts the process while it tries. A new one with the same sinks does neither.
-    fn renew(&mut self) -> Result<()> {
-        let playbin = gst::ElementFactory::make("playbin")
-            .build()
-            .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
-        for sink in ["video-sink", "audio-sink", "text-sink"] {
-            playbin.set_property(sink, self.pipeline.property::<Option<gst::Element>>(sink));
-        }
-        self.pipeline = playbin;
-        self.audio(self.info.volume, self.info.muted);
-        self.text_used = false;
-        Ok(())
     }
     fn state(&self, state: gst::State) -> Result<()> {
         self.pipeline
@@ -339,34 +332,27 @@ impl InWindowPlayer {
         }
         streams
     }
-    pub(crate) fn track(&self, audio: bool, index: i32) -> Result<()> {
-        let name = if audio { "audio" } else { "text" };
-        if !(0..self.pipeline.property::<i32>(&format!("n-{name}"))).contains(&index) {
-            return Err(PlaybackError::MissingTrack);
+    fn has_track(&self, kind: &str, index: i32) -> Result<()> {
+        if (0..self.pipeline.property::<i32>(kind)).contains(&index) {
+            Ok(())
+        } else {
+            Err(PlaybackError::MissingTrack)
         }
-        self.pipeline
-            .set_property(&format!("current-{name}"), index);
+    }
+    fn audio_track(&self, index: i32) -> Result<()> {
+        self.has_track("n-audio", index)?;
+        self.pipeline.set_property("current-audio", index);
         Ok(())
     }
     pub(crate) fn subtitle(&mut self, index: Option<i32>) -> Result<()> {
-        if let Some(i) = index {
-            self.track(false, i)?;
-        }
-        self.external = None;
-        self.captions.clear();
-        self.text_used |= index.is_some();
-        self.text_enabled(index.is_some());
+        self.subtitle = match index {
+            Some(index) => {
+                self.has_track("n-text", index)?;
+                Subtitle::Embedded(index)
+            }
+            None => Subtitle::Off,
+        };
         Ok(())
-    }
-    fn text_enabled(&self, enabled: bool) {
-        self.pipeline.set_property_from_str(
-            "flags",
-            if enabled {
-                "video+audio+text+soft-volume+deinterlace+soft-colorbalance"
-            } else {
-                "video+audio+soft-volume+deinterlace+soft-colorbalance"
-            },
-        );
     }
     fn position(&self) -> Option<u64> {
         // Until a seek lands the pipeline still answers with where it was.
@@ -426,9 +412,7 @@ impl Drop for InWindowPlayer {
 impl PlaybackBackend for InWindowPlayer {
     fn load(&mut self, key: &str, kind: MediaKind, duration_ms: u64) -> Result<()> {
         self.state(gst::State::Null)?;
-        if self.text_used {
-            self.renew()?;
-        }
+        self.embedded.clear();
         self.surface.clear();
         self.info.media_kind = kind;
         self.info.duration_ms = duration_ms;
@@ -555,6 +539,10 @@ pub(crate) trait LivePlayer: PlaybackBackend {
     fn caption(&self) -> Option<String> {
         None
     }
+    /// Whether subtitles are on that `caption` has to be asked for.
+    fn captioned(&self) -> bool {
+        false
+    }
     fn ready(&self) -> bool {
         true
     }
@@ -578,23 +566,27 @@ impl LivePlayer for InWindowPlayer {
         self.ready() && !self.seeking && !self.buffering && self.info.presented_frames > 0
     }
     fn caption(&self) -> Option<String> {
-        self.external
-            .as_ref()
-            .unwrap_or(&self.captions)
-            .at(self.info.position_ms)
+        let position = self.info.position_ms;
+        match &self.subtitle {
+            Subtitle::Off => None,
+            Subtitle::Embedded(index) => self.embedded.at(*index, position),
+            Subtitle::Sidecar(captions) => captions.at(position),
+        }
+    }
+    fn captioned(&self) -> bool {
+        !matches!(self.subtitle, Subtitle::Off)
     }
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
         let captions = Captions::default();
         if !captions.sidecar(&session.subtitle_text(key)?) {
             return Err(PlaybackError::SubtitleFormat.into());
         }
-        self.subtitle(None)?;
-        self.external = Some(captions);
+        self.subtitle = Subtitle::Sidecar(captions);
         Ok(())
     }
     fn configure(&mut self, setting: Setting) -> Result<()> {
         match setting {
-            Setting::Audio(i) => self.track(true, i),
+            Setting::Audio(i) => self.audio_track(i),
             Setting::Subtitle(i) => self.subtitle(i),
             Setting::Speed(speed) => self.set_rate(speed.rate()),
             _ => Err(PlaybackError::Pipeline("apply that setting")),
@@ -772,8 +764,7 @@ mod tests {
         )?;
         let captions = Captions::default();
         assert!(captions.sidecar(&std::fs::read_to_string(sub)?));
-        player.subtitle(None)?;
-        player.external = Some(captions);
+        player.subtitle = Subtitle::Sidecar(captions);
         assert_eq!(player.caption().as_deref(), Some("External subtitle"));
         player.load(url.as_str(), MediaKind::Movie, 3000)?;
         assert!(player.caption().is_none(), "sidecar leaked across loads");
@@ -855,7 +846,7 @@ mod tests {
                     let count = |name| player.pipeline.property::<i32>(name);
                     let (audio, text) = (count("n-audio"), count("n-text"));
                     if audio > 0 {
-                        player.track(true, i32::try_from(random(9))? % audio)?;
+                        player.audio_track(i32::try_from(random(9))? % audio)?;
                     }
                     if text > 0 {
                         player.subtitle((random(1) == 0).then_some(0))?;
@@ -875,6 +866,136 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_seek_keeps_its_place_and_its_subtitle() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lines.mkv");
+        let sub = dir.path().join("lines.srt");
+        std::fs::write(
+            &sub,
+            "1\n00:00:01,000 --> 00:00:02,500\nFirst\n\n2\n00:00:03,000 --> 00:00:07,000\nSecond\n\n",
+        )?;
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64"])
+                .arg("-i")
+                .arg(sub)
+                .args(["-c:v", "libx264", "-c:s", "srt", "-t", "8"])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        let video = player
+            .pipeline
+            .property::<Option<gst::Element>>("video-sink")
+            .and_then(|sink| sink.static_pad("sink"))
+            .ok_or("video sink pad")?;
+        player.load(url.as_str(), MediaKind::Movie, 8000)?;
+        let start = Instant::now();
+        while !player.playback_ready() {
+            assert!(start.elapsed().as_secs() < 20, "preroll timed out");
+            run_for(&mut player, Duration::from_millis(5))?;
+        }
+        player.subtitle(Some(0))?;
+        run_for(&mut player, Duration::from_millis(200))?;
+        // Subtitles arrive at once, the picture long after the second line would have started.
+        video.add_probe(gst::PadProbeType::BUFFER, |_, _| {
+            std::thread::sleep(Duration::from_millis(2300));
+            gst::PadProbeReturn::Remove
+        });
+        player.seek_ms(1000)?;
+        let start = Instant::now();
+        while !player.playback_ready() {
+            assert!(start.elapsed().as_secs() < 20, "the seek never landed");
+            assert_eq!(player.telemetry().position_ms, 1000);
+            assert_ne!(player.caption().as_deref(), Some("Second"));
+            run_for(&mut player, Duration::from_millis(5))?;
+        }
+        let landed = player.telemetry().position_ms;
+        assert!((1000..2000).contains(&landed), "landed at {landed} ms");
+        assert_eq!(player.caption().as_deref(), Some("First"));
+        Ok(())
+    }
+
+    /// Runs until the playhead reaches `until`, and lists each line shown with when it appeared.
+    fn lines_until(
+        player: &mut InWindowPlayer,
+        until: u64,
+    ) -> std::result::Result<Vec<(u64, String)>, Box<dyn std::error::Error>> {
+        let start = Instant::now();
+        let mut lines: Vec<(u64, String)> = Vec::new();
+        while player.telemetry().position_ms < until {
+            assert!(start.elapsed().as_secs() < 20, "never reached {until} ms");
+            run_for(player, Duration::from_millis(5))?;
+            if let Some(line) = player.caption()
+                && lines.last().is_none_or(|(_, last)| *last != line)
+            {
+                lines.push((player.telemetry().position_ms, line));
+            }
+        }
+        Ok(lines)
+    }
+
+    #[test]
+    fn changing_subtitles_shows_only_the_chosen_track_and_at_once() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("languages.mkv");
+        for language in ["en", "fr"] {
+            let lines = (0..9)
+                .map(|i| format!("{i}\n00:00:0{i},000 --> 00:00:0{i},900\n{language}{i}\n\n"));
+            std::fs::write(dir.path().join(language), lines.collect::<String>())?;
+        }
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64"])
+                .args(["-f", "srt", "-i"])
+                .arg(dir.path().join("en"))
+                .args(["-f", "srt", "-i"])
+                .arg(dir.path().join("fr"))
+                .args(["-map", "0", "-map", "1", "-map", "2"])
+                .args([
+                    "-c:v", "libx264", "-c:s:0", "srt", "-c:s:1", "ass", "-t", "10"
+                ])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        let text = |lines: Vec<(u64, String)>| -> Vec<String> {
+            lines.into_iter().map(|(_, line)| line).collect()
+        };
+        player.load(url.as_str(), MediaKind::Movie, 10_000)?;
+        assert!(lines_until(&mut player, 1300)?.is_empty());
+        // Turned on in the middle of a line.
+        player.subtitle(Some(0))?;
+        assert_eq!(player.caption().as_deref(), Some("en1"));
+        let lines = lines_until(&mut player, 3300)?;
+        assert!(
+            lines[1..].iter().all(|(at, _)| at % 1000 < 500),
+            "{lines:?}"
+        );
+        assert_eq!(text(lines), ["en1", "en2", "en3"]);
+        player.subtitle(Some(1))?;
+        assert_eq!(text(lines_until(&mut player, 4300)?), ["fr3", "fr4"]);
+        player.pause()?;
+        player.subtitle(Some(0))?;
+        assert_eq!(player.caption().as_deref(), Some("en4"));
+        player.play()?;
+        assert_eq!(text(lines_until(&mut player, 5300)?), ["en4", "en5"]);
+        player.subtitle(None)?;
+        assert!(lines_until(&mut player, 7300)?.is_empty());
+        player.subtitle(Some(1))?;
+        player.seek_ms(2300)?;
+        assert_eq!(player.caption().as_deref(), Some("fr2"));
+        assert_eq!(text(lines_until(&mut player, 3300)?), ["fr2", "fr3"]);
         Ok(())
     }
 
