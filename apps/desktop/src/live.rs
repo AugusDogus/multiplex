@@ -484,8 +484,12 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             retry = Instant::now();
             send(Update::RetrySync);
         }
+        // A loading player starts on the tick that finds it ready.
+        let loading = worker.player.as_ref().is_some_and(|p| !p.ready());
         let delay = if worker.room.is_some() {
             Duration::ZERO
+        } else if loading {
+            Duration::from_millis(20)
         } else {
             Duration::from_millis(250)
         };
@@ -543,7 +547,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 }
             }
         }
-        if changed || last.elapsed() >= Duration::from_millis(250) {
+        if changed || loading || last.elapsed() >= Duration::from_millis(250) {
             last = Instant::now();
             if let Some(room) = &worker.room {
                 send(Update::Room(Box::new(room.state.clone())));

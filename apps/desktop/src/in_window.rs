@@ -204,6 +204,11 @@ pub struct InWindowPlayer {
     surface: NativeSurface,
     info: PlaybackTelemetry,
     pending_seek: Option<u64>,
+    /// This playbin has shown embedded subtitles, so it cannot load again. See `renew`.
+    text_used: bool,
+    /// The first preroll after a load, which always targets PAUSED. Given a PLAYING target, a
+    /// playbin that finishes it queues its own step to PLAYING. A pause that lands before that
+    /// step cancels it and leaves the playbin changing state for ever, so no later play works.
     preroll: bool,
     seeking: bool,
     buffering: bool,
@@ -254,6 +259,7 @@ impl InWindowPlayer {
             external: None,
             surface,
             pending_seek: None,
+            text_used: false,
             preroll: false,
             seeking: false,
             buffering: false,
@@ -282,6 +288,20 @@ impl InWindowPlayer {
     #[cfg(test)]
     pub(crate) fn playbin(&self) -> gst::Element {
         self.pipeline.clone()
+    }
+    /// A playbin that has shown embedded subtitles now and then never finishes loading another
+    /// stream, or aborts the process while it tries. A new one with the same sinks does neither.
+    fn renew(&mut self) -> Result<()> {
+        let playbin = gst::ElementFactory::make("playbin")
+            .build()
+            .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
+        for sink in ["video-sink", "audio-sink", "text-sink"] {
+            playbin.set_property(sink, self.pipeline.property::<Option<gst::Element>>(sink));
+        }
+        self.pipeline = playbin;
+        self.audio(self.info.volume, self.info.muted);
+        self.text_used = false;
+        Ok(())
     }
     fn state(&self, state: gst::State) -> Result<()> {
         self.pipeline
@@ -334,6 +354,7 @@ impl InWindowPlayer {
         }
         self.external = None;
         self.captions.clear();
+        self.text_used |= index.is_some();
         self.text_enabled(index.is_some());
         Ok(())
     }
@@ -405,6 +426,9 @@ impl Drop for InWindowPlayer {
 impl PlaybackBackend for InWindowPlayer {
     fn load(&mut self, key: &str, kind: MediaKind, duration_ms: u64) -> Result<()> {
         self.state(gst::State::Null)?;
+        if self.text_used {
+            self.renew()?;
+        }
         self.surface.clear();
         self.info.media_kind = kind;
         self.info.duration_ms = duration_ms;
@@ -417,15 +441,22 @@ impl PlaybackBackend for InWindowPlayer {
         self.info.presented_frames = 0;
         self.pipeline.set_property("uri", key);
         self.subtitle(None)?;
-        self.play()
+        self.state(gst::State::Paused)?;
+        self.info.state = TransportState::Playing;
+        Ok(())
     }
+    // While loading, only record what was asked for. `tick` applies it after preroll.
     fn play(&mut self) -> Result<()> {
-        self.state(gst::State::Playing)?;
+        if !self.preroll {
+            self.state(gst::State::Playing)?;
+        }
         self.info.state = TransportState::Playing;
         Ok(())
     }
     fn pause(&mut self) -> Result<()> {
-        self.state(gst::State::Paused)?;
+        if !self.preroll {
+            self.state(gst::State::Paused)?;
+        }
         self.info.state = TransportState::Paused;
         Ok(())
     }
@@ -468,6 +499,9 @@ impl PlaybackBackend for InWindowPlayer {
                     }
                     if let Some(pos) = self.pending_seek.take() {
                         self.seek_ms(pos)?;
+                    }
+                    if self.info.state == TransportState::Playing {
+                        self.play()?;
                     }
                 }
                 _ => {}
@@ -592,6 +626,8 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
     #[test]
     fn negotiated_hdr_and_sdr_keep_their_transfer()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -768,5 +804,114 @@ mod tests {
         );
         assert!(surface.latest().is_some_and(|f| f.size == [1344, 756]));
         Ok(())
+    }
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    /// Up to `max`, different on every call.
+    fn random(max: u64) -> u64 {
+        use std::hash::{BuildHasher, RandomState};
+        RandomState::new().hash_one(()) % (max + 1)
+    }
+
+    fn run_for(player: &mut InWindowPlayer, wait: Duration) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            player.tick(0)?;
+            let left = wait.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(2)));
+        }
+    }
+
+    /// Loads `url` again and again, pausing and resuming at random moments from the first
+    /// instant on, and changing tracks while paused. Every resume has to move the playhead.
+    fn pause_and_resume_at_random(url: &str, rounds: u32) -> TestResult {
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        let sink = gst::ElementFactory::make("fakesink")
+            .property("sync", true)
+            .build()?;
+        player.pipeline.set_property("audio-sink", &sink);
+        for round in 0..rounds {
+            player.load(url, MediaKind::Movie, 20_000)?;
+            let at_once = round % 2 == 0;
+            if at_once {
+                let start = Instant::now();
+                while !player.ready() {
+                    assert!(start.elapsed().as_secs() < 20, "preroll timed out");
+                    player.tick(0)?;
+                    std::thread::yield_now();
+                }
+            }
+            for pause in 0..4 {
+                // The moment preroll ends is the one that used to hang.
+                if pause > 0 || !at_once {
+                    run_for(&mut player, Duration::from_millis(random(40)))?;
+                }
+                player.pause()?;
+                if player.ready() {
+                    let count = |name| player.pipeline.property::<i32>(name);
+                    let (audio, text) = (count("n-audio"), count("n-text"));
+                    if audio > 0 {
+                        player.track(true, i32::try_from(random(9))? % audio)?;
+                    }
+                    if text > 0 {
+                        player.subtitle((random(1) == 0).then_some(0))?;
+                    }
+                }
+                run_for(&mut player, Duration::from_millis(random(20)))?;
+                let held = player.telemetry().position_ms;
+                player.play()?;
+                let start = Instant::now();
+                while player.telemetry().position_ms <= held {
+                    assert!(
+                        start.elapsed().as_secs() < 20,
+                        "round {round}, pause {pause}: stuck at {held} ms, {:?}",
+                        player.pipeline.state(ClockTime::ZERO)
+                    );
+                    run_for(&mut player, Duration::from_millis(5))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `MPX_TEST_ROUNDS` repeats the test for longer than a normal run needs.
+    fn rounds() -> std::result::Result<u32, std::num::ParseIntError> {
+        std::env::var("MPX_TEST_ROUNDS").map_or(Ok(12), |rounds| rounds.parse())
+    }
+
+    #[test]
+    fn a_pause_at_any_moment_can_be_resumed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tracks.mkv");
+        let sub = dir.path().join("cues.srt");
+        std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:19,000\nCue\n\n")?;
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64"])
+                .args(["-f", "lavfi", "-i", "sine=frequency=440"])
+                .args(["-f", "lavfi", "-i", "sine=frequency=880"])
+                .arg("-i")
+                .arg(sub)
+                .args(["-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s"])
+                .args(["-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", "-t", "20"])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+        pause_and_resume_at_random(url.as_str(), rounds()?)
+    }
+
+    #[test]
+    #[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+    fn a_pause_at_any_moment_of_an_hls_stream_can_be_resumed() -> TestResult {
+        let origin = std::env::var("MPX_TEST_EMULATOR")?;
+        let url = format!("{origin}/video/:/transcode/universal/start.m3u8");
+        pause_and_resume_at_random(&url, rounds()?)
     }
 }
