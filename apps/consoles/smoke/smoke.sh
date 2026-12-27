@@ -38,19 +38,20 @@ certificates() {
 }
 
 # emulated [options] <image> <command...>: runs a console emulator in a container of its
-# own, without a display, for at most four minutes. It sees the host at
+# own, without a display, for at most four minutes, or as long as leaving takes. It sees the host at
 # HOST_ALIAS, or at HOST_SEEN_AT when it needs that address itself.
 emulated() {
+  seconds=$((240 + ${MPX_LEAVE_TIMES:-0} * 30))
   case $PODMAN in
     *docker) set -- --network host "$@" ;;
-    *) set -- --timeout 240 \
+    *) set -- --timeout "$seconds" \
       --network "pasta:--map-host-loopback,${HOST_SEEN_AT:-$HOST_ALIAS}" "$@" ;;
   esac
   # --init: as PID 1, xvfb-run would never see Xvfb's ready signal.
   # --shm-size: the emulators map the console's memory there.
-  env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 250 "$PODMAN" run --rm --init \
+  env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 $((seconds + 10)) "$PODMAN" run --rm --init \
     --shm-size 512m -v "$ROOT_DIR:/workspace" -e MPX_SMOKE_PORT="$PORT" \
-    -e TZ=UTC "$@"
+    -e TZ=UTC -e MPX_LEAVE_TIMES "$@"
 }
 
 # serve <out>: starts the emulator and stops it when the script ends.
@@ -83,12 +84,19 @@ serve() {
   done
 }
 
+# threads <app.elf> <memory.gz or log>: what the console was doing when a check
+# failed, for threads.log and whoever reads the output.
+threads() {
+  bun "$SMOKE_DIR/threads.ts" "$1" "$2" | tee "${2%/*}/threads.log" >&2 || true
+}
+
 # ---- In the container -----------------------------------------------------
 # The script sets OUT, NAME, LOG (the console's log) and guest (its process).
 
 fail() {
   echo "$NAME smoke FAIL: $1" >&2
   capture failed 2>/dev/null || true
+  trace 2>/dev/null || true
   grep -v MPX_PERF "$LOG" | tail -n 60 >&2
   exit 1
 }
@@ -317,7 +325,8 @@ leave_player() {
   done
 }
 
-journey_live() {
+# From the page of a title, or Home.
+open_channel() {
   mark
   for _ in 1 2 3; do
     ! grep 'MPX_SCREEN' "$LOG" | tail -n 1 | grep -q 'id=1 ' || break
@@ -339,6 +348,10 @@ journey_live() {
   press accept
   screen 30 3 'the channel'
   plays 30 'the channel'
+}
+
+journey_live() {
+  open_channel
   sleep 6
   at=$(position)
   press l
@@ -374,6 +387,47 @@ journey_restart() {
   sleep 1
   shot refused
   shutdown
+}
+
+# leaves <screen>: leaves a video that was just opened, MPX_LEAVE_TIMES times
+# over: at once, with a piece of video on its way, once it plays, or right after
+# a skip. <screen> is the page underneath.
+leaves() {
+  turn=0
+  while [ "$turn" -lt "$MPX_LEAVE_TIMES" ]; do
+    mark
+    press accept
+    screen 20 3 "the player, turn $turn"
+    case $((turn % 4)) in
+      0) ;;
+      1) sleep 1.$((turn % 10)) ;;
+      2) plays 30 "the video, turn $turn" ;;
+      3)
+        plays 30 "the video, turn $turn"
+        press l
+        ;;
+    esac
+    mark
+    leave_player
+    screen 20 "$1" "the page after Back, turn $turn"
+    turn=$((turn + 1))
+  done
+}
+
+journey_leave() {
+  journey_sign_in
+  mark
+  press accept
+  screen 20 2 'the title page'
+  sleep 1
+  leaves 2
+  open_channel
+  mark
+  leave_player
+  screen 20 9 'the guide after Back'
+  leaves 9
+  shutdown
+  echo "$NAME left a title and a channel $MPX_LEAVE_TIMES times each"
 }
 
 # Every reference scene on the console's own renderer: scene-<name>.png.

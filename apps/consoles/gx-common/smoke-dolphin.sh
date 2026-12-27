@@ -4,6 +4,7 @@
 # Xvfb display inside the container, with its sound switched off.
 #
 # Usage: smoke-dolphin.sh gamecube|wii [build|run|gallery]
+# MPX_LEAVE_TIMES=20 opens and leaves a title and a channel that often instead.
 # gallery draws host-sim's reference scenes to build/gallery/scene-*.png.
 set -eu
 
@@ -47,11 +48,14 @@ if [ "$STEP" != in-container ]; then
       *) set -- "$@" -e HOST_SEEN_AT="$HOST_SEEN_AT" ;;
     esac
   fi
+  rm -f "$OUT/memory.gz"
+  status=0
   emulated "$@" "${DOLPHIN_IMAGE:-multiplex-dolphin}" \
     xvfb-run -n 99 -s "-screen 0 640x480x24" \
     sh "/workspace/apps/consoles/gx-common/smoke-dolphin.sh" "$TARGET" \
-    in-container ${GALLERY:+gallery}
-  exit
+    in-container ${GALLERY:+gallery} || status=$?
+  [ ! -f "$OUT/memory.gz" ] || threads "$OUT/multiplex.elf" "$OUT/memory.gz"
+  exit "$status"
 fi
 
 NAME=$TARGET CONVERT=magick IDENTIFY="magick identify" COMPARE="magick compare"
@@ -81,6 +85,20 @@ lan() {
     sleep 0.05
   done
   ip addr add "$HOST_ALIAS/24" dev Dolphin0
+  # Dolphin notes "packet sent" and "packet arrived" in one byte, from two
+  # threads and without a lock. One can undo the other, and then the console
+  # waits for that packet for ever. Each is a single instruction, so threads
+  # that share a core cannot get in between.
+  core=$(($(nproc) - 1))
+  for thread in /proc/"$guest"/task/*; do
+    case $(cat "$thread/comm" 2>/dev/null) in
+      '' | llvmpipe*) ;;
+      *)
+        taskset -cp "$core" "${thread##*/}" >/dev/null 2>&1 ||
+          [ ! -d "$thread" ] || fail 'cannot keep Dolphin on one core'
+        ;;
+    esac
+  done
   [ -z "$lan_up" ] || return 0
   lan_up=1
   dnsmasq --port=0 --bind-dynamic --interface=Dolphin0 --no-ping \
@@ -127,6 +145,15 @@ capture() {
   import -window root "$OUT/$1.png"
 }
 
+# All of the console's memory, which Dolphin shares with itself.
+trace() {
+  for fd in /proc/"$guest"/fd/*; do
+    case $(readlink "$fd") in
+      /dev/shm/*) gzip -1 <"$fd" >"$OUT/memory.gz" && return ;;
+    esac
+  done
+}
+
 # Pipe names of the GameCube pad; Dolphin maps the Wii's controllers to them.
 button() {
   case $1 in
@@ -158,6 +185,10 @@ if [ -n "$GALLERY" ]; then
 fi
 
 artwork "$OUT"
+if [ -n "${MPX_LEAVE_TIMES:-}" ]; then
+  journey_leave
+  exit
+fi
 journey_sign_in
 journey_music
 journey_title

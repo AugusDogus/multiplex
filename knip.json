@@ -5,6 +5,7 @@
     ".": {
       "entry": [
         "apps/consoles/smoke/emulate-tls.ts",
+        "apps/consoles/smoke/threads.ts",
         "apps/consoles/host-sim/journey-server.ts",
         "perf/*.bench.ts",
         "perf/serve.ts",

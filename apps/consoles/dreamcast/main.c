@@ -129,6 +129,41 @@ static void *run_thread(void *arg) {
   return (void *)(intptr_t)run();
 }
 
+#ifdef MPX_DC_LOG
+/* Logs what a thread is doing: where it is, and what on its stack may have
+ * called it. smoke/threads.ts puts names to the addresses. */
+static int log_thread(kthread_t *t, void *arg) {
+  extern char start, etext;
+  (void)arg;
+  printf("MPX_STUCK thread=%s state=%d waits_for=%s at %08lx %08lx from",
+         t->label, (int)t->state, t->wait_msg != NULL ? t->wait_msg : "nothing",
+         (unsigned long)t->context.pc, (unsigned long)t->context.pr);
+  const uintptr_t end = (uintptr_t)t->stack + t->stack_size;
+  int found = 0;
+  for (uintptr_t p = t->context.r[15]; p + 4u <= end && found < 40; p += 4u) {
+    const uintptr_t at = *(const uint32_t *)p;
+    if (at >= (uintptr_t)&start && at < (uintptr_t)&etext) {
+      printf(" %08lx", (unsigned long)at);
+      ++found;
+    }
+  }
+  printf("\n");
+  return 0;
+}
+
+/* The app draws all the time, also while it waits for the server. */
+static void watch(const kthread_t *app) {
+  enum { STUCK_S = 8 };
+  uint32_t drawn = 0u;
+  for (int still = 0; app->state != STATE_FINISHED; thd_sleep(1000)) {
+    still = g_dc.frames_presented != drawn || drawn == 0u ? 0 : still + 1;
+    drawn = g_dc.frames_presented;
+    if (still == STUCK_S)
+      thd_each(log_thread, NULL);
+  }
+}
+#endif
+
 int main(void) {
   for (size_t i = 0u; i < sizeof(g_stack) / sizeof(g_stack[0]); ++i)
     g_stack[i] = DC_STACK_PAINT;
@@ -138,6 +173,10 @@ int main(void) {
                                .label = "multiplex"};
   kthread_t *app = thd_create_ex(&attr, run_thread, NULL);
   void *result = NULL;
+#ifdef MPX_DC_LOG
+  if (app != NULL)
+    watch(app);
+#endif
   if (app == NULL || thd_join(app, &result) < 0)
     return 1;
   return (int)(intptr_t)result;
