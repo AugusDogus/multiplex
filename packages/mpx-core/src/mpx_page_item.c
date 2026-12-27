@@ -200,8 +200,11 @@ void mpx_page_item_render(MpxUi *ui) {
   const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
   const int16_t top = ui->top;
   const int16_t end = credit[0] != '\0' ? credit_y : y;
+  const int16_t name = mpx_ui_has_logo(ui, item)
+                           ? (int16_t)(ui->logo_h + mpx_ui_px(ui, 20))
+                           : mpx_ui_line(ui->font.display);
   const int lines =
-      (end - top - mpx_ui_line(ui->font.display) - line -
+      (end - top - name - line -
        (ui->sd ? 2 : 4 + line / 4)) /
       line;
   ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
@@ -333,7 +336,9 @@ void mpx_page_season_render(MpxUi *ui) {
   if (episodes->list.load == MPX_LOAD_READY && episodes->list.total == 0u) {
     mpx_ui_empty(ui, "No episodes", "This season is empty on the server.");
   } else {
+    ui->logo = app->item.logo;
     mpx_ui_title_block(ui, episode, ui->title_y, ui->glass ? 4 : 3);
+    ui->logo = NULL;
     ui->row = SEASON_EPISODES;
     /* The selected tab names the season. SD gives that line to the summary. */
     ui->unnamed = ui->sd;

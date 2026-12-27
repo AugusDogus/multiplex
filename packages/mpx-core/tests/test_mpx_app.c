@@ -2032,6 +2032,74 @@ static void test_artwork_that_failed(void) {
   }
 }
 
+static const MpxDrawCmd *find_logo(void) {
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (list.cmds[i].type == MPX_DRAW_TEXTURE_QUAD &&
+        list.cmds[i].data.texture_quad.texture_id == MPX_APP_ART_FIRST_ID)
+      return &list.cmds[i];
+  return NULL;
+}
+
+/* A title is its logo once that is there, and its name until then, without one,
+ * and on a CRT. Nothing under it moves when the logo arrives. */
+static void test_title_logo(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem items[2] = {title(MPX_ITEM_MOVIE, "1", "Tideline"),
+                               title(MPX_ITEM_MOVIE, "2", "Harbor")};
+    for (size_t i = 0u; i < 2u; ++i) {
+      strcpy(items[i].metadata, "2024");
+      snprintf(items[i].logo, sizeof(items[i].logo), "/logo/%zu", i);
+    }
+    fill(&app.home[0], "Row", "/r", items, 2u);
+    app.home[0].list.shape = MPX_SHAPE_STILL;
+    app.home_count = 1u;
+    /* Tiles with a picture do not name themselves. */
+    render("a logo on its way");
+    const int16_t facts = find_text("2024")->rect.y;
+    const MpxArtWant *wanted[2] = {NULL, NULL};
+    for (size_t i = 0u; i < app.want_count; ++i)
+      if (app.wants[i].logo)
+        wanted[!strcmp(app.wants[i].path, "/logo/1")] = &app.wants[i];
+    EXPECT(says("Tideline"), "the name is there from the start");
+    if (tiers[t] == MPX_TIER_4) {
+      EXPECT(wanted[0] == NULL && wanted[1] == NULL, "a CRT asks for no logo");
+      continue;
+    }
+    EXPECT(wanted[0] != NULL && wanted[1] != NULL,
+           "asks for its logo and the next one");
+    if (wanted[0] == NULL)
+      continue;
+    const uint32_t hash = wanted[0]->hash;
+    const uint16_t most_w = wanted[0]->w, most_h = wanted[0]->h;
+    size_t names = 0u, left = 0u;
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      names += !strcmp(run_text(&list.cmds[i]), "Tideline");
+    app.art[0] = (MpxArtSlot){.hash = hash,
+                              .ready = true,
+                              .ready_ms = app.now_ms,
+                              .w = (uint16_t)(most_w / 2u),
+                              .h = (uint16_t)(most_h / 2u)};
+    wait_ms(1000u);
+    render("a logo");
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      left += !strcmp(run_text(&list.cmds[i]), "Tideline");
+    const MpxDrawCmd *logo = find_logo();
+    EXPECT(logo != NULL && logo->rect.w == most_w / 2 &&
+               logo->rect.h == most_h / 2 && (logo->color & 0xFFu) == 255u &&
+               left + 1u == names,
+           "the logo at its own size, in place of the name");
+    EXPECT(find_text("2024")->rect.y == facts &&
+               (logo == NULL || logo->rect.y + logo->rect.h < facts),
+           "standing over the facts, which stay");
+    app.art[0].ready = false;
+    render("a logo that failed");
+    EXPECT(find_logo() == NULL && says("Tideline") &&
+               find_text("2024")->rect.y < facts,
+           "one that cannot be shown leaves the name in its usual place");
+  }
+}
+
 /* ---- Artwork memory --------------------------------------------------------- */
 
 /* The most a page asks for at once must fit the smallest texture pool of its
@@ -2067,6 +2135,7 @@ static void test_artwork_budget(void) {
         snprintf(item.poster, sizeof(item.poster), "/p/%u", (unsigned)i);
         snprintf(item.thumb, sizeof(item.thumb), "/t/%u", (unsigned)i);
         snprintf(item.art, sizeof(item.art), "/a/%u", (unsigned)i);
+        snprintf(item.logo, sizeof(item.logo), "/l/%u", (unsigned)i);
         if (grid)
           mpx_list_put(&app.grid.list, app.grid.items, i, &item);
         else if (i < MPX_APP_SHELF_ITEMS)
@@ -2994,6 +3063,7 @@ int main(void) {
   test_wrapping();
   test_cutting();
   test_artwork_that_failed();
+  test_title_logo();
   test_player();
   test_player_frame();
   test_live_skip();

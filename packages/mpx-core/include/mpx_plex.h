@@ -28,6 +28,7 @@ typedef struct MpxPlexClient {
   char account_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
   /* Discovery takes only this server when set. */
   char wanted_machine[128];
+  bool logos; /* Ask for title logos, which make every list longer. */
   uint16_t last_status; /* Of the last answer, to explain a refusal. */
   uint32_t date_unix_s; /* From the last answer that carried a Date. */
   MpxNetHal net;
@@ -177,8 +178,10 @@ MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
 MpxStatus mpx_plex_toggle_pinned_source(MpxPlexClient *client,
                                         const MpxPlexPinnedSource *source,
                                         bool pin);
+/* A JPEG that fills the size, or a logo: a PNG that fits in it, since a JPEG
+ * would fill its clear background. */
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *client, const char *path,
-                                 uint32_t width, uint32_t height,
+                                 bool logo, uint32_t width, uint32_t height,
                                  uint8_t *out_buf, size_t cap, size_t *out_len);
 MpxStatus mpx_plex_open_stream(MpxPlexClient *client, MpxMediaHal *media,
                                const MpxPlexStream *stream);

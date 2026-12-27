@@ -80,6 +80,8 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
   /* The TV apps have no hints. Shelves are higher by what those take, so as much
    * of the next one shows over them as over the edge of the screen there. */
   ui.shelf_y = even(mpx_ui_px(&ui, MPX_FRAME_SHELF_TOP_PX) - (ui.vp.h - ui.floor));
+  /* Type is larger at 720p, and a page keeps two lines of its summary. */
+  ui.logo_h = mpx_ui_px(&ui, MPX_FRAME_SHELF_TOP_PX / (ui.glass ? 6 : 7));
   if (ui.sd)
     /* Right under the tallest title block, since the lines saved below it are
      * what keeps tiles, their names and the hints apart. */
@@ -320,8 +322,8 @@ static uint32_t hash_path(const char *path, int16_t w, int16_t h) {
 }
 
 /* The slot holding this artwork. Asks for it when there is none. */
-static const MpxArtSlot *find_art(MpxUi *ui, const char *path, int16_t w,
-                                  int16_t h, uint32_t *id) {
+static const MpxArtSlot *find_picture(MpxUi *ui, const char *path, bool logo,
+                                      int16_t w, int16_t h, uint32_t *id) {
   MpxApp *app = ui->app;
   uint32_t hash = hash_path(path, w, h);
   for (size_t i = 0u; i < mpx_app_art_slots(app->tier); ++i) {
@@ -340,9 +342,15 @@ static const MpxArtSlot *find_art(MpxUi *ui, const char *path, int16_t w,
     want->hash = hash;
     want->w = (uint16_t)w;
     want->h = (uint16_t)h;
+    want->logo = logo;
     mpx_copy_text(want->path, sizeof(want->path), path);
   }
   return NULL;
+}
+
+static const MpxArtSlot *find_art(MpxUi *ui, const char *path, int16_t w,
+                                  int16_t h, uint32_t *id) {
+  return find_picture(ui, path, false, w, h, id);
 }
 
 static uint32_t art_id(MpxUi *ui, const char *path, int16_t w, int16_t h,
@@ -536,6 +544,71 @@ static void facts_line(MpxUi *ui, const MpxCatalogItem *item, int16_t y) {
               MPX_ALIGN_CENTER);
 }
 
+/* A CRT blurs small lettering, so SD keeps to its own type. */
+static const char *logo_of(const MpxUi *ui, const MpxCatalogItem *item) {
+  if (ui->sd || item == NULL)
+    return "";
+  return ui->logo != NULL && ui->logo[0] != '\0' ? ui->logo : item->logo;
+}
+
+static const MpxArtSlot *find_logo(MpxUi *ui, const char *path, uint32_t *id) {
+  const int16_t w = even((int32_t)(
+      ((int64_t)ui->vp.w * MPX_HERO_LOGO_MAX_WIDTH_PCT_Q16 / 100) >> 16));
+  return find_picture(ui, path, true, w, ui->logo_h, id);
+}
+
+bool mpx_ui_has_logo(MpxUi *ui, const MpxCatalogItem *item) {
+  const char *path = logo_of(ui, item);
+  uint32_t id;
+  if (path[0] == '\0')
+    return false;
+  const MpxArtSlot *slot = find_logo(ui, path, &id);
+  return slot == NULL || slot->ready;
+}
+
+void mpx_ui_logos_near(MpxUi *ui, const MpxList *list,
+                       const MpxCatalogItem *items) {
+  for (uint32_t i = 0u; i < 3u; i += 2u) {
+    const MpxCatalogItem *item =
+        list->focus + i > 0u ? mpx_list_at(list, items, list->focus + i - 1u)
+                             : NULL;
+    (void)mpx_ui_has_logo(ui, item);
+  }
+}
+
+/* The name in type until its logo is there, then the logo, both standing on the
+ * same line. */
+static void title_logo(MpxUi *ui, const char *path, const char *name, int16_t y) {
+  uint32_t id = 0u, t = 0u;
+  const MpxArtSlot *slot = find_logo(ui, path, &id);
+  if (slot != NULL) {
+    const uint64_t age = ui->app->now_ms - slot->ready_ms;
+    t = ui->glass && age < MPX_MOTION_LIFT_MS
+            ? (uint32_t)(age * MPX_Q16_ONE / MPX_MOTION_LIFT_MS)
+            : (uint32_t)MPX_Q16_ONE;
+  }
+  const uint8_t shown = (uint8_t)(t * 255u >> 16);
+  if (t < (uint32_t)MPX_Q16_ONE) {
+    const MpxColor color =
+        mpx_ui_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, (uint8_t)(255u - shown));
+    const bool one = mpx_ui_width(ui, name, ui->font.display) <= ui->copy_w;
+    const int16_t h =
+        one ? mpx_ui_line(ui->font.display) : (int16_t)(2 * mpx_ui_line(ui->font.title));
+    MpxRect r = {ui->x, even(y + ui->logo_h - h), ui->copy_w, h};
+    if (one)
+      mpx_ui_text(ui, r, name, color, ui->font.display, MPX_ALIGN_LEFT);
+    else
+      mpx_ui_paragraph(ui, r, name, color, ui->font.title, 2);
+  }
+  if (slot == NULL || shown == 0u || ui->status != MPX_OK)
+    return;
+  const MpxRect r = {ui->x, (int16_t)(y + ui->logo_h - slot->h), (int16_t)slot->w,
+                     (int16_t)slot->h};
+  keep(ui, mpx_draw_texture_quad_rounded(
+               ui->list, r, id, mpx_ui_alpha(UINT32_C(0xFFFFFFFF), shown), 0u,
+               ui->layer));
+}
+
 int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
                            int lines) {
   const int16_t w = ui->copy_w;
@@ -555,7 +628,10 @@ int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
   }
   const bool episode = item->type == MPX_ITEM_EPISODE && item->show_title[0];
   const char *name = episode ? item->show_title : item->title;
-  if (mpx_ui_width(ui, name, ui->font.display) <= w) {
+  if (mpx_ui_has_logo(ui, item)) {
+    title_logo(ui, logo_of(ui, item), name, y);
+    y = even(y + ui->logo_h + mpx_ui_px(ui, 20));
+  } else if (mpx_ui_width(ui, name, ui->font.display) <= w) {
     mpx_ui_text(ui, (MpxRect){ui->x, y, w, display}, name,
                 MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.display, MPX_ALIGN_LEFT);
     y = even(y + display + (ui->sd ? 0 : 4));

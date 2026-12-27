@@ -410,6 +410,18 @@ test("photo transcodes are deterministic PNGs at the requested size, distinct pe
   expect(size(Buffer.from(await direct.arrayBuffer()))).toEqual([400, 600]);
   expect((await request("/photo/:/transcode?width=0&height=55")).status).toBe(400);
 });
+test("one title has a logo on a clear background, scaled to fit", async () => {
+  const logo = "/library/metadata/102/clearLogo/1700000000";
+  const query = new URLSearchParams({ url: logo, width: "768", height: "84", format: "png" });
+  const data = Buffer.from(await (await request(`/photo/:/transcode?${query}`)).arrayBuffer());
+  const [width, height, type] = [data.readUInt32BE(16), data.readUInt32BE(20), data[25]];
+  expect([width <= 768, height <= 84, type]).toEqual([true, true, 6]);
+  const listed = JSON.stringify(
+    await (await request("/library/sections/1/all", await approve())).json(),
+  );
+  expect(listed).toContain(logo);
+  expect(listed).not.toContain("/library/metadata/101/clearLogo");
+});
 test.each([
   ["jpg", "jpeg"],
   ["jpeg", "jpeg"],

@@ -438,7 +438,7 @@ MpxStatus mpx_plex_find_watchlisted(MpxPlexClient *c,
   st = MPX_ERR_BUFFER_TOO_SMALL;
   for (int limit = 8; limit && st == MPX_ERR_BUFFER_TOO_SMALL; limit /= 2) {
     snprintf(path, sizeof(path), "/hubs/search?query=%s&limit=%d&" MPX_PX_TRIM,
-             query, limit);
+             query, limit, mpx_px_no_logos(c));
     st = mpx_px_collection(c, path, "Hub", &hubs, NULL);
   }
   if (st != MPX_OK)

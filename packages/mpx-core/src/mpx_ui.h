@@ -36,6 +36,8 @@ typedef struct MpxUi {
   int16_t hint_end; /* Where the drawn button hints stop. */
   int16_t row; /* The page row a tap on what is drawn next selects, or -1. */
   bool unnamed; /* The next shelf draws no heading: something else names it. */
+  int16_t logo_h;     /* The room for a title drawn as its logo. */
+  const char *logo;   /* The next title block's, before its item's, or NULL. */
   const char *genres; /* Go with the facts of the next title block, or NULL. */
   bool uncaptioned; /* Nor names under its tiles, which the title block has. */
 } MpxUi;
@@ -74,6 +76,11 @@ MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int32_t x, int32_t y);
 /* The canvas over a part of the page, this opaque at each corner. */
 void mpx_ui_shade(MpxUi *ui, MpxRect r, uint8_t tl, uint8_t tr, uint8_t bl,
                   uint8_t br);
+/* The logo of the item, for as long as its picture may still come. */
+bool mpx_ui_has_logo(MpxUi *ui, const MpxCatalogItem *item);
+/* Asks for the logos on both sides of the focused tile, so moving shows them. */
+void mpx_ui_logos_near(MpxUi *ui, const MpxList *list,
+                       const MpxCatalogItem *items);
 /* Title, facts and summary. Returns the y below it. */
 int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
                            int lines);

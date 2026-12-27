@@ -81,6 +81,7 @@ void mpx_page_home_render(MpxUi *ui) {
                        : NULL;
   bool peeks = false;
   mpx_ui_ambient(ui, true);
+  ui->logo_h = mpx_ui_px(ui, MPX_FRAME_SHELF_TOP_PX * 3 / 10);
   if (app->home_load == MPX_LOAD_READY && app->home_count == 0u) {
     mpx_ui_empty(ui, "Nothing here yet",
                  "Add something to a library on this server to see it here.");
@@ -88,7 +89,9 @@ void mpx_page_home_render(MpxUi *ui) {
     mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->sd ? ui->title_y : ui->top,
                        ui->sd ? 2 : 3);
     if (app->home_row < app->home_count) {
-      peeks = mpx_ui_shelves(ui, &app->home[app->home_row], next, true);
+      MpxShelf *here = &app->home[app->home_row];
+      peeks = mpx_ui_shelves(ui, here, next, true);
+      mpx_ui_logos_near(ui, &here->list, here->items);
     } else {
       /* Shapes that hold focus until the first shelf arrives. */
       MpxShelf *blank = &app->shelves[MPX_APP_PAGE_SHELVES - 1u];
@@ -578,6 +581,7 @@ void mpx_page_library_render(MpxUi *ui) {
             ui, &app->shelves[row],
             row + 1u < app->shelf_count ? &app->shelves[row + 1u] : NULL,
             app->row > 0u);
+        mpx_ui_logos_near(ui, &app->shelves[row].list, app->shelves[row].items);
       } else {
         MpxShelf *blank = &app->shelves[MPX_APP_PAGE_SHELVES - 1u];
         mpx_list_init(&blank->list, blank->items, MPX_APP_SHELF_ITEMS,

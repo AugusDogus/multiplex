@@ -2,6 +2,8 @@ export const thumb = "/fixtures/still.png";
 /** An item's own artwork path, shaped as Plex sends it, so every title draws different art. */
 export const artworkOf = (kind: "metadata" | "collections", id: string) =>
   `/library/${kind}/${id}/thumb/1700000000`;
+/** A title's name as artwork on a clear background. */
+export const logoOf = (id: string) => `/library/metadata/${id}/clearLogo/1700000000`;
 export const transcode = "/video/:/transcode/universal/start.m3u8";
 const videoStreams = () => [
   {

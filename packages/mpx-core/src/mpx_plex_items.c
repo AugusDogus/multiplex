@@ -119,6 +119,15 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   if (!path_text(xml, obj, "art", item.art) &&
       !path_text(xml, obj, "grandparentArt", item.art))
     (void)path_text(xml, obj, "parentArt", item.art);
+  MpxStrSlice images, image;
+  bool first = true;
+  if (!xml && mpx_json_find_value(obj, "Image", &images) == MPX_OK)
+    while (mpx_json_array_next(&images, &first, &image) == MPX_OK) {
+      char use[16];
+      read_text(false, image, "type", use, sizeof(use));
+      if (!strcmp(use, "clearLogo"))
+        (void)path_text(false, image, "url", item.logo);
+    }
 
   item.duration_ms = number(xml, obj, "duration");
   item.view_offset_ms = number(xml, obj, "viewOffset");
@@ -239,7 +248,8 @@ static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
   int n = snprintf(full, sizeof(full),
                    "%s%cX-Plex-Container-Start=%" PRIu32
                    "&X-Plex-Container-Size=%" PRIu32 "&" MPX_PX_TRIM,
-                   path, strchr(path, '?') ? '&' : '?', start, size);
+                   path, strchr(path, '?') ? '&' : '?', start, size,
+                   mpx_px_no_logos(c));
   if (n < 0 || (size_t)n >= sizeof(full))
     return MPX_ERR_BUFFER_TOO_SMALL;
   CatalogCollection rows;
@@ -421,7 +431,8 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
     return MPX_ERR_INVALID_ARG;
   *out_count = 0;
   char full[512];
-  int n = snprintf(full, sizeof(full), "%s?count=1&" MPX_PX_TRIM, path);
+  int n = snprintf(full, sizeof(full), "%s?count=1&" MPX_PX_TRIM, path,
+                   mpx_px_no_logos(c));
   if (n < 0 || (size_t)n >= sizeof(full))
     return MPX_ERR_BUFFER_TOO_SMALL;
   CatalogCollection arr;
@@ -659,15 +670,15 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   /* A long cast can overflow the buffer; the page does without it then. */
   static const char *const trims[] = {
       "&excludeElements=Country,Writer,Producer,Collection,Label,Location,"
-      "Image,UltraBlurColors,Chapter",
+      "UltraBlurColors,Chapter",
       "&excludeElements=Country,Writer,Producer,Collection,Label,Location,"
-      "Image,UltraBlurColors,Chapter,Role,Similar,Guid,Rating,Field"};
+      "UltraBlurColors,Chapter,Role,Similar,Guid,Rating,Field"};
   CatalogCollection arr;
   MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
   for (size_t i = 0; i < 2 && st == MPX_ERR_BUFFER_TOO_SMALL; ++i) {
     int n = snprintf(path, sizeof(path),
-                     "/library/metadata/%s?includeMarkers=1&includeOnDeck=1%s", key,
-                     trims[i]);
+                     "/library/metadata/%s?includeMarkers=1&includeOnDeck=1%s%s",
+                     key, trims[i], mpx_px_no_logos(c));
     if (n < 0 || (size_t)n >= sizeof(path))
       return MPX_ERR_INVALID_ARG;
     st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
@@ -836,7 +847,8 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
   for (int limit = 10; limit > 1 && st == MPX_ERR_BUFFER_TOO_SMALL;
        limit /= 2) {
     snprintf(path, sizeof(path),
-             "/hubs/search?query=%s&limit=%d&" MPX_PX_TRIM, query, limit);
+             "/hubs/search?query=%s&limit=%d&" MPX_PX_TRIM, query, limit,
+             mpx_px_no_logos(c));
     st = mpx_px_collection(c, path, "Hub", &arr, NULL);
   }
   if (st != MPX_OK)

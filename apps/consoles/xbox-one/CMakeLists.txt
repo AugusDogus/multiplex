@@ -38,6 +38,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_fb_prims.c"
   "${MPX_CORE}/src/mpx_panel.c"
   "${MPX_CORE}/src/mpx_touch.c"
+  "${MPX_CORE}/src/mpx_png.c"
   "${MPX_CORE}/src/mpx_draw_ui.c"
   "${MPX_CORE}/src/mpx_page_browse.c"
   "${MPX_CORE}/src/mpx_page_item.c"

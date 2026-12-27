@@ -8,6 +8,7 @@
 #include "mpx_loader.h"
 #include "mpx_plex.h"
 #include "mpx_jpeg.h"
+#include "mpx_png.h"
 #include "jpeg_420.h"
 #include "../../tokens/generated/mpx_tokens.h"
 
@@ -2250,6 +2251,60 @@ static void run_sidebar_tests(void) {
       "  [PASS] Plex sidebar order, fallback and pinning\n");
 }
 
+/* 24x10 in color and alpha: every filter, codes of its own, and its bytes cut
+ * into three chunks, one of them empty. */
+static const uint8_t png_clear[] = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x0A,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0xAE, 0x69, 0x9E, 0x68, 0x00, 0x00, 0x00,
+    0x03, 0x74, 0x45, 0x58, 0x74, 0x61, 0x00, 0x62, 0xDC, 0x49, 0xA2, 0x3B,
+    0x00, 0x00, 0x00, 0x6E, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0xB5, 0x92,
+    0x21, 0x88, 0xC2, 0x60, 0x18, 0x86, 0xDF, 0x3B, 0xCF, 0x31, 0xB6, 0xB2,
+    0x30, 0x64, 0x49, 0x14, 0x2E, 0x2C, 0x18, 0x86, 0x45, 0x83, 0x41, 0x0C,
+    0x62, 0x11, 0x16, 0x87, 0x49, 0xF0, 0x0B, 0xA6, 0x61, 0x9C, 0x4D, 0xC4,
+    0x60, 0x10, 0x34, 0x89, 0x98, 0x56, 0x04, 0x31, 0x2D, 0x18, 0x04, 0xC1,
+    0x28, 0xC6, 0xD3, 0x74, 0x61, 0xE1, 0x92, 0x1A, 0x0F, 0xD3, 0xCA, 0xC1,
+    0x7D, 0xE7, 0x4D, 0x30, 0xC8, 0x15, 0xBD, 0x1F, 0x1E, 0xDE, 0xFF, 0xE3,
+    0xE3, 0xE7, 0x0D, 0xCF, 0x0F, 0xF0, 0x91, 0x20, 0xCA, 0x2A, 0x94, 0x58,
+    0x1C, 0x5A, 0x52, 0x47, 0x22, 0x95, 0x86, 0x9E, 0xC9, 0xC1, 0x28, 0x14,
+    0x91, 0x2D, 0x9B, 0xC8, 0x5B, 0x15, 0x94, 0x6A, 0x04, 0xD3, 0x4A, 0x39,
+    0x53, 0x9B, 0x00, 0x00, 0x00, 0x00, 0x49, 0x44, 0x41, 0x54, 0x35, 0xAF,
+    0x06, 0x1E, 0x00, 0x00, 0x00, 0xDC, 0x49, 0x44, 0x41, 0x54, 0xB6, 0x61,
+    0x35, 0x1D, 0x54, 0x3B, 0x6D, 0xD4, 0xFB, 0x3D, 0x34, 0xC6, 0x43, 0x38,
+    0x13, 0x17, 0x2D, 0x6F, 0x86, 0xEE, 0x72, 0x8E, 0xC1, 0x7A, 0x85, 0xD1,
+    0x76, 0x03, 0xD7, 0xDF, 0x61, 0x7A, 0xF0, 0xE1, 0x9D, 0xF6, 0x58, 0x7C,
+    0x3D, 0x41, 0x15, 0xB9, 0x20, 0x90, 0x25, 0x68, 0xF2, 0x7F, 0xE4, 0xF3,
+    0x4F, 0x01, 0x54, 0x8D, 0x39, 0x32, 0x01, 0x1E, 0x3D, 0x47, 0xA0, 0x2B,
+    0x88, 0x4A, 0x81, 0x10, 0x95, 0x20, 0xFC, 0x66, 0x42, 0x78, 0xE4, 0xFC,
+    0x72, 0x6E, 0x84, 0xC2, 0x88, 0x21, 0x9B, 0xAB, 0xFB, 0x85, 0x7B, 0xF6,
+    0xA4, 0x43, 0xA2, 0x84, 0xAC, 0x52, 0x36, 0x16, 0x27, 0x23, 0xA9, 0x93,
+    0x98, 0x4A, 0x13, 0x32, 0x39, 0xD2, 0x0A, 0x45, 0x52, 0xCA, 0x26, 0xD5,
+    0xAD, 0x0A, 0x55, 0x6B, 0x44, 0x8E, 0x6D, 0x53, 0xA3, 0xE9, 0x50, 0xA9,
+    0xD3, 0xA6, 0x7C, 0xBF, 0x47, 0xD6, 0x78, 0x48, 0xE6, 0xC4, 0xA5, 0xA9,
+    0x37, 0x23, 0x77, 0x39, 0xA7, 0xC5, 0x7A, 0x45, 0xDE, 0x76, 0x43, 0x5D,
+    0x7F, 0x47, 0xAD, 0x83, 0x4F, 0xA3, 0xD3, 0x9E, 0x06, 0x2C, 0xD9, 0x31,
+    0xCE, 0xBF, 0x48, 0xC2, 0x51, 0xBE, 0x9D, 0x75, 0xF9, 0x9E, 0x7D, 0x28,
+    0xF9, 0x22, 0xE7, 0xF1, 0x19, 0x41, 0xE5, 0x95, 0x25, 0x2B, 0x2C, 0x44,
+    0x0B, 0x05, 0xE9, 0x8C, 0xC1, 0x64, 0x99, 0x3C, 0xD3, 0x65, 0xDE, 0x98,
+    0x77, 0xE6, 0x83, 0x39, 0x32, 0x9F, 0x57, 0x22, 0x4B, 0xC2, 0x5F, 0xEF,
+    0x43, 0xC9, 0x41, 0x28, 0xEA, 0x56, 0xDE, 0xB7, 0xFF, 0x06, 0x68, 0x6D,
+    0xA6, 0xE3, 0xC0, 0xA7, 0x74, 0x29, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+};
+/* 5x3 with a palette of four, two pixels a byte, stored as it is. */
+static const uint8_t png_palette[] = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x03,
+    0x04, 0x03, 0x00, 0x00, 0x00, 0xA9, 0x18, 0xD8, 0xCB, 0x00, 0x00, 0x00,
+    0x0C, 0x50, 0x4C, 0x54, 0x45, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00,
+    0x00, 0xFF, 0x09, 0x09, 0x09, 0x5C, 0x71, 0x7E, 0x86, 0x00, 0x00, 0x00,
+    0x02, 0x74, 0x52, 0x4E, 0x53, 0x00, 0x80, 0x9B, 0x2B, 0x4E, 0x18, 0x00,
+    0x00, 0x00, 0x17, 0x49, 0x44, 0x41, 0x54, 0x78, 0x01, 0x01, 0x0C, 0x00,
+    0xF3, 0xFF, 0x00, 0x01, 0x23, 0x00, 0x00, 0x12, 0x30, 0x10, 0x00, 0x23,
+    0x01, 0x20, 0x03, 0xEE, 0x00, 0xBB, 0x3F, 0x74, 0x9A, 0x6A, 0x00, 0x00,
+    0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+};
+
 static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
                               const char *headers, const uint8_t *body,
                               size_t body_len, uint8_t *out, size_t cap,
@@ -2269,14 +2324,25 @@ static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
               "{\"ratingKey\":\"42\",\"title\":\"Test\",\"thumb\":\"/thumb/"
               "42\","
               "\"art\":\"/art/"
-              "42?a=1&b=2\"},{\"ratingKey\":\"43\",\"title\":\"Second\"}]}}";
+              "42?a=1&b=2\",\"Image\":[{\"type\":\"coverPoster\",\"url\":"
+              "\"/thumb/42\"},{\"alt\":\"Test\",\"type\":\"clearLogo\",\"url\":"
+              "\"/logo/42\"}]},{\"ratingKey\":\"43\",\"title\":\"Second\"}]}}";
+    EXPECT(strstr(url, ",UltraBlurColors,Image&") == NULL,
+           "asks where the logos are");
   } else if (strstr(url, "/library/sections")) {
     payload = xml ? "<MediaContainer><Directory type='movie' "
                     "key='1'/></MediaContainer>"
                   : "{\"MediaContainer\":{\"Directory\":[{\"type\":\"movie\","
                     "\"key\":\"1\"}]}}";
+  } else if (strstr(url, "format=png")) {
+    EXPECT(!strcmp(url, "https://pms.test:32400/photo/:/transcode?width=768&"
+                        "height=100&upscale=1&format=png&url=%2Flogo%2F42"),
+           "a logo fits in its size and keeps its clear background: %s", url);
+    memcpy(out, png_clear, sizeof(png_clear));
+    *resp = (MpxHttpResponse){.status_code = 200, .body_len = sizeof(png_clear)};
+    return MPX_OK;
   } else if (strstr(url, "/photo/:/transcode?")) {
-    EXPECT(strstr(headers, "Accept: image/jpeg\r\n") &&
+    EXPECT(strstr(headers, "Accept: image/jpeg,image/png\r\n") &&
                !strcmp(url,
                        xml ? "https://pms.test:32400/photo/:/"
                              "transcode?width=320&height=180&minSize=1&upscale="
@@ -2313,6 +2379,7 @@ static void run_artwork_tests(void) {
                              sizeof(io)) == MPX_OK,
            "artwork setup");
     strcpy(client.token, "test-token");
+    client.logos = true;
     MpxCatalogItem items[4] = {0};
     size_t count = 0;
     uint32_t total = 0;
@@ -2328,16 +2395,70 @@ static void run_artwork_tests(void) {
            count, (unsigned)total);
     const char *path = xml ? "https://img.test/a b" : items[0].art;
     size_t len;
-    EXPECT(mpx_plex_fetch_artwork(&client, path, 320, 180, jpg, sizeof(jpg),
-                                  &len) == MPX_OK &&
+    EXPECT(mpx_plex_fetch_artwork(&client, path, false, 320, 180, jpg,
+                                  sizeof(jpg), &len) == MPX_OK &&
                len == sizeof(jpg) && !memcmp(jpg, jpeg_420, len),
            "fetch binary JPEG into caller buffer");
-    EXPECT(mpx_plex_fetch_artwork(&client, path, 320, 180, jpg, 1, &len) ==
+    EXPECT(mpx_plex_fetch_artwork(&client, path, false, 320, 180, jpg, 1, &len) ==
                    MPX_ERR_BUFFER_TOO_SMALL &&
                len == 0,
            "propagate small buffer");
+    EXPECT(!strcmp(items[0].logo, xml ? "" : "/logo/42") && !items[1].logo[0],
+           "the title's logo among its pictures: %s", items[0].logo);
+    EXPECT(mpx_plex_fetch_artwork(&client, "/logo/42", true, 768, 100, io,
+                                  sizeof(io), &len) == MPX_OK &&
+               len == sizeof(png_clear),
+           "fetch a logo");
   }
   printf("  [PASS] Plex JSON/XML catalog and artwork requests\n");
+}
+
+static void run_png_tests(void) {
+  uint8_t out[24 * 10 * 4 + 10];
+  uint32_t w = 0u, h = 0u;
+  EXPECT(mpx_png_decode_rgba(png_clear, sizeof(png_clear), out, sizeof(out), 24u,
+                             10u, &w, &h) == MPX_OK &&
+             w == 24u && h == 10u,
+         "decode a clear picture");
+  bool same = true;
+  for (uint32_t i = 0u; i < 240u; ++i) {
+    const uint32_t x = i % 24u, y = i / 24u;
+    const uint8_t want[] = {(uint8_t)(x * 10u), (uint8_t)(y * 20u),
+                            (uint8_t)((x ^ y) * 8u), (uint8_t)(x * 11u)};
+    same = same && !memcmp(&out[i * 4u], want, 4u);
+  }
+  EXPECT(same, "every pixel of it, through every filter");
+  EXPECT(mpx_png_decode_rgba(png_palette, sizeof(png_palette), out, 3u * 21u,
+                             8u, 8u, &w, &h) == MPX_OK &&
+             w == 5u && h == 3u && !memcmp(out, "\xFF\0\0\0\0\xFF\0\x80", 8u) &&
+             !memcmp(&out[(5u + 2u) * 4u], "\x09\x09\x09\xFF", 4u),
+         "decode a palette with clear colors");
+  EXPECT(mpx_png_decode_rgba(png_clear, sizeof(png_clear), out, sizeof(out), 23u,
+                             10u, &w, &h) == MPX_ERR_CAPACITY &&
+             mpx_png_decode_rgba(png_clear, sizeof(png_clear), out,
+                                 sizeof(out) - 1u, 24u, 10u, &w,
+                                 &h) == MPX_ERR_CAPACITY &&
+             mpx_png_decode_rgba(jpeg_420, sizeof(jpeg_420), out, sizeof(out),
+                                 24u, 10u, &w, &h) == MPX_ERR_PARSE,
+         "refuse one that is too large, or no PNG");
+  /* Cut anywhere and with any byte wrong it is refused or drawn, and never read
+   * or written past the end. */
+  uint8_t bad[sizeof(png_clear)];
+  for (size_t n = 0u; n + 16u < sizeof(png_clear); ++n) {
+    uint8_t *cut = malloc(n + 1u);
+    memcpy(cut, png_clear, n);
+    EXPECT(mpx_png_decode_rgba(cut, n, out, sizeof(out), 24u, 10u, &w, &h) !=
+               MPX_OK,
+           "cut at %zu", n);
+    free(cut);
+    for (unsigned bit = 0u; bit < 8u; ++bit) {
+      memcpy(bad, png_clear, sizeof(bad));
+      bad[n] ^= (uint8_t)(1u << bit);
+      (void)mpx_png_decode_rgba(bad, sizeof(bad), out, sizeof(out), 24u, 10u, &w,
+                                &h);
+    }
+  }
+  printf("  [PASS] PNG with a clear background, a palette, and damaged\n");
 }
 
 static void run_artwork_pool_tests(void) {
@@ -2366,7 +2487,44 @@ static void run_artwork_pool_tests(void) {
   }
 }
 
+/* Clear, half clear and solid pixels at their own size, as a logo is drawn. */
+static void run_clear_texture_test(void) {
+  static MpxDrawList list;
+  static uint32_t fb[1280u * 720u];
+  static uint8_t pool[64u * 16u * 4u], rgba[64u * 16u * 4u];
+  MpxFbRenderer renderer;
+  for (size_t i = 0u; i < 64u * 16u; ++i) {
+    const uint8_t px[] = {200u, 100u, 0u,
+                          i % 64u < 20u   ? 0u
+                          : i % 64u < 40u ? 128u
+                                          : 255u};
+    memcpy(&rgba[i * 4u], px, 4u);
+  }
+  mpx_fb_renderer_init(&renderer, pool, sizeof(pool));
+  MpxFbTarget target = {fb, 1280u, 720u, 1280u, MPX_FB_PIX_ARGB8888, true};
+  EXPECT(mpx_fb_upload_texture(&renderer, 7u, 64u, 16u, rgba, sizeof(rgba)) ==
+                 MPX_OK &&
+             mpx_drawlist_reset(&list, MPX_TIER_3) == MPX_OK &&
+             mpx_draw_round_rect(&list, (MpxRect){100, 100, 200, 100},
+                                 UINT32_C(0x102030FF), UINT32_C(0x102030FF), 0u, 0u,
+                                 0u, 0u) == MPX_OK &&
+             mpx_draw_texture_quad_rounded(&list, (MpxRect){120, 120, 64, 16}, 7u,
+                                           UINT32_C(0xFFFFFFFF), 0u, 1u) ==
+                 MPX_OK &&
+             mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
+         "draw a clear texture");
+  const uint32_t *row = &fb[1280u * 128u + 120u];
+  const uint32_t half = row[30];
+  EXPECT((row[5] & 0xFFFFFFu) == 0x102030u && (row[50] & 0xFFFFFFu) == 0xC86400u,
+         "what is clear shows the page and what is solid hides it: %06X %06X",
+         (unsigned)(row[5] & 0xFFFFFFu), (unsigned)(row[50] & 0xFFFFFFu));
+  EXPECT((half >> 16 & 0xFFu) - 107u < 4u && (half >> 8 & 0xFFu) - 65u < 4u &&
+             (half & 0xFFu) - 22u < 4u,
+         "half of each in between: %06X", (unsigned)(half & 0xFFFFFFu));
+}
+
 static void run_fb_render_tests(void) {
+  run_clear_texture_test();
   static MpxApp app;
   static MpxDrawList list;
   static uint32_t fb[640u * 480u];
@@ -2556,6 +2714,7 @@ int main(int argc, char **argv) {
   run_live_parity_tests();
   run_roster_tests();
   run_jpeg_tests();
+  run_png_tests();
   run_sidebar_tests();
   run_artwork_tests();
   run_artwork_pool_tests();

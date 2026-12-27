@@ -1,4 +1,4 @@
-import { artworkPng } from "./artwork";
+import { artworkPng, logoPng } from "./artwork";
 import {
   artworkOf,
   catalogFor,
@@ -726,7 +726,10 @@ function photo(q: URLSearchParams, format: "png" | "svg") {
   )
     return Response.json({ error: "Invalid dimensions or blur" }, { status: 400 });
   if (format === "png") {
-    const art = artworkPng(q.get("url") ?? "", width, height, blur);
+    const source = q.get("url") ?? "";
+    if (source.includes("/clearLogo/") && q.get("format") === "png")
+      return png(logoPng(width, height));
+    const art = artworkPng(source, width, height, blur);
     return /^jpe?g$/.test(q.get("format") ?? "") ? jpeg(art) : png(art);
   }
   return new Response(
@@ -821,6 +824,7 @@ export async function streams(url: URL, transcoder?: Transcoder) {
   if (path === "/fixtures/photo.svg") return photo(url.searchParams, "svg");
   if (/^\/library\/(?:metadata|collections)\/[^/]+\/thumb\/\d+$/.test(path))
     return png(artworkPng(path, 400, 600));
+  if (/^\/library\/metadata\/[^/]+\/clearLogo\/\d+$/.test(path)) return png(logoPng(900, 300));
   if (path === "/fixtures/still.png") return new Response(fixture("still.png"));
   if (path === "/fixtures/tone.mp3")
     return new Response(fixture("tone.mp3"), { headers: { "Content-Type": "audio/mpeg" } });

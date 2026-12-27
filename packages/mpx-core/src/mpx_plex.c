@@ -345,7 +345,7 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
                "X-Plex-Device-Name: Multiplex Console\r\n"
                "X-Plex-Client-Identifier: %s\r\n"
                "%s%s%s%s%s",
-               route == ARTWORK ? "image/jpeg" : "application/json",
+               route == ARTWORK ? "image/jpeg,image/png" : "application/json",
                route == SETTINGS ? "Plex Web" : "Multiplex", c->client_id,
                token[0] ? "X-Plex-Token: " : "", token, token[0] ? "\r\n" : "",
                json ? "Content-Type: application/json\r\n" : "", session);
@@ -385,7 +385,7 @@ MpxStatus mpx_px_request_at(MpxPlexClient *c, PlexRoute route, const char *base,
 }
 
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
-                                 uint32_t width, uint32_t height,
+                                 bool logo, uint32_t width, uint32_t height,
                                  uint8_t *out_buf, size_t cap,
                                  size_t *out_len) {
   if (!out_len)
@@ -398,8 +398,10 @@ MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
   char query[512];
   int n = snprintf(query, sizeof(query),
                    "/photo/:/transcode?width=%" PRIu32 "&height=%" PRIu32
-                   "&minSize=1&upscale=1&format=jpg&url=",
-                   width, height);
+                   "%s&url=",
+                   width, height,
+                   logo ? "&upscale=1&format=png"
+                        : "&minSize=1&upscale=1&format=jpg");
   if (n < 0 || (size_t)n >= sizeof(query))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxStatus st = mpx_px_percent_encode(path, query + n, sizeof(query) - (size_t)n);

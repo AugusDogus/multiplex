@@ -146,6 +146,7 @@ typedef struct MpxCatalogItem {
   char rating[12];                     /* and the badge after it. */
   char summary[MPX_APP_SUMMARY_MAX];
   char thumb[MPX_APP_PATH_MAX], poster[MPX_APP_PATH_MAX], art[MPX_APP_PATH_MAX];
+  char logo[MPX_APP_PATH_MAX]; /* The title as its artwork spells it. */
 } MpxCatalogItem;
 
 typedef enum MpxListSource {
@@ -387,13 +388,15 @@ typedef enum MpxHud {
 typedef struct MpxArtSlot {
   uint32_t hash; /* 0 is empty. */
   uint32_t rgb;  /* Average color, 0xRRGGBB00. */
-  uint64_t used_frame;
+  uint64_t used_frame, ready_ms;
+  uint16_t w, h; /* A logo's own size, which is within what was asked. */
   bool ready;
 } MpxArtSlot;
 
 typedef struct MpxArtWant {
   uint32_t hash;
   uint16_t w, h;
+  bool logo; /* Whole, within that size, on a clear background. */
   char path[MPX_APP_PATH_MAX];
 } MpxArtWant;
 
