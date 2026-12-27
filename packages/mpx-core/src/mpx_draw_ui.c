@@ -1015,6 +1015,13 @@ static const PadButton pads[][5] = {
     [MPX_PAD_DREAMCAST] = {{"A", PAD_ROUND}, {"B", PAD_ROUND},
                            {"Y", PAD_ROUND}, {"START", PAD_WIDE},
                            {"L / R", PAD_WIDE}},
+    /* Triggers where later pads have bumpers, and no Menu button. */
+    [MPX_PAD_XBOX_ORIGINAL] = {{"A", PAD_ROUND}, {"B", PAD_ROUND},
+                               {"Y", PAD_ROUND}, {"X", PAD_ROUND},
+                               {"L / R", PAD_WIDE}},
+    [MPX_PAD_XBOX_360] = {{"A", PAD_ROUND}, {"B", PAD_ROUND},
+                          {"Y", PAD_ROUND}, {"X", PAD_ROUND},
+                          {"LB / RB", PAD_WIDE}},
 };
 
 /* The hints are small to read and too small to hit, so what is around them

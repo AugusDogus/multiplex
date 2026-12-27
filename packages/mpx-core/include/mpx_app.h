@@ -79,7 +79,9 @@ typedef enum MpxPad {
   MPX_PAD_WII,
   MPX_PAD_DREAMCAST,
   MPX_PAD_WII_SIDEWAYS, /* The Remote on its side, like a NES pad. */
-  MPX_PAD_WII_CLASSIC
+  MPX_PAD_WII_CLASSIC,
+  MPX_PAD_XBOX_ORIGINAL,
+  MPX_PAD_XBOX_360
 } MpxPad;
 
 typedef enum MpxItemType {
