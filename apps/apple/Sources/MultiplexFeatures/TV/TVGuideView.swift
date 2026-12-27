@@ -9,6 +9,7 @@ import SwiftUI
 struct TVGuideView: View {
     /// The time being browsed. Moving up or down stays at it, however long the programs there are.
     @State private var cursor = Date.distantPast
+    @State private var hasOpened = false
     @FocusState private var focused: Cell?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -43,7 +44,15 @@ struct TVGuideView: View {
                 }
             }
             // The guide starts at the top of the hour, so each new hour needs its own listings.
-            .task(id: start) { await app.refreshGuide() }
+            .task(id: start) { await app.keepGuideCurrent() }
+            // The guide opens on what the first channel has on, not on what began the hour.
+            .task(id: app.channels.first?.id) {
+                guard let channel = app.channels.first else { return }
+                while app.guide.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+                let airing = EpgGuide.airing(on: channel.id, at: Date(), in: app.guide)
+                if !hasOpened, let airing { focused = Cell(channel: channel.id, airing: airing.id) }
+                hasOpened = true
+            }
             .onChange(of: focused) { previous, now in
                 guard let now, now.channel == previous?.channel, let airing = app.guide.first(where: { $0.id == now.airing }) else { return }
                 cursor = airing.beginsAt
@@ -95,7 +104,9 @@ struct TVGuideView: View {
     }
 
     private func row(_ channel: LiveChannel, start: Date, now: Date) -> some View {
+        // The last minutes of a program that ended leave a sliver too thin to read or press.
         let cells = EpgGuide.row(app.guide, channel: channel.id, start: start, slots: AppModel.guideSlots, slotMinutes: Self.slotMinutes)
+            .filter { $0.spanSlots * Self.slotWidth >= TVFrame.gap }
         let isTuning = app.tuning == channel.id
         let time = max(cursor, now)
         let entry = cells.first { $0.airing.endsAt > time } ?? cells.last
@@ -149,7 +160,12 @@ struct TVGuideView: View {
 
     private func choose(_ airing: EpgAiring, on channel: LiveChannel, isOn: Bool) {
         guard isOn else {
-            return app.presentNotice("\(airing.title) has not started. It is on \(channel.displayName) from \(airing.timing(at: Date())).")
+            let times = airing.timing(at: Date())
+            return app.presentNotice(
+                airing.endsAt <= Date()
+                    ? "\(airing.title) is over. It was on \(channel.displayName) from \(times)."
+                    : "\(airing.title) has not started. It is on \(channel.displayName) from \(times)."
+            )
         }
         Task { await app.watch(airing) }
     }

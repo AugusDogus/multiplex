@@ -37,11 +37,13 @@ public final class AppModel {
     /// The library whose pin is being saved; pin changes run one at a time so a failure rolls
     /// back exactly.
     public private(set) var pinChangeInFlight: PinnedSource.Identity?
-    public private(set) var dvr: DVR?
-    public private(set) var channels: [LiveChannel] = []
+    private var lineup: LiveTVLineup?
+    public var channels: [LiveChannel] { lineup?.channels ?? [] }
     /// The channel being tuned, which can take over ten seconds.
     public private(set) var tuning: LiveChannel.ID?
     public private(set) var guide: [EpgAiring] = []
+    /// The channel tuned last, and the key of the session Plex opened for it.
+    private var tuned: (channel: LiveChannel, key: String)?
     public private(set) var homeUsers: [HomeUser] = []
     public private(set) var friends: [PlexFriend] = []
     /// The account's Plex Discover Watchlist. Loads beside Home and never blocks it; stays
@@ -165,6 +167,13 @@ public final class AppModel {
             self.libraryRevision += 1
             Task { await self.refreshContinueWatching() }
         }
+        player.liveTiming = { [weak self] now in
+            guard let self, let program = self.liveProgram(at: now), program.isTimed else { return nil }
+            let duration = program.endsAt.timeIntervalSince(program.beginsAt)
+            let time = self.player.broadcastTime(at: now).timeIntervalSince(program.beginsAt)
+            return (UInt64(max(0, time) * 1000), UInt64(duration * 1000))
+        }
+        player.onRetune = { [weak self] in self?.retune() ?? false }
         player.onNotice = { [weak self] message in
             self?.presentNotice(message)
         }
@@ -282,8 +291,7 @@ public final class AppModel {
         homeHubs = []
         libraries = []
         playlists = []
-        dvr = nil
-        channels = []
+        lineup = nil
         guide = []
     }
 
@@ -567,17 +575,12 @@ public final class AppModel {
         var liveTV = await loadedLiveTV
         if homeLoads != load { liveTV = await Self.loadLiveTV(context, server) }
         guard serverScope == scope else { return }
-        dvr = nil
-        channels = []
-        guide = []
         switch liveTV {
         case let .success(loaded):
-            guard let loaded else { return }
-            dvr = loaded.dvr
-            channels = loaded.channels
+            lineup = loaded
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
         case .failure(.httpStatus(_, _, 403)), .failure(.httpStatus(_, _, 404)):
-            return
+            lineup = nil
         case let .failure(error):
             present(error)
             return
@@ -627,10 +630,9 @@ public final class AppModel {
         }
     }
 
-    nonisolated private static func loadLiveTV(_ context: PlexContext, _ server: VerifiedServer) async -> Result<(dvr: DVR, channels: [LiveChannel])?, PlexError> {
+    nonisolated private static func loadLiveTV(_ context: PlexContext, _ server: VerifiedServer) async -> Result<LiveTVLineup?, PlexError> {
         do throws(PlexError) {
-            guard let dvr = try await LibraryClient.dvrs(context, server).first else { return .success(nil) }
-            return .success((dvr, try await LibraryClient.channels(context, server, dvr: dvr)))
+            return .success(try await LibraryClient.lineup(context, server))
         } catch {
             return .failure(error)
         }
@@ -677,21 +679,35 @@ public final class AppModel {
     }
 
     public func refreshGuide(now: Date = Date()) async {
-        guard let server, let dvr, let scope = serverScope else { return }
+        guard let server, let lineup, let scope = serverScope else {
+            guide = []
+            return
+        }
         let slotMinutes = MultiplexTokens.Primitive.epgSlotMinutes
         // From the top of the hour, which is where the guide's first column starts.
         let start = EpgGuide.windowStart(containing: now, slotMinutes: 60)
         let end = start.addingTimeInterval(TimeInterval(slotMinutes * 60 * Self.guideSlots))
         do throws(PlexError) {
-            let airings = try await LibraryClient.guide(context, server, dvr: dvr, from: start, to: end)
-            guard serverScope == scope, self.dvr == dvr else { return }
-            guide = airings
+            let airings = try await LibraryClient.guide(context, server, lineup: lineup, from: start, to: end)
+            guard serverScope == scope, self.lineup == lineup else { return }
+            guide = EpgGuide.refreshed(guide, with: airings, from: start, at: now)
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             if serverScope == scope { guide = [] }
         } catch {
             if serverScope == scope { present(error) }
         }
     }
+
+    /// Reads the guide now and every few minutes, until cancelled. Plex corrects its listings as it
+    /// goes, and what is on ends while nobody presses anything.
+    public func keepGuideCurrent() async {
+        while !Task.isCancelled {
+            await refreshGuide()
+            try? await Task.sleep(for: Self.guideAge)
+        }
+    }
+
+    private static let guideAge = Duration.seconds(300)
 
     /// Guide width, in `epgSlotMinutes` slots.
     public static let guideSlots = 8
@@ -983,10 +999,8 @@ public final class AppModel {
         }
     }
 
-    /// Watches a program on now. A real guide lists no stream, so its channel is tuned; the test
-    /// emulator has no tuner and lists the stream on the airing.
+    /// Watches a program on now by tuning its channel.
     public func watch(_ airing: EpgAiring) async {
-        if airing.item.firstPart != nil { return play(airing.item) }
         guard let channel = channels.first(where: { $0.id == airing.channelIdentifier }) else {
             presentNotice("\(airing.title) is on a channel your DVR no longer lists. Refresh Live TV, then try again.")
             return
@@ -996,14 +1010,51 @@ public final class AppModel {
 
     /// Tunes a Live TV channel on the server's DVR and plays the tuned session.
     public func tune(_ channel: LiveChannel) async {
-        guard let server, let dvr, tuning == nil else { return }
+        if let failure = await openChannel(channel) { presentNotice(failure.userFacingMessage) }
+    }
+
+    /// Returns why nothing plays, if nothing does.
+    private func openChannel(_ channel: LiveChannel) async -> PlexError? {
+        guard let server, let dvr = lineup?.dvr(for: channel.id), let scope = serverScope, tuning == nil else { return nil }
         tuning = channel.id
         defer { tuning = nil }
         do throws(PlexError) {
-            play(try await LibraryClient.tune(context, server, dvr: dvr, channel: channel))
+            // Tuning the channel that is playing opens its session again, which answers to its own name only.
+            let playing = liveChannel == channel ? player.tunedSession?.id : nil
+            let session = try await LibraryClient.tune(context, server, dvr: dvr, channel: channel, id: playing ?? UUID().uuidString)
+            guard serverScope == scope, !Task.isCancelled else {
+                player.release(session)
+                return nil
+            }
+            if room.isActive { room.leave() }
+            tuned = (channel, session.item.key)
+            player.play(session)
+            return nil
         } catch {
-            presentNotice(error.userFacingMessage)
+            return error
         }
+    }
+
+    /// The channel playing now; `nil` when what plays is not one.
+    public var liveChannel: LiveChannel? {
+        guard let tuned, player.current?.key == tuned.key else { return nil }
+        return tuned.channel
+    }
+
+    /// The program on screen at `now`. The guide's own times decide: the tuned session names what
+    /// was on when it opened, in a window of its own. A paused channel falls behind its broadcast.
+    public func liveProgram(at now: Date) -> EpgAiring? {
+        liveChannel.flatMap { EpgGuide.airing(on: $0.id, at: player.broadcastTime(at: now), in: guide) }
+    }
+
+    /// Tunes the playing channel again, after its stream was lost. Returns whether one is playing.
+    private func retune() -> Bool {
+        guard let channel = liveChannel else { return false }
+        Task {
+            // The player is still open, so it says why.
+            if let failure = await openChannel(channel) { player.fail(failure) }
+        }
+        return true
     }
 
     public func metadata(for ratingKey: String) async -> MediaItem? {

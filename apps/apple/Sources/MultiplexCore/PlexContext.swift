@@ -163,9 +163,10 @@ public struct PlexContext: Sendable {
         as type: T.Type,
         token: String? = nil,
         body: Data? = nil,
-        timeout: Duration = .seconds(15)
+        timeout: Duration = .seconds(15),
+        headers: [String: String] = [:]
     ) async throws(PlexError) -> T {
-        let response = try await send(operation, method, url: url, token: token, body: body, timeout: timeout)
+        let response = try await send(operation, method, url: url, token: token, body: body, timeout: timeout, headers: headers)
         do {
             return try JSONDecoder().decode(T.self, from: response.body)
         } catch {

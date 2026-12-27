@@ -720,13 +720,13 @@ struct MediaTests {
     @Test func aRealGuideAiringListsNoPart() throws {
         let json = #"{"ratingKey":"tv%2Eplex%2Exmltv","key":"/tv.plex.providers.epg.xmltv:73/metadata/1","type":"episode","title":"Pilot","duration":2068291856,"onAir":true,"Media":[{"id":1,"channelIdentifier":"C1.49.tunarr.com","channelVcn":"1","protocol":"livetv","beginsAt":1735865301,"endsAt":1798063135,"onAir":true}]}"#
         let item = try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
-        #expect(EpgAiring(gridItem: item)?.channelIdentifier == "C1.49.tunarr.com")
+        #expect(EpgAiring.all(gridItem: item).first?.channelIdentifier == "C1.49.tunarr.com")
         #expect(item.firstPart == nil)
     }
 
     @Test func epgGridPlacesAiringsInSlots() throws {
         let json = #"{"ratingKey":"301","key":"/k","type":"clip","title":"News","Media":[{"channelIdentifier":"c1","beginsAt":1800,"endsAt":5400,"onAir":true,"Part":[{"key":"/livetv/301/live.m3u8"}]}]}"#
-        let airing = try #require(EpgAiring(gridItem: JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))))
+        let airing = try #require(EpgAiring.all(gridItem: JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))).first)
         let start = EpgGuide.windowStart(containing: Date(timeIntervalSince1970: 2000), slotMinutes: 30)
         #expect(start.timeIntervalSince1970 == 1800)
         let row = EpgGuide.row([airing], channel: "c1", start: start, slots: 4, slotMinutes: 30)
