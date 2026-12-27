@@ -51,6 +51,60 @@ static const MpxCatalogItem *up_next(const MpxApp *app) {
              : NULL;
 }
 
+/* Seconds until the next episode starts by itself, or 0 when none is about to. */
+static uint32_t up_next_in(const MpxApp *app) {
+  enum { COUNT_MS = 5000 };
+  if (app->play_one || app->stay || app->in_room || app->scrubbing ||
+      app->player_failed != MPX_FAILURE_NONE ||
+      app->player_kind == MPX_MEDIA_LIVE_TV ||
+      app->player_pos_ms < COUNT_MS || app->player_pos_ms >= app->player_dur_ms ||
+      app->player_dur_ms - app->player_pos_ms > COUNT_MS ||
+      mpx_player_next(app) == NULL)
+    return 0u;
+  return (uint32_t)((app->player_dur_ms - app->player_pos_ms + 999u) / 1000u);
+}
+
+static bool can_lower(const MpxApp *app) {
+  return app->quality + 1u < mpx_app_quality_count(app->tier);
+}
+
+/* Retry and Lower Quality, once playback has stopped. */
+static void tick_failed(MpxApp *app, uint32_t pressed) {
+  if ((pressed & MPX_BTN_BACK) != 0u) {
+    mpx_app_stop_player(app);
+  } else if ((pressed & MPX_BTN_LEFT) != 0u) {
+    app->prompt_col = 0u;
+  } else if ((pressed & MPX_BTN_RIGHT) != 0u && can_lower(app)) {
+    app->prompt_col = 1u;
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    if (app->prompt_col == 1u && can_lower(app))
+      ++app->quality;
+    app->player_failed = MPX_FAILURE_NONE;
+    app->player_waiting = !app->is_demo_mode;
+  }
+}
+
+/* True when the card took the press. Its buttons have focus while no control is
+ * shown; over the controls, confirm still means Play Now. */
+static bool tick_up_next(MpxApp *app, uint32_t pressed) {
+  const bool hidden = app->hud == MPX_HUD_HIDDEN;
+  if (hidden && (pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
+    app->prompt_col = (pressed & MPX_BTN_RIGHT) != 0u;
+  } else if (hidden && (pressed & MPX_BTN_BACK) != 0u) {
+    app->stay = true;
+  } else if (app->hud <= MPX_HUD_BAR && (pressed & MPX_BTN_ACCEPT) != 0u) {
+    if (app->prompt_col == 1u) {
+      app->stay = true;
+      return true;
+    }
+    const MpxCatalogItem item = *mpx_player_next(app);
+    mpx_app_play(app, &item, UINT32_MAX);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 static void seek_to(MpxApp *app, uint64_t to_ms) {
   if (app->player_dur_ms > 0u && to_ms > app->player_dur_ms)
     to_ms = app->player_dur_ms;
@@ -174,6 +228,10 @@ static void touch_hud(MpxUi *ui, MpxRect r, MpxHud hud, int col,
 }
 
 void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
+  if (app->player_failed != MPX_FAILURE_NONE) {
+    tick_failed(app, pressed);
+    return;
+  }
   if (app->is_demo_mode && !app->player_paused) {
     /* Nothing plays offline, so the clock runs by itself. */
     app->player_pos_ms += delta_ms;
@@ -184,6 +242,10 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
   if (app->scrubbing && app->now_ms >= app->scrub_due_ms)
     seek_to(app, app->scrub_ms);
   const bool visible = app->hud != MPX_HUD_HIDDEN;
+  if (up_next_in(app) == 0u)
+    app->prompt_col = 0u;
+  else if (pressed != 0u && tick_up_next(app, pressed))
+    return;
   const MpxMarker *marker = active_marker(app);
   /* Skip has focus whenever no control does. */
   const bool skips = marker != NULL && app->hud <= MPX_HUD_BAR;
@@ -336,7 +398,98 @@ static const char *skip_label(const MpxMarker *marker) {
   return marker->type == MPX_MARKER_INTRO ? "Skip Intro" : "Skip Credits";
 }
 
+static int16_t prompt_button(MpxUi *ui, int16_t x, int16_t y, const char *icon,
+                             const char *label, uint8_t col, bool focused) {
+  const int16_t w = mpx_ui_button(ui, x, y, ui->action, icon, label,
+                                  focused && ui->app->prompt_col == col, false);
+  mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, ui->action},
+                                    .kind = MPX_TOUCH_PROMPT,
+                                    .press = MPX_BTN_ACCEPT,
+                                    .row = -1,
+                                    .col = -1,
+                                    .index = col});
+  return (int16_t)(x + w + mpx_ui_px(ui, 16));
+}
+
+/* The next episode and how soon it starts, bottom right. */
+static void render_up_next(MpxUi *ui, uint32_t seconds, int16_t bottom) {
+  const MpxCatalogItem *next = mpx_player_next(ui->app);
+  char when[32], name[MPX_APP_TITLE_MAX + 24] = "", code[24] = "";
+  snprintf(when, sizeof(when), "Up Next in %u", (unsigned)seconds);
+  if (next->season > 0u && next->episode > 0u)
+    (void)mpx_format_episode_code(next->season, next->episode, code,
+                                  sizeof(code));
+  mpx_join_text(name, sizeof(name), code);
+  mpx_join_text(name, sizeof(name), next->title);
+  const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 32);
+  const int16_t line = mpx_ui_line(ui->font.body), gap = (int16_t)(pad / 2);
+  const int16_t inner = (int16_t)(ui->panel_w - 2 * pad);
+  const int16_t names = mpx_ui_paragraph_h(ui, inner, name, ui->font.body, 2);
+  const int16_t h =
+      (int16_t)((2 * pad + line + names + gap + ui->action + 1) & ~1);
+  const MpxRect r = {(int16_t)(ui->safe.x + ui->safe.w - ui->panel_w),
+                     (int16_t)((bottom - h) & ~1), ui->panel_w, h};
+  mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xF0u),
+              ui->radius);
+  int16_t y = (int16_t)((r.y + pad) & ~1);
+  const int16_t x = (int16_t)(r.x + pad);
+  mpx_ui_text(ui, (MpxRect){x, y, inner, line}, when,
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  y = (int16_t)(y + line);
+  mpx_ui_paragraph(ui, (MpxRect){x, y, inner, 0}, name,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 2);
+  y = (int16_t)((y + names + gap) & ~1);
+  const bool focused = ui->app->hud <= MPX_HUD_BAR;
+  const int16_t after =
+      prompt_button(ui, x, y, MPX_ICON_PLAY, "Play Now", 0u, focused);
+  (void)prompt_button(ui, after, y, NULL, "Cancel", 1u, focused);
+}
+
+/* Why playback stopped, and the ways on. */
+static void render_failed(MpxUi *ui) {
+  static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
+                                  {MPX_HINT_BACK, "Back"}};
+  static const char *const why[] = {
+      [MPX_FAILURE_LINK] =
+          "Playback stopped: this console lost its connection to your Plex "
+          "server. Your place is kept. Check the network, then retry.",
+      [MPX_FAILURE_SERVER] =
+          "Playback stopped: your Plex server would not send the rest of this "
+          "stream. Your place is kept.",
+      [MPX_FAILURE_PICTURE] =
+          "Playback stopped: this console cannot play what the server sent. "
+          "Your place is kept."};
+  const MpxApp *app = ui->app;
+  const bool lower = can_lower(app);
+  char text[240];
+  snprintf(text, sizeof(text), "%s%s", why[app->player_failed],
+           app->player_failed == MPX_FAILURE_LINK ? ""
+           : lower ? " Retry, or pick a lower quality."
+                   : " Retry in a moment.");
+  const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
+  const int16_t inner = (int16_t)(ui->copy_w - 2 * pad);
+  const int16_t words = mpx_ui_paragraph_h(ui, inner, text, ui->font.body, 7);
+  const int16_t h = (int16_t)((3 * pad + words + ui->action + 1) & ~1);
+  const MpxRect r = {(int16_t)((ui->vp.w - ui->copy_w) / 2),
+                     (int16_t)(((ui->vp.h - h) / 2) & ~1), ui->copy_w, h};
+  const int16_t x = (int16_t)(r.x + pad);
+  mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu),
+              ui->radius);
+  mpx_ui_paragraph(ui, (MpxRect){x, (int16_t)((r.y + pad) & ~1), inner, 0}, text,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 7);
+  const int16_t y = (int16_t)((r.y + h - pad - ui->action) & ~1);
+  const int16_t after = prompt_button(ui, x, y, MPX_ICON_AGAIN, "Retry", 0u, true);
+  if (lower)
+    (void)prompt_button(ui, after, y, NULL, "Lower Quality", 1u, true);
+  mpx_ui_hints(ui, hints, 2u);
+}
+
 static void render_skip(MpxUi *ui, int16_t bottom, bool focused) {
+  const uint32_t seconds = up_next_in(ui->app);
+  if (seconds > 0u) {
+    render_up_next(ui, seconds, bottom);
+    return;
+  }
   const MpxMarker *marker = active_marker(ui->app);
   if (marker == NULL)
     return;
@@ -369,6 +522,10 @@ void mpx_page_player_render(MpxUi *ui) {
         ui->list, 0u, MPX_HERO_BACKDROP_ASPECT_W, MPX_HERO_BACKDROP_ASPECT_H,
         MPX_COLOR_CANVAS_RGBA8, 0u);
   ui->layer = 1u;
+  if (app->player_failed != MPX_FAILURE_NONE) {
+    render_failed(ui);
+    return;
+  }
   const int16_t line = mpx_ui_line(ui->font.body);
   const bool shown = app->hud != MPX_HUD_HIDDEN;
   touch_hud(ui, ui->vp, shown ? MPX_HUD_HIDDEN : MPX_HUD_BAR, -1, 0u);
@@ -546,7 +703,9 @@ void mpx_page_player_render(MpxUi *ui) {
                  ui->shelf_y, true);
   MpxHint shown_hints[4];
   memcpy(shown_hints, hints, sizeof(hints));
-  if (active_marker(app) != NULL && app->hud == MPX_HUD_BAR)
+  if (up_next_in(app) > 0u && app->hud == MPX_HUD_BAR)
+    shown_hints[0].label = "Play Now";
+  else if (active_marker(app) != NULL && app->hud == MPX_HUD_BAR)
     shown_hints[0].label = up_next(app) != NULL
                                ? "Play Next"
                                : skip_label(active_marker(app));

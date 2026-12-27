@@ -152,6 +152,9 @@ static uint32_t focus_on(MpxApp *app, const MpxTouchTarget *t, int16_t x) {
     app->hud = (MpxHud)t->index;
     app->hud_until_ms = app->now_ms + t->time_s * 1000u;
     break;
+  case MPX_TOUCH_PROMPT:
+    app->prompt_col = (uint8_t)t->index;
+    break;
   case MPX_TOUCH_SEEK:
     mpx_page_player_scrub(app, (uint32_t)(x - t->rect.x), (uint32_t)t->rect.w);
     return 0u;

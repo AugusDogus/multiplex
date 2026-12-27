@@ -1250,10 +1250,19 @@ static void verify_refused_title_is_closed(void) {
   mpx_app_play(&s->app, &film, 0u);
   mpx_console_update_media(s, &hal.media, 16u);
   CHECK(player.segments_fetched == 1u, "the refused title did open");
-  CHECK(s->app.screen == MPX_SCREEN_HOME && s->playing_key[0] == '\0',
-        "a title the decoder refuses goes back");
+  CHECK(s->app.screen == MPX_SCREEN_PLAYER && s->playing_key[0] == '\0' &&
+            s->app.player_failed == MPX_FAILURE_PICTURE,
+        "a title the decoder refuses asks what to do");
   CHECK(plays.stops == 1u && player.state == MPX_PLAYER_IDLE,
         "a title the decoder refuses is closed and its transcode stopped");
+  mpx_console_update_media(s, &hal.media, 16u);
+  CHECK(plays.stops == 1u && s->playing_key[0] == '\0',
+        "and does not open again by itself");
+  s->hooks.decoder_status = NULL;
+  s->app.player_failed = MPX_FAILURE_NONE;
+  mpx_console_update_media(s, &hal.media, 16u);
+  CHECK(s->playing_key[0] != '\0' && player.state != MPX_PLAYER_IDLE,
+        "but does on Retry");
 }
 
 static void play_for(MpxPlatformHal *hal, uint32_t ms) {

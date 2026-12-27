@@ -26,6 +26,8 @@ enum {
   MPX_APP_SUMMARY_MAX = 384,
   MPX_APP_NAME_MAX = 64,
   MPX_APP_PATH_MAX = 128,
+  MPX_APP_INFO_ROWS = 72,
+  MPX_INFO_VALUE_MAX = 112,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
@@ -319,6 +321,7 @@ typedef enum MpxPanelKind {
   MPX_PANEL_SERVERS,
   MPX_PANEL_ITEM,
   MPX_PANEL_SUMMARY,
+  MPX_PANEL_INFO,
   MPX_PANEL_LIBRARY,
   MPX_PANEL_SORT,
   MPX_PANEL_FILTER,
@@ -328,6 +331,11 @@ typedef enum MpxPanelKind {
   MPX_PANEL_AUDIO,
   MPX_PANEL_INVITE
 } MpxPanelKind;
+
+/* A line of Media Info. Without a label it is a heading. */
+typedef struct MpxInfoRow {
+  char label[16], value[MPX_INFO_VALUE_MAX];
+} MpxInfoRow;
 
 typedef struct MpxPanelLevel {
   MpxPanelKind kind;
@@ -347,6 +355,7 @@ typedef enum MpxRequestKind {
   MPX_REQUEST_ROOM,      /* Find or make the room for an item. */
   MPX_REQUEST_ROOM_ITEM, /* Load the item of a listed room. */
   MPX_REQUEST_STREAM,    /* Save an audio or subtitle choice. */
+  MPX_REQUEST_INFO,      /* What an item's files are made of. */
   MPX_REQUEST_PROFILES,
   MPX_REQUEST_SWITCH_PROFILE,
   MPX_REQUEST_SERVERS,
@@ -385,6 +394,14 @@ typedef enum MpxHud {
   MPX_HUD_EPISODES
 } MpxHud;
 
+/* Why a title stopped, for as long as the player asks what to do about it. */
+typedef enum MpxPlayerFailure {
+  MPX_FAILURE_NONE = 0,
+  MPX_FAILURE_LINK,   /* The server cannot be reached. */
+  MPX_FAILURE_SERVER, /* It would not send the stream, */
+  MPX_FAILURE_PICTURE /* or sent one this console cannot play. */
+} MpxPlayerFailure;
+
 typedef struct MpxArtSlot {
   uint32_t hash; /* 0 is empty. */
   uint32_t rgb;  /* Average color, 0xRRGGBB00. */
@@ -413,6 +430,7 @@ typedef enum MpxTouchKind {
   MPX_TOUCH_LETTER, /* Where a letter starts in the grid. */
   MPX_TOUCH_GUIDE,  /* A channel, and a time on it. */
   MPX_TOUCH_HUD,    /* A row of the player's controls. */
+  MPX_TOUCH_PROMPT, /* A button of the card over a video. */
   MPX_TOUCH_SEEK    /* The player's track: how far along is the time. */
 } MpxTouchKind;
 
@@ -481,6 +499,10 @@ typedef struct MpxApp {
   uint8_t panel_depth;
   uint64_t panel_ms;
   MpxCatalogItem panel_item;
+  bool panel_on_page; /* Its own page shows it, with buttons for most. */
+  MpxInfoRow info[MPX_APP_INFO_ROWS];
+  size_t info_count;
+  bool info_end; /* The last row has been drawn. */
   uint16_t panel_library;
   uint32_t panel_person;
   char panel_pin[8];
@@ -569,6 +591,9 @@ typedef struct MpxApp {
   /* A channel, on the player's clock: the oldest moment the server has, the
    * nearest to live playback can go, and how far behind the broadcast it is. */
   uint64_t live_oldest_ms, live_edge_ms, live_behind_ms;
+  MpxPlayerFailure player_failed;
+  uint8_t prompt_col; /* The focused button of a card over the video. */
+  bool stay; /* Up Next was called off for this title. */
   MpxHud hud;
   uint64_t hud_until_ms;
   uint8_t quality;
@@ -652,6 +677,8 @@ void mpx_app_rejoin_room(MpxApp *app);
 void mpx_app_stop_player(MpxApp *app);
 /* At the end of an episode the next one plays; otherwise as above. */
 void mpx_app_finish_player(MpxApp *app);
+/* Playback cannot go on. Outside a room the player stays, to try again. */
+void mpx_app_fail_player(MpxApp *app, MpxPlayerFailure why);
 void mpx_app_say(MpxApp *app, const char *message);
 /* Changes when what the page has to load does. Moving focus keeps it. */
 uint32_t mpx_app_page_key(const MpxApp *app);

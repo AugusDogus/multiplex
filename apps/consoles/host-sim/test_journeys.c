@@ -523,6 +523,7 @@ static void journey_play(void) {
 }
 
 static char g_key[MPX_APP_KEY_MAX];
+static bool counts_down(void) { return says("Up Next in ") && says("Play Now"); }
 static bool next_plays(void) {
   return playing() && strcmp(app()->playing.rating_key, g_key) != 0;
 }
@@ -552,6 +553,9 @@ static void journey_episodes(void) {
   CHECK(first.type == MPX_ITEM_EPISODE, "an episode plays");
   memcpy(g_key, first.rating_key, sizeof(g_key));
   run_to_end();
+  /* A little back from there, as a finger on the bar would. */
+  mpx_page_player_scrub(app(), 114u, 118u);
+  eventually(counts_down, "Up Next counts down");
   eventually(next_plays, "the next one follows");
   const MpxCatalogItem second = app()->playing;
   printf("  S%uE%u then S%uE%u\n", (unsigned)first.season,
@@ -569,6 +573,48 @@ static void journey_episodes(void) {
   for (int i = 0; i < 4 && in_player(); ++i)
     press(MPX_BTN_BACK);
   CHECK(on_detail(), "Back returns to the show, not to the last episode");
+}
+
+static bool asks(void) { return in_player() && says("Playback stopped"); }
+static bool asks_no_more(void) { return in_player() && !says("Playback stopped"); }
+static bool tells_info(void) {
+  return says("Media Info") && says("Container") && says("H.264");
+}
+static bool on_title(void) { return on_detail() && app()->panel_depth == 0u; }
+
+static void journey_trouble(void) {
+  puts("A video that breaks off, and what it is made of");
+  sign_in();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a title");
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 2500u;
+  eventually(played_on, "it plays");
+  for (int i = 0; i < 2; ++i) {
+    server("{\"broken\":true}");
+    eventually(asks, "it stops and asks");
+    const uint64_t at = app()->player_pos_ms;
+    CHECK(at >= 2500u, "at its place: %u", (unsigned)at);
+    server("{\"broken\":false}");
+    const uint8_t quality = app()->quality;
+    if (i == 1)
+      press(MPX_BTN_RIGHT);
+    prompt(MPX_BTN_ACCEPT, asks_no_more, i == 0 ? "Retry" : "Lower Quality");
+    g_mark_ms = at + 1000u;
+    eventually(played_on, "it goes on from there");
+    CHECK(g_player.position_ms < at + 20000u, "not from further on");
+    CHECK(app()->quality == quality + i, "quality %u", (unsigned)app()->quality);
+  }
+  for (int i = 0; i < 4 && in_player(); ++i)
+    press(MPX_BTN_BACK);
+  prompt(MPX_BTN_MENU, panel_open, "its options");
+  while (!mpx_panel_focused(app(), "Get Info"))
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(tells_info, "Media Info");
+  press(MPX_BTN_BACK);
+  prompt(MPX_BTN_BACK, on_title, "Back closes them");
 }
 
 /* What has focus, for comparing before and after. */
@@ -1004,6 +1050,7 @@ int main(int argc, char **argv) {
                   {"logos", journey_logos},
                   {"play", journey_play},
                   {"episodes", journey_episodes},
+                  {"trouble", journey_trouble},
                   {"back", journey_back},
                   {"search", journey_search},
                   {"letters", journey_letters},

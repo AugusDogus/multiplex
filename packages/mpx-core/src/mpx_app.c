@@ -114,6 +114,9 @@ static void start_player(MpxApp *app, uint64_t from_ms) {
   /* The runner says when there is a picture. Nothing plays offline. */
   app->player_waiting = !app->is_demo_mode;
   app->player_late = false;
+  app->player_failed = MPX_FAILURE_NONE;
+  app->prompt_col = 0u;
+  app->stay = false;
   app->marker_count = 0u;
   app->scrobble = MPX_SCROBBLE_PENDING;
   app->hud = MPX_HUD_BAR;
@@ -155,6 +158,7 @@ void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms) {
 }
 
 void mpx_app_stop_player(MpxApp *app) {
+  app->player_failed = MPX_FAILURE_NONE;
   app->home_stale = true;
   app->home_refresh_ms = 0u;
   app->scrubbing = false;
@@ -172,8 +176,27 @@ void mpx_app_stop_player(MpxApp *app) {
     (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
 }
 
+void mpx_app_fail_player(MpxApp *app, MpxPlayerFailure why) {
+  const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
+  if (app->screen == MPX_SCREEN_PLAYER && !app->in_room && !live) {
+    app->player_failed = why;
+    app->player_waiting = app->player_late = app->scrubbing = false;
+    app->player_paused = false;
+    app->prompt_col = 0u;
+    app->hud = MPX_HUD_HIDDEN;
+    app->panel_depth = 0u;
+    app->home_stale = true;
+    return;
+  }
+  mpx_app_stop_player(app);
+  mpx_app_say(app, live ? "Playback stopped: the server ended the channel. "
+                          "Choose it again to go on."
+                        : "Playback stopped: the server ended the stream. Your "
+                          "place is saved; try again.");
+}
+
 void mpx_app_finish_player(MpxApp *app) {
-  if (app->play_one && !app->in_room) {
+  if ((app->play_one || app->stay) && !app->in_room) {
     mpx_app_stop_player(app);
     return;
   }

@@ -2461,6 +2461,73 @@ static void run_png_tests(void) {
   printf("  [PASS] PNG with a clear background, a palette, and damaged\n");
 }
 
+static MpxStatus info_http(void *ctx, const char *method, const char *url,
+                           const char *headers, const uint8_t *body,
+                           size_t body_len, uint8_t *out, size_t cap,
+                           MpxHttpResponse *resp) {
+  (void)method, (void)headers, (void)body, (void)body_len;
+  static const char payload[] =
+      "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"42\",\"Media\":["
+      "{\"container\":\"mkv\",\"width\":3840,\"height\":2160,"
+      "\"videoResolution\":\"4k\",\"videoCodec\":\"h264\",\"bitrate\":8249,"
+      "\"audioChannels\":6,\"Part\":[{\"file\":\"/m/A Film.mkv\","
+      "\"size\":1503238553,\"duration\":6000000,\"Stream\":["
+      "{\"streamType\":1,\"displayTitle\":\"4K\",\"codec\":\"hevc\","
+      "\"bitDepth\":10,\"frameRate\":23.976000213623047},"
+      "{\"streamType\":2,\"displayTitle\":\"English\",\"channels\":6,"
+      "\"bitrate\":640,\"default\":true},{\"streamType\":4},"
+      "{\"streamType\":3,\"displayTitle\":\"SRT\",\"forced\":true,"
+      "\"hearingImpaired\":false}]}]},{\"container\":\"mp4\"}]}]}}";
+  EXPECT(strstr(url, "/library/metadata/42?") != NULL, "asks for the item");
+  if (sizeof(payload) - 1u > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  *(int *)ctx += 1;
+  memcpy(out, payload, sizeof(payload) - 1u);
+  *resp = (MpxHttpResponse){.status_code = 200, .body_len = sizeof(payload) - 1u};
+  return MPX_OK;
+}
+
+static void run_media_info_tests(void) {
+  static const MpxInfoRow want[] = {
+      {"", "Version 1"},          {"Container", "MKV"},
+      {"Resolution", "4k (3840\xC3\x97" "2160)"},
+      {"Video codec", "H.264"},   {"Bitrate", "8.2 Mbps"},
+      {"Audio channels", "6"},    {"File", "/m/A Film.mkv"},
+      {"Size", "1.4 GB"},         {"Duration", "1h 40m"},
+      {"", "Video: 4K"},          {"Codec", "HEVC"},
+      {"Bit depth", "10-bit"},    {"Frame rate", "23.976 fps"},
+      {"", "Audio: English"},     {"Channels", "6"},
+      {"Bitrate", "640 kbps"},    {"Default", "Yes"},
+      {"", "Subtitle: SRT"},      {"Forced", "Yes"},
+      {"", "Version 2"},          {"Container", "MP4"}};
+  enum { WANT = sizeof(want) / sizeof(want[0]) };
+  int asked = 0;
+  MpxNetHal net = {.ctx = &asked, .http_request = info_http};
+  MpxPlexClient client;
+  uint8_t io[2048];
+  MpxInfoRow rows[WANT + 4];
+  size_t count = 0u;
+  EXPECT(mpx_plex_init(&client, net, (MpxStorageHal){0}, "https://pms.test:32400",
+                       "info", io, sizeof(io)) == MPX_OK,
+         "info setup");
+  strcpy(client.token, "test-token");
+  EXPECT(mpx_plex_load_info(&client, "42", rows, WANT + 4u, &count) == MPX_OK &&
+             count == WANT,
+         "%zu rows of media info", count);
+  for (size_t i = 0u; i < count && i < WANT; ++i)
+    EXPECT(!strcmp(rows[i].label, want[i].label) &&
+               !strcmp(rows[i].value, want[i].value),
+           "row %zu is '%s' '%s'", i, rows[i].label, rows[i].value);
+  EXPECT(mpx_plex_load_info(&client, "42", rows, 3u, &count) == MPX_OK &&
+             count == 3u,
+         "stops when it is full");
+  EXPECT(mpx_plex_load_info(&client, "../42", rows, 3u, &count) ==
+                 MPX_ERR_INVALID_ARG &&
+             asked == 2,
+         "only a rating key");
+  printf("  [PASS] Media Info of every version, file and stream\n");
+}
+
 static void run_artwork_pool_tests(void) {
   static uint8_t pool[2 * 1024 * 1024], rgba[320 * 180 * 4];
   MpxFbRenderer renderer;
@@ -2715,6 +2782,7 @@ int main(int argc, char **argv) {
   run_roster_tests();
   run_jpeg_tests();
   run_png_tests();
+  run_media_info_tests();
   run_sidebar_tests();
   run_artwork_tests();
   run_artwork_pool_tests();

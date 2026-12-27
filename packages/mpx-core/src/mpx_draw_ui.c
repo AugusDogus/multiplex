@@ -205,7 +205,7 @@ void mpx_ui_text(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
 static size_t line_end(const MpxUi *ui, const char *text, size_t len, int16_t w,
                        uint8_t font_px) {
   const char *p = text, *end = text + len;
-  size_t fits = 0u, whole = 0u;
+  size_t fits = 0u, whole = 0u, part = 0u;
   int32_t wide = 2;
   uint32_t before = ' ';
   bool letters = false;
@@ -217,10 +217,14 @@ static size_t line_end(const MpxUi *ui, const char *text, size_t len, int16_t w,
     wide += mpx_font_measure_text_px(from, (size_t)(p - from), font_px, ui->sd);
     if (wide > w && whole > 0u)
       return whole;
+    if (wide > w && part > 0u)
+      return part; /* A path or a file name breaks after a mark. */
     if (wide > w && letters)
       return fits; /* Korean without a space; a Latin word is ellipsized. */
     letters = mpx_cjk_wide(cp);
     fits = (size_t)(p - text);
+    if (cp == '/' || cp == '\\' || cp == '.' || cp == '_' || cp == '-')
+      part = fits;
     if (wide > w)
       return fits + strcspn(p, " \n");
     before = cp == '\n' ? ' ' : cp;
@@ -258,6 +262,17 @@ int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
     y = (int16_t)(y + h);
   }
   return (int16_t)(y - r.y);
+}
+
+int16_t mpx_ui_paragraph_h(MpxUi *ui, int16_t w, const char *text,
+                           uint8_t font_px, int lines) {
+  const size_t cmds = ui->list->cmd_count, used = ui->list->text_used;
+  const int16_t h =
+      mpx_ui_paragraph(ui, (MpxRect){ui->x, ui->safe.y, w, 0}, text,
+                       MPX_COLOR_TEXT_PRIMARY_RGBA8, font_px, lines);
+  ui->list->cmd_count = cmds;
+  ui->list->text_used = used;
+  return h;
 }
 
 static void icon_at(MpxUi *ui, MpxRect r, const char *icon, MpxColor color,

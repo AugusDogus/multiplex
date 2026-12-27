@@ -112,10 +112,8 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
         shelf != NULL ? mpx_list_at(&shelf->list, shelf->items,
                                     shelf->list.focus)
                       : &app->item;
-    if (item != NULL && item->type != MPX_ITEM_PERSON) {
-      app->panel_item = *item;
-      mpx_panel_open(app, MPX_PANEL_ITEM);
-    }
+    if (item != NULL && item->type != MPX_ITEM_PERSON)
+      mpx_panel_options(app, item, shelf == NULL);
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     mpx_nav_act(app, &app->item, MPX_ACTION_PLAY);
   } else if ((pressed & MPX_BTN_UP) != 0u) {
@@ -280,10 +278,8 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
       app->col = 0u;
     }
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
-    if (episode != NULL) {
-      app->panel_item = *episode;
-      mpx_panel_open(app, MPX_PANEL_ITEM);
-    }
+    if (episode != NULL)
+      mpx_panel_options(app, episode, true);
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     mpx_nav_act(app, episode, MPX_ACTION_PLAY);
   } else if (app->row == SEASON_TABS) {

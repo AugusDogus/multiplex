@@ -507,7 +507,8 @@ static inline void mpx_console_poll_pin(MpxConsoleAppState *s) {
 /* What should be open now: the title in the player, or in the lobby of a room
  * so everyone is ready when the host starts. */
 static inline const char *mpx_console_wanted_media(const MpxApp *app) {
-  if (app->is_demo_mode || app->playing.rating_key[0] == '\0') {
+  if (app->is_demo_mode || app->playing.rating_key[0] == '\0' ||
+      app->player_failed != MPX_FAILURE_NONE) {
     return NULL;
   }
   bool lobby = app->screen == MPX_SCREEN_ROOM && app->room_linked;
@@ -649,12 +650,16 @@ static inline void mpx_console_media_failed(MpxConsoleAppState *s,
   if (left) {
     return; /* The viewer went on while it was being stopped. */
   }
-  mpx_app_stop_player(&s->app);
   if (reason == MPX_ERR_CANCELLED) {
+    mpx_app_stop_player(&s->app);
     return;
   }
-  mpx_app_say(&s->app, "Playback stopped: the server ended the stream. Your "
-                       "place is saved; try again.");
+  mpx_app_fail_player(&s->app,
+                      reason == MPX_ERR_IO || reason == MPX_ERR_TIMEOUT
+                          ? MPX_FAILURE_LINK
+                      : reason == MPX_ERR_UNSUPPORTED || reason == MPX_ERR_PARSE
+                          ? MPX_FAILURE_PICTURE
+                          : MPX_FAILURE_SERVER);
 }
 
 static inline MpxStatus mpx_console_decoder_status(const MpxConsoleAppState *s) {
@@ -1338,6 +1343,7 @@ static inline MpxConsoleWait mpx_console_browse_wait(const MpxApp *app) {
   case MPX_REQUEST_PROFILES:
   case MPX_REQUEST_SERVERS:
   case MPX_REQUEST_FRIENDS:
+  case MPX_REQUEST_INFO:
     return MPX_CONSOLE_WAIT_PAGE;
   case MPX_REQUEST_HISTORY:
   case MPX_REQUEST_STREAM:
