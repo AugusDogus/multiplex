@@ -78,7 +78,7 @@ $(BUILD_DIR)/multiplex.cdi: $(BUILD_DIR)/multiplex.elf
 
 $(BUILD_DIR)/%.o: %.c $(CURDIR)/Makefile
 	@mkdir -p $(BUILD_DIR)
-	kos-cc $(CFLAGS) -MMD -c $< -o $@
+	kos-cc $(CFLAGS) -MMD -MP -c $< -o $@
 
 -include $(OBJS:.o=.d)
 

@@ -188,7 +188,10 @@ $CC $CFLAGS -fsanitize=address,undefined -DMPX_HOST_CONTRACT_CHECK \
 
 CC="$CC" sh "$CONSOLES_DIR/shared/test-console-bands.sh"
 if command -v pkg-config >/dev/null && pkg-config --exists libavcodec libavutil; then
+  echo "Testing the FFmpeg decoders of the consoles that have one..."
   CC="$CC" sh "$CONSOLES_DIR/shared/test-console-codec.sh"
+  CC="$CC" sh "$CONSOLES_DIR/dreamcast/scripts/test-host.sh"
+  CC="$CC" sh "$CONSOLES_DIR/gx-common/test-gx.sh"
 else
   echo "SKIP: FFmpeg unavailable"
 fi

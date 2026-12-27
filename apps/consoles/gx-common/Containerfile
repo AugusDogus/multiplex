@@ -1,5 +1,5 @@
 # Cross-compile environment for Nintendo GameCube (DOL-001) & Wii (RVL-001)
-# Pinned devkitPPC + Mbed TLS 3.6.3 (Apache-2.0) + minimal FFmpeg 7.1.1 LGPL (H.264/MPEG-2)
+# Pinned devkitPPC + Mbed TLS 3.6.3 (Apache-2.0) + minimal FFmpeg 7.1.1 LGPL (H.264, MPEG-2 and AAC)
 FROM docker.io/devkitpro/devkitppc@sha256:4c919aa26151dd43d88ca28c922d1fe2409579a8ba60ef56517baf1abdfb1a48
 
 ENV DEVKITPRO=/opt/devkitpro
@@ -24,13 +24,17 @@ RUN set -eu; \
     cp library/libmbedcrypto.a library/libmbedx509.a library/libmbedtls.a "${PORTLIBS_PPC}/lib/"; \
     rm -rf /tmp/src/mbedtls-3.6.3
 
-# 2. Build minimal LGPL FFmpeg 7.1.1 (H.264 + MPEG-2 video decoders/parsers only) for PowerPC 750
+# 2. Build minimal LGPL FFmpeg 7.1.1 (H.264, MPEG-2 and AAC decoders only) for PowerPC 750
 # FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only for HEVC.
+# Its static FFT tables reach 2M points, more than the GameCube's 24 MiB leaves. AAC needs
+# at most 1024, so sizes above 4096 are removed, as for the Dreamcast.
 RUN set -eu; \
     curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz \
       | tar -xJ -C /tmp/src; \
     cd /tmp/src/ffmpeg-7.1.1; \
     echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >> libavcodec/Makefile; \
+    n='(8192|16384|32768|65536|131072|262144|524288|1048576|2097152)'; \
+    sed -Ei "/SR_TABLE\($n\)|DECL_SR_CODELET\($n,|ff_tx_fft${n}_ns_def/d" libavutil/tx_template.c; \
     ./configure \
       --prefix="${PORTLIBS_PPC}" \
       --enable-cross-compile \
@@ -60,7 +64,7 @@ RUN set -eu; \
       --disable-postproc \
       --enable-avcodec \
       --enable-avutil \
-      --enable-decoder=h264,mpeg2video \
+      --enable-decoder=h264,mpeg2video,aac \
       --enable-parser=h264,mpegvideo \
       --enable-small; \
     make -j"$(nproc)" libavutil/libavutil.a libavcodec/libavcodec.a; \
