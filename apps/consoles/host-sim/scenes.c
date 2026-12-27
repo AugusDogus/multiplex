@@ -861,8 +861,10 @@ static void search_cyrillic(MpxApp *app) {
 }
 
 static void search_greek(MpxApp *app) {
+  typing(app, MPX_KEYS_GREEK, "", 0u);
   search(app);
-  typing(app, MPX_KEYS_GREEK, "θιασ", 7u);
+  strcpy(app->query, "θιασ");
+  app->key_index = 7u;
   for (uint32_t i = 0u; i < 6u; ++i)
     put_foreign(&app->shelves[0].items[i], &greek[i]);
 }
@@ -873,6 +875,16 @@ static void search_georgian(MpxApp *app) {
 
 static void search_armenian(MpxApp *app) {
   typing(app, MPX_KEYS_ARMENIAN, "նռան գույնը", MPX_KEY_DELETE);
+}
+
+static void search_korean(MpxApp *app) {
+  typing(app, MPX_KEYS_KOREAN, "", 0u);
+  search(app);
+  strcpy(app->query, "기생ㅊ");
+  app->key_index = 14u;
+  app->composing = true;
+  for (uint32_t i = 0u; i < 6u; ++i)
+    put_foreign(&app->shelves[0].items[i], &korean[i]);
 }
 
 /* On the key that changes the alphabet, under a field that is full. */
@@ -1048,6 +1060,7 @@ const Scene scenes[] = {
     {"search-greek", search_greek},
     {"search-georgian", search_georgian},
     {"search-armenian", search_armenian},
+    {"search-korean", search_korean},
     {"search-alphabet", search_alphabet},
     {"library-foreign", library_foreign},
     {"movie-japanese", movie_japanese},

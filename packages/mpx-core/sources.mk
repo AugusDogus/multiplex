@@ -5,5 +5,5 @@ MPX_APP_SRCS := $(addprefix $(CORE_DIR)/src/, \
 	mpx_fb_prims.c \
 	mpx_cjk.c mpx_loader.c mpx_format.c mpx_app.c mpx_nav.c mpx_panel.c mpx_draw_ui.c \
 	mpx_touch.c \
-	mpx_page_browse.c mpx_page_item.c mpx_page_search.c mpx_page_guide.c \
+	mpx_page_browse.c mpx_page_item.c mpx_page_search.c mpx_hangul.c mpx_page_guide.c \
 	mpx_page_room.c mpx_page_player.c mpx_page_pin.c)

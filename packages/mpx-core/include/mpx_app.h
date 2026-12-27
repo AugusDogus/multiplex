@@ -183,6 +183,7 @@ typedef enum MpxKeys {
   MPX_KEYS_GREEK,
   MPX_KEYS_GEORGIAN,
   MPX_KEYS_ARMENIAN,
+  MPX_KEYS_KOREAN,
   MPX_KEYS_COUNT
 } MpxKeys;
 /* Its keys that are not letters, after any number of those. */
@@ -525,6 +526,7 @@ typedef struct MpxApp {
    * back to Latin, others on to the next. */
   MpxKeys keys, keys_offered;
   bool keys_chosen, keys_used;
+  bool composing; /* More letters may go into the last Korean syllable. */
   uint64_t search_due_ms;
 
   MpxGuide guide;
@@ -617,6 +619,10 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
 
 /* Where playback stopped, until the server's copy is read again. */
 void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms);
+
+/* How many bytes of the query to search for: all but a Korean letter that is not a
+ * syllable yet. */
+size_t mpx_app_query_len(const MpxApp *app);
 
 /* Opens an item's page, or plays it if it has none. */
 void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item);

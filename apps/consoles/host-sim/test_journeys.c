@@ -742,6 +742,45 @@ static void journey_letters(void) {
   no_freeze("while searching");
 }
 
+static bool in_korean(void) {
+  return app()->keys == MPX_KEYS_KOREAN && says("ㅎ");
+}
+static bool on_keys(void) { return app()->row == 0u; }
+
+static void journey_korean(void) {
+  puts("Searching for a Korean title, slow server");
+  server("{\"title\":\"기생충\"}");
+  sign_in();
+  slow();
+  go(MPX_MENU_SEARCH, 0u);
+  steer(MPX_KEY_ALPHABET);
+  for (int i = 0; i < MPX_KEYS_COUNT && !in_korean(); ++i)
+    press(MPX_BTN_ACCEPT);
+  CHECK(in_korean(), "the Korean keys");
+  static const struct {
+    const char *key, *text;
+  } keys[] = {{"ㄱ", "ㄱ"}, {"ㅣ", "기"}, {"ㅅ", "깃"}, {"ㅐ", "기새"},
+              {"ㅇ", "기생"}, {"ㅊ", "기생ㅊ"}};
+  for (size_t i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+    strcpy(g_typed, keys[i].text);
+    steer(key_of(keys[i].key));
+    prompt(MPX_BTN_ACCEPT, typed, "a letter goes in its place");
+  }
+  eventually(results, "results before the word is finished");
+  CHECK(typed() && says("기생충"), "the title, for '%s'", app()->query);
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  prompt(MPX_BTN_ACCEPT, on_detail, "it opens");
+  CHECK(!strcmp(app()->item.title, "기생충"), "it is %s", app()->item.title);
+  press(MPX_BTN_BACK);
+  prompt(MPX_BTN_BACK, on_keys, "Back to the keys");
+  strcpy(g_typed, "기생");
+  prompt(MPX_BTN_BACK, typed, "Back takes the last letter");
+  strcpy(g_typed, "기");
+  prompt(MPX_BTN_BACK, typed, "and then the syllable before it");
+  no_freeze("while searching");
+}
+
 static bool guide_ready(void) {
   return app()->screen == MPX_SCREEN_GUIDE &&
          app()->guide.load == MPX_LOAD_READY && app()->guide.window_s != 0u &&
@@ -934,6 +973,7 @@ int main(int argc, char **argv) {
                   {"back", journey_back},
                   {"search", journey_search},
                   {"letters", journey_letters},
+                  {"korean", journey_korean},
                   {"live", journey_live},
                   {"room", journey_room},
                   {"touch", journey_touch},
