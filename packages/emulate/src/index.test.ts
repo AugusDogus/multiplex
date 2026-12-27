@@ -410,6 +410,25 @@ test("photo transcodes are deterministic PNGs at the requested size, distinct pe
   expect(size(Buffer.from(await direct.arrayBuffer()))).toEqual([400, 600]);
   expect((await request("/photo/:/transcode?width=0&height=55")).status).toBe(400);
 });
+test.each([
+  ["jpg", "jpeg"],
+  ["jpeg", "jpeg"],
+  ["png", "png"],
+])("a photo transcode asked for as %s is one", async (format, type) => {
+  const query = new URLSearchParams({
+    url: "/library/metadata/101/thumb/1700000000",
+    width: "200",
+    height: "300",
+    format,
+  });
+  const response = await request(`/photo/:/transcode?${query}`);
+  expect(response.headers.get("Content-Type")).toBe(`image/${type}`);
+  expect(await new Bun.Image(await response.bytes()).metadata()).toMatchObject({
+    format: type,
+    width: 200,
+    height: 300,
+  });
+});
 test("user experience sidebarSettings.pinnedSources reads and updates via /api/v2/user/settings", async () => {
   const token = await approve();
   const UserSettings = S.Struct({

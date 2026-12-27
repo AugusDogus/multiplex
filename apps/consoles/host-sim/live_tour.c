@@ -215,11 +215,7 @@ static void tour(Tour *t) {
   expect(t, s->app.screen == MPX_SCREEN_HOME && s->app.home_count > 0u,
          "Home has shelves");
   shoot(t, "home");
-  if (t->options->auto_approve) /* Fixture artwork is PNG; real is JPEG. */
-    printf("  [LIVE ART] loaded=%u failed=%u\n", s->artwork.loaded,
-           s->artwork.failed);
-  else
-    expect(t, s->artwork.loaded > 0u, "artwork loads");
+  expect(t, s->artwork.loaded > 0u && s->artwork.failed == 0u, "artwork loads");
   press(t, MPX_BTN_DOWN);
   press(t, MPX_BTN_RIGHT);
   settle(t);
