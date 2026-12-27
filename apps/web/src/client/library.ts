@@ -140,6 +140,9 @@ const Media = S.Struct({
   Part: S.Array(Part),
 });
 
+/** Plex JSON sends some counts as numbers and others as numeric strings. */
+export const PlexCount = S.Union([S.Finite, S.FiniteFromString]);
+
 export const MediaItem = S.Struct({
   ratingKey: S.String,
   key: S.String,
@@ -166,7 +169,8 @@ export const MediaItem = S.Struct({
   viewCount: S.optionalKey(S.Finite),
   leafCount: S.optionalKey(S.Finite),
   viewedLeafCount: S.optionalKey(S.Finite),
-  childCount: S.optionalKey(S.Finite),
+  /** Collections in search results can carry this as a numeric string. */
+  childCount: S.optionalKey(PlexCount),
   parentRatingKey: S.optionalKey(S.String),
   parentTitle: S.optionalKey(S.String),
   grandparentRatingKey: S.optionalKey(S.String),
@@ -239,9 +243,6 @@ export type SectionHub = {
   readonly title: string;
   readonly items: readonly MediaItem[];
 };
-
-/** Plex JSON sends some counts as numbers and others as numeric strings. */
-export const PlexCount = S.Union([S.Finite, S.FiniteFromString]);
 
 /** A collection in a library section (`/library/sections/{key}/collections`). */
 const Collection = S.Struct({
@@ -459,13 +460,14 @@ export type TimelineReport = {
   readonly sessionIdentifier?: string;
 };
 
-type SearchKind = "movies" | "shows" | "episodes" | "music" | "photos";
+type SearchKind = "movies" | "shows" | "episodes" | "music" | "collections" | "photos";
 export type SearchGroup = {
   readonly kind: SearchKind;
   readonly label: string;
   readonly items: readonly MediaItem[];
 };
-const searchGroups: readonly {
+/** The groups search results are shown in, in order. */
+export const searchGroups: readonly {
   readonly kind: SearchKind;
   readonly label: string;
   readonly types: readonly string[];
@@ -474,6 +476,7 @@ const searchGroups: readonly {
   { kind: "shows", label: "TV Shows", types: ["show"] },
   { kind: "episodes", label: "Episodes", types: ["episode"] },
   { kind: "music", label: "Music", types: ["artist", "album", "track"] },
+  { kind: "collections", label: "Collections", types: ["collection"] },
   { kind: "photos", label: "Photos", types: ["photoalbum", "photo"] },
 ];
 
@@ -683,13 +686,16 @@ export const Library = {
       Listing,
     ).pipe(Effect.map(listingItems)),
 
-  /** Global search across every library on the server, grouped by what the results are. */
+  /**
+   * Global search across every library on the server, grouped by what the results are. Plex leaves
+   * collections out unless asked for them.
+   */
   search: (ctx: PlexContext, server: VerifiedServer, text: string) =>
     pms(
       ctx,
       server,
       `Search for "${text}"`,
-      `/hubs/search?${query({ query: text, limit: 12 })}`,
+      `/hubs/search?${query({ query: text, limit: 12, includeCollections: 1 })}`,
       Hubs,
     ).pipe(Effect.map((r) => Library.groupSearch(hubItems(r)))),
 

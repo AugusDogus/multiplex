@@ -100,6 +100,13 @@ describe("Discover keys", () => {
     const items = [film("1", "plex://movie/xyz"), film("2", "plex://show/def")];
     expect(Watchlist.match(list[1] ?? entry("none"), items)?.ratingKey).toBe("2");
     expect(Watchlist.match(entry("abc"), items)).toBeUndefined();
+    // A collection found by the same search is never the title, even when it shares its name.
+    const collection = { ...film("9", "collection://abc"), type: "collection", title: "Wanted" };
+    const wanted = entry("abc", { title: "Wanted" });
+    expect(Watchlist.match(wanted, [collection])).toBeUndefined();
+    expect(Watchlist.match(wanted, [collection, film("3", "plex://movie/abc")])?.ratingKey).toBe(
+      "3",
+    );
     expect(Watchlist.entryOf({ ...film("1", "plex://movie/xyz"), year: 2024 }, "xyz")).toEqual({
       ratingKey: "xyz",
       guid: "plex://movie/xyz",

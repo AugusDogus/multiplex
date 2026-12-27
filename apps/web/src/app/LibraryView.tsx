@@ -562,7 +562,7 @@ function CategoryTile(props: {
 }
 
 export type OpenList =
-  | { readonly kind: "Collection"; readonly collection: Collection }
+  | { readonly kind: "Collection"; readonly collection: Pick<Collection, "ratingKey" | "title"> }
   | { readonly kind: "Playlist"; readonly playlist: Playlist };
 
 const listTitle = (list: OpenList) =>
@@ -579,12 +579,14 @@ type Deleting =
   | { readonly kind: "Deleting" }
   | { readonly kind: "Failed"; readonly message: string };
 
-function ListView(
+/** Everything in one collection or playlist. */
+export function ListView(
   props: ItemActions & {
     readonly client: WebClient;
     readonly server: VerifiedServer;
     readonly list: OpenList;
     readonly shape: GridShape;
+    readonly backLabel?: string;
     readonly onBack: () => void;
     readonly onDeleted: (playlist: Playlist) => void;
   },
@@ -619,6 +621,7 @@ function ListView(
       shape={props.shape}
       items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
+      {...(props.backLabel === undefined ? {} : { backLabel: props.backLabel })}
       onBack={props.onBack}
       onRetry={retry}
       onDelete={(playlist) =>
@@ -638,6 +641,8 @@ export function ListBody(
     readonly shape: GridShape;
     readonly items: ListItems;
     readonly deleting: Deleting;
+    /** Where the way back leads: all of the library's lists, unless the page was opened elsewhere. */
+    readonly backLabel?: string;
     readonly onBack: () => void;
     readonly onRetry: () => void;
     readonly onDelete: (playlist: Playlist) => void;
@@ -651,7 +656,8 @@ export function ListBody(
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Button type="button" variant="ghost" size="sm" onClick={props.onBack}>
-            <ArrowLeft className="size-4" />‹ All items
+            <ArrowLeft className="size-4" />
+            {props.backLabel ?? "‹ All items"}
           </Button>
           <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
           {items.kind === "Loaded" ? (

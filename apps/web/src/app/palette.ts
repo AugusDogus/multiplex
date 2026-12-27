@@ -1,5 +1,6 @@
-import type { MediaItem, SearchGroup } from "../client/library";
+import { type MediaItem, type SearchGroup, searchGroups } from "../client/library";
 import type { VerifiedServer } from "../client/discovery";
+import type { Route } from "./router";
 
 /** A command the palette can run without a search: navigation and app-level actions. */
 export type PaletteAction = {
@@ -38,22 +39,27 @@ export const Palette = {
     return wanted.every((w) => have.some((h) => h.startsWith(w)));
   },
 
-  /** Every server's groups as one list: same-named groups join, in the first server's order. */
+  /** Every server's groups as one list: groups of a kind join, whichever servers had them. */
   merge: (
     answers: readonly {
       readonly server: VerifiedServer;
       readonly groups: readonly SearchGroup[];
     }[],
-  ): readonly FoundGroup[] => {
-    const merged = new Map<string, readonly Found[]>();
-    for (const { server, groups } of answers)
-      for (const { label, items } of groups)
-        merged.set(label, [
-          ...(merged.get(label) ?? []),
-          ...items.map((item): Found => ({ server, item })),
-        ]);
-    return Array.from(merged, ([label, found]) => ({ label, found }));
-  },
+  ): readonly FoundGroup[] =>
+    searchGroups.flatMap(({ kind, label }) => {
+      const found = answers.flatMap(({ server, groups }) =>
+        groups
+          .filter((group) => group.kind === kind)
+          .flatMap((group) => group.items.map((item): Found => ({ server, item }))),
+      );
+      return found.length > 0 ? [{ label, found }] : [];
+    }),
+
+  /** The page a collection opens; every other result opens as an item's details. */
+  collectionPage: (item: MediaItem): Extract<Route, { readonly kind: "Collection" }> | undefined =>
+    item.type === "collection"
+      ? { kind: "Collection", ratingKey: item.ratingKey, title: item.title }
+      : undefined,
 
   /** Rows in display order: matching actions, then results. Row ids are stable. */
   sections: (

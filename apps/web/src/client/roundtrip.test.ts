@@ -69,6 +69,18 @@ test("section hubs, collections and their items decode from the emulator", async
   expect(await run(client.collections(server, "2"))).toEqual([]);
 });
 
+test("search finds a collection, which opens as its items", async () => {
+  const [group, ...others] = await run(client.search(server, "Sci-Fi Classics"));
+  expect(others).toEqual([]);
+  expect(group).toMatchObject({
+    label: "Collections",
+    items: [{ ratingKey: "901", title: "Sci-Fi Classics", childCount: 2 }],
+  });
+  expect(group?.items[0]?.thumb).toBeDefined();
+  const items = await run(client.collectionItems(server, group?.items[0]?.ratingKey ?? ""));
+  expect(items.map((i) => i.ratingKey)).toEqual(["101", "102"]);
+});
+
 test("playlists: list, create, add, read back and delete", async () => {
   const lists = await run(client.playlists(server));
   expect(lists).toMatchObject([{ ratingKey: "801", title: "Friday Night", playlistType: "video" }]);

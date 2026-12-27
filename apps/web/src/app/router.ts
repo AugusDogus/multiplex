@@ -12,6 +12,7 @@ import { MediaKind } from "../client/library";
  * - `/library?section=:key` the Library on one library section, by its Plex section key; `&pivot=`
  *   picks its tab, and `&sort=`, `&type=` and any filter narrow the Library tab
  * - `/hub?key=:key&title=:title` everything in one Home row
+ * - `/collection/:ratingKey?title=:title` the items in one collection
  * - `/watchlist` the whole Plex watchlist
  * - `/rooms` Watch Together rooms
  * - `/settings` or `/settings/appearance` Appearance and settings
@@ -32,6 +33,8 @@ export type Route =
     }
   /** Everything in one Home row. `key` is the list the server gave for it. */
   | { readonly kind: "Hub"; readonly key: string; readonly title: string }
+  /** The items in one collection. */
+  | { readonly kind: "Collection"; readonly ratingKey: string; readonly title: string }
   /** The whole Plex watchlist. */
   | { readonly kind: "Watchlist" }
   | { readonly kind: "Rooms" }
@@ -44,7 +47,7 @@ export type Route =
 export type Destination = "Home" | "Library" | "Rooms";
 
 const keyPattern = /^[A-Za-z0-9_-]{1,128}$/;
-const keyedPath = /^\/(item|watch|room|r)\/([^/]+)\/?$/;
+const keyedPath = /^\/(item|watch|room|r|collection)\/([^/]+)\/?$/;
 const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
 const watchlistPath = /^\/watchlist\/?$/;
 const roomsPath = /^\/rooms\/?$/;
@@ -120,11 +123,16 @@ const decodeSegment = (segment: string) => {
   }
 };
 
+const titleParam = (params: URLSearchParams, fallback: string) =>
+  params.get("title")?.slice(0, 120) || fallback;
+
 const isKey = (value: string | undefined): value is string =>
   value !== undefined && keyPattern.test(value);
 
-function keyed(prefix: string, key: string): Route | undefined {
+function keyed(prefix: string, key: string, params: URLSearchParams): Route | undefined {
   switch (prefix) {
+    case "collection":
+      return { kind: "Collection", ratingKey: key, title: titleParam(params, "Collection") };
     case "item":
       return { kind: "Item", ratingKey: key };
     case "watch":
@@ -156,7 +164,7 @@ export const Route = {
     if (hubPath.test(url.pathname)) {
       const key = url.searchParams.get("key") ?? "";
       return hubKeyPattern.test(key)
-        ? { kind: "Hub", key, title: url.searchParams.get("title")?.slice(0, 120) || "More" }
+        ? { kind: "Hub", key, title: titleParam(url.searchParams, "More") }
         : undefined;
     }
     const shelf = libraryPath.exec(url.pathname);
@@ -164,7 +172,7 @@ export const Route = {
     const match = keyedPath.exec(url.pathname);
     const prefix = match?.[1];
     const key = match?.[2] === undefined ? undefined : decodeSegment(match[2]);
-    return prefix !== undefined && isKey(key) ? keyed(prefix, key) : undefined;
+    return prefix !== undefined && isKey(key) ? keyed(prefix, key, url.searchParams) : undefined;
   },
 
   format: (route: Route): string => {
@@ -185,6 +193,8 @@ export const Route = {
         return "/watchlist";
       case "Hub":
         return `/hub?${new URLSearchParams({ key: route.key, title: route.title })}`;
+      case "Collection":
+        return `/collection/${encodeURIComponent(route.ratingKey)}?${new URLSearchParams({ title: route.title })}`;
       case "Rooms":
         return "/rooms";
       case "Settings":

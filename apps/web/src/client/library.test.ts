@@ -142,7 +142,7 @@ describe("hubs", () => {
     expect(calls.map((c) => c.url.pathname)).toEqual(["/hubs/continueWatching", "/library/onDeck"]);
   });
 
-  test("search groups results into movies, shows, episodes, music and photos", async () => {
+  test("search groups results into movies, shows, episodes, music, collections and photos", async () => {
     const calls = stub(() =>
       Response.json({
         MediaContainer: {
@@ -157,6 +157,11 @@ describe("hubs", () => {
             },
             { type: "track", Metadata: [{ ...movie("5"), type: "track" }] },
             { type: "photo", Metadata: [{ ...movie("6"), type: "photo" }] },
+            // Plex can send a collection's count as a string.
+            {
+              type: "collection",
+              Metadata: [{ ...movie("7"), type: "collection", childCount: "3" }],
+            },
             { type: "genre", Directory: [{ tag: "Drama" }] },
           ],
         },
@@ -164,13 +169,16 @@ describe("hubs", () => {
     );
     const groups = Result.getOrThrow(await run(Library.search(ctx, server, "orbit & co")));
     expect(calls[0]?.url.searchParams.get("query")).toBe("orbit & co");
+    expect(calls[0]?.url.searchParams.get("includeCollections")).toBe("1");
     expect(groups.map((g) => [g.label, g.items.map((i) => i.ratingKey)])).toEqual([
       ["Movies", ["1"]],
       ["TV Shows", ["4"]],
       ["Episodes", ["3"]],
       ["Music", ["5"]],
+      ["Collections", ["7"]],
       ["Photos", ["6"]],
     ]);
+    expect(groups.find((g) => g.kind === "collections")?.items[0]?.childCount).toBe(3);
   });
 });
 

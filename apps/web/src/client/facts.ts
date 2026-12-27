@@ -12,6 +12,7 @@ const typeLabels: Record<string, string> = {
   photo: "Photo",
   photoalbum: "Album",
   clip: "Clip",
+  collection: "Collection",
 };
 
 const codecs: Record<string, string> = { h264: "H.264", hevc: "HEVC", mpeg2video: "MPEG-2" };
