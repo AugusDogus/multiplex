@@ -1150,6 +1150,17 @@ static void expect_live_copy(const char *where) {
   }
 }
 
+/* A tap comes after the page was drawn, so what it reaches must outlast that. */
+static void expect_lasting_targets(const char *where) {
+  const uintptr_t first = (uintptr_t)&app, last = first + sizeof(app);
+  for (size_t i = 0u; i < app.touch.count; ++i) {
+    const uintptr_t at = (uintptr_t)app.touch.targets[i].list;
+    if (app.touch.targets[i].kind == MPX_TOUCH_TILE)
+      EXPECT(at >= first && at < last, "%s: a tile's list is not the app's",
+             where);
+  }
+}
+
 /* Every page with every kind of title, the longest text the state can hold,
  * and every panel on top. */
 static void test_live_pages(void) {
@@ -1212,6 +1223,7 @@ static void test_live_pages(void) {
             app.row = focus;
             render(where);
             expect_live_copy(where);
+            expect_lasting_targets(where);
             ++states;
           }
           if (screens[s] != MPX_SCREEN_DETAIL &&
