@@ -1041,6 +1041,8 @@ void mpx_ui_panel(MpxUi *ui) {
   size_t first = level->focus + 2u > fit ? level->focus + 2u - fit : 0u;
   if (first + fit > n)
     first = n > fit ? n - fit : 0u;
+  first = mpx_pointer_first(ui->app, &ui->app->pointer.panel_first, first,
+                            level->focus, fit, n);
   for (size_t i = first; i < n && i < first + fit; ++i) {
     render_row(ui, &rows[i], (MpxRect){x, y, w, row_h}, (uint32_t)i,
                i == level->focus);

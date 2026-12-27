@@ -302,6 +302,10 @@ void mpx_page_guide_render(MpxUi *ui) {
     first = guide->channel_count > rows
                 ? (uint16_t)(guide->channel_count - rows)
                 : 0u;
+  if (ready)
+    first = (uint16_t)mpx_pointer_first(app, &app->pointer.guide_first, first,
+                                        guide->focus, (size_t)rows,
+                                        guide->channel_count);
   const bool tuning = mpx_nav_busy(app, MPX_REQUEST_TUNE);
   const int16_t now_x = now > guide->window_s && guide->window_s != 0u
                             ? time_x(guide, area, slots, now)

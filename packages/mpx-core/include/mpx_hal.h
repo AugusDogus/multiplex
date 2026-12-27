@@ -108,6 +108,11 @@ typedef struct MpxInputState {
   bool touching;
   int16_t touch_x;
   int16_t touch_y;
+  /* Where a remote points, in the same pixels. On a wide screen that can be
+   * beside the page: below 0, or past its width. */
+  bool pointing;
+  int16_t pointer_x;
+  int16_t pointer_y;
 } MpxInputState;
 
 typedef struct MpxInputHal {

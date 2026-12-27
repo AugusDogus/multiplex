@@ -752,6 +752,35 @@ MpxStatus mpx_draw_clip_pop(MpxDrawList *list, uint8_t layer) {
   return st;
 }
 
+MpxStatus mpx_draw_pointer(MpxDrawList *list, int16_t x, int16_t y,
+                           int16_t size, MpxColor color, MpxColor rim,
+                           uint8_t layer) {
+  if (list == NULL || size < 12) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  /* Four lines of rim: on a CRT a thinner one would flicker. */
+  for (int inset = 0; inset <= 4; inset += 4) {
+    MpxDrawCmd cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    const int16_t d = (int16_t)(size - 2 * inset);
+    const MpxColor c = inset == 0 ? rim : color;
+    cmd.type = (uint8_t)MPX_DRAW_GRADIENT_QUAD;
+    cmd.layer = layer;
+    cmd.flags = (uint8_t)MPX_DRAW_FLAG_ANYWHERE;
+    cmd.rect = (MpxRect){(int16_t)(x - d / 2), (int16_t)((y & ~1) - d / 2), d, d};
+    cmd.color = c;
+    cmd.data.gradient_quad.color_tl = cmd.data.gradient_quad.color_tr = c;
+    cmd.data.gradient_quad.color_bl = cmd.data.gradient_quad.color_br = c;
+    cmd.data.gradient_quad.radius_px = (uint16_t)(d / 2);
+    cmd.data.gradient_quad.corner_mask = (uint8_t)MPX_CORNER_ALL;
+    MpxStatus st = push_cmd(list, &cmd);
+    if (st != MPX_OK) {
+      return st;
+    }
+  }
+  return MPX_OK;
+}
+
 MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
   if (list == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -766,6 +795,13 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
   for (size_t i = 0; i < list->cmd_count; ++i) {
     const MpxDrawCmd *c = &list->cmds[i];
     if (c->type == (uint8_t)MPX_DRAW_CLIP_POP) {
+      continue;
+    }
+
+    if ((c->flags & MPX_DRAW_FLAG_ANYWHERE) != 0u) {
+      if (c->type != (uint8_t)MPX_DRAW_GRADIENT_QUAD || c->rect.w <= 0 ||
+          c->rect.h <= 0)
+        return MPX_ERR_OUT_OF_SAFE_AREA;
       continue;
     }
 

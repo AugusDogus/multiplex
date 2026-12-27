@@ -490,6 +490,7 @@ enum { MPX_APP_TOUCH_TARGETS = 96 };
 typedef struct MpxTouchState {
   MpxTouchTarget targets[MPX_APP_TOUCH_TARGETS];
   size_t count;
+  int16_t floor; /* Where the hints begin. A tile reaching past it is cut. */
   /* The finger now on the screen. from is where its next step counts from. */
   bool down, moved, held;
   int16_t x, y, from_x, from_y;
@@ -499,6 +500,20 @@ typedef struct MpxTouchState {
   enum { MPX_TAP_NONE, MPX_TAP_SHORT, MPX_TAP_LONG } tap;
   int16_t tap_x, tap_y;
 } MpxTouchState;
+
+/* What a remote points at. It takes a deliberate move to show it, and a
+ * direction on the pad hides it again. Focus follows only while it moves. */
+typedef struct MpxPointer {
+  bool shown;
+  int16_t x, y;
+  bool on_focus;          /* What it last moved onto took focus. */
+  bool tracked;           /* from is known. */
+  int16_t from_x, from_y; /* What its next move counts from. */
+  uint64_t moved_ms, seen_ms;
+  uint32_t edge; /* The direction it rests at the edge of, and its next step. */
+  uint64_t edge_ms;
+  uint16_t panel_first, guide_first; /* Lists do not slide away under it. */
+} MpxPointer;
 
 typedef struct MpxAppConfig {
   const char *platform_name;
@@ -522,6 +537,7 @@ typedef struct MpxApp {
   uint32_t held;  /* Buttons down now. */
   bool repeating; /* This tick's direction is held, not pressed. */
   MpxTouchState touch;
+  MpxPointer pointer;
 
   /* PIN sign-in */
   char pin_code[MPX_APP_PIN_CODE_MAX];

@@ -237,7 +237,9 @@ enum {
   /* Non-interactive textures, video and scrims may reach viewport edges. */
   MPX_DRAW_FLAG_FULL_BLEED = 1u,
   /* A circle that goes on past the screen, whose edge cuts it. */
-  MPX_DRAW_FLAG_OVERHANG = 2u
+  MPX_DRAW_FLAG_OVERHANG = 2u,
+  /* The pointer goes anywhere, also beside the page of a wide screen. */
+  MPX_DRAW_FLAG_ANYWHERE = 4u
 };
 
 enum {
@@ -414,6 +416,11 @@ MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
                                         const char *text, MpxColor color,
                                         uint8_t font_size_px,
                                         MpxTextAlign align, uint8_t layer);
+
+/* A dot with a dark rim, centered on what a remote points at. */
+MpxStatus mpx_draw_pointer(MpxDrawList *list, int16_t x, int16_t y,
+                           int16_t size, MpxColor color, MpxColor rim,
+                           uint8_t layer);
 
 MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
                                           uint16_t aspect_num,

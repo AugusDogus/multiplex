@@ -697,10 +697,17 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   const MpxRequestKind busy = app->request.kind;
   MpxInputState now = input != NULL ? *input : idle;
   mpx_touch_follow(app, &now, now_ms);
-  now.buttons_pressed |=
-      mpx_touch_take(app, busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE ||
-                              busy == MPX_REQUEST_OPEN_WATCHLISTED);
+  const bool leaving = busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE ||
+                       busy == MPX_REQUEST_OPEN_WATCHLISTED;
+  const uint32_t edge = mpx_pointer_follow(app, &now, now_ms, !leaving);
+  if (!leaving)
+    now.buttons_pressed = mpx_pointer_take(app, now.buttons_pressed);
+  now.buttons_pressed |= mpx_touch_take(app, leaving);
   uint32_t pressed = with_repeat(app, &now);
+  if (edge != 0u) {
+    pressed |= edge;
+    app->repeating = true; /* It stops at the end, and never opens the menu. */
+  }
   app->held = now.buttons_held | now.buttons_pressed;
   if (pressed != 0u)
     app->message_ms = 0u;
@@ -754,6 +761,7 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
   mpx_ui_message(&ui);
   mpx_ui_menu(&ui);
   mpx_ui_panel(&ui);
+  mpx_pointer_draw(&ui);
   if (ui.status != MPX_OK)
     return ui.status;
   if (app->request.kind != MPX_REQUEST_NONE)
