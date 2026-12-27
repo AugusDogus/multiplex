@@ -174,6 +174,7 @@ typedef struct MpxConsoleAppState {
   uint64_t next_stop_retry_ms;
   /* Playback waits for the server until stall_end_ms. 0 while it plays. */
   uint64_t stall_end_ms, next_stall_retry_ms;
+  uint64_t next_ahead_ms; /* The next segment was not there yet. */
   /* A channel: how far the broadcast is ahead of now_ms, on the player's
    * clock, and the nearest to it that has been playing. */
   bool live_known;
@@ -756,6 +757,23 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
   return MPX_OK;
 }
 
+/* Gets the next segment while this one plays on. Whatever goes wrong is dealt
+ * with when the segment is due. */
+static inline MpxStatus mpx_console_fetch_ahead(MpxConsoleAppState *s,
+                                                const char *key) {
+  if (s->stall_end_ms != 0u || s->now_ms < s->next_ahead_ms) {
+    return MPX_OK;
+  }
+  mpx_console_wait_media(s, key);
+  s->wait_plays = true;
+  MpxStatus st = mpx_player_fetch_ahead(s->player);
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+  if (st != MPX_OK) {
+    s->next_ahead_ms = s->now_ms + MPX_CONSOLE_STALL_RETRY_MS;
+  }
+  return st == MPX_ERR_UNAUTHORIZED ? st : MPX_OK;
+}
+
 /* Where a channel is and can go. The server's newest moves in steps, so the
  * clock fills in between them. */
 static inline void mpx_console_update_live(MpxConsoleAppState *s) {
@@ -893,6 +911,9 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
   if (st == MPX_OK && (player->state == MPX_PLAYER_PLAYING ||
                        player->state == MPX_PLAYER_OPEN)) {
     st = mpx_console_step_media(s, key, step_ms);
+    if (st == MPX_OK) {
+      st = mpx_console_fetch_ahead(s, key);
+    }
   } else {
     s->stall_end_ms = 0u;
   }
@@ -1270,7 +1291,8 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
   } else {
     mpx_console_idle_tick(s, &input, now_ms);
   }
-  if (s->wait == MPX_CONSOLE_WAIT_MEDIA && s->playing_key[0] != '\0' &&
+  if (s->wait == MPX_CONSOLE_WAIT_MEDIA && !s->wait_plays &&
+      s->playing_key[0] != '\0' &&
       s->app.screen == MPX_SCREEN_PLAYER &&
       now_ms - s->wait_since_ms >= MPX_CONSOLE_LATE_MS) {
     s->app.player_late = true;

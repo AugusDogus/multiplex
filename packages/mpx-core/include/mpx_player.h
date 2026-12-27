@@ -69,6 +69,9 @@ typedef struct MpxMediaPlayer {
   uint64_t live_oldest_ms, live_newest_ms;
   int32_t rate_milli;
   uint32_t fraction;
+  /* Set by a decoder that queues compressed data: how long before the end of
+   * what is there mpx_player_fetch_ahead gets more. 0 for the others. */
+  uint32_t ahead_ms;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool restarting; /* The last new start did not get as far as a picture. */
   bool has_net_buf, full_window;
@@ -80,6 +83,11 @@ MpxStatus mpx_player_init(MpxMediaPlayer *player, MpxNetHal net,
                           const MpxAudioHal *audio_opt, uint8_t *work_buf,
                           size_t work_cap, MpxMediaHal *out_media);
 MpxStatus mpx_player_step(MpxMediaPlayer *player, uint32_t delta_ms);
+/* Gets the next segment while this one plays on, so that playback does not wait
+ * for the network at every segment. Does nothing when there is enough, or
+ * nothing left. A failure leaves playback as it was: mpx_player_step asks again
+ * when the segment is due. */
+MpxStatus mpx_player_fetch_ahead(MpxMediaPlayer *player);
 /* Retries all queued stops except a reused active session. MPX_OK means
  * the queue is empty. A full queue retains the oldest failed stops. */
 MpxStatus mpx_player_retry_stop(MpxMediaPlayer *player);
