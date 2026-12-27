@@ -5,7 +5,10 @@
 ## Running it
 
 - **A console** needs an RGH or JTAG modification, whose loader, XeLL, starts `multiplex.elf32` from a USB drive or over TFTP. Not tried yet.
-- **[Xenon](https://github.com/xenon-emu/xenon)** (commit `0284bbe`) emulates the bare hardware, and with `ElfLoader = true` and `UARTSystem = "print"` it starts this program without any file from a console. The program loads, runs, and prints `Xenos GPU ID=5841` and `Detected Corona motherboard!` on the serial port. Then it waits inside libxenon's `xenos_init()`, so there is no picture. Xenon's `RootBus.cpp` first needs a check for a missing flash device, or it crashes on the first PCI read, and its own start-up often stalls before the program loads.
+- **[Xenon](https://github.com/xenon-emu/xenon)** (commit `0284bbe`) emulates the bare hardware, and with `ElfLoader = true` and `UARTSystem = "print"` it starts this program without any file from a console. The program loads, prints `Xenos GPU ID=5841` and `Detected Corona motherboard!` on the serial port, and stops there, before there is a picture. That is the emulator's fault: a 20-line libxenon program that only calls `xenos_init()` stops at the same place. Both wait in `udelay()` for the processor's clock register, which stands still. Microsoft's boot code starts that clock through the system-on-chip register `0x611A0`, and Xenon's ELF loader runs the program without that code or the write.
+
+  With `timeBaseActive` set at the end of `XenonCPU::LoadElf()` in a private copy, this program gets through the video set-up (`Video Mode: HDMI 720p`, a 1280x720 framebuffer) and USB, and then waits at `Reinit PHY...` for the emulated network chip. Two more changes were needed to get that far: `RootBus.cpp` crashes on the first PCI read without a flash device, and `Base::SystemPause()` waits for a key when a console file is missing. No picture was seen.
+
 - **Xenia** cannot start it. It stands in for Microsoft's kernel and runs XEX programs written for that, while a libxenon program talks to the hardware itself.
 
 ## Status
