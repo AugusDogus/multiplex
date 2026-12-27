@@ -13,7 +13,8 @@ if [ ! -s "$PKG_PATH" ]; then
   exit 1
 fi
 
-curl --fail-with-body -k -u "${XBOX_USER}:${XBOX_PASS}" \
+# The portal only takes uploads from outside a browser if the name says "auto-".
+curl --fail-with-body -k -u "auto-${XBOX_USER}:${XBOX_PASS}" \
   -F "package=@${PKG_PATH}" \
   "https://${XBOX_IP}:11443/api/app/packagemanager/package?package=$(basename "$PKG_PATH")"
 echo ""

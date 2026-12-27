@@ -3,6 +3,11 @@
 #include "xbox_one_hal.h"
 
 #include "../console_app.h"
+#ifdef MPX_ENABLE_CODECS
+#include "../shared/mpx_console_codec.h"
+#include "../smoke/console_log.h"
+static MpxConsoleCodec g_codec;
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,6 +150,21 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg = {plat, dev, g_x1.tier, g_x1.app_mem_budget_bytes, MPX_PAD_XBOX};
 
   MpxConsoleAppState *s = &mpx_console_state;
+#ifdef MPX_ENABLE_CODECS
+  st = mpx_console_codec_init(&g_codec);
+  if (st == MPX_OK) {
+    st = mpx_console_codec_attach(&g_codec, &g_x1.media_ctx, &g_x1.fb_renderer);
+  }
+  if (st != MPX_OK) {
+    printf("MPX_CODEC init=%d\n", (int)st);
+    (void)mpx_xbox_one_hal_shutdown(&g_x1);
+    return 1;
+  }
+  s->hooks = (MpxConsoleHooks){.ctx = &g_codec,
+                               .decoder_status = mpx_console_codec_status,
+                               .reset_decoder = mpx_console_codec_reset};
+  mpx_console_log_init(&g_hal, s, &g_codec.media, mpx_console_now_us);
+#endif
   st = mpx_console_app_start(s, &g_hal, &g_x1.media_ctx, &g_x1.net_ctx, &cfg,
                              args.server_url);
   if (st != MPX_OK) {
@@ -167,6 +187,13 @@ int main(int argc, char **argv) {
       memset(&input, 0, sizeof(input));
     }
     mpx_console_app_frame(s, &g_hal, &cfg, input, mpx_console_now_us());
+#ifdef MPX_ENABLE_CODECS
+    if (mpx_console_log(g_x1.sound_heard)) {
+      printf("MPX_X1 sound device=%d lag_ms=%d gaps=%u\n",
+             (int)g_x1.audio_open, (int)(g_x1.sound_lag_q4 / 16),
+             (unsigned)g_x1.sound_gaps);
+    }
+#endif
     ++frame;
   }
   if (args.dump_path != NULL) {
@@ -186,6 +213,9 @@ int main(int argc, char **argv) {
   }
   mpx_console_app_finish(s, &g_hal);
   (void)mpx_xbox_one_hal_shutdown(&g_x1);
+#ifdef MPX_ENABLE_CODECS
+  mpx_console_codec_free(&g_codec);
+#endif
   /* TLS outlives the HAL sockets, including the transcode stop on close. */
   mpx_console_app_release(s);
   fflush(stdout);

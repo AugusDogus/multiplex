@@ -4,6 +4,8 @@
 param(
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Out,
+  # An installed app is only replaced by one with another version.
+  [version] $Version = '1.0.0.0',
   # Trusts the certificate on this PC, so that the package installs here too.
   [switch] $Trust
 )
@@ -19,6 +21,9 @@ $tools = "$($bin.FullName)\x64"
 $stage = Join-Path ([IO.Path]::GetTempPath()) "multiplex-$([guid]::NewGuid())"
 Copy-Item "$PSScriptRoot\package" $stage -Recurse
 Copy-Item $Exe "$stage\multiplex.exe"
+$manifest = [xml](Get-Content "$stage\AppxManifest.xml" -Raw)
+$manifest.Package.Identity.Version = "$Version"
+$manifest.Save("$stage\AppxManifest.xml")
 $cert = $null
 try {
   & "$tools\makeappx.exe" pack /o /d $stage /p $Out
