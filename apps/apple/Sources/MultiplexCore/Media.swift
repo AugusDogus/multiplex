@@ -2302,14 +2302,15 @@ public enum LibraryClient {
         return hubs.filter { !$0.items.isEmpty }
     }
 
-    /// Global search across all library hubs (`/hubs/search?query=...`).
+    /// Global search across all library hubs (`/hubs/search?query=...`). Plex leaves collections out
+    /// unless asked for them.
     public static func search(_ ctx: PlexContext, _ server: VerifiedServer, query: String) async throws(PlexError) -> [SearchHub] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let hubs = try await get(
             ctx, server, "Search \(server.name)",
             path: "/hubs/search",
-            query: [("query", trimmed)],
+            query: [("query", trimmed), ("includeCollections", "1")],
             as: HubMetadata.self
         ).MediaContainer.Hub ?? []
         return hubs.filter { !$0.items.isEmpty }

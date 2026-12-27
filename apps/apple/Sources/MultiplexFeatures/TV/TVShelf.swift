@@ -230,6 +230,7 @@ struct TVItemTile: View {
         case "episode": [item.episodeCode, item.title].compactMap { $0 }.joined(separator: " · ")
         case "season": item.title
         case "album", "track": item.parentTitle ?? item.grandparentTitle ?? ""
+        case "collection": item.childCount.map(MediaFormat.itemCount) ?? ""
         default: item.year.map(String.init) ?? ""
         }
         let server = source.flatMap { app.servers.count > 1 ? $0.name : nil }

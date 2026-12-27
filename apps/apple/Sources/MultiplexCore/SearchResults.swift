@@ -11,12 +11,14 @@ public struct SearchResult: Sendable, Equatable, Identifiable {
         self.server = server
     }
 
-    /// `Orbital · S1 · E1 · Episode`: what the hit belongs to, when it is from, and its type.
+    /// `Orbital · S1 · E1 · Episode`, `2 items · Collection`: what the hit belongs to or how much it
+    /// holds, when it is from, and its type.
     public var detail: String {
         let parent: String? = switch item.type {
         case "episode": item.grandparentTitle
         case "season", "album": item.parentTitle
         case "track": item.grandparentTitle ?? item.parentTitle
+        case "collection": item.childCount.map(MediaFormat.itemCount)
         default: nil
         }
         return [parent, item.episodeCode, item.year.map(String.init), item.typeLabel]
@@ -32,6 +34,7 @@ public struct SearchResults: Sendable, Equatable {
         case movies
         case tv
         case music
+        case collections
         case photos
         case liveTV
 
@@ -40,6 +43,7 @@ public struct SearchResults: Sendable, Equatable {
             case .movies: "Movies"
             case .tv: "TV Shows & Episodes"
             case .music: "Music"
+            case .collections: "Collections"
             case .photos: "Photos"
             case .liveTV: "Live TV"
             }
@@ -50,6 +54,7 @@ public struct SearchResults: Sendable, Equatable {
             case "movie", "clip": self = .movies
             case "show", "season", "episode": self = .tv
             case "artist", "album", "track": self = .music
+            case "collection": self = .collections
             case "photo", "photoalbum": self = .photos
             case "channel": self = .liveTV
             default: return nil
