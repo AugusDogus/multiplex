@@ -1,4 +1,4 @@
-# PlayStation 2 (EE + GS Direct DMA/GIF + Hardware IPU + ps2ip/Mbed TLS)
+# PlayStation 2 (EE + GS through gsKit + ps2ip + Mbed TLS + FFmpeg)
 PS2SDK ?= /usr/local/ps2dev/ps2sdk
 GSKIT ?= /usr/local/ps2dev/gsKit
 EE_CC ?= mips64r5900el-ps2-elf-gcc
@@ -44,14 +44,32 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(MPX_APP_SRCS)
 
-# Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
-# MBEDTLS_CFLAGS / MBEDTLS_LIBS at a target build of Mbed TLS (3.6 or 4.x).
-MBEDTLS_CFLAGS ?=
-MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
+# Mbed TLS and FFmpeg for this target, as the Containerfile builds them.
+PS2_LIBS ?= /opt/ps2-libs
+# https:// and wss://. Signing in to plex.tv needs it.
+ENABLE_TLS ?= 1
+MBEDTLS_CFLAGS ?= -isystem $(PS2_LIBS)/include '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_ps2_config.h"'
+MBEDTLS_LIBS ?= -L$(PS2_LIBS)/lib -lmbedtls -lmbedx509 -lmbedcrypto
 ifeq ($(ENABLE_TLS),1)
 CFLAGS += -DMPX_ENABLE_TLS $(MBEDTLS_CFLAGS)
-SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
-LIBS += $(MBEDTLS_LIBS)
+SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c $(CURDIR)/../shared/mpx_console_tls.c
+LIBS := $(MBEDTLS_LIBS) $(LIBS)
+endif
+
+# H.264, MPEG-2 and AAC. Without it a title plays as an empty screen.
+ENABLE_CODECS ?= 1
+ifeq ($(ENABLE_CODECS),1)
+CFLAGS += -DMPX_ENABLE_CODECS -DMPX_CODEC_MAX_W=320 -DMPX_CODEC_MAX_H=240 \
+	-DMPX_CODEC_KBPS=500 -DMPX_CODEC_FAST=1 -DMPX_CODEC_FIFO_UNITS=1024 \
+	'-DMPX_CODEC_VIDEO_FIFO_BYTES=(1536 * 1024)' \
+	'-DMPX_CODEC_AUDIO_FIFO_BYTES=(384 * 1024)' -isystem $(PS2_LIBS)/include
+SRCS += $(CURDIR)/../shared/mpx_console_codec.c $(CURDIR)/ps2_atomic.c
+LIBS := -L$(PS2_LIBS)/lib -lavcodec -lavutil $(LIBS)
+endif
+
+# Unattended emulator runs: log what is decoded once a second.
+ifeq ($(MPX_LOG_MEDIA),1)
+CFLAGS += -DMPX_LOG_MEDIA
 endif
 
 # Always built: a change of endpoints, options or headers has no newer source.
@@ -67,9 +85,9 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS) $(CURDIR)/ps2_hal.h
 	@mkdir -p $(BUILD_DIR)
 	$(EE_CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
-PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS ENABLE_CODECS MPX_LOG_MEDIA
 podman-build:
-	podman build -f $(CURDIR)/Containerfile -t multiplex-ps2dev $(ROOT_DIR)
+	podman build -f $(CURDIR)/Containerfile -t multiplex-ps2dev $(CURDIR)
 	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps2dev make -C apps/consoles/ps2 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:

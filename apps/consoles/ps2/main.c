@@ -5,11 +5,43 @@
 /* The largest picture a 480i page asks for. */
 #define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
+#ifdef MPX_ENABLE_CODECS
+#include "../shared/mpx_console_codec.h"
+static MpxConsoleCodec g_codec;
+#endif
 
 #include <stdio.h>
 
 static MpxPs2Context g_ps2;
 static MpxPlatformHal g_hal;
+
+#if defined(MPX_ENABLE_CODECS) && defined(MPX_LOG_MEDIA)
+static MpxStatus step_and_log(void *ctx, uint32_t step_ms) {
+  static uint32_t since_ms;
+  MpxStatus st = mpx_player_step(&g_ps2.media_ctx, step_ms);
+  since_ms += step_ms;
+  if (since_ms >= 1000u) {
+    since_ms = 0u;
+    mpx_console_codec_log(ctx);
+    printf("MPX_AUDIO played=%u dropped=%llu\n",
+           atomic_load(&g_ps2.audio_ctx.read_pos),
+           (unsigned long long)g_ps2.audio_ctx.frames_dropped);
+  }
+  return st;
+}
+#endif
+
+#ifdef MPX_ENABLE_CODECS
+/* The software decoder keeps up with a small picture only. The player asks for
+ * a transcode decision with this very URL, so both agree. */
+static MpxStatus (*g_open_stream)(void *, MpxMediaKind, const char *, uint64_t);
+static MpxStatus open_small_stream(void *ctx, MpxMediaKind kind,
+                                   const char *url, uint64_t start) {
+  char capped[MPX_HLS_URI_MAX];
+  MpxStatus st = mpx_dc_media_cap_url(url, capped, sizeof(capped));
+  return st == MPX_OK ? g_open_stream(ctx, kind, capped, start) : st;
+}
+#endif
 
 int main(void) {
   MpxStatus st = mpx_ps2_hal_init(&g_ps2, &g_hal);
@@ -19,10 +51,36 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_ps2.network_ready);
   MpxAppConfig cfg = {"ps2", "ps2-ee-gs", MPX_TIER_4,
-                      MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
+                      MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START};
+#ifdef _EE
+  mpx_console_state.hooks.now_us = mpx_ps2_now_us;
+#endif
+#ifdef MPX_ENABLE_CODECS
+  st = mpx_console_codec_init(&g_codec);
+  if (st == MPX_OK) {
+    st = mpx_console_codec_attach(&g_codec, &g_ps2.media_ctx,
+                                  &g_ps2.fb_renderer);
+  }
+  if (st != MPX_OK) {
+    printf("MPX_CODEC init=%d\n", (int)st);
+    (void)mpx_ps2_hal_shutdown(&g_ps2);
+    return 1;
+  }
+  g_open_stream = g_hal.media.open_stream;
+  g_hal.media.open_stream = open_small_stream;
+  mpx_console_state.hooks.ctx = &g_codec;
+#ifdef MPX_LOG_MEDIA
+  mpx_console_state.hooks.step_media = step_and_log;
+#endif
+  mpx_console_state.hooks.decoder_status = mpx_console_codec_status;
+  mpx_console_state.hooks.reset_decoder = mpx_console_codec_reset;
+#endif
   int rc =
       mpx_console_app_run(&g_hal, &g_ps2.media_ctx, &g_ps2.net_ctx, &cfg, NULL);
   (void)mpx_ps2_hal_shutdown(&g_ps2);
+#ifdef MPX_ENABLE_CODECS
+  mpx_console_codec_free(&g_codec);
+#endif
   /* TLS outlives the HAL sockets, including the transcode stop on close. */
   mpx_console_app_release(&mpx_console_state);
   return rc;

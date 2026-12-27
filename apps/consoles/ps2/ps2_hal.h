@@ -15,11 +15,12 @@ extern "C" {
 /* ============================================================================
  * PlayStation 2 EE + Graphics Synthesizer (GS) Direct DMA/GIF Quad HAL
  *  - Zero-malloc static GIF A+D packet ring (16-byte DMA aligned)
- *  - Hardware IPU (Image Processing Unit) MPEG-2 macroblock CSC hook
- *  - ps2ip (lwIP) + Mbed TLS 3.6.7 networking & DualShock 2 pad HAL
+ *  - ps2ip (lwIP) + Mbed TLS 3.6.3 networking & DualShock 2 pad HAL
  *  - Software DrawList raster into a static 128-byte aligned GS PSMCT32
  *    framebuffer, scanned out through gsKit as one full-screen texture
- *  - audsrv 48 kHz stereo PCM drained from the shared PCM ring each frame
+ *  - H.264 decoded by FFmpeg on the EE (../shared/mpx_console_codec.h) and
+ *    scaled by the GS. The IPU hook is not used yet.
+ *  - audsrv 48 kHz stereo PCM, fed from the shared PCM ring by its own thread
  * ============================================================================ */
 
 enum {
@@ -85,6 +86,10 @@ typedef struct MpxPs2Context {
 MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal);
 MpxStatus mpx_ps2_hal_attach_ipu(MpxPs2Context *ctx, MpxPs2IpuHook hook);
 MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx);
+#if defined(_EE)
+/* Microseconds since boot, for MpxConsoleHooks.now_us. */
+uint64_t mpx_ps2_now_us(void *ctx);
+#endif
 
 #ifdef __cplusplus
 }
