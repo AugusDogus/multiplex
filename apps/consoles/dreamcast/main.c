@@ -5,6 +5,10 @@
 /* The largest picture a 480i page asks for. */
 #define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
+#include "../smoke/console_log.h"
+#ifdef MPX_GALLERY
+#include "../smoke/gallery.h"
+#endif
 
 #include <arch/arch.h>
 #include <arch/timer.h>
@@ -21,7 +25,7 @@ KOS_INIT_FLAGS(INIT_DEFAULT | INIT_NET);
 static MpxDreamcastContext g_dc;
 static MpxPlatformHal g_hal;
 
-enum { DC_STATS_MS = 1000, DC_STACK_PAINT = 0x5a5aa5a5 };
+enum { DC_STACK_PAINT = 0x5a5aa5a5 };
 
 /* KallistiOS gives main 64 KiB of stack, with the heap growing towards it. The
  * interface also draws and decodes while Mbed TLS waits for a server, and all
@@ -34,24 +38,6 @@ static unsigned stack_used(void) {
     ++p;
   return (unsigned)((uintptr_t)(&g_stack[sizeof(g_stack) / sizeof(*p)]) -
                     (uintptr_t)p);
-}
-
-static void log_media(void) {
-  const MpxDcMediaStats *s = &g_dc.media->stats;
-  printf("MPX_DC_MEDIA pos=%lu decoded=%lu shown=%lu uploads=%lu size=%ux%u "
-         "video_us=%lu video_errors=%lu dropped=%lu pcm=%lu pcm_nonzero=%lu "
-         "aica_nonzero=%lu audio_errors=%lu underruns=%lu status=%d\n",
-         (unsigned long)g_dc.media_ctx.position_ms,
-         (unsigned long)s->video_decoded, (unsigned long)s->video_shown,
-         (unsigned long)g_dc.video_uploads,
-         g_dc.quads.textures[MPX_DC_TEX_VIDEO].width,
-         g_dc.quads.textures[MPX_DC_TEX_VIDEO].height,
-         (unsigned long)s->video_us, (unsigned long)s->video_errors,
-         (unsigned long)(g_dc.media->video_fifo.dropped_units +
-                         g_dc.media->audio_fifo.dropped_units),
-         (unsigned long)s->pcm_frames, (unsigned long)s->pcm_nonzero,
-         (unsigned long)g_dc.aica_nonzero, (unsigned long)s->audio_errors,
-         (unsigned long)s->pcm_underruns, (int)g_dc.media->status);
 }
 
 /* Heap growth is never returned to the system, so arena is its peak. */
@@ -97,9 +83,14 @@ static int run(void) {
          g_dc.progressive_480p ? "480p" : "480i", (int)g_dc.audio_ready,
          (int)mpx_dreamcast_hal_open_video_decoder(&g_dc));
   log_memory();
+  mpx_console_log_init(&g_hal, &mpx_console_state, g_dc.media,
+                       timer_us_gettime64);
 
   const MpxAppConfig cfg = {"dreamcast", "dreamcast-pvr2", MPX_TIER_4,
                             MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
+#ifdef MPX_GALLERY
+  mpx_gallery(&g_hal, &cfg);
+#endif
   MpxConsoleAppState *app = &mpx_console_state;
   app->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
                                  .now_us = now_us};
@@ -108,8 +99,7 @@ static int run(void) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);
     return 1;
   }
-  int shown = -1;
-  uint64_t next_stats_ms = 0u;
+  uint32_t dropped = 0u;
 #ifdef MPX_CONSOLE_APP_MAX_FRAMES
   while (g_dc.frames_presented < (uint32_t)(MPX_CONSOLE_APP_MAX_FRAMES)) {
 #else
@@ -120,17 +110,11 @@ static int run(void) {
       memset(&input, 0, sizeof(input));
     }
     mpx_console_app_frame(app, &g_hal, &cfg, input, timer_us_gettime64());
-    if (g_dc.media_ctx.state != MPX_PLAYER_IDLE &&
-        app->now_ms >= next_stats_ms) {
-      next_stats_ms = app->now_ms + DC_STATS_MS;
-      log_media();
-    }
-    if ((int)app->app.screen != shown) {
-      shown = (int)app->app.screen;
-      printf("MPX_SCREEN id=%d link=%d quads=%lu dropped=%lu\n", shown,
-             (int)app->link, (unsigned long)g_dc.quads.quad_count,
-             (unsigned long)g_dc.quads.quads_dropped);
+    if (mpx_console_log(g_dc.aica_nonzero))
       log_memory();
+    if (g_dc.quads.quads_dropped != dropped) {
+      dropped = g_dc.quads.quads_dropped;
+      printf("MPX_DC_QUADS dropped=%lu\n", (unsigned long)dropped);
     }
   }
 #ifdef MPX_CONSOLE_APP_MAX_FRAMES

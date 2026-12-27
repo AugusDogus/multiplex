@@ -52,13 +52,19 @@ $(BUILD_DIR)/dreamcast_tls.o $(BUILD_DIR)/mpx_tls_mbedtls.o: CFLAGS += $(TLS_CFL
 $(BUILD_DIR)/dreamcast_hal.o: CFLAGS += -DMPX_DC_TLS
 endif
 
+# The reference scenes instead of the app: see ../smoke/gallery.h.
+ifeq ($(GALLERY),1)
+SRCS += $(ROOT_DIR)/apps/consoles/host-sim/scenes.c
+$(BUILD_DIR)/main.o: CFLAGS += -DMPX_GALLERY
+endif
+
 # Keep the serial log on without dc-load (Flycast tests).
 ifeq ($(MPX_DC_LOG),1)
 $(BUILD_DIR)/main.o: CFLAGS += -DMPX_DC_LOG
 endif
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(SRCS)))
-vpath %.c $(CURDIR) $(CORE_DIR)/src
+vpath %.c $(CURDIR) $(CORE_DIR)/src $(ROOT_DIR)/apps/consoles/host-sim
 
 .PHONY: all clean image podman-build podman-cdi cdi smoke
 

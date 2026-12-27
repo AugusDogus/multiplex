@@ -51,10 +51,15 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_player.c \
 	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(MPX_APP_SRCS)
+# The reference scenes instead of the app: see ../smoke/gallery.h.
+ifeq ($(GALLERY),1)
+SRCS += $(ROOT_DIR)/apps/consoles/host-sim/scenes.c
+CFLAGS += -DMPX_GALLERY
+endif
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(SRCS)))
-vpath %.c $(CURDIR) $(GX_DIR) $(DECODER_DIR) $(CORE_DIR)/src
+vpath %.c $(CURDIR) $(GX_DIR) $(ROOT_DIR)/apps/consoles/host-sim $(DECODER_DIR) $(CORE_DIR)/src
 
-.PHONY: all clean podman-build FORCE
+.PHONY: all clean podman-build smoke FORCE
 
 all: $(BUILD_DIR)/$(DOL)
 
@@ -84,6 +89,11 @@ $(BUILD_DIR)/$(DOL): $(BUILD_DIR)/multiplex.elf
 podman-build:
 	podman build -f $(GX_DIR)/Containerfile -t $(DEVKITPPC_IMAGE) $(GX_DIR)
 	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -j4 -C apps/consoles/$(CONSOLE) $(foreach var,$(GX_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
+
+# In Dolphin, on a private display in a container and without sound.
+smoke:
+	podman build -f $(GX_DIR)/dolphin.Containerfile -t multiplex-dolphin $(GX_DIR)
+	sh $(GX_DIR)/smoke-dolphin.sh $(CONSOLE)
 
 clean:
 	rm -rf $(BUILD_DIR)

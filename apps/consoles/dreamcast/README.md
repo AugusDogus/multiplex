@@ -27,27 +27,27 @@ bun run test:c                                 # host contract, no toolchain
 
 The first `podman-build` downloads about 470 MB and compiles Mbed TLS 3.6.3, FFmpeg 7.1.1, mkdcdisc and Flycast. All inputs are pinned in `PINS.env`. Pass endpoints as on the other consoles, for example `PLEX_SERVER_URL=http://192.168.1.10:32400`. Load the ELF with `dc-load`, or use the self-booting CDI.
 
-`smoke` runs Flycast on private Xvfb displays inside the container, never on the host display, against `@multiplex/emulate` served over HTTPS and WSS with a throwaway CA. It checks:
+`smoke` runs Flycast on private Xvfb displays inside the container, never on the host display, against `@multiplex/emulate` served over HTTPS and WSS with a throwaway CA. The steps are the ones every console takes (`../smoke/smoke.sh`). It checks:
 
-1. ELF with an empty VMU: PIN sign-in, server discovery, catalog, JPEG artwork, playback, and a Watch Together room over WSS. Playback must show the test pattern's colors at known pixels, keep moving, and hand audible samples to the AICA.
+1. ELF with an empty VMU: PIN sign-in, server discovery, Home with JPEG artwork, a title, a Watch Together room over WSS, and a channel with a skip back and a return to live. Playback must show the test pattern's colors at known pixels, keep moving, and hand audible samples to the AICA.
 2. CDI with the same VMU: Home without a PIN. Revoking the token must delete the VMU file and ask for a new PIN.
 3. ELF without the test CA: the same server must be refused.
 
-Screenshots and logs go to `build/smoke/`. `MPX_DC_CABLE=0` tests VGA.
+Screenshots and logs go to `build/smoke/`. `MPX_DC_CABLE=0` tests VGA. `scripts/smoke-flycast-headless.sh gallery` draws host-sim's reference scenes on the PVR, to compare with `host-sim/out/tier4-*.png`.
 
 ## Controls
 
-| Dreamcast           | Action                      |
-| ------------------- | --------------------------- |
-| D-pad, analog stick | Navigate                    |
-| A / B               | Accept / Back               |
-| Start or X          | Play / Pause                |
-| Y                   | Menu (Watch Together)       |
-| L / R triggers      | Seek 10 s in Watch Together |
+| Dreamcast           | Action                                                           |
+| ------------------- | ---------------------------------------------------------------- |
+| D-pad, analog stick | Navigate                                                         |
+| A / B               | Accept / Back                                                    |
+| Start or X          | Play / Pause                                                     |
+| Y                   | Options, or the player's settings                                |
+| L / R triggers      | Change tabs. In the player a press skips, and holding it scrubs. |
 
 ## Video and audio
 
-- The server is asked for at most `320x240` at 500 kbps. Larger pictures are refused rather than overrunning memory.
+- The server is asked for at most `256x160` at 300 kbps, about what the SH-4 decodes in time. Larger pictures are refused rather than overrunning memory.
 - H.264, MPEG-2 and AAC are decoded in software. Compressed segments wait in a 1 MiB queue and are decoded just ahead of the playback position, so no segment is ever expanded into raw frames.
 - Pictures are uploaded as PVR `YUV422` textures, double buffered, and fitted at their own aspect ratio.
 - When decoding falls behind, it drops deblocking and unreferenced pictures first, then skips to the next keyframe. Audio keeps time.
@@ -55,21 +55,21 @@ Screenshots and logs go to `build/smoke/`. `MPX_DC_CABLE=0` tests VGA.
 
 ## Memory
 
-Measured in Flycast with 320x240 H.264 (4 reference frames, B-frames) and MPEG-2 with 5.1 audio:
+Measured in Flycast during the smoke test, with artwork, playback and a room over HTTPS:
 
-| Main RAM (16 MiB)                            | Bytes     |
-| -------------------------------------------- | --------- |
-| Program image: code, data and static buffers | 6,130,916 |
-| Heap peak: decoders, TLS and KallistiOS      | 3,560,280 |
-| Main stack peak, of 65,536 reserved          | 42,344    |
-| Free at the worst point                      | 6,955,012 |
+| Main RAM (16 MiB)                                   | Bytes     |
+| --------------------------------------------------- | --------- |
+| Program image: code, fonts, data and static buffers | 9,739,524 |
+| Heap peak: decoders, TLS and KallistiOS             | 3,027,704 |
+| App stack peak, of 163,840 in the image             | 54,948    |
+| Free at the worst point                             | 3,878,916 |
 
-| VRAM (8 MiB)                                      | Bytes     |
-| ------------------------------------------------- | --------- |
-| Free after two 256 KiB video buffers and UI sheet | 4,554,888 |
-| Free with every poster loaded                     | 3,636,968 |
+| VRAM (8 MiB)                                       | Bytes     |
+| -------------------------------------------------- | --------- |
+| Free after the video buffers, UI sheet and letters | 4,292,712 |
+| Free at the worst point                            | 3,964,936 |
 
-These were taken before the Chinese, Japanese and Korean letters were added. The letters add 2,939,996 bytes to the program image and one 128 KiB texture to VRAM. A later run in Flycast, playing the 160x90 test video, had a 9,548,676 byte image, 4,014,084 bytes of RAM free and 3,899,272 bytes of VRAM free.
+Film-like 256x144 video takes about 140 KB more heap than the test clip.
 
 ## Security
 
@@ -81,8 +81,8 @@ These were taken before the Chinese, Japanese and Korean letters were added. The
 ## Known limits
 
 - **Real hardware**: speed, video output, sound, the VMU, burned discs and the Broadband Adapter are all unproven on a console.
-- **Decode speed**: by Flycast's cycle counts a noisy 320x240 H.264 frame takes about 31 ms, so 24 fps video shows roughly half its frames. MPEG-2 takes about 11 ms. Flycast does not model cache misses, so a console will be slower.
-- **Pauses**: the shared player downloads each HLS segment when the last one ends, and the picture and sound stop until it arrives. Each request also needs a new TLS handshake, about 0.45 s in Flycast, so artwork fills in slowly and blocks input while it does.
+- **Decode speed**: in Flycast, film-like 24 fps video at 256x144 and 300 kbps takes 24 ms a picture. 21 of 24 pictures a second are shown, with the dips while a segment downloads, and the sound never stops. At 320x180 and 500 kbps it was 7. Flycast does not model cache misses, so a console will be slower.
+
 - **Without a memory card** the sign-in lasts until power off.
 
 ## KallistiOS fixes
