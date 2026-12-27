@@ -21,16 +21,20 @@ enum { BIG_ENDIAN_CPU = 1 };
 enum { BIG_ENDIAN_CPU = 0 };
 #endif
 
-/* Where the channels lie in a pixel, and its alpha byte, which never varies. */
+/* Where the channels lie in a pixel, and the alpha byte they all get. A picture
+ * to lay over a video blends alpha like a color, always from 255, and so keeps
+ * how much of itself covers the video. */
 typedef struct FbWords {
   uint8_t r, g, b, a;
-  uint32_t opaque, colors;
+  uint32_t opaque; /* What every pixel gets on top of, */
+  uint32_t colors; /* these bits of what is drawn. */
+  uint32_t whole;  /* 255 in the alpha byte. */
 } FbWords;
 
 static FbWords words_of(const MpxFbTarget *t) {
-  FbWords f = {16u, 8u, 0u, 24u, UINT32_C(0xFF000000), 0u};
+  FbWords f = {16u, 8u, 0u, 24u, UINT32_C(0xFF000000), 0u, 0u};
   if (t->format == MPX_FB_PIX_RGBA8888) {
-    f = (FbWords){24u, 16u, 8u, 0u, UINT32_C(0xFF), 0u};
+    f = (FbWords){24u, 16u, 8u, 0u, UINT32_C(0xFF), 0u, 0u};
   } else if (t->format != MPX_FB_PIX_ARGB8888) {
     f.r = 0u;
     f.b = 16u;
@@ -38,7 +42,12 @@ static FbWords words_of(const MpxFbTarget *t) {
       f.opaque = UINT32_C(0x80000000);
     }
   }
-  f.colors = ~(UINT32_C(0xFF) << f.a);
+  f.whole = UINT32_C(0xFF) << f.a;
+  f.colors = ~f.whole;
+  if (t->format == MPX_FB_PIX_ABGR8888_OVER_VIDEO) {
+    f.opaque = 0u;
+    f.colors = UINT32_MAX;
+  }
   return f;
 }
 
@@ -48,7 +57,7 @@ static inline uint32_t word(FbWords f, uint32_t r, uint32_t g, uint32_t b,
 }
 
 static inline uint32_t color_word(FbWords f, MpxColor c) {
-  return word(f, c >> 24, c >> 16 & 0xFFu, c >> 8 & 0xFFu, 0u);
+  return word(f, c >> 24, c >> 16 & 0xFFu, c >> 8 & 0xFFu, 255u);
 }
 
 static inline uint8_t clamp_u8(int32_t v) {
@@ -94,7 +103,7 @@ static void fill(uint32_t *out, int32_t n, uint32_t value) {
   }
 }
 
-/* One color, equally opaque everywhere. Ignores color's own alpha byte. */
+/* One color, equally opaque everywhere. Its alpha byte is 255. */
 static void blend_flat(uint32_t *out, int32_t n, uint32_t color, uint32_t a,
                        FbWords f) {
   if (a == 0u) {
@@ -171,9 +180,10 @@ static void blend_even(uint32_t *out, int32_t n, const uint32_t *src,
   }
 #ifdef MPX_FB_SIMD
   const Fb16 va = fb16_set((uint16_t)a);
+  const Fb8 whole = fb8_words(f.whole);
   const Fb8 colors = fb8_words(f.colors), opaque = fb8_words(f.opaque);
   for (; i + 4 <= n; i += 4) {
-    Fb8 top = fb8_load(src + i);
+    Fb8 top = fb8_or(fb8_load(src + i), whole);
     if (a != 255u) {
       const Fb8 under = fb8_load(out + i);
       top = fb8_pack(fb16_mix(fb16_lo(top), fb16_lo(under), va),
@@ -183,7 +193,8 @@ static void blend_even(uint32_t *out, int32_t n, const uint32_t *src,
   }
 #endif
   for (; i < n; ++i) {
-    const uint32_t top = a == 255u ? src[i] : mix_word(src[i], out[i], a);
+    const uint32_t whole = src[i] | f.whole;
+    const uint32_t top = a == 255u ? whole : mix_word(whole, out[i], a);
     out[i] = (top & f.colors) | f.opaque;
   }
 }
@@ -195,12 +206,13 @@ static void blend_words(uint32_t *out, int32_t n, const uint32_t *src,
 #ifdef MPX_FB_SIMD
   if (f.a == 24u) {
     const Fb8 colors = fb8_words(f.colors), opaque = fb8_words(f.opaque);
+    const Fb8 whole = fb8_words(f.whole);
     for (; i + 4 <= n; i += 4) {
       const Fb8 top = fb8_load(src + i), under = fb8_load(out + i);
-      const Fb16 lo = fb16_lo(top), hi = fb16_hi(top);
-      const Fb8 mixed =
-          fb8_pack(fb16_mix(lo, fb16_lo(under), fb16_alpha(lo)),
-                   fb16_mix(hi, fb16_hi(under), fb16_alpha(hi)));
+      const Fb16 lo = fb16_alpha(fb16_lo(top)), hi = fb16_alpha(fb16_hi(top));
+      const Fb8 color = fb8_or(top, whole);
+      const Fb8 mixed = fb8_pack(fb16_mix(fb16_lo(color), fb16_lo(under), lo),
+                                 fb16_mix(fb16_hi(color), fb16_hi(under), hi));
       fb8_store(out + i, fb8_or(fb8_and(mixed, colors), opaque));
     }
   }
@@ -208,7 +220,7 @@ static void blend_words(uint32_t *out, int32_t n, const uint32_t *src,
   for (; i < n; ++i) {
     const uint32_t a = src[i] >> f.a & 0xFFu;
     if (a != 0u) {
-      out[i] = (mix_word(src[i], out[i], a) & f.colors) | f.opaque;
+      out[i] = (mix_word(src[i] | f.whole, out[i], a) & f.colors) | f.opaque;
     }
   }
 }
@@ -349,7 +361,7 @@ void mpx_fb_clear(const MpxFbTarget *t, FbRectI32 area, MpxColor color) {
   const FbWords f = words_of(t);
   for (int32_t y = area.y0; y < area.y1; ++y) {
     fill(pixel_at(t, area.x0, y), area.x1 - area.x0,
-         color_word(f, color) | f.opaque);
+         (color_word(f, color) & f.colors) | f.opaque);
   }
 }
 
@@ -1123,6 +1135,23 @@ static void video_words(uint32_t *out, int32_t n, const MpxFbVideoFrame *v,
   yuv_words(out, n, same_size ? row + sx[0] : luma, cb, cr, v->full_range, f);
 }
 
+/* Takes away what is there, for the video under the picture to show. */
+static void hole(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 vis,
+                 const FbBox *b, FbWords f) {
+  for (int32_t y = vis.y0; y < vis.y1; ++y) {
+    if (!has_corner(b, y - rc.y0)) {
+      fill(pixel_at(t, vis.x0, y), vis.x1 - vis.x0, 0u);
+      continue;
+    }
+    for (int32_t x = vis.x0; x < vis.x1; x += SPAN) {
+      const int32_t n = vis.x1 - x < SPAN ? vis.x1 - x : SPAN;
+      uint8_t coverage[SPAN];
+      cover_row(b, y - rc.y0, x - rc.x0, n, coverage);
+      blend_mask(pixel_at(t, x, y), n, 0u, coverage, f);
+    }
+  }
+}
+
 void mpx_fb_video(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
                   const MpxDrawCmd *cmd, const MpxFbVideoFrame *frame,
                   int32_t radius_px) {
@@ -1133,6 +1162,10 @@ void mpx_fb_video(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
   }
   const FbBox b =
       box(rc.x1 - rc.x0, rc.y1 - rc.y0, radius_px, MPX_CORNER_ALL);
+  if (t->format == MPX_FB_PIX_ABGR8888_OVER_VIDEO) {
+    hole(t, rc, vis, &b, f);
+    return;
+  }
   const FbRectI32 to = frame != NULL ? mpx_fb_fit_video(rc, frame) : rc;
   const FbRectI32 seen = rect_intersect(to, vis);
   const bool picture = seen.x0 < seen.x1 && seen.y0 < seen.y1;

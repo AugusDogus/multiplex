@@ -12,8 +12,11 @@
  * change are drawn. Moving focus between two posters leaves most of the page.
  *
  * A console whose graphics chip can scale video sets video_elsewhere, and draws
- * the bands marked only_video itself. Controls over the picture still need
- * blending, so bands that show both are drawn here.
+ * the bands marked only_video itself. Bands that also show controls are drawn
+ * here, picture and all, for every picture of the film. If the chip can blend,
+ * the target's format is MPX_FB_PIX_ABGR8888_OVER_VIDEO instead: the chip shows
+ * the video in all bands and lays the others over it, and controls are drawn
+ * only when they change.
  *
  * Several cores can share the rest. The thread that owns the frame calls
  * mpx_bands_begin(), wakes its helpers, and like them calls mpx_bands_draw().
@@ -90,7 +93,8 @@ static inline MpxBandHash mpx_band_hash_command(const MpxBands *bands,
       }
     }
     mpx_band_mix(&h, &version, sizeof(version));
-  } else if (cmd->type == MPX_DRAW_VIDEO_PLANE) {
+  } else if (cmd->type == MPX_DRAW_VIDEO_PLANE &&
+             bands->target.format != MPX_FB_PIX_ABGR8888_OVER_VIDEO) {
     mpx_band_mix(&h, &bands->video_status, sizeof(bands->video_status));
     mpx_band_mix(&h, &bands->video.pts_ms, sizeof(bands->video.pts_ms));
     mpx_band_mix(&h, &bands->video.y_or_rgba, sizeof(void *));
