@@ -1,5 +1,16 @@
-# Cross-compile environment for PlayStation 3 (PSL1GHT / ps3toolchain)
-FROM docker.io/ps3dev/ps3dev:submodules
+# Cross-compile environment for PlayStation 3 (PSL1GHT / ps3toolchain). The
+# published image keeps 7 GB of toolchain sources and build output. Only the
+# finished toolchain is copied out of it.
+FROM docker.io/ps3dev/ps3dev@sha256:990a4dec9150b89508134271964827ece5483c6a5e16e96f34e4283cf0791a32 AS full
 
+FROM docker.io/library/ubuntu:20.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    make libgmp10 libelf1 zlib1g libssl1.1 python2 && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=full /usr/local/ps3dev /usr/local/ps3dev
+
+ENV PS3DEV=/usr/local/ps3dev
+ENV PSL1GHT=/usr/local/ps3dev
+ENV PATH="/usr/local/ps3dev/bin:/usr/local/ps3dev/ppu/bin:/usr/local/ps3dev/spu/bin:${PATH}"
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/ps3"]
