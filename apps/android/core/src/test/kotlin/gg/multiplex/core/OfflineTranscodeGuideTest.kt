@@ -2,6 +2,9 @@ package gg.multiplex.core
 
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Dvr
+import gg.multiplex.core.media.TunedSession
+import gg.multiplex.core.media.EpgGrid
+import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
@@ -243,13 +246,67 @@ class OfflineTranscodeGuideTest {
             val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
             val part = "/livetv/sessions/5d57/abc/index.m3u8?offset=-1.000000"
             pms.enqueue(json("""{"MediaContainer":{"size":1,"MediaSubscription":[{"key":"1172","MediaGrabOperation":[{"status":"inprogress","Metadata":{"ratingKey":"419989","key":"/livetv/sessions/5d57","type":"episode","title":"The Oddfather","Media":[{"container":"mpegts","protocol":"hls","Part":[{"key":"$part","container":"mpegts"}]}]}}]}]}}"""))
-            val tuned = ok(library.tune(pms.verified(), dvr, "C2.50.tunarr.com"))
+            val tuned = ok(library.tune(pms.verified(), dvr, "C2.50.tunarr.com", "mine"))
+            assertEquals("mine", pms.takeRequest().headers["X-Plex-Session-Identifier"])
             assertEquals("/livetv/sessions/5d57", tuned.key)
             assertEquals(part, tuned.firstPart?.key)
             pms.enqueue(json("""{"MediaContainer":{"size":0,"message":"Could not tune channel.","status":-1}}"""))
-            val refused = library.tune(pms.verified(), dvr, "2") as PlexResult.Err
+            val refused = library.tune(pms.verified(), dvr, "2", "mine") as PlexResult.Err
             assertTrue(refused.error.message.contains("Could not tune channel."))
         }
+    }
+
+    @Test
+    fun `a slow tune is asked for once more, and a channel that stops hands its tuner back`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
+            repeat(2) { pms.enqueue(MockResponse.Builder().code(503).build()) }
+            assertTrue(library.tune(pms.verified(), dvr, "2", "mine") is PlexResult.Err)
+            assertEquals(2, pms.requestCount)
+            repeat(2) { pms.takeRequest() }
+
+            pms.enqueue(MockResponse.Builder().code(200).build())
+            ok(library.timeline(pms.verified(), TunedSession("mine", "/livetv/sessions/abc", "42"), TimelineState.Stopped, 0, 0))
+            val report = pms.takeRequest()
+            assertEquals("/livetv/sessions/abc", report.url.queryParameter("key"))
+            assertEquals("stopped", report.url.queryParameter("state"))
+            // Plex takes no report without a duration.
+            assertEquals("1", report.url.queryParameter("duration"))
+            assertEquals("mine", report.headers["X-Plex-Session-Identifier"])
+        }
+    }
+
+    @Test
+    fun `a tuned stream answers to the name the channel was tuned with`() {
+        val part = Part("/livetv/sessions/5d57/abc/index.m3u8", "m3u8")
+        val tuned = MediaItem(ratingKey = "9", key = "/livetv/sessions/5d57", type = "channel", title = "News", media = listOf(MediaInfo(container = "m3u8", parts = listOf(part))))
+        val url = ok(PlaybackPlanner.plan(identity, server, tuned, canDirectPlay, 0, Viewport(1f, 1f), tunedId = "mine", newSession = { "s-9" })).hls().url.toHttpUrl()
+        assertEquals("mine", url.queryParameter("X-Plex-Session-Identifier"))
+        assertEquals("s-9", url.queryParameter("session"))
+    }
+
+    private fun program(title: String, from: Long, to: Long, channel: String = "c1") = EpgAiring(title, channel, title, from, to, onAir = false, partKey = null)
+
+    @Test
+    fun `a refresh keeps programs that just ended, and takes corrections`() {
+        val known = listOf(program("old", 0, 1_000), program("a", 1_000, 2_700), program("b", 2_700, 4_000), program("x", 1_800, 2_600, "c2"))
+        val guide = EpgGrid.refreshed(known, listOf(program("b2", 2_700, 4_100)), startMs = 1_800, nowMs = 2_800)
+        assertEquals(setOf("a", "x", "b2"), guide.map { it.title }.toSet())
+        assertEquals(2_700, guide.first { it.title == "a" }.endsAtMs)
+        assertEquals(setOf("a2", "x"), EpgGrid.refreshed(known, listOf(program("a2", 1_000, 2_700)), 1_800, 2_800).map { it.title }.toSet())
+    }
+
+    @Test
+    fun `what is on ends on the dot, and a filler listing tells no time left`() {
+        val guide = listOf(program("a", 0, 1_000), program("b", 1_000, 2_000))
+        assertEquals("a", EpgGrid.airing(guide, "c1", 999)?.title)
+        assertEquals("b", EpgGrid.airing(guide, "c1", 1_000)?.title)
+        assertNull(EpgGrid.airing(guide, "c1", 2_000))
+        assertTrue(program("a", 0, 1_000).isTimed)
+        // A channel without a guide can be one listing that lasts two years.
+        assertFalse(program("Channel", 0, 62_000_000_000).isTimed)
+        assertFalse(program("a", 0, 1_000).copy(exact = false).isTimed)
     }
 
     @Test

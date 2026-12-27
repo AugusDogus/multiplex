@@ -140,6 +140,8 @@ object PlaybackPlanner {
         burnSubtitles: Boolean = false,
         /** Media3 rejected the selected audio profile despite nominal codec support. */
         transcodeAudio: Boolean = false,
+        /** The name a channel was tuned under. */
+        tunedId: String? = null,
         newSession: () -> String = { UUID.randomUUID().toString() },
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
@@ -160,10 +162,11 @@ object PlaybackPlanner {
 
         if (live && item.key.startsWith(TUNED_SESSIONS)) {
             val transcodeSession = newSession()
-            // The tuner's audio codec is not known yet (often AC-3), so it is always converted. No
-            // X-Plex-Session-Identifier: PMS serves no media to one the channel was not tuned with.
+            // The tuner's audio codec is not known yet (often AC-3), so it is always converted.
             val url = session(identity, server, "/video/:/transcode/universal/start.m3u8") { builder ->
                 builder.setQueryParameter("session", transcodeSession)
+                // PMS serves no media to a name the channel was not tuned with.
+                tunedId?.let { builder.setQueryParameter("X-Plex-Session-Identifier", it) }
                 builder.setQueryParameter("path", item.key)
                 builder.setQueryParameter("protocol", "hls")
                 builder.setQueryParameter("waitForSegments", "1")

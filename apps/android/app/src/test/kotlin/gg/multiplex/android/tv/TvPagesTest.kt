@@ -145,7 +145,7 @@ class TvPagesTest {
         listOf(den),
         libraries = listOf(Library(MediaKind.Movies, movies, listOf(movie))),
         continueWatching = listOf(movie, episode),
-        liveTv = LiveTv(Dvr("1", null, "l"), listOf(Channel("ch1", "One"), Channel("ch2", "Two")), listOf(airing), 0, 14_400_000),
+        liveTv = LiveTv(listOf(Dvr("1", null, "l") to listOf(Channel("ch1", "One"), Channel("ch2", "Two"))), listOf(airing), 0, 14_400_000),
         hubs = listOf(Hub("home.movies.recent", "Recently Added Movies", items = listOf(movie), key = "/hub", more = true)),
     )
 
@@ -241,8 +241,7 @@ class TvPagesTest {
     @Test
     fun `walking the channels keeps the time, and a channel with no listings can still be watched`() {
         val tv = LiveTv(
-            Dvr("1", null, "l"),
-            listOf(Channel("a", "A"), Channel("b", "B"), Channel("c", "C")),
+            listOf(Dvr("1", null, "l") to listOf(Channel("a", "A"), Channel("b", "B"), Channel("c", "C"))),
             listOf(EpgAiring("a1", "a", "Long", 0, HOUR * 2, true, null), EpgAiring("b1", "b", "First", 0, HOUR, true, null), EpgAiring("b2", "b", "Second", HOUR, HOUR * 2, false, null)),
             0,
             HOUR * 4,

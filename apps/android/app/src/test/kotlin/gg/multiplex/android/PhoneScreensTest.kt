@@ -49,16 +49,20 @@ class PhoneScreensTest {
         compose.setContent {
             shown = rememberGuide(server, now) {
                 loads++
-                LiveTv(Dvr("dvr-1", lineup = "lineup"), emptyList(), emptyList(), windowStartMs = now, windowEndMs = now + 4 * HOUR_MS)
+                LiveTv(listOf(Dvr("dvr-1", lineup = "lineup") to emptyList()), emptyList(), windowStartMs = now, windowEndMs = now + 4 * HOUR_MS)
             }
         }
         compose.waitForIdle()
-        now = HOUR_MS - 1
+        now = LiveTv.MAX_AGE_MS - 1
         compose.waitForIdle()
         assertEquals("still current", 1, loads)
-        now = 5 * HOUR_MS
+        // Plex corrects its listings as it goes, so an open guide is read again every few minutes.
+        now = LiveTv.MAX_AGE_MS
         compose.waitForIdle()
         assertEquals(2, loads)
+        now = 5 * HOUR_MS
+        compose.waitForIdle()
+        assertEquals(3, loads)
         assertEquals("programs can be tuned again", 5 * HOUR_MS, (shown as? Guide.Ready)?.tv?.windowStartMs)
     }
 

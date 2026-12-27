@@ -40,7 +40,13 @@ sealed interface PlaybackStatus {
         val error: String? = null,
         /** How far the player has buffered, on the same timeline as [positionMs]; defaults to nothing ahead. */
         val bufferedPositionMs: Long = positionMs,
+        /** How far a live stream plays behind its broadcast. */
+        val behindLiveMs: Long = 0,
     ) : PlaybackStatus {
+        /** The moment of the broadcast on screen at wall time [nowMs], which is [elapsedMs] on the clock of [sampledAtMs]. */
+        fun broadcastAt(nowMs: Long, elapsedMs: Long): Long =
+            nowMs - behindLiveMs - if (paused || error != null) maxOf(0, elapsedMs - sampledAtMs) else 0
+
         /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
         fun positionAt(nowMs: Long): Long =
             if (paused || buffering || error != null) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()

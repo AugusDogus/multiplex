@@ -1,5 +1,7 @@
 package gg.multiplex.android.ui.primitives
 
+import gg.multiplex.android.ui.LiveView
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -65,19 +67,29 @@ private fun ClockText(ms: Long) {
 
 /**
  * The player's scrubber, from one edge of the screen to the other with the elapsed and total times
- * at its ends. A live stream has no end to scrub to, and its position only moves within the server's
- * sliding window, so it says LIVE and shows no time.
+ * at its ends. A live stream has no end to scrub to, so it shows how far along its program is, from
+ * the guide, and what is left of it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MultiplexScrubber(status: PlaybackStatus.Active, onSeek: (Long) -> Unit, onScrubbing: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+internal fun MultiplexScrubber(status: PlaybackStatus.Active, live: LiveView?, onSeek: (Long) -> Unit, onScrubbing: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     var scrubbing by remember { mutableStateOf<Float?>(null) }
     val duration = status.durationMs
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
         if (duration == null) {
-            if (status.nowPlaying.live) Text("LIVE", style = MaterialTheme.typography.labelMedium, color = palette.live) else ClockText(status.positionMs)
+            if (!status.nowPlaying.live) {
+                ClockText(status.positionMs)
+                return@Row
+            }
+            Text(live?.label ?: "LIVE", style = MaterialTheme.typography.labelMedium, color = palette.live, maxLines = 1, softWrap = false)
+            live?.fraction?.let { fraction ->
+                Box(Modifier.weight(1f).height(ScrubberTrack).clip(CircleShape).background(palette.textPrimary.copy(alpha = TRACK_ALPHA)).semantics { contentDescription = "Program progress" }) {
+                    Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().background(palette.live))
+                }
+            }
+            live?.left?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 1, softWrap = false) }
             return@Row
         }
         val slider = remember { SliderState() }

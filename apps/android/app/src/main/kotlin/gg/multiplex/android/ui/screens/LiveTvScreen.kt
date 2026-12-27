@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
 import gg.multiplex.android.Opening
@@ -47,6 +49,7 @@ import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.android.ui.tv.serverImage
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgCell
@@ -74,7 +77,8 @@ internal sealed interface Guide {
 internal fun rememberGuide(server: VerifiedServer, now: Long, load: suspend () -> LiveTv?): Guide {
     var guide by remember(server) { mutableStateOf<Guide>(Guide.Loading) }
     val stale = (guide as? Guide.Ready)?.tv?.isCurrent(now) == false
-    LaunchedEffect(server, stale) {
+    // One that could not be read again is asked for again a little later.
+    LaunchedEffect(server, stale, if (stale) now / LiveTv.MAX_AGE_MS else 0) {
         // A guide just reloaded is no longer stale, which is no reason to load it once more.
         if (stale || guide == Guide.Loading) guide = load()?.let(Guide::Ready) ?: Guide.None
     }
@@ -150,7 +154,7 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
                             }
                             airing.forEach { cell ->
                                 ProgramCell(cell, slotWidth, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs, tuning = cell.airing == tuning) {
-                                    viewModel.tune(server, tv.dvr, cell.airing, channel)
+                                    viewModel.tune(server, tv.dvr(channel), cell.airing, channel)
                                     nav.playerOpen = true
                                 }
                             }
@@ -166,8 +170,11 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
 @Composable
 private fun ChannelCell(channel: Channel, height: Dp) {
     val palette = Multiplex.palette
+    val server = LocalServer.current
     Column(Modifier.fillMaxWidth().height(height).padding(horizontal = Multiplex.spacing.half), verticalArrangement = Arrangement.Center) {
-        Text(channel.title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val size = Multiplex.spacing.gutter
+        channel.thumb?.let { serverImage(server, it, size, size) }?.let { AsyncImage(it, null, Modifier.size(size), contentScale = ContentScale.Fit) }
+        Text(channel.title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = if (channel.thumb == null) 2 else 1, overflow = TextOverflow.Ellipsis)
         channel.vcn?.let { Text("Channel $it", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }

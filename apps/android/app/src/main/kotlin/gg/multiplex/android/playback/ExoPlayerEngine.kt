@@ -151,6 +151,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
                 else -> player.currentPosition
             },
+            behindLiveMs = player.currentLiveOffset.takeIf { entry.nowPlaying.live && it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0,
         )
     }
 
