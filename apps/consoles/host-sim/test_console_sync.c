@@ -415,6 +415,7 @@ static int g_fail_pause_sends; /* pause claim send fails (link drops) */
 static int g_drop_pause_sends; /* pause claim is lost, then the link drops */
 static int g_fail_connects;    /* WebSocket connect fails */
 static bool g_break_link;
+static bool g_svg_artwork; /* the server sends pictures as SVG */
 static char g_a_ws_origin[64];   /* origin of A's last WebSocket connect */
 static char g_a_last_claim[512]; /* last outbound State claim from A */
 static char g_a_last_ready[128]; /* last outbound Set.ready from A */
@@ -491,8 +492,27 @@ static MpxStatus a_ws_poll(void *ctx, uint32_t handle, uint8_t *out_buf,
   return g_a_net.ws_poll(ctx, handle, out_buf, out_cap, out_len);
 }
 
+/* The server answers with an SVG, which no console can decode. */
+static MpxStatus a_http_request(void *ctx, const char *method, const char *url,
+                                const char *headers, const uint8_t *body,
+                                size_t body_len, uint8_t *resp, size_t cap,
+                                MpxHttpResponse *out) {
+  static const char transcode[] = "/photo/:/transcode";
+  const char *at = g_svg_artwork ? strstr(url, transcode) : NULL;
+  char svg[2048];
+  if (at != NULL) {
+    int n = snprintf(svg, sizeof(svg), "%.*s/fixtures/photo.svg%s",
+                     (int)(at - url), url, at + strlen(transcode));
+    CHECK(n > 0 && (size_t)n < sizeof(svg), "the SVG address fits");
+    url = svg;
+  }
+  return g_a_net.http_request(ctx, method, url, headers, body, body_len, resp,
+                              cap, out);
+}
+
 static void install_link_faults(Client *c) {
   g_a_net = c->s->plex.net;
+  c->s->plex.net.http_request = a_http_request;
   c->s->plex.net.ws_send = a_ws_send;
   c->s->plex.net.ws_connect = a_ws_connect;
   c->s->plex.net.ws_poll = a_ws_poll;
@@ -920,11 +940,28 @@ static void sign_in_all(void) {
 
 static void test_watch(void) {
   check_online(&g_b);
-  /* The emulator serves SVG. Both runners must finish asking for artwork
-   * without uploading it or losing the catalog. */
-  CHECK(both_online() && g_a.s->artwork.failed && g_b.s->artwork.failed &&
-            !g_a.s->artwork.loaded && !g_b.s->artwork.loaded,
-        "SVG artwork keeps the fallback on both consoles");
+  CHECK(both_online() && g_a.s->artwork.loaded && g_b.s->artwork.loaded &&
+            !g_a.s->artwork.failed && !g_b.s->artwork.failed,
+        "Artwork loads on both consoles (a=%u/%u b=%u/%u failed)",
+        g_a.s->artwork.failed, g_a.s->artwork.loaded, g_b.s->artwork.failed,
+        g_b.s->artwork.loaded);
+  /* Pictures that cannot be decoded are asked for once, and cost neither the
+   * catalog nor the link. */
+  const unsigned loaded = g_a.s->artwork.loaded;
+  g_svg_artwork = true;
+  memset(g_a.s->app.art, 0, sizeof(g_a.s->app.art));
+  settle();
+  const unsigned failed = g_a.s->artwork.failed;
+  settle();
+  CHECK(failed > 0u && g_a.s->artwork.failed == failed &&
+            g_a.s->artwork.loaded == loaded,
+        "SVG artwork keeps the fallback (failed %u then %u)", failed,
+        g_a.s->artwork.failed);
+  check_online(&g_a);
+  g_svg_artwork = false;
+  memset(g_a.s->app.art, 0, sizeof(g_a.s->app.art));
+  settle();
+  CHECK(g_a.s->artwork.loaded > loaded, "Artwork loads again");
 
   /* A decoy room for movie 101 is listed first. A plays movie 102 alone, then
    * opens Watch Together from its page: no listed room is for 102, so the
