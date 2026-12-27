@@ -67,6 +67,10 @@ int main(void) {
     (void)mpx_switch_hal_shutdown(&g_sw);
     return 1;
   }
+  mpx_console_state.hooks =
+      (MpxConsoleHooks){.ctx = &g_codec,
+                        .decoder_status = mpx_console_codec_status,
+                        .reset_decoder = mpx_console_codec_reset};
 #endif
 #ifdef MPX_SWITCH_LIBNX
   int rc = sw_run(&cfg);

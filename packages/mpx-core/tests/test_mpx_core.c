@@ -1437,6 +1437,56 @@ static MpxStatus test_pull_video(void *ctx, uint64_t pos_ms,
   return MPX_OK;
 }
 
+/* DVD-shaped video: 3:2 in pixels, shown 16:9. Grey rises with the column. */
+static MpxStatus test_pull_anamorphic(void *ctx, uint64_t pos_ms,
+                                      MpxFbVideoFrame *out) {
+  static uint8_t y[12 * 8], uv[6 * 4];
+  (void)ctx;
+  (void)pos_ms;
+  for (size_t i = 0u; i < sizeof(y); ++i) {
+    y[i] = (uint8_t)(100u + i % 12u);
+  }
+  memset(uv, 128, sizeof(uv));
+  *out = (MpxFbVideoFrame){.format = MPX_FB_VIDEO_YUV420P,
+                           .y_or_rgba = y,
+                           .u_plane = uv,
+                           .v_plane = uv,
+                           .width = 12u,
+                           .height = 8u,
+                           .y_stride = 12u,
+                           .uv_stride = 6u,
+                           .aspect_w = 16u,
+                           .aspect_h = 9u,
+                           .full_range = true};
+  return MPX_OK;
+}
+
+static void test_video_shape(MpxFbRenderer *renderer) {
+  static uint32_t fb[640u * 480u];
+  static MpxDrawList list;
+  const MpxFbVideoHook before = renderer->video_hook;
+  mpx_fb_renderer_set_video_hook(renderer,
+                                 (MpxFbVideoHook){NULL, test_pull_anamorphic});
+  EXPECT(mpx_drawlist_reset(&list, MPX_TIER_4) == MPX_OK &&
+             mpx_draw_video_plane_full_bleed(&list, 1u, 16u, 9u, 0x000000ffu,
+                                             0u) == MPX_OK,
+         "video shape drawlist");
+  MpxFbTarget target = {fb, 640u, 480u, 640u, MPX_FB_PIX_ARGB8888, false};
+  EXPECT(mpx_fb_render_drawlist(renderer, &target, &list) == MPX_OK,
+         "video shape render");
+  size_t wrong = 0u;
+  for (size_t y = 0u; y < 480u; ++y) {
+    for (size_t x = 0u; x < 640u; ++x) {
+      uint32_t grey = y >= 60u && y < 420u ? 100u + (uint32_t)(x * 12u / 640u)
+                                           : 0u;
+      wrong += (fb[y * 640u + x] & 0xffu) != grey;
+    }
+  }
+  EXPECT(wrong == 0u, "16:9 video fills 640x360 of a 4:3 screen (%zu wrong)",
+         wrong);
+  mpx_fb_renderer_set_video_hook(renderer, before);
+}
+
 /* cjpeg -quality 95 -sample 1x1 */
 static const uint8_t jpeg_444[] = {
     0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
@@ -2018,6 +2068,7 @@ static void run_fb_render_tests(void) {
   }
   EXPECT(teal_hits > 20000u,
          "fb YUV420p video frame converted & blitted into VIDEO_PLANE");
+  test_video_shape(&renderer);
   EXPECT(mpx_fb_destroy_texture(&renderer, 101u) == MPX_OK, "fb destroy tex");
   EXPECT(mpx_fb_destroy_texture(&renderer, 101u) == MPX_ERR_NOT_FOUND,
          "fb double destroy tex returns NOT_FOUND");

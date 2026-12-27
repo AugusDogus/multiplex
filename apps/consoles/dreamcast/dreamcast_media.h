@@ -3,7 +3,8 @@
 
 /*
  * FFmpeg H.264 / MPEG-2 / AAC decoding for the Dreamcast. No KallistiOS, so
- * scripts/test-host.sh runs it on the host.
+ * scripts/test-host.sh runs it on the host, and ../shared/mpx_console_codec.h
+ * gives it other limits for consoles with more memory.
  *
  * The player downloads a whole HLS segment at once. Decoding it on arrival
  * would need seconds of raw frames and stall the console, so this module queues
@@ -16,15 +17,27 @@
 extern "C" {
 #endif
 
+/* The transcode the server is asked for, and the largest picture accepted. */
+#ifndef MPX_DC_VIDEO_MAX_W
+#define MPX_DC_VIDEO_MAX_W 320
+#define MPX_DC_VIDEO_MAX_H 240
+#define MPX_DC_VIDEO_KBPS 500
+#endif
+/* Over 10 s of video at that rate, and 8 s of 256 kbps audio. */
+#ifndef MPX_DC_VIDEO_FIFO_BYTES
+#define MPX_DC_VIDEO_FIFO_BYTES (768 * 1024)
+#define MPX_DC_AUDIO_FIFO_BYTES (256 * 1024)
+#define MPX_DC_FIFO_UNITS 768
+#endif
+#ifndef MPX_DC_VIDEO_THREADS
+#define MPX_DC_VIDEO_THREADS 1
+#endif
+/* 1 leaves out decoding work that is hard to see on a small picture. */
+#ifndef MPX_DC_FAST_DECODE
+#define MPX_DC_FAST_DECODE 1
+#endif
+
 enum {
-  /* The transcode the server is asked for, and the largest picture accepted. */
-  MPX_DC_VIDEO_MAX_W = 320,
-  MPX_DC_VIDEO_MAX_H = 240,
-  MPX_DC_VIDEO_KBPS = 500,
-  /* Over 10 s of video at that rate, and 8 s of 256 kbps audio. */
-  MPX_DC_VIDEO_FIFO_BYTES = 768 * 1024,
-  MPX_DC_AUDIO_FIFO_BYTES = 256 * 1024,
-  MPX_DC_FIFO_UNITS = 768,
   MPX_DC_VIDEO_CHUNK = 16 * 1024,
   /* Decoded frames held besides the decoder's own references. */
   MPX_DC_VIDEO_FRAMES = 3,
