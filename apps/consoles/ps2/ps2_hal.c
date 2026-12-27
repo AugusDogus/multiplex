@@ -16,6 +16,9 @@
 #endif
 
 #if defined(_EE)
+#include <delaythread.h>
+#include <iopcontrol.h>
+#include <iopheap.h>
 #include <kernel.h>
 #include <netman.h>
 #include <ps2ip.h>
@@ -30,9 +33,15 @@
 #include <sbv_patches.h>
 #include <sifrpc.h>
 
-/* $(PS2SDK)/iop/irx/audsrv.irx embedded by the Makefile (bin2c) */
+/* $(PS2SDK)/iop/irx drivers embedded by the Makefile (bin2c) */
 extern unsigned char audsrv_irx[];
 extern unsigned int size_audsrv_irx;
+extern unsigned char ps2dev9_irx[];
+extern unsigned int size_ps2dev9_irx;
+extern unsigned char netman_irx[];
+extern unsigned int size_netman_irx;
+extern unsigned char smap_irx[];
+extern unsigned int size_smap_irx;
 #endif
 
 /* GS register addresses & GIF A+D tag helpers (EE Hardware Manual) */
@@ -90,13 +99,58 @@ static MpxStatus ps2_random_bytes(uint8_t *out, size_t len) {
 }
 #endif
 
-/* EE-side lwIP (ps2ip) over NETMAN/SMAP with DHCP. The DEV9, NETMAN and SMAP
- * IOP modules must already be loaded by the boot path. */
+#if MPX_PS2_HW
+/* Restarts the IOP without the drivers a launcher left there, and patches
+ * LoadModuleBuffer, which retail BIOSes ship disabled. */
+static bool ps2_iop_init(void) {
+  SifInitRpc(0);
+  while (!SifIopReset("", 0)) {
+  }
+  while (!SifIopSync()) {
+  }
+  SifInitRpc(0);
+  return SifLoadFileInit() >= 0 && SifInitIopHeap() >= 0 &&
+         sbv_patch_enable_lmb() == 0;
+}
+
+static bool ps2_load_driver(unsigned char *irx, unsigned int size) {
+  int result = 0;
+  return SifExecModuleBuffer(irx, size, 0, NULL, &result) >= 0 &&
+         (result & 3) != 1 /* NO_RESIDENT_END */;
+}
+
+static bool ps2_link_up(void) {
+  return NetManIoctl(NETMAN_NETIF_IOCTL_GET_LINK_STATUS, NULL, 0, NULL, 0) ==
+         NETMAN_NETIF_ETH_LINK_STATE_UP;
+}
+
+static bool ps2_has_address(void) {
+  t_ip_info info;
+  return ps2ip_getconfig("sm0", &info) >= 0 &&
+         info.dhcp_status == DHCP_STATE_BOUND;
+}
+
+static bool ps2_wait_for(bool (*ready)(void)) {
+  enum { STEP_MS = 100, LIMIT_MS = 10000 };
+  for (int waited = 0; waited < LIMIT_MS; waited += STEP_MS) {
+    if (ready()) {
+      return true;
+    }
+    (void)DelayThread(STEP_MS * 1000);
+  }
+  return ready();
+}
+#endif
+
+/* EE-side lwIP (ps2ip) over NETMAN/SMAP with DHCP. Without a network adapter
+ * SMAP does not stay loaded, and NetManInit would wait for it forever. */
 static bool ps2_network_init(void) {
-#if defined(_EE)
+#if MPX_PS2_HW
   struct ip4_addr ip, mask, gw;
   t_ip_info info;
-  if (NetManInit() != 0) {
+  if (!ps2_load_driver(ps2dev9_irx, size_ps2dev9_irx) ||
+      !ps2_load_driver(netman_irx, size_netman_irx) ||
+      !ps2_load_driver(smap_irx, size_smap_irx) || NetManInit() != 0) {
     return false;
   }
   ip4_addr_set_zero(&ip);
@@ -112,7 +166,7 @@ static bool ps2_network_init(void) {
       return false;
     }
   }
-  return true;
+  return ps2_wait_for(ps2_link_up) && ps2_wait_for(ps2_has_address);
 #else
   return true; /* host contract build: OS network stack */
 #endif
@@ -190,15 +244,10 @@ static bool ps2_audio_set_format(MpxPs2Context *ctx, uint32_t rate_hz,
   return true;
 }
 
-/* rom0:LIBSD + embedded audsrv.irx (LoadModuleBuffer needs the sbv LMB
- * patch on retail BIOS), then a 48 kHz / 16-bit / stereo stream. */
+/* rom0:LIBSD + embedded audsrv.irx, then a 48 kHz / 16-bit / stereo stream. */
 static bool ps2_audio_init(MpxPs2Context *ctx) {
-  int mod_res = 0;
-  if (sbv_patch_enable_lmb() != 0 ||
-      SifLoadModule("rom0:LIBSD", 0, NULL) < 0 ||
-      SifExecModuleBuffer(audsrv_irx, size_audsrv_irx, 0, NULL, &mod_res) <
-          0 ||
-      (mod_res & 3) == 1 /* NO_RESIDENT_END */) {
+  if (SifLoadModule("rom0:LIBSD", 0, NULL) < 0 ||
+      !ps2_load_driver(audsrv_irx, size_audsrv_irx)) {
     return false;
   }
   if (audsrv_init() != 0) {
@@ -514,9 +563,11 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->interlaced_480i = true;
 
 #if MPX_PS2_HW
-  SifInitRpc(0); /* IOP RPC for NETMAN, PADMAN, LIBSD and audsrv */
-#endif
+  /* IOP RPC for NETMAN, PADMAN, LIBSD and audsrv */
+  ctx->network_ready = ps2_iop_init() && ps2_network_init();
+#else
   ctx->network_ready = ps2_network_init();
+#endif
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
