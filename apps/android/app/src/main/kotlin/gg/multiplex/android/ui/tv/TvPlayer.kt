@@ -84,6 +84,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** A held arrow repeats about twenty times a second; every eighth one skips. */
+private const val LIVE_SKIP_REPEATS = 8
 private const val CONTROLS_IDLE_MS = 4_000L
 
 /** How long the player waits for something to start before it gives the page back; the reason is in a notice. */
@@ -261,7 +263,10 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             }
             val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
             if (sideways && focus.current?.row == SCRUBBER) {
-                if (down && duration != null) scrub = Scrub.step(scrub, latest.positionAt(SystemClock.elapsedRealtime()), duration, event.key == Key.DirectionRight, event.nativeKeyEvent.repeatCount)
+                // A channel has no end to scrub to, so a press skips; held, it goes on at a pace one can follow.
+                if (down && live) {
+                    if (event.nativeKeyEvent.repeatCount % LIVE_SKIP_REPEATS == 0) skip(if (event.key == Key.DirectionRight) Skip.Forward else Skip.Back)
+                } else if (down && duration != null) scrub = Scrub.step(scrub, latest.positionAt(SystemClock.elapsedRealtime()), duration, event.key == Key.DirectionRight, event.nativeKeyEvent.repeatCount)
                 return@TvFocusScope true
             }
             false

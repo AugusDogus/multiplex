@@ -66,6 +66,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
     private var queue: List<QueueEntry> = emptyList()
+
+    /** The nearest to live the loaded channel has played. */
+    private var nearestLiveMs = Long.MAX_VALUE
     private var future: ListenableFuture<MediaController>? = null
 
     /** Whether the playhead is moving; position sampling runs while it is. */
@@ -136,6 +139,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             return
         }
         val duration = player.duration.takeIf { it > 0 && !entry.nowPlaying.live }
+        val behindLive = if (entry.nowPlaying.live) player.behindLiveMs() else 0
+        if (player.isPlaying) nearestLiveMs = minOf(nearestLiveMs, maxOf(LIVE_SLACK_MS, behindLive))
         _status.value = PlaybackStatus.Active(
             nowPlaying = entry.nowPlaying,
             positionMs = player.currentPosition,
@@ -151,7 +156,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
                 else -> player.currentPosition
             },
-            behindLiveMs = if (entry.nowPlaying.live) player.behindLiveMs() else 0,
+            behindLiveMs = behindLive,
+            // Until it plays it has nowhere to go but back.
+            nearestLiveMs = if (nearestLiveMs == Long.MAX_VALUE) behindLive else nearestLiveMs,
         )
     }
 
@@ -176,6 +183,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .build()
             this.queue = queue
+            nearestLiveMs = Long.MAX_VALUE
             player.setMediaItems(items, startIndex, seekMs)
             player.prepare()
             player.playWhenReady = autoPlay
@@ -290,6 +298,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     private companion object {
         const val POSITION_SAMPLE_MS = 250L
+
+        /** Nearer than this to its end, a live stream would run dry. */
+        const val LIVE_SLACK_MS = 1_000L
 
         /** A Plex sidecar subtitle as a side-loaded track, labeled and flagged the way Plex reports it. */
         fun sidecar(subtitle: SubtitleSidecar): MediaItem.SubtitleConfiguration {

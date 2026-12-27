@@ -231,7 +231,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     // In a room everyone plays the room's item; personal Up Next would desync the group.
     val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
     val spacing = Multiplex.spacing
-    val canSkip = status.durationMs != null && !live
+    val canSkip = status.durationMs != null || live
     // The gesture handlers outlive recompositions, so they read the newest state through these.
     val latest by rememberUpdatedState(status)
     val currentPinned by rememberUpdatedState(pinned)
@@ -472,22 +472,25 @@ private const val DISC_EDGE_ALPHA = 0.2f
 @Composable
 private fun CenterControls(status: PlaybackStatus.Active, canSkip: Boolean, onSkip: (Skip) -> Unit, onPlayPause: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter + Multiplex.spacing.half)) {
-        if (canSkip) Disc(Icons.Default.Replay10, "Back 10 seconds", SkipDisc) { onSkip(Skip.Back) }
+        val now = SystemClock.elapsedRealtime()
+        val goes = { skip: Skip -> !status.nowPlaying.live || status.skipTarget(skip, now) != null }
+        if (canSkip) Disc(Icons.Default.Replay10, "Back 10 seconds", SkipDisc, enabled = goes(Skip.Back)) { onSkip(Skip.Back) }
         Box(contentAlignment = Alignment.Center) {
-            Disc(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (status.paused) "Play" else "Pause", PlayDisc, onPlayPause)
+            Disc(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (status.paused) "Play" else "Pause", PlayDisc, onClick = onPlayPause)
             if (status.buffering) CircularProgressIndicator(Modifier.size(PlayDisc).semantics { contentDescription = "Buffering" }, color = Multiplex.palette.textPrimary)
         }
-        if (canSkip) Disc(Icons.Default.Forward10, "Forward 10 seconds", SkipDisc) { onSkip(Skip.Forward) }
+        if (canSkip) Disc(Icons.Default.Forward10, "Forward 10 seconds", SkipDisc, enabled = goes(Skip.Forward)) { onSkip(Skip.Forward) }
     }
 }
 
 @Composable
-private fun Disc(icon: ImageVector, label: String, size: Dp, onClick: () -> Unit) {
+private fun Disc(icon: ImageVector, label: String, size: Dp, enabled: Boolean = true, onClick: () -> Unit) {
     val palette = Multiplex.palette
     IconButton(
         onClick,
+        enabled = enabled,
         modifier = Modifier.size(size).border(1.dp, palette.textPrimary.copy(alpha = DISC_EDGE_ALPHA), CircleShape),
-        colors = IconButtonDefaults.iconButtonColors(containerColor = palette.canvas.copy(alpha = DISC_ALPHA), contentColor = palette.textPrimary),
+        colors = IconButtonDefaults.iconButtonColors(containerColor = palette.canvas.copy(alpha = DISC_ALPHA), contentColor = palette.textPrimary, disabledContainerColor = palette.canvas.copy(alpha = DISC_ALPHA)),
         shape = CircleShape,
     ) { Icon(icon, label, Modifier.size(size / 2)) }
 }
