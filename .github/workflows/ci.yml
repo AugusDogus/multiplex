@@ -164,6 +164,50 @@ jobs:
           test -s apps/consoles/gamecube/build/multiplex.dol
           test -s apps/consoles/wii/build/boot.dol
 
+  consoles_sdk:
+    name: Console SDK (${{ matrix.console }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { console: ps2, output: build/multiplex.elf }
+          - { console: ps3, output: build/multiplex.elf }
+          - { console: ps4, output: build/eboot.bin }
+          - { console: ps5, output: build/multiplex.elf }
+          - { console: switch, output: build/multiplex.nro }
+          - { console: xbox, output: Multiplex.iso }
+    steps:
+      # A pull request is checked out as a merge, so its first parent is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Look for console or core changes
+        id: changes
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml \
+              apps/consoles packages/mpx-core packages/tokens/generated; then
+            echo "Nothing here affects a console."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # No image cache: the slowest image is ready in three minutes, and the
+      # copies would push other jobs' caches out of the repository's 10 GB.
+      - name: Prepare the SDK image
+        if: steps.changes.outputs.build
+        run: docker build -t sdk "apps/consoles/${{ matrix.console }}" -f "apps/consoles/${{ matrix.console }}/Containerfile"
+
+      - name: Build the app
+        if: steps.changes.outputs.build
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace sdk \
+            make -j4 -C "apps/consoles/${{ matrix.console }}"
+          test -s "apps/consoles/${{ matrix.console }}/${{ matrix.output }}"
+
   android:
     name: Android (Kotlin & APK)
     runs-on: ubuntu-24.04
