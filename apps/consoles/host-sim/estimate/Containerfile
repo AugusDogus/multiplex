@@ -1,0 +1,20 @@
+# Compilers for the consoles' CPUs, and a QEMU that takes plugins. See estimate.sh.
+FROM docker.io/library/debian:13
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+  && apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates make pkg-config dpkg-dev gcc g++ libc6-dev libglib2.0-dev \
+    ninja-build meson python3 python3-venv python3-setuptools python3-wheel \
+    python3-pip python3-pycotap flex bison bzip2 xz-utils \
+    gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+    gcc-powerpc64-linux-gnu libc6-dev-ppc64-cross \
+    gcc-mips64el-linux-gnuabi64 libc6-dev-mips64el-cross \
+    gcc-i686-linux-gnu libc6-dev-i386-cross \
+  && mkdir -p /src/qemu && cd /src && apt-get source --download-only qemu \
+  && tar xf qemu_*.orig.tar.xz -C qemu --strip-components=1 && cd qemu \
+  && ./configure --enable-plugins --disable-system --disable-tools \
+    --disable-docs --disable-werror --disable-install-blobs \
+    --target-list=aarch64-linux-user,ppc64-linux-user,mips64el-linux-user,i386-linux-user,x86_64-linux-user \
+  && ninja -C build -j4 && mkdir /opt/qemu \
+  && for cpu in aarch64 ppc64 mips64el i386 x86_64; do cp build/qemu-$cpu /opt/qemu/; done \
+  && cp "$(find . -name qemu-plugin.h | head -1)" /opt/qemu/ \
+  && rm -rf /src /var/lib/apt/lists/*

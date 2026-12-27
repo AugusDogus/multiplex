@@ -1,6 +1,6 @@
 # Multiplex Console Suite
 
-All 11 console targets share one pure C11 zero-malloc core (`packages/mpx-core`; GameCube and Wii additionally link third-party decoders and TLS that allocate, see [Licensing](#licensing-and-third-party-code)) and one compiled DTCG token header (`packages/tokens/generated/mpx_tokens.h`). Each HAL translates `MpxDrawList` commands into native GPU quad/packet/push-buffer structures without CPU framebuffer rasterization, and every client talks to Plex directly (no mandatory backend).
+All 11 console targets share one pure C11 zero-malloc core (`packages/mpx-core`; GameCube and Wii additionally link third-party decoders and TLS that allocate, see [Licensing](#licensing-and-third-party-code)) and one compiled DTCG token header (`packages/tokens/generated/mpx_tokens.h`). Dreamcast, GameCube and Wii draw `MpxDrawList` with their GPU. The other eight draw it on the CPU (see [Drawing speed](#drawing-speed)). Every client talks to Plex directly (no mandatory backend).
 
 > **Current Implementation Status (Honest Contract)**
 >
@@ -57,6 +57,33 @@ A character that Japan, China and Taiwan write differently takes its shape from 
 - Not there: Hebrew, Arabic, Thai, Lao, Ethiopic, the scripts of India, Khmer and Burmese, and a few Cyrillic letters of Abkhaz and Komi. They show a box.
 
 Not offered on consoles: Music and Photos libraries, Speed (nothing can stretch the sound), chapters and downloads.
+
+## Drawing speed
+
+`mpx_fb_render.c` draws on the CPU, with `mpx_fb_prims.c` for the pixels: SSE2, NEON or AltiVec where the compiler has them (`mpx_fb_simd.h`), and integer code on PS2 and the original Xbox. Both give the same pixels as the plain renderer kept in `tests/fb_reference.c`. `make -C apps/consoles/host-sim test` compares them on every scene, and on partial redraws after random presses.
+
+`shared/mpx_console_bands.h` keeps the last frame and redraws only what changed, on as many cores as a HAL offers. The Switch draws on 3 cores and the PS5 on 5.
+
+```sh
+make -C apps/consoles/host-sim bench               # this computer, one core
+podman build -t mpx-estimate apps/consoles/host-sim/estimate
+podman run --rm -v "$PWD":/w:ro mpx-estimate \
+  sh /w/apps/consoles/host-sim/estimate/estimate.sh switch
+```
+
+**These are estimates, not measurements**: the slowest frame of each kind, in milliseconds on one core. The instructions are counted in QEMU; clock, caches and instructions per cycle are assumptions, listed in `estimate.sh`. Expect them to be off by up to a factor of two. A 60 Hz frame is 16.7 ms. Decoding is not included.
+
+| Console       | Still page | Focus moves on Home | Focus moves in a library | Video | Video and controls |
+| ------------- | ---------- | ------------------- | ------------------------ | ----- | ------------------ |
+| PS2           | 0.1        | 266                 | 124                      | 74    | 115                |
+| Xbox          | 0.03       | 77                  | 38                       | 29    | 42                 |
+| PS3           | 0.02       | 47                  | 41                       | 11    | 17                 |
+| Xbox 360      | 0.02       | 49                  | 43                       | 13    | 19                 |
+| Switch        | 0.02       | 36                  | 29                       | 9     | 13                 |
+| PS4, Xbox One | 0.02       | 81                  | 43                       | 24    | 33                 |
+| PS5           | 0.01       | 20                  | 12                       | 7     | 9                  |
+
+The slowest focus frame is one that changes the whole page: a new backdrop on Home, or a library that scrolls. At 1080p a new backdrop fades in, so each frame of the fade costs that much. Xbox One has nearly the PS4's CPU, 9% faster, and was not estimated on its own.
 
 ## Shared Console Runner (`console_app.h`)
 
