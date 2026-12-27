@@ -356,8 +356,13 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             }
         }
         state.status = state.status.afterSeek
+        let nowMs = PlaybackState.clockMs()
+        if isLive {
+            let newestMs = state.positionMs + state.behindLiveMs(at: nowMs)
+            state.behindLiveMs = newestMs - min(newestMs, positionMs)
+        }
         state.positionMs = positionMs
-        state.sampledAtMs = PlaybackState.clockMs()
+        state.sampledAtMs = nowMs
     }
 
     public func setRate(_ rate: Double) {
@@ -584,8 +589,11 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         } else {
             state.durationMs = nil
         }
-        if isLive, time.isNumeric, let newest = player.currentItem?.seekableTimeRanges.last?.timeRangeValue.end, newest.isNumeric {
+        if isLive, seekTargetMs == nil, time.isNumeric, let ranges = player.currentItem?.seekableTimeRanges.map(\.timeRangeValue),
+           let oldest = ranges.first?.start, let newest = ranges.last?.end, oldest.isNumeric, newest.isNumeric {
             state.behindLiveMs = UInt64(max(0, newest.seconds - time.seconds) * 1000)
+            state.liveReach.oldestMs = UInt64(max(0, oldest.seconds) * 1000)
+            if player.timeControlStatus == .playing { state.liveReach.played(behindMs: state.behindLiveMs) }
         }
         if player.rate > 0 {
             state.rate = Double(player.rate)

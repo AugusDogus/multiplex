@@ -1,6 +1,7 @@
 #if os(iOS) || os(tvOS)
 import Foundation
 import MultiplexCore
+import MultiplexDesign
 import MultiplexDesignTokens
 import MultiplexMedia
 import Observation
@@ -675,6 +676,16 @@ public final class PlayerModel {
     }
 
     var behindLiveMs: UInt64 { controller.state.behindLiveMs(at: PlaybackState.clockMs()) }
+
+    /// Where one skip back or forward lands; `nil` when there is nowhere to go that way.
+    func skipTarget(back: Bool) -> UInt64? {
+        let state = controller.state
+        if current?.playable == .live {
+            return state.liveSkipTarget(back: back, stepMs: PlaybackClock.skipMs, at: PlaybackState.clockMs())
+        }
+        guard let durationMs, durationMs > 0 else { return nil }
+        return PlaybackClock.skipped(from: state.positionMs, back: back, durationMs: durationMs)
+    }
 
     /// How long the current item runs; `nil` for Live TV or when nobody knows.
     public var durationMs: UInt64? {

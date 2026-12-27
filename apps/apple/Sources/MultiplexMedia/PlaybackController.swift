@@ -58,6 +58,8 @@ public struct PlaybackState: Sendable, Equatable {
     public var durationMs: UInt64?
     /// How far a live stream plays behind the newest part the server has.
     public var behindLiveMs: UInt64 = 0
+    /// Where a live stream can be skipped to.
+    public var liveReach = LiveReach()
     public var rate: Double = 1
     /// True when the current video is HDR, so chrome withdraws Liquid Glass over it.
     public var isHDR = false
@@ -99,6 +101,11 @@ public struct PlaybackState: Sendable, Equatable {
     public func behindLiveMs(at nowMs: UInt64) -> UInt64 {
         guard status == .paused, sampledAtMs > 0, nowMs > sampledAtMs else { return behindLiveMs }
         return behindLiveMs + (nowMs - sampledAtMs)
+    }
+
+    /// Where skipping `stepMs` through a live stream lands; `nil` when there is nowhere to go that way.
+    public func liveSkipTarget(back: Bool, stepMs: UInt64, at nowMs: UInt64) -> UInt64? {
+        liveReach.skipped(from: positionMs, behindMs: behindLiveMs(at: nowMs), back: back, stepMs: stepMs)
     }
 
     /// `positionMs` projected to `nowMs` while playing, so a 250ms sample never reads as drift.

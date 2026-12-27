@@ -15,7 +15,7 @@ struct LiveProgress: Equatable {
 }
 
 extension AppModel {
-    /// Every stream runs a little behind its server; only a pause puts it this far back.
+    /// Every stream runs a little behind its server; only a pause or a skip puts it this far back.
     private static let pausedBehindMs: UInt64 = 60_000
 
     func liveTitle(at now: Date) -> LiveTitle {
@@ -26,10 +26,11 @@ extension AppModel {
         let moment = player.broadcastTime(at: now)
         let program = liveProgram(at: now)
         let behindMs = player.behindLiveMs
+        let isNewest = player.skipTarget(back: false) == nil && behindMs <= Self.pausedBehindMs
         return LiveProgress(
             fraction: program?.progress(at: moment),
             remaining: program?.remainingMs(at: moment).map { "−\(PlaybackClock.text($0))" },
-            label: behindMs > Self.pausedBehindMs ? "\(PlaybackClock.text(behindMs)) behind live" : "LIVE"
+            label: isNewest ? "LIVE" : "\(PlaybackClock.text(behindMs)) behind live"
         )
     }
 }
