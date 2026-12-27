@@ -33,6 +33,17 @@ static const MpxProgram *program_at(const MpxGuideRow *row, uint32_t at_s) {
   return NULL;
 }
 
+const MpxProgram *mpx_guide_on_air(const MpxApp *app) {
+  if (app->live_channel == 0u)
+    return NULL;
+  /* What was read for the guide still holds when its window has moved on. */
+  const MpxGuideRow *row =
+      &app->guide.rows[(app->live_channel - 1u) % MPX_APP_GUIDE_ROWS];
+  return row->channel == app->live_channel
+             ? program_at(row, mpx_app_unix_s(app))
+             : NULL;
+}
+
 const MpxProgram *mpx_guide_focused(const MpxApp *app) {
   return program_at(mpx_guide_row(app, app->guide.focus), app->guide.cursor_s);
 }

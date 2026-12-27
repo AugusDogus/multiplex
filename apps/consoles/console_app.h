@@ -451,6 +451,9 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
                                   s->playing_dur_ms);
   }
   MpxStatus closed = media->close(media->ctx);
+  if (s->playing_key[0] == '/' && s->plex.token[0] != '\0') {
+    tl = mpx_plex_end_live(&s->plex, s->playing_key);
+  }
   if (s->hooks.reset_decoder != NULL) {
     s->hooks.reset_decoder(s->hooks.ctx);
   }
