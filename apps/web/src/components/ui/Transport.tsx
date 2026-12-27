@@ -1067,7 +1067,7 @@ export function Transport(props: TransportProps) {
         </p>
       )}
       <header
-        className="pointer-events-none absolute inset-x-0 top-0 z-20 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-[max(1.5rem,var(--edge-x))] pt-[max(1rem,env(safe-area-inset-top))] pb-12 transition-opacity duration-200 group-data-[chrome=hidden]/transport:opacity-0 md:pt-[max(1.5rem,env(safe-area-inset-top))]"
+        className="pointer-events-none absolute inset-x-0 top-0 z-20 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-[max(1.5rem,var(--edge-x))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-12 transition-opacity duration-200 group-data-[chrome=hidden]/transport:opacity-0"
         data-edge="top"
         {...chromeFocusEvents}
       >
@@ -1094,7 +1094,8 @@ export function Transport(props: TransportProps) {
             </p>
           ) : null}
         </div>
-        <div className="pointer-events-auto -mt-1 -mr-2.5 flex items-center gap-1 group-data-[chrome=hidden]/transport:pointer-events-none">
+        {/* Pulled out alike on both sides, so Close sits as far from the top as from the right. */}
+        <div className="pointer-events-auto -mt-2.5 -mr-2.5 flex items-center gap-1 group-data-[chrome=hidden]/transport:pointer-events-none">
           {phone ? (
             <>
               {driftPill}
@@ -1114,7 +1115,7 @@ export function Transport(props: TransportProps) {
       </header>
       {intent.kind === "Image" ? null : (
         <div
-          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-[max(1.5rem,var(--edge-x))] pt-10 pb-[max(1rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0"
+          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-[max(1.5rem,var(--edge-x))] pt-10 pb-[max(0.875rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0"
           data-edge="bottom"
           {...chromeFocusEvents}
         >
