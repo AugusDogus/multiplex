@@ -1307,9 +1307,10 @@ static void verify_playback_waits_for_the_server(void) {
   CHECK(player.position_ms > 4000u && !s->app.player_waiting,
         "it plays on when the playlist grows");
   play_for(&hal, 60000u);
-  CHECK(s->app.screen == MPX_SCREEN_HOME && plays.stops == 1u &&
-            s->app.message[0] != '\0',
-        "a channel that never comes back ends");
+  CHECK(s->app.screen == MPX_SCREEN_PLAYER && plays.stops == 1u &&
+            s->playing_key[0] == '\0' &&
+            s->app.player_failed == MPX_FAILURE_SERVER,
+        "a channel that never comes back asks what to do");
 
   start_runner(&hal, &player);
   memset(&plays, 0, sizeof(plays));

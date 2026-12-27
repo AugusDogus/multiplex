@@ -82,6 +82,14 @@ static const MpxQuality qualities[][5] = {
      {"1 Mbps", 1000u, 640u, 480u}},
 };
 
+/* A room clock this close to the end has finished: there is nothing left to
+ * open, and opening it would start the title over. */
+static bool room_finished(const MpxApp *app, uint64_t position_ms) {
+  enum { END_SLACK_MS = 500 };
+  return app->player_dur_ms > 0u &&
+         position_ms + END_SLACK_MS >= app->player_dur_ms;
+}
+
 static size_t quality_tier(MpxTier tier) {
   return tier == MPX_TIER_4 ? 2u : tier == MPX_TIER_3 ? 1u : 0u;
 }
@@ -177,22 +185,43 @@ void mpx_app_stop_player(MpxApp *app) {
 }
 
 void mpx_app_fail_player(MpxApp *app, MpxPlayerFailure why) {
-  const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
-  if (app->screen == MPX_SCREEN_PLAYER && !app->in_room && !live) {
+  if (app->screen == MPX_SCREEN_ROOM) {
+    /* The title only got ready here, so nobody is asked anything yet. */
     app->player_failed = why;
-    app->player_waiting = app->player_late = app->scrubbing = false;
-    app->player_paused = false;
-    app->prompt_col = 0u;
-    app->hud = MPX_HUD_HIDDEN;
-    app->panel_depth = 0u;
-    app->home_stale = true;
+    app->failed_ms = app->now_ms;
+    mpx_app_say(app, "This console could not get the video ready. You are still "
+                     "in the room, and it tries again by itself.");
     return;
   }
-  mpx_app_stop_player(app);
-  mpx_app_say(app, live ? "Playback stopped: the server ended the channel. "
-                          "Choose it again to go on."
-                        : "Playback stopped: the server ended the stream. Your "
-                          "place is saved; try again.");
+  if (app->screen != MPX_SCREEN_PLAYER)
+    return; /* The viewer had left already. */
+  app->player_failed = why;
+  app->player_waiting = app->player_late = app->scrubbing = false;
+  app->player_paused = app->in_room && app->sync.paused;
+  app->prompt_col = 0u;
+  app->hud = MPX_HUD_HIDDEN;
+  app->panel_depth = 0u;
+  app->home_stale = true;
+}
+
+void mpx_app_retry_player(MpxApp *app) {
+  if (app->player_kind == MPX_MEDIA_LIVE_TV) {
+    /* The old session is gone. The card stays until there is a new one. */
+    mpx_nav_request(app, MPX_REQUEST_TUNE);
+    app->request.index = app->live_channel - 1u;
+    return;
+  }
+  if (app->in_room) {
+    const uint64_t at = mpx_sync_projected_position_ms(&app->sync, app->now_ms);
+    if (room_finished(app, at)) {
+      mpx_app_stop_player(app);
+      return;
+    }
+    app->player_pos_ms = at;
+    app->player_paused = app->sync.paused;
+  }
+  app->player_failed = MPX_FAILURE_NONE;
+  app->player_waiting = !app->is_demo_mode;
 }
 
 void mpx_app_finish_player(MpxApp *app) {
@@ -268,6 +297,7 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->player_pos_ms = 0u;
   app->player_paused = true;
   app->player_in_room = true;
+  app->player_failed = MPX_FAILURE_NONE;
   app->marker_count = app->chapter_count = 0u;
   app->scrobble = MPX_SCROBBLE_PENDING;
   app->stream_path[0] = '\0';
@@ -304,14 +334,6 @@ void mpx_app_leave_room(MpxApp *app) {
     app->screen = MPX_SCREEN_HOME;
     app->panel_depth = 0u;
   }
-}
-
-/* A room clock this close to the end has finished: there is nothing left to
- * open, and opening it would start the title over. */
-static bool room_finished(const MpxApp *app, uint64_t position_ms) {
-  enum { END_SLACK_MS = 500 };
-  return app->player_dur_ms > 0u &&
-         position_ms + END_SLACK_MS >= app->player_dur_ms;
 }
 
 MpxSyncOutcome mpx_app_apply_remote_sync(MpxApp *app, const MpxSyncEvent *evt) {
@@ -618,6 +640,7 @@ static Page page_of(MpxScreen screen) {
 
 MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
                        uint64_t now_ms) {
+  enum { LOBBY_RETRY_MS = 10000 };
   static const MpxInputState idle;
   if (app == NULL)
     return MPX_ERR_INVALID_ARG;
@@ -649,6 +672,9 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
     mpx_nav_tick_menu(app, pressed);
     pressed = 0u;
   }
+  if (app->screen == MPX_SCREEN_ROOM &&
+      app->now_ms - app->failed_ms >= LOBBY_RETRY_MS)
+    app->player_failed = MPX_FAILURE_NONE;
   if (app->screen == MPX_SCREEN_PLAYER)
     mpx_page_player_tick(app, pressed, delta_ms);
   else if (pressed != 0u || app->screen == MPX_SCREEN_SEARCH)

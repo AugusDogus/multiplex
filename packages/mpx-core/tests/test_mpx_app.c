@@ -1463,6 +1463,38 @@ static void test_playback_failed(void) {
   }
 }
 
+/* A channel is tuned again. Its old session is not opened a second time. */
+static void test_channel_failed(void) {
+  const MpxCatalogItem channel = {.type = MPX_ITEM_CHANNEL,
+                                  .kind = MPX_MEDIA_LIVE_TV,
+                                  .rating_key = "live",
+                                  .title = "Open Ocean"};
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    mpx_app_play(&app, &channel, 0u);
+    app.live_channel = 4u;
+    mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+    render("a channel stopped");
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && says("Retry") &&
+               !says("Lower Quality") && !says("Back to Room") &&
+               says_start("Playback stopped: "),
+           "it can be tuned again, tier %u", (unsigned)tiers[t]);
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.request.kind == MPX_REQUEST_TUNE && app.request.index == 3u &&
+               app.player_failed != MPX_FAILURE_NONE,
+           "Retry tunes the same channel");
+    render("tuning again");
+    EXPECT(!says("Retry") && says("Back"), "meanwhile it waits");
+    press(MPX_BTN_BACK);
+    render("called off");
+    EXPECT(app.request.kind == MPX_REQUEST_NONE && says("Retry"),
+           "Back calls that off");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_HOME, "and then leaves");
+  }
+}
+
 /* A page's own options leave out what it has buttons for. */
 static void test_page_options(void) {
   start_live(MPX_TIER_2);
@@ -1849,6 +1881,63 @@ static void test_past_the_end(void) {
   EXPECT(out.accepted && out.position_ms == 120000u &&
              app.player_pos_ms == 120000u,
          "a room clock past the end never seeks past the end");
+}
+
+/* A room goes on without the console, which can join it again. */
+static void test_room_failed(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    open_lobby(tiers[t]);
+    link_room(false);
+    app.is_demo_mode = false;
+    const uint64_t first = app.sync.command_id + 1u;
+    (void)remote(first, 30000u, false);
+    mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+    render("a room's title stopped");
+    EXPECT(app.in_room && says("Retry") && says("Lower Quality") &&
+               says("Back to Room"),
+           "the card has a way back to the room, tier %u", (unsigned)tiers[t]);
+    const MpxRect words = find_text("Back to Room")->rect;
+    const int32_t right = words.x + words.w + words.h * 2 / 5;
+    bool inside = false;
+    for (size_t i = 0u; i < list.cmd_count; ++i) {
+      const MpxRect r = list.cmds[i].rect;
+      inside |= r.w < list.layout.safe_rect.w && r.y + words.h < words.y &&
+                r.y + r.h > words.y + words.h && r.x + r.w > right;
+    }
+    EXPECT(inside, "which holds all its buttons, tier %u", (unsigned)tiers[t]);
+    (void)remote(first + 1u, 90000u, false);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.player_failed == MPX_FAILURE_NONE && !app.player_paused &&
+               app.player_pos_ms >= 90000u && app.player_pos_ms < 95000u,
+           "Retry joins the room where it is: %u", (unsigned)app.player_pos_ms);
+    mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+    (void)remote(first + 2u, 91000u, true);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.player_paused && app.player_pos_ms == 91000u,
+           "paused if the room is");
+    mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
+    for (int i = 0; i < 3; ++i)
+      press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_ROOM && app.in_room &&
+               app.player_failed == MPX_FAILURE_NONE,
+           "Back to Room stays in it");
+
+    mpx_app_fail_player(&app, MPX_FAILURE_LINK);
+    render("a lobby whose title did not open");
+    EXPECT(app.screen == MPX_SCREEN_ROOM && app.in_room &&
+               app.player_failed != MPX_FAILURE_NONE && app.message[0] != '\0',
+           "a lobby says so and stays");
+    wait_ms(9000u);
+    EXPECT(app.player_failed != MPX_FAILURE_NONE, "it leaves the server alone");
+    wait_ms(1500u);
+    EXPECT(app.player_failed == MPX_FAILURE_NONE, "and then tries again");
+  }
+  mpx_app_leave_room(&app);
+  const MpxScreen left = app.screen;
+  mpx_app_fail_player(&app, MPX_FAILURE_LINK);
+  EXPECT(app.screen == left && app.player_failed == MPX_FAILURE_NONE,
+         "a late failure does not disturb the page the viewer went to");
 }
 
 /* ---- Watched state --------------------------------------------------------- */
@@ -3486,6 +3575,8 @@ int main(void) {
   test_up_next();
   test_chapters();
   test_playback_failed();
+  test_channel_failed();
+  test_room_failed();
   test_page_options();
   test_playlists();
   test_filters();

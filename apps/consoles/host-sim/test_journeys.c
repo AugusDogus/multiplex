@@ -1060,6 +1060,16 @@ static void journey_live(void) {
   press(MPX_BTN_PLAY_PAUSE);
   g_mark_ms = g_player.position_ms + 1500u;
   eventually(played_on, "and plays on from there");
+  server("{\"broken\":true}");
+  eventually(asks, "a channel that breaks off asks");
+  server("{\"broken\":false}");
+  char before_it[sizeof(app()->stream_path)];
+  memcpy(before_it, app()->stream_path, sizeof(before_it));
+  prompt(MPX_BTN_ACCEPT, asks_no_more, "Retry");
+  eventually(playing, "it plays again");
+  CHECK(strcmp(app()->stream_path, before_it) != 0, "in a session of its own");
+  g_mark_ms = g_player.position_ms + 1000u;
+  eventually(played_on, "and goes on");
   for (int i = 0; i < 4 && in_player(); ++i)
     press(MPX_BTN_BACK);
   CHECK(app()->screen == MPX_SCREEN_GUIDE &&
@@ -1107,6 +1117,26 @@ static void journey_room(void) {
   eventually(in_lobby, "the room is joined");
   run_ms(1000);
   no_freeze("while joining");
+  server("{\"delayMs\":0}");
+  press(MPX_BTN_PLAY_PAUSE);
+  g_mark_ms = 1500u;
+  eventually(played_on, "Start plays it");
+  server("{\"broken\":true}");
+  eventually(asks, "a video that breaks off asks");
+  server("{\"broken\":false}");
+  const uint64_t at = app()->player_pos_ms;
+  run_ms(1500);
+  prompt(MPX_BTN_ACCEPT, asks_no_more, "Retry");
+  g_mark_ms = at + 1500u;
+  eventually(played_on, "it joins the room where that is by now");
+  server("{\"broken\":true}");
+  eventually(asks, "it asks again");
+  server("{\"broken\":false}");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_RIGHT);
+  prompt(MPX_BTN_ACCEPT, in_lobby, "Back to Room");
+  CHECK(app()->in_room && state()->plex.ws_connected, "still in the room");
+  slow();
   prompt(MPX_BTN_BACK, on_detail, "Back leaves it");
   run_ms(2500);
   CHECK(!state()->plex.ws_connected && !app()->in_room, "and hangs up");
