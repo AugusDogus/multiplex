@@ -34,14 +34,30 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(MPX_APP_SRCS)
 
-# Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
-# MBEDTLS_CFLAGS / MBEDTLS_LIBS at a target build of Mbed TLS (3.6 or 4.x).
-MBEDTLS_CFLAGS ?=
-MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
+# Mbed TLS and FFmpeg for this target, as the Containerfile builds them.
+PS3_LIBS ?= /opt/ps3-libs
+# https:// and wss://. Signing in to plex.tv needs it.
+ENABLE_TLS ?= 1
+MBEDTLS_CFLAGS ?= -isystem $(PS3_LIBS)/include '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_ps3_config.h"'
+MBEDTLS_LIBS ?= -L$(PS3_LIBS)/lib -lmbedtls -lmbedx509 -lmbedcrypto
 ifeq ($(ENABLE_TLS),1)
 CFLAGS += -DMPX_ENABLE_TLS $(MBEDTLS_CFLAGS)
-SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
-LIBS += $(MBEDTLS_LIBS)
+SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c $(CURDIR)/../shared/mpx_console_tls.c
+LIBS := $(MBEDTLS_LIBS) $(LIBS)
+endif
+
+# H.264, MPEG-2 and AAC. Without it a title plays as an empty screen.
+ENABLE_CODECS ?= 1
+ifeq ($(ENABLE_CODECS),1)
+CFLAGS += -DMPX_ENABLE_CODECS \
+	-isystem $(PS3_LIBS)/include
+SRCS += $(CURDIR)/../shared/mpx_console_codec.c
+LIBS := -L$(PS3_LIBS)/lib -lavcodec -lavutil $(LIBS)
+endif
+
+# Unattended emulator runs: log what is decoded once a second.
+ifeq ($(MPX_LOG_MEDIA),1)
+CFLAGS += -DMPX_LOG_MEDIA
 endif
 
 # Always built: a change of endpoints, options or headers has no newer source.
@@ -54,9 +70,9 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 	$(PS3DEV)/bin/sprxlinker $@
 
-PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS ENABLE_CODECS MPX_LOG_MEDIA
 podman-build:
-	podman build -f $(CURDIR)/Containerfile -t multiplex-ps3dev $(ROOT_DIR)
+	podman build -f $(CURDIR)/Containerfile -t multiplex-ps3dev $(CURDIR)
 	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps3dev make -C apps/consoles/ps3 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
