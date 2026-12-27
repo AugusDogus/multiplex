@@ -508,6 +508,9 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     let results = session.search("Time & Space")?;
     let show = &results.items[0];
     assert_eq!(show.title, "Time & Space");
+    let collection = &results.items[1];
+    assert_eq!(collection.kind(), mpx_desktop::metadata::Kind::Collection);
+    assert_eq!(collection.child_count, Some(2));
     let seasons = session.children(&show.rating_key)?;
     let episodes = session.children(&seasons[1].rating_key)?;
     assert_eq!(episodes[0].rating_key, "206");
@@ -958,6 +961,10 @@ fn section_hubs_collections_playlists_and_history() -> TestResult {
     assert_eq!(collections[0].title, "Sci-Fi Classics");
     assert_eq!(collections[0].child_count, Some(2));
     assert!(session.collections("2")?.is_empty());
+    let found = session.search("Sci-Fi Classics")?.items;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rating_key, collections[0].rating_key);
+    assert_eq!(found[0].captions(), ["2 items"]);
     let keys = |items: Vec<Metadata>| items.into_iter().map(|e| e.rating_key).collect::<Vec<_>>();
     assert_eq!(
         keys(session.collection_children(&collections[0].rating_key)?),
