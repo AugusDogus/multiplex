@@ -1,7 +1,51 @@
-# Salvaged pinned ps2dev image from ps2 branch
+# Cross-compile environment for PlayStation 2: ps2dev, Mbed TLS (Apache-2.0) and
+# FFmpeg (LGPL-2.1+, decoders only).
 FROM docker.io/ps2dev/ps2dev@sha256:e3e6ec3496177c6e2f77c0dac54df28a9174d38717ab9222ce23f44585afd054
 
-RUN apk add --no-cache make
+RUN apk add --no-cache bash coreutils curl gcc make musl-dev xz
+
+COPY PINS.env /tmp/ps2/
+COPY mbedtls_ps2_config.h /opt/ps2-libs/include/
+
+ENV PS2_LIBS=/opt/ps2-libs
+ENV PS2_CFLAGS="-O2 -G0 -ffunction-sections -fdata-sections -D_EE -isystem /usr/local/ps2dev/ps2sdk/ee/include -isystem /usr/local/ps2dev/ps2sdk/common/include"
+
+# The headers name AF_INET6, but there is no inet_pton to go with it.
+RUN set -eu; . /tmp/ps2/PINS.env; mkdir -p /tmp/src "$PS2_LIBS/lib"; cd /tmp/src; \
+    curl -fsSL --retry 3 -o mbedtls.tar.bz2 \
+      "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/mbedtls-$MBEDTLS_VERSION.tar.bz2"; \
+    echo "$MBEDTLS_SHA256  mbedtls.tar.bz2" | sha256sum -c -; \
+    tar -xjf mbedtls.tar.bz2 --no-same-owner; cd "mbedtls-$MBEDTLS_VERSION"; \
+    make -C library -j4 CC=mips64r5900el-ps2-elf-gcc AR=mips64r5900el-ps2-elf-ar \
+      CFLAGS="$PS2_CFLAGS -DMBEDTLS_TEST_SW_INET_PTON -I$PS2_LIBS/include -DMBEDTLS_USER_CONFIG_FILE='\"mbedtls_ps2_config.h\"'" \
+      libmbedcrypto.a libmbedx509.a libmbedtls.a; \
+    cp -r include/mbedtls include/psa "$PS2_LIBS/include/"; \
+    cp library/libmbed*.a "$PS2_LIBS/lib/"; rm -rf /tmp/src
+
+# FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only for
+# HEVC (same fix as the GX image). Its static FFT tables reach 2M points and
+# would fill the 32 MB of RAM; AAC needs at most 1024 (same fix as the Dreamcast
+# image). Nothing here enables GPL or nonfree parts.
+RUN set -eu; . /tmp/ps2/PINS.env; mkdir -p /tmp/src; cd /tmp/src; \
+    curl -fsSL --retry 3 -o ffmpeg.tar.xz \
+      "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"; \
+    echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -; \
+    tar -xJf ffmpeg.tar.xz --no-same-owner; cd "ffmpeg-$FFMPEG_VERSION"; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >>libavcodec/Makefile; \
+    n='(8192|16384|32768|65536|131072|262144|524288|1048576|2097152)'; \
+    sed -Ei "/SR_TABLE\($n\)|DECL_SR_CODELET\($n,|ff_tx_fft${n}_ns_def/d" libavutil/tx_template.c; \
+    ./configure --prefix="$PS2_LIBS" --enable-cross-compile --arch=mips \
+      --target-os=none --cross-prefix=mips64r5900el-ps2-elf- \
+      --extra-cflags="$PS2_CFLAGS -Wno-error=incompatible-pointer-types" \
+      --extra-ldflags='-L/usr/local/ps2dev/ps2sdk/ee/lib -T/usr/local/ps2dev/ps2sdk/ee/startup/linkfile' \
+      --disable-everything --disable-programs --disable-doc --disable-network \
+      --disable-pthreads --disable-os2threads --disable-w32threads \
+      --disable-asm --disable-avdevice --disable-avformat --disable-swresample \
+      --disable-swscale --disable-avfilter --disable-postproc \
+      --enable-decoder=h264,mpeg2video,aac --enable-parser=h264,mpegvideo \
+      || { tail -n 40 ffbuild/config.log; exit 1; }; \
+    grep -E '^#define (HAVE_BIGENDIAN|CONFIG_GPL|HAVE_FAST_64BIT|ARCH_MIPS) ' config.h; \
+    make -j4; make install-libs install-headers; rm -rf /tmp/src
 
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/ps2"]

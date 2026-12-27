@@ -4,6 +4,10 @@
  */
 #include "ps2_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
+#include "../dreamcast/dreamcast_jitter.h"
+#include "../shared/mpx_console_audio.h"
+#include "../shared/mpx_console_bands.h"
+#include "../shared/mpx_console_tls.h"
 
 #include <string.h>
 
@@ -22,6 +26,7 @@
 #include <kernel.h>
 #include <netman.h>
 #include <ps2ip.h>
+#include <timer.h>
 #endif
 
 #if MPX_PS2_HW
@@ -64,9 +69,28 @@ static _Alignas(128) uint32_t
 static _Alignas(128) uint8_t g_ps2_tex_pool[MPX_PS2_TEX_POOL_BYTES];
 
 #if MPX_PS2_HW
-enum { MPX_PS2_AUDIO_CHUNK_FRAMES = 1024 };
+enum {
+  MPX_PS2_AUDIO_CHUNK_FRAMES = 512,
+  /* Lower numbers run first. Sound only wakes to refill the queue. */
+  MPX_PS2_MAIN_PRIORITY = 0x40,
+  MPX_PS2_AUDIO_PRIORITY = 0x30,
+  /* The largest picture the decoder accepts (MPX_CODEC_MAX_W and _H). */
+  MPX_PS2_VIDEO_W = 320,
+  MPX_PS2_VIDEO_H = 240
+};
 
 static GSGLOBAL *g_ps2_gs;
+/* The GS scales video, which would take the EE most of a frame. */
+static MpxBands g_ps2_bands;
+static bool g_ps2_gs_video = true; /* The GS shows the film, not the EE. */
+static GSTEXTURE g_ps2_video_tex;
+static _Alignas(128) uint32_t
+    g_ps2_video_pixels[(size_t)MPX_PS2_VIDEO_W * MPX_PS2_VIDEO_H];
+static uint64_t g_ps2_video_pts = UINT64_MAX;
+/* Sound has its own thread, so a slow frame or download is not heard. */
+static _Alignas(16) uint8_t g_ps2_audio_stack[8192];
+static int g_ps2_audio_lock = -1;
+static MpxAudioHal g_ps2_ring; /* the ring's own functions */
 static GSTEXTURE g_ps2_fb_tex;
 static _Alignas(256) char g_ps2_pad_buf[256];
 static _Alignas(64) int16_t
@@ -74,16 +98,27 @@ static _Alignas(64) int16_t
 #endif
 
 #if defined(_EE)
-/* EE has no OS entropy service: COP0 Count ($9) seeds the state.
- * splitmix64 over a cycle counter. Only feeds WebSocket nonces and masks;
- * TLS draws from its own entropy source. */
+uint64_t mpx_ps2_now_us(void *ctx) {
+  (void)ctx;
+  const uint64_t now = GetTimerSystemTime();
+  return now / kBUSCLK * UINT64_C(1000000) +
+         now % kBUSCLK * UINT64_C(1000000) / kBUSCLK;
+}
+
+static uint32_t ps2_cycles(void) {
+  uint32_t count;
+  __asm__ volatile("mfc0 %0, $9" : "=r"(count));
+  return count;
+}
+
+/* splitmix64 over a cycle counter. Only feeds WebSocket nonces and masks; TLS
+ * draws from mpx_console_entropy(). */
 static MpxStatus ps2_random_bytes(uint8_t *out, size_t len) {
   static uint64_t state;
   if (out == NULL && len != 0u) {
     return MPX_ERR_INVALID_ARG;
   }
-  uint32_t count;
-  __asm__ volatile("mfc0 %0, $9" : "=r"(count));
+  const uint32_t count = ps2_cycles();
   state ^= ((uint64_t)count << 32) | count;
   while (len > 0u) {
     uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
@@ -96,6 +131,57 @@ static MpxStatus ps2_random_bytes(uint8_t *out, size_t len) {
     len -= n;
   }
   return MPX_OK;
+}
+#endif
+
+#if MPX_PS2_HW && defined(MPX_ENABLE_TLS)
+#include <mbedtls/sha256.h>
+
+/* Cycles until the next scanline starts. The picture and the processor run
+ * from clocks of their own, so this varies from line to line. */
+static bool ps2_scanline_cycles(uint32_t *out) {
+  enum { HSYNC = 1u << 2, TIMEOUT_CYCLES = 294912 /* 1 ms; a line is 64 us */ };
+  volatile uint64_t *const csr = (volatile uint64_t *)0x12001000u; /* GS */
+  const uint32_t begin = ps2_cycles();
+  *csr = HSYNC; /* Writing the bit clears it. */
+  while ((*csr & HSYNC) == 0u) {
+    if (ps2_cycles() - begin > TIMEOUT_CYCLES) {
+      return false;
+    }
+  }
+  *out = ps2_cycles() - begin;
+  return true;
+}
+
+/* The console has no random generator: hash timing jitter, and fail when the
+ * scanlines look stuck. The other processor's timing is mixed in on top and
+ * counts for nothing. */
+MpxStatus mpx_console_entropy(uint8_t *out, size_t len) {
+  /* The other processor's memory, uncached. A read waits for its bus. */
+  const volatile uint32_t *const iop = (const volatile uint32_t *)0xbc000000u;
+  uint8_t digest[32];
+  mbedtls_sha256_context hash;
+  mbedtls_sha256_init(&hash);
+  bool ok = mbedtls_sha256_starts(&hash, 0) == 0;
+  MpxDcJitter health = {0};
+  for (int i = 0; ok && i < MPX_DC_JITTER_SAMPLES; ++i) {
+    uint32_t raw[3];
+    ok = ps2_scanline_cycles(&raw[0]);
+    const uint32_t begin = ps2_cycles();
+    raw[1] = *iop;
+    raw[2] = ps2_cycles() - begin;
+    ok = ok && mpx_dc_jitter_add(&health, raw[0]) &&
+         mbedtls_sha256_update(&hash, (const uint8_t *)raw, sizeof(raw)) == 0;
+  }
+  ok = ok && mbedtls_sha256_finish(&hash, digest) == 0;
+  mbedtls_sha256_free(&hash);
+  for (size_t i = 0u; ok && i < len; i += sizeof(digest)) {
+    /* Mbed TLS asks for up to 128 bytes at once: stretch, but claim no more. */
+    memcpy(out + i, digest, len - i < sizeof(digest) ? len - i : sizeof(digest));
+    ok = mbedtls_sha256(digest, sizeof(digest), digest, 0) == 0;
+  }
+  memset(digest, 0, sizeof(digest));
+  return ok ? MPX_OK : MPX_ERR_IO;
 }
 #endif
 
@@ -210,6 +296,17 @@ static bool ps2_gs_init(void) {
     return false;
   }
 
+  g_ps2_video_tex = g_ps2_fb_tex;
+  g_ps2_video_tex.Width = MPX_PS2_VIDEO_W;
+  g_ps2_video_tex.Height = MPX_PS2_VIDEO_H;
+  g_ps2_video_tex.Mem = (u32 *)(void *)g_ps2_video_pixels;
+  g_ps2_video_tex.Vram = gsKit_vram_alloc(
+      gs, gsKit_texture_size(MPX_PS2_VIDEO_W, MPX_PS2_VIDEO_H, GS_PSM_CT32),
+      GSKIT_ALLOC_USERBUFFER);
+  if (g_ps2_video_tex.Vram == GSKIT_ALLOC_ERROR) {
+    g_ps2_gs_video = false; /* The EE scales it after all. */
+  }
+
   gsKit_mode_switch(gs, GS_ONESHOT);
   gsKit_set_test(gs, GS_ZTEST_OFF);
   gsKit_clear(gs, GS_SETREG_RGBAQ(0, 0, 0, 0, 0));
@@ -262,35 +359,146 @@ static bool ps2_audio_init(MpxPs2Context *ctx) {
   return true;
 }
 
-/* Moves queued PCM from the shared ring into the audsrv IOP ring without
- * overrunning it; frames that do not fit stay queued for the next frame. */
-static void ps2_audio_drain(MpxPs2Context *ctx) {
-  MpxPcmRingAudio *ring = &ctx->audio_ctx;
-  if (!ctx->audio_ready || !ring->open || ring->channels == 0u) {
-    return;
-  }
-  if ((ring->sample_rate_hz != ctx->audio_rate_hz ||
-       ring->channels != ctx->audio_channels) &&
-      !ps2_audio_set_format(ctx, ring->sample_rate_hz, ring->channels)) {
-    return;
-  }
-  size_t frame_bytes = (size_t)ring->channels * sizeof(int16_t);
+static void ps2_audio_main(void *arg) {
+  MpxPs2Context *ctx = arg;
+  bool started = false;
   for (;;) {
-    int avail = audsrv_available();
-    if (avail <= 0 || (size_t)avail < frame_bytes) {
-      return;
+    (void)WaitSema(g_ps2_audio_lock);
+    const bool open = ctx->audio_ctx.open;
+    mpx_audio_next_grain(&ctx->audio_ctx, g_ps2_pcm_chunk,
+                         MPX_PS2_AUDIO_CHUNK_FRAMES, &started);
+    (void)SignalSema(g_ps2_audio_lock);
+    if (!open) {
+      (void)DelayThread(20 * 1000);
+      continue;
     }
-    size_t max_frames = (size_t)avail / frame_bytes;
-    if (max_frames > MPX_PS2_AUDIO_CHUNK_FRAMES) {
-      max_frames = MPX_PS2_AUDIO_CHUNK_FRAMES;
-    }
-    size_t frames = mpx_pcm_ring_pop(ring, g_ps2_pcm_chunk, max_frames);
-    if (frames == 0u) {
-      return;
-    }
+    /* Returns when the driver has room, which paces this thread. */
+    (void)audsrv_wait_audio(sizeof(g_ps2_pcm_chunk));
     (void)audsrv_play_audio((const char *)g_ps2_pcm_chunk,
-                            (int)(frames * frame_bytes));
+                            sizeof(g_ps2_pcm_chunk));
   }
+}
+
+static MpxStatus ps2_open_pcm(void *ring, uint32_t rate, uint8_t channels) {
+  (void)WaitSema(g_ps2_audio_lock);
+  MpxStatus st = g_ps2_ring.open_pcm(ring, rate, channels);
+  (void)SignalSema(g_ps2_audio_lock);
+  return st;
+}
+
+static MpxStatus ps2_close_pcm(void *ring) {
+  (void)WaitSema(g_ps2_audio_lock);
+  MpxStatus st = g_ps2_ring.close(ring);
+  (void)SignalSema(g_ps2_audio_lock);
+  return st;
+}
+
+/* The console is switched off to leave, so the thread never ends. */
+static bool ps2_audio_start(MpxPs2Context *ctx, MpxAudioHal *hal) {
+  ee_sema_t sema = {.init_count = 1, .max_count = 1};
+  ee_thread_t thread = {.func = __extension__(void *) ps2_audio_main,
+                        .stack = g_ps2_audio_stack,
+                        .stack_size = sizeof(g_ps2_audio_stack),
+                        .gp_reg = &_gp,
+                        .initial_priority = MPX_PS2_AUDIO_PRIORITY};
+  g_ps2_audio_lock = CreateSema(&sema);
+  const int id = g_ps2_audio_lock >= 0 ? CreateThread(&thread) : -1;
+  if (id < 0 || StartThread(id, ctx) < 0) {
+    return false;
+  }
+  g_ps2_ring = *hal;
+  hal->open_pcm = ps2_open_pcm;
+  hal->close = ps2_close_pcm;
+  return true;
+}
+
+/* BT.601 to the GS's 32-bit format, at the picture's own size. */
+static void ps2_convert_video(const MpxFbVideoFrame *f) {
+  static int32_t luma[256];
+  static uint8_t clamped[1024]; /* clamped[256 + v] for v in -256..767 */
+  if (clamped[1023] == 0u) {
+    for (int i = 0; i < 256; ++i) {
+      luma[i] = ((i - 16) * 298 + 128) >> 8;
+    }
+    for (int i = 0; i < 1024; ++i) {
+      clamped[i] = (uint8_t)(i < 256 ? 0 : i > 511 ? 255 : i - 256);
+    }
+  }
+  for (uint32_t y = 0u; y < f->height; ++y) {
+    const uint8_t *row = f->y_or_rgba + (size_t)y * f->y_stride;
+    const uint8_t *u = f->u_plane + (size_t)(y >> 1) * f->uv_stride;
+    const uint8_t *v = f->v_plane + (size_t)(y >> 1) * f->uv_stride;
+    uint32_t *out = g_ps2_video_pixels + (size_t)y * MPX_PS2_VIDEO_W;
+    for (uint32_t x = 0u; x < f->width; x += 2u) {
+      const int32_t d = u[x >> 1] - 128, e = v[x >> 1] - 128;
+      const uint8_t *r = clamped + 256 + ((409 * e) >> 8);
+      const uint8_t *g = clamped + 256 - ((100 * d + 208 * e) >> 8);
+      const uint8_t *b = clamped + 256 + ((516 * d) >> 8);
+      for (uint32_t i = x; i < x + 2u && i < f->width; ++i) {
+        const int32_t c = luma[row[i]];
+        out[i] = UINT32_C(0x80000000) | (uint32_t)b[c] << 16 |
+                 (uint32_t)g[c] << 8 | r[c];
+      }
+    }
+  }
+}
+
+/* The film, scaled by the GS, with black around it. */
+static void ps2_draw_video(GSGLOBAL *gs) {
+  const MpxFbVideoFrame *f = &g_ps2_bands.video;
+  gsKit_prim_sprite(gs, 0.0f, 0.0f, (float)gs->Width, (float)gs->Height, 0,
+                    GS_SETREG_RGBAQ(0, 0, 0, 0x80, 0));
+  if (g_ps2_bands.video_status != MPX_OK || f->format != MPX_FB_VIDEO_YUV420P ||
+      f->width > MPX_PS2_VIDEO_W || f->height > MPX_PS2_VIDEO_H ||
+      f->aspect_w == 0u || f->aspect_h == 0u) {
+    return;
+  }
+  if (f->pts_ms != g_ps2_video_pts) {
+    g_ps2_video_pts = f->pts_ms;
+    ps2_convert_video(f);
+    SyncDCache(g_ps2_video_pixels,
+               g_ps2_video_pixels + (size_t)f->height * MPX_PS2_VIDEO_W);
+    gsKit_texture_upload(gs, &g_ps2_video_tex);
+  }
+  float w = (float)MPX_PS2_FB_WIDTH;
+  float h = w * (float)f->aspect_h / (float)f->aspect_w;
+  if (h > (float)MPX_PS2_FB_HEIGHT) {
+    h = (float)MPX_PS2_FB_HEIGHT;
+    w = h * (float)f->aspect_w / (float)f->aspect_h;
+  }
+  const float scale = (float)gs->Height / (float)MPX_PS2_FB_HEIGHT;
+  const float x0 = ((float)MPX_PS2_FB_WIDTH - w) / 2.0f;
+  const float y0 = ((float)MPX_PS2_FB_HEIGHT - h) / 2.0f;
+  gsKit_prim_sprite_texture_3d(gs, &g_ps2_video_tex, x0, y0 * scale, 0, 0.0f,
+                               0.0f, x0 + w, (y0 + h) * scale, 0,
+                               (float)f->width, (float)f->height,
+                               GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0));
+}
+
+/* Lays what the renderer drew over the video, in two passes, as one can not use
+ * the picture's alpha to dim the video and add the picture whole. */
+static void ps2_draw_frame(GSGLOBAL *gs) {
+  /* To the GS 0x80 is one, so 0xff has to be about halved, and rounded up for
+   * nothing to be left of the video. */
+  static const struct {
+    uint64_t blend, tint;
+  } passes[] = {
+      /* screen - screen * alpha */
+      {GS_SETREG_ALPHA(2, 1, 0, 1, 0),
+       GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x41, 0)},
+      /* screen + picture */
+      {GS_SETREG_ALPHA(0, 2, 2, 1, 0x80),
+       GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0)},
+  };
+  gs->PrimAlphaEnable = GS_SETTING_ON;
+  for (size_t pass = 0u; pass < sizeof(passes) / sizeof(passes[0]); ++pass) {
+    gsKit_set_primalpha(gs, passes[pass].blend, 0);
+    gsKit_prim_sprite_texture_3d(gs, &g_ps2_fb_tex, 0.0f, 0.0f, 0, 0.0f, 0.0f,
+                                 (float)gs->Width, (float)gs->Height, 0,
+                                 (float)MPX_PS2_FB_WIDTH,
+                                 (float)MPX_PS2_FB_HEIGHT, passes[pass].tint);
+  }
+  gs->PrimAlphaEnable = GS_SETTING_OFF;
 }
 
 /* DualShock analog axis 0..255 (128 = centre) -> signed full-scale int16 */
@@ -444,9 +652,23 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
                         ctx->fb_width,
                         ctx->fb_height,
                         ctx->fb_stride_px,
+#if MPX_PS2_HW
+                        g_ps2_gs_video
+                            ? MPX_FB_PIX_ABGR8888_OVER_VIDEO
+                            : MPX_FB_PIX_ABGR8888,
+#else
                         MPX_FB_PIX_PS2_ABGR8888,
+#endif
                         true};
+  uint64_t position = ctx->media_ctx.position_ms;
+  mpx_fb_renderer_set_video_position_ms(
+      &ctx->fb_renderer,
+      ctx->audio_ready ? mpx_audio_heard_ms(position) : position);
+#if MPX_PS2_HW
+  return mpx_bands_draw_alone(&g_ps2_bands, &ctx->fb_renderer, &target, list);
+#else
   return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+#endif
 }
 
 static MpxStatus ps2_end_frame(void *vctx) {
@@ -457,16 +679,17 @@ static MpxStatus ps2_end_frame(void *vctx) {
 #if MPX_PS2_HW
   if (ctx->gs_ready) {
     GSGLOBAL *gs = g_ps2_gs;
-    FlushCache(0); /* write back EE D-cache before GIF DMA reads fb_pixels */
-    gsKit_texture_upload(gs, &g_ps2_fb_tex);
-    gsKit_prim_sprite_texture_3d(
-        gs, &g_ps2_fb_tex, 0.0f, 0.0f, 0, 0.0f, 0.0f, (float)gs->Width,
-        (float)gs->Height, 0, (float)MPX_PS2_FB_WIDTH,
-        (float)MPX_PS2_FB_HEIGHT, GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0));
+    if (g_ps2_bands.any_stale) {
+      FlushCache(0); /* write back EE D-cache before GIF DMA reads fb_pixels */
+      gsKit_texture_upload(gs, &g_ps2_fb_tex);
+    }
+    if (g_ps2_gs_video) {
+      ps2_draw_video(gs);
+    }
+    ps2_draw_frame(gs);
     gsKit_queue_exec(gs);
     gsKit_sync_flip(gs);
   }
-  ps2_audio_drain(ctx);
 #endif
   ctx->fb_frames_presented += 1u;
   return MPX_OK;
@@ -536,10 +759,12 @@ static MpxStatus ps2_input_poll(void *vctx, MpxInputState *out) {
   if ((btns & PAD_RIGHT) || sx > 48) mapped |= MPX_BTN_RIGHT;
   if (btns & PAD_CROSS) mapped |= MPX_BTN_ACCEPT;
   if (btns & PAD_CIRCLE) mapped |= MPX_BTN_BACK;
-  if (btns & (PAD_TRIANGLE | PAD_START)) mapped |= MPX_BTN_PLAY_PAUSE;
-  if (btns & PAD_SELECT) mapped |= MPX_BTN_MENU;
+  if (btns & (PAD_SQUARE | PAD_TRIANGLE)) mapped |= MPX_BTN_PLAY_PAUSE;
+  if (btns & (PAD_START | PAD_SELECT)) mapped |= MPX_BTN_MENU;
   if (btns & PAD_L1) mapped |= MPX_BTN_L1;
   if (btns & PAD_R1) mapped |= MPX_BTN_R1;
+  if (btns & PAD_L2) mapped |= MPX_BTN_L2;
+  if (btns & PAD_R2) mapped |= MPX_BTN_R2;
   out->buttons_held = mapped;
   out->buttons_pressed = mapped & ~ctx->last_buttons_held;
   ctx->last_buttons_held = mapped;
@@ -563,6 +788,7 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->interlaced_480i = true;
 
 #if MPX_PS2_HW
+  (void)ChangeThreadPriority(GetThreadId(), MPX_PS2_MAIN_PRIORITY);
   /* IOP RPC for NETMAN, PADMAN, LIBSD and audsrv */
   ctx->network_ready = ps2_iop_init() && ps2_network_init();
 #else
@@ -603,7 +829,10 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
 #if MPX_PS2_HW
   ctx->gs_ready = ps2_gs_init();
   ctx->pad_ready = ps2_pad_init();
-  ctx->audio_ready = ps2_audio_init(ctx);
+  ctx->audio_ready =
+      ps2_audio_init(ctx) && ps2_audio_start(ctx, &out_hal->audio);
+  /* The player took a copy before the lock was put around these. */
+  ctx->audio_hal = ctx->media_ctx.audio = out_hal->audio;
 #endif
 
   out_hal->gfx.ctx = ctx;
