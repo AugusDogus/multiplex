@@ -50,10 +50,15 @@ SYNC_TEST_SRCS := $(CURDIR)/test_console_sync.c $(CURDIR)/../ps4/ps4_hal.c \
 	$(CURDIR)/../switch/switch_hal.c
 # Each group has its own emulator, so `make -j test` runs them side by side.
 SYNC_GROUPS := watch rooms recovery library
+# What the controller feels like: real journeys against a server that can be
+# slow, large or gone.
+JOURNEY_TEST := $(BUILD_DIR)/test-journeys
+JOURNEYS := first-start browse play episodes back search live room away revoked
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer
 
-.PHONY: all run test clean $(addprefix test-,$(SYNC_GROUPS))
+.PHONY: all run test clean $(addprefix test-,$(SYNC_GROUPS)) \
+	$(addprefix journey-,$(JOURNEYS))
 
 all: $(TARGET)
 
@@ -66,7 +71,10 @@ REL_OBJS := $(patsubst %.c,$(BUILD_DIR)/rel/%.o,\
 	$(notdir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS)))
 SAN_OBJS := $(patsubst %.c,$(BUILD_DIR)/san/%.o,\
 	$(notdir $(CORE_SRCS) $(TLS_SRCS) $(SYNC_TEST_SRCS)))
-vpath %.c $(sort $(dir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(SYNC_TEST_SRCS)))
+JOURNEY_OBJS := $(patsubst %.c,$(BUILD_DIR)/san/%.o,\
+	$(notdir $(CORE_SRCS) $(TLS_SRCS) test_journeys.c))
+vpath %.c $(sort $(dir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(SYNC_TEST_SRCS) \
+	$(CURDIR)/test_journeys.c))
 
 $(BUILD_DIR)/rel/%.o: %.c Makefile
 	@mkdir -p $(@D)
@@ -89,7 +97,12 @@ endif
 	$(CC) $(SANITIZE) $(SAN_OBJS) $(TLS_LIBS) $(shell pkg-config --libs openssl) \
 		-lm -o $@
 
-test: $(addprefix test-,$(SYNC_GROUPS))
+$(JOURNEY_TEST): $(JOURNEY_OBJS)
+	$(CC) $(SANITIZE) $(JOURNEY_OBJS) $(TLS_LIBS) -lm -o $@
+
+test: $(addprefix test-,$(SYNC_GROUPS)) $(addprefix journey-,$(JOURNEYS))
+$(addprefix journey-,$(JOURNEYS)): journey-%: $(JOURNEY_TEST)
+	sh $(CURDIR)/test-journeys.sh $(JOURNEY_TEST) $*
 $(addprefix test-,$(SYNC_GROUPS)): test-%: $(SYNC_TEST)
 	sh $(CURDIR)/test-console-sync.sh $(SYNC_TEST) $*
 

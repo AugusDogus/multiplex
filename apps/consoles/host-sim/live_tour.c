@@ -318,6 +318,16 @@ static void tour(Tour *t) {
                  t->player.position_ms > 1000u,
              "a program on now tunes and plays");
       shoot(t, "live-player");
+      const uint64_t live = t->player.position_ms;
+      press(t, MPX_BTN_L1);
+      for (int i = 0; i < 20; ++i)
+        frame(t, 0u, 50u);
+      expect(t,
+             s->app.screen == MPX_SCREEN_PLAYER &&
+                 t->player.position_ms + 7000u < live &&
+                 mpx_app_live_lag_ms(&s->app) > 0u,
+             "L1 goes back within a channel");
+      shoot(t, "live-behind");
       press(t, MPX_BTN_BACK);
       press(t, MPX_BTN_BACK);
       frame(t, 0u, 50u);

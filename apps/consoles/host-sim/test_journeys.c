@@ -1,0 +1,799 @@
+#define _POSIX_C_SOURCE 200809L
+/*
+ * What it is like to hold the controller: real journeys through the shared
+ * console runner, with button presses only, against a server that can be slow,
+ * large or gone (journey-server.ts). Every press is timed to the frame that
+ * shows its effect.
+ */
+#include "../console_app.h"
+#include "mpx_console_io.h"
+#include "../../../packages/mpx-core/src/mpx_ui.h"
+
+#define CHECK(ok, ...)                                                         \
+  do {                                                                         \
+    if (!(ok)) {                                                               \
+      fprintf(stderr, "FAIL %s:%d ", __FILE__, __LINE__);                      \
+      fprintf(stderr, __VA_ARGS__);                                            \
+      fprintf(stderr, "\n");                                                   \
+      exit(1);                                                                 \
+    }                                                                          \
+  } while (0)
+
+enum {
+  /* Every answer takes 700 ms, so a press that shows something within this did
+   * not wait for one, even on a busy machine under sanitizers. */
+  PROMPT_MS = 500,
+  PATIENCE_MS = 10000
+};
+
+typedef bool (*Goal)(void);
+
+static char g_server[64], g_control[64], g_syncplay[64];
+static MpxPlatformHal g_hal;
+static MpxSockNetContext g_net, g_control_net;
+static MpxNetHal g_control_hal;
+static MpxKeyValueStorage g_kv;
+static MpxMediaPlayer g_player;
+static MpxPlayerBuffer g_player_buffer;
+static const MpxAppConfig g_cfg = {"journey", "mpx-journey", MPX_TIER_2, 0u,
+                                   MPX_PAD_PLAYSTATION};
+
+/* The controller: one press each time the runner looks, and what is held. */
+static uint32_t g_press, g_held;
+static uint64_t g_press_at_us, g_pressed_us;
+static Goal g_goal;
+static uint64_t g_goal_us, g_last_draw_us, g_longest_gap_us;
+
+static MpxConsoleAppState *state(void) { return &mpx_console_state; }
+static MpxApp *app(void) { return &mpx_console_state.app; }
+
+static MpxStatus poll_pad(void *ctx, MpxInputState *out) {
+  (void)ctx;
+  *out = (MpxInputState){.buttons_held = g_held};
+  if (g_press != 0u && mpx_console_now_us() >= g_press_at_us) {
+    out->buttons_pressed = g_press;
+    out->buttons_held |= g_press;
+    g_press = 0u;
+    g_pressed_us = mpx_console_now_us();
+  }
+  return MPX_OK;
+}
+
+static MpxStatus begin_frame(void *ctx, MpxRect *out) {
+  (void)ctx;
+  *out = (MpxRect){0, 0, 1920, 1080};
+  return MPX_OK;
+}
+
+/* A frame has reached the screen. */
+static const MpxDrawList *g_list;
+static MpxStatus submit(void *ctx, const MpxDrawList *list) {
+  (void)ctx;
+  g_list = list;
+  const uint64_t now = mpx_console_now_us();
+  if (g_last_draw_us != 0u && now - g_last_draw_us > g_longest_gap_us)
+    g_longest_gap_us = now - g_last_draw_us;
+  g_last_draw_us = now;
+  if (g_goal != NULL && g_goal_us == 0u && g_press == 0u && g_goal())
+    g_goal_us = now;
+  return MPX_OK;
+}
+
+static MpxStatus end_frame(void *ctx) {
+  (void)ctx;
+  return MPX_OK;
+}
+
+static MpxStatus upload(void *ctx, uint32_t id, uint16_t w, uint16_t h,
+                        const uint8_t *px, size_t len) {
+  (void)ctx, (void)id, (void)w, (void)h, (void)px, (void)len;
+  return MPX_OK;
+}
+
+static MpxStatus destroy(void *ctx, uint32_t id) {
+  (void)ctx, (void)id;
+  return MPX_OK;
+}
+
+static void frame(void) {
+  MpxInputState input;
+  (void)poll_pad(NULL, &input);
+  mpx_console_app_frame(state(), &g_hal, &g_cfg, input, mpx_console_now_us());
+  const struct timespec nap = {0, 8000000L};
+  (void)nanosleep(&nap, NULL);
+}
+
+static void run_ms(uint64_t ms) {
+  const uint64_t end = mpx_console_now_us() + ms * 1000u;
+  while (mpx_console_now_us() < end)
+    frame();
+}
+
+/* Milliseconds until a frame shows the goal, or PATIENCE_MS. */
+static uint32_t until(Goal goal) {
+  const uint64_t from = mpx_console_now_us();
+  g_goal = goal;
+  g_goal_us = 0u;
+  while (g_goal_us == 0u && mpx_console_now_us() - from < PATIENCE_MS * 1000ull)
+    frame();
+  g_goal = NULL;
+  return g_goal_us == 0u ? PATIENCE_MS : (uint32_t)((g_goal_us - from) / 1000u);
+}
+
+/* A thumb does not wait for the frame to end: the press comes a little later,
+ * most likely while a request is running. */
+static uint32_t press_until(uint32_t button, Goal goal) {
+  g_press_at_us = mpx_console_now_us() + 60000u;
+  g_press = button;
+  (void)until(goal);
+  return g_goal_us == 0u ? PATIENCE_MS
+                         : (uint32_t)((g_goal_us - g_pressed_us) / 1000u);
+}
+
+static void press(uint32_t button) {
+  g_press = button;
+  while (g_press != 0u)
+    frame();
+  frame();
+}
+
+static bool says(const char *text) {
+  for (size_t i = 0u; g_list != NULL && i < g_list->cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &g_list->cmds[i];
+    if (cmd->type == MPX_DRAW_GLYPH_RUN &&
+        strstr(&g_list->text_arena[cmd->data.glyph_run.text_offset], text))
+      return true;
+  }
+  return false;
+}
+
+static void prompt(uint32_t button, Goal goal, const char *what) {
+  const uint32_t ms = press_until(button, goal);
+  printf("  %5u ms  %s\n", (unsigned)ms, what);
+  if (getenv("MEASURE") == NULL)
+    CHECK(ms <= PROMPT_MS, "%s took %u ms (screen %d row %u)", what,
+          (unsigned)ms, (int)app()->screen, (unsigned)app()->row);
+}
+
+static void eventually(Goal goal, const char *what) {
+  const uint32_t ms = until(goal);
+  printf("  %5u ms  %s (waits for the server)\n", (unsigned)ms, what);
+  CHECK(ms < PATIENCE_MS, "%s never happened (screen %d)", what,
+        (int)app()->screen);
+}
+
+static void post(const char *url, const char *body) {
+  static uint8_t buf[8192];
+  MpxHttpResponse response = {0};
+  mpx_sock_set_idle(NULL, NULL);
+  MpxStatus st = g_control_hal.http_request(
+      g_control_hal.ctx, "POST", url, "Content-Type: application/json\r\n",
+      (const uint8_t *)body, strlen(body), buf, sizeof(buf), &response);
+  CHECK(st == MPX_OK && response.status_code == 200, "POST %s: %d %u", url,
+        (int)st, (unsigned)response.status_code);
+}
+
+static void server(const char *settings) { post(g_control, settings); }
+
+/* ---- Goals ---------------------------------------------------------------- */
+
+static bool has_code(void) {
+  return app()->screen == MPX_SCREEN_PIN_AUTH && app()->pin_code[0] != '\0';
+}
+static bool at_home(void) { return app()->screen == MPX_SCREEN_HOME; }
+static bool home_ready(void) {
+  return at_home() && app()->home_load == MPX_LOAD_READY;
+}
+static bool menu_open(void) { return app()->menu_open; }
+static bool menu_closed(void) { return !app()->menu_open; }
+static bool in_library(void) { return app()->screen == MPX_SCREEN_LIBRARY; }
+static bool on_grid(void) {
+  return in_library() && app()->tab == MPX_TAB_LIBRARY;
+}
+static bool grid_ready(void) {
+  uint32_t from, count;
+  mpx_app_grid_window(app(), &from, &count);
+  return on_grid() && app()->grid.list.load == MPX_LOAD_READY &&
+         mpx_list_missing(&app()->grid.list, app()->grid.items, from, count) ==
+             app()->grid.list.total;
+}
+static bool on_detail(void) { return app()->screen == MPX_SCREEN_DETAIL; }
+static bool detail_ready(void) {
+  return on_detail() && app()->detail.load == MPX_LOAD_READY;
+}
+static bool in_player(void) { return app()->screen == MPX_SCREEN_PLAYER; }
+static bool playing(void) {
+  return in_player() && g_player.state == MPX_PLAYER_PLAYING &&
+         !app()->player_waiting;
+}
+
+static uint32_t g_was;
+static uint32_t focus_now(void) {
+  const MpxApp *a = app();
+  return a->screen == MPX_SCREEN_SEARCH  ? a->key_index + 1000u * a->row
+         : a->screen == MPX_SCREEN_GUIDE ? a->guide.focus
+         : on_grid() ? a->grid.list.focus + 10000u * a->row
+         : a->screen == MPX_SCREEN_HOME && a->home_count > 0u
+             ? a->home[a->home_row].list.focus + 1000u * a->home_row
+             : (uint32_t)a->row * 1000u + a->col;
+}
+static bool focus_moved(void) { return focus_now() != g_was; }
+static void moves(uint32_t button, const char *what) {
+  g_was = focus_now();
+  prompt(button, focus_moved, what);
+}
+
+static void no_freeze(const char *what) {
+  const unsigned ms = (unsigned)(g_longest_gap_us / 1000u);
+  printf("  %5u ms  longest freeze %s\n", ms, what);
+  if (getenv("MEASURE") == NULL)
+    CHECK(ms <= PROMPT_MS, "%u ms freeze %s", ms, what);
+  g_longest_gap_us = 0u;
+}
+
+/* ---- Journeys ------------------------------------------------------------- */
+
+static void start(void) {
+  g_hal.gfx = (MpxGfxHal){NULL, begin_frame, submit, end_frame, upload, destroy};
+  g_hal.input.poll = poll_pad;
+  CHECK(mpx_sock_net_init(&g_net, 15000u, &g_hal.net) == MPX_OK &&
+            mpx_sock_net_init(&g_control_net, 5000u, &g_control_hal) == MPX_OK &&
+            mpx_kv_storage_init_ram(&g_kv, &g_hal.storage) == MPX_OK &&
+            mpx_player_init(&g_player, g_hal.net, NULL, g_player_buffer.net_buf,
+                            sizeof(g_player_buffer.net_buf),
+                            &g_hal.media) == MPX_OK,
+        "setup");
+  setenv("MPX_PLEX_AUTH_URL", g_server, 1);
+  setenv("MPX_PLEX_TOGETHER_URL", g_server, 1);
+  setenv("MPX_PLEX_SYNCPLAY_URL", g_syncplay, 1);
+}
+
+static void boot(void) {
+  g_last_draw_us = mpx_console_now_us();
+  g_longest_gap_us = 0u;
+  CHECK(mpx_console_app_start(state(), &g_hal, &g_player, &g_net, &g_cfg,
+                              g_server) == MPX_OK,
+        "start");
+}
+
+static void approve(void) {
+  char url[160];
+  snprintf(url, sizeof(url), "%s/emulate/pins/%" PRIu64 "/approve", g_syncplay,
+           state()->plex.pin_id);
+  post(url, "{}");
+}
+
+/* Until nothing on screen is still loading. */
+static bool settled(void) {
+  static int calm;
+  const MpxConsoleAppState *s = state();
+  const bool busy = mpx_loader_wants(&s->loader, &s->app) ||
+                    s->app.want_count > 0u || s->app.search_due_ms != 0u ||
+                    s->app.home_load != MPX_LOAD_READY;
+  calm = busy ? 0 : calm + 1;
+  return calm > 5;
+}
+static void settle(void) { CHECK(until(settled) < PATIENCE_MS, "settles"); }
+
+static void sign_in(void) {
+  boot();
+  eventually(has_code, "a sign-in code");
+  approve();
+  eventually(home_ready, "Home is complete");
+  settle();
+}
+
+/* Opens the menu and chooses a row, as a viewer would. */
+static void go(MpxMenuKind kind, uint16_t library) {
+  MpxMenuRow rows[MPX_MENU_ROWS];
+  for (int i = 0; i < 30 && !app()->menu_open; ++i)
+    press(app()->stack_depth > 0u ? MPX_BTN_BACK : MPX_BTN_LEFT);
+  CHECK(app()->menu_open, "the menu opens (screen %d)", (int)app()->screen);
+  const size_t n = mpx_nav_menu_rows(app(), rows);
+  size_t to = 0u;
+  while (to < n && (rows[to].kind != kind || rows[to].library != library))
+    ++to;
+  CHECK(to < n, "the menu has row kind %d", (int)kind);
+  while (app()->menu_focus != to)
+    press(app()->menu_focus < to ? MPX_BTN_DOWN : MPX_BTN_UP);
+  press(MPX_BTN_ACCEPT);
+}
+
+static uint16_t shows(void) {
+  uint16_t i = 0u;
+  while (app()->libraries[i].type != MPX_ITEM_SHOW)
+    ++i;
+  return i;
+}
+
+static void open_grid(uint16_t library) {
+  go(MPX_MENU_LIBRARY, library);
+  press(MPX_BTN_R1);
+  CHECK(until(grid_ready) < PATIENCE_MS, "the library lists");
+  while (app()->row < 2u)
+    press(MPX_BTN_DOWN);
+}
+
+static void slow(void) {
+  server("{\"delayMs\":700}");
+  g_longest_gap_us = 0u;
+  g_last_draw_us = mpx_console_now_us();
+}
+
+static void journey_first_start(void) {
+  puts("First start, slow server");
+  slow();
+  boot();
+  eventually(has_code, "a sign-in code");
+  run_ms(2500);
+  no_freeze("from power on to the code");
+  approve();
+  g_last_draw_us = mpx_console_now_us();
+  eventually(at_home, "Home appears");
+  for (int i = 0; i < 4; ++i)
+    prompt(i % 2 == 0 ? MPX_BTN_LEFT : MPX_BTN_RIGHT,
+           i % 2 == 0 ? menu_open : menu_closed, "the menu while Home loads");
+  eventually(home_ready, "Home is complete");
+  no_freeze("while Home loads");
+}
+
+static void journey_browse(void) {
+  puts("A library of 2000 movies, slow server");
+  server("{\"movies\":2000}");
+  sign_in();
+  slow();
+  go(MPX_MENU_LIBRARY, 0u);
+  prompt(MPX_BTN_R1, on_grid, "R1 changes tab");
+  moves(MPX_BTN_UP, "Up while the grid loads");
+  press(MPX_BTN_DOWN);
+  eventually(grid_ready, "the grid is filled");
+  for (int i = 0; i < 3; ++i)
+    moves(MPX_BTN_RIGHT, "Right in the grid");
+  for (int i = 0; i < 3; ++i)
+    moves(MPX_BTN_DOWN, "Down in the grid");
+  const uint32_t from = app()->grid.list.focus;
+  g_held = MPX_BTN_DOWN;
+  press(MPX_BTN_DOWN);
+  run_ms(5000);
+  g_held = 0u;
+  const unsigned rows = (unsigned)((app()->grid.list.focus - from) / 6u);
+  printf("  %5u rows in 5 s of holding Down\n", rows);
+  CHECK(rows >= 40u, "holding Down is quick: %u rows", rows);
+  eventually(grid_ready, "the grid is filled where it stopped");
+  const uint32_t kept = app()->grid.list.focus;
+  prompt(MPX_BTN_ACCEPT, on_detail, "a title opens");
+  prompt(MPX_BTN_BACK, on_grid, "Back, before the title has loaded");
+  CHECK(app()->grid.list.focus == kept, "Back keeps the place: %u is %u",
+        (unsigned)kept, (unsigned)app()->grid.list.focus);
+  no_freeze("while browsing");
+}
+
+static uint64_t g_mark_ms;
+static bool played_on(void) {
+  return playing() && g_player.position_ms > g_mark_ms;
+}
+static bool paused_now(void) { return app()->player_paused; }
+static bool scrubbing(void) { return app()->scrubbing; }
+static bool panel_open(void) { return app()->panel_depth > 0u; }
+static bool spinner(void) { return app()->player_waiting; }
+static bool requested(void) {
+  return app()->request.kind == MPX_REQUEST_STREAM;
+}
+static bool sought(void) {
+  return playing() && !app()->scrubbing && !app()->player_seek &&
+         !state()->late_seek;
+}
+
+static void journey_play(void) {
+  puts("Playing, slow server");
+  sign_in();
+  open_grid(0u);
+  slow();
+  prompt(MPX_BTN_ACCEPT, on_detail, "a title opens");
+  prompt(MPX_BTN_ACCEPT, in_player, "Play, before the title has loaded");
+  prompt(MPX_BTN_BACK, on_detail, "Back, before there is a picture");
+  prompt(MPX_BTN_ACCEPT, in_player, "Play again");
+  g_mark_ms = 0u;
+  eventually(played_on, "a picture");
+  run_ms(4000);
+  prompt(MPX_BTN_PLAY_PAUSE, paused_now, "Pause");
+  press(MPX_BTN_PLAY_PAUSE);
+  prompt(MPX_BTN_R1, scrubbing, "R1 moves the bar");
+  g_mark_ms = 30000u;
+  eventually(played_on, "it plays 30 seconds on");
+  g_held = MPX_BTN_R2;
+  prompt(MPX_BTN_R2, scrubbing, "a trigger moves the bar");
+  run_ms(1200);
+  g_held = 0u;
+  g_mark_ms = app()->scrub_ms;
+  CHECK(g_mark_ms > 45000u, "the trigger scrubbed to %" PRIu64, g_mark_ms);
+  eventually(sought, "it plays from there");
+  const uint64_t at = g_player.position_ms;
+  CHECK(at + 200u >= g_mark_ms && at < g_mark_ms + 5000u,
+        "scrubbing lands where the bar was: %" PRIu64 " for %" PRIu64, at,
+        g_mark_ms);
+  prompt(MPX_BTN_MENU, panel_open, "settings open");
+  press(MPX_BTN_ACCEPT); /* Quality */
+  press(MPX_BTN_DOWN);
+  prompt(MPX_BTN_ACCEPT, spinner, "a new quality");
+  CHECK(app()->quality == 1u, "the quality changed");
+  press(MPX_BTN_BACK);
+  g_mark_ms = at;
+  eventually(played_on, "it plays on");
+  CHECK(g_player.position_ms < at + 9000u, "from the same place");
+  if (app()->detail.stream_count > 0u) {
+    press(MPX_BTN_MENU);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    press(app()->panel[app()->panel_depth - 1u].focus == 0u ? MPX_BTN_DOWN
+                                                            : MPX_BTN_UP);
+    prompt(MPX_BTN_ACCEPT, requested, "other subtitles or sound");
+    eventually(spinner, "the stream starts over with them");
+    while (app()->panel_depth > 0u)
+      press(MPX_BTN_BACK);
+    g_mark_ms = at;
+    eventually(played_on, "it plays on");
+  }
+  no_freeze("while playing");
+  const uint64_t left = g_player.position_ms;
+  if (app()->hud != MPX_HUD_HIDDEN)
+    press(MPX_BTN_BACK);
+  if (in_player())
+    prompt(MPX_BTN_BACK, on_detail, "Back leaves the player");
+  run_ms(2500);
+  CHECK(app()->item.view_offset_ms + 3000u > left,
+        "the page knows the place: %u of %" PRIu64,
+        (unsigned)app()->item.view_offset_ms, left);
+}
+
+static char g_key[MPX_APP_KEY_MAX];
+static bool next_plays(void) {
+  return playing() && strcmp(app()->playing.rating_key, g_key) != 0;
+}
+
+/* To two seconds before the end of the 120 second fixture. */
+static void run_to_end(void) {
+  g_mark_ms = 100u;
+  eventually(played_on, "it plays");
+  app()->player_dur_ms = 118000u; /* The bar ends where the clip does. */
+  g_held = MPX_BTN_R2;
+  press(MPX_BTN_R2);
+  while (app()->scrub_ms < 118000u && g_held != 0u)
+    frame();
+  g_held = 0u;
+}
+
+static void journey_episodes(void) {
+  puts("One episode after another");
+  sign_in();
+  open_grid(shows());
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a show");
+  settle();
+  press(MPX_BTN_ACCEPT);
+  eventually(playing, "Play finds its first episode");
+  MpxCatalogItem first = app()->playing;
+  CHECK(first.type == MPX_ITEM_EPISODE, "an episode plays");
+  memcpy(g_key, first.rating_key, sizeof(g_key));
+  run_to_end();
+  eventually(next_plays, "the next one follows");
+  const MpxCatalogItem second = app()->playing;
+  printf("  S%uE%u then S%uE%u\n", (unsigned)first.season,
+         (unsigned)first.episode, (unsigned)second.season,
+         (unsigned)second.episode);
+  CHECK(second.season > first.season ||
+            (second.season == first.season && second.episode > first.episode),
+        "in order");
+  /* The first season has two. The show goes on with the next season. */
+  memcpy(g_key, second.rating_key, sizeof(g_key));
+  run_to_end();
+  eventually(next_plays, "then the next season");
+  CHECK(app()->playing.season == second.season + 1u, "season %u",
+        (unsigned)app()->playing.season);
+  for (int i = 0; i < 4 && in_player(); ++i)
+    press(MPX_BTN_BACK);
+  CHECK(on_detail(), "Back returns to the show, not to the last episode");
+}
+
+/* What has focus, for comparing before and after. */
+typedef struct Place {
+  MpxScreen screen;
+  uint8_t row, tab, col;
+  uint32_t focus;
+  char key[MPX_APP_KEY_MAX];
+} Place;
+
+static Place place(void) {
+  const MpxApp *a = app();
+  const MpxCatalogItem *item = mpx_app_focused_item(a);
+  Place at = {.screen = a->screen,
+              .row = a->screen == MPX_SCREEN_HOME ? a->home_row : a->row,
+              .tab = a->tab,
+              .focus = a->screen == MPX_SCREEN_GUIDE ? a->guide.focus : 0u};
+  if (item != NULL)
+    memcpy(at.key, item->rating_key, sizeof(at.key));
+  return at;
+}
+
+static void there_and_back(const char *what) {
+  settle();
+  const Place from = place();
+  press(MPX_BTN_ACCEPT);
+  settle();
+  CHECK(app()->screen != from.screen || app()->stack_depth > 0u,
+        "%s opens something", what);
+  press(MPX_BTN_BACK);
+  settle();
+  const Place to = place();
+  CHECK(from.screen == to.screen && from.row == to.row && from.tab == to.tab &&
+            from.focus == to.focus && !strcmp(from.key, to.key),
+        "Back to %s: screen %d row %u tab %u '%s', was %d %u %u '%s'", what,
+        (int)to.screen, (unsigned)to.row, (unsigned)to.tab, to.key,
+        (int)from.screen, (unsigned)from.row, (unsigned)from.tab, from.key);
+  printf("     ok     Back to %s\n", what);
+}
+
+static void journey_back(void) {
+  puts("Back lands where you were");
+  sign_in();
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT);
+  there_and_back("a shelf on Home");
+  go(MPX_MENU_LIBRARY, 0u);
+  settle();
+  press(MPX_BTN_RIGHT);
+  there_and_back("a shelf in a library");
+  open_grid(0u);
+  press(MPX_BTN_RIGHT);
+  there_and_back("a library");
+  press(MPX_BTN_ACCEPT);
+  settle();
+  while (app()->row < app()->shelf_count &&
+         app()->shelves[app()->shelf_count - 1u].list.total > 0u)
+    press(MPX_BTN_DOWN);
+  if (mpx_app_focused_item(app())->type == MPX_ITEM_MOVIE &&
+      app()->row > 0u && app()->shelves[app()->row - 1u].items[0].type ==
+                             MPX_ITEM_MOVIE)
+    there_and_back("a related title");
+  open_grid(shows());
+  press(MPX_BTN_ACCEPT);
+  settle();
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT);
+  there_and_back("a show's second season");
+  go(MPX_MENU_SEARCH, 0u);
+  press(MPX_BTN_RIGHT); /* b, then right, down, down: o */
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  settle();
+  CHECK(app()->shelf_count > 0u, "'%s' finds something", app()->query);
+  for (int i = 0; i < 6 && app()->row == 0u; ++i)
+    press(MPX_BTN_RIGHT);
+  if (app()->row < app()->shelf_count)
+    press(MPX_BTN_DOWN);
+  if (app()->shelves[app()->row - 1u].list.total > 1u)
+    press(MPX_BTN_RIGHT);
+  there_and_back("a search result");
+}
+
+static char g_typed[8];
+static bool typed(void) { return !strcmp(app()->query, g_typed); }
+static bool results(void) {
+  return app()->shelf_count > 0u && app()->shelves_load == MPX_LOAD_READY &&
+         app()->search_due_ms == 0u;
+}
+static bool on_results(void) { return app()->row > 0u; }
+
+static void journey_search(void) {
+  puts("Searching, slow server");
+  sign_in();
+  slow();
+  go(MPX_MENU_SEARCH, 0u);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  strcpy(g_typed, "o");
+  prompt(MPX_BTN_ACCEPT, typed, "the first letter");
+  run_ms(600); /* The search for it is on its way. */
+  for (int i = 0; i < 3; ++i)
+    moves(MPX_BTN_RIGHT, "the next key");
+  strcpy(g_typed, "or");
+  prompt(MPX_BTN_ACCEPT, typed, "the second letter");
+  eventually(results, "results");
+  CHECK(typed(), "for what was typed");
+  prompt(MPX_BTN_RIGHT, on_results, "Right leads to the results");
+  prompt(MPX_BTN_ACCEPT, on_detail, "a result opens");
+  no_freeze("while searching");
+}
+
+static bool guide_ready(void) {
+  return app()->screen == MPX_SCREEN_GUIDE &&
+         app()->guide.load == MPX_LOAD_READY && app()->guide.window_s != 0u &&
+         mpx_guide_row(app(), app()->guide.focus) != NULL;
+}
+static bool tuning(void) { return app()->request.kind == MPX_REQUEST_TUNE; }
+static bool on_guide(void) {
+  return app()->screen == MPX_SCREEN_GUIDE && !tuning();
+}
+static bool behind_live(void) { return says(" behind live"); }
+static bool says_live(void) { return says("Live") && !behind_live(); }
+
+static void journey_live(void) {
+  puts("Live TV");
+  sign_in();
+  go(MPX_MENU_LIVE, 0u);
+  eventually(guide_ready, "the guide");
+  CHECK(app()->guide.dvr_count == 2u && app()->guide.channel_count == 4u,
+        "channels of both DVRs: %u from %u",
+        (unsigned)app()->guide.channel_count, (unsigned)app()->guide.dvr_count);
+  slow();
+  prompt(MPX_BTN_ACCEPT, tuning, "a channel shows that it tunes");
+  prompt(MPX_BTN_BACK, on_guide, "Back calls it off");
+  moves(MPX_BTN_DOWN, "and the guide goes on");
+  server("{\"delayMs\":0}");
+  while (app()->guide.focus + 1u < app()->guide.channel_count)
+    press(MPX_BTN_DOWN); /* The other DVR's. */
+  press(MPX_BTN_ACCEPT);
+  eventually(playing, "the other DVR's channel plays");
+  const uint64_t begin = g_player.position_ms;
+  printf("  begins %u ms behind the newest\n",
+         (unsigned)(g_player.live_newest_ms - begin));
+  CHECK(g_player.live_newest_ms - begin <= 8000u, "near live");
+  run_ms(1500);
+  press(MPX_BTN_UP);
+  CHECK(until(says_live) < PATIENCE_MS, "it says Live");
+  press(MPX_BTN_R1);
+  CHECK(!app()->scrubbing, "forward has nowhere to go");
+  const uint64_t before = g_player.position_ms;
+  prompt(MPX_BTN_L1, behind_live, "L1 says how far behind");
+  run_ms(1500);
+  CHECK(g_player.position_ms + 7000u < before && playing(),
+        "ten seconds back: %" PRIu64 " was %" PRIu64, g_player.position_ms,
+        before);
+  CHECK(behind_live(), "and it stays behind");
+  press(MPX_BTN_R1);
+  run_ms(1500);
+  press(MPX_BTN_UP);
+  CHECK(playing() && until(says_live) < PATIENCE_MS, "R1 returns to live");
+  press(MPX_BTN_PLAY_PAUSE);
+  CHECK(app()->player_paused, "a channel pauses");
+  run_ms(4500);
+  CHECK(behind_live(), "and falls behind");
+  press(MPX_BTN_PLAY_PAUSE);
+  g_mark_ms = g_player.position_ms + 1500u;
+  eventually(played_on, "and plays on from there");
+  for (int i = 0; i < 4 && in_player(); ++i)
+    press(MPX_BTN_BACK);
+  CHECK(app()->screen == MPX_SCREEN_GUIDE &&
+            app()->guide.focus + 1u == app()->guide.channel_count,
+        "Back returns to the channel in the guide");
+}
+
+static bool in_lobby(void) {
+  return app()->screen == MPX_SCREEN_ROOM && app()->room_linked;
+}
+static bool lobby_shown(void) { return app()->screen == MPX_SCREEN_ROOM; }
+
+static void journey_room(void) {
+  puts("Watch Together, slow server");
+  sign_in();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  settle();
+  slow();
+  press(MPX_BTN_RIGHT);
+  prompt(MPX_BTN_ACCEPT, lobby_shown, "the lobby opens");
+  eventually(in_lobby, "the room is joined");
+  run_ms(1000);
+  no_freeze("while joining");
+  prompt(MPX_BTN_BACK, on_detail, "Back leaves it");
+  run_ms(2500);
+  CHECK(!state()->plex.ws_connected && !app()->in_room, "and hangs up");
+  no_freeze("while leaving");
+}
+
+static bool has_shelves(void) { return app()->shelf_count > 0u; }
+static bool demo(void) { return app()->is_demo_mode; }
+static bool complains(void) {
+  return app()->message_ms > app()->now_ms && says("not answering");
+}
+
+static void journey_away(void) {
+  puts("The server goes away and comes back");
+  server("{\"away\":true}");
+  boot();
+  CHECK(demo(), "without a server there is the demo");
+  moves(MPX_BTN_DOWN, "which can be used");
+  server("{\"away\":false}");
+  uint32_t ms = until(has_code) + until(has_code);
+  CHECK(ms <= 2u * PATIENCE_MS && has_code(), "the server is found again");
+  printf("     ok     found the server again\n");
+  approve();
+  eventually(home_ready, "Home is complete");
+  settle();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  settle();
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 2500u;
+  eventually(played_on, "a title plays");
+  server("{\"away\":true}");
+  const uint64_t at = g_player.position_ms;
+  eventually(spinner, "the picture stops with a spinner");
+  run_ms(1500);
+  server("{\"away\":false}");
+  g_mark_ms = at + 3000u;
+  eventually(played_on, "and goes on by itself");
+  server("{\"away\":true}");
+  press(MPX_BTN_R1);
+  run_ms(1500);
+  for (int i = 0; i < 4 && in_player(); ++i)
+    press(MPX_BTN_BACK);
+  CHECK(on_detail(), "back on the title");
+  CHECK(app()->item.view_offset_ms == 0u || app()->item.view_offset_ms + 1000u >= at,
+        "with its place kept: %u", (unsigned)app()->item.view_offset_ms);
+  go(MPX_MENU_LIBRARY, shows());
+  eventually(complains, "a page says the server is not answering");
+  server("{\"away\":false}");
+  eventually(has_shelves, "and fills in once it does");
+}
+
+static void journey_revoked(void) {
+  puts("The sign-in is revoked");
+  sign_in();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  settle();
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 1500u;
+  eventually(played_on, "a title plays");
+  server("{\"revoke\":true}");
+  eventually(has_code, "a new code");
+  CHECK(until(settled) <= PATIENCE_MS && says("no longer accepts"),
+        "and it says why");
+  approve();
+  eventually(home_ready, "Home is complete");
+}
+
+int main(int argc, char **argv) {
+  if (argc < 5) {
+    fprintf(stderr, "usage: %s <port> <control> <emulator> <journey>\n",
+            argv[0]);
+    return 2;
+  }
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  snprintf(g_server, sizeof(g_server), "http://127.0.0.1:%s", argv[1]);
+  snprintf(g_control, sizeof(g_control), "http://127.0.0.1:%s/journey", argv[2]);
+  snprintf(g_syncplay, sizeof(g_syncplay), "http://127.0.0.1:%s", argv[3]);
+  static const struct {
+    const char *name;
+    void (*run)(void);
+  } journeys[] = {{"first-start", journey_first_start},
+                  {"browse", journey_browse},
+                  {"play", journey_play},
+                  {"episodes", journey_episodes},
+                  {"back", journey_back},
+                  {"search", journey_search},
+                  {"live", journey_live},
+                  {"room", journey_room},
+                  {"away", journey_away},
+                  {"revoked", journey_revoked}};
+  start();
+  for (size_t i = 0u; i < sizeof(journeys) / sizeof(journeys[0]); ++i) {
+    if (strcmp(argv[4], journeys[i].name) != 0)
+      continue;
+    journeys[i].run();
+    server("{\"delayMs\":0,\"away\":false}");
+    mpx_console_app_finish(state(), &g_hal);
+    mpx_sock_net_shutdown(&g_net);
+    mpx_sock_net_shutdown(&g_control_net);
+    printf("PASS %s\n", argv[4]);
+    return 0;
+  }
+  fprintf(stderr, "no journey named %s\n", argv[4]);
+  return 2;
+}
