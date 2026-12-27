@@ -25,7 +25,7 @@ enum {
   MPX_DC_MAX_RADIUS = 40,
   /* 8-bit alpha sheet: glyphs, the shadow falloff and one opaque texel. */
   MPX_DC_SHEET_W = 512,
-  MPX_DC_SHEET_H = 256,
+  MPX_DC_SHEET_H = 512,
   MPX_DC_SHEET_FACES = 3,
   /* Texture slots: the sheet, uploaded artwork, then placeholder art. */
   MPX_DC_TEX_SHEET = 0,

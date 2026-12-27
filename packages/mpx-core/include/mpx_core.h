@@ -370,6 +370,10 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_INVITE "\xEE\x80\x97"
 #define MPX_ICON_CHECK_ON "\xEE\x80\x98"
 #define MPX_ICON_SORT "\xEE\x80\x99"
+#define MPX_ICON_LEFT "\xEE\x80\x9A"
+#define MPX_ICON_RIGHT "\xEE\x80\x9B"
+#define MPX_ICON_UP "\xEE\x80\x9C"
+#define MPX_ICON_DOWN "\xEE\x80\x9D"
 #define MPX_ICON_PLAY "\xE2\x96\xB6"
 
 int32_t mpx_measure_text_px(MpxTier tier, const char *text,
