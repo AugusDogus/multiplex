@@ -172,7 +172,7 @@ export const plexCapabilities = [
     search,
     Effect.fn("Plex.search")(function* (input) {
       const endpoint = yield* server(input);
-      const query = new URLSearchParams({ query: input.query });
+      const query = new URLSearchParams({ query: input.query, includeCollections: "1" });
       const { MediaContainer } = yield* read(
         endpoint,
         "/hubs/search?" + query,

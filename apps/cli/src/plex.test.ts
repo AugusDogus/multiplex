@@ -102,19 +102,41 @@ test("timeline changes are visible through Continue Watching and search across t
   expect(await list()).toMatchObject({ items: [{ ratingKey: "101" }] });
   const search = async () => (await post("plex.search", { ...target, query: "Orbit 1" })).json();
   expect(await search()).toMatchObject({
-    hubs: [{ type: "episode", Metadata: [{ ratingKey: "203", viewCount: 1 }] }],
+    hubs: [
+      { type: "episode", Metadata: [{ ratingKey: "203", viewCount: 1 }] },
+      { type: "collection", Metadata: [] },
+    ],
   });
   expect(
     (await call("plex.timeline", "--action", "unscrobble", "--ratingKey", "203")).exitCode,
   ).toBe(0);
   expect(await search()).toMatchObject({
-    hubs: [{ type: "episode", Metadata: [{ viewCount: 0 }] }],
+    hubs: [
+      { type: "episode", Metadata: [{ viewCount: 0 }] },
+      { type: "collection", Metadata: [] },
+    ],
   });
   expect((await post("plex.timeline", { ...args, state: "playing", time: 5 })).status).toBe(400);
   expect((await post("plex.timeline", { ...args, action: "scrobble", time: 5 })).status).toBe(400);
   expect(
     (await post("plex.timeline", { ...target, action: "scrobble", ratingKey: "999" })).status,
   ).toBe(422);
+});
+
+test("search finds a collection by its title", async () => {
+  const target = { emulatorOrigin: server.url.origin };
+  const found = await post("plex.search", { ...target, query: "Sci-Fi Classics" });
+  expect(await found.json()).toMatchObject({
+    hubs: [
+      {
+        type: "collection",
+        size: 1,
+        Metadata: [
+          { ratingKey: "901", title: "Sci-Fi Classics", key: "/library/collections/901/children" },
+        ],
+      },
+    ],
+  });
 });
 
 test("active rooms are discoverable through MCP and every operation has an OpenAPI contract", async () => {
