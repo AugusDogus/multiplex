@@ -121,6 +121,8 @@ typedef struct MpxHint {
 void mpx_ui_touch(MpxUi *ui, MpxTouchTarget target);
 /* A sheet over the page: nothing under it can be reached. */
 void mpx_ui_touch_only(MpxUi *ui, MpxRect sheet);
+/* Whether mpx_ui_hints() would draw them all. */
+bool mpx_ui_hints_fit(MpxUi *ui, const MpxHint *hints, size_t count);
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count);
 /* What Down leads to, at the other end of the hint line. Call it after them. */
 void mpx_ui_below(MpxUi *ui, const char *heading);

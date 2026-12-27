@@ -73,7 +73,8 @@ typedef enum MpxScreen {
 /* Which symbols the platform prints on its buttons. */
 typedef enum MpxPad {
   MPX_PAD_XBOX = 0,
-  MPX_PAD_PLAYSTATION,
+  MPX_PAD_PLAYSTATION,       /* PS4 and PS5 */
+  MPX_PAD_PLAYSTATION_START, /* PS2 and PS3 have no Options button. */
   MPX_PAD_SWITCH,
   MPX_PAD_GAMECUBE,
   MPX_PAD_WII,

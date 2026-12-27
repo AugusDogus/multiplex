@@ -332,6 +332,10 @@ static int16_t render_chip(MpxUi *ui) {
   return r.x;
 }
 
+static const char *skip_label(const MpxMarker *marker) {
+  return marker->type == MPX_MARKER_INTRO ? "Skip Intro" : "Skip Credits";
+}
+
 static void render_skip(MpxUi *ui, int16_t bottom, bool focused) {
   const MpxMarker *marker = active_marker(ui->app);
   if (marker == NULL)
@@ -341,9 +345,7 @@ static void render_skip(MpxUi *ui, int16_t bottom, bool focused) {
   if (next != NULL)
     snprintf(label, sizeof(label), "Up Next: %s", next->title);
   else
-    mpx_copy_text(label, sizeof(label),
-                  marker->type == MPX_MARKER_INTRO ? "Skip Intro"
-                                                   : "Skip Credits");
+    mpx_copy_text(label, sizeof(label), skip_label(marker));
   int16_t w = (int16_t)(mpx_ui_width(ui, label, ui->font.body) +
                         2 * ((ui->action * 2 / 5) & ~1));
   if (w > ui->safe.w)
@@ -545,12 +547,17 @@ void mpx_page_player_render(MpxUi *ui) {
   MpxHint shown_hints[4];
   memcpy(shown_hints, hints, sizeof(hints));
   if (active_marker(app) != NULL && app->hud == MPX_HUD_BAR)
-    shown_hints[0].label = up_next(app) != NULL ? "Play Next" : "Skip";
+    shown_hints[0].label = up_next(app) != NULL
+                               ? "Play Next"
+                               : skip_label(active_marker(app));
   else if (app->hud > MPX_HUD_BAR)
     shown_hints[0].label = "Select";
   else if (app->player_paused)
     shown_hints[0].label = "Play";
-  if (live) /* It has no settings. */
+  /* A channel has no settings. A film has a button for them on screen, so that
+   * is the hint to leave out when the others need the room. */
+  const bool settings = !live && mpx_ui_hints_fit(ui, shown_hints, 4u);
+  if (!settings)
     shown_hints[2] = shown_hints[3];
-  mpx_ui_hints(ui, shown_hints, live ? 3u : 4u);
+  mpx_ui_hints(ui, shown_hints, settings ? 4u : 3u);
 }

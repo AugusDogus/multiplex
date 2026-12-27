@@ -330,6 +330,11 @@ static void player_skip(MpxApp *app) {
   app->markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0u, 1500000u};
 }
 
+static void player_skip_controls(MpxApp *app) {
+  player_skip(app);
+  app->hud = MPX_HUD_BAR;
+}
+
 static void player_settings(MpxApp *app) {
   player(app);
   detail_fixture(app);
@@ -1018,6 +1023,7 @@ const Scene scenes[] = {
     {"player", player},
     {"player-room", player_room},
     {"player-skip", player_skip},
+    {"player-skip-controls", player_skip_controls},
     {"player-settings", player_settings},
     {"player-settings-off", player_settings_off},
     {"player-subtitles", player_subtitles},
