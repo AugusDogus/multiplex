@@ -28,6 +28,7 @@ enum {
   MPX_APP_PATH_MAX = 128,
   MPX_APP_INFO_ROWS = 72,
   MPX_INFO_VALUE_MAX = 112,
+  MPX_APP_CHAPTERS = 60,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
@@ -332,6 +333,11 @@ typedef enum MpxPanelKind {
   MPX_PANEL_INVITE
 } MpxPanelKind;
 
+typedef struct MpxChapter {
+  uint32_t start_ms;
+  char title[48], thumb[80];
+} MpxChapter;
+
 /* A line of Media Info. Without a label it is a heading. */
 typedef struct MpxInfoRow {
   char label[16], value[MPX_INFO_VALUE_MAX];
@@ -391,7 +397,8 @@ typedef enum MpxHud {
   MPX_HUD_HIDDEN = 0,
   MPX_HUD_BAR,     /* The scrubber has focus. */
   MPX_HUD_BUTTONS, /* Subtitles and settings. */
-  MPX_HUD_EPISODES
+  MPX_HUD_EPISODES,
+  MPX_HUD_CHAPTERS
 } MpxHud;
 
 /* Why a title stopped, for as long as the player asks what to do about it. */
@@ -606,6 +613,9 @@ typedef struct MpxApp {
   } scrobble;
   MpxMarker markers[MPX_APP_MAX_MARKERS];
   size_t marker_count;
+  MpxChapter chapters[MPX_APP_CHAPTERS];
+  size_t chapter_count;
+  MpxShelf chapter_row; /* Those around the focused one, as tiles. */
 
   /* Watch Together (SyncPlay 1.6.4). in_room lasts from the lobby to the
    * player and back until the viewer leaves. */

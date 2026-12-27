@@ -364,6 +364,22 @@ static void player_episodes(MpxApp *app) {
   press(app, MPX_BTN_RIGHT);
 }
 
+static void player_chapters(MpxApp *app) {
+  static const char *const names[] = {"Opening", "The Signal", "Chapter 3",
+                                      "What the Archivist Knew", "Descent",
+                                      "Credits"};
+  player(app);
+  app->chapter_count = 6u;
+  for (uint32_t i = 0u; i < 6u; ++i) {
+    app->chapters[i] = (MpxChapter){.start_ms = i * 1080000u};
+    strcpy(app->chapters[i].title, names[i]);
+    mpx_copy_text(app->chapters[i].thumb, sizeof(app->chapters[i].thumb),
+                  movie(app, i)->art);
+  }
+  press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_RIGHT);
+}
+
 static void player_up_next(MpxApp *app) {
   player_episodes(app);
   for (uint32_t i = 0u; i < 6u; ++i)
@@ -1071,6 +1087,7 @@ const Scene scenes[] = {
     {"player-settings-off", player_settings_off},
     {"player-subtitles", player_subtitles},
     {"player-episodes", player_episodes},
+    {"player-chapters", player_chapters},
     {"player-up-next", player_up_next},
     {"player-failed", player_failed},
     {"media-info", media_info},

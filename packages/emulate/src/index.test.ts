@@ -410,6 +410,13 @@ test("photo transcodes are deterministic PNGs at the requested size, distinct pe
   expect(size(Buffer.from(await direct.arrayBuffer()))).toEqual([400, 600]);
   expect((await request("/photo/:/transcode?width=0&height=55")).status).toBe(400);
 });
+test("a movie lists its chapters when asked", async () => {
+  const token = await approve();
+  const chapters = async (query: string) =>
+    JSON.stringify(await (await request(`/library/metadata/101${query}`, token)).json());
+  expect(await chapters("?includeChapters=1")).toContain('"tag":"The Signal"');
+  expect(await chapters("")).not.toContain("The Signal");
+});
 test("one title has a logo on a clear background, scaled to fit", async () => {
   const logo = "/library/metadata/102/clearLogo/1700000000";
   const query = new URLSearchParams({ url: logo, width: "768", height: "84", format: "png" });

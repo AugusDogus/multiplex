@@ -48,7 +48,7 @@ static void swipe(MpxApp *app, int32_t height) {
     return;
   touch->moved = true;
   const bool along = app->screen == MPX_SCREEN_PLAYER &&
-                     app->panel_depth == 0u && app->hud != MPX_HUD_EPISODES;
+                     app->panel_depth == 0u && app->hud < MPX_HUD_EPISODES;
   if (far_x >= far_y && far_x * 1000 >= STEP_X * height)
     touch->steps |= (dx < 0) != along ? MPX_BTN_RIGHT : MPX_BTN_LEFT;
   else if (far_y > far_x && far_y * 1000 >= STEP_Y * height)
