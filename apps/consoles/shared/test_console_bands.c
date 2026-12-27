@@ -15,13 +15,14 @@ static MpxBands bands;
 static uint8_t pool[MPX_ART_POOL_SD];
 static uint32_t whole[W * H], kept[W * H];
 static uint64_t video_ms;
+static uint16_t video_h = 16;
 static uint8_t luma[16 * 16], chroma[8 * 8];
 
 static MpxStatus pull(void *ctx, uint64_t position_ms, MpxFbVideoFrame *out) {
   (void)ctx, (void)position_ms;
   memset(luma, (int)(video_ms % 200u), sizeof(luma));
   *out = (MpxFbVideoFrame){.y_or_rgba = luma, .u_plane = chroma,
-                           .v_plane = chroma, .width = 16, .height = 16,
+                           .v_plane = chroma, .width = 16, .height = video_h,
                            .y_stride = 16, .uv_stride = 8, .pts_ms = video_ms};
   return MPX_OK;
 }
@@ -93,6 +94,12 @@ int main(void) {
     frame(0u, now += 16u);
     assert(bands.any_stale);
   }
+
+  /* Another quality can bring another shape at the same time and address. */
+  frame(0u, now += 16u);
+  video_h = 8;
+  frame(0u, now += 16u);
+  assert(bands.any_stale);
 
   /* Left to the graphics chip, a film costs nothing here until the controls
    * are drawn over it, and then only where they are. */
