@@ -11,7 +11,7 @@ typedef enum MpxConsoleLanguages {
   MPX_LANGUAGES_WII,
   MPX_LANGUAGES_DREAMCAST,
   MPX_LANGUAGES_XBOX,
-  MPX_LANGUAGES_PLAYSTATION /* 3 and 4 */
+  MPX_LANGUAGES_PLAYSTATION /* 2 to 5 */
 } MpxConsoleLanguages;
 
 static inline const char *mpx_console_language(MpxConsoleLanguages of, int n) {

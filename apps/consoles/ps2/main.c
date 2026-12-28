@@ -5,12 +5,16 @@
 /* The largest picture a 480i page asks for. */
 #define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #ifdef MPX_ENABLE_CODECS
 #include "../shared/mpx_console_codec.h"
 static MpxConsoleCodec g_codec;
 #endif
 
 #include <stdio.h>
+#ifdef _EE
+#include <osd_config.h>
+#endif
 
 static MpxPs2Context g_ps2;
 static MpxPlatformHal g_hal;
@@ -62,6 +66,8 @@ int main(void) {
                       g_ps2.quads.wide};
 #ifdef _EE
   mpx_console_state.hooks.now_us = mpx_ps2_now_us;
+  mpx_console_state.hooks.language =
+      mpx_console_language(MPX_LANGUAGES_PLAYSTATION, configGetLanguage());
 #endif
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);

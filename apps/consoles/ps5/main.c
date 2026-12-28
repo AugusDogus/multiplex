@@ -3,12 +3,17 @@
 #include "ps5_hal.h"
 
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #ifdef MPX_ENABLE_CODECS
 #include "../shared/mpx_console_codec.h"
 static MpxConsoleCodec g_codec;
 #endif
 
 #include <stdio.h>
+#ifdef __PROSPERO__
+/* The toolchain has no header for it. 1 is the language, as on the PS4. */
+int32_t sceSystemServiceParamGetInt(int32_t id, int32_t *value);
+#endif
 
 static MpxPs5Context g_ps5;
 static MpxPlatformHal g_hal;
@@ -43,6 +48,12 @@ int main(void) {
                         .reset_decoder = mpx_console_codec_reset};
 #endif
   mpx_console_state.hooks.system_dims = true;
+#ifdef __PROSPERO__
+  int32_t language = -1;
+  if (sceSystemServiceParamGetInt(1, &language) == 0)
+    mpx_console_state.hooks.language =
+        mpx_console_language(MPX_LANGUAGES_PLAYSTATION, language);
+#endif
   int rc =
       mpx_console_app_run(&g_hal, &g_ps5.media_ctx, &g_ps5.net_ctx, &cfg, NULL);
   (void)mpx_ps5_hal_shutdown(&g_ps5);
