@@ -391,7 +391,7 @@ void mpx_fb_shadow(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
     for (int32_t x = vis.x0; x < vis.x1; ++x) {
       int32_t dx = (x - rc.x0) - spread_px;
       int32_t d_q4 = 0;
-      if (dx >= 0 && dx < iw && dy >= 0 && dy < ih) {
+      if (radius_px > 0) {
         d_q4 = sdf_round_box_q4(dx, dy, iw, ih, radius_px, MPX_CORNER_ALL);
       } else {
         int32_t ox = dx < 0 ? -dx : (dx >= iw ? (dx - iw + 1) : 0);
