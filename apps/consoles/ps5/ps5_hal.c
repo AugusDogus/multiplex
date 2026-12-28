@@ -9,6 +9,7 @@
  * Clean-room MIT C11 implementation (zero malloc).
  */
 #include "ps5_hal.h"
+#include "../shared/mpx_console_audio.h"
 #include "../shared/mpx_console_bands.h"
 #include "ps5_tiles.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
@@ -204,7 +205,6 @@ int32_t sceRandomGetRandomNumber(void *out, size_t len);
 enum {
   MPX_PS5_TEX_POOL_BYTES = MPX_ART_POOL_FHD,
   MPX_PS5_AUDIO_GRAIN_FRAMES = 256u,
-  MPX_PS5_AUDIO_MAX_CHUNKS_PER_FRAME = 4u,
   MPX_PS5_DMEM_ALIGN = 0x200000u
 };
 
@@ -217,7 +217,12 @@ static uint32_t g_ps5_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 static MpxBands g_ps5_bands;
 
 #if defined(MPX_PS5_TARGET)
+/* Sound has its own thread, so a slow frame or download is not heard. */
 static int16_t g_ps5_audio_chunk[MPX_PS5_AUDIO_GRAIN_FRAMES * 2u];
+static pthread_t g_ps5_audio_thread;
+static pthread_mutex_t g_ps5_audio_lock;
+static MpxAtomicUInt g_ps5_audio_running;
+static MpxAudioHal g_ps5_ring; /* the ring's own calls, behind the lock */
 static int g_ps5_copies_due; /* buffers that do not have the frame yet */
 
 enum { MPX_PS5_DRAW_HELPERS = 4 };
@@ -455,17 +460,18 @@ static void ps5_user_pad_audio_init(MpxPs5Context *ctx) {
         PS5_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
     if (handle >= 0) {
       ctx->audio_handle = handle;
-      ctx->audio_out_ready = true;
     }
   }
 }
 
+static void ps5_audio_stop(MpxPs5Context *ctx);
+
 static void ps5_user_pad_audio_shutdown(MpxPs5Context *ctx) {
+  ps5_audio_stop(ctx);
   if (ctx->audio_handle >= 0) {
     (void)sceAudioOutClose(ctx->audio_handle);
     ctx->audio_handle = -1;
   }
-  ctx->audio_out_ready = false;
   if (ctx->pad_handle >= 0) {
     (void)scePadClose(ctx->pad_handle);
     ctx->pad_handle = -1;
@@ -476,35 +482,59 @@ static void ps5_user_pad_audio_shutdown(MpxPs5Context *ctx) {
   }
 }
 
-static void ps5_drain_audio(MpxPs5Context *ctx) {
-  if (!ctx->audio_ctx.open || !ctx->audio_out_ready || ctx->audio_handle < 0) {
+static void *ps5_audio_main(void *arg) {
+  MpxPs5Context *ctx = arg;
+  bool started = false;
+  while (atomic_load_explicit(&g_ps5_audio_running, memory_order_acquire)) {
+    (void)pthread_mutex_lock(&g_ps5_audio_lock);
+    mpx_audio_next_grain(&ctx->audio_ctx, g_ps5_audio_chunk,
+                         MPX_PS5_AUDIO_GRAIN_FRAMES, &started);
+    (void)pthread_mutex_unlock(&g_ps5_audio_lock);
+    /* Returns once the grain before this one has been played. */
+    if (sceAudioOutOutput(ctx->audio_handle, g_ps5_audio_chunk) < 0) {
+      (void)sceKernelUsleep(5000u);
+    }
+  }
+  return NULL;
+}
+
+static MpxStatus ps5_open_pcm(void *ring, uint32_t rate, uint8_t channels) {
+  (void)pthread_mutex_lock(&g_ps5_audio_lock);
+  MpxStatus st = g_ps5_ring.open_pcm(ring, rate, channels);
+  (void)pthread_mutex_unlock(&g_ps5_audio_lock);
+  return st;
+}
+
+static MpxStatus ps5_close_pcm(void *ring) {
+  (void)pthread_mutex_lock(&g_ps5_audio_lock);
+  MpxStatus st = g_ps5_ring.close(ring);
+  (void)pthread_mutex_unlock(&g_ps5_audio_lock);
+  return st;
+}
+
+/* Without it there is no sound, and the picture keeps its own time. */
+static void ps5_audio_start(MpxPs5Context *ctx, MpxAudioHal *hal) {
+  if (ctx->audio_handle < 0 ||
+      pthread_mutex_init(&g_ps5_audio_lock, NULL) != 0) {
     return;
   }
-  for (uint32_t chunk = 0u; chunk < MPX_PS5_AUDIO_MAX_CHUNKS_PER_FRAME;
-       ++chunk) {
-    unsigned rpos =
-        atomic_load_explicit(&ctx->audio_ctx.read_pos, memory_order_relaxed);
-    unsigned wpos =
-        atomic_load_explicit(&ctx->audio_ctx.write_pos, memory_order_acquire);
-    unsigned avail = wpos - rpos;
-    if (avail < MPX_PS5_AUDIO_GRAIN_FRAMES) {
-      break;
-    }
-    size_t popped = mpx_pcm_ring_pop(&ctx->audio_ctx, g_ps5_audio_chunk,
-                                     MPX_PS5_AUDIO_GRAIN_FRAMES);
-    if (popped < MPX_PS5_AUDIO_GRAIN_FRAMES) {
-      break;
-    }
-    if (ctx->audio_ctx.channels == 1u) {
-      for (size_t i = MPX_PS5_AUDIO_GRAIN_FRAMES; i > 0u; --i) {
-        int16_t s = g_ps5_audio_chunk[i - 1u];
-        g_ps5_audio_chunk[(i - 1u) * 2u] = s;
-        g_ps5_audio_chunk[(i - 1u) * 2u + 1u] = s;
-      }
-    }
-    if (sceAudioOutOutput(ctx->audio_handle, g_ps5_audio_chunk) < 0) {
-      break;
-    }
+  atomic_store_explicit(&g_ps5_audio_running, 1u, memory_order_release);
+  if (pthread_create(&g_ps5_audio_thread, NULL, ps5_audio_main, ctx) != 0) {
+    (void)pthread_mutex_destroy(&g_ps5_audio_lock);
+    return;
+  }
+  g_ps5_ring = *hal;
+  hal->open_pcm = ps5_open_pcm;
+  hal->close = ps5_close_pcm;
+  ctx->audio_out_ready = true;
+}
+
+static void ps5_audio_stop(MpxPs5Context *ctx) {
+  if (ctx->audio_out_ready) {
+    atomic_store_explicit(&g_ps5_audio_running, 0u, memory_order_release);
+    (void)pthread_join(g_ps5_audio_thread, NULL);
+    (void)pthread_mutex_destroy(&g_ps5_audio_lock);
+    ctx->audio_out_ready = false;
   }
 }
 
@@ -632,8 +662,10 @@ static MpxStatus ps5_submit_drawlist(void *vctx, const MpxDrawList *list) {
                                                   : ctx->fb_width,
                           MPX_FB_PIX_ABGR8888,
                           false};
-    mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
-                                          ctx->media_ctx.position_ms);
+    const uint64_t position = ctx->media_ctx.position_ms;
+    mpx_fb_renderer_set_video_position_ms(
+        &ctx->fb_renderer,
+        ctx->audio_out_ready ? mpx_audio_heard_ms(position) : position);
     return ps5_draw(&ctx->fb_renderer, &target, list);
   }
   return MPX_OK;
@@ -680,7 +712,6 @@ static MpxStatus ps5_end_frame(void *vctx) {
     }
     ctx->active_fb = (ctx->active_fb + 1) % MPX_PS5_FB_COUNT;
   }
-  ps5_drain_audio(ctx);
 #endif
   return MPX_OK;
 }
@@ -785,6 +816,9 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
 #endif
     return st;
   }
+#if defined(MPX_PS5_TARGET)
+  ps5_audio_start(ctx, &out_hal->audio);
+#endif
   st = ps5_storage_init(ctx, &out_hal->storage);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
