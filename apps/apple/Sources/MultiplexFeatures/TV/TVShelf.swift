@@ -149,6 +149,7 @@ struct TVTile<Overlay: View>: View {
                             .foregroundStyle(theme.palette.textSecondary.color)
                     }
                     .lineLimit(1)
+                    .modifier(ClearsFocusedArt())
                 }
             }
             .frame(width: width, alignment: .leading)
@@ -158,6 +159,19 @@ struct TVTile<Overlay: View>: View {
         .modifier(OffersFocus())
         .accessibilityLabel(label)
         .accessibilityValue(activity ?? "")
+    }
+}
+
+/// Slides a caption down in focus, clear of the picture above it, which grows over that space.
+struct ClearsFocusedArt: ViewModifier {
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: isFocused ? theme.gap / 2 : 0)
+            .animation(reduceMotion ? nil : MultiplexTokens.Motion.lift(for: .tier2), value: isFocused)
     }
 }
 

@@ -4,12 +4,13 @@ import SwiftUI
 
 /// Tactile selectable row for track pickers and settings sheets: crisp SF Symbol `checkmark`,
 /// optional clean metadata subtitle, and consistent `0.97` ease-out press feedback.
-public struct MultiplexSheetRow: View {
+public struct MultiplexSheetRow<Leading: View>: View {
     let title: String
     let subtitle: String?
     let selected: Bool
     let unselectedSymbol: String?
     let action: () -> Void
+    let leading: Leading
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -27,18 +28,21 @@ public struct MultiplexSheetRow: View {
         subtitle: String? = nil,
         selected: Bool,
         unselectedSymbol: String? = nil,
-        action: @escaping () -> Void
+        action: @escaping () -> Void,
+        @ViewBuilder leading: () -> Leading
     ) {
         self.title = title
         self.subtitle = subtitle
         self.selected = selected
         self.unselectedSymbol = unselectedSymbol
         self.action = action
+        self.leading = leading()
     }
 
     public var body: some View {
         Button(action: action) {
             HStack(spacing: theme.gap / 2) {
+                leading
                 VStack(alignment: .leading, spacing: theme.gap / 4) {
                     Text(title)
                         .font(Self.isTouch ? theme.font(.caption) : theme.font(.body))
@@ -72,6 +76,12 @@ public struct MultiplexSheetRow: View {
             value: selected
         )
         .accessibilityAddTraits(selected ? .isSelected : AccessibilityTraits())
+    }
+}
+
+extension MultiplexSheetRow where Leading == EmptyView {
+    public init(title: String, subtitle: String? = nil, selected: Bool, action: @escaping () -> Void) {
+        self.init(title: title, subtitle: subtitle, selected: selected, action: action) { EmptyView() }
     }
 }
 #endif

@@ -8,6 +8,7 @@ import SwiftUI
 struct HomeProfileRows: View {
     let askPin: (HomeUser) -> Void
     @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         ForEach(app.homeUsers) { user in
@@ -24,6 +25,8 @@ struct HomeProfileRows: View {
                 } else {
                     Task { await app.switchHomeUser(user, pin: nil) }
                 }
+            } leading: {
+                PersonAvatar(name: user.displayName, url: app.profilePhoto(user.thumb), size: theme.gap * 1.6)
             }
         }
     }

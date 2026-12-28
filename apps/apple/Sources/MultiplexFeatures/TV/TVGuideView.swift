@@ -84,7 +84,6 @@ struct TVGuideView: View {
             .focusSection()
         }
         .frame(width: TVFrame.screenWidth, height: height, alignment: .topLeading)
-        .overlay(alignment: .topLeading) { nowLine(start: start, now: now, height: height) }
     }
 
     private func header(_ start: Date) -> some View {
@@ -109,6 +108,7 @@ struct TVGuideView: View {
             .filter { $0.spanSlots * Self.slotWidth >= TVFrame.gap }
         let isTuning = app.tuning == channel.id
         let time = max(cursor, now)
+        let line = CGFloat(now.timeIntervalSince(start) / TimeInterval(Self.slotMinutes * 60)) * Self.slotWidth - theme.gap / 2
         let entry = cells.first { $0.airing.endsAt > time } ?? cells.last
         return HStack(spacing: Self.spacing) {
             TVChannelMark(channel: channel)
@@ -117,7 +117,7 @@ struct TVGuideView: View {
                 if cells.isEmpty {
                     // Some channels list nothing; they can still be watched.
                     Button { Task { await app.tune(channel) } } label: {
-                        program(title: "No listings", detail: "Watch \(channel.displayName)", isTuning: isTuning)
+                        TVProgramLabel(title: "No listings", detail: "Watch \(channel.displayName)", isTuning: isTuning, now: line)
                     }
                     .buttonStyle(TVProgramStyle(isOn: true, spotlight: TVSpotlight(title: channel.displayName, facts: [channel.vcn].compactMap { $0 })))
                     .focused($focused, equals: Cell(channel: channel.id, airing: nil))
@@ -125,10 +125,11 @@ struct TVGuideView: View {
                 ForEach(cells, id: \.airing.id) { cell in
                     let isOn = cell.airing.isOn(at: now)
                     Button { choose(cell.airing, on: channel, isOn: isOn) } label: {
-                        program(
+                        TVProgramLabel(
                             title: cell.airing.item.grandparentTitle ?? cell.airing.title,
                             detail: cell.airing.timing(at: now),
-                            isTuning: isTuning && isOn
+                            isTuning: isTuning && isOn,
+                            now: isOn ? line - cell.startSlot * Self.slotWidth : nil
                         )
                     }
                     .buttonStyle(TVProgramStyle(isOn: isOn, spotlight: app.spotlight(for: cell.airing, at: now)))
@@ -146,18 +147,6 @@ struct TVGuideView: View {
         .defaultFocus($focused, Cell(channel: channel.id, airing: entry?.airing.id), priority: .userInitiated)
     }
 
-    private func program(title: String, detail: String, isTuning: Bool) -> some View {
-        HStack(spacing: theme.gap / 3) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(theme.font(.overline).weight(.semibold))
-                Text(detail).font(theme.fineFont).opacity(0.7)
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            if isTuning { ProgressView() }
-        }
-    }
-
     private func choose(_ airing: EpgAiring, on channel: LiveChannel, isOn: Bool) {
         guard isOn else {
             let times = airing.timing(at: Date())
@@ -169,14 +158,45 @@ struct TVGuideView: View {
         }
         Task { await app.watch(airing) }
     }
+}
 
-    private func nowLine(start: Date, now: Date, height: CGFloat) -> some View {
-        let slots = now.timeIntervalSince(start) / TimeInterval(Self.slotMinutes * 60)
-        return theme.palette.live.color
-            .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx), height: height - Self.headerHeight)
-            .offset(x: Self.programsLeft + CGFloat(slots) * Self.slotWidth, y: Self.headerHeight)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+/// A program's name and time. While it is on, the line that marks now passes behind them rather than through.
+private struct TVProgramLabel: View {
+    let title: String
+    let detail: String
+    let isTuning: Bool
+    /// Where now falls, from the label's leading edge.
+    let now: CGFloat?
+    @State private var words = CGRect.zero
+    @Environment(\.multiplexTheme) private var theme
+    private nonisolated static let space = "program"
+
+    var body: some View {
+        HStack(spacing: theme.gap / 3) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(theme.font(.overline).weight(.semibold))
+                Text(detail).font(theme.fineFont).opacity(0.7)
+            }
+            .lineLimit(1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { words = $0 }
+            Spacer(minLength: 0)
+            if isTuning { ProgressView() }
+        }
+        .frame(maxHeight: .infinity)
+        .coordinateSpace(.named(Self.space))
+        .background(alignment: .topLeading) {
+            if let now {
+                let width = CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx)
+                let crosses = now + width >= words.minX && now <= words.maxX
+                VStack(spacing: crosses ? words.height : 0) {
+                    theme.palette.live.color
+                    theme.palette.live.color
+                }
+                .frame(width: width)
+                .offset(x: now)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }
 

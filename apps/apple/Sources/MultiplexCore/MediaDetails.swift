@@ -124,7 +124,7 @@ extension MediaItem {
     public var technicalFacts: [MediaFact] {
         guard let media = media?.first else { return [] }
         let video = streams.first { $0.kind == .video }
-        let resolution = media.videoResolution ?? (video?.height ?? media.height).map(String.init)
+        let resolution = (media.videoResolution ?? (video?.height ?? media.height).map(String.init)).map(MediaFormat.resolution)
         let codec = (video?.codec ?? media.videoCodec).map(MediaFormat.codec)
         let videoLabel: String? = switch (resolution, codec) {
         case let (resolution?, codec?): "\(resolution) (\(codec))"
@@ -198,7 +198,7 @@ public struct MediaVersion: Sendable, Hashable, Identifiable {
         let size = MediaFormat.dimensions(media.width, media.height)
         facts = MediaFact.list([
             ("Container", media.container?.uppercased()),
-            ("Resolution", media.videoResolution.map { name in size.map { "\(name) (\($0))" } ?? name } ?? size),
+            ("Resolution", media.videoResolution.map(MediaFormat.resolution).map { name in size.map { "\(name) (\($0))" } ?? name } ?? size),
             ("Video codec", media.videoCodec.map(MediaFormat.codec)),
             ("Frame rate", media.videoFrameRate),
             ("Bitrate", MediaFormat.bitrate(kbps: media.bitrate)),
@@ -289,6 +289,9 @@ extension MediaFormat {
         }
         return "\(unit == 0 || value >= 100 ? String(Int(value.rounded())) : oneDecimal(value)) \(units[unit])"
     }
+
+    /// Plex's `1080`, `4k` and `sd` as people write them: 1080p, 4K, SD.
+    static func resolution(_ plex: String) -> String { plex.allSatisfy(\.isNumber) ? "\(plex)p" : plex.uppercased() }
 
     /// `1920×1080`.
     public static func dimensions(_ width: Int?, _ height: Int?) -> String? {
