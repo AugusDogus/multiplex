@@ -225,6 +225,11 @@ impl InWindowPlayer {
         // Diagnostic strings from network elements may contain signed PMS URLs.
         gst::log::set_active(false);
         prefer_hardware();
+        // Linux distributions still ship the libsoup that crashes. The crash is not known
+        // elsewhere, and neither is how this source does there.
+        #[cfg(target_os = "linux")]
+        crate::http_source::register()
+            .map_err(|_| PlaybackError::Pipeline("register the HTTP source"))?;
         let first = surface.clone();
         let next = surface.clone();
         let pool = Arc::new(FramePool::default());
