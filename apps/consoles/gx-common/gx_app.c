@@ -117,7 +117,7 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
   g_gx.decoder = &g_decoder;
   g_gx_poll = g_hal.input.poll;
   g_hal.input.poll = poll_input;
-  mpx_console_log_init(&g_hal, s, &g_decoder, decoder_now_us);
+  mpx_console_log_init(&g_hal, s, &g_decoder, &g_gx.audio_ctx, decoder_now_us);
   g_hal.media.open_stream = open_gx_stream;
   log_memory();
   if (start(s, cfg) != MPX_OK) {

@@ -26,6 +26,50 @@ async function logged(request: Request, answer: () => Promise<Response | undefin
   return response;
 }
 
+// With more clips than the emulator's own four, they are one long title or
+// channel of continuous video, as a real transcode is.
+const long = clips.length > 4;
+const totalMs = clips.length * 2000;
+
+/** The emulator's playlist, for all the clips. Live segments are numbered by the clock. */
+function longPlaylist(text: string, offset: number) {
+  if (!text.includes("#EXT-X-ENDLIST"))
+    return text.replaceAll(
+      /#EXT-X-DISCONTINUITY\n(?=(?:#.*\n)*\/video\/segments\/(\d+))/g,
+      (line, n) => (Number(n) % clips.length === 0 ? line : ""),
+    );
+  const lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:2"];
+  const first = Math.floor(offset / 2);
+  lines.push(`#EXT-X-MEDIA-SEQUENCE:${first}`);
+  if (offset % 2) lines.push(`#EXT-X-START:TIME-OFFSET=${offset % 2},PRECISE=YES`);
+  for (let i = first; i < clips.length; i++)
+    lines.push("#EXTINF:2.000,", `/video/segments/${i}.ts`);
+  return [...lines, "#EXT-X-ENDLIST", ""].join("\n");
+}
+
+/** Answers of the emulator, whose title lasts two minutes, for a long one. */
+async function lengthened(
+  request: Request,
+  answer: (request: Request) => Promise<Response | undefined>,
+) {
+  const url = new URL(request.url);
+  const offset = Number(url.searchParams.get("offset") ?? 0);
+  if (offset >= 120) url.searchParams.set("offset", "0");
+  const response = await answer(offset >= 120 ? new Request(url, request) : request);
+  if (response === undefined) return response;
+  const type = response.headers.get("Content-Type") ?? "";
+  const playlist = type.includes("mpegurl");
+  if (!response.ok || !(playlist || type.includes("json"))) return response;
+  const text = await response.text();
+  const body = playlist
+    ? longPlaylist(text, offset)
+    : text
+        .replaceAll('"duration":120000', `"duration":${totalMs}`)
+        .replaceAll('Offset":100000', `Offset":${totalMs - 20000}`)
+        .replaceAll('Offset":120000', `Offset":${totalMs}`);
+  return new Response(body, { status: response.status, headers: { "Content-Type": type } });
+}
+
 async function replaced(url: URL) {
   // It answers artwork with PNG, but a Plex server sends JPEG.
   if (url.pathname === "/photo/:/transcode") {
@@ -50,10 +94,13 @@ Object.assign(Bun, {
       hostname,
       tls: { cert: Bun.file(cert), key: Bun.file(key) },
       async fetch(request, server) {
+        const answer = async (asked: Request) => fetch?.call(server, asked, server);
+        const upgrade = request.headers.has("upgrade");
         return logged(
           request,
           async () =>
-            (await replaced(new URL(request.url))) ?? fetch?.call(server, request, server),
+            (await replaced(new URL(request.url))) ??
+            (long && !upgrade ? lengthened(request, answer) : answer(request)),
         );
       },
     });

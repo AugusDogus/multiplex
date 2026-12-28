@@ -418,6 +418,7 @@ MpxStatus mpx_dc_media_pull(MpxDcMedia *m, uint64_t position_ms,
   if (out->serial != m->shown_serial) {
     m->shown_serial = out->serial;
     m->stats.video_shown++;
+    m->stats.late_ms = (int32_t)(pos - f->pts);
   }
   return MPX_OK;
 }

@@ -5,7 +5,8 @@
 #
 # Usage: smoke-dolphin.sh gamecube|wii [build|run|gallery]
 # MPX_LEAVE_TIMES=20 opens and leaves a title and a channel that often instead.
-# gallery draws host-sim's reference scenes to build/gallery/scene-*.png.
+# MPX_LONG_MINUTES=20 plays a film that long instead, or with MPX_LONG_OF=channel
+# a channel. gallery draws host-sim's reference scenes to build/gallery/scene-*.png.
 set -eu
 
 SELF=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
@@ -20,6 +21,8 @@ STEP=${2:-all} GALLERY=
 if [ "$STEP" = gallery ] || [ "${3:-}" = gallery ]; then
   GALLERY=1 OUT="$ROOT_DIR/apps/consoles/$TARGET/build/gallery"
 fi
+[ -z "${MPX_LONG_MINUTES:-}" ] ||
+  OUT="$ROOT_DIR/apps/consoles/$TARGET/build/long"
 
 if [ "$STEP" != run ] && [ "$STEP" != in-container ]; then
   mkdir -p "$OUT"
@@ -37,6 +40,7 @@ if [ "$STEP" != run ] && [ "$STEP" != in-container ]; then
 fi
 
 if [ "$STEP" != in-container ]; then
+  [ -z "${MPX_LONG_MINUTES:-}" ] || film "$OUT" 320x180 500
   serve "$OUT"
   set --
   if [ "$TARGET" = gamecube ]; then
@@ -187,6 +191,11 @@ fi
 artwork "$OUT"
 if [ -n "${MPX_LEAVE_TIMES:-}" ]; then
   journey_leave
+  exit
+fi
+if [ -n "${MPX_LONG_MINUTES:-}" ]; then
+  journey_long
+  echo "$NAME long playback PASS"
   exit
 fi
 journey_sign_in
