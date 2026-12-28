@@ -29,7 +29,7 @@ struct TVPanel<Content: View>: View {
                         Text(detail)
                             .font(theme.font(.overline))
                             .foregroundStyle(theme.palette.textSecondary.color)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                 }
                 .padding(.horizontal, theme.gap * 0.75)
@@ -131,6 +131,10 @@ struct TVSheetPanel: View {
             TVPlaylistPanel(item: item)
         case let .info(item):
             TVInfoPanel(item: item)
+        case .playback:
+            TVPlaybackPanel()
+        case .about:
+            TVAboutPanel()
         case .account, .libraries, .continueWatching:
             // Pages of their own on Apple TV.
             EmptyView()

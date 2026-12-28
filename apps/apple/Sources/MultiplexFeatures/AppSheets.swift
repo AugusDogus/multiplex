@@ -19,6 +19,8 @@ struct AppSheetView: View {
         case let .info(item): MediaInfoSheet(item: item, dismiss: close)
         case let .playlist(item): AddToPlaylistSheet(item: item, dismiss: close)
         case .queue: QueueList().modifier(FittedDrawer())
+        case .playback: SettingsSheet { PlaybackSettingsView() }
+        case .about: SettingsSheet { AboutView() }
         }
     }
 
@@ -133,8 +135,11 @@ private struct AccountDrawer: View {
                 group("Servers") { ServerRows { app.router.sheet = nil } }
             }
             Divider().padding(.vertical, theme.gap / 4)
-            link("Account", "checkmark.seal", PlexAccountPage.account)
-            link("Billing", "creditcard", PlexAccountPage.billing)
+            page(AppleScreenCopy.playback, "play.circle", .playback)
+            page(AppleScreenCopy.about, "info.circle", .about)
+            Divider().padding(.vertical, theme.gap / 4)
+            link("Plex Account", "checkmark.seal", PlexAccountPage.account)
+            link("Plex Billing", "creditcard", PlexAccountPage.billing)
             Divider().padding(.vertical, theme.gap / 4)
             Button {
                 app.router.sheet = nil
@@ -156,6 +161,11 @@ private struct AccountDrawer: View {
             rows()
         }
         .padding(.vertical, theme.gap / 2)
+    }
+
+    private func page(_ title: String, _ symbol: String, _ sheet: AppSheet) -> some View {
+        Button { app.router.sheet = sheet } label: { row(title, symbol) }
+            .multiplexPressStyle()
     }
 
     private func link(_ title: String, _ symbol: String, _ url: URL) -> some View {

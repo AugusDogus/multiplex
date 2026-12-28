@@ -22,9 +22,13 @@ struct TVAccountView: View {
                 }
                 if app.homeUsers.count > 1 { row("Profiles") { ForEach(app.homeUsers) { profile($0) } } }
                 if app.servers.count > 1 { row("Servers") { ForEach(app.servers) { server($0) } } }
-                Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") { confirmingSignOut = true }
-                    .buttonStyle(TVActionStyle(isMain: true))
-                    .focusSection()
+                HStack(spacing: TVFrame.gap) {
+                    Button(AppleScreenCopy.playback, systemImage: "play.circle") { app.router.sheet = .playback }
+                    Button(AppleScreenCopy.about, systemImage: "info.circle") { app.router.sheet = .about }
+                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") { confirmingSignOut = true }
+                }
+                .buttonStyle(TVActionStyle(isMain: true))
+                .focusSection()
             }
             .padding(.leading, TVFrame.inset)
             .padding(.top, TVFrame.inset + theme.gap)

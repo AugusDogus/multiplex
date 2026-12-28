@@ -171,13 +171,15 @@ public final class TrackSwitchCoordinator: Sendable {
     /// Supersedes any in-flight switches and sets both committed and active state to `state`
     /// without dropping `tailTask`, so any in-flight `PUT /library/parts/{id}` still drains
     /// strictly before a subsequent switch or barrier begins.
-    public func reset(to state: TrackSwitchState = TrackSwitchState()) {
+    /// - Parameter server: What PMS has selected, when that is not what plays. The next barrier saves
+    ///   `state` there first.
+    public func reset(to state: TrackSwitchState = TrackSwitchState(), server: TrackStreamSelection? = nil) {
         sessionID &+= 1
         generation &+= 1
         committedState = state
         activeState = state
         pendingSelection = TrackStreamSelection()
-        serverPersistence = .confirmed(state.streamSelection)
+        serverPersistence = .confirmed(server ?? state.streamSelection)
     }
 
     /// Updates committed/active Plex stream IDs when item metadata finishes enriching without an intervening switch.

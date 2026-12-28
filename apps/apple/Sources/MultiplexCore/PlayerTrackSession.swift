@@ -145,7 +145,8 @@ public final class PlayerTrackSession: Sendable {
         _ item: MediaItem,
         selectedSubtitle: MediaStream? = nil,
         isLocalFile: Bool = false,
-        hasActiveTranscodeSession: Bool = false
+        hasActiveTranscodeSession: Bool = false,
+        onServer: StreamChoice? = nil
     ) {
         subtitleFallback.reset()
         pendingQualityState = nil
@@ -171,7 +172,8 @@ public final class PlayerTrackSession: Sendable {
             next.subtitleDeliveryMode = mode
             next.isBurningSubtitles = (mode == .burn)
         }
-        coordinator.reset(to: next)
+        // `0` is Plex's word for no subtitles.
+        coordinator.reset(to: next, server: onServer.map { TrackStreamSelection(audioStreamID: $0.audioID, subtitleStreamID: $0.subtitleID ?? 0) })
         notifyVisibleStateChanged(applying: next)
     }
 

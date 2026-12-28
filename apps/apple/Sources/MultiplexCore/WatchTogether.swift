@@ -141,6 +141,10 @@ public enum AppleScreen: String, CaseIterable, Sendable {
 
 /// Fixed copy each Apple screen renders, so parity tests can sweep it for banned strings.
 public enum AppleScreenCopy {
+    public static let playback = "Playback"
+    public static let about = "About Multiplex"
+    public static let notAffiliated = "Multiplex is not affiliated with or endorsed by Plex."
+    public static let sourceAddress = "github.com/AugusDogus/multiplex"
     public static let welcome = "Welcome to Multiplex"
     public static let welcomeDetail = "Sign in with your Plex account to continue"
     public static let signInButton = "Sign in with Plex"

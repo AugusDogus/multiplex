@@ -91,6 +91,8 @@ public struct PlexSubscription: Codable, Sendable, Equatable {
 
 /// Plex's own account pages, opened in the browser.
 public enum PlexAccountPage {
+    public static let terms = builtIn("https://www.plex.tv/about/privacy-legal/plex-terms-of-service/")
+    public static let privacy = builtIn("https://www.plex.tv/about/privacy-legal/")
     public static let account = builtIn("https://app.plex.tv/desktop/#!/settings/account")
     public static let billing = builtIn("https://clients.plex.tv/users/payments")
 
