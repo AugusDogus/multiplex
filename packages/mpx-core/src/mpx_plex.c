@@ -1685,8 +1685,10 @@ void mpx_plex_ws_set_local_position(MpxPlexClient *c, bool measured,
   c->ws_local_position_ms = position_ms;
 }
 
+/* With claim, the answer is our newest claim as well as the acknowledgement. */
 static MpxStatus acknowledge_state(MpxPlexClient *c, MpxStrSlice state,
-                                   const MpxSyncEvent *event, uint64_t server) {
+                                   const MpxSyncEvent *event, uint64_t server,
+                                   const MpxSyncState *claim) {
   MpxStrSlice ping, latency;
   MpxStatus st = mpx_json_find_value(state, "ping", &ping);
   if (st == MPX_OK)
@@ -1711,15 +1713,21 @@ static MpxStatus acknowledge_state(MpxPlexClient *c, MpxStrSlice state,
     if (n < 0 || (size_t)n >= sizeof(tail))
       return MPX_ERR_BUFFER_TOO_SMALL;
   }
-  uint64_t position = reported_position(c, event, server);
-  char json[384];
-  int n =
-      snprintf(json, sizeof(json),
-               "{\"State\":{\"playstate\":{\"paused\":%s,\"position\":%" PRIu64
-               ".%03u,\"doSeek\":false},\"ignoringOnTheFly\":"
-               "{\"client\":0,\"server\":%" PRIu64 "}%s}}",
-               event->paused ? "true" : "false", position / 1000,
-               (unsigned)(position % 1000), server, tail);
+  uint64_t position =
+      claim ? claim->position_ms : reported_position(c, event, server);
+  bool paused = claim ? claim->paused : event->paused;
+  char json[416], number[40] = {0};
+  if (claim && !is_live_syncplay_client(c))
+    snprintf(number, sizeof(number), "\"commandId\":%" PRIu64 ",",
+             claim->command_id);
+  int n = snprintf(
+      json, sizeof(json),
+      "{\"State\":{%s\"playstate\":{\"paused\":%s,\"position\":%" PRIu64
+      ".%03u,\"doSeek\":%s},\"ignoringOnTheFly\":"
+      "{\"client\":%" PRIu64 ",\"server\":%" PRIu64 "}%s}}",
+      number, paused ? "true" : "false", position / 1000,
+      (unsigned)(position % 1000), claim ? "true" : "false",
+      claim ? claim->command_id : UINT64_C(0), server, tail);
   if (n < 0 || (size_t)n >= sizeof(json))
     return MPX_ERR_BUFFER_TOO_SMALL;
   if (tail[0])
@@ -1727,7 +1735,7 @@ static MpxStatus acknowledge_state(MpxPlexClient *c, MpxStrSlice state,
   return send_json(c, json, (size_t)n);
 }
 
-static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
+static MpxStatus map_command(MpxPlexClient *c, MpxSyncState *sync,
                              MpxStrSlice state, MpxSyncEvent *event) {
   MpxStatus st = mpx_json_find_u64(state, "commandId", &event->command_id);
   if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
@@ -1744,6 +1752,25 @@ static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
   }
   if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
     return st;
+  /* Live counters acknowledge changes, they are not command IDs. The server
+   * sends a change to everybody, also to whoever made it: a frame with our
+   * counter and our name is our own, any other server counter is a peer's. */
+  const char *self = sync && sync->local_device_id[0] ? sync->local_device_id
+                                                      : c->client_id;
+  bool ours = client && !strcmp(event->from_device_id, self);
+  /* A claim that has not been sent yet neither waits nor is lost. */
+  bool waits = sync && sync->authority == MPX_AUTH_CLAIMED &&
+               sync->command_id == c->ws_last_command;
+  /* The server ignores us until it is acknowledged, so it has dropped every
+   * claim since the one that comes back here. The answer carries the newest. */
+  const MpxSyncState *again =
+      waits && server && ours && client < sync->command_id ? sync : NULL;
+  if (again)
+    mpx_sync_send_again(sync, event->now_ms);
+  else if (waits && !server && client != sync->command_id)
+    mpx_sync_give_up_unanswered(sync, event->now_ms,
+                                explicit_id ? event->command_id
+                                            : sync->command_id);
   /* A stamped frame needs its answer whatever else it says: that is what keeps
    * both ends' delay estimates fresh. */
   MpxStrSlice ping, stamp;
@@ -1751,19 +1778,13 @@ static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
       mpx_json_find_value(state, "ping", &ping) == MPX_OK &&
       mpx_json_find_value(ping, "latencyCalculation", &stamp) == MPX_OK;
   if (!explicit_id || server || timed) {
-    st = acknowledge_state(c, state, event, server);
+    st = acknowledge_state(c, state, event, server, again);
     if (st != MPX_OK)
       return st;
   }
   if (explicit_id)
     return MPX_OK;
 
-  /* Live counters acknowledge changes, they are not command IDs. The server
-   * sends a change to everybody, also to whoever made it: a frame with our
-   * counter and our name is our own, any other server counter is a peer's. */
-  const char *self = sync && sync->local_device_id[0] ? sync->local_device_id
-                                                      : c->client_id;
-  bool ours = client && !strcmp(event->from_device_id, self);
   event->command_id = sync ? sync->command_id : c->ws_last_command;
   if (server && !ours) {
     if (event->command_id == UINT64_MAX)
@@ -1778,7 +1799,7 @@ static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
   return MPX_OK;
 }
 
-static MpxStatus decode_frame(MpxPlexClient *c, const MpxSyncState *sync,
+static MpxStatus decode_frame(MpxPlexClient *c, MpxSyncState *sync,
                               MpxApp *app, uint64_t now, MpxStrSlice frame,
                               MpxSyncEvent *out) {
   MpxStrSlice state, playstate, pos;

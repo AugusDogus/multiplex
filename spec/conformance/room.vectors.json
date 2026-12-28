@@ -2,6 +2,7 @@
   "version": "1.0.0",
   "protocolVersion": "1.6.4",
   "silentLink": { "probeAfterMs": 15000, "giveUpAfterMs": 5000 },
+  "unansweredClaim": { "giveUpAfterMs": 2000 },
   "roomVectors": [
     {
       "id": "room-01-a-playing-frame-is-aged-by-the-network",
@@ -547,7 +548,7 @@
               "ping": { "latencyCalculation": 10, "serverRtt": 0 }
             }
           },
-          "answer": { "server": 1, "paused": true, "positionMs": 20000 },
+          "answer": { "server": 1, "paused": true, "positionMs": 30000, "claim": 2 },
           "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
         },
         {
@@ -646,7 +647,7 @@
               "ping": { "latencyCalculation": 10, "serverRtt": 0 }
             }
           },
-          "answer": { "server": 1, "paused": true, "positionMs": 20000 },
+          "answer": { "server": 1, "paused": true, "positionMs": 30000, "claim": 2 },
           "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
         },
         {
@@ -826,7 +827,7 @@
               "ping": { "latencyCalculation": 11, "serverRtt": 0 }
             }
           },
-          "answer": { "server": 1, "paused": true, "positionMs": 20000 },
+          "answer": { "server": 1, "paused": true, "positionMs": 30000, "claim": 2 },
           "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
         },
         {
@@ -842,6 +843,570 @@
           },
           "answer": { "server": 2, "paused": true, "positionMs": 30000 },
           "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 30000 }
+        }
+      ]
+    },
+    {
+      "id": "room-15-two-quick-skips",
+      "rule": "claim-again",
+      "joinedAs": "alice",
+      "description": "Recorded, with the counters 6 and 7. The server ignores the second skip until the first is acknowledged, so the acknowledgement carries it",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 8455,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 400, "setBy": "alice" },
+              "ping": { "latencyCalculation": 8, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 400000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 400000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 9043,
+          "positionMs": 500000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 500000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 9043,
+          "positionMs": 600000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9077,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 500, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 600000, "claim": 2 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9102,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 600, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 2, "server": 1 },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 600000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9461,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 600, "setBy": "alice" },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 600000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 600000 }
+        }
+      ]
+    },
+    {
+      "id": "room-16-two-quick-skips-seen-from-the-other-device",
+      "rule": "peer-change",
+      "joinedAs": "alice_",
+      "description": "Recorded. The other device hears of both, and ends where the first one is",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 8634,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 400, "setBy": "alice" },
+              "ping": { "latencyCalculation": 8, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 400000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 400000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9078,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 500, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 0, "server": 1 },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 500000 },
+          "room": { "commandId": 1, "authority": "confirmed", "paused": true, "positionMs": 500000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9102,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 600, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 0, "server": 2 },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 2, "paused": true, "positionMs": 600000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9634,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 600, "setBy": "alice" },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 600000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 600000 }
+        }
+      ]
+    },
+    {
+      "id": "room-17-two-quick-skips-on-the-second-device",
+      "rule": "claim-again",
+      "joinedAs": "alice_",
+      "description": "The recorded exchange, with the names the other way round",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 8455,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 400, "setBy": "alice" },
+              "ping": { "latencyCalculation": 8, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 400000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 400000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 9043,
+          "positionMs": 500000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 500000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 9043,
+          "positionMs": 600000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9077,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 500, "setBy": "alice_" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 600000, "claim": 2 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9102,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 600, "setBy": "alice_" },
+              "ignoringOnTheFly": { "client": 2, "server": 1 },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 600000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 600000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 9461,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 600, "setBy": "alice" },
+              "ping": { "latencyCalculation": 9, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 600000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 600000 }
+        }
+      ]
+    },
+    {
+      "id": "room-18-a-skip-and-a-pause-in-quick-succession",
+      "rule": "claim-again",
+      "joinedAs": "alice",
+      "description": "A pause that waits is carried like a skip, and then comes back as the room's state",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 100000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": false, "positionMs": 100000 }
+        },
+        {
+          "kind": "local_pause",
+          "nowMs": 10200,
+          "positionMs": 100100,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 100100 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10250,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 100, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 100100, "claim": 2 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 100100 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10300,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 100.1, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 2, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 100100 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 100100 }
+        }
+      ]
+    },
+    {
+      "id": "room-19-a-waiting-play-is-carried-from-where-it-is-by-now",
+      "rule": "claim-again",
+      "joinedAs": "alice",
+      "description": "Played 50ms before the pause came back, so the acknowledgement says play from 60150",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "local_pause",
+          "nowMs": 10100,
+          "positionMs": 60100,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 60100 }
+        },
+        {
+          "kind": "local_play",
+          "nowMs": 10200,
+          "positionMs": 60100,
+          "room": { "commandId": 2, "authority": "claimed", "paused": false, "positionMs": 60100 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10250,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 60.1, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": false, "positionMs": 60150, "claim": 2 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": false, "positionMs": 60150 }
+        }
+      ]
+    },
+    {
+      "id": "room-20-a-peers-change-while-our-claim-waits",
+      "rule": "peer-change",
+      "joinedAs": "alice",
+      "description": "The server announced the peer's change before our skip reached it, so it ignored the skip. It is not sent again: the peer was first",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10120,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 75, "setBy": "bob" },
+              "ignoringOnTheFly": { "client": 0, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 75000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 75000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 75, "setBy": "bob" },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 75000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 75000 }
+        }
+      ]
+    },
+    {
+      "id": "room-21-a-claim-without-a-receipt-is-given-up",
+      "rule": "claim-timeout",
+      "joinedAs": "alice",
+      "description": "Ticks that were on their way change nothing. The first one 2 seconds after the claim was sent does, even when it names us for an earlier change",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "alice" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "alice" },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12099,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "alice" },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12100,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "alice" },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 1, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        }
+      ]
+    },
+    {
+      "id": "room-22-a-claim-sent-again-waits-again",
+      "rule": "claim-timeout",
+      "joinedAs": "alice",
+      "description": "The 2 seconds count from the acknowledgement that carried the claim",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10200,
+          "positionMs": 30000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 20, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 30000, "claim": 2 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 13999,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 20, "setBy": "alice" },
+              "ping": { "latencyCalculation": 13, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 20000 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 14000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 20, "setBy": "alice" },
+              "ping": { "latencyCalculation": 14, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 20000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 20000 }
+        }
+      ]
+    },
+    {
+      "id": "room-23-a-numbered-claim-without-a-receipt-is-given-up",
+      "rule": "claim-timeout",
+      "joinedAs": "alice",
+      "description": "The emulator's ticks carry the room's commandId, which is lower than that of a claim that never arrived. Giving up takes the room's",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "commandId": 0,
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" }
+            }
+          },
+          "answer": null,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12100,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "commandId": 0,
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" }
+            }
+          },
+          "answer": null,
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
         }
       ]
     }

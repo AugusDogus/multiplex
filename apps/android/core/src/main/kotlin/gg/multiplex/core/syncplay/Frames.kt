@@ -150,9 +150,19 @@ object Frames {
 
     /**
      * A local claim. [commandId] rides in `ignoringOnTheFly.client`, which is all live Plex reads;
-     * only the emulator also gets it as `commandId`.
+     * only the emulator also gets it as `commandId`. With [server] and [ping] it is the
+     * acknowledgement of a server change too, see [serverAck].
      */
-    fun state(commandId: Long, paused: Boolean, positionMs: Long, doSeek: Boolean, nowMs: Long, wire: SyncPlayWire): String = buildJsonObject {
+    fun state(
+        commandId: Long,
+        paused: Boolean,
+        positionMs: Long,
+        doSeek: Boolean,
+        nowMs: Long,
+        wire: SyncPlayWire,
+        server: Long? = null,
+        ping: JsonObject? = null,
+    ): String = buildJsonObject {
         putJsonObject("State") {
             if (wire == SyncPlayWire.Emulator) put("commandId", commandId)
             putJsonObject("playstate") {
@@ -160,8 +170,14 @@ object Frames {
                 put("position", positionMs / 1_000.0)
                 put("doSeek", doSeek)
             }
-            putJsonObject("ignoringOnTheFly") { put("client", commandId) }
-            putJsonObject("ping") { put("clientLatencyCalculation", nowMs / 1_000.0) }
+            putJsonObject("ignoringOnTheFly") {
+                put("client", commandId)
+                server?.let { put("server", it) }
+            }
+            putJsonObject("ping") {
+                ping?.forEach { (key, value) -> put(key, value) }
+                put("clientLatencyCalculation", nowMs / 1_000.0)
+            }
         }
     }.toString()
 

@@ -20,6 +20,11 @@ static inline MpxStatus mpx_console_apply_remote(MpxConsoleAppState *s,
     evt->local_position_ms = local_ms;
   }
   MpxSyncOutcome out = mpx_app_apply_remote_sync(&s->app, evt);
+  if (s->app.sync.authority == MPX_AUTH_CONFIRMED) {
+    /* Giving up a claim can lower the room's commandId, and the next claim then
+     * takes the same one. It is a new claim, which still has to be sent. */
+    s->ws_sent_command = s->app.sync.command_id;
+  }
   if (!out.accepted || !active || s->app.screen != MPX_SCREEN_PLAYER) {
     return MPX_OK;
   }

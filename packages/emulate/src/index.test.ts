@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Schema as S } from "effect";
 import { crc32, inflateSync } from "node:zlib";
+import recording from "../../../spec/conformance/real-room-2026-12-28.json";
 import { catalogFor } from "./catalog";
 import { startEmulator, Status } from "./index";
 
@@ -37,7 +38,29 @@ const metadata = S.decodeUnknownSync(
 );
 const RoomId = S.Struct({ id: S.String });
 const isHello = S.is(S.Struct({ Hello: S.Struct({ username: S.String }) }));
-async function client(username: string, room: string, token: string, commandId = 0) {
+const isAnnouncement = S.is(
+  S.Struct({ ignoringOnTheFly: S.Struct({ server: S.Int.check(S.isGreaterThan(0)) }) }),
+);
+const Trace = S.Struct({
+  frames: S.Array(
+    S.Struct({
+      dir: S.Literals(["A<", "A>", "B<", "B>"]),
+      position: S.Finite,
+      doSeek: S.optionalKey(S.Boolean),
+      setBy: S.optionalKey(S.String),
+      client: S.optionalKey(S.Int),
+      server: S.optionalKey(S.Int),
+    }),
+  ),
+});
+const trace = S.decodeUnknownSync(Trace)(recording);
+async function client(
+  username: string,
+  room: string,
+  token: string,
+  commandId = 0,
+  joinedAs = username,
+) {
   const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws?X-Plex-Token=${token}`);
   const frames: Record<string, S.Json>[] = [];
   let notify = Promise.withResolvers<void>();
@@ -50,9 +73,9 @@ async function client(username: string, room: string, token: string, commandId =
   function send(frame: unknown) {
     socket.send(JSON.stringify(frame));
   }
-  async function next(key: string) {
+  async function next(key: string, matches: (value: unknown) => boolean = () => true) {
     for (;;) {
-      const i = frames.findIndex((frame) => Object.hasOwn(frame, key));
+      const i = frames.findIndex((frame) => Object.hasOwn(frame, key) && matches(frame[key]));
       if (i >= 0) return frames.splice(i, 1)[0]?.[key];
       // Wait for the next frame before searching the queue again.
       // oxlint-disable-next-line no-await-in-loop
@@ -64,7 +87,7 @@ async function client(username: string, room: string, token: string, commandId =
     socket.addEventListener("error", reject);
   });
   send({ Hello: { username, version: "1.6.4", room: { name: room } } });
-  expect(await next("Hello")).toMatchObject({ username, version: "1.6.4" });
+  expect(await next("Hello")).toMatchObject({ username: joinedAs, version: "1.6.4" });
   expect(await next("State")).toMatchObject({ commandId });
   return { send, next, socket };
 }
@@ -240,6 +263,42 @@ test("a username already connected gets underscores, in any room and whatever it
   expect(await join("alice_", second)).toBe("alice___");
   for (const socket of open) socket.close();
 });
+test("changes are announced and acknowledged as Plex's real server did", async () => {
+  const token = await approve();
+  const room = S.decodeUnknownSync(RoomId)(await (await request("/rooms", token, "POST")).json());
+  const connections = [
+    { name: "A", peer: await client("alice", room.id, token) },
+    { name: "B", peer: await client("alice", room.id, token, 0, "alice_") },
+  ];
+  // Everything but the ticks, which come when they come.
+  const frames = trace.frames.filter((frame) => frame.dir.endsWith(">") || frame.server);
+  let announced = 0;
+  for (const { dir, position, doSeek = false, setBy, client: own, server: theirs } of frames) {
+    const peer = connections.find(({ name }) => dir.startsWith(name))?.peer;
+    if (dir.endsWith(">")) {
+      peer?.send({
+        State: {
+          playstate: { paused: true, position, doSeek },
+          ignoringOnTheFly: { client: own, server: theirs },
+        },
+      });
+      // Two sockets have no order between them, the recording does.
+      peer?.send({ Ping: 1 });
+      // oxlint-disable-next-line no-await-in-loop
+      await peer?.next("Pong");
+      continue;
+    }
+    announced += 1;
+    // oxlint-disable-next-line no-await-in-loop
+    const state = await peer?.next("State", isAnnouncement);
+    expect(state).toMatchObject({
+      playstate: { paused: true, position, doSeek, setBy },
+      ignoringOnTheFly: { client: own ?? 0, server: theirs },
+    });
+  }
+  expect(announced).toBe(14);
+  for (const { peer } of connections) peer.socket.close();
+});
 test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observer", async () => {
   const preflight = await request("/api/v2/pins", "", "OPTIONS");
   expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("*");
@@ -339,6 +398,15 @@ test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observ
     ignoringOnTheFly: { server: 1 },
   });
   expect(await alice.next("State")).toMatchObject({ ignoringOnTheFly: { client: 1 } });
+  // Each has to acknowledge the change before the server listens to it again.
+  const acknowledge = {
+    State: {
+      playstate: { paused: true, position: 42 },
+      ignoringOnTheFly: { client: 0, server: 1 },
+    },
+  };
+  alice.send(acknowledge);
+  bob.send(acknowledge);
   bob.send({ State: { commandId: 1, playstate: { paused: true, position: 0 } } });
   expect(await bob.next("State")).toMatchObject({ commandId: 1, playstate: { position: 42 } });
   // An observer joining late gets the latest confirmed playback state.

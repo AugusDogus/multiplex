@@ -121,6 +121,10 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     emit({ kind: "Seats", seats });
   }
 
+  /** Whether a frame is the receipt for a change of ours, which the server sends to everybody. */
+  const isOurs = ({ ignoringOnTheFly, playstate }: Extract<Inbound, { State: unknown }>["State"]) =>
+    (ignoringOnTheFly?.client ?? 0) > 0 && playstate.setBy === ownName;
+
   /** Arbiter event for a State frame, or `undefined` when a counter-only frame carries nothing new. */
   function remoteEvent(
     current: ArbiterState,
@@ -141,8 +145,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     // sends that change to everybody with its own counter; any other server counter means a peer
     // changed playback; anything else is a heartbeat for the current state.
     const clientAck = ignoringOnTheFly?.client ?? 0;
-    const ours = clientAck > 0 && setBy === ownName;
-    if ((ignoringOnTheFly?.server ?? 0) > 0 && !ours)
+    if ((ignoringOnTheFly?.server ?? 0) > 0 && !isOurs(frame))
       return { ...base, fromDeviceId: setBy, commandId: current.commandId + 1 };
     if (clientAck > 0)
       return clientAck === current.commandId
@@ -179,16 +182,29 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       latency = Latency.measure(latency, ping, now());
       // The room played on while this frame was on its way.
       const roomMs = position * 1000 + (paused ? 0 : latency.forwardMs);
-      const event = remoteEvent(state, frame.State, roomMs);
-      const serverAck = frame.State.ignoringOnTheFly?.server ?? 0;
+      const { client: clientAck = 0, server: serverAck = 0 } = frame.State.ignoringOnTheFly ?? {};
+      const claimed = state.authority.kind === "Claimed";
       const localPositionMs = options.localPositionMs?.();
+      if (claimed && serverAck > 0 && clientAck < state.commandId && isOurs(frame.State)) {
+        // The server ignores us until it is acknowledged, so it has dropped every claim since the
+        // one that comes back here. The acknowledgement carries the newest.
+        state = Arbiter.sentAgain(state, now());
+        const answer = { server: serverAck, ping: Latency.answer(latency, ping) };
+        reply(Frames.state(wire, state.commandId, state.paused, state.positionMs, true, answer));
+      }
       // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
-      if (frame.State.commandId === undefined || serverAck > 0) {
+      else if (frame.State.commandId === undefined || serverAck > 0) {
         // A peer's change moves this player too, so its old position means nothing yet.
         const measured = serverAck > 0 ? undefined : localPositionMs;
         const reported = Arbiter.reportedPositionMs(roomMs, paused, measured);
         reply(Frames.serverAck(serverAck, paused, reported, Latency.answer(latency, ping)));
       }
+      // A claim whose receipt never comes must not keep us apart: from here on this tick counts.
+      const numbered = frame.State.commandId ?? state.commandId;
+      const isReceipt = serverAck > 0 || clientAck === state.commandId;
+      if (!isReceipt && numbered <= state.commandId && Arbiter.isUnanswered(state, now()))
+        state = { ...state, commandId: numbered, authority: { kind: "Confirmed" } };
+      const event = remoteEvent(state, frame.State, roomMs);
       if (!event) return;
       const { commandId, playstate } = frame.State;
       if (commandId === undefined ? !playstate.paused || playstate.position > 0 : commandId > 0)

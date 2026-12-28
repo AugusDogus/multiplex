@@ -5,8 +5,8 @@
  * share a room, play, pause, seek and toggle ready while the test holds, releases and cuts their
  * links, advances time (room heartbeats) and restarts processes.
  *
- * At rest, with both viewers connected and nothing held, the room must agree: the same command,
- * play state and position. A viewer's own seat must show the last ready toggle it was told went
+ * At rest, with both viewers connected and nothing held, the room must agree: the same command and
+ * play state, and the same position once a tick has come since a link was held for a while. A viewer's own seat must show the last ready toggle it was told went
  * out unless a cut, restart or rejoin could have reset it, and a toggle sent while disconnected
  * must fail rather than report success.
  *
@@ -43,6 +43,11 @@ type State = {
   cut: PeerName[];
   /** Viewers whose inbound link (`emulator>viewer`) has been held at some point. */
   silenced: PeerName[];
+  /**
+   * Time has passed while a link was held, and no tick has come since. A viewer gets none until it
+   * has acknowledged the last change, so one that hears of it late is that much behind till then.
+   */
+  tickDue: boolean;
   /** Viewers whose reconnect is in flight. */
   reconnecting: PeerName[];
   /**
@@ -91,6 +96,7 @@ export default test<Act, State, typeof hosts>({
     held: [],
     cut: [],
     silenced: [],
+    tickDue: false,
     reconnecting: [],
     readyLog: [],
     events: [],
@@ -187,6 +193,7 @@ export default test<Act, State, typeof hosts>({
         return w.env.cut((change.between ?? []).join(">"));
       }
       case "advance":
+        s.tickDue = s.held.length > 0;
         return w.env.advance(1000);
       case "restart": {
         const host = change.host ?? "";
@@ -273,7 +280,7 @@ export default test<Act, State, typeof hosts>({
     expect(a.commandId, "same-command").toEqual(b.commandId);
     expect(a.paused, "same-play-state").toEqual(b.paused);
     assert(
-      Math.abs(a.positionMs - b.positionMs) <= 1,
+      s.tickDue || Math.abs(a.positionMs - b.positionMs) <= 1,
       "same-position",
       `alice is at ${a.positionMs} ms, bob at ${b.positionMs} ms`,
     );

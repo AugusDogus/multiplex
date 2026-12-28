@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -391,8 +392,19 @@ class SyncPlaySession(
             }
             is InboundFrame.State -> {
                 val now = clock()
+                val machine = _state.value.machine
+                val again = machine.authority == Authority.Claimed && frame.serverAck > 0 && frame.clientAck < machine.commandId && isOurs(machine, frame)
+                if (again) {
+                    // The server ignores us until it is acknowledged, so it has dropped every claim since
+                    // the one that comes back here. The acknowledgement carries the newest.
+                    val claim = _state.updateAndGet { it.copy(machine = it.machine.sentAgain(now)) }.machine
+                    val ping = latency.get().answer(frame.ping)
+                    link.get()?.socket?.send(
+                        Frames.state(claim.commandId, claim.paused, claim.positionMs, doSeek = true, nowMs = now, wire = wire, server = frame.serverAck, ping = ping),
+                    )
+                }
                 // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
-                if (frame.commandId == null || frame.serverAck > 0) {
+                else if (frame.commandId == null || frame.serverAck > 0) {
                     // A peer's change moves this player too, so its old position means nothing yet.
                     val measured = if (frame.serverAck > 0) null else localPositionMs()
                     val reported = _state.value.machine.reportedPositionMs(frame.positionMs, frame.paused, measured)
@@ -404,8 +416,9 @@ class SyncPlaySession(
                 _state.update { snapshot ->
                     // A CAS retry must not leak a step computed against a stale snapshot.
                     step = null
-                    val event = remoteEvent(snapshot.machine, frame, now) ?: return@update snapshot
-                    val next = snapshot.machine.step(event)
+                    val settled = settle(snapshot.machine, frame, now)
+                    val event = remoteEvent(settled, frame, now) ?: return@update snapshot
+                    val next = settled.step(event)
                     step = next
                     snapshot.withMachine(next.machine)
                 }
@@ -429,6 +442,20 @@ class SyncPlaySession(
         }
     }
 
+    /** Whether [frame] is the receipt for a change of ours, which the server sends to everybody. */
+    private fun isOurs(machine: SyncplayMachine, frame: InboundFrame.State): Boolean =
+        frame.clientAck > 0 && frame.setBy == machine.localDeviceId
+
+    /**
+     * Gives up a claim whose receipt never came, so that it does not keep us apart: from here on
+     * [frame], a tick, counts. Its counter stays used, so a late receipt never passes for the next one's.
+     */
+    private fun settle(machine: SyncplayMachine, frame: InboundFrame.State, now: Long): SyncplayMachine {
+        val numbered = frame.commandId ?: machine.commandId
+        val isReceipt = frame.serverAck > 0 || frame.clientAck == machine.commandId
+        return if (isReceipt || numbered > machine.commandId || !machine.isUnanswered(now)) machine else machine.copy(commandId = numbered, authority = Authority.Confirmed)
+    }
+
     /**
      * Arbiter event for a State frame, or null when a counter-only frame carries nothing new.
      * Live counter-only frames: a client counter acknowledges our own command, also when the server
@@ -437,10 +464,9 @@ class SyncPlaySession(
      */
     private fun remoteEvent(machine: SyncplayMachine, frame: InboundFrame.State, now: Long): SyncplayEvent.RemoteState? {
         val measured = localPositionMs()
-        val ours = frame.clientAck > 0 && frame.setBy == machine.localDeviceId
         val (from, commandId) = when {
             frame.commandId != null -> frame.setBy to frame.commandId
-            frame.serverAck > 0 && !ours -> frame.setBy to machine.commandId + 1
+            frame.serverAck > 0 && !isOurs(machine, frame) -> frame.setBy to machine.commandId + 1
             frame.clientAck > 0 -> if (frame.clientAck == machine.commandId) machine.localDeviceId to machine.commandId else return null
             machine.authority == Authority.Claimed -> return null
             else -> frame.setBy to machine.commandId

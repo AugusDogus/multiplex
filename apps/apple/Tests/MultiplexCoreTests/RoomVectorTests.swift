@@ -10,7 +10,11 @@ struct RoomVectors: Decodable {
         let giveUpAfterMs: UInt64
     }
 
+    struct UnansweredClaim: Decodable { let giveUpAfterMs: UInt64 }
+
     struct Answer: Decodable {
+        /// The claim the answer carries, if any.
+        let claim: UInt64?
         let server: UInt64
         let paused: Bool
         let positionMs: Double
@@ -42,6 +46,7 @@ struct RoomVectors: Decodable {
     }
 
     let silentLink: SilentLink
+    let unansweredClaim: UnansweredClaim
     let roomVectors: [Vector]
 }
 
@@ -53,7 +58,8 @@ struct RoomVectorTests {
         spec = try Vectors.load("room.vectors.json")
     }
 
-    @Test func aSilentLinkIsProbedWhenTheSharedRuleSaysSo() {
+    @Test func theSharedWaitingTimesAreThisClients() {
+        #expect(SyncplayMachine.claimWaitMs == spec.unansweredClaim.giveUpAfterMs)
         let rule = SyncPlayLivenessConfig(idlePingMs: spec.silentLink.probeAfterMs, pongTimeoutMs: spec.silentLink.giveUpAfterMs)
         #expect(SyncPlayLivenessConfig.standard == rule)
     }
@@ -111,6 +117,8 @@ struct RoomVectorTests {
                 if let answer = step.answer { try Self.check(await socket.sent.last, answer, at) }
             case "local_seek":
                 try await session.seek(to: try #require(step.positionMs))
+            case "local_pause", "local_play":
+                try await session.setPaused(step.kind == "local_pause", at: try #require(step.positionMs))
             case "socket_lost":
                 await socket.close()
                 for await event in session.events { if case .closed = event { break } }
@@ -137,7 +145,8 @@ struct RoomVectorTests {
         }
         #expect(abs(state.playstate.position * 1000 - expected.positionMs) <= 1, "\(at): \(state.playstate.position)")
         #expect(state.playstate.paused == expected.paused, "\(at)")
-        #expect(state.serverAck == expected.server && state.ignoringOnTheFly?.client == 0, "\(at)")
+        #expect(state.serverAck == expected.server && state.clientAck == expected.claim ?? 0, "\(at)")
+        #expect(state.playstate.doSeek == (expected.claim != nil), "\(at)")
         let trip: Double? = switch state.ping?["clientRtt"] {
         case let .number(value): value * 1000
         case let .integer(value): Double(value) * 1000

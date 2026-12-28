@@ -221,6 +221,26 @@ impl Frames {
         frame
     }
 
+    /// A claim that is also the acknowledgement of a server change, see [`Self::acknowledge`].
+    fn acknowledge_with(
+        &self,
+        claim: &SyncplayMachine,
+        server: u64,
+        ping: Value,
+        now: u64,
+    ) -> Value {
+        let claim = claim.snapshot();
+        let mut frame = self.control(claim.command_id, claim.position_ms, claim.paused, true, now);
+        frame["State"]["ignoringOnTheFly"]["server"] = json!(server);
+        if ping.is_object() {
+            let stamp = frame["State"]["ping"].take();
+            frame["State"]["ping"] = ping;
+            frame["State"]["ping"]["clientLatencyCalculation"] =
+                stamp["clientLatencyCalculation"].clone();
+        }
+        frame
+    }
+
     pub fn acknowledge(
         &self,
         position: f64,
@@ -517,12 +537,20 @@ impl Syncplay {
         Ok(())
     }
     pub fn control(&mut self, position_ms: u64, paused: Option<bool>) -> Result<SyncplayOutcome> {
+        self.control_at(now_ms(), position_ms, paused)
+    }
+
+    fn control_at(
+        &mut self,
+        now_ms: u64,
+        position_ms: u64,
+        paused: Option<bool>,
+    ) -> Result<SyncplayOutcome> {
         if self.ws.is_none() {
             return Err(Error::Socket);
         }
         self.before_claim
             .get_or_insert_with(|| self.state.syncplay.clone());
-        let now_ms = now_ms();
         let outcome = self.state.syncplay.apply(match paused {
             None => SyncplayEvent::LocalSeek {
                 position_ms,
@@ -669,7 +697,19 @@ impl Syncplay {
                 let server = counters.server.unwrap_or_default();
                 // Acknowledge ticks even if a newer local command is pending.
                 let local_position_ms = sample();
-                if command.is_none() || server > 0 {
+                let machine = &mut self.state.syncplay;
+                let ack = counters.client.unwrap_or_default();
+                let ours =
+                    ack > 0 && playstate.author.as_deref() == Some(machine.local_device_id());
+                let newest = machine.snapshot().command_id;
+                if machine.authority() == Authority::Claimed && server > 0 && ours && ack < newest {
+                    // The server ignores us until it is acknowledged, so it has dropped every claim
+                    // since the one that comes back here. The acknowledgement carries the newest.
+                    machine.send_again(now);
+                    let ping = self.latency.answer(ping);
+                    let frame = self.frames.acknowledge_with(machine, server, ping, now);
+                    self.send(frame)?;
+                } else if command.is_none() || server > 0 {
                     // A peer's change moves this player too, so its old position means nothing yet.
                     let measured = local_position_ms.filter(|_| server == 0);
                     let reported = self.state.syncplay.reported_position_ms(
@@ -684,6 +724,9 @@ impl Syncplay {
                         self.latency.answer(ping),
                         now,
                     )?)?;
+                }
+                if server == 0 && ack != newest {
+                    self.state.syncplay.give_up_unanswered_claim(now, command);
                 }
                 let Some((command_id, sender)) =
                     resolve_revision(&self.state.syncplay, command, playstate.author, &counters)
@@ -734,7 +777,13 @@ mod tests {
     #[serde(rename_all = "camelCase")]
     struct RoomSpec {
         silent_link: SilentLink,
+        unanswered_claim: UnansweredClaim,
         room_vectors: Vec<RoomVector>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UnansweredClaim {
+        give_up_after_ms: u64,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -772,6 +821,19 @@ mod tests {
         },
         #[serde(rename_all = "camelCase")]
         LocalSeek {
+            now_ms: u64,
+            position_ms: u64,
+            room: RoomExpect,
+        },
+        #[serde(rename_all = "camelCase")]
+        LocalPause {
+            now_ms: u64,
+            position_ms: u64,
+            room: RoomExpect,
+        },
+        #[serde(rename_all = "camelCase")]
+        LocalPlay {
+            now_ms: u64,
             position_ms: u64,
             room: RoomExpect,
         },
@@ -786,6 +848,8 @@ mod tests {
         paused: bool,
         position_ms: f64,
         client_rtt_ms: Option<f64>,
+        /// The claim the answer carries, if any.
+        claim: Option<u64>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -837,6 +901,16 @@ mod tests {
             sent["ignoringOnTheFly"]["server"], answer.server,
             "{at}: server"
         );
+        assert_eq!(
+            sent["ignoringOnTheFly"]["client"],
+            answer.claim.unwrap_or(0),
+            "{at}: claim"
+        );
+        assert_eq!(
+            sent["playstate"]["doSeek"],
+            answer.claim.is_some(),
+            "{at}: doSeek"
+        );
         let trip = ms(&sent["ping"]["clientRtt"]);
         assert!(
             near(trip, answer.client_rtt_ms),
@@ -852,6 +926,8 @@ mod tests {
         );
         let spec: RoomSpec = serde_json::from_str(&std::fs::read_to_string(path)?)?;
         assert!(!spec.room_vectors.is_empty());
+        let wait = spec.unanswered_claim.give_up_after_ms;
+        assert_eq!(SyncplayMachine::CLAIM_WAIT_MS, wait);
         for vector in spec.room_vectors {
             let (mut client, mut server) = joined(&vector.joined_as)?;
             let rule = &spec.silent_link;
@@ -895,8 +971,30 @@ mod tests {
                         );
                         room
                     }
-                    RoomStep::LocalSeek { position_ms, room } => {
-                        client.control(position_ms, None)?;
+                    RoomStep::LocalSeek {
+                        now_ms,
+                        position_ms,
+                        room,
+                    } => {
+                        client.control_at(now_ms, position_ms, None)?;
+                        sent(&mut server)?;
+                        room
+                    }
+                    RoomStep::LocalPause {
+                        now_ms,
+                        position_ms,
+                        room,
+                    } => {
+                        client.control_at(now_ms, position_ms, Some(true))?;
+                        sent(&mut server)?;
+                        room
+                    }
+                    RoomStep::LocalPlay {
+                        now_ms,
+                        position_ms,
+                        room,
+                    } => {
+                        client.control_at(now_ms, position_ms, Some(false))?;
                         sent(&mut server)?;
                         room
                     }

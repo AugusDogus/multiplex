@@ -28,6 +28,10 @@ The server also accepts legacy SyncPlay usernames and
 gets the latest playback state. A username that is already connected gets an
 underscore, as on SyncPlay's server; `Hello` answers with the name in use.
 
+A change is announced to every peer, also to whoever made it, with a server
+counter in `ignoringOnTheFly`. Until a peer sends that counter back it gets no
+more ticks, and every `State` it sends is ignored.
+
 POST `{"latencyMs":50,"dropNext":1,"staleResources":true}` to
 `/emulate/fault` to replace fault settings. Drops consume the next HTTP
 request (503) or incoming WebSocket frame (discarded). Stale discovery

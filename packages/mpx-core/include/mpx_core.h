@@ -151,6 +151,20 @@ MpxStatus mpx_sync_init(MpxSyncState *state, const char *local_device_id,
 void mpx_sync_set_authority(MpxSyncState *state, MpxSyncAuthority authority);
 void mpx_sync_rollback_unacked(MpxSyncState *state);
 
+/* How long a claim waits for its receipt before a tick wins. The real server
+ * answers within its round trip; one that never will has dropped the claim, and
+ * the room is where the ticks say. */
+enum { MPX_SYNC_CLAIM_WAIT_MS = 2000 };
+
+/* The claim goes out once more: from where the timeline is by now, and waiting
+ * anew. */
+void mpx_sync_send_again(MpxSyncState *state, uint64_t now_ms);
+
+/* Gives up a claim that has waited that long, so that it does not keep us
+ * apart. The room is at command_id. */
+void mpx_sync_give_up_unanswered(MpxSyncState *state, uint64_t now_ms,
+                                 uint64_t command_id);
+
 uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
                                         uint64_t now_ms);
 

@@ -149,6 +149,31 @@ impl SyncplayMachine {
         self.local_device_id = name.into();
     }
 
+    /// How long a claim waits for its receipt before a tick wins. The real server answers within its
+    /// round trip; one that never will has dropped the claim, and the room is where the ticks say.
+    pub const CLAIM_WAIT_MS: u64 = 2_000;
+
+    /// The claim goes out once more: from where the timeline is by now, and waiting anew.
+    pub fn send_again(&mut self, now_ms: u64) {
+        self.position_ms = self.projected_position_ms(now_ms);
+        self.last_update_ms = now_ms;
+    }
+
+    /// Gives up a claim that has waited [`Self::CLAIM_WAIT_MS`], so that it does not keep us apart.
+    /// The room is at `command_id`; without one the counter stays used, so a late receipt never
+    /// passes for the next claim's.
+    pub fn give_up_unanswered_claim(&mut self, now_ms: u64, command_id: Option<u64>) {
+        let room = command_id.unwrap_or(self.command_id);
+        let waited = now_ms.saturating_sub(self.last_update_ms);
+        if self.authority == Authority::Claimed
+            && room <= self.command_id
+            && waited >= Self::CLAIM_WAIT_MS
+        {
+            self.command_id = room;
+            self.authority = Authority::Confirmed;
+        }
+    }
+
     #[must_use]
     pub fn local_device_id(&self) -> &str {
         &self.local_device_id

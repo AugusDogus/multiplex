@@ -191,32 +191,39 @@ public enum SyncPlayFrames {
         ])]))
     }
 
-    /// Emulator State claim: numbered `commandId` plus the matching client counter.
-    public static func state(commandID: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64) throws(PlexError) -> String {
-        try encode(.object(["State": .object([
-            "commandId": .integer(Int64(clamping: commandID)),
+    /// Makes a claim the acknowledgement of a server change too, see `serverAck`.
+    public struct Acknowledging: Sendable {
+        public let server: UInt64
+        public let ping: [String: JSONValue]?
+    }
+
+    private static func claimFields(_ counter: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64, _ answer: Acknowledging?) -> [String: JSONValue] {
+        var counters: [String: JSONValue] = ["client": .integer(Int64(clamping: counter))]
+        if let answer { counters["server"] = .integer(Int64(clamping: answer.server)) }
+        var ping = answer?.ping ?? [:]
+        ping["clientLatencyCalculation"] = .number(Double(nowMs) / 1000)
+        return [
             "playstate": .object([
                 "paused": .bool(paused),
                 "position": .number(Double(positionMs) / 1000),
                 "doSeek": .bool(doSeek),
             ]),
-            "ignoringOnTheFly": .object(["client": .integer(Int64(clamping: commandID))]),
-            "ping": .object(["clientLatencyCalculation": .number(Double(nowMs) / 1000)]),
-        ])]))
+            "ignoringOnTheFly": .object(counters),
+            "ping": .object(ping),
+        ]
+    }
+
+    /// Emulator State claim: numbered `commandId` plus the matching client counter.
+    public static func state(commandID: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64, answer: Acknowledging? = nil) throws(PlexError) -> String {
+        var fields = claimFields(commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: nowMs, answer)
+        fields["commandId"] = .integer(Int64(clamping: commandID))
+        return try encode(.object(["State": .object(fields)]))
     }
 
     /// Live Plex State change: standard SyncPlay, so no `commandId`; the change is identified by
     /// the `ignoringOnTheFly.client` counter the server acknowledges.
-    public static func liveState(clientCounter: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64) throws(PlexError) -> String {
-        try encode(.object(["State": .object([
-            "playstate": .object([
-                "paused": .bool(paused),
-                "position": .number(Double(positionMs) / 1000),
-                "doSeek": .bool(doSeek),
-            ]),
-            "ignoringOnTheFly": .object(["client": .integer(Int64(clamping: clientCounter))]),
-            "ping": .object(["clientLatencyCalculation": .number(Double(nowMs) / 1000)]),
-        ])]))
+    public static func liveState(clientCounter: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64, answer: Acknowledging? = nil) throws(PlexError) -> String {
+        try encode(.object(["State": .object(claimFields(clientCounter, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: nowMs, answer))]))
     }
 
     /// `Set.file` announcing what this peer plays, as Plex clients send it right after `Hello`:

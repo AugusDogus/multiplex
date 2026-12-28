@@ -15,6 +15,12 @@ export const Drift = {
   pausedSeekThresholdMs: 0,
 } as const;
 
+/**
+ * How long a claim waits for its receipt before a tick wins. The real server answers within its
+ * round trip; one that never will has dropped the claim, and the room is where the ticks say.
+ */
+export const claimWaitMs = 2_000;
+
 /** Longest a soft nudge may hold a non-1.0x rate before the player returns to 1.0x. */
 const maxNudgeMs = Drift.hardSeekThresholdMs / (Drift.maxRate - 1);
 
@@ -128,6 +134,20 @@ export const Arbiter = {
     paused || measuredMs === undefined || Math.abs(measuredMs - roomMs) > Drift.hardSeekThresholdMs
       ? roomMs
       : measuredMs,
+
+  /** The claim as it goes out once more: from where the timeline is by now, and waiting anew. */
+  sentAgain: (state: ArbiterState, nowMs: number): ArbiterState => ({
+    ...state,
+    positionMs: Arbiter.positionAt(state, nowMs),
+    lastUpdateMs: nowMs,
+  }),
+
+  /**
+   * Whether a claim has waited long enough. Its counter stays used, so a late receipt for it can
+   * never pass for the next claim's.
+   */
+  isUnanswered: (state: ArbiterState, nowMs: number) =>
+    state.authority.kind === "Claimed" && nowMs - state.lastUpdateMs >= claimWaitMs,
 
   /** How long a soft nudge should hold its rate before returning to 1.0x, bounded. */
   nudgeDurationMs: (action: Extract<ArbiterAction, { kind: "soft_nudge" }>) => {

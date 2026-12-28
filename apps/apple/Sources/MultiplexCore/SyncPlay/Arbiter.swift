@@ -164,6 +164,28 @@ public struct SyncplayMachine: Sendable, Equatable {
         localDeviceID = name
     }
 
+    /// How long a claim waits for its receipt before a tick wins. The real server answers within its
+    /// round trip; one that never will has dropped the claim, and the room is where the ticks say.
+    public static let claimWaitMs: UInt64 = 2_000
+
+    /// The claim goes out once more: from where the timeline is by now, and waiting anew.
+    public mutating func sendAgain(at nowMs: UInt64) {
+        positionMs = projectedPositionMs(at: nowMs)
+        lastUpdateMs = nowMs
+    }
+
+    /// Gives up a claim that has waited `claimWaitMs`, so that it does not keep us apart. The room
+    /// is at `commandID`; without one the counter stays used, so a late receipt never passes for the
+    /// next claim's.
+    public mutating func giveUpUnansweredClaim(at nowMs: UInt64, commandID room: UInt64?) {
+        guard authority == .claimed, nowMs >= lastUpdateMs, nowMs - lastUpdateMs >= Self.claimWaitMs else { return }
+        if let room {
+            guard room <= commandID else { return }
+            commandID = room
+        }
+        authority = .confirmed
+    }
+
     /// Shared timeline position at `nowMs`, without mutating state.
     public func projectedPositionMs(at nowMs: UInt64) -> UInt64 {
         guard !paused else { return positionMs }
