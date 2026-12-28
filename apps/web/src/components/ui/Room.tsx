@@ -25,9 +25,9 @@ export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
       role="img"
       aria-label={`${props.seats.length} in room`}
     >
-      {shown.map((seat) => (
+      {shown.map((seat, index) => (
         <span
-          key={seat.name}
+          key={`${seat.name}-${index}`}
           className={cn(
             "mpx-seat-dot size-2.5 rounded-full ring-1 ring-white/20",
             seat.ready === true ? "bg-emerald-400" : "bg-amber-400",
@@ -72,7 +72,12 @@ export const People = {
     return [
       ...seated,
       ...seats
-        .filter((seat) => !seat.you && !seated.some((person) => person.seat === seat))
+        .filter(
+          (seat) =>
+            !seat.you &&
+            // Nor someone already listed, here a second time from another device.
+            !seated.some((person) => seatKey(person.name) === seatKey(seat.name)),
+        )
         .map((seat): PersonView => ({ name: seat.name, you: false, status: "In lobby", seat })),
     ];
   },
@@ -86,9 +91,9 @@ function Participants(props: { readonly people: readonly PersonView[] }) {
         <span className="text-muted-foreground text-sm">{props.people.length} invited</span>
       </div>
       <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Participants">
-        {props.people.map((person) => (
+        {props.people.map((person, index) => (
           <li
-            key={person.name}
+            key={`${person.name}-${index}`}
             className="mpx-seat bg-card flex items-center gap-3 rounded-xl border p-3"
             data-status={person.status}
             data-seat={person.seat?.name}
@@ -240,10 +245,10 @@ export function RoomPanel(props: RoomPanelProps) {
             </span>
           </div>
           <ul className="flex flex-col px-4 pb-2" aria-label="Participants">
-            {shown.map((seat) => {
+            {shown.map((seat, index) => {
               const role = seatRole(seat, props.seats);
               return (
-                <li key={seat.name} className="flex items-center gap-3 py-2">
+                <li key={`${seat.name}-${index}`} className="flex items-center gap-3 py-2">
                   <Avatar className="size-8">
                     <AvatarFallback className="text-xs font-medium">
                       {initial(seat.name)}
