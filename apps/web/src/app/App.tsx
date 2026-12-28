@@ -1,8 +1,7 @@
 import { Effect, Result } from "effect";
-import { Command, Copy } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Auth, type Session } from "../client/auth";
+import type { Session } from "../client/auth";
 import { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import { HomePinRejected } from "../client/errors";
@@ -14,29 +13,17 @@ import type { Quality } from "../client/playback";
 import { type Described, Problem } from "../client/problem";
 import { hostId, type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
-import { Button } from "../components/ui/button";
-import { ProblemText } from "../components/ui/problem";
-import {
-  Dialog,
-  DialogDescription,
-  DialogHeader,
-  DialogPopup,
-  DialogTitle,
-} from "../components/ui/dialog";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
-import { AddToPlaylistDialog } from "../components/v1/AddToPlaylistDialog";
 import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
 import { LibraryHeaderDropdown } from "../components/v1/LibraryPickerDrawer";
 import { LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
 import { LoginForm } from "../components/v1/LoginForm";
-import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
 import { ReachBanner, ReachPage } from "./Reach";
 import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
-import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
 import { EmulatorSwitch } from "./emulatorSwitch";
 import type { WatchlistState } from "./Home";
@@ -46,7 +33,6 @@ import { loadAccount, loadCatalog } from "./openAccount";
 import { type Found, Palette, type PaletteAction } from "./palette";
 import { PageActions } from "./pageActions";
 import { PagedGrid } from "./PagedGrid";
-import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
 import { release } from "./liveChannel";
 import { preloadEngine } from "./preloadEngine";
@@ -57,8 +43,10 @@ import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { Storage } from "./storage";
 import { useNotice } from "./useNotice";
+import { Linking } from "./Linking";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
+import { Panels } from "./Panels";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { WatchlistGrid } from "./WatchlistGrid";
 import { useAccount } from "./account";
@@ -66,7 +54,6 @@ import { currentRoute, write } from "./addressBar";
 import { waitingFor } from "./firstScreen";
 import { closedRoom, deadLink, linkUnreachable, onHome, unknownPage } from "./linkProblems";
 import { type Owner, ownerOf, owns, reinsert } from "./owner";
-import { openPlexAuthPopup } from "./plexPin";
 import {
   closed,
   home,
@@ -333,100 +320,15 @@ export function App() {
     );
   }
 
-  if (screen.kind === "Linking") {
-    const { client, pin, authUrl } = screen;
-    const endpoints = client.ctx.endpoints;
+  if (screen.kind === "Linking")
     return (
-      <main
-        data-screen="linking"
-        className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10"
-      >
-        <PageTitle name="Sign in" />
-        <section className="frost shadow-glass flex w-full max-w-sm flex-col items-center gap-6 rounded-2xl border bg-(--glass-card) p-6 text-center sm:p-8">
-          <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-xl">
-            <Command className="size-6" />
-          </div>
-          {endpoints.kind === "Live" && authUrl !== undefined ? (
-            <>
-              <div className="flex flex-col items-center gap-2">
-                <h1 className="text-xl font-bold tracking-tight">Finish signing in on Plex</h1>
-                <Spinner label="Waiting for Plex sign-in" />
-              </div>
-              <div className="flex w-full flex-col gap-2">
-                <Button
-                  type="button"
-                  size="lg"
-                  className="w-full"
-                  onClick={() => {
-                    const reopened = openPlexAuthPopup(authUrl);
-                    if (reopened === null) {
-                      Storage.savePendingAuth({ id: pin.id, code: pin.code });
-                      window.location.assign(Auth.oauthUrl(client.ctx, pin, window.location.href));
-                    }
-                  }}
-                >
-                  Open Plex sign-in
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="w-full"
-                  onClick={account.cancelSignIn}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex flex-col items-center gap-2">
-                <h1 className="text-xl font-bold tracking-tight">Link this browser</h1>
-                <button
-                  type="button"
-                  aria-label={`Copy PIN ${pin.code.split("").join(" ")}`}
-                  onClick={() => void navigator.clipboard?.writeText(pin.code)}
-                  className="bg-muted hover:bg-accent relative cursor-pointer rounded-xl border px-9 py-3 font-mono text-3xl leading-none font-bold tracking-[0.25em] transition-colors"
-                >
-                  {/* Tracking also pads the last digit; pull it back so the PIN sits centered. */}
-                  <span className="web-pin -mr-[0.25em]">{pin.code}</span>
-                  <Copy
-                    aria-hidden="true"
-                    className="text-muted-foreground absolute top-1/2 right-3 size-3.5 -translate-y-1/2"
-                  />
-                </button>
-              </div>
-              {notices.problem === null ? null : <ProblemText problem={notices.problem} />}
-              <div className="flex w-full flex-col gap-2">
-                {endpoints.kind === "Emulator" ? (
-                  <Button
-                    type="button"
-                    size="lg"
-                    className="w-full"
-                    onClick={async () => {
-                      const result = await runResult(
-                        Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
-                      );
-                      if (Result.isFailure(result)) say("Open", Problem.of(result.failure));
-                    }}
-                  >
-                    Approve PIN
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="w-full"
-                  onClick={account.cancelSignIn}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </>
-          )}
-        </section>
-      </main>
+      <Linking
+        screen={screen}
+        problem={notices.problem}
+        onRefused={(problem) => say("Open", problem)}
+        onCancel={account.cancelSignIn}
+      />
     );
-  }
 
   const { ready: current } = screen;
   const { client, session, catalog, servers } = current;
@@ -1056,8 +958,6 @@ export function App() {
     themeAction("system", "Use system theme"),
   ];
 
-  const closeModal = () => setModal(closed);
-
   const groups = ServerGroups.of({
     session,
     servers,
@@ -1425,54 +1325,6 @@ export function App() {
             />
           </SidebarProvider>
 
-          <Dialog
-            open={modal.kind === "Invite"}
-            onOpenChange={(isOpen) => {
-              if (!isOpen) closeModal();
-            }}
-          >
-            <DialogPopup className="max-w-lg">
-              {modal.kind === "Invite" ? (
-                <>
-                  <DialogHeader>
-                    <DialogTitle>Watch Together</DialogTitle>
-                    <DialogDescription>
-                      Choose who can join the synchronized session for {modal.item.title}.
-                    </DialogDescription>
-                  </DialogHeader>
-                  <Invite
-                    key={modal.item.ratingKey}
-                    client={client}
-                    session={session}
-                    item={modal.item}
-                    onStart={(users) => startRoom(modal.item, users)}
-                    onCancel={closeModal}
-                  />
-                </>
-              ) : null}
-            </DialogPopup>
-          </Dialog>
-
-          <MediaInfoDialog
-            client={client}
-            server={catalog.server}
-            item={modal.kind === "Info" ? modal.item : null}
-            open={modal.kind === "Info"}
-            onOpenChange={(isOpen) => {
-              if (!isOpen) closeModal();
-            }}
-          />
-
-          <AddToPlaylistDialog
-            client={client}
-            server={catalog.server}
-            item={modal.kind === "Playlist" ? modal.item : null}
-            open={modal.kind === "Playlist"}
-            onOpenChange={(isOpen) => {
-              if (!isOpen) closeModal();
-            }}
-          />
-
           {stage.kind === "Playing" ? (
             <SoloPlayer
               key={stage.planned.item.ratingKey}
@@ -1484,16 +1336,14 @@ export function App() {
               onProgressSaved={refresh}
             />
           ) : null}
-          {modal.kind === "Palette" ? (
-            <CommandPalette
-              client={client}
-              servers={servers}
-              actions={actions}
-              onSelect={openFound}
-              onClose={closeModal}
-            />
-          ) : null}
-          {modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={closeModal} /> : null}
+          <Panels
+            ready={current}
+            modal={modal}
+            actions={actions}
+            onFound={openFound}
+            onStartRoom={startRoom}
+            onClose={page.closeModal}
+          />
         </div>
       </PosterActionsProvider>
     </ServerImages>

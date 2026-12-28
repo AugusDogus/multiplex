@@ -28,7 +28,7 @@ export type Stage =
   | { readonly kind: "Together"; readonly joined: Joined };
 
 /** Panels without an address: they open over whatever page is showing. */
-type Modal =
+export type Modal =
   | { readonly kind: "None" }
   | { readonly kind: "Palette" }
   | { readonly kind: "Shortcuts" }
@@ -101,6 +101,7 @@ export function usePage() {
     seen,
     setView,
     setModal,
+    closeModal: () => setModal(closed),
     setStatus,
     /** The viewer asks for something new: whatever they asked for before is over. */
     begin,
