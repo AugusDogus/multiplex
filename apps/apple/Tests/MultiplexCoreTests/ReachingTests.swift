@@ -36,6 +36,10 @@ private final class Tries {
     private(set) var ends: [String] = []
     private var answers: [CheckedContinuation<Attempt<String>, Never>] = []
     private var link: Reconnect<String>?
+    /// The last try that began.
+    private var begun: Task<Void, Never>?
+    /// Answers given that have not reached their try.
+    private var underway = 0
     var count: Int { answers.count }
     var status: String { state.status(at: clock.now) }
 
@@ -43,7 +47,12 @@ private final class Tries {
         link = Reconnect(
             state,
             timer: clock.timer(),
-            attempt: { _ in await withCheckedContinuation { self.answers.append($0) } },
+            attempt: { _ in
+                self.begun = self.link?.running
+                let outcome = await withCheckedContinuation { self.answers.append($0) }
+                self.underway -= 1
+                return outcome
+            },
             onChange: { self.state = $0 },
             onOpened: { self.ends.append("opened \($0)") },
             onRefused: { self.ends.append("refused") }
@@ -52,12 +61,13 @@ private final class Tries {
         await settle()
     }
 
-    /// Lets everything that can run now do so.
+    /// Lets everything that can run now do so, however long a busy computer takes over it.
     func settle() async {
-        for _ in 0 ..< 20 { await Task.yield() }
+        while underway > 0 || (link?.running != nil && link?.running != begun) { await Task.yield() }
     }
 
     func answer(_ outcome: Attempt<String>, to index: Int? = nil) async {
+        underway += 1
         answers[index ?? answers.count - 1].resume(returning: outcome)
         await settle()
     }
@@ -80,11 +90,12 @@ private final class Tries {
     /// Answers what is left, which a continuation has to be.
     func end(from index: Int) {
         link?.stop()
+        underway += answers[index...].count
         for answer in answers[index...] { answer.resume(returning: .refused) }
     }
 }
 
-@Suite("Waiting for a server that does not answer")
+@Suite("Waiting for a server that does not answer", .timeLimit(.minutes(1)))
 @MainActor
 struct ReconnectTests {
     private let off = Attempt<String>.failed(Unreached(.server))
