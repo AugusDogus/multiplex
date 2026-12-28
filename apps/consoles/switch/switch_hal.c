@@ -43,6 +43,34 @@ static bool sw_audout_init(void) {
   return true;
 }
 
+/* Milliseconds of sound that were decoded and have not been heard: what waits in
+ * the ring, and what audout still has to play. The picture is drawn for that much
+ * earlier, to go with the sound. 0 without sound, so that the picture moves. */
+static uint32_t sw_sound_lag_ms(MpxSwitchContext *ctx) {
+  uint32_t frames = 0u;
+  if (ctx->audout_ready && ctx->audio_ctx.open) {
+    uint64_t left = 0u, played = 0u;
+    for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
+      left += g_buffers[i].data_size / (2u * sizeof(int16_t));
+    }
+    /* System software before 4.0.0 does not count. Half a buffer is the best
+     * guess for the one that plays. */
+    if (R_FAILED(audoutGetAudioOutPlayedSampleCount(&played))) {
+      left -= left < SW_AUDIO_FRAMES / 2 ? left : SW_AUDIO_FRAMES / 2;
+    } else if (ctx->sound_sent - played < left) {
+      left = ctx->sound_sent - played;
+    }
+    frames =
+        (uint32_t)left +
+        atomic_load_explicit(&ctx->audio_ctx.write_pos, memory_order_relaxed) -
+        atomic_load_explicit(&ctx->audio_ctx.read_pos, memory_order_relaxed);
+  }
+  /* Smoothed, or the picture would shake with the pace that sound comes at. */
+  const int32_t lag_q4 = (int32_t)(frames * 16u / (SW_AUDIO_HZ / 1000u));
+  ctx->sound_lag_q4 += (lag_q4 - ctx->sound_lag_q4) / 8;
+  return (uint32_t)ctx->sound_lag_q4 / 16u;
+}
+
 static MpxStatus sw_drain_audio(MpxSwitchContext *ctx) {
   if (!ctx->audio_ctx.open) {
     return MPX_OK;
@@ -95,6 +123,7 @@ static MpxStatus sw_drain_audio(MpxSwitchContext *ctx) {
       buffer->data_size = 0u;
       return MPX_ERR_IO;
     }
+    ctx->sound_sent += frames;
   }
   return MPX_OK;
 }
@@ -347,8 +376,12 @@ static MpxStatus sw_submit_drawlist(void *vctx, const MpxDrawList *list) {
                               .stride_px = ctx->fb_stride_px,
                               .format = MPX_FB_PIX_ABGR8888,
                               .even_scanlines = false};
-  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
-                                        ctx->media_ctx.position_ms);
+  uint64_t position = ctx->media_ctx.position_ms;
+#ifdef MPX_SWITCH_LIBNX
+  const uint32_t lag = sw_sound_lag_ms(ctx);
+  position = position > lag ? position - lag : 0u;
+#endif
+  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer, position);
   return sw_draw(&ctx->fb_renderer, &target, list);
 }
 
