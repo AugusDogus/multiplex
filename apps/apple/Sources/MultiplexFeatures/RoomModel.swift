@@ -28,7 +28,6 @@ public final class RoomModel {
 
     public private(set) var room: Room?
     public private(set) var rooms: [Room] = []
-    public private(set) var seats: [MultiplexRoom.Seat] = []
     public private(set) var sync: MultiplexSyncState = .solo
     public private(set) var link: Link = .idle
     public private(set) var error: PlexError?
@@ -458,7 +457,6 @@ public final class RoomModel {
         isRoomPlaying = false
         player?.isRoomActive = false
         onLeft?()
-        seats = []
         roster = []
         sync = .solo
         link = .idle
@@ -517,16 +515,6 @@ public final class RoomModel {
             break
         case let .seats(list):
             roster = list
-            let hostTitle = room.flatMap { room in room.users.first { WatchTogether.isHost(of: room, userID: $0.id) }?.title }
-            let hostName = isHost ? session?.user.username : hostTitle
-            seats = list.map {
-                .init(
-                    id: $0.username,
-                    name: $0.username,
-                    isReady: $0.isReady,
-                    isHost: hostName.map($0.isSeat(of:)) ?? false
-                )
-            }
         case let .playback(outcome, _):
             // Before the room's item is ready, keep the room state in the session's machine and
             // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.

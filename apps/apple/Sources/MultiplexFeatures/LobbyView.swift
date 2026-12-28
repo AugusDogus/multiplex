@@ -17,13 +17,8 @@ struct LobbyView: View {
     /// How often the invite list is re-read, since friends can invite friends.
     private static let refreshInterval = Duration.seconds(10)
 
-    private var participants: [LobbyParticipant] {
-        guard let room = app.room.room, let user = app.session?.user else { return [] }
-        return LobbyRoster.participants(room: room, seats: app.room.roster, localUser: user, friends: app.friends)
-    }
-
     var body: some View {
-        let participants = participants
+        let participants = app.roomParticipants
         ScrollView {
             VStack(spacing: theme.gap * 1.2) {
                 hero(participants)

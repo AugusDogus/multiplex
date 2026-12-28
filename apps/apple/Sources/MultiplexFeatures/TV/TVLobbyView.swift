@@ -17,7 +17,7 @@ struct TVLobbyView: View {
     @State private var lastItem: MediaItem?
 
     var body: some View {
-        let people = participants
+        let people = app.roomParticipants
         TVPage(resting: spotlight) { spotlight in
             if app.room.room != nil {
                 VStack(alignment: .leading, spacing: theme.gap) {
@@ -54,11 +54,6 @@ struct TVLobbyView: View {
 
     private var spotlight: TVSpotlight {
         (app.room.roomItem ?? lastItem).map { app.spotlight(for: $0) } ?? TVSpotlight(title: app.room.room?.title ?? WatchTogetherCopy.title)
-    }
-
-    private var participants: [LobbyParticipant] {
-        guard let room = app.room.room, let user = app.session?.user else { return [] }
-        return LobbyRoster.participants(room: room, seats: app.room.roster, localUser: user, friends: app.friends)
     }
 
     /// The player was closed while the room stayed open.

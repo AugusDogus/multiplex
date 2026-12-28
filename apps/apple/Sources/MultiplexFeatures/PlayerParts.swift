@@ -195,7 +195,7 @@ struct RoomPanel: View {
             MultiplexRoom(
                 title: nil,
                 sync: app.room.sync,
-                seats: app.room.seats,
+                seats: app.roomSeats,
                 notice: app.room.inviteConfirmation,
                 isActive: app.room.isActive,
                 startControl: app.roomStartControl,
@@ -219,6 +219,17 @@ struct RoomPanel: View {
 }
 
 extension AppModel {
+    /// Everyone invited to the room, and anyone else who is in it.
+    var roomParticipants: [LobbyParticipant] {
+        guard let joined = room.room, let user = session?.user else { return [] }
+        return LobbyRoster.participants(room: joined, seats: room.roster, localUser: user, friends: friends)
+    }
+
+    /// Who is in the room now, each person once however many devices they are here with.
+    var roomSeats: [MultiplexRoom.Seat] {
+        roomParticipants.filter { $0.status == .inLobby }.map { .init(id: $0.id, name: $0.name, isReady: $0.isReady, isHost: $0.isHost) }
+    }
+
     /// Start shows while the room is paused: enabled for the host once everyone is ready,
     /// a waiting hint for guests.
     var roomStartControl: MultiplexRoom.StartControl {

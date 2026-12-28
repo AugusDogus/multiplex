@@ -489,7 +489,7 @@ private struct TVSyncChip: View {
     }
 
     private var content: (String, String, Color) {
-        let here = app.room.seats.count
+        let here = app.roomSeats.count
         return switch app.room.sync {
         case .solo, .inSync: ("\(WatchTogetherCopy.inSync) · \(here)", "person.2.fill", theme.palette.syncActive.color)
         case let .correcting(rate):
@@ -690,7 +690,7 @@ private struct TVPlayerPanel: View {
             app.room.leave()
             dismiss()
         }
-        ForEach(app.room.seats) { seat in
+        ForEach(app.roomSeats) { seat in
             HStack(spacing: theme.gap / 2) {
                 PersonAvatar(name: seat.name, url: nil, size: theme.gap * 1.5)
                 Text(seat.name).font(theme.font(.caption)).foregroundStyle(theme.palette.textPrimary.color)
