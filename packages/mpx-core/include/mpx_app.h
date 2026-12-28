@@ -654,11 +654,6 @@ typedef struct MpxApp {
   uint8_t quality;
   bool burn_subtitles;
   MpxShelf episodes; /* The playing episode's season. */
-  enum {
-    MPX_SCROBBLE_PENDING,
-    MPX_SCROBBLE_FAILED,
-    MPX_SCROBBLE_DONE
-  } scrobble;
   MpxMarker markers[MPX_APP_MAX_MARKERS];
   size_t marker_count;
   MpxChapter chapters[MPX_APP_CHAPTERS];
@@ -735,6 +730,10 @@ void mpx_app_step_song(MpxApp *app, int by);
 void mpx_app_pause_song(MpxApp *app);
 /* Songs around the one that plays that still have to be asked for. */
 void mpx_app_song_window(const MpxApp *app, uint32_t *from, uint32_t *count);
+/* Whether a server that is told a title stopped there counts it as watched and
+ * forgets the place, for the interface to show at once. A server was seen to keep
+ * the place in a track until past 98 in 100. Nobody clears one it still has. */
+bool mpx_app_finished(MpxMediaKind kind, uint64_t at_ms, uint64_t of_ms);
 /* What plays, or waits to: a video on its page, or music behind any other. */
 bool mpx_app_playing(const MpxApp *app);
 /* Opens the lobby for an item. The loader finds or makes its room. */

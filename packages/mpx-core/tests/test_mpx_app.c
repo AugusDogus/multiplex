@@ -3377,7 +3377,12 @@ static void test_songs_in_a_mix(void) {
   press(MPX_BTN_ACCEPT);
   EXPECT(app.player_pos_ms == 1000000u, "from its place");
   mpx_app_stop_player(&app);
-  mix[0].view_offset_ms = 5900000u;
+  mix[0].view_offset_ms = 5700000u;
+  fill(&app.home[0], "Music", "", mix, 1u);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_pos_ms == 5700000u, "at 95 in 100 as well");
+  mpx_app_stop_player(&app);
+  mix[0].view_offset_ms = 5980000u;
   fill(&app.home[0], "Music", "", mix, 1u);
   press(MPX_BTN_ACCEPT);
   EXPECT(app.player_pos_ms == 0u, "or, near its end, from the beginning");

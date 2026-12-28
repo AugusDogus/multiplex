@@ -706,13 +706,15 @@ static void test_kept_connection(void) {
          WEXITSTATUS(status) == 0);
 }
 
-/* Plex counts a view for each GET of /:/scrobble. A server that did that and
- * then closed without a word is not asked again. */
+/* Plex counts a view for each GET of /:/scrobble, and by where a title stopped. A
+ * server that did that and then closed without a word is not told again. */
 static void scrobble_server(int listener) {
   static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
   char byte;
   alarm(15);
-  for (unsigned i = 0; i < 2; ++i) {
+  static const char *const once[] = {"GET /:/scrobble?", "GET /:/unscrobble?",
+                                     "GET /:/timeline?ratingKey=42&state=stopped"};
+  for (unsigned i = 0; i < 3; ++i) {
     int fd = accept(listener, NULL, NULL);
     assert(fd >= 0);
     expect_ask(fd, "GET /1 ", "Connection: keep-alive\r\n");
@@ -720,8 +722,7 @@ static void scrobble_server(int listener) {
     assert(recv(fd, &byte, 1, 0) == 0); /* Not over this one. */
     close(fd);
     fd = accept(listener, NULL, NULL);
-    expect_ask(fd, i ? "GET /:/unscrobble?" : "GET /:/scrobble?",
-               "Connection: close\r\n");
+    expect_ask(fd, once[i], "Connection: close\r\n");
     close(fd);
   }
   struct pollfd more = {listener, POLLIN, 0};
@@ -750,11 +751,14 @@ static void test_one_scrobble(void) {
                    sizeof(io)));
   strcpy(client.token, "test-token");
   snprintf(url, sizeof(url), "http://127.0.0.1:%u/1", port);
-  for (unsigned i = 0; i < 2; ++i) {
+  for (unsigned i = 0; i < 3; ++i) {
     OK(net.http_request(net.ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
                         &resp));
     assert(ctx.kept.open);
-    assert((i ? mpx_plex_unscrobble : mpx_plex_scrobble)(&client, "42") != MPX_OK);
+    assert((i == 0   ? mpx_plex_scrobble(&client, "42")
+            : i == 1 ? mpx_plex_unscrobble(&client, "42")
+                     : mpx_plex_report_timeline(&client, "42", "stopped", 1, 2)) !=
+           MPX_OK);
   }
   mpx_sock_net_shutdown(&ctx);
   assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
@@ -2761,25 +2765,9 @@ static void test_pms_history(void) {
          !strcmp(app.chapters[1].title, "Chapter 2") &&
          app.chapters[1].start_ms == 60000);
 
-  f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
-  f.response = "";
-  f.calls = 0;
-  app.player_pos_ms = 107999;
-  OK(mpx_plex_auto_scrobble(&c, &app, movie));
-  assert(!f.calls);
-  app.player_pos_ms++;
-  OK(mpx_plex_auto_scrobble(&c, &app, movie));
-  OK(mpx_plex_auto_scrobble(&c, &app, movie));
-  assert(f.calls == 1 && app.scrobble == MPX_SCROBBLE_DONE);
-  f.path = "/library/metadata/42?includeMarkers=1&";
   f.response = "{\"MediaContainer\":{\"Metadata\":[{}]}}";
   OK(mpx_plex_prepare_playback(&c, &app));
-  assert(!app.marker_count && !app.chapter_count && app.scrobble == MPX_SCROBBLE_PENDING);
-  f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
-  f.status = 503;
-  assert(mpx_plex_auto_scrobble(&c, &app, movie) == MPX_ERR_PROTOCOL);
-  OK(mpx_plex_auto_scrobble(&c, &app, movie));
-  assert(f.calls == 3 && app.scrobble == MPX_SCROBBLE_FAILED);
+  assert(!app.marker_count && !app.chapter_count);
 
   /* What each history choice sends, refused and then accepted. */
   static const struct {

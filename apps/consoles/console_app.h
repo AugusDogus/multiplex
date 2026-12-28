@@ -550,6 +550,9 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
   if (s->player->state != MPX_PLAYER_IDLE) {
     (void)media->get_position_ms(media->ctx, &pos);
   }
+  if (s->playing_dur_ms != 0u && pos > s->playing_dur_ms) {
+    pos = s->playing_dur_ms; /* The last part can run over. */
+  }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_FINISH);
   /* Live sessions and titles that only waited in a lobby have no position to
    * remember. */
@@ -576,18 +579,22 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
            "queued; the PMS must reap that session on its idle timeout\n",
            (int)MPX_PLAYER_MAX_PENDING_STOPS);
   }
-  if (music) {
-    /* Nothing marks a song as played. A long one keeps its place. */
-    if (s->playing_dur_ms >= MPX_APP_LONG_TRACK_MS) {
-      if (s->app.scrobble == MPX_SCROBBLE_DONE)
-        mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_UNWATCHED);
-      else
-        mpx_app_apply_progress(&s->app, s->playing_key, pos);
-    }
-  } else if (s->app.scrobble == MPX_SCROBBLE_DONE)
-    mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_WATCHED);
-  else if (watched)
-    mpx_app_apply_progress(&s->app, s->playing_key, pos);
+  /* The server counts it and keeps the place, from the report above. The
+   * interface shows the same without asking. */
+  const bool finished = watched && mpx_app_finished(
+      music ? MPX_MEDIA_MUSIC : MPX_MEDIA_MOVIE, pos, s->playing_dur_ms);
+  if (watched && !music) {
+    if (finished)
+      mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_WATCHED);
+    else
+      mpx_app_apply_progress(&s->app, s->playing_key, pos);
+  } else if (watched && s->playing_dur_ms >= MPX_APP_LONG_TRACK_MS) {
+    /* Nothing marks a track as played. A long one keeps its place. */
+    if (finished)
+      mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_UNWATCHED);
+    else
+      mpx_app_apply_progress(&s->app, s->playing_key, pos);
+  }
   s->playing_key[0] = '\0';
   s->next_stop_retry_ms = s->now_ms + MPX_CONSOLE_STOP_RETRY_MS;
   return tl;
@@ -973,18 +980,6 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
     }
     if (live) {
       mpx_console_update_live(s);
-    }
-  }
-  if (st == MPX_OK && watching && !live) {
-    mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
-    s->wait_plays = true;
-    MpxStatus mark = mpx_plex_auto_scrobble(&s->plex, app, &app->playing);
-    mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
-    if (mark != MPX_OK) {
-      printf("MPX_PLEX scrobble=%d\n", (int)mark);
-    }
-    if (mark == MPX_ERR_UNAUTHORIZED) {
-      st = mark;
     }
   }
   if (st == MPX_OK && watching && player->state != MPX_PLAYER_ENDED) {
