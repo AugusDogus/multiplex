@@ -817,9 +817,12 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
   if (!mpx_idle_replaces(app)) {
     page_of(app->screen).render(&ui);
     mpx_ui_song(&ui);
-    mpx_ui_message(&ui);
+    if (app->panel_depth == 0u)
+      mpx_ui_message(&ui);
     mpx_ui_menu(&ui);
     mpx_ui_panel(&ui);
+    if (app->panel_depth > 0u)
+      mpx_ui_message(&ui);
     mpx_pointer_draw(&ui);
   }
   mpx_ui_idle(&ui);

@@ -446,6 +446,8 @@ static inline void mpx_console_go_offline(MpxConsoleAppState *s,
   s->link = MPX_CONSOLE_LINK_OFFLINE;
   s->next_offline_ms = s->now_ms + MPX_CONSOLE_OFFLINE_RETRY_MS;
   (void)mpx_app_seed_demo(&s->app);
+  mpx_app_say(&s->app, "Plex could not be reached, so this is a demo and nothing "
+                       "in it plays. Multiplex keeps trying to connect.");
 }
 
 static inline MpxStatus mpx_console_set_origin(char out[256], const char *env,
@@ -555,12 +557,22 @@ static inline void mpx_console_retry_offline(MpxConsoleAppState *s) {
   }
 }
 
+static inline void mpx_console_explain(MpxConsoleAppState *s, MpxStatus st,
+                                       const char *what, MpxTryAgain again) {
+  char said[sizeof(s->app.message)];
+  mpx_plex_explain(&s->plex, st, what, again, said, sizeof(said));
+  mpx_app_say(&s->app, said);
+}
+
 static inline void mpx_console_poll_pin(MpxConsoleAppState *s) {
   /* A token here means the PIN was approved, but what followed failed. */
   const bool approved = s->plex.token[0] != '\0';
   mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
   MpxStatus st = approved ? MPX_OK : mpx_plex_pin_poll(&s->plex);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+  if (mpx_console_transient(st)) {
+    mpx_console_explain(s, st, "The code stays the same.", MPX_ITSELF_TRIES);
+  }
   if (st == MPX_ERR_INCOMPLETE || mpx_console_transient(st)) {
     return;
   }
@@ -1526,7 +1538,12 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   MpxLoaderEvent event = MPX_LOADER_NONE;
   mpx_console_wait(s, mpx_console_browse_wait(&s->app));
   s->wait_plays = true;
+  const uint64_t said = s->app.message_ms;
   MpxStatus st = mpx_loader_step(&s->loader, &s->plex, &s->app, &event);
+  if (s->app.message_ms > said) {
+    printf("MPX_PLEX said http=%u plex_tv=%d\n", (unsigned)s->plex.last_status,
+           (int)s->plex.last_plex);
+  }
   if (st == MPX_OK && event == MPX_LOADER_IDLE) {
     mpx_artwork_step(&s->artwork, &s->app, &s->plex, &s->hal->gfx);
   }
@@ -1702,8 +1719,11 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
   }
   if (s->app.new_code) {
     s->app.new_code = false;
-    if (mpx_console_request_pin(s) != MPX_OK) {
+    const MpxStatus st = mpx_console_request_pin(s);
+    if (st != MPX_OK) {
       printf("MPX_PLEX keeping_previous_pin\n");
+      mpx_console_explain(s, st, "The code on screen still works.",
+                          MPX_VIEWER_TRIES);
     }
   } else if (s->now_ms >= s->next_pin_ms) {
     s->next_pin_ms = s->now_ms + MPX_CONSOLE_PIN_POLL_MS;

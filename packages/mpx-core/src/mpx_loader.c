@@ -31,14 +31,35 @@ static bool unreachable(MpxStatus st) {
   return st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT;
 }
 
+/* A name in a message, where there is room for only so much of a long one. */
+typedef struct ShortName {
+  char text[33];
+} ShortName;
+static ShortName short_name(const char *name) {
+  ShortName out;
+  mpx_copy_text(out.text, sizeof(out.text), name);
+  return out;
+}
+
+/* What did not work, and what that leaves as it was. */
+static void say_failed(const MpxPlexClient *c, MpxApp *app, MpxStatus st,
+                       const char *what) {
+  char said[sizeof(app->message)];
+  if (st == MPX_ERR_CANCELLED || st == MPX_ERR_UNAUTHORIZED)
+    return; /* Asked for, or about to become the sign-in page. */
+  mpx_plex_explain(c, st, what, MPX_VIEWER_TRIES, said, sizeof(said));
+  mpx_app_say(app, said);
+}
+
 /* Says what failed once, then waits before asking again. */
-static MpxStatus failed(MpxLoader *ld, MpxApp *app, MpxStatus st) {
+static MpxStatus failed(MpxLoader *ld, const MpxPlexClient *c, MpxApp *app,
+                        MpxStatus st) {
   if (st == MPX_OK || st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
     return st;
   ld->retry_ms = app->now_ms + RETRY_MS;
-  mpx_app_say(app, unreachable(st)
-                       ? "The server is not answering. Trying again."
-                       : "The server sent something unexpected. Trying again.");
+  char said[sizeof(app->message)];
+  mpx_plex_explain(c, st, "", MPX_ITSELF_TRIES, said, sizeof(said));
+  mpx_app_say(app, said);
   return MPX_OK;
 }
 
@@ -98,7 +119,7 @@ static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     return st;
   if (st != MPX_OK && st != MPX_ERR_NOT_FOUND) {
     list->retry_ms = app->now_ms + RETRY_MS;
-    return failed(ld, app, st);
+    return failed(ld, c, app, st);
   }
   if (count == 0u && start < total)
     total = start; /* The listing shrank, or holds nothing to show. */
@@ -579,8 +600,7 @@ static MpxStatus do_history(MpxPlexClient *c, MpxApp *app) {
                      ? mpx_plex_unscrobble(c, r->key)
                      : mpx_plex_remove_from_continue_watching(c, r->key);
   if (st != MPX_OK) {
-    mpx_app_say(app, "That was not saved: the server did not accept it. Try "
-                     "again.");
+    say_failed(c, app, st, "That was not saved.");
     return st;
   }
   mpx_app_apply_history(app, r->key, r->history);
@@ -592,7 +612,7 @@ static MpxStatus do_history(MpxPlexClient *c, MpxApp *app) {
 static MpxStatus do_playlist(MpxPlexClient *c, MpxApp *app) {
   const MpxRequest *r = &app->request;
   const MpxCatalogItem *item = &app->panel_item;
-  char said[2 * MPX_APP_TITLE_MAX + 96], name[MPX_APP_NAME_MAX];
+  char said[2 * MPX_APP_TITLE_MAX + 32], name[MPX_APP_NAME_MAX];
   MpxStatus st;
   if (r->kind == MPX_REQUEST_PLAYLIST_DELETE) {
     st = mpx_plex_delete_playlist(c, item->rating_key);
@@ -600,11 +620,9 @@ static MpxStatus do_playlist(MpxPlexClient *c, MpxApp *app) {
       mpx_app_drop_playlist(app, item->rating_key);
       app->panel_depth = 0u;
     } else {
-      snprintf(said, sizeof(said),
-               "%s was not deleted: the server did not accept it. The playlist "
-               "is unchanged.",
-               item->title);
-      mpx_app_say(app, said);
+      snprintf(said, sizeof(said), "%s was not deleted.",
+               short_name(item->title).text);
+      say_failed(c, app, st, said);
     }
     return st;
   }
@@ -619,13 +637,12 @@ static MpxStatus do_playlist(MpxPlexClient *c, MpxApp *app) {
       app->tab_mask |= (uint8_t)(1u << MPX_TAB_PLAYLISTS);
     app->panel_depth = 0u;
     snprintf(said, sizeof(said), "Added %s to %s.", item->title, name);
+    mpx_app_say(app, said);
   } else {
-    snprintf(said, sizeof(said),
-             fresh ? "%s was not created: the server did not accept it. Try again."
-                   : "%s is unchanged: the server did not accept it. Try again.",
-             name);
+    snprintf(said, sizeof(said), fresh ? "%s was not created." : "%s is unchanged.",
+             short_name(name).text);
+    say_failed(c, app, st, said);
   }
-  mpx_app_say(app, said);
   return st;
 }
 
@@ -649,8 +666,7 @@ static MpxStatus do_pin(MpxPlexClient *c, MpxApp *app) {
     if (!strcmp(app->libraries[i].key, open_key))
       app->library = (uint16_t)i;
   if (st != MPX_OK) {
-    mpx_app_say(app, "Your Plex account did not save that. Your libraries are "
-                     "unchanged; try again.");
+    say_failed(c, app, st, "Your pinned libraries are unchanged.");
     return st;
   }
   app->panel_depth = 0u;
@@ -671,10 +687,10 @@ static MpxStatus do_play(MpxPlexClient *c, MpxApp *app) {
        (next.season == season && next.episode <= episode)))
     return st == MPX_ERR_UNAUTHORIZED ? st : MPX_OK;
   if (st != MPX_OK) {
-    if (st != MPX_ERR_CANCELLED)
-      mpx_app_say(app, st == MPX_ERR_NOT_FOUND
-                           ? "There is no episode here to play."
-                           : "The server did not say what to play. Try again.");
+    if (st == MPX_ERR_NOT_FOUND)
+      mpx_app_say(app, "There is no episode here to play yet.");
+    else
+      say_failed(c, app, st, "Nothing was opened.");
     return st;
   }
   app->request.kind = MPX_REQUEST_NONE;
@@ -685,23 +701,35 @@ static MpxStatus do_play(MpxPlexClient *c, MpxApp *app) {
   return MPX_OK;
 }
 
+/* Whether a server's own reason is one for people, and not a path, an address, a
+ * number of an error or something in JSON. */
+static bool plain_words(const char *text) {
+  return text[0] != '\0' && text[strcspn(text, "/\\{}[]<>=_:0123456789")] == '\0';
+}
+
 static MpxStatus do_tune(MpxPlexClient *c, MpxApp *app) {
   const uint16_t channel = (uint16_t)app->request.index;
-  char stream[sizeof(app->stream_path)], reason[96], text[160];
+  char stream[sizeof(app->stream_path)], reason[96], text[160 + 32];
   MpxStatus st = mpx_plex_tune(c, &app->guide, channel, stream, sizeof(stream),
                                reason, sizeof(reason));
   if (st == MPX_ERR_CANCELLED || st == MPX_ERR_UNAUTHORIZED)
     return st;
   const MpxChannel *on = &app->guide.channels[channel];
   if (st != MPX_OK) {
-    if (reason[0] != '\0')
-      snprintf(text, sizeof(text), "%s could not be tuned: %s", on->title,
+    const ShortName name = short_name(on->title);
+    snprintf(text, sizeof(text), "%s could not be tuned.", name.text);
+    if (st != MPX_ERR_NOT_FOUND) {
+      say_failed(c, app, st, text);
+      return MPX_OK;
+    }
+    if (plain_words(reason))
+      snprintf(text, sizeof(text),
+               "%s could not be tuned. Your Plex server said: %s", name.text,
                reason);
     else
       snprintf(text, sizeof(text),
-               "%s could not be tuned. Every tuner may be in use; try again "
-               "soon.",
-               on->title);
+               "%s could not be tuned. Every tuner may be in use. Try again soon.",
+               name.text);
     mpx_app_say(app, text);
     return MPX_OK;
   }
@@ -763,8 +791,7 @@ static MpxStatus do_room(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   } else if (st != MPX_ERR_CANCELLED && !rejoins) {
     app->request.kind = MPX_REQUEST_NONE;
     mpx_app_leave_room(app);
-    mpx_app_say(app, "Plex could not open a room. Nobody was invited; try "
-                     "again.");
+    say_failed(c, app, st, "The room could not be opened.");
   }
   return st;
 }
@@ -781,7 +808,11 @@ static MpxStatus do_room_item(MpxPlexClient *c, MpxApp *app) {
   } else if (st != MPX_ERR_CANCELLED) {
     app->request.kind = MPX_REQUEST_NONE;
     mpx_app_leave_room(app);
-    mpx_app_say(app, "This server cannot play what that room is watching.");
+    if (unreachable(st))
+      say_failed(c, app, st, "The room could not be opened.");
+    else
+      mpx_app_say(app, "This server does not have what that room is watching. "
+                       "Ask the host to share theirs, then join again.");
   }
   return st;
 }
@@ -794,8 +825,7 @@ static MpxStatus do_stream(MpxPlexClient *c, MpxApp *app) {
       index < detail->stream_count ? detail->streams[index].id : 0u;
   MpxStatus st = mpx_plex_select_stream(c, detail->part_id, subtitles, id);
   if (st != MPX_OK) {
-    mpx_app_say(app, "The server did not switch tracks. Playback continues as "
-                     "it was.");
+    say_failed(c, app, st, "The current track keeps playing.");
     return st;
   }
   for (size_t i = 0u; i < detail->stream_count; ++i)
@@ -833,11 +863,16 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   memcpy(here, c->machine_id, sizeof(here));
   if (app->request.kind == MPX_REQUEST_SWITCH_SERVER) {
     MpxStatus st = rediscover(ld, c, app, person.key, event);
-    if (st != MPX_OK && st != MPX_ERR_UNAUTHORIZED)
-      mpx_app_say(app, app->screen == MPX_SCREEN_REACH
-                           ? "That server is not reachable from here either."
-                           : "That server is not reachable from here. You are "
-                             "still on the one you were using.");
+    const bool waits = app->screen == MPX_SCREEN_REACH;
+    if (st == MPX_ERR_NOT_FOUND)
+      mpx_app_say(app, waits ? "That server does not answer either. Check that it "
+                               "is on, then try again."
+                             : "That server does not answer. You are still on the "
+                               "one you were using. Check that it is on, then try "
+                               "again.");
+    else if (st != MPX_OK)
+      say_failed(c, app, st, waits ? "Your servers could not be looked up."
+                                   : "You are still on the server you were using.");
     return st;
   }
   char token[sizeof(c->token)], account[sizeof(c->account_token)];
@@ -850,9 +885,13 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   if (st != MPX_OK) {
     const bool wrong = c->last_status == 401 || c->last_status == 403;
     app->panel_pin[0] = '\0';
-    mpx_app_say(app, wrong ? "That PIN is not right. Try again."
-                           : "Plex did not switch profiles. You are still "
-                             "signed in as before.");
+    if (wrong && app->request.pin[0] != '\0')
+      mpx_app_say(app, "That PIN is not right. Try again.");
+    else if (wrong)
+      mpx_app_say(app, "Plex refuses that profile right now. You are still signed "
+                       "in as before.");
+    else
+      say_failed(c, app, st, "You are still signed in as before.");
     /* A refused PIN is not a refused sign-in. */
     return st == MPX_ERR_UNAUTHORIZED ? MPX_OK : st;
   }
@@ -867,11 +906,14 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     memcpy(c->account_name, name, sizeof(name));
     c->account_id = id;
     app->panel_pin[0] = '\0';
-    mpx_app_say(app, st == MPX_ERR_NOT_FOUND
-                         ? "That profile has no server that is reachable from "
-                           "here. You are still signed in as before."
-                         : "Plex did not say which server that profile uses. "
-                           "You are still signed in as before; try again.");
+    if (st == MPX_ERR_NOT_FOUND)
+      mpx_app_say(app, "None of that profile's servers answers. You are still "
+                       "signed in as before.");
+    else if (st == MPX_ERR_UNAUTHORIZED)
+      mpx_app_say(app, "Plex refuses that profile right now. You are still signed "
+                       "in as before.");
+    else
+      say_failed(c, app, st, "You are still signed in as before.");
   }
   return MPX_OK;
 }
@@ -891,7 +933,7 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       app->detail.watchlist =
           app->request.on ? MPX_WATCHLIST_ON : MPX_WATCHLIST_OFF;
     else
-      mpx_app_say(app, "Your watchlist was not changed. Try again.");
+      say_failed(c, app, st, "Your Watchlist is unchanged.");
     break;
   }
   case MPX_REQUEST_PIN_LIBRARY:
@@ -912,9 +954,10 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       app->request.kind = MPX_REQUEST_NONE;
       mpx_app_open_found(app, &found);
     } else if (st == MPX_ERR_NOT_FOUND) {
-      mpx_app_say(app, "This server does not have that title.");
-    } else if (st != MPX_ERR_CANCELLED) {
-      mpx_app_say(app, "The server could not look that title up. Try again.");
+      mpx_app_say(app, "That title is not on this server. It stays on your "
+                       "Watchlist.");
+    } else {
+      say_failed(c, app, st, "Nothing was opened.");
     }
     break;
   }
@@ -972,7 +1015,7 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     if (st == MPX_OK)
       friend_->chosen = true;
     else
-      mpx_app_say(app, "That invitation was not sent. Try again.");
+      say_failed(c, app, st, "That invitation was not sent.");
     break;
   }
   case MPX_REQUEST_SWITCH_PROFILE:
@@ -989,8 +1032,10 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   if ((kind == MPX_REQUEST_PROFILES || kind == MPX_REQUEST_SERVERS ||
        kind == MPX_REQUEST_FRIENDS || kind == MPX_REQUEST_INFO ||
        kind == MPX_REQUEST_PLAYLISTS || kind == MPX_REQUEST_VALUES) &&
-      st != MPX_OK && st != MPX_ERR_CANCELLED)
-    mpx_app_say(app, "Plex did not answer. Go back and try again.");
+      st != MPX_OK && st != MPX_ERR_CANCELLED) {
+    app->panel_failed = true;
+    say_failed(c, app, st, "This list could not be loaded.");
+  }
   /* Whatever happened has been shown. The next one is the viewer's to ask. */
   if (app->request.kind == kind)
     app->request.kind = MPX_REQUEST_NONE;
@@ -1020,7 +1065,7 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     if (app->tab == MPX_TAB_RECOMMENDED) {
       if (app->shelves_load == MPX_LOAD_WANTED) {
         if (c != NULL)
-          *st = failed(ld, app, load_recommended(c, app));
+          *st = failed(ld, c, app, load_recommended(c, app));
         return true;
       }
       /* The focused shelf first, then the one under it. */
@@ -1039,12 +1084,12 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     }
     if (app->tabs_load == MPX_LOAD_WANTED) {
       if (c != NULL)
-        *st = failed(ld, app, load_tabs(c, app));
+        *st = failed(ld, c, app, load_tabs(c, app));
       return true;
     }
     if (app->filters_load == MPX_LOAD_WANTED) {
       if (c != NULL)
-        *st = failed(ld, app, load_filters(c, app));
+        *st = failed(ld, c, app, load_filters(c, app));
       return true;
     }
     if (app->letters_load == MPX_LOAD_WANTED) {
@@ -1071,12 +1116,12 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       return false;
     /* A tile, or a song's own options, say less about the album. */
     if (c != NULL)
-      *st = failed(ld, app, load_item(c, app));
+      *st = failed(ld, c, app, load_item(c, app));
     return true;
   case MPX_SCREEN_DETAIL:
     if (app->detail.load == MPX_LOAD_WANTED) {
       if (c != NULL)
-        *st = failed(ld, app, load_item(c, app));
+        *st = failed(ld, c, app, load_item(c, app));
       return true;
     }
     break;
@@ -1100,7 +1145,7 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
         app->shelf_count = 0u;
         app->row = 0u;
       }
-      *st = failed(ld, app, *st);
+      *st = failed(ld, c, app, *st);
     }
     return true;
   case MPX_SCREEN_GUIDE: {
@@ -1109,7 +1154,7 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
       if (c != NULL) {
         *st = load_channels(ld, c, app);
         *st = unreachable(*st) || *st == MPX_ERR_UNAUTHORIZED
-                  ? failed(ld, app, *st)
+                  ? failed(ld, c, app, *st)
                   : MPX_OK;
       }
       return true;
@@ -1137,7 +1182,7 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
         else if (*st != MPX_OK)
           row->retry_ms = app->now_ms + GUIDE_RETRY_MS;
         *st = unreachable(*st) || *st == MPX_ERR_UNAUTHORIZED
-                  ? failed(ld, app, *st)
+                  ? failed(ld, c, app, *st)
                   : MPX_OK;
       }
       return true;
@@ -1223,7 +1268,7 @@ static bool step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app, MpxStatus *st,
         ld->stage = MPX_HOME_HUBS;
         app->guide.load = MPX_LOAD_WANTED;
       }
-      *st = failed(ld, app, *st);
+      *st = failed(ld, c, app, *st);
     }
     return true;
   }
@@ -1242,7 +1287,7 @@ static bool step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app, MpxStatus *st,
   }
   if (ld->stage != MPX_HOME_IDLE) {
     if (c != NULL)
-      *st = failed(ld, app, home_step(ld, c, app));
+      *st = failed(ld, c, app, home_step(ld, c, app));
     return true;
   }
   if (app->screen == MPX_SCREEN_HOME && app->home_load == MPX_LOAD_READY &&

@@ -667,7 +667,26 @@ static void playlist_name(MpxApp *app) {
 
 static void message(MpxApp *app) {
   rest(app);
-  mpx_app_say(app, "The server is not answering. Trying again.");
+  mpx_app_say(app, "Your Plex server could not be reached. Multiplex keeps trying.");
+}
+
+/* The same beside a panel, which covers the foot of the page. */
+static void message_panel(MpxApp *app) {
+  profile_pin(app);
+  mpx_app_say(app, "That PIN is not right. Try again.");
+}
+
+static void message_owner(MpxApp *app) {
+  item_options(app);
+  mpx_app_say(app, "That was not saved. Your Plex server does not allow this "
+                   "account to do that. The server's owner can change what it "
+                   "may do.");
+}
+
+static void friends_failed(MpxApp *app) {
+  rest(app);
+  show_panel(app, MPX_PANEL_INVITE);
+  app->panel_failed = true;
 }
 
 /* ---- What real libraries hold --------------------------------------------- */
@@ -1439,6 +1458,9 @@ const Scene scenes[] = {
     {"filters", filters},
     {"filter-values", filter_values},
     {"message", message},
+    {"message-panel", message_panel},
+    {"message-owner", message_owner},
+    {"friends-failed", friends_failed},
     {"pin-no-code", pin_no_code},
     {"home-empty", home_empty},
     {"home-single", home_single},

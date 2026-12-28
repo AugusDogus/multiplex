@@ -208,10 +208,13 @@ void mpx_page_guide_render(MpxUi *ui) {
   MpxGuide *guide = &app->guide;
   keep_cursor(app);
   mpx_ui_ambient(ui, true);
-  if ((guide->load == MPX_LOAD_READY && guide->channel_count == 0u) ||
-      guide->load == MPX_LOAD_FAILED) {
-    mpx_ui_empty(ui, "No channels",
-                 "Set up a tuner and guide in this server's Live TV settings.");
+  const bool failed = guide->load == MPX_LOAD_FAILED;
+  if ((guide->load == MPX_LOAD_READY && guide->channel_count == 0u) || failed) {
+    mpx_ui_empty(ui, failed ? "Live TV could not be loaded" : "No channels",
+                 failed ? "Your Plex server ran into a problem. Go back and try "
+                          "again."
+                        : "Set up a tuner and guide in this server's Live TV "
+                          "settings.");
     mpx_ui_rail(ui);
     mpx_ui_hints(ui, hints, 2u);
     return;

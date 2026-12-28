@@ -45,6 +45,10 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 
 `sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`). Backdrops are 960x540 at 1080p, 640x360 at 720p and 240x136 on SD. Title logos are PNGs with a clear background (`mpx_png.c`), at 720p and 1080p only. A console that defines a smaller `MPX_ART_RGBA_BYTES` also gets a 64 KB answer buffer instead of 256 KB.
 
+### What went wrong
+
+`mpx_plex_explain` turns a failed request into the sentences every Multiplex app uses: what stays as it was, why, and what to do. Status codes go to the log (`MPX_PLEX said http=...`), never to the screen. `test_plain_errors` checks that every message is shown whole at every size, also beside an open panel, which leaves the least room.
+
 ### Chinese, Japanese and Korean
 
 `mpx_cjk.c` holds one copy of each letter as an outline and draws it at the size asked, with integers and no heap. `mpx_cjk.c.bin` (2.9 MB, embedded in every build) has 33,132 characters: all 20,902 ideographs of GBK (which contain those of JIS X 0208, GB 2312, Big5 and KS X 1001), others of JIS X 0213 that names use, all 11,172 modern Hangul syllables, kana, bopomofo, and their punctuation and symbols. [`packages/mpx-core/fonts`](../../packages/mpx-core/fonts/README.md) has the font, its license and how to make the file again.

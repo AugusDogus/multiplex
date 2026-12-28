@@ -29,7 +29,8 @@ typedef struct MpxPlexClient {
   /* Discovery takes only this server when set. */
   char wanted_machine[128];
   bool logos; /* Ask for title logos, which make every list longer. */
-  uint16_t last_status; /* Of the last answer, to explain a refusal. */
+  uint16_t last_status; /* Of the last answer, to explain a refusal, */
+  bool last_plex; /* and whether plex.tv was asked, not the server. */
   uint32_t date_unix_s; /* From the last answer that carried a Date. */
   MpxNetHal net;
   MpxStorageHal storage;
@@ -70,6 +71,13 @@ MpxStatus mpx_plex_set_endpoints(MpxPlexClient *client,
                                  const char *server_base_url,
                                  const char *syncplay_base_url);
 MpxStatus mpx_plex_discover_server(MpxPlexClient *client);
+/* Puts a failure of the last request in words for a viewer, as every Multiplex
+ * app does: what is as it was, why, and what to do. Numbers and addresses go to
+ * the log only. What is tried again by itself says so. */
+typedef enum MpxTryAgain { MPX_VIEWER_TRIES, MPX_ITSELF_TRIES } MpxTryAgain;
+void mpx_plex_explain(const MpxPlexClient *client, MpxStatus status,
+                      const char *what, MpxTryAgain again, char *out,
+                      size_t cap);
 /* Check identity or discover a server before accessing persistent tokens. */
 MpxStatus mpx_plex_clear_token(MpxPlexClient *client);
 MpxStatus mpx_plex_load_token(MpxPlexClient *client);
