@@ -8,7 +8,10 @@
       { "season": 10, "episode": 12, "expected": "S10 · E12" }
     ],
     "duration": [
+      { "durationMs": 1, "expected": "1m" },
       { "durationMs": 60000, "expected": "1m" },
+      { "durationMs": 540000, "expected": "9m" },
+      { "durationMs": 540001, "expected": "10m" },
       { "durationMs": 2700000, "expected": "45m" },
       { "durationMs": 3600000, "expected": "1h" },
       { "durationMs": 7260000, "expected": "2h 1m" },
@@ -16,6 +19,7 @@
     ],
     "remainingTime": [
       { "durationMs": 1320000, "viewOffsetMs": 1290000, "expected": "1m left" },
+      { "durationMs": 888000, "viewOffsetMs": 341000, "expected": "10m left" },
       { "durationMs": 2700000, "viewOffsetMs": 0, "expected": "45m left" },
       { "durationMs": 7200000, "viewOffsetMs": 0, "expected": "2h left" },
       { "durationMs": 7320000, "viewOffsetMs": 60000, "expected": "2h 1m left" }

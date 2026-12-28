@@ -90,13 +90,6 @@ struct ParityFormattingTests {
         }
     }
 
-    /// The shared vectors have no part of a minute below a half, where rounding to the nearest differs.
-    @Test func aStartedMinuteCountsWhole() {
-        #expect(MediaFormat.duration(ms: 540_001) == "10m")
-        #expect(MediaFormat.duration(ms: 540_000) == "9m")
-        #expect(MediaFormat.remaining(durationMs: 888_000, viewOffsetMs: 341_000) == "10m left")
-    }
-
     @Test func remainingTimeMatchesEveryVector() throws {
         let contract = try ParityContract.load()
         #expect(!contract.formatting.remainingTime.isEmpty)
