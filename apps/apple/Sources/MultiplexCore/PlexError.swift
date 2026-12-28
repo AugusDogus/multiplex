@@ -134,6 +134,9 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             "\(Self.asked(url)) could not be reached. Check your connection, then try again."
         case let .httpStatus(_, url, status):
             switch status {
+            // Plex forgets a room once it ends, and says the same to whoever was not invited.
+            case 403 ... 404 where URLComponents(string: url)?.path.hasPrefix("/rooms/") == true:
+                "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link."
             case 401: "\(Self.asked(url)) refuses this sign-in. Close and reopen Multiplex to connect again."
             case 403: "\(Self.asked(url)) does not allow this account to do that. The server's owner can change what it may do."
             case 404: "\(Self.asked(url)) no longer has this. It may have been moved or removed."
