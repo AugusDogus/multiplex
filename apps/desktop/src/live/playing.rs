@@ -1,0 +1,269 @@
+//! Starting a title, following its player, and stopping it.
+use super::{Finish, ServerTracks, Update, Worker};
+use crate::{
+    catalog::{PlaybackDetails, resume_ms},
+    in_window::{InWindowPlayer, LivePlayer, Setting},
+    net::{Error, Result, Tuned},
+    playback::{MpvIpcBackend, PlaybackTelemetry},
+    quality::Quality,
+    state::{media_item_duration_ms, media_item_title},
+};
+use mpx_protocol::MediaItem;
+use std::time::{Duration, Instant};
+
+/// The speed a press and hold plays at.
+const HOLD_RATE: f64 = 2.0;
+
+/// A stream lost again within this long of being reopened is not coming back.
+const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
+
+impl Worker {
+    pub(super) fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
+        let player = self.player.as_mut().ok_or(Error::Media)?;
+        if let Err(error) = player.tick(0) {
+            if self.pending_switch.take().is_some() {
+                // The old stream is gone, so the committed tracks cannot resume.
+                self.stop();
+                return Err(self.abandon_switch(error.into()));
+            }
+            if self.fallback {
+                self.change_quality(crate::quality::Quality::Original, true)?;
+                (self.send)(Update::Status(
+                    "Direct playback failed. Playing a Plex transcode.".into(),
+                ));
+            } else if self.transcode.is_some()
+                && self.direct.is_some()
+                && self
+                    .reopened
+                    .is_none_or(|at| at.elapsed() >= REOPEN_INTERVAL)
+            {
+                // PMS drops a transcode that sat paused for a few minutes.
+                self.reopened = Some(Instant::now());
+                self.change_quality(self.quality, true)?;
+            } else {
+                return Err(error.into());
+            }
+        }
+        if self.player.as_ref().is_some_and(|p| p.ready())
+            && let Some(pending) = self.pending_switch.take()
+            && let Err(error) = self.commit_reload(pending)
+        {
+            (self.send)(Update::Status(error.to_string()));
+        }
+        if self.apply_tracks && self.player.as_ref().is_some_and(|p| p.ready()) {
+            self.apply_tracks = false;
+            if let Err(error) = self.restore_tracks() {
+                (self.send)(Update::Status(error.to_string()));
+            }
+        }
+        Ok(self.player.as_ref().ok_or(Error::Media)?.telemetry())
+    }
+
+    pub(super) fn hold(&mut self, on: bool) -> Result<()> {
+        if self.room.is_some() {
+            return Ok(());
+        }
+        let Some(player) = &mut self.player else {
+            self.held_rate = None;
+            return Ok(());
+        };
+        let rate = if on {
+            if self.held_rate.is_none() {
+                self.held_rate = Some(player.telemetry().playback_rate);
+            }
+            HOLD_RATE
+        } else {
+            let Some(rate) = self.held_rate.take() else {
+                return Ok(());
+            };
+            rate
+        };
+        Ok(player.set_rate(rate)?)
+    }
+
+    pub(super) fn stop(&mut self) {
+        if let Err(error) = self.leave() {
+            (self.send)(Update::Status(error.to_string()));
+        }
+        self.pending_switch = None;
+        self.stop_transcode();
+        if self.player.is_some() {
+            self.report(true);
+            self.player = None;
+            (self.send)(Update::Stopped);
+        }
+        self.release_tuner();
+    }
+
+    pub(super) fn load(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
+        let result = self.open(item, paused);
+        // A failure before the old player stopped leaves it, and its tuner, as they were.
+        if result.is_err() && self.player.is_none() {
+            self.release_tuner();
+        }
+        result
+    }
+
+    fn open(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
+        // The channel playing is tuned again under the name its session already has.
+        let playing = self
+            .tuned
+            .as_ref()
+            .filter(|_| self.playing_key == item.key());
+        let id = playing.map_or_else(uuid::Uuid::new_v4, |tuned| tuned.id);
+        let tuned = self.session.tune_channel(&self.catalog, item, id)?;
+        let url = match &tuned {
+            Some(tuned) => tuned.url.clone(),
+            None => self.session.playback_url(&self.catalog, item)?,
+        };
+        let details = if matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_)) {
+            match self.session.playback_details(item.key()) {
+                Ok(d) => d,
+                Err(Error::Status(_, 404)) => PlaybackDetails::default(),
+                Err(error) => return Err(error),
+            }
+        } else {
+            PlaybackDetails::default()
+        };
+        let key = |tuned: &Option<Tuned>| tuned.as_ref().map(|tuned| tuned.key.clone());
+        if key(&self.tuned) == key(&tuned) {
+            self.tuned = None;
+        }
+        self.stop();
+        self.tuned = tuned;
+        self.held_rate = None;
+        let surface = rune::NativeSurface::new();
+        let mut player: Box<dyn LivePlayer> =
+            if std::env::var("MPX_EXTERNAL_MPV").as_deref() == Ok("1") {
+                Box::new(MpvIpcBackend::for_session(&self.session)?)
+            } else {
+                Box::new(InWindowPlayer::new(surface.clone())?)
+            };
+        player.volume(self.volume, self.muted)?;
+        let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
+        self.missing_audio = None;
+        self.picking = false;
+        self.server_tracks = ServerTracks::from_details(&details);
+        self.details = details.clone();
+        self.playing_key = item.key().to_owned();
+        self.direct = video.then(|| url.clone());
+        let url = if video {
+            let local = self.session.endpoint.connection.local;
+            let quality = self
+                .picked_quality
+                .unwrap_or_else(|| self.defaults.quality(local));
+            let changed = self.select_starting_tracks();
+            let wanted = self.details.clone();
+            match self.plan(&wanted, quality, false) {
+                Err(_) if changed || quality != Quality::Original => {
+                    // The server cannot make it that way, so it plays as Plex has it.
+                    self.details = details;
+                    let plex = self.details.clone();
+                    self.plan(&plex, Quality::Original, false)?
+                }
+                planned => planned?,
+            }
+        } else {
+            self.fallback = false;
+            self.apply_tracks = false;
+            // A tuned channel arrives already planned. Remember its transcode so closing ends it.
+            self.transcode = crate::quality::transcode_session(&url);
+            url
+        };
+        let details = self.details.clone();
+        let quality = self.quality;
+        let duration = media_item_duration_ms(item);
+        let mut start = || -> Result<()> {
+            if let Err(error) = player.load(url.as_str(), item.media_kind(), duration) {
+                if !self.fallback {
+                    return Err(error.into());
+                }
+                let hls = self.plan(&details, quality, true)?;
+                player.load(hls.as_str(), item.media_kind(), duration)?;
+            }
+            if paused {
+                player.pause()?;
+            } else if self.room.is_none() && resume_ms(item) > 0 && resume_ms(item) < duration {
+                player.seek_ms(resume_ms(item))?;
+            }
+            Ok(())
+        };
+        if let Err(error) = start() {
+            self.stop_transcode();
+            return Err(error);
+        }
+        self.finish = Finish::default();
+        self.underway = false;
+        (self.send)(Update::Details(details, surface));
+        if video {
+            (self.send)(Update::Setting(Setting::Quality(self.quality)));
+        }
+        self.show_queue();
+        self.reset_rate = None;
+        self.player = Some(player);
+        self.playing = media_item_title(item);
+        self.played = !paused;
+        self.report(false);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        live::{
+            Command,
+            tests::{Preroll, TestResult, async_transcode, films, with_fixture},
+        },
+        playback::TransportState,
+    };
+
+    #[test]
+    fn dropped_transcode_reopens_in_place_once() -> TestResult {
+        with_fixture(|worker, fx| {
+            let preroll = async_transcode(worker, fx)?;
+            let dropped = worker.transcode;
+            let player = worker.player.as_mut().ok_or("missing player")?;
+            player.pause()?;
+            player.seek_ms(1_000)?;
+
+            preroll.set(Preroll::Fails);
+            worker.tick()?;
+            assert_eq!(preroll.get(), Preroll::Loading);
+            assert!(worker.transcode.is_some() && worker.transcode != dropped);
+            assert_eq!(worker.quality, Quality::P720);
+            let tel = worker.player.as_ref().ok_or("missing player")?.telemetry();
+            assert_eq!(
+                (tel.position_ms, tel.state),
+                (1_000, TransportState::Paused)
+            );
+
+            preroll.set(Preroll::Fails);
+            assert!(matches!(worker.tick(), Err(Error::Playback(_))));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn the_next_title_keeps_the_volume() -> TestResult {
+        with_fixture(|worker, _| {
+            let [film, _] = films(worker)?;
+            let level = |worker: &Worker| {
+                let tel = worker.player.as_ref().map(|p| p.telemetry());
+                tel.map(|tel| (tel.volume, tel.muted))
+            };
+            let (volume, muted) = (30, true);
+            worker.handle(Command::Audio { volume, muted })?;
+            worker.load(&film, false)?;
+            assert_eq!(level(worker), Some((30, true)));
+            // The slider also moves while nothing plays here, as with a download.
+            worker.stop();
+            let (volume, muted) = (55, false);
+            worker.handle(Command::Audio { volume, muted })?;
+            worker.load(&film, false)?;
+            assert_eq!(level(worker), Some((55, false)));
+            Ok(())
+        })
+    }
+}

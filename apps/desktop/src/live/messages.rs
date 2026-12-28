@@ -1,0 +1,247 @@
+//! What the app asks of the worker, and what the worker tells it.
+use crate::{
+    artwork::{ArtRequest, ArtworkCache},
+    catalog::{
+        Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page, PlaybackDetails,
+        Playlist, PlaylistType, SearchPage, Watchlist,
+    },
+    downloads::{Saved, Scope},
+    in_window::Setting,
+    metadata::Metadata,
+    net::{Account, Client, PinnedSource, Result, Room, Session},
+    playback::{PlaybackTelemetry, SeekTarget},
+    playback_defaults::{Pick, Picks, PlaybackDefaults},
+    servers::{Server, ServerLibrary},
+    state::{SignIn, WatchTogetherState},
+};
+use mpx_core_rs::{LibraryMeta, LibraryQuery};
+use mpx_protocol::{EpgAiring, LibraryShelf, MediaItem, MediaKind};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
+
+pub(crate) enum SectionContent {
+    Hubs(Result<Vec<Hub>>),
+    Collections(Result<Vec<Collection>>),
+    Playlists(Result<Vec<Playlist>>),
+    Categories(Result<Vec<Category>>),
+}
+
+/// Where a full-page grid's titles come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ListSource {
+    /// A hub or person, by the path the server gave for it.
+    Path(String),
+    Collection(String),
+    Playlist(String),
+}
+
+/// Where a queued title goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueueEnd {
+    Next,
+    Last,
+}
+
+/// What to open on a server once it connects.
+pub(crate) enum Opening {
+    /// A library section's key.
+    Library(String),
+    Item(Box<Metadata>),
+    List(String, ListSource),
+}
+
+pub(crate) enum LibraryCommand {
+    ChoosePlaylist(String, PlaylistType),
+    CreatePlaylist(String, PlaylistType, String),
+    AddToPlaylist(String, String),
+    DeletePlaylist(String),
+    RenamePlaylist(String, String),
+    /// Moves an item of a playlist to follow another, or to the top.
+    MovePlaylistItem(String, String, Option<String>),
+    SetWatchlist(String, bool),
+    RemoveRecent(String),
+}
+
+pub(crate) enum Command {
+    Play(Box<MediaItem>),
+    Next,
+    Dismiss,
+    Profiles,
+    Profile(String, Option<String>),
+    /// Open Plex's sign-in page as soon as there is one.
+    SignIn,
+    /// Stop waiting for the sign-in page that is open.
+    CancelSignIn,
+    /// Try the server again now. `restart` also gives up on a try under way, such as one from before
+    /// the network was back.
+    TryAgain {
+        restart: bool,
+    },
+    /// Whether the viewer is choosing a server or using a download while the wanted server does not
+    /// answer. Nothing may move away under them.
+    HoldReaching(bool),
+    /// Open the account on the server with this machine identifier instead.
+    OpenServer(String),
+    Rooms(Weak<()>),
+    /// Images a view drew without.
+    Art(Weak<()>, Vec<ArtRequest>),
+    /// Posters for rooms whose title is not on a loaded shelf, as `(room id, rating key)`.
+    RoomPosters(Weak<()>, Vec<(String, String)>),
+    Friends,
+    Invite(String, Vec<crate::net::User>),
+    Download(Box<MediaItem>),
+    Sync(Vec<Saved>),
+    Create(Box<MediaItem>, Vec<u64>),
+    /// Searches every connected server.
+    Search(Weak<()>, String),
+    Section(Arc<PinnedSource>, MediaKind, Weak<()>),
+    /// A library's grid. Without a query, the server's own types and sorts decide it.
+    Grid(Weak<()>, Arc<PinnedSource>, Option<LibraryQuery>),
+    FilterValues(Weak<()>, String),
+    HomeHubs(Weak<()>),
+    /// Reads Continue Watching again.
+    Recent,
+    /// One title with its credits and what is inside it.
+    Item(Weak<()>, String),
+    List(Weak<()>, ListSource),
+    /// The raw Plex XML of a title, for Get Info.
+    Xml(Weak<()>, String),
+    Guide(Weak<()>),
+    /// Streams and tuners for the channels a refreshed guide lists.
+    Tuners(
+        HashMap<String, String>,
+        HashMap<String, String>,
+        Vec<EpgAiring>,
+    ),
+    Queue(Box<MediaItem>, QueueEnd),
+    /// Plays the title this many places into the queue, passing over the ones before it. Its key
+    /// says which title was pressed: the list on screen can be a step behind the queue.
+    PlayQueued(usize, String),
+    /// Takes the title this many places into the queue out of it, if it is still there.
+    Unqueue(usize, String),
+    AutoPlay(bool),
+    /// What titles start with, and the videos whose tracks were picked in the player.
+    Defaults(Box<PlaybackDefaults>, Box<Picks>),
+    /// Plays at double speed while the video is pressed.
+    Hold(bool),
+    Library(uuid::Uuid, LibraryCommand),
+    Watchlist(Weak<()>),
+    Switch(usize),
+    /// Connect to the library's server, then open it.
+    OpenLibrary(Arc<PinnedSource>),
+    /// Connect to the server with this machine identifier, then open something on it.
+    OpenElsewhere(String, Opening),
+    /// List the libraries of the server with this machine identifier.
+    ServerLibraries(Weak<()>, String),
+    /// Pin or unpin a library on any server, for the account that asked.
+    SetPinned(Arc<PinnedSource>, bool, u64),
+    SignOut,
+    Close,
+    Watched(String, bool),
+    Configure(Setting),
+    Pause(bool),
+    Join(String),
+    Leave,
+    Toggle,
+    Seek(SeekTarget),
+    Audio {
+        volume: u8,
+        muted: bool,
+    },
+    Ready(bool),
+    Stop,
+}
+
+/// One server's catalog, now the one being browsed.
+pub(crate) struct Installed {
+    pub catalog: Catalog,
+    pub art: ArtworkCache,
+    pub servers: Vec<Server>,
+    /// Index in `servers` of the server the catalog came from.
+    pub active: Option<usize>,
+    /// Plex account the servers and pins belong to.
+    pub account: Account,
+    /// What to open first, when it was chosen while another server was connected.
+    pub open: Option<Opening>,
+}
+
+impl Installed {
+    pub(super) fn new(session: &Session, catalog: Catalog, open: Option<Opening>) -> Self {
+        Self {
+            catalog,
+            // Views ask for the images they draw, so the library never waits for artwork.
+            art: ArtworkCache::default(),
+            servers: session
+                .servers
+                .iter()
+                .map(|s| Server::new(&s.endpoint.server_name, &s.endpoint.machine_identifier))
+                .collect(),
+            active: session.server_index(&session.endpoint.machine_identifier),
+            account: session.user.clone(),
+            open,
+        }
+    }
+}
+
+pub(crate) enum Update {
+    Status(String),
+    /// Tracks the viewer picked now play.
+    Picked(Pick),
+    Downloads(Scope, Vec<Saved>),
+    Progress(Scope, String, u8, Arc<std::sync::atomic::AtomicBool>),
+    Downloaded(Scope, Result<Saved>),
+    Synced(Saved),
+    RetrySync,
+    SignIn(SignIn),
+    /// The address to sign in on, for the press that asked for it.
+    SignInPage(String),
+    /// Plex cannot start a sign-in right now, and why. It is asked again without a press.
+    SignInDelayed(String),
+    /// Sign-in ended on an error that retrying the same request cannot fix.
+    SignInFailed(Client, String),
+    Rooms(Weak<()>, Result<Vec<Room>>),
+    /// Images for a request that may since have been replaced.
+    Artwork(Weak<()>, ArtworkCache),
+    Profiles(Vec<crate::net::Profile>),
+    Friends(Vec<crate::net::User>),
+    Dismissed,
+    Library(Box<Installed>),
+    /// A server verified after the library was already on screen.
+    Server(Server),
+    /// Libraries of the server with this machine identifier.
+    ServerLibraries(Weak<()>, String, Result<Vec<ServerLibrary>>),
+    PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
+    SignedOut(Client),
+    Section(Weak<()>, SectionContent),
+    /// The types, filters and sorts of the library being browsed.
+    Meta(Weak<()>, LibraryMeta),
+    /// The next titles of the grid that was asked for.
+    Grid(Weak<()>, Result<Page>),
+    FilterValues(Weak<()>, String, Result<Vec<FilterValue>>),
+    HomeHubs(Weak<()>, Result<Vec<Hub>>),
+    Item(Weak<()>, String, Result<Box<ItemPage>>),
+    /// The next titles of a full-page grid.
+    List(Weak<()>, Result<Page>),
+    /// One server's answer to a search, by machine identifier.
+    Found(Weak<()>, String, Result<SearchPage>),
+    /// Every server has answered.
+    SearchDone(Weak<()>),
+    Xml(Weak<()>, tempfile::NamedTempFile),
+    Guide(Weak<()>, Result<LiveTv>),
+    /// What the viewer queued, in order.
+    Queue(Vec<MediaItem>),
+    ChoosePlaylist(String, Vec<Playlist>),
+    PlaylistsChanged(String),
+    Watchlist(Weak<()>, Result<Watchlist>),
+    WatchlistChanged,
+    RemovedRecent(String),
+    Recent(Option<LibraryShelf>, ArtworkCache),
+    Watched(String, bool),
+    Details(PlaybackDetails, rune::NativeSurface),
+    Setting(Setting),
+    Room(Box<WatchTogetherState>),
+    Player(String, PlaybackTelemetry, Option<String>),
+    Stopped,
+}
