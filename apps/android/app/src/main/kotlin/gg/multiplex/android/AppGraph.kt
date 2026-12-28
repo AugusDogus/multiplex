@@ -8,6 +8,7 @@ import gg.multiplex.android.playback.TranscodeSessions
 import gg.multiplex.core.account.FriendsClient
 import gg.multiplex.core.account.PlexHomeClient
 import gg.multiplex.core.account.PlexSidebarPinsClient
+import gg.multiplex.core.auth.Pin
 import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discover.WatchlistClient
 import gg.multiplex.core.discovery.Discovery
@@ -17,12 +18,14 @@ import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.syncplay.OkHttpSyncPlayTransport
 import gg.multiplex.core.together.TogetherClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.SerializationException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
@@ -53,6 +56,19 @@ class CredentialStore(context: Context, endpoints: Endpoints) {
 
     val profileUuid: String?
         get() = prefs.getString("profile:$tokenKey", null)
+
+    /** The PIN of a sign-in under way in the browser, in case the app is stopped meanwhile. It holds no token. */
+    var pendingPin: Pin?
+        get() = prefs.getString("pendingPin:$tokenKey", null)?.let { saved ->
+            try {
+                PlexJson.decodeFromString(Pin.serializer(), saved)
+            } catch (_: SerializationException) {
+                null
+            }
+        }
+        set(value) {
+            prefs.edit().putString("pendingPin:$tokenKey", value?.let { PlexJson.encodeToString(Pin.serializer(), it) }).apply()
+        }
 
     /** The server and the viewer to name while Plex has not answered yet. */
     val serverName: String? get() = prefs.getString("serverName:$tokenKey", null)

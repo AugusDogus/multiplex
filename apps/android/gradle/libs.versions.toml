@@ -8,6 +8,7 @@ junit = "4.13.2"
 composeBom = "2026.12.00"
 materialIconsExtended = "1.7.8"
 activityCompose = "1.13.1"
+browser = "1.10.0"
 lifecycle = "2.11.1"
 media3 = "1.11.1"
 haze = "2.3.0"
@@ -34,6 +35,7 @@ compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 tv-material = { module = "androidx.tv:tv-material", version.ref = "tvMaterial" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+browser = { module = "androidx.browser:browser", version.ref = "browser" }
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 
 media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }

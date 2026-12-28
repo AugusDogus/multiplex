@@ -1,13 +1,22 @@
 package gg.multiplex.android
 
+import android.app.UiModeManager
 import android.content.ComponentName
+import android.content.res.Configuration
 import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import gg.multiplex.android.playback.PlaybackService
+import gg.multiplex.core.auth.Pin
+import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.net.Endpoints
+import gg.multiplex.core.net.PlexHttp
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -38,16 +47,54 @@ class StartTest {
     @After
     fun restoreTheNetwork() = ProxySelector.setDefault(proxies)
 
-    @Test
-    fun aSignedInViewerWaitsForTheServerAndStaysSignedIn() {
-        val app = RuntimeEnvironment.getApplication() as MultiplexApplication
-        val endpoints = BuildConfig.MULTIPLEX_EMULATOR_ORIGIN.takeIf { it.isNotBlank() }?.let(Endpoints::Emulator) ?: Endpoints.Live
+    private val app get() = RuntimeEnvironment.getApplication() as MultiplexApplication
+
+    /** The app started, once [before] has set its saved state. */
+    private fun start(before: CredentialStore.() -> Unit = {}): AppViewModel {
         // Robolectric cannot start the player service.
         shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
-        CredentialStore(app, endpoints).saveIdentity("test-token")
+        CredentialStore(app, Endpoints.Live).before()
+        return AppViewModel(app).also { shadowOf(Looper.getMainLooper()).idle() }
+    }
 
-        val model = AppViewModel(app)
+    private val pin = Pin(9, "code-9", expiresAt = "2999-01-01T00:00:00Z")
+
+    @Test
+    fun aPhoneStoppedWhilePlexsPageWasOpenGoesOnWaitingForIt() {
+        val model = start { pendingPin = pin }
+        assertEquals(Phase.SignIn(SignInStep.Browser(PlexAuth(app.graph.plex, PlexHttp(app.graph.okHttp, app.graph.identity)).signInPage(pin).orEmpty())), model.phase.value)
+
+        model.cancelLink()
+        assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
+        assertNull("cancelled for good", app.graph.credentials.pendingPin)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aClosedPageMeansNothingToAnAppNotSigningIn() {
+        val model = start()
+        model.signInReturned()
+        model.signInPageClosed()
         shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
+        assertNull(model.notice.value)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aTelevisionNeverSignsInOnAPage() {
+        shadowOf(app.getSystemService(UiModeManager::class.java)).setCurrentModeType(Configuration.UI_MODE_TYPE_TELEVISION)
+        val model = start { pendingPin = pin }
+        assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
+        model.startLink()
+        assertEquals(Phase.SignIn(SignInStep.Requesting), model.phase.value)
+        assertTrue("no page opens", runBlocking { withTimeoutOrNull(1) { model.signInPages.first() } } == null)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aSignedInViewerWaitsForTheServerAndStaysSignedIn() {
+        val model = start { saveIdentity("test-token") }
 
         assertTrue("was ${model.phase.value}", model.phase.value is Phase.Reaching)
         assertEquals("test-token", app.graph.credentials.token)

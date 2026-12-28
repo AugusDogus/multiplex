@@ -12,6 +12,8 @@ sealed interface Endpoints {
     val clients: String
     /** Where the user enters the sign-in PIN. */
     val linkUrl: String
+    /** Plex's own sign-in page, or null on the emulator, which has none: its PIN is approved by code. */
+    val signInPage: String?
     /** `discover.provider.plex.tv`: the account's Discover Watchlist. */
     val discover: String
     /** `community.plex.tv` GraphQL endpoint (full URL), for the account's friends. */
@@ -23,6 +25,7 @@ sealed interface Endpoints {
         override val syncplay = "wss://syncplay.plex.tv/ws"
         override val clients = "https://clients.plex.tv"
         override val linkUrl = "https://plex.tv/link"
+        override val signInPage = "https://app.plex.tv/auth"
         override val discover = "https://discover.provider.plex.tv"
         override val communityApi = "https://community.plex.tv/api"
     }
@@ -35,6 +38,7 @@ sealed interface Endpoints {
         override val syncplay = base.replaceFirst(Regex("^http"), "ws") + "/ws"
         override val clients = base
         override val linkUrl = "$base/link"
+        override val signInPage = null
         override val discover = base
         override val communityApi = "$base/community/api"
     }
