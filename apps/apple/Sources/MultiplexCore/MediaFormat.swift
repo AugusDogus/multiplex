@@ -12,11 +12,11 @@ public enum MediaFormat {
         }
     }
 
-    /// `1m`, `45m`, `1h`, `2h 1m`. Rounds to the nearest minute with a one-minute floor; `nil`
-    /// for missing, zero or negative durations.
+    /// `1m`, `45m`, `1h`, `2h 1m`, rounded up to whole minutes as in every other app; `nil` for
+    /// missing, zero or negative durations.
     public static func duration(ms: Double?) -> String? {
         guard let ms, ms.isFinite, ms > 0 else { return nil }
-        let totalMinutes = max(1, Int((ms / 60_000).rounded()))
+        let totalMinutes = Int((ms / 60_000).rounded(.up))
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
         if hours == 0 { return "\(minutes)m" }
