@@ -50,6 +50,10 @@ object LobbyRoster {
         return (invited + guests).sortedByDescending { it.isYou }
     }
 
+    /** How many people are in the room. Someone here on two devices has two [seats], and is one person. */
+    fun countHere(users: List<RoomUser>, seats: Collection<String>, you: PlexUser, friends: List<Friend>): Int =
+        of(users, seats, playing = true, you, friends).count { it.status != ParticipantStatus.Invited }
+
     /** The account in the JSON username Plex's own clients join with, `{"userID":"81",...}`. */
     private fun accountId(seat: String): Long? {
         if (!seat.startsWith("{")) return null

@@ -127,6 +127,12 @@ class PresentationTest {
     }
 
     @Test
+    fun `someone here on two devices is one person`() {
+        assertEquals(2, LobbyRoster.countHere(invited, listOf("viewer37", "viewer82", "viewer82_"), you, emptyList()))
+        assertEquals(1, LobbyRoster.countHere(invited, listOf("viewer37", "viewer37_"), you, emptyList()))
+    }
+
+    @Test
     fun `someone connected who was not on the list still shows`() {
         val roster = LobbyRoster.of(invited.take(2), listOf("viewer37", "pat"), playing = false, you = you, friends = emptyList())
         assertEquals(listOf("Viewer 37", "Viewer 81", "pat"), roster.map { it.name })
