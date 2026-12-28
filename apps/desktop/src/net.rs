@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use ureq::{Agent, RequestExt, http::Request};
-use url::Url;
+use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
 use crate::reach::{Choice, Unreached, Why};
@@ -56,10 +56,8 @@ pub enum Error {
         "Watch Together skipped a message it could not read. You are still in the room. Leave and rejoin if playback drifts apart."
     )]
     Frame,
-    #[error("This Plex PIN expired. Request a new code to sign in.")]
+    #[error("This Plex sign-in expired before it was finished. Nothing was saved. Sign in again.")]
     PinExpired,
-    #[error("Sign-in was canceled. Nothing was changed.")]
-    PinCanceled,
     #[error("Only the host can start playback once everyone is ready.")]
     Lobby,
     #[error("Only the room host can invite friends.")]
@@ -81,6 +79,9 @@ pub enum Error {
     },
 }
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// What Plex calls this app, in its device list and on its sign-in page.
+const PRODUCT: &str = "Multiplex";
 
 /// Player state after a failed track switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -503,6 +504,8 @@ pub(crate) const PARALLEL_REQUESTS: usize = 4;
 pub struct Client {
     agent: Agent,
     emulator: Option<String>,
+    /// Whether it approves its own PINs, as only the emulator's can be.
+    self_approving: bool,
     pub(crate) device: String,
     pub(crate) credentials: Option<crate::credentials::Store>,
     /// How long a server may take to say who it is.
@@ -640,6 +643,7 @@ impl Client {
             .into();
         Ok(Self {
             agent,
+            self_approving: emulator.is_some(),
             emulator,
             credentials: None,
             device: Uuid::new_v4().to_string(),
@@ -681,7 +685,7 @@ impl Client {
                 if matches!(path, USER_SETTINGS | SHARED_SETTINGS) {
                     "Plex Web"
                 } else {
-                    "Multiplex"
+                    PRODUCT
                 },
             )
             .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
@@ -742,16 +746,30 @@ impl Client {
             .map_err(|_| Error::Invalid(path.to_owned()))
     }
 
+    /// A PIN for [`Self::sign_in_page`]. Its code is long and nobody types it.
     pub fn pin(&self) -> Result<Pin> {
         self.request(
             "POST",
             self.base("https://plex.tv"),
-            "/api/v2/pins?strong=false",
+            "/api/v2/pins?strong=true",
             None,
             None,
         )?
         .read_json()
         .map_err(|_| Error::Invalid("PIN".into()))
+    }
+
+    /// Plex's own page to sign in on with `pin`. It sends the browser to `forward` afterwards.
+    pub(crate) fn sign_in_page(&self, pin: &Pin, forward: Option<&str>) -> String {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("clientID", &self.device)
+            .append_pair("code", &pin.code)
+            .append_pair("context[device][product]", PRODUCT);
+        if let Some(forward) = forward {
+            query.append_pair("forwardUrl", forward);
+        }
+        format!("https://app.plex.tv/auth#?{}", query.finish())
     }
 
     pub fn approve_local(&self, pin: &Pin) -> Result<()> {
@@ -776,7 +794,11 @@ impl Client {
     /// before anything else can fail.
     pub(crate) fn poll_token(&self, pin: &Pin) -> Result<Option<String>> {
         let plex = self.base("https://plex.tv");
-        let response: Pin = match self.get(plex, &format!("/api/v2/pins/{}", pin.id), None) {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("code", &pin.code)
+            .finish();
+        let response: Pin = match self.get(plex, &format!("/api/v2/pins/{}?{query}", pin.id), None)
+        {
             Err(Error::Status(_, 404 | 410)) => return Err(Error::PinExpired),
             response => response?,
         };
@@ -1005,6 +1027,15 @@ impl Client {
 
     pub(crate) fn origin(&self) -> &str {
         self.emulator.as_deref().unwrap_or("plex.tv")
+    }
+    pub(crate) fn is_self_approving(&self) -> bool {
+        self.self_approving
+    }
+    /// Waits for someone to sign in, as on live Plex, on a fixture's origin.
+    #[cfg(test)]
+    pub(crate) fn approved_by_a_person(mut self) -> Self {
+        self.self_approving = false;
+        self
     }
     pub fn is_emulator(&self) -> bool {
         self.emulator.is_some()
@@ -2184,6 +2215,26 @@ mod tests {
         ] {
             assert!(matches!(room_rating_key(uri, "pms"), Err(Error::Media)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_sign_in_page_names_this_device_and_the_way_back() -> Result<()> {
+        let mut client = Client::new(None)?;
+        client.device = "this device".into();
+        let pin = Pin {
+            id: 1,
+            code: "a+b/c".to_owned(),
+            auth_token: None,
+            expires_in: None,
+        };
+        let plain = "https://app.plex.tv/auth#?clientID=this+device&code=a%2Bb%2Fc\
+                     &context%5Bdevice%5D%5Bproduct%5D=Multiplex";
+        assert_eq!(client.sign_in_page(&pin, None), plain);
+        assert_eq!(
+            client.sign_in_page(&pin, Some("http://127.0.0.1:4000/signed-in")),
+            format!("{plain}&forwardUrl=http%3A%2F%2F127.0.0.1%3A4000%2Fsigned-in")
+        );
         Ok(())
     }
 

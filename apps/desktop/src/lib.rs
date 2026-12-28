@@ -25,6 +25,7 @@ mod recording;
 #[cfg(target_os = "linux")]
 mod recording_source;
 pub mod servers;
+mod sign_in;
 pub mod state;
 mod subtitles;
 pub mod syncplay_ws;
@@ -80,7 +81,10 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
     AppSpec {
         on_key: Some(on_key),
         setup: Some(DesktopState::setup),
-        poll: Some(|state, _, _| state.poll_live()),
+        poll: Some(|state, _, tx| {
+            let changed = state.poll_live();
+            state.follow_sign_in(tx) || changed
+        }),
         scenes: &[
             ("home", |s: &mut DesktopState| {
                 s.show_transport_overlay =

@@ -19,7 +19,7 @@ use mpx_protocol::{
     LobbyStartPolicy, MediaItem, MediaKind, MovieItem, MusicTrack, Participant, PhotoItem,
     TierProfile, TvEpisode,
 };
-use rune::{Key, TextEdit};
+use rune::{Key, TextEdit, Tx};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -51,6 +51,9 @@ pub const SKIP_MS: i64 = 10_000;
 /// Hours across the Live TV guide.
 pub const GUIDE_HOURS: u64 = 4;
 
+/// Rune's name for the window it opens first.
+const MAIN_WINDOW: &str = "main";
+
 /// Longest text a dialog field takes.
 const MAX_INPUT: usize = 255;
 
@@ -59,12 +62,21 @@ const MAX_INPUT: usize = 255;
 pub enum SignIn {
     /// Signed in, with a saved login or an approved PIN, but the server has not answered yet.
     Reaching(Box<Reaching>),
-    RequestingPin,
-    /// Waiting for this code to be entered at plex.tv/link.
-    Pin(String),
-    PinExpired,
-    /// Signed out, canceled or failed. Nothing is in flight.
-    Idle,
+    /// Signed out. The browser opens only from a press.
+    Welcome,
+    /// Pressed. The page at this address opens on the next frame, or once Plex has one.
+    Opening(Option<String>),
+    /// Waiting for someone to sign in on Plex's page.
+    InBrowser { address: String, browser: Browser },
+    /// The page that was open is no good any more.
+    Expired,
+}
+
+/// Whether the system took the address of Plex's sign-in page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Browser {
+    Opened,
+    Refused,
 }
 
 /// View of one library, picked in the header as on Web.
@@ -608,6 +620,8 @@ pub struct DesktopState {
     pending_room: Option<String>,
     /// `None` once a library is installed.
     pub sign_in: Option<SignIn>,
+    /// Whether someone just signed in in the browser, and the window is to come back in front.
+    comes_back: bool,
     pub(crate) invitations: Option<Vec<crate::net::Room>>,
     pub(crate) invitation_cursor: usize,
     /// Every verified server, owned first, with its libraries for the More page.
@@ -717,6 +731,7 @@ impl DesktopState {
             pending_pin: None,
             pending_room: None,
             sign_in: None,
+            comes_back: false,
             invitations: None,
             invitation_cursor: 0,
             servers: vec![],
@@ -788,11 +803,11 @@ impl DesktopState {
 
     pub fn interactive_with_token(client: Client, token: Option<String>) -> Self {
         let mut state = Self::demo();
-        // A saved login may exist, so only a client without one is certain to need a PIN.
+        // A saved login may exist, so only a client without one is certain to need a sign-in.
         state.sign_in = Some(if token.is_some() || client.credentials.is_some() {
             SignIn::Reaching(Box::new(Reaching::first(None, None)))
         } else {
-            SignIn::RequestingPin
+            SignIn::Welcome
         });
         if let Some(store) = &client.credentials {
             state.load_prefs(crate::prefs::Store::new(store.dir()));
@@ -1217,15 +1232,31 @@ impl DesktopState {
                     }
                     self.status = message;
                 }
-                // A code that arrives after Cancel is not shown.
-                Update::SignIn(SignIn::Pin(_)) if self.sign_in == Some(SignIn::Idle) => {}
+                Update::SignInPage(address) => {
+                    // One that arrives after Cancel is not opened.
+                    if let Some(SignIn::Opening(page)) = &mut self.sign_in {
+                        *page = Some(address);
+                        self.status.clear();
+                    }
+                }
+                Update::SignInDelayed(why) => {
+                    if matches!(self.sign_in, Some(SignIn::Opening(_))) {
+                        self.sign_in = Some(SignIn::Welcome);
+                    }
+                    self.status = why;
+                }
+                // A press since is not taken back.
+                Update::SignIn(SignIn::Welcome)
+                    if matches!(self.sign_in, Some(SignIn::Opening(_))) => {}
+                // Nobody is waiting for the page that expired.
+                Update::SignIn(SignIn::Expired) if self.sign_in == Some(SignIn::Welcome) => {}
                 Update::SignIn(next) => {
                     // An automatic retry keeps the reason for the last failure on screen.
                     let goes_on = matches!(
                         (&self.sign_in, &next),
                         (Some(SignIn::Reaching(_)), SignIn::Reaching(_))
                     );
-                    if next != SignIn::RequestingPin && !goes_on {
+                    if !matches!(next, SignIn::Welcome | SignIn::Opening(_)) && !goes_on {
                         self.status.clear();
                     }
                     // Its list belongs to a server that is waited for.
@@ -1233,11 +1264,12 @@ impl DesktopState {
                     {
                         self.panel = Panel::Closed;
                     }
+                    self.comes_back |= matches!(next, SignIn::Reaching(_)) && self.is_in_browser();
                     self.sign_in = Some(next);
                 }
                 Update::SignInFailed(client, message) => {
                     self.mode = Mode::SignedOut(client);
-                    self.sign_in = Some(SignIn::Idle);
+                    self.sign_in = Some(SignIn::Welcome);
                     self.status = message;
                 }
                 Update::Rooms(request, result) => {
@@ -1427,11 +1459,11 @@ impl DesktopState {
                 }
                 Update::SignedOut(client) => {
                     self.downloads = Downloads::default();
-                    // The next step is almost always another sign-in, so have a code ready. The
-                    // emulator approves its own codes, which would undo the sign-out.
+                    // The next step is almost always another sign-in, so have its page ready. The
+                    // emulator approves its own PINs, which would undo the sign-out.
                     let prefetch = !client.is_emulator();
                     self.mode = Mode::SignedOut(client);
-                    self.sign_in = Some(SignIn::Idle);
+                    self.sign_in = Some(SignIn::Welcome);
                     self.status.clear();
                     self.screen = Screen::Home;
                     self.docked = false;
@@ -1466,7 +1498,7 @@ impl DesktopState {
                     self.art = Default::default();
                     self.active_title = "Multiplex".into();
                     if prefetch {
-                        self.begin_sign_in();
+                        self.restart_worker();
                     }
                 }
                 Update::Profiles(users) => self.show_profiles(users),
@@ -1683,6 +1715,7 @@ impl DesktopState {
     }
 
     fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
+        self.comes_back |= self.is_in_browser();
         self.sign_in = None;
         self.panel = Panel::Closed;
         self.sidebar_page = SidebarPage::Main;
@@ -1850,18 +1883,68 @@ impl DesktopState {
         })
     }
 
-    /// Asks Plex for a new PIN, restarting the client if it was signed out.
+    /// Starts the worker of a client that was signed out, which gets the next sign-in ready.
+    fn restart_worker(&mut self) {
+        if let (Mode::SignedOut(client), Some(wake)) = (&self.mode, &self.wake) {
+            self.mode = Mode::Online(Controller::start(client.clone(), None, wake.clone()));
+        }
+    }
+
+    /// Asks for Plex's sign-in page, which opens as soon as it is there.
     pub(crate) fn begin_sign_in(&mut self) {
         self.status.clear();
-        if let Mode::SignedOut(client) = &self.mode {
-            let Some(wake) = self.wake.clone() else {
-                return;
-            };
-            self.mode = Mode::Online(Controller::start(client.clone(), None, wake));
-        } else {
-            self.send_online(Command::RetryPin);
+        self.restart_worker();
+        if matches!(self.mode, Mode::SignedOut(_)) {
+            return;
         }
-        self.sign_in = Some(SignIn::RequestingPin);
+        self.sign_in = Some(SignIn::Opening(None));
+        self.send_online(Command::SignIn);
+    }
+
+    /// Does what a sign-in asks of the window: opens Plex's page, and later comes back in front.
+    pub(crate) fn follow_sign_in(&mut self, tx: &mut Tx) -> bool {
+        if std::mem::take(&mut self.comes_back) {
+            // The system may refuse, and then only marks the window as wanting attention.
+            tx.focus_window(MAIN_WINDOW);
+        }
+        let Some(SignIn::Opening(Some(address))) = &self.sign_in else {
+            return false;
+        };
+        self.open_sign_in_page(address.clone(), tx);
+        true
+    }
+
+    /// Opens Plex's page in the browser. Its address lets someone sign this app in, so it is kept
+    /// out of the logs.
+    pub(crate) fn open_sign_in_page(&mut self, address: String, tx: &mut Tx) {
+        let asked = address.clone();
+        let taken = tx.open_url_redacted_then(&address, move |state: &mut Self, opened, _| {
+            state.browser_answered(&asked, opened.is_ok());
+        });
+        self.sign_in = Some(SignIn::InBrowser {
+            address,
+            browser: if taken.is_ok() {
+                Browser::Opened
+            } else {
+                Browser::Refused
+            },
+        });
+    }
+
+    fn browser_answered(&mut self, asked: &str, opened: bool) {
+        if let Some(SignIn::InBrowser { address, browser }) = &mut self.sign_in
+            && address == asked
+        {
+            *browser = if opened {
+                Browser::Opened
+            } else {
+                Browser::Refused
+            };
+        }
+    }
+
+    fn is_in_browser(&self) -> bool {
+        matches!(self.sign_in, Some(SignIn::InBrowser { .. }))
     }
 
     /// The server that is waited for, on every start until it answers.
@@ -1914,8 +1997,8 @@ impl DesktopState {
 
     pub(crate) fn cancel_sign_in(&mut self) {
         self.status.clear();
-        self.send_online(Command::CancelPin);
-        self.sign_in = Some(SignIn::Idle);
+        self.send_online(Command::CancelSignIn);
+        self.sign_in = Some(SignIn::Welcome);
     }
 
     /// Render downloaded playback without opening a file or a native pipeline in headless mode.
@@ -2617,7 +2700,7 @@ impl DesktopState {
             && matches!(self.panel, Panel::Closed)
         {
             match key {
-                Key::Enter if matches!(sign_in, SignIn::Idle | SignIn::PinExpired) => {
+                Key::Enter if matches!(sign_in, SignIn::Welcome | SignIn::Expired) => {
                     self.begin_sign_in()
                 }
                 Key::Enter if matches!(sign_in, SignIn::Reaching(_)) => self.try_again(),

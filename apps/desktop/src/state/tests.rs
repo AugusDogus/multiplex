@@ -383,29 +383,108 @@ fn a_search_drops_answers_to_what_was_typed_before() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn expired_pin_can_be_retried_by_key_and_button() -> Result<(), Box<dyn std::error::Error>> {
+/// A signed-out app, with what it asks of the worker.
+fn signed_out() -> Result<Live, Box<dyn std::error::Error>> {
     let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
     let (control, commands, updates) = Controller::test_channels();
     rt.state = DesktopState::interactive(Client::new(None)?);
     rt.state.mode = Mode::Online(control);
+    rt.frame(0.);
+    Ok((rt, commands, updates))
+}
+
+fn reads(rt: &rune::Runtime<DesktopState>, words: &str) -> bool {
+    rt.accessibility_json().to_string().contains(words)
+}
+
+const PAGE: &str = "https://app.plex.tv/auth#?clientID=here&code=strong";
+
+#[test]
+fn an_expired_sign_in_can_be_tried_again_by_key_and_button() -> TestResult {
+    let (mut rt, commands, updates) = signed_out()?;
     for keyboard in [true, false] {
-        updates
-            .send(Update::SignIn(SignIn::PinExpired))
-            .map_err(|_| "expired")?;
-        rt.update(|s, _| {
-            s.poll_live();
+        rt.state.sign_in = Some(SignIn::InBrowser {
+            address: PAGE.into(),
+            browser: Browser::Opened,
         });
-        rt.frame(0.);
-        assert!(rt.find("retry-pin").is_some());
+        deliver(&mut rt, &updates, Update::SignIn(SignIn::Expired))?;
+        assert!(reads(&rt, "This sign-in expired") && reads(&rt, "Try Again"));
         if keyboard {
             rt.state.handle_key(&Key::Enter);
         } else {
-            rt.click("retry-pin");
+            rt.click("sign-in-start");
         }
-        assert!(matches!(commands.try_recv()?, Command::RetryPin));
-        assert_eq!(rt.state.sign_in, Some(SignIn::RequestingPin));
+        assert!(matches!(commands.try_recv()?, Command::SignIn));
+        assert_eq!(rt.state.sign_in, Some(SignIn::Opening(None)));
     }
+    Ok(())
+}
+
+#[test]
+fn one_press_opens_the_page_and_the_window_comes_back_signed_in() -> TestResult {
+    let (mut rt, commands, updates) = signed_out()?;
+    // The sign-in card replaces the whole shell.
+    assert!(reads(&rt, "Continue with Plex") && !reads(&rt, "plex.tv/link"));
+    assert!(rt.find("multiplex-sidebar").is_none() && rt.find("live-status").is_none());
+    // A page nobody asked for stays closed.
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
+    assert!(rt.take_url_requests().is_empty());
+
+    rt.click("sign-in-start");
+    assert!(matches!(commands.try_recv()?, Command::SignIn));
+    // The worker's first word does not undo a press that was faster.
+    deliver(&mut rt, &updates, Update::SignIn(SignIn::Welcome))?;
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
+    rt.frame(0.);
+    assert_eq!(rt.take_url_requests(), [PAGE]);
+    assert!(reads(&rt, "Finish signing in on Plex") && reads(&rt, "Waiting for Plex sign-in"));
+    assert!(!reads(&rt, "could not be opened"));
+    rt.frame(1.);
+    assert!(rt.take_url_requests().is_empty(), "opened by itself");
+    rt.click("sign-in-open");
+    rt.frame(1.);
+    assert_eq!(rt.take_url_requests(), [PAGE]);
+
+    assert!(!rt.state.comes_back);
+    updates
+        .send(waiting_for(None, Next::Trying))
+        .map_err(|_| "signed in")?;
+    rt.state.poll_live();
+    assert!(rt.state.comes_back);
+    rt.frame(1.);
+    assert!(!rt.state.comes_back, "asks for the front only once");
+    // A server that is tried again later takes nobody away from another window.
+    updates
+        .send(waiting_for(Some(Why::Server), Next::Waiting(3)))
+        .map_err(|_| "waiting")?;
+    rt.state.poll_live();
+    assert!(!rt.state.comes_back);
+    Ok(())
+}
+
+#[test]
+fn a_browser_that_does_not_open_leaves_a_link_to_copy() -> TestResult {
+    let (mut rt, _commands, updates) = signed_out()?;
+    rt.click("sign-in-start");
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
+    rt.frame(0.);
+    // An answer about an earlier page says nothing about this one.
+    rt.update(|state, _| state.browser_answered("https://app.plex.tv/old", false));
+    rt.frame(0.);
+    assert!(rt.find("sign-in-error").is_none());
+    rt.update(|state, _| state.browser_answered(PAGE, false));
+    rt.frame(0.);
+    assert!(rt.find("sign-in-error").is_some() && reads(&rt, "could not be opened"));
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.click("sign-in-copy");
+    rt.frame(0.);
+    assert_eq!(board.content().as_ref().map(|c| c.text()), Some(PAGE));
+    assert!(reads(&rt, "Copied"));
+    // Trying again takes the warning down.
+    rt.click("sign-in-open");
+    rt.frame(0.);
+    assert!(rt.find("sign-in-error").is_none());
     Ok(())
 }
 
@@ -822,46 +901,32 @@ fn marks_follow_what_the_server_confirms() -> TestResult {
 }
 
 #[test]
-fn a_code_that_arrives_after_cancel_stays_hidden() -> TestResult {
-    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-    let (control, commands, updates) = Controller::test_channels();
-    rt.state = DesktopState::interactive(Client::new(None)?);
-    rt.state.mode = Mode::Online(control);
+fn a_page_that_arrives_after_cancel_stays_closed() -> TestResult {
+    let (mut rt, commands, updates) = signed_out()?;
+    rt.click("sign-in-start");
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
     rt.frame(0.);
-    // Signed out, the sign-in card replaces the whole shell.
-    assert!(rt.find("sign-in-code-loading").is_some());
-    assert!(rt.find("multiplex-sidebar").is_none());
-    assert!(rt.find("live-status").is_none());
-
-    deliver(
-        &mut rt,
-        &updates,
-        Update::SignIn(SignIn::Pin("HJVP".into())),
-    )?;
-    assert!(rt.find("sign-in-code").is_some());
-    let board = rune::clipboard::memory();
-    rt.use_clipboard(&board);
-    rt.click("sign-in-copy");
-    rt.frame(0.);
-    assert_eq!(board.content().as_ref().map(|c| c.text()), Some("HJVP"));
-    assert_eq!(rt.take_url_requests().len(), 1);
+    rt.take_url_requests();
+    commands.try_iter().for_each(drop);
 
     rt.click("sign-in-cancel");
-    assert!(matches!(commands.try_recv()?, Command::CancelPin));
-    deliver(
-        &mut rt,
-        &updates,
-        Update::SignIn(SignIn::Pin("LATE".into())),
-    )?;
-    assert_eq!(rt.state.sign_in, Some(SignIn::Idle));
-    rt.click("sign-in-start");
-    assert!(matches!(commands.try_recv()?, Command::RetryPin));
+    assert!(matches!(commands.try_recv()?, Command::CancelSignIn));
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
+    deliver(&mut rt, &updates, Update::SignIn(SignIn::Expired))?;
+    rt.frame(0.);
+    assert_eq!(rt.state.sign_in, Some(SignIn::Welcome));
+    assert!(rt.take_url_requests().is_empty());
 
-    // A failure keeps its reason on screen while the next code is requested.
-    deliver(&mut rt, &updates, Update::Status("Offline.".into()))?;
-    deliver(&mut rt, &updates, Update::SignIn(SignIn::RequestingPin))?;
+    // Plex being away takes the press back and says why, until it answers.
+    rt.click("sign-in-start");
+    assert!(matches!(commands.try_recv()?, Command::SignIn));
+    let away = Update::SignInDelayed("Plex cannot be reached.".into());
+    deliver(&mut rt, &updates, away)?;
+    assert_eq!(rt.state.sign_in, Some(SignIn::Welcome));
     assert!(rt.find("sign-in-error").is_some());
-    deliver(&mut rt, &updates, waiting_for(None, Next::Trying))?;
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
+    assert!(rt.take_url_requests().is_empty());
+    deliver(&mut rt, &updates, Update::Status(String::new()))?;
     assert!(rt.find("sign-in-error").is_none());
     Ok(())
 }

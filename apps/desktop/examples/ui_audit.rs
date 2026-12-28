@@ -28,7 +28,7 @@ use mpx_desktop::{
     headless_runtime,
     net::{Client, Error, PinnedSource, Session},
     servers::{Libraries, Server, ServerLibrary},
-    state::{DesktopState, Load, RoomPhase, SignIn},
+    state::{Browser, DesktopState, Load, RoomPhase, SignIn},
     syncplay_ws::Syncplay,
     themes::Scheme,
 };
@@ -402,18 +402,21 @@ fn audit(origin: &str, out: PathBuf, light: bool) -> AuditResult {
     let client = Client::new(Some(origin))?;
 
     let mut idle = DesktopState::interactive(client.clone());
-    idle.sign_in = Some(SignIn::Idle);
+    idle.sign_in = Some(SignIn::Welcome);
     audit.show(idle);
     audit.capture("d-login", "login", "Sign in")?;
 
-    // The worker approves emulator PINs itself, so show the step it reports for a plex.tv PIN.
-    let pin = client.pin()?;
-    audit
-        .rt
-        .update(|state, _| state.sign_in = Some(SignIn::Pin(pin.code.clone())));
-    audit.wait_for("sign-in-code")?;
-    audit.capture("pin", "pin", "Link with a plex.tv PIN")?;
+    // The worker approves emulator PINs itself, so show the step that waits for a person.
+    audit.rt.update(|state, _| {
+        state.sign_in = Some(SignIn::InBrowser {
+            address: "https://app.plex.tv/auth".into(),
+            browser: Browser::Opened,
+        });
+    });
+    audit.wait_for("sign-in-open")?;
+    audit.capture("pin", "pin", "Finish signing in on Plex")?;
 
+    let pin = client.pin()?;
     client.approve_local(&pin)?;
     let viewer = client
         .poll(&pin)?
