@@ -3,7 +3,8 @@ import { Glob } from "bun";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
 import type { SettingsGroup } from "./PlayerSettings";
-import { Captions, ScrollLock, StreamStart } from "./Transport";
+import { StreamStart } from "./playerStream";
+import { Captions, ScrollLock } from "./Transport";
 import {
   DriftStatus,
   People,
