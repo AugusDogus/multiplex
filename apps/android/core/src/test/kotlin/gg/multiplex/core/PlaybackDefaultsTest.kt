@@ -4,14 +4,18 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.StreamSelection
+import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.playback.Language
 import gg.multiplex.core.playback.PlaybackDefaults
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.PlaybackSetting
 import gg.multiplex.core.playback.SubtitleMode
 import org.junit.Assert.assertEquals
+import kotlinx.serialization.Serializable
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class PlaybackDefaultsTest {
     private fun audio(id: Long, code: String?, selected: Boolean = false, title: String? = null) = Stream(id, 2, languageCode = code, selected = selected, title = title)
@@ -81,5 +85,32 @@ class PlaybackDefaultsTest {
         assertEquals(Language.Portuguese, Language.of("pt-BR"))
         assertNull(Language.of("und"))
         assertNull(Language.of(null))
+    }
+
+    @Serializable
+    private data class Vectors(val cases: List<Case>)
+
+    @Serializable
+    private data class Case(val name: String, val device: String? = null, val preferences: Preferences, val streams: List<Stream>, val expect: Expected)
+
+    @Serializable
+    private data class Preferences(val audio: String? = null, val subtitles: String? = null, val show: String)
+
+    @Serializable
+    private data class Expected(val audio: Long? = null, val subtitle: Long? = null)
+
+    @Test
+    fun `every app decides the shared cases the same way`() {
+        val path = checkNotNull(System.getProperty("multiplex.preferenceVectors")) { "Gradle did not say where the shared cases are" }
+        val cases = PlexJson.decodeFromString(Vectors.serializer(), File(path).readText()).cases
+        assertTrue("the file has cases", cases.isNotEmpty())
+        val shows = mapOf("plex" to SubtitleMode.Plex, "always" to SubtitleMode.Always, "foreign" to SubtitleMode.ForeignAudio, "never" to SubtitleMode.Never)
+        val wrong = cases.mapNotNull { case ->
+            val defaults = PlaybackDefaults(audio = Language.of(case.preferences.audio), subtitles = Language.of(case.preferences.subtitles), showSubtitles = shows.getValue(case.preferences.show))
+            val tracks = defaults.tracks(Part("/part", id = 1, streams = case.streams), Language.of(case.device))
+            val expected = StreamSelection(case.expect.audio, case.expect.subtitle)
+            "${case.name}: expected $expected, was $tracks".takeIf { tracks != expected }
+        }
+        assertEquals(emptyList<String>(), wrong)
     }
 }

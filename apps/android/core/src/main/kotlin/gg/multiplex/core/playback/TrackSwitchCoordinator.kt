@@ -33,7 +33,7 @@ class TrackSwitchCoordinator {
     var server: ServerSelection? = null
         private set
 
-    /** Starts tracking a freshly loaded item whose server selection is [selection]; operations in flight go stale. */
+    /** Starts tracking a freshly loaded item for which the server has [selection] stored; operations in flight go stale. */
     fun track(selection: StreamSelection?) {
         session++
         ticket++
