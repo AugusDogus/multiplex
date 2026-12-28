@@ -125,6 +125,21 @@ static void save_resume(MpxMbedTlsContext *ctx, const char *host,
   r->used = ++ctx->handshakes;
 }
 
+static uint32_t connections, whole_handshakes;
+
+void mpx_tls_mbedtls_counts(uint32_t *made, uint32_t *whole) {
+  *made = connections;
+  *whole = whole_handshakes;
+}
+
+/* Certificates are only checked in a whole handshake. This looks on. */
+static int count_check(void *ctx, mbedtls_x509_crt *cert, int depth,
+                       uint32_t *flags) {
+  (void)ctx, (void)cert, (void)flags;
+  whole_handshakes += depth == 0;
+  return 0;
+}
+
 static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
                              uint32_t ms, void **out) {
   MpxMbedTlsContext *ctx = v;
@@ -160,6 +175,7 @@ static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
     return tls_error(s, rc);
   }
   save_resume(ctx, host, &s->ssl);
+  connections++;
   s->active = true;
   *out = s;
   return MPX_OK;
@@ -173,7 +189,9 @@ static MpxStatus tls_send(void *ctx, void *session, const uint8_t *buf,
   int rc;
   do {
     rc = mbedtls_ssl_write(&s->ssl, buf, len);
-  } while (ms && retry(rc));
+    /* It first finishes with a ticket that an earlier look has come across. */
+  } while ((ms && retry(rc)) ||
+           rc == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
   if (rc <= 0)
     return tls_error(s, rc);
   *sent = (size_t)rc;
@@ -305,6 +323,7 @@ MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *pem,
 #endif
   mbedtls_ssl_conf_authmode(&ctx->config, MBEDTLS_SSL_VERIFY_REQUIRED);
   mbedtls_ssl_conf_ca_chain(&ctx->config, &ctx->ca, NULL);
+  mbedtls_ssl_conf_verify(&ctx->config, count_check, NULL);
   *ops = (MpxTlsOps){ctx, tls_connect, tls_send, tls_recv, tls_close};
   return MPX_OK;
 }

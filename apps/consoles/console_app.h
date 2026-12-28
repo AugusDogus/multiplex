@@ -1581,7 +1581,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
       /* It moved or is off. Discovery can find its new address. Starting over
        * attaches TLS again, so let go of this one. */
       printf("MPX_PLEX last_server=unreachable\n");
-      net_ctx->tls_ops = NULL;
+      mpx_sock_net_detach_tls(net_ctx);
       mpx_console_app_release(s);
     }
   }

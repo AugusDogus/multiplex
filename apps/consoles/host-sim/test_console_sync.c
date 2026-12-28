@@ -1361,7 +1361,7 @@ static void test_rooms(void) {
 /* Power off and on: the same storage, everything else from scratch. */
 static void restart(Client *c) {
   mpx_console_app_finish(c->s, &c->hal);
-  c->net_ctx->tls_ops = NULL;
+  mpx_sock_net_detach_tls(c->net_ctx);
   mpx_console_app_release(c->s);
   CHECK(mpx_console_app_start(c->s, &c->hal, c->player, c->net_ctx, &c->cfg,
                               NULL) == MPX_OK,

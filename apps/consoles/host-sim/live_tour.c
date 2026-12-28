@@ -444,6 +444,7 @@ bool live_tour(const TourOptions *options, MpxTier tier, MpxPad pad) {
     }
     if (!ok)
       fprintf(stderr, "ERROR: the server did not answer /identity\n");
+    mpx_sock_net_detach_tls(&t.net);
     mpx_console_app_release(s); /* Starting attaches TLS again. */
   }
   /* Real accounts live at plex.tv; the emulator is its own plex.tv. */
