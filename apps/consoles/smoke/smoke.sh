@@ -532,21 +532,33 @@ gallery() {
 # ---- Long playback ---------------------------------------------------------
 # MPX_LONG_MINUTES of a film or a channel (MPX_LONG_OF=channel), to see what
 # grows or drifts. The video is one continuous 24 fps encode, as from a real
-# server, at the size and rate the console asks for.
+# server, at the size and rate the console asks for. MPX_LONG_FILM names a real
+# film to use. Without one it is moving bars under noise, which is easier to
+# decode than a film of the same size and rate.
 
 # film <directory> <width>x<height> <kbps>: on the host, needs ffmpeg.
 film() {
   film_seconds=$((MPX_LONG_MINUTES * 60 + 120))
-  [ "$(ls "$1"/clip*.ts 2>/dev/null | wc -l)" -ne $((film_seconds / 2)) ] || return 0
-  rm -f "$1"/clip*.ts
-  ffmpeg -nostdin -v error \
-    -f lavfi -i "testsrc2=s=${2}:r=24,noise=alls=12:allf=t,format=yuv420p" \
-    -f lavfi -i "aevalsrc='0.3*sin(2*PI*220*t)*(0.6+0.4*sin(PI*t))':s=48000" \
+  film_is="$film_seconds $2 $3 ${MPX_LONG_FILM:-noise}"
+  [ "$(cat "$1/film.txt" 2>/dev/null)" != "$film_is" ] || return 0
+  rm -f "$1"/clip*.ts "$1/film.txt"
+  if [ -n "${MPX_LONG_FILM:-}" ]; then
+    set -- "$1" "$2" "$3" -stream_loop -1 -i "$MPX_LONG_FILM" -vf \
+      "scale=${2%x*}:${2#*x}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p" -r 24
+  else
+    set -- "$1" "$2" "$3" \
+      -f lavfi -i "testsrc2=s=${2}:r=24,noise=alls=12:allf=t,format=yuv420p" \
+      -f lavfi -i "aevalsrc='0.3*sin(2*PI*220*t)*(0.6+0.4*sin(PI*t))':s=48000"
+  fi
+  out=$1 rate=$3
+  shift 3
+  ffmpeg -nostdin -v error "$@" \
     -t "$film_seconds" -c:v libx264 -preset veryfast -profile:v high \
-    -b:v "$3k" -maxrate "$(($3 * 6 / 5))k" -bufsize "$(($3 * 2))k" \
+    -b:v "${rate}k" -maxrate "$((rate * 6 / 5))k" -bufsize "$((rate * 2))k" \
     -g 48 -keyint_min 48 -sc_threshold 0 -bf 2 \
     -c:a aac -b:a 128k -ac 2 -muxdelay 0 -f hls -hls_time 2 -hls_list_size 0 \
-    -hls_segment_filename "$1/clip%05d.ts" "$1/film.m3u8"
+    -hls_segment_filename "$out/clip%05d.ts" "$out/film.m3u8"
+  echo "$film_is" >"$out/film.txt"
 }
 
 journey_long() {
@@ -568,16 +580,19 @@ journey_long() {
     sleep 20
     now=$(position)
     [ "$now" -gt "$at" ] || {
-      long_report "$LOG"
+      long_report "$LOG" || true
       fail "playback stands still at $now ms"
     }
   done
   shot long
   shutdown
-  long_report "$LOG"
+  long_report "$LOG" || fail 'the picture is behind the sound for too long'
 }
 
-# long_report <log>: a line for every two minutes of playback.
+# long_report <log>: a line for every two minutes of playback, and one for all of
+# it. Fails if the picture is more than 100 ms behind the sound for over a tenth
+# of the time. A decoder can show more pictures only by letting that happen, so
+# never look at one number without the other.
 long_report() {
   awk '
     function v(name,  at, rest) {
@@ -591,13 +606,27 @@ long_report() {
     /MPX_PLAY / {
       pos = v("pos")
       if (!started++) { from = first = pos; shown = v("shown")
-        print "minute pictures/s frames/s gap_ms late_ms queued_ms dry overrun_ms lost underruns errors tls whole heap free" }
+        print "minute pictures/s frames/s gap_ms late_ms late_max over100 queued_ms dry overrun_ms lost underruns errors tls whole heap free" }
       frames += v("frames"); if (v("gap_ms") > gap) gap = v("gap_ms")
-      late += v("late_ms"); queued += v("queued_ms"); seen++
+      behind = v("late_ms"); late += behind; if (behind > late_max) late_max = behind
+      over += behind > 100
+      at_ms[++n] = pos; shown_at[n] = v("shown"); all_over += behind > 100
+      if (behind > worst) worst = behind
+      while (pos - at_ms[old + 1] >= 30000) {
+        old++
+        rate = (shown_at[n] - shown_at[old]) * 1000 / (pos - at_ms[old])
+        if (slowest == "" || rate < slowest) slowest = rate
+      }
+      dry = v("dry"); queued += v("queued_ms"); seen++
       if (pos - from >= 120000) {
         s = (pos - from) / 1000
-        printf "%6d %10.1f %8.1f %6d %7d %9d %3d %10d %4d %9d %6d %3d %5d %d %d\n", (pos - first) / 60000, (v("shown") - shown) / s, frames / s, gap, late / seen, queued / seen, v("dry"), v("overrun"), v("dropped"), v("underruns"), v("errors"), v("tls"), v("whole_tls"), heap, free
-        from = pos; shown = v("shown"); frames = gap = late = queued = seen = 0
+        printf "%6d %10.1f %8.1f %6d %7d %8d %6d%% %9d %3d %10d %4d %9d %6d %3d %5d %d %d\n", (pos - first) / 60000, (v("shown") - shown) / s, frames / s, gap, late / seen, late_max, 100 * over / seen, queued / seen, v("dry"), v("overrun"), v("dropped"), v("underruns"), v("errors"), v("tls"), v("whole_tls"), heap, free
+        from = pos; shown = v("shown"); frames = gap = late = late_max = over = queued = seen = 0
       }
+    }
+    END {
+      if (n < 2) exit
+      printf "in all: %.1f pictures a second, %.1f in the worst half minute, %d gaps in the sound, %d%% of the time over 100 ms behind it, at worst %d ms\n", (shown_at[n] - shown_at[1]) * 1000 / (at_ms[n] - at_ms[1]), slowest, dry, 100 * all_over / n, worst
+      exit all_over * 10 > n
     }' "$1"
 }
