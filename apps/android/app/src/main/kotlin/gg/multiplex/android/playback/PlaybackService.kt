@@ -1,6 +1,7 @@
 package gg.multiplex.android.playback
 
 import android.content.Intent
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -18,11 +19,18 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import gg.multiplex.android.MultiplexApplication
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.StreamRecovery
@@ -32,7 +40,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * In-process bridge for ExoPlayer signals that Media3's MediaController IPC does not relay
- * (text and bitmap cues and native video aspect ratio).
+ * (text and bitmap cues and native video aspect ratio), or only every few seconds (how far it has
+ * buffered). Main thread only, like the player.
  */
 internal object PlaybackCueBridge {
     private val _cues = MutableStateFlow<List<SubtitleCue>>(emptyList())
@@ -40,6 +49,8 @@ internal object PlaybackCueBridge {
 
     private val _videoAspectRatio = MutableStateFlow<Float?>(null)
     val videoAspectRatio: StateFlow<Float?> = _videoAspectRatio.asStateFlow()
+
+    var bufferedPositionMs: (() -> Long)? = null
 
     fun publishCues(lines: List<SubtitleCue>) {
         _cues.value = lines
@@ -79,10 +90,15 @@ class PlaybackService : MediaSessionService() {
         val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec -> spec.also { decide(http, it) } }
         val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
+            // Without the keyframe before the playhead, a skip to a place before the next one can decode
+            // nothing, and the player would throw its buffer away and load it again.
+            .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(0, true).build())
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        // A hold keeps every track, and goes on from the very picture it stood at.
+        player.scrubbingModeParameters = ScrubbingModeParameters.Builder().setDisabledTrackTypes(emptySet()).build()
         val recovery = StreamRecovery(SystemClock::elapsedRealtime)
         player.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
@@ -122,7 +138,32 @@ class PlaybackService : MediaSessionService() {
                 PlaybackCueBridge.publishVideoSize(videoSize)
             }
         })
-        session = MediaSession.Builder(this, player).build()
+        PlaybackCueBridge.bufferedPositionMs = player::getBufferedPosition
+        session = MediaSession.Builder(this, player).setCallback(Holds(player)).build()
+    }
+
+    /**
+     * [HOLD] from our own controller stands the picture still by the player's scrubbing mode, in which
+     * it still counts as playing, here and in the system's media controls.
+     */
+    private inner class Holds(private val player: ExoPlayer) : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(if (controller.packageName == packageName) commands.buildUpon().add(HOLD).build() else commands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand != HOLD) return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            player.isScrubbingModeEnabled = args.getBoolean(HELD)
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
     }
 
     /** Runs on the loader thread before every stream opens, so retries and queued songs are covered too. */
@@ -164,11 +205,19 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         transcodes.stop()
         PlaybackCueBridge.clear()
+        PlaybackCueBridge.bufferedPositionMs = null
         session?.let {
             it.player.release()
             it.release()
         }
         session = null
         super.onDestroy()
+    }
+
+    internal companion object {
+        val HOLD = SessionCommand("gg.multiplex.android.HOLD", Bundle.EMPTY)
+
+        /** Whether [HOLD] begins or ends one. */
+        const val HELD = "held"
     }
 }

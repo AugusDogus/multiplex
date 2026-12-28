@@ -6,8 +6,6 @@ import androidx.compose.ui.Modifier
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.Skip
-import gg.multiplex.core.syncplay.SyncplayAction
-import gg.multiplex.core.syncplay.SyncplayStep
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -48,6 +46,8 @@ sealed interface PlaybackStatus {
         val behindLiveMs: Long = 0,
         /** The nearest to live this stream has played, which is as near as a skip goes. */
         val nearestLiveMs: Long = behindLiveMs,
+        /** The picture stands still although the player plays: see [PlaybackEngine.hold]. */
+        val held: Boolean = false,
     ) : PlaybackStatus {
         /** The moment of the broadcast on screen at wall time [nowMs], which is [elapsedMs] on the clock of [sampledAtMs]. */
         fun broadcastAt(nowMs: Long, elapsedMs: Long): Long =
@@ -59,7 +59,7 @@ sealed interface PlaybackStatus {
 
         /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
         fun positionAt(nowMs: Long): Long =
-            if (paused || buffering || error != null) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()
+            if (paused || buffering || held || error != null) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()
 
         /**
          * Where [skip] lands from the playhead at [nowMs]; null for streams of unknown length. A live one
@@ -149,6 +149,9 @@ interface PlaybackEngine {
     fun pause()
     fun seekTo(positionMs: Long)
     fun setRate(rate: Double)
+
+    /** Stands the picture still and goes on again. It is no pause: the player counts as playing meanwhile. */
+    fun hold(held: Boolean) = Unit
     fun skipNext()
     fun skipPrevious()
     fun stop()
@@ -172,25 +175,6 @@ interface PlaybackEngine {
     /** Video output. ExoPlayer renders into a `SurfaceView` for HDR and secure-path playback. */
     @Composable
     fun VideoSurface(modifier: Modifier)
-
-    /** Executes an accepted SyncPlay arbitration step against this player. */
-    fun apply(step: SyncplayStep) {
-        if (!step.accepted) return
-        when (val action = step.action) {
-            is SyncplayAction.HardSeek -> {
-                // The room's clock runs on past the end. Following it would replay the last instant forever.
-                val active = status.value as? PlaybackStatus.Active
-                val end = active?.durationMs?.minus(END_SLACK_MS)
-                if (end != null && !action.paused && action.targetPositionMs >= end && active.positionMs >= end) return
-                seekTo(action.targetPositionMs)
-                if (action.paused) pause() else play()
-                setRate(1.0)
-            }
-            is SyncplayAction.SoftNudge -> setRate(action.playbackRate)
-            SyncplayAction.None -> setRate(step.machine.playbackRate)
-            is SyncplayAction.Broadcast -> Unit
-        }
-    }
 }
 
 /** How close to its end a video counts as finished. */

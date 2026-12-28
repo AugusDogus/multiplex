@@ -75,7 +75,6 @@ import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
-import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.SourceUri
 import gg.multiplex.tokens.MultiplexTokens
@@ -264,27 +263,6 @@ internal class AccountLoads(scope: CoroutineScope) {
     fun cancel() = loads.coroutineContext.cancelChildren()
 }
 
-/** A soft nudge holds its rate for a bounded time, then playback returns to 1.0x. */
-internal class NudgeHold(private val scope: CoroutineScope, private val engine: PlaybackEngine) {
-    private var job: Job? = null
-
-    /** Follows each room step the player applied; any other step settles the rate itself. */
-    fun follow(action: SyncplayAction) {
-        job?.cancel()
-        if (action !is SyncplayAction.SoftNudge) return
-        job = scope.launch {
-            delay(action.holdMs)
-            engine.setRate(1.0)
-        }
-    }
-
-    /** The room is over, so its nudge must not stay on whatever plays next. */
-    fun release() {
-        if (job?.isActive == true) engine.setRate(1.0)
-        job?.cancel()
-    }
-}
-
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MultiplexApplication).graph
     private val exo = ExoPlayerEngine(application)
@@ -441,7 +419,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var detailsJob: Job? = null
     private val playbackRequests = PlaybackRequests(viewModelScope)
     private val accountLoads = AccountLoads(viewModelScope)
-    private val nudge = NudgeHold(viewModelScope, exo)
+
+    /** Keeps the player with the room this device is in. */
+    private var follower: RoomFollower? = null
 
     /** A room link that arrived before sign-in, or while another room was opening; joined next. */
     private var pendingRoomId: String? = null
@@ -1423,6 +1403,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         playbackScope = scope
         playbackServer = server
         switcher.track(null)
+        follower?.end()
         graph.transcodes.replace(server, entries, start)
         engine.load(entries, start, startMs, autoPlay)
     }
@@ -1541,7 +1522,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (active.nowPlaying.live) return null
         val state = if (active.paused || active.error != null) TimelineState.Paused else TimelineState.Playing
         val now = SystemClock.elapsedRealtime()
-        return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now, active.nowPlaying.track, active.rate)
+        return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now, active.nowPlaying.track, if (active.held) 0f else active.rate)
     }
 
     private fun stepProgress(sample: ProgressSample?) {
@@ -1803,13 +1784,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (sent is PlexResult.Err) notify(sent.error)
         }
         if (paused) engine.pause() else engine.play()
+        follower?.end()
     }
 
     fun seek(positionMs: Long) {
         val room = _together.value as? TogetherState.InRoom
         if (room != null && isPlayingRoomMedia(room)) {
             val sent = room.session.seek(positionMs)
-            if (sent is PlexResult.Err) notify(sent.error)
+            if (sent is PlexResult.Err) notify(sent.error) else follower?.sent(positionMs)
         }
         engine.seekTo(positionMs)
     }
@@ -2003,11 +1985,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (isPlayingRoomMedia(room)) return
         videoQueue.value = emptyList()
         playbackRequests.open(Opening.Title(media.item.ratingKey)) {
-            val machine = room.session.state.value.machine
-            val position = if (room.session.hasAuthoritativeState) machine.projectedPositionMs(System.currentTimeMillis()) else 0L
+            val position = follower?.takeIf { room.session.hasAuthoritativeState }?.startMs(room.session.state.value.machine) ?: 0L
             play(media.item, listOf(media.item), autoPlay = false, startMs = position, server = media.server)
             // A paused room is already where it should be; a playing one moved on while this loaded.
-            if (isIn(room) && !room.session.state.value.machine.paused) applyRoomSnapshot(room.session)
+            if (isIn(room) && !room.session.state.value.machine.paused) rejoinTimeline(room.session)
         }
     }
 
@@ -2041,20 +2022,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Leaving cancels all of this: a video still loading must not open, nor its room be joined, afterwards.
         val inside = CoroutineScope(viewModelScope.coroutineContext + Job(viewModelScope.coroutineContext[Job]))
         roomScope = inside
+        val following = RoomFollower(inside, engine, inRoom.itemRatingKey, System::currentTimeMillis, SystemClock::elapsedRealtime)
+        follower = following
+        inside.launch { engine.status.collect { following.settle() } }
         inside.launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
         inside.launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
         inside.launch { WatchTogether.rejoinOnline(session, graph.network.online) { rejoin(inRoom) } }
         inside.launch {
-            val lead = JumpLead()
             session.events.collect { event ->
                 when (event) {
-                    // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
                     is SyncPlayEvent.Playback -> {
-                        if (isPlayingRoomMedia(inRoom)) {
-                            val playerMs = WatchTogether.measuredPositionMs(engine.status.value, inRoom.itemRatingKey, SystemClock.elapsedRealtime())
-                            engine.apply(lead.aim(event.step, event.step.machine.projectedPositionMs(System.currentTimeMillis()), playerMs))
-                            nudge.follow(event.step.action)
-                        }
+                        if (isPlayingRoomMedia(inRoom)) following.follow(event.step)
                     }
                     is SyncPlayEvent.ProtocolError -> _notice.value = AppNotice("The room sent something Multiplex did not understand. Your video goes on. If you drift apart, leave the room and join it again.", event.details)
                     else -> Unit
@@ -2062,17 +2040,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         inside.launch {
-            // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
+            // The room is open; connecting to SyncPlay shows in the room itself.
+            _roomRequest.value = null
+            val connected = session.connect()
+            // Prepare the room's item paused; the room, not personal resume state, decides where to play. Opened
+            // anywhere else, the player would have to load that place before it could leave it.
             if (media != null) {
                 playbackRequests.cancel()
                 startAtDefaultQuality(media.server)
-                play(media.item, listOf(media.item), autoPlay = false, startMs = 0, server = media.server)
+                val startMs = if (session.hasAuthoritativeState) following.startMs(session.state.value.machine) else 0
+                play(media.item, listOf(media.item), autoPlay = false, startMs = startMs, server = media.server)
             }
-            // The room is open; connecting to SyncPlay shows in the room itself.
-            _roomRequest.value = null
-            when (val connected = session.connect()) {
+            when (connected) {
                 is PlexResult.Err -> notify(connected.error)
-                is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
+                is PlexResult.Ok -> if (item != null) rejoinTimeline(session)
             }
         }.join()
     }
@@ -2094,18 +2075,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val connected = inRoom.session.connect()) {
                 is PlexResult.Err -> if (isIn(inRoom)) notify(connected.error)
                 // Something else may be playing by now; only the room's video follows the room.
-                is PlexResult.Ok -> if (isIn(inRoom) && isPlayingRoomMedia(inRoom)) applyRoomSnapshot(inRoom.session)
+                is PlexResult.Ok -> if (isIn(inRoom) && isPlayingRoomMedia(inRoom)) rejoinTimeline(inRoom.session)
             }
         }
     }
 
     /** Moves the player to the latest authoritative room state once connected. */
-    private fun applyRoomSnapshot(session: SyncPlaySession) {
+    private fun rejoinTimeline(session: SyncPlaySession) {
         // Live rooms send counter-only State frames, so `commandId` can be 0 for a room already playing.
         if (!session.hasAuthoritativeState) return
-        val machine = session.state.value.machine
-        engine.seekTo(machine.projectedPositionMs(System.currentTimeMillis()))
-        if (machine.paused) engine.pause() else engine.play()
+        follower?.rejoin(session.state.value.machine)
     }
 
     /**
@@ -2155,7 +2134,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun leaveRoom() {
         val current = _together.value as? TogetherState.InRoom ?: return
         roomScope?.cancel()
-        nudge.release()
+        follower?.end()
+        follower = null
         current.session.close()
         if (isPlayingRoomMedia(current)) stopPlayback()
         _together.value = TogetherState.Lobby(emptyList())

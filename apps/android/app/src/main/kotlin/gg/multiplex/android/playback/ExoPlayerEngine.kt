@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.core.os.bundleOf
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -156,10 +157,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             errorDetails = player.playerError?.let { "${it.errorCodeName}: ${it.cause?.message ?: it.message}" },
             // Only a prepared player (`STATE_READY` / `STATE_ENDED`) can play what it buffered.
             bufferedPositionMs = when (player.playbackState) {
-                Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
+                Player.STATE_READY, Player.STATE_ENDED -> PlaybackCueBridge.bufferedPositionMs?.invoke() ?: player.bufferedPosition
                 else -> player.currentPosition
             },
             loading = player.isLoading,
+            held = player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING,
             behindLiveMs = behindLive,
             // Until it plays it has nowhere to go but back.
             nearestLiveMs = if (nearestLiveMs == Long.MAX_VALUE) behindLive else nearestLiveMs,
@@ -220,9 +222,14 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     override fun pause() = withPlayer { it.pause() }
 
-    override fun seekTo(positionMs: Long) = withPlayer { it.seekTo(maxOf(0, positionMs)) }
+    /** By index, because a plain seek is dropped while a stream still opens and nothing says yet that it can seek. */
+    override fun seekTo(positionMs: Long) = withPlayer { it.seekTo(it.currentMediaItemIndex, maxOf(0, positionMs)) }
 
     override fun setRate(rate: Double) = withPlayer { it.setPlaybackSpeed(rate.toFloat()) }
+
+    override fun hold(held: Boolean) = withPlayer { player ->
+        (player as? MediaController)?.sendCustomCommand(PlaybackService.HOLD, bundleOf(PlaybackService.HELD to held))
+    }
 
     override fun skipNext() = withPlayer { it.seekToNextMediaItem() }
 
