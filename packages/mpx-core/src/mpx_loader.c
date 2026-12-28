@@ -804,10 +804,6 @@ static MpxStatus do_stream(MpxPlexClient *c, MpxApp *app) {
   if (subtitles)
     app->burn_subtitles = id != 0u;
   app->player_reopen = true;
-  if (app->panel_depth > 0u &&
-      app->panel[app->panel_depth - 1u].kind ==
-          (subtitles ? MPX_PANEL_SUBTITLES : MPX_PANEL_AUDIO))
-    --app->panel_depth;
   return MPX_OK;
 }
 

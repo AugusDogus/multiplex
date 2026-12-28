@@ -1804,17 +1804,26 @@ static void test_player_settings(void) {
   press(MPX_BTN_ACCEPT);
   press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
-  EXPECT(app.quality == 1u && app.player_reopen && app.panel_depth == 1u,
-         "a quality reopens the stream and stays in settings");
+  EXPECT(app.quality == 1u && app.player_reopen && app.panel_depth == 0u,
+         "a quality reopens the stream and closes the panel");
+  press(MPX_BTN_MENU);
   press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
   press(MPX_BTN_DOWN);
   press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
   EXPECT(app.request.kind == MPX_REQUEST_STREAM && app.request.on &&
-             app.request.index == 2u,
-         "a subtitle is saved on the server first");
+             app.request.index == 2u && app.panel_depth == 0u,
+         "so does a subtitle, which is saved on the server first");
   app.request.kind = MPX_REQUEST_NONE;
+  press(MPX_BTN_MENU);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_NONE && app.panel_depth == 0u,
+         "the one in use only closes it");
+  press(MPX_BTN_MENU);
+  press(MPX_BTN_ACCEPT);
   press(MPX_BTN_BACK);
   press(MPX_BTN_BACK);
   EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_PLAYER,
@@ -3511,8 +3520,10 @@ static void test_speeds(void) {
     for (int i = 0; i < 4; ++i)
       press(MPX_BTN_DOWN);
     press(MPX_BTN_ACCEPT);
+    EXPECT(app.panel_depth == 0u, "a speed closes the panel");
+    press(MPX_BTN_MENU);
     render("a faster film");
-    EXPECT(app.panel_depth == 1u && says("2x"), "twice as fast");
+    EXPECT(says("2x"), "twice as fast");
     mpx_app_play(&app, &film, 0u);
     EXPECT(mpx_app_speed(&app) == MPX_APP_SPEEDS - 1u, "Up Next keeps it");
     mpx_app_stop_player(&app);
