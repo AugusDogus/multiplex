@@ -39,6 +39,9 @@ class StartTest {
     private val proxies = ProxySelector.getDefault()
 
     @Before
+    fun installKeyStore() = FakeAndroidKeyStore.install()
+
+    @Before
     fun cutOffTheNetwork() = ProxySelector.setDefault(object : ProxySelector() {
         override fun select(uri: URI) = listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 1)))
         override fun connectFailed(uri: URI, address: SocketAddress, error: IOException) = Unit
@@ -98,6 +101,18 @@ class StartTest {
 
         assertTrue("was ${model.phase.value}", model.phase.value is Phase.Reaching)
         assertEquals("test-token", app.graph.credentials.token)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aViewerWhoseKeyIsLostIsAskedToSignInAndToldWhy() {
+        val model = start {
+            saveIdentity("test-token")
+            FakeAndroidKeyStore.keys.clear()
+        }
+
+        assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
+        assertTrue("was ${model.notice.value}", model.notice.value.orEmpty().startsWith("This device can no longer read its saved sign-in."))
         model.viewModelScope.cancel()
     }
 }

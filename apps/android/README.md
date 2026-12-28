@@ -104,6 +104,6 @@ If the Android Emulator itself exits while the app scrolls (the Android TV 36 im
 
 ## Known gaps
 
-- The plex.tv token is stored in app-private `SharedPreferences` (scoped per environment). Move it to a Keystore-backed store before release.
+- The plex.tv token is encrypted with an AES key that stays in the Android Keystore (`TokenSeal.kt`) and kept in app-private `SharedPreferences`, scoped per environment. A lost or damaged key leads to a new sign-in. A device whose Keystore does not work at all keeps the token only until the app closes.
 - The FFmpeg decoder module is an integration point. Its binary is not included.
 - No instrumented (on-device) tests yet. Emulator checks are manual (see above).
