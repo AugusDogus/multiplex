@@ -14,7 +14,8 @@ import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPos
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { InAppLink } from "./inAppLink";
 import { usePosterActions } from "./posterActions";
-import { Route } from "./router";
+import type { Route } from "./router";
+import { useServerHref } from "./serverImages";
 
 export type Catalog = {
   readonly server: VerifiedServer;
@@ -93,6 +94,7 @@ export const ItemTile = memo(function ItemTile(props: {
 }) {
   const { item } = props;
   const actions = usePosterActions();
+  const hrefOf = useServerHref();
   const watchlisted = actions?.isOnWatchlist(item);
   return (
     <MediaPosterCard
@@ -100,7 +102,7 @@ export const ItemTile = memo(function ItemTile(props: {
       subtitle={itemSubtitle(item)}
       thumb={itemPosterThumb(item)}
       shape={cardShape(item)}
-      href={Route.format({ kind: "Item", ratingKey: item.ratingKey })}
+      href={hrefOf({ kind: "Item", ratingKey: item.ratingKey })}
       progress={Library.progress(item)}
       watched={Library.isWatched(item)}
       priority={props.priority ?? false}
@@ -323,10 +325,11 @@ function RowLink(props: {
   readonly onOpen: () => void;
   readonly children: string;
 }) {
+  const hrefOf = useServerHref();
   return (
     <h2 className="text-2xl font-semibold tracking-tight">
       <a
-        href={Route.format(props.route)}
+        href={hrefOf(props.route)}
         onClick={(event) => InAppLink.follow(event, props.onOpen)}
         className="group focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm outline-none focus-visible:ring-2"
       >

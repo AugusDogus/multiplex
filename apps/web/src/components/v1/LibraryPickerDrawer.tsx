@@ -18,7 +18,13 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { cn } from "~/lib/utils";
 import { libraryIcon } from "./libraryIcon";
-import { isCurrentRow, type LibraryRowActions, RetryServerButton, rowKey } from "./SidebarAll";
+import {
+  isCurrentRow,
+  libraryHref,
+  type LibraryRowActions,
+  RetryServerButton,
+  rowKey,
+} from "./SidebarAll";
 
 type View = "favorites" | "all";
 
@@ -215,33 +221,21 @@ function DrawerLibraryItem({
   const { source, title, pinned } = row;
   const Icon = libraryIcon(row.kind);
   const open = () => onOpenServerSection(source.machineIdentifier, source.directoryID);
-  const className = rowClass(isCurrentRow(row, current));
-  const content = (
-    <>
-      <Icon className="text-muted-foreground size-4 shrink-0" />
-      <span className="grid min-w-0 flex-1 leading-tight">
-        <span className="truncate">{title}</span>
-        {showServer ? (
-          <span className="text-muted-foreground truncate text-xs">{row.serverName}</span>
-        ) : null}
-      </span>
-    </>
-  );
   return (
     <li className="flex items-center gap-1">
-      {row.active ? (
-        <a
-          href={Route.format({ kind: "Section", sectionKey: source.directoryID })}
-          onClick={(event) => InAppLink.follow(event, open)}
-          className={className}
-        >
-          {content}
-        </a>
-      ) : (
-        <button type="button" onClick={open} className={className}>
-          {content}
-        </button>
-      )}
+      <a
+        href={libraryHref(row)}
+        onClick={(event) => InAppLink.follow(event, open)}
+        className={rowClass(isCurrentRow(row, current))}
+      >
+        <Icon className="text-muted-foreground size-4 shrink-0" />
+        <span className="grid min-w-0 flex-1 leading-tight">
+          <span className="truncate">{title}</span>
+          {showServer ? (
+            <span className="text-muted-foreground truncate text-xs">{row.serverName}</span>
+          ) : null}
+        </span>
+      </a>
       <Button
         type="button"
         variant="ghost"

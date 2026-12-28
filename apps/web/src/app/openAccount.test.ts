@@ -4,6 +4,7 @@ import { Effect, Schema as S } from "effect";
 import { ClientIdentity, Endpoints } from "../client/config";
 import { createWebClient, type WebClient } from "../client/index";
 import { openAccount } from "./openAccount";
+import { Route } from "./router";
 
 /** How a server behaves: as it should, or answering each request with this status, or not at all. */
 type Mode = "Up" | "Hangs" | number;
@@ -68,7 +69,10 @@ beforeEach(async () => {
   accessToken = () => "access";
   let asked = 0;
   haus = relay((_, body) => body);
-  cabin = relay((_, body) => body.replaceAll("multiplex-local-pms", "cabin"));
+  // Another machine with other titles under the same numbers.
+  cabin = relay((_, body) =>
+    body.replaceAll("multiplex-local-pms", "cabin").replaceAll("Afterglow", "Low Tide"),
+  );
   plex = relay((path, body) => {
     if (path !== "/api/v2/resources") return body;
     const [mine] = S.decodeUnknownSync(Resources)(body);
@@ -127,6 +131,26 @@ test("a server that is off keeps the sign-in, and one that answers is only offer
     kind: "Opened",
     value: { ready: { catalog: { server: { name: "Cabin" } } } },
   });
+});
+
+/** The server and title a link opens for this account, which used Haus last. */
+const titleAt = async (link: string) => {
+  const route = Route.parse(`https://multiplex.gg${link}`);
+  const opened = await openAccount(client, token, {
+    preferred: Route.server(route),
+    otherwise: "multiplex-local-pms",
+  });
+  if (opened.kind !== "Opened" || route?.kind !== "Item") return undefined;
+  const { server } = opened.value.ready.catalog;
+  const { title } = await Effect.runPromise(client.details(server, route.ratingKey));
+  return [server.name, title];
+};
+
+test("a link opens its title on the server it names, not the same number on the last one", async () => {
+  expect(await titleAt("/item/102?server=cabin")).toEqual(["Cabin", "Low Tide"]);
+  expect(await titleAt("/item/102?server=multiplex-local-pms")).toEqual(["Haus", "Afterglow"]);
+  // An old link means the server used last, as before.
+  expect(await titleAt("/item/102")).toEqual(["Haus", "Afterglow"]);
 });
 
 test("a server that answers with an error keeps the sign-in, and opens once it is up", async () => {

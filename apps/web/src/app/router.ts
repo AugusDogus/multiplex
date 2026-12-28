@@ -18,6 +18,11 @@ import { MediaKind } from "../client/library";
  * - `/settings` or `/settings/appearance` Appearance and settings
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
+ *
+ * Section, row, collection, item and playback addresses name their server with `&server=`, its
+ * machine identifier, because every server numbers its own things from 1. Without it they mean the
+ * server being browsed. The format is shared with the other apps: see `spec/links.md`.
+ *
  * - `/room/:roomId` a Watch Together room; `/r/:roomId` and `?roomId=` parse to the same route
  */
 export type Route =
@@ -26,21 +31,32 @@ export type Route =
   | {
       readonly kind: "Section";
       readonly sectionKey: string;
+      readonly server?: string;
       /** Which of the library's tabs; Recommended when absent. */
       readonly pivot?: LibraryPivot;
       /** Filters and sort of the Library tab, when the viewer changed them. */
       readonly query?: BrowseQuery;
     }
   /** Everything in one Home row. `key` is the list the server gave for it. */
-  | { readonly kind: "Hub"; readonly key: string; readonly title: string }
+  | {
+      readonly kind: "Hub";
+      readonly key: string;
+      readonly title: string;
+      readonly server?: string;
+    }
   /** The items in one collection. */
-  | { readonly kind: "Collection"; readonly ratingKey: string; readonly title: string }
+  | {
+      readonly kind: "Collection";
+      readonly ratingKey: string;
+      readonly title: string;
+      readonly server?: string;
+    }
   /** The whole Plex watchlist. */
   | { readonly kind: "Watchlist" }
   | { readonly kind: "Rooms" }
   | { readonly kind: "Settings" }
-  | { readonly kind: "Item"; readonly ratingKey: string }
-  | { readonly kind: "Watch"; readonly ratingKey: string }
+  | { readonly kind: "Item"; readonly ratingKey: string; readonly server?: string }
+  | { readonly kind: "Watch"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Room"; readonly roomId: string };
 
 /** The places the shell navigates to by name. */
@@ -75,7 +91,7 @@ const pivots: readonly LibraryPivot[] = [
   "categories",
 ];
 const filterName = /^[A-Za-z][A-Za-z0-9.]{0,40}$/;
-const own = new Set(["section", "pivot", "type", "sort"]);
+const own = new Set(["section", "pivot", "type", "sort", "server"]);
 
 /** Tab, filters and sort from a library address; parts that make no sense are left out. */
 function section(sectionKey: string, params: URLSearchParams): Route {
@@ -145,6 +161,49 @@ function keyed(prefix: string, key: string, params: URLSearchParams): Route | un
   }
 }
 
+/** The page an address names, whichever server it is on. */
+function page(url: URL): Route | undefined {
+  const roomId = url.searchParams.get("roomId");
+  if (roomId !== null && isKey(roomId)) return { kind: "Room", roomId };
+  if (url.pathname === "/" || url.pathname === "") return home;
+  if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
+  if (watchlistPath.test(url.pathname)) return { kind: "Watchlist" };
+  if (settingsPath.test(url.pathname)) return { kind: "Settings" };
+  if (hubPath.test(url.pathname)) {
+    const key = url.searchParams.get("key") ?? "";
+    return hubKeyPattern.test(key)
+      ? { kind: "Hub", key, title: titleParam(url.searchParams, "More") }
+      : undefined;
+  }
+  const shelf = libraryPath.exec(url.pathname);
+  if (shelf) return library(shelf[1], url.searchParams);
+  const match = keyedPath.exec(url.pathname);
+  const prefix = match?.[1];
+  const key = match?.[2] === undefined ? undefined : decodeSegment(match[2]);
+  return prefix !== undefined && isKey(key) ? keyed(prefix, key, url.searchParams) : undefined;
+}
+
+/** Something that is on one server, and means something else on another. */
+type OnServer = Extract<Route, { readonly server?: string }>;
+
+const isOnServer = (route: Route): route is OnServer => {
+  switch (route.kind) {
+    case "Section":
+    case "Hub":
+    case "Collection":
+    case "Item":
+    case "Watch":
+      return true;
+    default:
+      return false;
+  }
+};
+
+const serverParam = ({ server }: OnServer): Record<string, string> =>
+  server === undefined ? {} : { server };
+const serverQuery = (route: OnServer) =>
+  route.server === undefined ? "" : `?${new URLSearchParams(serverParam(route))}`;
+
 const Depth = S.Struct({ mpxDepth: S.Int });
 const decodeDepth = S.decodeUnknownResult(Depth);
 const home: Route = { kind: "Home" };
@@ -155,25 +214,19 @@ export const Route = {
   parse: (href: string): Route | undefined => {
     if (!URL.canParse(href)) return undefined;
     const url = new URL(href);
-    const roomId = url.searchParams.get("roomId");
-    if (roomId !== null && isKey(roomId)) return { kind: "Room", roomId };
-    if (url.pathname === "/" || url.pathname === "") return Route.home;
-    if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
-    if (watchlistPath.test(url.pathname)) return { kind: "Watchlist" };
-    if (settingsPath.test(url.pathname)) return { kind: "Settings" };
-    if (hubPath.test(url.pathname)) {
-      const key = url.searchParams.get("key") ?? "";
-      return hubKeyPattern.test(key)
-        ? { kind: "Hub", key, title: titleParam(url.searchParams, "More") }
-        : undefined;
-    }
-    const shelf = libraryPath.exec(url.pathname);
-    if (shelf) return library(shelf[1], url.searchParams);
-    const match = keyedPath.exec(url.pathname);
-    const prefix = match?.[1];
-    const key = match?.[2] === undefined ? undefined : decodeSegment(match[2]);
-    return prefix !== undefined && isKey(key) ? keyed(prefix, key, url.searchParams) : undefined;
+    const route = page(url);
+    const server = url.searchParams.get("server");
+    if (route === undefined || server === null || !isOnServer(route)) return route;
+    // A cut-off server must not turn into a link to the same number on another one.
+    return isKey(server) ? { ...route, server } : undefined;
   },
+
+  /** `route` on this server; a page that is on none, such as Home, stays as it is. */
+  on: (route: Route, server: string): Route => (isOnServer(route) ? { ...route, server } : route),
+
+  /** The server an address names, if it names one. */
+  server: (route: Route | undefined): string | undefined =>
+    route !== undefined && isOnServer(route) ? route.server : undefined,
 
   format: (route: Route): string => {
     switch (route.kind) {
@@ -188,21 +241,22 @@ export const Route = {
             ? {}
             : { pivot: route.pivot }),
           ...(route.query === undefined ? {} : BrowseQuery.params(route.query)),
+          ...serverParam(route),
         })}`;
       case "Watchlist":
         return "/watchlist";
       case "Hub":
-        return `/hub?${new URLSearchParams({ key: route.key, title: route.title })}`;
+        return `/hub?${new URLSearchParams({ key: route.key, title: route.title, ...serverParam(route) })}`;
       case "Collection":
-        return `/collection/${encodeURIComponent(route.ratingKey)}?${new URLSearchParams({ title: route.title })}`;
+        return `/collection/${encodeURIComponent(route.ratingKey)}?${new URLSearchParams({ title: route.title, ...serverParam(route) })}`;
       case "Rooms":
         return "/rooms";
       case "Settings":
         return "/settings/appearance";
       case "Item":
-        return `/item/${encodeURIComponent(route.ratingKey)}`;
+        return `/item/${encodeURIComponent(route.ratingKey)}${serverQuery(route)}`;
       case "Watch":
-        return `/watch/${encodeURIComponent(route.ratingKey)}`;
+        return `/watch/${encodeURIComponent(route.ratingKey)}${serverQuery(route)}`;
       case "Room":
         return `/room/${encodeURIComponent(route.roomId)}`;
     }

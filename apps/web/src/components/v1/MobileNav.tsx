@@ -94,7 +94,11 @@ export function MobileNav({
         {sectionKey !== undefined ? (
           <MobileTabLink
             label="Library"
-            href={Route.format({ kind: "Section", sectionKey })}
+            href={Route.format({
+              kind: "Section",
+              sectionKey,
+              server: server.machineIdentifier,
+            })}
             active={isLibrary}
             icon={LibraryIcon}
             onClick={() => {

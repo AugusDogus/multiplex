@@ -126,7 +126,11 @@ export function loadCatalog(
 function load(
   client: WebClient,
   token: string,
-  options: { readonly preferred: string | undefined; readonly identityTimeoutMs?: number },
+  options: {
+    readonly preferred: string | undefined;
+    readonly otherwise: string | undefined;
+    readonly identityTimeoutMs?: number;
+  },
 ) {
   const account = client.signIn(token).pipe(Effect.mapError(plexFailure));
   const library = Effect.gen(function* () {
@@ -192,14 +196,20 @@ export async function openAccount(
   token: string,
   options: {
     readonly preferred: string | undefined;
+    /** The server to prefer if the account does not have that one. */
+    readonly otherwise?: string | undefined;
     /** How many tries failed before this one: a slow server gets longer each time. */
     readonly tries?: number;
     readonly signal?: AbortSignal;
   },
 ): Promise<Outcome<Opened, Unreached>> {
-  const { preferred, tries = 0, signal = new AbortController().signal } = options;
+  const { preferred, otherwise, tries = 0, signal = new AbortController().signal } = options;
   const result = await runCancellable(
-    load(client, token, { preferred, identityTimeoutMs: Reaching.identityTimeoutMs(tries) }),
+    load(client, token, {
+      preferred,
+      otherwise,
+      identityTimeoutMs: Reaching.identityTimeoutMs(tries),
+    }),
     signal,
   );
   // Nobody listens to a try that was given up on.

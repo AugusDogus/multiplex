@@ -32,6 +32,14 @@ export const isCurrentRow = (row: LibraryRow, current: Route) =>
 export const rowKey = ({ source }: LibraryRow) =>
   `${source.machineIdentifier}:${source.providerIdentifier}:${source.directoryID}`;
 
+/** A library's address, which names its server too. */
+export const libraryHref = ({ source }: LibraryRow) =>
+  Route.format({
+    kind: "Section",
+    sectionKey: source.directoryID,
+    server: source.machineIdentifier,
+  });
+
 /** One library on any server, with its hover `...` Pin/Unpin menu. */
 export function SidebarLibraryItem({
   row,
@@ -47,18 +55,7 @@ export function SidebarLibraryItem({
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={isCurrentRow(row, current)}
-        // Addresses name a section on the server being browsed, so only its rows are links: one
-        // for another server would open the wrong library in a new tab.
-        {...(row.active
-          ? {
-              render: (
-                <a
-                  href={Route.format({ kind: "Section", sectionKey: source.directoryID })}
-                  onClick={(event) => InAppLink.follow(event, open)}
-                />
-              ),
-            }
-          : { type: "button", onClick: open })}
+        render={<a href={libraryHref(row)} onClick={(event) => InAppLink.follow(event, open)} />}
       >
         <Icon />
         <span className="truncate">{title}</span>

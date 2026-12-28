@@ -53,6 +53,59 @@ describe("Route.parse", () => {
   });
 });
 
+describe("The server an address names", () => {
+  const server = "9f2b7c0de1";
+
+  test("everything that is on a server says which one, and round-trips", () => {
+    const routes: readonly Route[] = [
+      { kind: "Item", ratingKey: "102" },
+      { kind: "Watch", ratingKey: "102" },
+      { kind: "Collection", ratingKey: "901", title: "Heists" },
+      { kind: "Section", sectionKey: "4" },
+      {
+        kind: "Section",
+        sectionKey: "4",
+        pivot: "library",
+        query: { sort: { key: "titleSort", direction: "asc" }, filters: { genre: "3" } },
+      },
+      { kind: "Hub", key: "/hubs/home/recentlyAdded", title: "New" },
+    ];
+    const placed = routes.map((route) => Route.on(route, server));
+    expect(placed.map(Route.format)).toEqual([
+      "/item/102?server=9f2b7c0de1",
+      "/watch/102?server=9f2b7c0de1",
+      "/collection/901?title=Heists&server=9f2b7c0de1",
+      "/library?section=4&server=9f2b7c0de1",
+      "/library?section=4&pivot=library&genre=3&sort=titleSort&server=9f2b7c0de1",
+      "/hub?key=%2Fhubs%2Fhome%2FrecentlyAdded&title=New&server=9f2b7c0de1",
+    ]);
+    for (const route of placed) {
+      expect(at(Route.format(route))).toEqual(route);
+      expect(Route.server(route)).toBe(server);
+    }
+  });
+
+  test("a page on no server does not name one", () => {
+    const routes: readonly Route[] = [
+      Route.home,
+      { kind: "Watchlist" },
+      { kind: "Settings" },
+      { kind: "Room", roomId: "abc" },
+    ];
+    for (const route of routes) expect(Route.on(route, server)).toEqual(route);
+    expect(at(`/room/abc?server=${server}`)).toEqual({ kind: "Room", roomId: "abc" });
+  });
+
+  test("a damaged server is no address, instead of the same number on another server", () => {
+    expect(at("/item/102?server=")).toBeUndefined();
+    expect(at("/item/102?server=a%2Fb")).toBeUndefined();
+  });
+
+  test("an old link without a server still opens, on the server being browsed", () => {
+    expect(Route.server(at("/item/102"))).toBeUndefined();
+  });
+});
+
 describe("Library addresses", () => {
   test("every media kind has a readable slug that round-trips", () => {
     expect(at("/library/tv")).toEqual({ kind: "Library", media: "tv" });

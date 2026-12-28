@@ -30,9 +30,9 @@ import { InAppLink } from "./inAppLink";
 import { GridSkelly } from "./Loading";
 import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
 import { useProgressRevision } from "./posterActions";
-import { Route } from "./router";
+import type { Route } from "./router";
 import { describe, runResult } from "./run";
-import { useServerImage } from "./serverImages";
+import { useServerHref, useServerImage } from "./serverImages";
 import { TvGuide } from "./TvGuide";
 
 const tabOrder: readonly MediaKind[] = ["movies", "tv", "music", "liveTv", "photos"];
@@ -544,9 +544,10 @@ function CategoryTile(props: {
 }) {
   const { category } = props;
   const art = useServerImage(category.thumb, 640, 360);
+  const hrefOf = useServerHref();
   return (
     <a
-      href={Route.format(props.route)}
+      href={hrefOf(props.route)}
       onClick={(event) => InAppLink.follow(event, props.onOpen)}
       className="group bg-muted focus-visible:ring-ring relative flex aspect-video items-center justify-center overflow-hidden rounded-lg shadow-md transition-transform outline-none focus-visible:ring-2 active:scale-[0.99]"
     >

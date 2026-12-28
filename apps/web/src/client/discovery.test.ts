@@ -245,6 +245,18 @@ describe("opening an account", () => {
     expect(gone?.server.name).toBe("Haus");
   });
 
+  test("a link to a server the account does not have falls back to the one used last", async () => {
+    const spy = stubServers([haus, cabin], "offline");
+    const [linked, fallback] = await Promise.all(
+      ["haus", "a-stranger's"].map((preferred) =>
+        Effect.runPromise(Discovery.open(ctx, "account-token", { preferred, otherwise: "cabin" })),
+      ),
+    );
+    spy.mockRestore();
+    expect(linked?.server.name).toBe("Haus");
+    expect(fallback?.server.name).toBe("Cabin");
+  });
+
   test("an offline preferred server is not swapped for another, which is only offered", async () => {
     const spy = stubServers([haus, cabin, offline], "offline");
     const result = await run(

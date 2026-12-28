@@ -258,15 +258,20 @@ export const Discovery = {
 
   /**
    * Probe every media server at once and open `preferred` (a machine identifier). If that one does
-   * not answer this fails, and says which others do: moving to one is the viewer's choice. Without a
-   * preferred server on the account it opens the first that verifies: owned ones, then shared ones,
+   * not answer this fails, and says which others do: moving to one is the viewer's choice. If the
+   * account does not have it, `otherwise` counts as preferred. Without either on the account it
+   * opens the first that verifies: owned ones, then shared ones,
    * each group in plex.tv order. `servers` is all that verify, owned first, once each has answered or
    * timed out; one that is offline only holds up that list. `choices` is all there are.
    */
   open: (
     ctx: PlexContext,
     token: string,
-    options: { readonly preferred?: string | undefined; readonly identityTimeoutMs?: number } = {},
+    options: {
+      readonly preferred?: string | undefined;
+      readonly otherwise?: string | undefined;
+      readonly identityTimeoutMs?: number;
+    } = {},
   ) =>
     Effect.gen(function* () {
       const resources = yield* Discovery.resources(ctx, token);
@@ -294,7 +299,9 @@ export const Discovery = {
           }),
         ),
       );
-      const preferred = probes.find((p) => p.resource.clientIdentifier === options.preferred);
+      const named = (id: string | undefined) =>
+        probes.find((p) => p.resource.clientIdentifier === id);
+      const preferred = named(options.preferred) ?? named(options.otherwise);
       const failures: ServerUnreachable[] = [];
       for (const probe of preferred === undefined ? probes : [preferred]) {
         const result = yield* probe.result;
