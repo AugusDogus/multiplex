@@ -10,6 +10,7 @@
  *   revoke       true refuses every token seen so far
  *   movies       how many movies library 1 holds
  *   broken       true refuses every segment of a video or a song
+ *   holdMs       how long the next segment takes, and only that one
  *   silent       true never answers the next segment, on that connection
  *   place        where in the long track the viewer stopped listening earlier, in ms
  *   title        what its first movie is called, in place of "First Light"
@@ -26,6 +27,7 @@ type Settings = {
   revoke?: boolean;
   broken?: boolean;
   silent?: boolean;
+  holdMs?: number;
   title?: string;
   place?: number;
 };
@@ -36,7 +38,10 @@ function settings(ask: unknown): Settings {
   const parsed: Settings = {};
   for (const name of Object.keys(ask)) {
     const value = field(ask, name);
-    if ((name === "delayMs" || name === "movies" || name === "place") && typeof value === "number")
+    if (
+      (name === "delayMs" || name === "movies" || name === "place" || name === "holdMs") &&
+      typeof value === "number"
+    )
       parsed[name] = value;
     else if (
       (name === "away" ||
@@ -62,7 +67,15 @@ function dvrs(reply: unknown): readonly unknown[] {
 }
 
 const emulator = startEmulator(0);
-const state = { delayMs: 0, movies: 0, title: "", broken: false, failing: false, silent: false };
+const state = {
+  delayMs: 0,
+  movies: 0,
+  title: "",
+  broken: false,
+  failing: false,
+  silent: false,
+  holdMs: 0,
+};
 const seen = new Set<string>();
 const revoked = new Set<string>();
 let requests = 0;
@@ -144,6 +157,11 @@ async function answer(req: Request) {
   if (state.delayMs > 0) await Bun.sleep(state.delayMs);
   if (token !== "") seen.add(token);
   if (revoked.has(token)) return Response.json({ error: "Revoked" }, { status: 401 });
+  if (state.holdMs > 0 && url.pathname.endsWith(".ts")) {
+    const ms = state.holdMs;
+    state.holdMs = 0;
+    await Bun.sleep(ms);
+  }
   if (state.silent && url.pathname.endsWith(".ts")) {
     state.silent = false;
     await Bun.sleep(60_000);
@@ -208,6 +226,7 @@ const control = Bun.serve({
       state.title = ask.title ?? state.title;
       state.broken = ask.broken ?? state.broken;
       state.silent = ask.silent ?? state.silent;
+      state.holdMs = ask.holdMs ?? state.holdMs;
       if (ask.place !== undefined) {
         const q = `ratingKey=409&state=stopped&time=${ask.place}&duration=5400000`;
         for (const token of seen)

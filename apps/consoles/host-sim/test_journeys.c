@@ -44,6 +44,8 @@ static const MpxAppConfig g_cfg = {"journey", "mpx-journey", MPX_TIER_2, 0u,
 /* The controller: one press each time the runner looks, and what is held. */
 static uint32_t g_press, g_held;
 static uint64_t g_press_at_us, g_pressed_us;
+/* Holds a press back until then, also in the middle of a frame that waits. */
+static bool (*g_press_when)(void);
 static Goal g_goal;
 static uint64_t g_goal_us, g_last_draw_us, g_longest_gap_us;
 /* Or a finger, which taps here until it has been down for TAP_MS. */
@@ -57,7 +59,8 @@ static MpxApp *app(void) { return &mpx_console_state.app; }
 static MpxStatus poll_pad(void *ctx, MpxInputState *out) {
   (void)ctx;
   *out = (MpxInputState){.buttons_held = g_held};
-  if (g_press != 0u && mpx_console_now_us() >= g_press_at_us) {
+  if (g_press != 0u && mpx_console_now_us() >= g_press_at_us &&
+      (g_press_when == NULL || g_press_when())) {
     out->buttons_pressed = g_press;
     out->buttons_held |= g_press;
     g_press = 0u;
@@ -680,6 +683,84 @@ static void lose_a_connection(void) {
   printf("%7u ms  still after a connection died\n", (unsigned)still);
   CHECK(still < 500u, "stood still for %u of %u ms", (unsigned)still,
         (unsigned)took);
+  g_player.ahead_ms = 0u;
+  g_player.has_room = NULL;
+}
+
+static bool fetches(void) {
+  return state()->wait == MPX_CONSOLE_WAIT_MEDIA && state()->playing_key[0] != '\0' &&
+         state()->app.now_ms > state()->wait_since_ms + 300u;
+}
+
+/* Presses once the next segment has been on its way for a while, out of the 4
+ * seconds it takes. Then it must be called off for what the press is for. */
+static void during_a_segment(uint32_t button, Goal seen, const char *what,
+                             Goal there) {
+  run_ms(1500);
+  server("{\"holdMs\":4000}");
+  g_opened = 0u;
+  g_press_when = fetches;
+  prompt(button, seen, what);
+  g_press_when = NULL;
+  if (there == NULL)
+    return;
+  (void)until(there);
+  const uint32_t ms = g_goal_us == 0u
+                          ? PATIENCE_MS
+                          : (uint32_t)((g_goal_us - g_pressed_us) / 1000u);
+  printf("  %5u ms  until it plays that\n", (unsigned)ms);
+  if (getenv("MEASURE") == NULL)
+    CHECK(ms < 2000u, "%s waited for a segment: %u ms", what, (unsigned)ms);
+}
+
+static bool jumped(void) {
+  const uint64_t at = g_player.position_ms;
+  return playing() && (at > g_mark_ms ? at - g_mark_ms : g_mark_ms - at) > 6000u;
+}
+
+/* Puts focus on the subtitles that are not on. */
+static void choose_track(void) {
+  press(MPX_BTN_MENU);
+  choose_row("Subtitles");
+  press(MPX_BTN_ACCEPT);
+  press(app()->panel[app()->panel_depth - 1u].focus == 0u ? MPX_BTN_DOWN
+                                                          : MPX_BTN_UP);
+}
+
+static bool answered(void) { return spinner() || g_opened > 0u; }
+static bool reopened(void) { return g_opened > 0u && played_on(); }
+
+/* What the viewer wants of the film counts more than its next segment. */
+static void journey_held(void) {
+  puts("Presses while the next segment is on its way");
+  sign_in();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(on_detail, "a title opens");
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 0u;
+  eventually(played_on, "a picture");
+  g_player.has_room = any_room;
+  for (int reserve = 0; reserve <= 1; ++reserve) {
+    printf("  %s a reserve\n", reserve ? "With" : "Without");
+    g_player.ahead_ms = reserve ? 4000u : 0u;
+
+    press(MPX_BTN_MENU);
+    press(MPX_BTN_ACCEPT); /* Quality */
+    press(app()->quality == 0u ? MPX_BTN_DOWN : MPX_BTN_UP);
+    g_mark_ms = 0u;
+    during_a_segment(MPX_BTN_ACCEPT, answered, "a new quality", reopened);
+    choose_track();
+    during_a_segment(MPX_BTN_ACCEPT, answered, "other subtitles or sound",
+                     reopened);
+    run_ms(500);
+    g_mark_ms = g_player.position_ms;
+    during_a_segment(reserve ? MPX_BTN_L1 : MPX_BTN_R1, scrubbing, "the bar moves",
+                     jumped);
+  }
+  while (app()->hud != MPX_HUD_HIDDEN)
+    press(MPX_BTN_BACK);
+  during_a_segment(MPX_BTN_BACK, on_detail, "Back leaves the player", NULL);
   g_player.ahead_ms = 0u;
   g_player.has_room = NULL;
 }
@@ -1743,6 +1824,7 @@ int main(int argc, char **argv) {
                   {"playlists", journey_playlists},
                   {"play", journey_play},
                   {"speed", journey_speed},
+                  {"held", journey_held},
                   {"episodes", journey_episodes},
                   {"trouble", journey_trouble},
                   {"music", journey_music},
