@@ -25,7 +25,7 @@ typedef struct MpxMbedTlsSession {
 } MpxMbedTlsSession;
 
 /* A finished TLS 1.2 handshake to pick up again. A full one costs a slow
- * console most of a second, and every request is a new connection. */
+ * console most of a second, and not every request finds a connection open. */
 typedef struct MpxMbedTlsResume {
   char host[128]; /* Whose certificate was checked; empty while unused. */
   mbedtls_ssl_session session;

@@ -12,6 +12,7 @@
 #endif
 #include <arpa/inet.h>
 #include <assert.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -611,6 +612,153 @@ static pid_t server(unsigned *port) {
   }
   close(listener);
   return child;
+}
+
+static void expect_ask(int fd, const char *line, const char *connection) {
+  char ask[1024];
+  size_t n = 0;
+  while (n < 4 || memcmp(ask + n - 4, "\r\n\r\n", 4)) {
+    assert(n + 1 < sizeof(ask) && recv(fd, ask + n, 1, 0) == 1);
+    n++;
+  }
+  ask[n] = 0;
+  assert(!strncmp(ask, line, strlen(line)) && strstr(ask, connection));
+}
+
+/* Which requests share a connection. */
+static void kept_server(int listener) {
+  static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+  char byte;
+  alarm(15);
+  int fd = accept(listener, NULL, NULL);
+  assert(fd >= 0);
+  expect_ask(fd, "GET /1 ", "Connection: keep-alive\r\n");
+  send_text(fd, ok);
+  expect_ask(fd, "GET /2 ", "Connection: keep-alive\r\n");
+  send_text(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                "2\r\nok\r\n0\r\n\r\n");
+  expect_ask(fd, "GET /3 ", "");
+  send_text(fd, ok);
+  close(fd);
+
+  /* Closed while it was kept: the next one is asked again on another. */
+  fd = accept(listener, NULL, NULL);
+  expect_ask(fd, "GET /4 ", "");
+  send_text(fd, "HTTP/1.1 200 OK\r\nConnection: close\r\n"
+                "Content-Length: 2\r\n\r\nok");
+  assert(recv(fd, &byte, 1, 0) == 0);
+  close(fd);
+
+  fd = accept(listener, NULL, NULL);
+  expect_ask(fd, "GET /5 ", "");
+  send_text(fd, ok);
+  /* A change to the server has a connection of its own. */
+  assert(recv(fd, &byte, 1, 0) == 0);
+  close(fd);
+  fd = accept(listener, NULL, NULL);
+  expect_ask(fd, "PUT /6 ", "Connection: close\r\n");
+  send_text(fd, ok);
+  close(fd);
+
+  /* More than the answer: nobody knows where the next one would begin. */
+  fd = accept(listener, NULL, NULL);
+  expect_ask(fd, "GET /7 ", "");
+  send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok?");
+  assert(recv(fd, &byte, 1, 0) == 0);
+  close(fd);
+
+  /* One that is refused has been answered, and is not asked twice. */
+  fd = accept(listener, NULL, NULL);
+  expect_ask(fd, "GET /8 ", "");
+  send_text(fd, ok);
+  expect_ask(fd, "GET /9 ", "");
+  send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok");
+  close(fd);
+}
+
+static void test_kept_connection(void) {
+  unsigned port;
+  int listener = listen_local(&port), status;
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    kept_server(listener);
+    _exit(0);
+  }
+  close(listener);
+  static MpxSockNetContext ctx;
+  MpxNetHal net;
+  OK(mpx_sock_net_init(&ctx, 2000, &net));
+  for (unsigned i = 1; i <= 9; ++i) {
+    char url[64];
+    uint8_t buf[16];
+    MpxHttpResponse resp;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/%u", port, i);
+    const MpxStatus st =
+        net.http_request(net.ctx, i == 6 ? "PUT" : "GET", url, NULL, NULL, 0, buf,
+                         sizeof(buf), &resp);
+    assert(st == (i == 9 ? MPX_ERR_INCOMPLETE : MPX_OK));
+    assert(i == 9 || (resp.body_len == 2 && !memcmp(buf, "ok", 2)));
+  }
+  assert(!ctx.kept.open);
+  mpx_sock_net_shutdown(&ctx);
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
+}
+
+/* Plex counts a view for each GET of /:/scrobble. A server that did that and
+ * then closed without a word is not asked again. */
+static void scrobble_server(int listener) {
+  static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+  char byte;
+  alarm(15);
+  for (unsigned i = 0; i < 2; ++i) {
+    int fd = accept(listener, NULL, NULL);
+    assert(fd >= 0);
+    expect_ask(fd, "GET /1 ", "Connection: keep-alive\r\n");
+    send_text(fd, ok);
+    assert(recv(fd, &byte, 1, 0) == 0); /* Not over this one. */
+    close(fd);
+    fd = accept(listener, NULL, NULL);
+    expect_ask(fd, i ? "GET /:/unscrobble?" : "GET /:/scrobble?",
+               "Connection: close\r\n");
+    close(fd);
+  }
+  struct pollfd more = {listener, POLLIN, 0};
+  assert(poll(&more, 1, 300) == 0);
+}
+
+static void test_one_scrobble(void) {
+  unsigned port;
+  int listener = listen_local(&port), status;
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    scrobble_server(listener);
+    _exit(0);
+  }
+  close(listener);
+  static MpxSockNetContext ctx;
+  MpxNetHal net;
+  MpxPlexClient client;
+  uint8_t io[1024], buf[16];
+  char url[64];
+  MpxHttpResponse resp;
+  OK(mpx_sock_net_init(&ctx, 2000, &net));
+  snprintf(url, sizeof(url), "http://127.0.0.1:%u", port);
+  OK(mpx_plex_init(&client, net, (MpxStorageHal){0}, url, "once", io,
+                   sizeof(io)));
+  strcpy(client.token, "test-token");
+  snprintf(url, sizeof(url), "http://127.0.0.1:%u/1", port);
+  for (unsigned i = 0; i < 2; ++i) {
+    OK(net.http_request(net.ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
+                        &resp));
+    assert(ctx.kept.open);
+    assert((i ? mpx_plex_unscrobble : mpx_plex_scrobble)(&client, "42") != MPX_OK);
+  }
+  mpx_sock_net_shutdown(&ctx);
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
 }
 
 static MpxStatus read_pcm(void *ctx, uint64_t pos, int16_t *stereo,
@@ -2052,7 +2200,8 @@ static pid_t tls_server(unsigned *port, const char *cert, const char *key,
            SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) == 1 &&
            SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) == 1 &&
            SSL_CTX_set_max_proto_version(ctx, version) == 1);
-    /* Trusted HTTPS, streamed HTTPS, WSS, then two negative pairs. */
+    /* Trusted and streamed HTTPS on one connection, HTTPS after it was closed,
+     * WSS, then two negative pairs. */
     for (unsigned i = 0; i < 7; ++i) {
       int fd = accept(listener, NULL, NULL);
       assert(fd >= 0);
@@ -2064,6 +2213,7 @@ static pid_t tls_server(unsigned *port, const char *cert, const char *key,
         /* Only the first handshake with a host is a whole one. */
         assert(version != TLS1_2_VERSION || SSL_session_reused(peer) == i > 0);
         assert(!handle_request(fd));
+        assert(i > 0 || !handle_request(fd));
         (void)SSL_shutdown(peer);
       } else {
         assert(rc != 1);
@@ -2200,8 +2350,12 @@ static void test_tls(const char *ca_file, const char *cert, const char *key,
   OK(net.http_stream(&ctx, "GET", url, NULL, NULL, 0, count_slowly, &received,
                      &resp));
   mpx_sock_set_idle(NULL, NULL);
-  assert(turns >= 3);
+  assert(turns >= 2); /* One for each TLS record it came in. */
   assert(received == clip_len && resp.body_len == clip_len);
+  assert(ctx.kept.open && tls.handshakes <= 1); /* TLS 1.3 counts none. */
+  snprintf(url, sizeof(url), "https://127.0.0.1:%u/identity", port);
+  OK(net.http_request(&ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
+                      &resp));
   uint32_t handle;
   snprintf(url, sizeof(url), "wss://127.0.0.1:%u/ws", port);
   OK(net.ws_connect(&ctx, url, &handle));
@@ -2538,6 +2692,8 @@ int main(int argc, char **argv) {
   test_ts(argv[1]);
   test_pcm();
   test_pending_stop_and_catchup();
+  test_kept_connection();
+  test_one_scrobble();
   test_two_pending_stops();
   test_real_resume();
   test_dropped_transcode();
