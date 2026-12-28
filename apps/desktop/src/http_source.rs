@@ -124,7 +124,8 @@ fn read(
     };
     let head = Head {
         size,
-        ranges: status == 206 || text(header::ACCEPT_RANGES) == Some("bytes"),
+        // A server may leave out that it serves ranges, but not that it does not.
+        ranges: text(header::ACCEPT_RANGES).is_none_or(|v| !v.eq_ignore_ascii_case("none")),
         address: response.get_uri().to_string(),
     };
     if messages.send(Message::Head(head)).is_err() {
@@ -349,8 +350,7 @@ mod imp {
                 let failure = match message {
                     Some(Message::Wake) => continue,
                     Some(Message::Head(head)) => {
-                        // A later range answers for the same file, or for a live stream none.
-                        lock(&self.head).get_or_insert(head);
+                        self.learn(head);
                         continue;
                     }
                     Some(Message::Block(mut block)) => {
@@ -391,6 +391,30 @@ mod imp {
     }
 
     impl HttpSource {
+        /// Demuxers and parsers ask once, on the first bytes, how long the file is and whether it
+        /// can seek. `BaseSrc` answers from its segment, and has looked at `size` for the last time
+        /// before the request was made, so the segment has to learn the length before any byte.
+        fn learn(&self, head: Head) {
+            let size = head.size;
+            // A later range answers for the same file, or for a live stream none.
+            let mut known = lock(&self.head);
+            if known.is_some() {
+                return;
+            }
+            *known = Some(head);
+            drop(known);
+            let mut segment = self.obj().segment();
+            if let Some(size) = size
+                && let Some(bytes) = segment.downcast_mut::<gst::format::Bytes>()
+            {
+                bytes.set_duration(gst::format::Bytes::from_u64(size));
+                // Only fails for a segment in another format than this one came in.
+                let _ = self.obj().new_segment(&segment);
+                let changed = gst::message::DurationChanged::builder().src(&*self.obj());
+                let _ = self.obj().post_message(changed.build());
+            }
+        }
+
         /// Never names the address, which may be signed.
         fn report(&self, failure: &Failure) {
             match failure {
@@ -428,7 +452,12 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        in_window::{InWindowPlayer, LivePlayer},
+        playback::PlaybackBackend,
+    };
     use gstreamer_app::AppSink;
+    use mpx_protocol::MediaKind;
     use std::{
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
@@ -437,9 +466,9 @@ mod tests {
 
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
-    /// Answers every request with `answer`, given the first byte asked for, until the test ends.
+    /// Answers every request with `answer`, given the first byte asked for if any, until the test ends.
     fn serve(
-        answer: impl Fn(&mut TcpStream, u64) -> std::io::Result<()> + Send + Sync + 'static,
+        answer: impl Fn(&mut TcpStream, Option<u64>) -> std::io::Result<()> + Send + Sync + 'static,
     ) -> std::io::Result<String> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = format!("http://{}/clip?secret=token", listener.local_addr()?);
@@ -448,18 +477,14 @@ mod tests {
             for mut socket in listener.incoming().flatten() {
                 let answer = answer.clone();
                 std::thread::spawn(move || -> std::io::Result<()> {
-                    let mut start = 0;
+                    let mut start = None;
                     for line in BufReader::new(socket.try_clone()?).lines() {
                         let line = line?.to_lowercase();
                         if line.is_empty() {
                             break;
                         }
                         if let Some(range) = line.strip_prefix("range: bytes=") {
-                            start = range
-                                .split('-')
-                                .next()
-                                .and_then(|v| v.parse().ok())
-                                .unwrap_or(0);
+                            start = range.split('-').next().and_then(|v| v.parse().ok());
                         }
                     }
                     answer(&mut socket, start)
@@ -472,13 +497,20 @@ mod tests {
     /// A file that is served from any byte, by a server that hangs up after `limit` bytes.
     fn file(data: Vec<u8>, limit: usize) -> std::io::Result<String> {
         serve(move |socket, start| {
-            let rest = data.get(start as usize..).unwrap_or_default();
             let size = data.len();
+            let from = start.unwrap_or(0) as usize;
+            let rest = data.get(from..).unwrap_or_default();
+            let status = match start {
+                Some(_) => format!(
+                    "206 Partial Content\r\nContent-Range: bytes {from}-{}/{size}",
+                    size - 1
+                ),
+                None => "200 OK\r\nAccept-Ranges: bytes".to_owned(),
+            };
             write!(
                 socket,
-                "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{size}\r\n\r\n",
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 rest.len(),
-                size - 1,
             )?;
             socket.write_all(&rest[..rest.len().min(limit)])
         })
@@ -549,6 +581,86 @@ mod tests {
         Ok(())
     }
 
+    /// Demuxers and parsers ask only once, on the first bytes, whether they can seek.
+    #[test]
+    fn every_kind_of_file_seeks() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let audio = ["-f", "lavfi", "-i", "sine=frequency=440"];
+        let video = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24"];
+        let encoded = ["-c:v", "libx264", "-g", "24", "-c:a", "aac"];
+        for (name, inputs, codecs) in [
+            ("film.mkv", [&video[..], &audio], &encoded[..]),
+            // ffmpeg writes the index of an MP4 at the end unless told otherwise.
+            ("film.mp4", [&video, &audio], &encoded),
+            ("film.ts", [&video, &audio], &encoded),
+            ("song.mp3", [&audio, &[]], &["-c:a", "libmp3lame"]),
+            ("song.m4a", [&audio, &[]], &["-c:a", "aac"]),
+        ] {
+            let path = dir.path().join(name);
+            assert!(
+                std::process::Command::new("ffmpeg")
+                    .args(["-loglevel", "error"])
+                    .args(inputs.concat())
+                    .args(codecs)
+                    .args(["-t", "20"])
+                    .arg(&path)
+                    .status()?
+                    .success()
+            );
+            seeks(name, &file(std::fs::read(path)?, usize::MAX)?)
+                .map_err(|error| format!("{name}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn seeks(name: &str, uri: &str) -> TestResult {
+        let kind = if name.starts_with("song") {
+            MediaKind::Music
+        } else {
+            MediaKind::Movie
+        };
+        let mut player = InWindowPlayer::new(rune::NativeSurface::new())?;
+        let sink = gst::ElementFactory::make("fakesink")
+            .property("sync", true)
+            .build()?;
+        let playbin = player.playbin();
+        playbin.set_property("audio-sink", &sink);
+        player.load(uri, kind, 0)?;
+        let wait = |player: &mut InWindowPlayer, done: &dyn Fn(&InWindowPlayer) -> bool| {
+            let start = Instant::now();
+            while !done(player) {
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err(format!("stuck: {:?}", player.telemetry()));
+                }
+                player.tick(0).map_err(|error| error.to_string())?;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Ok(())
+        };
+        // A TS or MP3 file does not say how long it is, so its length is an estimate that comes late.
+        wait(&mut player, &|p| p.ready() && p.telemetry().duration_ms > 0)?;
+        let long = 18_000..23_000;
+        assert!(long.contains(&player.telemetry().duration_ms), "{name}");
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        assert!(playbin.query(&mut query), "{name}");
+        let (seekable, _, _) = query.result();
+        assert!(seekable, "{name}");
+        // GStreamer's TS demuxer loses its place on some later seeks, whatever source it reads.
+        let once = if name.ends_with(".ts") { 1 } else { usize::MAX };
+        for target in [3000, 15_000, 500, 18_000, 9000].into_iter().take(once) {
+            player
+                .seek_ms(target)
+                .map_err(|error| format!("seek to {target}: {error}"))?;
+            wait(&mut player, &|p| p.telemetry().position_ms > target)?;
+            let landed = player.telemetry().position_ms;
+            assert!(
+                landed < target + 1500,
+                "{name}: {target} landed at {landed}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_redirect_is_followed_and_reported() -> TestResult {
         let target = file(bytes(), usize::MAX)?;
@@ -571,7 +683,10 @@ mod tests {
 
     #[test]
     fn a_silent_server_never_holds_up_closing() -> TestResult {
-        for headers in ["", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"] {
+        for headers in [
+            "",
+            "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: 9\r\n\r\n",
+        ] {
             let reader = Reader::open(&serve(move |socket, _| {
                 socket.write_all(headers.as_bytes())?;
                 std::thread::sleep(Duration::from_secs(5));
