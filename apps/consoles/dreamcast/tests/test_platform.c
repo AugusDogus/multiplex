@@ -127,31 +127,25 @@ static void covered(const MpxDrawList *list, int bounds[2]) {
 static void check_wide(void) {
   static MpxDrawList list;
   int b[2];
-  const MpxRect page = {0, 0, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT};
   const MpxColor c = 0x123456ffu;
   memset(&list, 0, sizeof(list));
-  list.layout.viewport = page;
-  list.layout.safe_rect = (MpxRect){32, 24, 576, 432};
+  list.layout = mpx_layout_wide();
+  /* As much is safe on the right as on the left. */
+  assert(list.layout.viewport.w - list.layout.safe_rect.w ==
+         2 * list.layout.safe_rect.x);
   /* A shade over the whole page reaches both edges of the TV. */
-  assert(mpx_draw_gradient_quad(&list, page, c, c, c, c, 0, MPX_CORNER_ALL,
-                                MPX_DRAW_FLAG_FULL_BLEED, 0) == MPX_OK);
+  assert(mpx_draw_gradient_quad(&list, list.layout.viewport, c, c, c, c, 0,
+                                MPX_CORNER_ALL, MPX_DRAW_FLAG_FULL_BLEED,
+                                0) == MPX_OK);
   covered(&list, b);
-  assert(b[0] == -MPX_WIDE_PAD && b[1] == 640 + MPX_WIDE_PAD);
-  /* Only what is meant to bleed does. */
-  const MpxDrawCmd plain = {.rect = page};
-  assert(mpx_wide_rect(&plain, MPX_DC_FB_WIDTH).w == MPX_DC_FB_WIDTH);
-  /* A panel on the page stays where it is, and as wide. */
+  assert(b[0] == 0 && b[1] == MPX_WIDE_W);
+  /* A button goes as far as is safe, beyond where a 4:3 page ends. */
   list.cmd_count = 0;
-  assert(mpx_draw_round_rect(&list, (MpxRect){40, 40, 200, 100}, c, c, 0, 8, 4,
+  assert(mpx_draw_round_rect(&list, (MpxRect){700, 40, 200, 100}, c, c, 0, 8, 4,
                              0) == MPX_OK);
   covered(&list, b);
-  assert(b[0] == 40 && b[1] == 240);
-  /* A face at the page's edge goes on past it, still round. */
-  list.cmd_count = 0;
-  assert(mpx_draw_circle_overhang(&list, (MpxRect){600, 40, 80, 80}, 0, c, 0) ==
-         MPX_OK);
-  covered(&list, b);
-  assert(b[0] == 600 && b[1] == 680);
+  assert(b[0] == 700 &&
+         b[1] == list.layout.safe_rect.x + list.layout.safe_rect.w);
 }
 
 static void check_aspect(void) {

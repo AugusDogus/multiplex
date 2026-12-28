@@ -112,7 +112,7 @@ int main(void) {
       MPX_BTN_LEFT,  MPX_BTN_DOWN,  MPX_BTN_ACCEPT, MPX_BTN_R1,
       MPX_BTN_DOWN,  MPX_BTN_ACCEPT, MPX_BTN_UP,   MPX_BTN_BACK};
   const MpxAppConfig cfg = {"bands", "bands", MPX_TIER_4, 1u << 25,
-                            MPX_PAD_PLAYSTATION};
+                            MPX_PAD_PLAYSTATION, false};
   mpx_fb_renderer_init(&renderer, pool, sizeof(pool));
   mpx_fb_renderer_set_video_hook(&renderer, (MpxFbVideoHook){NULL, pull});
   assert(mpx_app_init(&app, &cfg, 0u) == MPX_OK);

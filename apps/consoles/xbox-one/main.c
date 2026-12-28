@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
   const char *plat = (model == MPX_XBOX_ONE_X) ? "xbox-one-x" : "xbox-one";
   const char *dev =
       (model == MPX_XBOX_ONE_X) ? "xbox-one-x-dx12-hdr10" : "xbox-one-dx12";
-  MpxAppConfig cfg = {plat, dev, g_x1.tier, g_x1.app_mem_budget_bytes, MPX_PAD_XBOX};
+  MpxAppConfig cfg = {plat, dev, g_x1.tier, g_x1.app_mem_budget_bytes, MPX_PAD_XBOX, false};
 
   MpxConsoleAppState *s = &mpx_console_state;
 #ifdef MPX_ENABLE_CODECS

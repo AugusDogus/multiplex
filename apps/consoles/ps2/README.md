@@ -29,7 +29,7 @@ To update, replace the file. To sign out, use the menu in the app. The sign-in i
 It has been tried in the PCSX2 emulator, never on a real PS2, so please report what you see.
 
 - Cross confirms, Circle goes back, Square plays and pauses, Start opens the options, and L1 and R1 skip.
-- On a 16:9 TV, set Screen Size to 16:9 in the console's System Configuration. Otherwise everything is drawn for 4:3 and looks too wide.
+- On a 16:9 TV, set Screen Size to 16:9 in the console's System Configuration. Pages then fill the wide screen. Otherwise everything is drawn for 4:3 and looks too wide.
 - Films are small: at most 256 by 192, since the processor decodes them. That is an estimate of what it can keep up with.
 - If it says that it is offline, check the cable and the console's clock. A wrong date makes secure connections fail.
 

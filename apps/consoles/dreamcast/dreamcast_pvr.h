@@ -11,7 +11,6 @@
  * them as one presorted translucent list.
  */
 
-#include "../shared/mpx_wide.h"
 #include "mpx_core.h"
 #include "mpx_font_atlas.h"
 
@@ -22,7 +21,7 @@ extern "C" {
 enum {
   MPX_DC_FB_WIDTH = 640,
   MPX_DC_FB_HEIGHT = 480,
-  MPX_DC_MAX_QUADS = 6144,
+  MPX_DC_MAX_QUADS = 7168, /* Six round faces on a wide page take 6,145. */
   MPX_DC_MAX_RADIUS = 60, /* A face in the cast row, with its outline. */
   /* 8-bit alpha sheet: glyphs, the shadow falloff and one opaque texel. */
   MPX_DC_SHEET_W = 512,
@@ -80,7 +79,7 @@ typedef struct MpxDcQuadList {
   uint32_t quads_dropped;
   uint32_t video_planes;
   uint16_t video_aspect_w, video_aspect_h; /* of the picture in TEX_VIDEO */
-  bool wide; /* A 16:9 TV: quads go from -MPX_WIDE_PAD to 640 + MPX_WIDE_PAD. */
+  bool wide; /* A 16:9 TV: quads go from 0 to MPX_WIDE_W. */
   size_t quad_count;
   MpxDcQuad quads[MPX_DC_MAX_QUADS];
 } MpxDcQuadList;

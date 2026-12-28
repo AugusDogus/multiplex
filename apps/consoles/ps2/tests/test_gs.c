@@ -403,7 +403,7 @@ static size_t compare(const MpxFbRenderer *art, const MpxDrawList *of,
 
 static void open_scene(size_t at) {
   const MpxAppConfig cfg = {"ps2", "ps2", MPX_TIER_4, 1u << 25,
-                            MPX_PAD_PLAYSTATION_START};
+                            MPX_PAD_PLAYSTATION_START, quads.wide};
   assert(mpx_app_init(&app, &cfg, 1000u) == MPX_OK &&
          mpx_app_seed_demo(&app) == MPX_OK);
   scenes[at].open(&app);
@@ -599,14 +599,13 @@ static void check_wide(void) {
   open_scene(0u);
   list.cmd_count = 0u;
   list.clip_depth = 0u;
-  assert(mpx_draw_gradient_quad(&list, (MpxRect){0, 0, W, H}, back, back, back,
+  assert(mpx_draw_gradient_quad(&list, list.layout.viewport, back, back, back,
                                 back, 0u, MPX_CORNER_ALL,
                                 MPX_DRAW_FLAG_FULL_BLEED, 0u) == MPX_OK);
-  assert(mpx_draw_fill_rect(&list, (MpxRect){107, 100, 427, 100}, box, box, 0u,
+  assert(mpx_draw_fill_rect(&list, (MpxRect){214, 100, 427, 100}, box, box, 0u,
                             1u) == MPX_OK);
   draw(&list, 0u);
-  /* 107 columns beside the page and 107 on it are 160 of the frame's, and the
-   * box's 427 are 320. */
+  /* 214 of the page's 854 columns are 160 of the frame's, and 427 are 320. */
   assert(shown_at(0, 150) == 0x302010u && shown_at(W - 1, 150) == 0x302010u);
   assert(shown_at(159, 150) == 0x302010u && shown_at(161, 150) == 0x4080C0u);
   assert(shown_at(479, 150) == 0x4080C0u && shown_at(481, 150) == 0x302010u);

@@ -147,7 +147,7 @@ static void now_line(MpxUi *ui, MpxRect cell, int16_t x, int16_t gap,
   if (x + w + air > name.x && x < name.x + name.w + air) {
     line.h = (int16_t)((name.y - line.y) & ~1);
     mpx_ui_fill(ui, line, MPX_COLOR_LIVE_RGBA8, 0);
-    line.y = (int16_t)((name.y + name.h + 1) & ~1);
+    line.y = (int16_t)((name.y + name.h + 3) & ~1);
     line.h = (int16_t)(cell.y + cell.h - line.y);
   }
   mpx_ui_fill(ui, line, MPX_COLOR_LIVE_RGBA8, 0);

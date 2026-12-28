@@ -32,6 +32,7 @@ static MpxCjkForm language_of(const MpxApp *app) {
 MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
   MpxUi ui = {.app = app, .list = list};
   ui.status = mpx_drawlist_reset(list, app->tier);
+  list->layout = mpx_app_layout(app);
   list->cjk_form = language_of(app);
   const MpxLayoutMetrics *m = &list->layout;
   ui.vp = m->viewport;
@@ -100,9 +101,10 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
     /* Text does not shrink with the picture on a CRT, so what holds it grows. */
     ui.action = even(ui.font.body + 14);
     ui.menu_row = even(ui.font.body + 12);
-    ui.menu_w = even(ui.vp.w * 2 / 5);
-    ui.panel_w = even(ui.vp.w * 5 / 8);
-    ui.copy_w = even(ui.vp.w * 11 / 16);
+    const int32_t page = ui.vp.h * 4 / 3; /* The same words on a wide TV. */
+    ui.menu_w = even(page * 2 / 5);
+    ui.panel_w = even(page * 5 / 8);
+    ui.copy_w = even(page * 11 / 16);
   }
   ui.row = -1;
   app->touch.count = 0u;

@@ -67,6 +67,7 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
                 cfg != NULL && cfg->platform_name != NULL ? cfg->platform_name
                                                           : "host-sim");
   app->tier = cfg != NULL ? cfg->tier : MPX_TIER_4;
+  app->wide = cfg != NULL && cfg->wide && app->tier == MPX_TIER_4;
   app->pad = cfg != NULL ? cfg->pad : MPX_PAD_XBOX;
   const bool hd = app->tier <= MPX_TIER_2;
   mpx_app_set_qualities(app,
@@ -102,6 +103,10 @@ void mpx_app_say(MpxApp *app, const char *message) {
   enum { MESSAGE_MS = 6000 };
   mpx_copy_text(app->message, sizeof(app->message), message);
   app->message_ms = app->now_ms + MESSAGE_MS;
+}
+
+MpxLayoutMetrics mpx_app_layout(const MpxApp *app) {
+  return app->wide ? mpx_layout_wide() : mpx_layout_for_tier(app->tier);
 }
 
 size_t mpx_app_art_slots(MpxTier tier) {

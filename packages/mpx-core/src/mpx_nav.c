@@ -93,13 +93,14 @@ int mpx_nav_grid_columns(const MpxApp *app) {
     return app->tier != MPX_TIER_4 && app->grid.list.assume == MPX_ITEM_CATEGORY
                ? 4
                : 3;
-  return app->tier == MPX_TIER_4 ? (int)MPX_FRAME_GRID_COLUMNS_SD
+  return app->wide                 ? (int)MPX_FRAME_GRID_COLUMNS_SD + 1
+         : app->tier == MPX_TIER_4 ? (int)MPX_FRAME_GRID_COLUMNS_SD
                                  : (int)MPX_FRAME_GRID_COLUMNS;
 }
 
 static int32_t shelf_step(const MpxApp *app, const MpxList *list,
                           int32_t *room) {
-  MpxLayoutMetrics m = mpx_layout_for_tier(app->tier);
+  MpxLayoutMetrics m = mpx_app_layout(app);
   int32_t w = m.poster_w;
   if (list->shape == MPX_SHAPE_STILL)
     w = (int32_t)MPX_FRAME_STILL_WIDTH_PX * m.viewport.h /

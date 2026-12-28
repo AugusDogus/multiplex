@@ -2780,7 +2780,7 @@ static void run_fb_render_tests(void) {
          "fb upload accepts valid RGBA");
 
   MpxAppConfig cfg = {"fb-test", "fb-test-dev", MPX_TIER_4,
-                      UINT64_C(32) * 1024u * 1024u, MPX_PAD_XBOX};
+                      UINT64_C(32) * 1024u * 1024u, MPX_PAD_XBOX, false};
   EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "fb app init");
   EXPECT(mpx_app_seed_demo(&app) == MPX_OK, "fb app seed demo");
   const MpxInputState down = {.buttons_pressed = MPX_BTN_DOWN};

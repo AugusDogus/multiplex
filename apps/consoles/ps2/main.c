@@ -58,7 +58,8 @@ int main(void) {
 #endif
   printf("MPX_NET ready=%d\n", (int)g_ps2.network_ready);
   MpxAppConfig cfg = {"ps2", "ps2-ee-gs", MPX_TIER_4,
-                      MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START};
+                      MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START,
+                      g_ps2.quads.wide};
 #ifdef _EE
   mpx_console_state.hooks.now_us = mpx_ps2_now_us;
 #endif

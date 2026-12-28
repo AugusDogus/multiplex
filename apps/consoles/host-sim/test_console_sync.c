@@ -1646,7 +1646,7 @@ int main(int argc, char **argv) {
   g_a.net_ctx = &g_ps4.net_ctx;
   g_a.player = &g_ps4.media_ctx;
   g_a.cfg = (MpxAppConfig){"ps4", "ps4-orbis-piglet", MPX_TIER_2,
-                           MPX_PS4_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
+                           MPX_PS4_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION, false};
   CHECK(mpx_ps4_hal_init(&g_ps4, &g_a.hal) == MPX_OK, "PS4 HAL init");
   g_b.name = "switch";
   g_b.s = &g_state_b;
@@ -1655,7 +1655,7 @@ int main(int argc, char **argv) {
   CHECK(mpx_switch_hal_init(&g_switch, &g_b.hal) == MPX_OK,
         "Switch HAL init");
   g_b.cfg = (MpxAppConfig){"switch", "switch-libnx", MPX_TIER_3,
-                           MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH};
+                           MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH, false};
 
   sign_in_all();
   groups[group].run();

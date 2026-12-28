@@ -41,6 +41,7 @@ typedef struct MpxGxContext {
   MpxGxConsoleModel model;
   bool initialized;
   bool progressive_480p;
+  bool wide; /* The Wii is set to a 16:9 TV. */
   uint16_t fb_width;
   uint16_t fb_height;
   uint32_t submitted_quads;

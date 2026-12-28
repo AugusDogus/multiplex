@@ -125,7 +125,7 @@ int main(void) {
                    .ws_send = send_frame,
                    .ws_poll = poll_frame,
                    .ws_close = close_room};
-  const MpxAppConfig cfg = {"gamecube", "gx", MPX_TIER_4, 0u, MPX_PAD_GAMECUBE};
+  const MpxAppConfig cfg = {"gamecube", "gx", MPX_TIER_4, 0u, MPX_PAD_GAMECUBE, false};
   assert(mpx_app_init(&g->app, &cfg, 0) == MPX_OK &&
          mpx_app_set_screen(&g->app, MPX_SCREEN_HOME) == MPX_OK);
   assert(mpx_plex_init(&g->plex, net, (MpxStorageHal){0}, "https://plex.tv",

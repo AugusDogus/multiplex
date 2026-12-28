@@ -3021,7 +3021,7 @@ static void test_live_pms_quirks(void) {
   strcpy(c.token, "tok-live");
   MpxApp app;
   MpxAppConfig cfg = {"test", "mpx-live-test", MPX_TIER_2, 1024u * 1024u,
-                      MPX_PAD_XBOX};
+                      MPX_PAD_XBOX, false};
   OK(mpx_app_init(&app, &cfg, 0));
   OK(mpx_plex_load_libraries(&c, &app));
   OK(mpx_plex_load_channels(&c, &app.guide));
