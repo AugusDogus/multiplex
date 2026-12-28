@@ -459,7 +459,7 @@ pub fn serve_all(
                 assert_eq!(query["ratingKey"], "101");
                 if let Some((_, tx)) = &clip {
                     assert_eq!(query["state"], "stopped");
-                    assert_eq!(query["duration"], "6000");
+                    assert_eq!(query["duration"], "60000");
                     tx.send(query["time"].to_string())?;
                 } else if let Some(tx) = &reports {
                     tx.send(target.to_owned())?;
