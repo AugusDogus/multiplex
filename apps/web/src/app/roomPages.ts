@@ -107,3 +107,5 @@ export function roomPages(
     },
   };
 }
+
+export type RoomPages = ReturnType<typeof roomPages>;

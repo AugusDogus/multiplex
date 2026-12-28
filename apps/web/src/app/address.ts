@@ -1,0 +1,135 @@
+/** Drawing what the address bar names: at the start, on Back and Forward, and when it is gone. */
+import { Result } from "effect";
+import { useEffect, useRef } from "react";
+import { MediaKind } from "../client/library";
+import { Problem } from "../client/problem";
+import { currentRoute, write } from "./addressBar";
+import type { Ready } from "./catalogCache";
+import type { ItemPages } from "./items";
+import { LibraryTabs } from "./LibraryView";
+import { deadLink, onHome, unknownPage } from "./linkProblems";
+import type { Navigation } from "./navigation";
+import { idle, type Page, type View, viewOf } from "./page";
+import type { RoomPages } from "./roomPages";
+import { isRoom } from "./roomSeats";
+import { Route } from "./router";
+import { runResult } from "./run";
+import type { ServerPages } from "./serverPages";
+import type { Notices } from "./useNotice";
+import { pageDrawn } from "./viewTransition";
+import { prepare } from "./Watch";
+
+export function useAddress(
+  ready: Ready,
+  freshness: "Cached" | "Live",
+  page: Page,
+  to: {
+    readonly nav: Navigation;
+    readonly items: ItemPages;
+    readonly rooms: RoomPages;
+    readonly servers: ServerPages;
+  },
+  notices: Notices,
+) {
+  const { client, catalog } = ready;
+  const { server } = catalog;
+  const { nav, items, rooms } = to;
+  /** Whether the address the app opened on has been drawn. */
+  const isDrawn = useRef(false);
+
+  /**
+   * Draw what an address names. Back/Forward pass `none` (the browser already moved); the boot
+   * pass uses `replace` so the address ends up canonical. Anything that cannot be opened falls
+   * back to the view with a notice, never to a broken page.
+   */
+  function draw(route: Route | undefined, mode: "replace" | "none") {
+    const turn = page.begin();
+    if (route === undefined) return nav.stay(unknownPage, viewOf(route));
+    const isOver = route.kind === "Item" || route.kind === "Watch" || route.kind === "Room";
+    // Pages draw over the current view; Home or a library replaces it.
+    const view = isOver ? page.view : viewOf(route);
+    const linked = Route.server(route);
+    if (linked !== undefined && linked !== server.machineIdentifier) {
+      // The other servers are not known yet. The address is read again once they are.
+      if (freshness === "Cached") isDrawn.current = false;
+      else void to.servers.followLink(route, linked, turn, () => latest.current(route, mode));
+      return;
+    }
+    if (mode === "replace") write(Route.on(route, server.machineIdentifier), "replace");
+    switch (route.kind) {
+      case "Item":
+      case "Watch":
+        return void drawItem(route, view, turn);
+      case "Room":
+        if (isRoom(page.latestStage(), route.roomId)) return;
+        return void rooms.open(route.roomId, "replace", turn).then((opened) => {
+          if (!opened && !turn.isOver()) nav.restoreAddress();
+        });
+      default:
+        return nav.settle(view, idle);
+    }
+  }
+
+  async function drawItem(
+    route: Extract<Route, { readonly kind: "Item" | "Watch" }>,
+    view: View,
+    turn: ReturnType<Page["begin"]>,
+  ) {
+    const item = await items.resolve(route.ratingKey);
+    if (turn.isOver()) return;
+    if (Result.isFailure(item)) return nav.stay(deadLink(item.failure, server.name, onHome), view);
+    if (route.kind === "Item") return nav.settle(view, { kind: "Details", item: item.success });
+    page.setStatus(`Starting ${item.success.title}`);
+    const planned = await runResult(prepare(client, server, item.success));
+    if (turn.isOver()) return;
+    if (Result.isFailure(planned))
+      return nav.stay(
+        Problem.of(planned.failure, { before: `${item.success.title} could not start.` }),
+        view,
+      );
+    nav.settle(view, { kind: "Playing", planned: planned.success });
+  }
+
+  /** `draw` as of the latest render, for what happens after it. */
+  const latest = useRef(draw);
+  latest.current = draw;
+
+  useEffect(() => {
+    // A page still being drawn would otherwise land on top of the one Back returned to.
+    const listener = () => void pageDrawn.then(() => latest.current(currentRoute(), "none"));
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []);
+
+  // Restore the address once per sign-in, on the first frame the app can draw it. A room waits
+  // for the live server list, since it may play from a server the snapshot does not know.
+  useEffect(() => {
+    if (isDrawn.current) return;
+    const route = currentRoute();
+    if (route?.kind === "Room" && freshness === "Cached") return;
+    isDrawn.current = true;
+    latest.current(route, "replace");
+  }, [ready, freshness]);
+
+  // A library the live catalog does not have (removed, or another server's) falls back to the
+  // Library's first tab, so the address never names a tab that is not shown.
+  const gone = freshness === "Live" ? missingLibrary(ready, page.view) : undefined;
+  useEffect(() => {
+    if (gone === undefined) return;
+    notices.say("Address", Problem.say(gone));
+    const first: View = { kind: "Library", media: null };
+    page.setView(first);
+    if (page.latestStage().kind === "None") write(first, "replace");
+  }, [gone, page.view]);
+}
+
+/** Why the library that `view` names cannot be shown, if it cannot. */
+function missingLibrary({ catalog }: Ready, view: View) {
+  if (view.kind === "Library" && view.media !== null)
+    return LibraryTabs.available(catalog).includes(view.media)
+      ? undefined
+      : `This server has no ${MediaKind.label(view.media)} library, so you are on its first one.`;
+  if (view.kind === "Section" && !LibraryTabs.has(catalog, view.sectionKey))
+    return "This server does not have that library, or it is empty, so you are on its first one.";
+  return undefined;
+}
