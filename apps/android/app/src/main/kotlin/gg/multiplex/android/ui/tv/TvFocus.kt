@@ -182,15 +182,19 @@ internal class TvFocus {
         while (true) {
             val target = memory.target()
             if (target == null || landed == target) return
-            if (!grant(target)) {
+            if (grant(target)) {
+                // Granted is not landed yet while the page is still settling. Without a frame in between
+                // nothing on this thread could ever change that.
+                withFrameNanos {}
+            } else {
                 columnReveals.toList().forEach { it(target.row) }
                 withFrameNanos {}
                 rowReveals[target.row]?.invoke(target.item)
                 withFrameNanos {}
                 if (grant(target)) return
-                // Content that is still being laid out arrives within a few frames; anything slower need not spin.
-                if (++tries > QUICK_TRIES) delay(SLOW_RETRY_MS)
             }
+            // Content that is still being laid out arrives within a few frames; anything slower need not spin.
+            if (++tries > QUICK_TRIES) delay(SLOW_RETRY_MS)
         }
     }
 
