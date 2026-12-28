@@ -115,6 +115,36 @@ uint32_t key_button(winrt::Windows::System::VirtualKey key) {
 
 int16_t axis(double v) { return static_cast<int16_t>(v * 32767.0); }
 
+/* A PC opens the app in a window; a console has only the whole screen. The first
+ * request goes out before the window shows, for it to open full. Windows refuses
+ * while another window is in front, so this asks again until the app has filled
+ * the screen once. From then on it is up to whoever sits at the PC. */
+void fill_screen() {
+  static bool settled;
+  static unsigned again;
+  static int64_t next;
+  if (settled) {
+    return;
+  }
+  const auto window = ui::CoreWindow::GetForCurrentThread();
+  const int64_t now = ticks_now();
+  if (!window.Visible() || now < next) {
+    return;
+  }
+  const auto view = view::ApplicationView::GetForCurrentView();
+  settled = view.IsFullScreenMode() ||
+            device_id() != GAMING_DEVICE_DEVICE_ID_NONE;
+  if (settled) {
+    std::printf("MPX_X1 full_screen=1 asked_again=%u\n", again);
+    return;
+  }
+  ++again;
+  next = now + ticks_per_second() / 2;
+  if (view.TryEnterFullScreenMode()) {
+    std::printf("MPX_X1 full_screen granted=1\n");
+  }
+}
+
 struct App : winrt::implements<App, core::IFrameworkViewSource,
                                core::IFrameworkView> {
   core::IFrameworkView CreateView() { return *this; }
@@ -149,8 +179,9 @@ struct App : winrt::implements<App, core::IFrameworkViewSource,
   void Run() {
     std::printf("MPX_X1 run\n");
     ui::CoreWindow::GetForCurrentThread().Activate();
-    /* On a PC. A console has no other mode. */
-    (void)view::ApplicationView::GetForCurrentView().TryEnterFullScreenMode();
+    std::printf(
+        "MPX_X1 full_screen granted=%d\n",
+        view::ApplicationView::GetForCurrentView().TryEnterFullScreenMode());
     char name[] = "multiplex";
     char *argv[] = {name, nullptr};
     std::printf("MPX_X1 exit=%d\n", mpx_x1_main(1, argv));
@@ -284,6 +315,7 @@ void x1_uwp_keep_bright(bool on) {
 bool x1_uwp_pump(void) {
   ui::CoreWindow::GetForCurrentThread().Dispatcher().ProcessEvents(
       ui::CoreProcessEventsOption::ProcessAllIfPresent);
+  fill_screen();
   return !g_closed;
 }
 
