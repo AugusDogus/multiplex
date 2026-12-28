@@ -1,0 +1,248 @@
+#ifndef MPX_RUNNER_ROOM_H
+#define MPX_RUNNER_ROOM_H
+
+/* Watch Together: joining, leaving, and following the room. Part of
+ * ../console_app.h. */
+
+#include "media.h"
+
+/* Applies a remote SyncPlay State to the app and, in the player, to the media.
+ * Drift is measured against the player position. The change is never echoed
+ * back: only the viewer's own claims are sent. */
+static inline MpxStatus mpx_console_apply_remote(MpxConsoleAppState *s,
+                                                 MpxMediaHal *media,
+                                                 MpxSyncEvent *evt) {
+  MpxMediaPlayer *player = s->player;
+  uint64_t local_ms = 0u;
+  bool active = s->playing_key[0] != '\0' && player->state != MPX_PLAYER_IDLE;
+  if (active && media->get_position_ms(media->ctx, &local_ms) == MPX_OK) {
+    evt->has_local_position = true;
+    evt->local_position_ms = local_ms;
+  }
+  MpxSyncOutcome out = mpx_app_apply_remote_sync(&s->app, evt);
+  if (!out.accepted || !active || s->app.screen != MPX_SCREEN_PLAYER) {
+    return MPX_OK;
+  }
+  MpxStatus st = MPX_OK;
+  if (out.action == MPX_SYNC_ACTION_HARD_SEEK) {
+    s->sync_hard_seeks++;
+    mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
+    s->app.player_waiting = true;
+    st = media->seek_ms(media->ctx, out.position_ms);
+    mpx_console_end_picture(s);
+    s->stall_end_ms = 0u;
+    if (st == MPX_OK) {
+      st = mpx_console_decoder_status(s);
+    }
+  } else if (out.action == MPX_SYNC_ACTION_SOFT_NUDGE) {
+    s->sync_soft_nudges++;
+  }
+  if (st == MPX_OK) {
+    /* Within tolerance, and after a seek, any earlier nudge ends. */
+    st = media->set_rate_milli(media->ctx,
+                               out.action == MPX_SYNC_ACTION_SOFT_NUDGE
+                                   ? out.rate_milli
+                                   : 1000);
+  }
+  if (st == MPX_OK && out.paused && player->state == MPX_PLAYER_PLAYING) {
+    st = media->pause(media->ctx);
+  } else if (st == MPX_OK && !out.paused &&
+             player->state == MPX_PLAYER_PAUSED) {
+    st = media->play(media->ctx);
+  }
+  if (st == MPX_OK) {
+    st = media->get_position_ms(media->ctx, &s->app.player_pos_ms);
+  }
+  printf("MPX_SYNC remote cmd=%" PRIu64 " action=%s drift=%" PRId64
+         " paused=%d rate=%d media=%d\n",
+         out.command_id, mpx_sync_action_name(out.action), out.drift_ms,
+         (int)out.paused, (int)out.rate_milli, (int)st);
+  return st;
+}
+
+/* Joins the room the loader found over SyncPlay: Hello, Set.file and List. A
+ * room other than room_sync_code starts arbitration from commandId 0. Each
+ * join resolves from the configured SyncPlay origin, so an earlier room's
+ * advertised origin never leaks into the next. The advertised origin receives
+ * the account token, so an untrusted one fails the join. */
+static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
+  const MpxPlexRoom *room = &s->app.room;
+  char syncplay[sizeof(s->plex.syncplay_base_url)];
+  MpxStatus st = mpx_plex_set_endpoints(&s->plex, s->plex.auth_base_url,
+                                        s->plex.server_base_url,
+                                        s->syncplay_url);
+  if (st == MPX_OK) {
+    st = mpx_plex_resolve_syncplay_url(&s->plex, room->syncplay_url, syncplay,
+                                       sizeof(syncplay));
+    printf("MPX_SYNC advertised_syncplay=%s resolve=%d\n",
+           room->syncplay_url[0] != '\0' ? room->syncplay_url : "-", (int)st);
+  }
+  if (st == MPX_OK) {
+    st = mpx_plex_set_endpoints(&s->plex, s->plex.auth_base_url,
+                                s->plex.server_base_url, syncplay);
+  }
+  if (st == MPX_OK && strcmp(s->app.room_code, s->room_sync_code) != 0) {
+    MpxDriftConfig drift = s->app.sync.drift;
+    st = mpx_sync_init(&s->app.sync, s->plex.client_id, 0u, true,
+                       s->app.player_pos_ms, s->now_ms, drift);
+    s->ws_sent_command = 0u;
+    s->ws_seek_command = 0u;
+    snprintf(s->room_sync_code, sizeof(s->room_sync_code), "%s",
+             s->app.room_code);
+  }
+  s->ws_ready_announced = false;
+  return st == MPX_OK ? mpx_plex_ws_connect_for_media(
+                            &s->plex, s->app.room_code, room->source_uri)
+                      : st;
+}
+
+/* Claims the dropped link never had acknowledged are undone, so stale ones
+ * are not replayed over what the room did meanwhile. */
+static inline void mpx_console_rollback_disconnect(MpxConsoleAppState *s) {
+  mpx_sync_rollback_unacked(&s->app.sync);
+  if (s->app.screen == MPX_SCREEN_PLAYER) {
+    s->app.player_paused = s->app.sync.paused;
+  }
+  s->ws_sent_command = s->app.sync.command_id;
+  s->ws_seek_command = 0u;
+  s->ws_ready_announced = false;
+  s->app.room_linked = false;
+}
+
+static inline void mpx_console_close_room(MpxConsoleAppState *s) {
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
+  if (s->plex.ws_connected) {
+    printf("MPX_SYNC close=%d\n", (int)mpx_plex_ws_close(&s->plex));
+  }
+  if (s->room_sync_code[0] != '\0' && s->plex.token[0] != '\0') {
+    MpxStatus st =
+        mpx_plex_leave_room(&s->plex, s->together_url, s->room_sync_code);
+    printf("MPX_SYNC leave=%d room=%s\n", (int)st, s->room_sync_code);
+  }
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+  s->room_sync_code[0] = '\0';
+  s->ws_ready_announced = false;
+  s->next_ws_retry_ms = 0u;
+  s->app.room_code[0] = '\0';
+  s->app.room_linked = false;
+  if (!s->app.is_demo_mode) {
+    s->app.seat_count = 0u;
+    s->app.local_seat_index = 0u;
+  }
+}
+
+static inline void mpx_console_update_room(MpxConsoleAppState *s,
+                                           MpxMediaHal *media) {
+  MpxApp *app = &s->app;
+  if (!app->in_room) {
+    if (s->plex.ws_connected || s->room_sync_code[0] != '\0') {
+      mpx_console_close_room(s);
+    }
+    return;
+  }
+  if (!s->plex.ws_connected) {
+    app->room_linked = false;
+    if (app->request.kind != MPX_REQUEST_NONE) {
+      return;
+    }
+    if (app->room_code[0] == '\0') {
+      /* The last join failed, so the room may be gone: find it again. */
+      if (s->now_ms >= s->next_ws_retry_ms) {
+        s->next_ws_retry_ms = s->now_ms + MPX_CONSOLE_WS_RETRY_MS;
+        mpx_app_rejoin_room(app);
+      }
+      return;
+    }
+    mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
+    MpxStatus st = mpx_console_join_room(s);
+    mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+    printf("MPX_SYNC connect=%d room=%s\n", (int)st, app->room_code);
+    if (st != MPX_OK) {
+      s->next_ws_retry_ms = s->now_ms + MPX_CONSOLE_WS_RETRY_MS;
+      app->room_code[0] = '\0';
+      if (st == MPX_ERR_UNAUTHORIZED) {
+        mpx_console_media_failed(s, media, st);
+      }
+      return;
+    }
+    s->next_ws_retry_ms = 0u;
+  }
+  app->room_linked = true;
+  const MpxMediaPlayer *player = s->player;
+  bool ready = s->playing_key[0] != '\0' &&
+               (player->state == MPX_PLAYER_PLAYING ||
+                player->state == MPX_PLAYER_PAUSED ||
+                (player->state == MPX_PLAYER_OPEN &&
+                 (mpx_hls_ring_buffer_health_ms(&player->hls) >= 4000u ||
+                  player->hls.endlist)));
+  if (app->local_seat_index < app->seat_count) {
+    app->seats[app->local_seat_index].ready = ready;
+  }
+  if (!s->ws_ready_announced || ready != s->ws_last_ready_sent) {
+    MpxStatus st = mpx_plex_ws_send_ready(&s->plex, ready);
+    printf("MPX_SYNC ready=%d st=%d\n", (int)ready, (int)st);
+    if (st != MPX_OK) {
+      if (!s->plex.ws_connected) {
+        mpx_console_rollback_disconnect(s);
+      }
+      return;
+    }
+    s->ws_last_ready_sent = ready;
+    s->ws_ready_announced = true;
+  }
+  if (app->player_seek) {
+    s->ws_seek_command = app->sync.command_id;
+  }
+  /* Only local claims are sent, with the claim's commandId, so the room
+   * accepts them and the echo is recognized as our own. */
+  if (app->sync.authority == MPX_AUTH_CLAIMED && !s->late_seek &&
+      app->sync.command_id != s->ws_sent_command) {
+    bool do_seek = app->sync.command_id == s->ws_seek_command;
+    app->sync.position_ms = app->player_pos_ms;
+    app->sync.last_update_ms = s->now_ms;
+    MpxStatus st = mpx_plex_ws_send_state_ex(
+        &s->plex, app->sync.command_id, app->player_pos_ms, app->sync.paused,
+        do_seek, s->now_ms);
+    printf("MPX_SYNC send cmd=%" PRIu64 " pos=%" PRIu64
+           " paused=%d seek=%d st=%d\n",
+           app->sync.command_id, app->player_pos_ms, (int)app->sync.paused,
+           (int)do_seek, (int)st);
+    if (st != MPX_OK) {
+      if (!s->plex.ws_connected) {
+        mpx_console_rollback_disconnect(s);
+      }
+      return;
+    }
+    s->ws_sent_command = app->sync.command_id;
+    s->ws_states_sent++;
+  }
+  /* Drain a bounded number of frames per video frame. */
+  for (int i = 0; i < 4 && s->plex.ws_connected; ++i) {
+    MpxSyncEvent evt;
+    uint64_t at = 0u;
+    bool measured = app->screen == MPX_SCREEN_PLAYER &&
+                    player->state == MPX_PLAYER_PLAYING &&
+                    media->get_position_ms(media->ctx, &at) == MPX_OK;
+    mpx_plex_ws_set_local_position(&s->plex, measured, at);
+    MpxStatus st = mpx_plex_ws_poll_room(&s->plex, app, s->now_ms, &evt);
+    if (st == MPX_OK) {
+      st = mpx_console_apply_remote(s, media, &evt);
+      if (st != MPX_OK) {
+        mpx_console_media_failed(s, media, st);
+        return;
+      }
+      continue;
+    }
+    if (st != MPX_ERR_INCOMPLETE) {
+      printf("MPX_SYNC poll=%d\n", (int)st);
+      if (s->plex.ws_connected) {
+        (void)mpx_plex_ws_close(&s->plex);
+      }
+      mpx_console_rollback_disconnect(s);
+      app->room_code[0] = '\0';
+    }
+    break;
+  }
+}
+
+#endif

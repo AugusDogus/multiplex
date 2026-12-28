@@ -17,10 +17,10 @@ How far each console is stands in one place, the [status table](../../README.md#
 
 - **The core**, `packages/mpx-core`, is C11 and never allocates memory. It holds the interface, the Plex requests, the player and the sync rules.
 - **A HAL per console** (its hardware layer, `<console>_hal.c`) shows the picture, plays the sound, reads the controller and keeps the sign-in. There are ten: GameCube and Wii share `gx-common/gx_hal.c`, and one package serves Xbox One and One X. A HAL does not allocate either, but the decoders and TLS that a console links do.
-- **The runner**, `console_app.h`, ties the two together. Every console uses it.
+- **The runner**, `console_app.h` and the headers in `runner/`, ties the two together. Every console uses it.
 - **The tokens** for colors, sizes and motion are compiled to `packages/tokens/generated/mpx_tokens.h`.
 - **Drawing.** Every page is a list of simple shapes, `MpxDrawList`. Dreamcast, GameCube, Wii, PS2 and the original Xbox draw it with their graphics chip. PS3, Xbox 360, Switch, PS4, PS5 and Xbox One draw it on the CPU (see [Drawing speed](#drawing-speed)).
-- **Decoding.** Every console but the Xbox 360 decodes H.264, MPEG-2 and AAC on the CPU with a small FFmpeg 7.1.1. No console uses its video chip (IPU, NVDEC, `libSceVideodec`, Direct3D 11 video) yet. The Xbox 360 has no decoder.
+- **Decoding.** Every console but the Xbox 360 decodes H.264, MPEG-2 and AAC on the CPU with a small FFmpeg 7.1.1, through `shared/mpx_media_decoder.c`. No console uses its video chip (IPU, NVDEC, `libSceVideodec`, Direct3D 11 video) yet. The Xbox 360 has no decoder.
 - A call that a console cannot serve returns `MPX_ERR_UNSUPPORTED`. In a target build every HAL reads its controller. The builds for the host tests return `MPX_ERR_UNSUPPORTED` there.
 
 Where a HAL makes random numbers with splitmix64 from a counter, they only feed WebSocket nonces and frame masks. TLS has its own source of randomness, which each console's page names.
@@ -161,6 +161,19 @@ How long decoding takes is estimated the same way for the [Switch](switch/README
 ## The shared runner (`console_app.h`)
 
 `mpx_console_app_run(hal, player, net_ctx, cfg, server_url_opt)` is a header-only, zero-malloc loop used by every console. GameCube and Wii drive `mpx_console_app_start`/`_frame` from `gx_app.c`, Dreamcast from its own `main.c`, with `MpxConsoleHooks` for their decoders. Tests drive several clients the same way.
+
+It is one program in several headers, each building on the ones above it:
+
+| Header             | Holds                                                                |
+| ------------------ | -------------------------------------------------------------------- |
+| `runner/state.h`   | Its state, limits, endpoints and clock                               |
+| `runner/tls.h`     | Which certificates HTTPS trusts                                      |
+| `runner/connect.h` | Signing in, finding the server, the offline demo                     |
+| `runner/media.h`   | Opening, stopping and seeking, segments ahead, reports to the server |
+| `runner/room.h`    | Watch Together                                                       |
+| `runner/idle.h`    | Drawing, and what goes on while a request waits                      |
+| `runner/browse.h`  | The loader's requests, and a server that does not answer             |
+| `console_app.h`    | Starting, each frame, what is stored, and the loop                   |
 
 1. `mpx_app_init`. With `MPX_ENABLE_TLS`, `mpx_tls_mbedtls_init` attaches Mbed TLS to `net_ctx->tls_ops` before any request (system CA bundle by default; on POSIX hosts `MPX_CONSOLE_CA_PEM` or `MPX_CONSOLE_CA_FILE` replaces it for local testing). Then `mpx_plex_init` with endpoints from `server_url_opt` or the compile-time `MPX_PLEX_SERVER_URL`, `MPX_PLEX_AUTH_URL` (default `https://plex.tv`), `MPX_PLEX_TOGETHER_URL` (default `https://together.plex.tv`), and `MPX_PLEX_SYNCPLAY_URL` (default `https://syncplay.plex.tv`). Defining a custom `MPX_PLEX_AUTH_URL` selects local emulator mode: Together and SyncPlay then default to that same origin. On POSIX targets environment variables of the same names override the last three at runtime.
 2. `mpx_plex_check_identity` (no token sent), then `mpx_plex_load_token` for that server, then the libraries. A missing token or `MPX_ERR_UNAUTHORIZED` shows the PIN page (`mpx_plex_pin_request`, polled every second). Without a server URL it authenticates by PIN and calls `mpx_plex_discover_server`. A failed poll or a server error keeps the PIN page and tries again.
