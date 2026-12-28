@@ -4,6 +4,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
+import { Route } from "./router";
 import { runResult } from "./run";
 
 type Entry = {
@@ -74,6 +75,12 @@ export function ServerImages(props: {
       <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>
     </ActiveServerContext.Provider>
   );
+}
+
+/** Addresses of things on the server shown here, which they name so that they work for others too. */
+export function useServerHref(): (route: Route) => string {
+  const id = useContext(ActiveServerContext)?.machineIdentifier;
+  return (route) => Route.format(id === undefined ? route : Route.on(route, id));
 }
 
 /**

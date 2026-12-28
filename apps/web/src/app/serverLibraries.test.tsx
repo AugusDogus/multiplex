@@ -237,9 +237,18 @@ describe("More", () => {
     expect(html).not.toContain("Other Servers");
     for (const title of ["Films", "Anime", "Jazz"])
       expect(html).toContain(`aria-label="${title} options"`);
-    // Only the browsed server's section 1 is current, and only its rows are addresses.
+    // Only the browsed server's section 1 is current, and every row's address names its server.
     expect(html.match(/data-active="true"/g)).toHaveLength(1);
-    expect(html.match(/href="\/library\?section=/g)).toHaveLength(1);
+    expect(
+      [...html.matchAll(/href="\/library\?section=(\d+)&amp;server=(\w+)"/g)].map((m) => [
+        m[1],
+        m[2],
+      ]),
+    ).toEqual([
+      ["1", "haus"],
+      ["1", "cabin"],
+      ["2", "cabin"],
+    ]);
   });
 
   test("a server still loading spins, and a failed one offers Retry", () => {

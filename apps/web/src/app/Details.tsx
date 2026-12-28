@@ -39,7 +39,7 @@ import { usePosterActions, useProgressRevision } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
-import { useServerImage } from "./serverImages";
+import { useServerHref, useServerImage } from "./serverImages";
 
 type Load<A> =
   | { readonly kind: "Loading" }
@@ -159,6 +159,7 @@ type HeroProps = DetailsProps & { readonly episodes: Load<readonly MediaItem[]> 
 
 function Hero(props: HeroProps) {
   const { catalog, item } = props;
+  const hrefOf = useServerHref();
   const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
   const poster = useServerImage(itemPosterThumb(item), 440, 660);
   const remaining =
@@ -221,7 +222,7 @@ function Hero(props: HeroProps) {
                 <span>{code}</span>
               ) : (
                 <a
-                  href={Route.format({ kind: "Item", ratingKey: item.parentRatingKey })}
+                  href={hrefOf({ kind: "Item", ratingKey: item.parentRatingKey })}
                   className="hover:text-foreground hover:underline"
                 >
                   {code}
@@ -381,7 +382,9 @@ function HeroActions(props: HeroProps) {
   const play = usePlay(props);
   const watched = useWatched(client, server, item, props.onChanged);
   const download = useDownload(client, server, item);
-  const share = useShareLink();
+  const share = useShareLink(
+    Route.on({ kind: "Item", ratingKey: item.ratingKey }, catalog.server.machineIdentifier),
+  );
   const listing = useWatchlistToggle(props.watchlist, item, props.onSetWatchlist);
   const [removing, setRemoving] = useState(false);
 
@@ -550,16 +553,18 @@ function MoreMenu(props: { readonly title: string; readonly actions: readonly Me
   );
 }
 
-function useShareLink() {
+function useShareLink(route: Route) {
   const [state, setState] = useState<"Idle" | "Copied" | "Refused">("Idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   async function copy() {
-    const copied = await (navigator.clipboard?.writeText(window.location.href).then(
-      () => true,
-      () => false,
-    ) ?? Promise.resolve(false));
+    const copied = await (navigator.clipboard
+      ?.writeText(Route.href(route, window.location.origin))
+      .then(
+        () => true,
+        () => false,
+      ) ?? Promise.resolve(false));
     setState(copied ? "Copied" : "Refused");
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setState("Idle"), 2500);
@@ -848,13 +853,14 @@ function SeasonCard(props: {
 }) {
   const { season } = props;
   const poster = useServerImage(season.thumb ?? season.parentThumb, 300, 450);
+  const hrefOf = useServerHref();
   const watched =
     season.leafCount && season.viewedLeafCount
       ? Math.min(100, (season.viewedLeafCount / season.leafCount) * 100)
       : 0;
   return (
     <a
-      href={Route.format({ kind: "Item", ratingKey: season.ratingKey })}
+      href={hrefOf({ kind: "Item", ratingKey: season.ratingKey })}
       onClick={(event) => InAppLink.follow(event, () => props.onSelect(season))}
       className="focus-visible:ring-ring group flex w-40 shrink-0 flex-col gap-3 rounded-xl focus-visible:ring-2 focus-visible:outline-none"
     >
@@ -904,7 +910,7 @@ function EpisodeCard(props: {
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const progress = Library.progress(episode);
   const watched = Library.isWatched(episode);
-  const href = Route.format({ kind: "Item", ratingKey: episode.ratingKey });
+  const href = useServerHref()({ kind: "Item", ratingKey: episode.ratingKey });
   const open = (event: Parameters<typeof InAppLink.follow>[0]) =>
     InAppLink.follow(event, () => props.onSelect(episode));
   return (

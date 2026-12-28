@@ -32,13 +32,13 @@ import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
-import { ReachBanner, type ReachActions, ReachPage } from "./Reach";
+import { ReachBanner, type ReachActions, ReachPage, type Waiting } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
-import { Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
+import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
 import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { GridSkelly, ListSkelly, Spinner } from "./Loading";
 import { loadAccount, loadCatalog, openAccount, type Opened, type Unreached } from "./openAccount";
@@ -174,7 +174,12 @@ function boot(): Screen {
     SessionFingerprint.of(saved.token),
   );
   const client = makeClient(endpointsOf(saved));
-  if (snapshot === undefined)
+  // A link to another server must not show this one's things under the same numbers.
+  const linked = Route.server(currentRoute());
+  if (
+    snapshot === undefined ||
+    (linked !== undefined && linked !== snapshot.server.machineIdentifier)
+  )
     return { kind: "Reaching", client, token: saved.token, state: Reaching.first };
   const ready = CatalogCache.restore(client, saved, snapshot);
   return { kind: "Ready", ready, freshness: "Cached" };
@@ -201,6 +206,9 @@ function openPlexAuthPopup(url: string): Window | null {
 
 const currentRoute = () => Route.parse(window.location.href);
 
+const linkUnreachable =
+  "This link leads to something on a Plex server that this browser cannot reach with your account. If the server is a friend's, ask them to share it with you in Plex. If it is yours, check that it is on. Then open the link again.";
+
 /** The account and server an optimistic change was made under. */
 type Owner = { readonly token: string; readonly machineIdentifier: string };
 
@@ -223,6 +231,30 @@ const reinsert = (row: readonly MediaItem[], item: MediaItem, index: number) =>
   row.some((i) => i.ratingKey === item.ratingKey)
     ? row
     : [...row.slice(0, index), item, ...row.slice(index)];
+
+/** The account on another server. Pins changed while its catalog loaded stay as they are shown. */
+const withCatalog =
+  (token: string, catalog: Catalog, pinsCurrent: boolean) =>
+  (now: Screen): Screen =>
+    now.kind === "Ready" && now.ready.session.token === token
+      ? {
+          kind: "Ready",
+          ready: {
+            ...now.ready,
+            catalog: pinsCurrent ? catalog : { ...catalog, pinned: now.ready.catalog.pinned },
+          },
+          freshness: "Live",
+        }
+      : now;
+
+/** Whom and what the first page waits for. A link's own server has no name yet. */
+function waitingFor(remembered: ReturnType<typeof Storage.remembered>): Waiting {
+  const linked = Route.server(currentRoute());
+  if (remembered === undefined) return {};
+  return linked === undefined || linked === Storage.server()
+    ? remembered
+    : { user: remembered.user };
+}
 
 /** The view a route is drawn over: its own destination, else Home. */
 function viewOf(route: Route | undefined): View {
@@ -478,6 +510,9 @@ export function App() {
   const show = useCallback(
     (token: string, { ready, notice: missing, everyServer: servers }: Opened) => {
       const shown = readyRef.current?.catalog.server.machineIdentifier;
+      // The numbers in a link to another server mean nothing on this one.
+      const linked = Route.server(currentRoute());
+      if (linked !== undefined && linked !== ready.catalog.server.machineIdentifier) setView(home);
       // Another server than the one on screen: its pages and items mean nothing here.
       if (shown !== undefined && shown !== ready.catalog.server.machineIdentifier) {
         known.current.clear();
@@ -512,7 +547,11 @@ export function App() {
       reach.current = reconnect<Opened, Unreached>({
         attempt: (tries, signal) => {
           since = { pins: pinEdits.current, watchlist: watchlistEdits.current };
-          return openAccount(client, token, { preferred: Storage.server(), tries, signal });
+          const last = Storage.server();
+          // What is on screen already is on the last server, so only a fresh start follows a link.
+          const linked = over === "Fresh" ? Route.server(currentRoute()) : undefined;
+          const preferred = linked ?? last;
+          return openAccount(client, token, { preferred, otherwise: last, tries, signal });
         },
         onChange: (state) => {
           if (over === "Cached") setReaching(state);
@@ -526,8 +565,14 @@ export function App() {
           if (
             over === "Fresh" ||
             shown?.catalog.server.machineIdentifier !== ready.catalog.server.machineIdentifier
-          )
-            return show(token, opened);
+          ) {
+            const linked = Route.server(currentRoute());
+            show(token, opened);
+            // `show` leaves what was open on the server that is gone, so say why.
+            if (linked !== undefined && linked === shown?.catalog.server.machineIdentifier)
+              setNotice(linkUnreachable);
+            return;
+          }
           setNotice(opened.notice);
           setScreen((current) => {
             if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
@@ -830,7 +875,7 @@ export function App() {
     return (
       <ReachPage
         state={screen.state}
-        waiting={Storage.remembered() ?? {}}
+        waiting={waitingFor(Storage.remembered())}
         {...reachActions(client, token)}
         onSignOut={signOut}
       />
@@ -946,6 +991,7 @@ export function App() {
 
   const { ready: current } = screen;
   const { client, session, catalog, servers } = current;
+  const here = catalog.server.machineIdentifier;
 
   /** Move to a view and stage together, ending whatever the old stage held open. */
   function settle(nextView: View, next: Stage) {
@@ -964,11 +1010,11 @@ export function App() {
     nextView: View,
     next: Stage,
     mode: "push" | "replace" = "push",
-    /** State that must change in the same render as the page, such as the server it is on. */
-    alongside: () => void = () => {},
+    /** Another server that the page is on; `show` swaps it in, in the same render. */
+    elsewhere?: { readonly server: string; readonly show: () => void },
   ) {
     const update = () => {
-      alongside();
+      elsewhere?.show();
       settle(nextView, next);
     };
     navSeq.current += 1;
@@ -982,7 +1028,7 @@ export function App() {
     } else {
       update();
     }
-    write(routeOf(nextView, next), mode);
+    write(Route.on(routeOf(nextView, next), elsewhere?.server ?? here), mode);
   }
 
   /** Close the top page: step Back when this tab came from one, else land on the view. */
@@ -1258,10 +1304,17 @@ export function App() {
       if (seq !== navSeq.current) return;
       setNotice(message);
       settle(backdrop, idle);
-      write(routeOf(backdrop, idle), "replace");
+      write(Route.on(routeOf(backdrop, idle), here), "replace");
     };
     if (route === undefined) return fallBack("That address has no page here, so you are on Home.");
-    if (mode === "replace") write(route, "replace");
+    const linked = Route.server(route);
+    if (linked !== undefined && linked !== here) {
+      // The other servers are not known yet. The address is read again once they are.
+      if (screen.freshness === "Cached") routed.current = false;
+      else void followLink(route, linked, mode, seq);
+      return;
+    }
+    if (mode === "replace") write(Route.on(route, here), "replace");
     switch (route.kind) {
       case "Home":
       case "Library":
@@ -1295,10 +1348,57 @@ export function App() {
         )
           return;
         return void openRoom(route.roomId, "replace", seq).then((opened) => {
-          if (!opened && seq === navSeq.current) write(routeOf(view, stageRef.current), "replace");
+          if (!opened && seq === navSeq.current)
+            write(Route.on(routeOf(view, stageRef.current), here), "replace");
         });
     }
   };
+
+  /**
+   * Go where an address on another server leads: switch to that server, then draw the page. If it
+   * cannot be reached, say so and stay, since the same number here is something else.
+   */
+  async function followLink(
+    route: Route,
+    machineIdentifier: string,
+    mode: "replace" | "none",
+    seq: number,
+  ) {
+    const stay = (message: string) => {
+      setNotice(message);
+      settle(view, idle);
+      write(Route.on(routeOf(view, idle), here), "replace");
+    };
+    setStatus("Opening the server this link is on");
+    const isLinked = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
+    // Not connected (yet): it may be one that is still answering.
+    const server = servers.find(isLinked) ?? (await everyServer.current).find(isLinked);
+    if (seq !== navSeq.current) return;
+    if (server === undefined) return stay(linkUnreachable);
+    const pinEdit = pinEdits.current;
+    const [opened, item] = await Promise.all([
+      runResult(loadCatalog(client, server, loadAccount(client, session), catalog.pinned)),
+      route.kind === "Item" || route.kind === "Watch"
+        ? runResult(client.details(server, route.ratingKey))
+        : undefined,
+    ]);
+    if (seq !== navSeq.current || readyRef.current?.session.token !== session.token) return;
+    const failed = (error: { readonly message: string }) =>
+      stay(
+        `Could not open this link on ${server.name}: ${describe(error)} You are still browsing ${catalog.server.name}.`,
+      );
+    if (Result.isFailure(opened)) return failed(opened.failure);
+    if (item !== undefined && Result.isFailure(item)) return failed(item.failure);
+    Storage.saveServer(machineIdentifier);
+    known.current.clear();
+    if (item !== undefined) remember(item.success);
+    setNotice(opened.success.notice);
+    flushSync(() => {
+      settle(viewOf(route), idle);
+      setScreen(withCatalog(session.token, opened.success.catalog, pinEdits.current === pinEdit));
+    });
+    onRoute.current(route, mode);
+  }
 
   /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
   async function refresh() {
@@ -1370,24 +1470,13 @@ export function App() {
     setNotice(result.success.notice);
     // The page and its server change together: a section key means nothing on the old server.
     if (next.kind === "Details") remember(next.item);
-    const opened = next.kind !== "None" || nextView.kind === "Collection";
-    go(nextView, next, opened ? "push" : "replace", () =>
-      setScreen((now) =>
-        now.kind === "Ready" && now.ready.session.token === token
-          ? {
-              kind: "Ready",
-              ready: {
-                ...now.ready,
-                catalog:
-                  pinEdits.current === pinEdit
-                    ? result.success.catalog
-                    : { ...result.success.catalog, pinned: now.ready.catalog.pinned },
-              },
-              freshness: "Live",
-            }
-          : now,
-      ),
-    );
+    // Back returns to a page of the old server, whose address names it. Home names none.
+    const isHome = next.kind === "None" && nextView.kind === "Home";
+    go(nextView, next, isHome ? "replace" : "push", {
+      server: machineIdentifier,
+      show: () =>
+        setScreen(withCatalog(token, result.success.catalog, pinEdits.current === pinEdit)),
+    });
   }
 
   /** Open a library on any server, switching to that server first when it is another one. */
@@ -1542,7 +1631,11 @@ export function App() {
         : [
             {
               label: LibraryTabs.title(library),
-              href: Route.format({ kind: "Section", sectionKey: library.section.key }),
+              href: Route.format({
+                kind: "Section",
+                sectionKey: library.section.key,
+                server: here,
+              }),
               onClick: () => open({ kind: "Section", sectionKey: library.section.key }),
             },
           ]),
@@ -1555,7 +1648,7 @@ export function App() {
           : [
               {
                 label,
-                href: Route.format({ kind: "Item", ratingKey }),
+                href: Route.format({ kind: "Item", ratingKey, server: here }),
                 onClick: () => void openItem(ratingKey),
               },
             ],
