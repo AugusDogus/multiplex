@@ -643,6 +643,109 @@ static MpxStatus receive(MpxSockConnection *conn, uint8_t *p, size_t cap,
   return st == MPX_OK && *got > cap ? MPX_ERR_IO : st;
 }
 
+static void drop_kept(MpxSockNetContext *ctx) {
+  if (ctx->kept.open)
+    hangup(&ctx->kept.conn);
+  ctx->kept.open = false;
+}
+
+/* The connection of the last request, if it was to this server and the server
+ * is unlikely to have closed it. The caller owns it from here. */
+static bool take_kept(MpxSockNetContext *ctx, const MpxUrlParts *url,
+                      MpxSockConnection *out) {
+  MpxSockKept *kept = &ctx->kept;
+  if (!kept->open)
+    return false;
+  if (kept->port != url->port || strcmp(kept->host, url->host) ||
+      kept->conn.tls != (url->tls ? ctx->tls_ops : NULL) ||
+      mpx_sock_now_ms() >= kept->until_ms) {
+    drop_kept(ctx);
+    return false;
+  }
+  *out = kept->conn;
+  kept->open = false;
+  return true;
+}
+
+static void keep(MpxSockNetContext *ctx, const MpxUrlParts *url,
+                 const MpxSockConnection *conn) {
+  /* A Plex server allows 20 seconds. */
+  enum { IDLE_MS = 10000 };
+  MpxSockKept *kept = &ctx->kept;
+  kept->conn = *conn;
+  kept->open = true;
+  memcpy(kept->host, url->host, sizeof(kept->host));
+  kept->port = url->port;
+  kept->until_ms = mpx_sock_now_ms() + IDLE_MS;
+}
+
+typedef struct HttpAsk {
+  const char *request;
+  size_t request_len;
+  const uint8_t *body;
+  size_t body_len;
+  bool head;
+  uint8_t *buf;
+  size_t cap;
+  MpxHttpBodySink sink;
+  void *sink_ctx;
+} HttpAsk;
+
+/* Sends a request and reads its answer. answered: some of it came. whole: all of
+ * it and nothing more, and the server leaves the connection open. */
+static MpxStatus exchange(MpxSockConnection *conn, const HttpAsk *ask,
+                          uint64_t deadline, MpxHttpResponse *resp,
+                          bool *answered, bool *whole) {
+  size_t sent, total = 0;
+  *answered = *whole = false;
+  MpxStatus st = send_bytes(conn, (const uint8_t *)ask->request,
+                            ask->request_len, deadline, &sent);
+  if (st == MPX_OK && ask->body_len)
+    st = send_bytes(conn, ask->body, ask->body_len, deadline, &sent);
+  MpxHttpParser parser;
+  mpx_http_parser_init(&parser);
+  bool rest = false;
+  while (st == MPX_OK && !mpx_http_parser_is_complete(&parser)) {
+    uint8_t chunk[4096];
+    size_t got, used = 0, written = 0;
+    st = receive(conn, chunk, sizeof(chunk), deadline, &got);
+    if (st != MPX_OK)
+      break;
+    if (!got) {
+      st = mpx_http_parser_finish_eof(&parser);
+      parser.connection_close = true;
+      break;
+    }
+    *answered = true;
+    st = mpx_http_parser_feed(&parser, chunk, got, &used, chunk, got, &written);
+    if (st != MPX_OK)
+      break;
+    rest = used < got;
+    if (written > SIZE_MAX - total) {
+      st = MPX_ERR_CAPACITY;
+      break;
+    }
+    if (written && ask->sink && parser.status_code >= 200 &&
+        parser.status_code < 300)
+      st = ask->sink(ask->sink_ctx, chunk, written);
+    if (ask->buf) {
+      if (written > ask->cap - total) {
+        st = MPX_ERR_BUFFER_TOO_SMALL;
+        break;
+      }
+      memcpy(ask->buf + total, chunk, written);
+    }
+    total += written;
+    if (parser.headers_complete && ask->head)
+      break;
+  }
+  *whole = st == MPX_OK && mpx_http_parser_is_complete(&parser) && !rest &&
+           !parser.connection_close && parser.http_major == 1 &&
+           parser.http_minor >= 1;
+  *resp = (MpxHttpResponse){parser.status_code, total, parser.date_unix_s};
+  return st;
+}
+
 static MpxStatus http_transfer(void *v, const char *method, const char *url,
                                const char *headers, const uint8_t *body,
                                size_t n, uint8_t *buf, size_t cap,
@@ -666,10 +769,12 @@ static MpxStatus http_transfer(void *v, const char *method, const char *url,
     headers = "";
   size_t hlen = strlen(headers);
   bool add_crlf = hlen && (hlen < 2 || strcmp(headers + hlen - 2, "\r\n"));
+  bool own = false; /* The caller wants a connection for this request alone. */
   for (const char *line = headers; *line;) {
     size_t length = strcspn(line, "\r\n");
     if (!length || !memchr(line, ':', length))
       return MPX_ERR_INVALID_ARG;
+    own = own || (length == 17 && !memcmp(line, "Connection: close", 17));
     line += length;
     if (!*line)
       break;
@@ -677,61 +782,51 @@ static MpxStatus http_transfer(void *v, const char *method, const char *url,
       return MPX_ERR_INVALID_ARG;
     line += 2;
   }
+  /* What changes something is not sent twice, which a kept connection can call
+   * for: the server may close it at the same moment. */
+  const bool again = !strcmp(method, "GET") && !own;
   char request[3072];
   int len = snprintf(request, sizeof(request),
-                     "%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: "
-                     "close\r\nContent-Length: %lu\r\n%s%s\r\n",
+                     "%s %s HTTP/1.1\r\nHost: %s:%u\r\n%s"
+                     "Content-Length: %lu\r\n%s%s\r\n",
                      method, parts.path, parts.host, (unsigned)parts.port,
+                     again ? "Connection: keep-alive\r\n"
+                     : own ? ""
+                           : "Connection: close\r\n",
                      (unsigned long)n, headers, add_crlf ? "\r\n" : "");
   if (len < 0 || (size_t)len >= sizeof(request))
     return MPX_ERR_BUFFER_TOO_SMALL;
   uint64_t deadline = mpx_sock_now_ms() + ctx->timeout_ms;
-  MpxSockConnection conn;
-  st = dial(ctx, &parts, deadline, &conn);
-  if (st != MPX_OK)
+  const HttpAsk ask = {.request = request,
+                       .request_len = (size_t)len,
+                       .body = body,
+                       .body_len = n,
+                       .head = !strcmp(method, "HEAD"),
+                       .buf = buf,
+                       .cap = cap,
+                       .sink = sink,
+                       .sink_ctx = sink_ctx};
+  for (;;) {
+    MpxSockConnection conn;
+    const bool reused = again && take_kept(ctx, &parts, &conn);
+    drop_kept(ctx);
+    if (!reused) {
+      st = dial(ctx, &parts, deadline, &conn);
+      if (st != MPX_OK)
+        return st;
+    }
+    bool answered, whole;
+    st = exchange(&conn, &ask, deadline, resp, &answered, &whole);
+    if (st == MPX_OK && whole && again) {
+      keep(ctx, &parts, &conn);
+      return st;
+    }
+    hangup(&conn);
+    /* The server closed it just before. Nothing of this request was done. */
+    if (reused && !answered && st != MPX_ERR_CANCELLED && st != MPX_ERR_TIMEOUT)
+      continue;
     return st;
-  size_t sent;
-  st =
-      send_bytes(&conn, (const uint8_t *)request, (size_t)len, deadline, &sent);
-  if (st == MPX_OK && n)
-    st = send_bytes(&conn, body, n, deadline, &sent);
-  MpxHttpParser parser;
-  mpx_http_parser_init(&parser);
-  size_t total = 0;
-  while (st == MPX_OK && !mpx_http_parser_is_complete(&parser)) {
-    uint8_t chunk[4096];
-    size_t got, written = 0;
-    st = receive(&conn, chunk, sizeof(chunk), deadline, &got);
-    if (st != MPX_OK)
-      break;
-    if (!got) {
-      st = mpx_http_parser_finish_eof(&parser);
-      break;
-    }
-    st = mpx_http_parser_feed(&parser, chunk, got, NULL, chunk, got, &written);
-    if (st != MPX_OK)
-      break;
-    if (written > SIZE_MAX - total) {
-      st = MPX_ERR_CAPACITY;
-      break;
-    }
-    if (written && sink && parser.status_code >= 200 &&
-        parser.status_code < 300)
-      st = sink(sink_ctx, chunk, written);
-    if (buf) {
-      if (written > cap - total) {
-        st = MPX_ERR_BUFFER_TOO_SMALL;
-        break;
-      }
-      memcpy(buf + total, chunk, written);
-    }
-    total += written;
-    if (parser.headers_complete && !strcmp(method, "HEAD"))
-      break;
   }
-  hangup(&conn);
-  *resp = (MpxHttpResponse){parser.status_code, total, parser.date_unix_s};
-  return st;
 }
 
 static MpxStatus http_request(void *v, const char *method, const char *url,
@@ -979,6 +1074,7 @@ void mpx_sock_net_shutdown(MpxSockNetContext *ctx) {
   if (!ctx)
     return;
   ws_disconnect(ctx);
+  drop_kept(ctx);
 #ifdef MPX_WINSOCK
   WSACleanup();
 #endif

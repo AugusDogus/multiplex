@@ -323,7 +323,7 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
   if (!c || !c->net.http_request)
     return MPX_ERR_INVALID_ARG;
   bool account = route == RESOURCES || route == SETTINGS;
-  bool server = route == PMS || route == ARTWORK;
+  bool server = route == PMS || route == PMS_ONCE || route == ARTWORK;
   /* Recheck before PIN approval or PMS access even for a stale client. */
   if (!account && mpx_px_unsafe_server(c->auth_base_url, c->server_base_url))
     return MPX_ERR_INVALID_ARG;
@@ -344,11 +344,12 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
                "X-Plex-Device: Console\r\n"
                "X-Plex-Device-Name: Multiplex Console\r\n"
                "X-Plex-Client-Identifier: %s\r\n"
-               "%s%s%s%s%s",
+               "%s%s%s%s%s%s",
                route == ARTWORK ? "image/jpeg,image/png" : "application/json",
                route == SETTINGS ? "Plex Web" : "Multiplex", c->client_id,
                token[0] ? "X-Plex-Token: " : "", token, token[0] ? "\r\n" : "",
-               json ? "Content-Type: application/json\r\n" : "", session);
+               json ? "Content-Type: application/json\r\n" : "", session,
+               route == PMS_ONCE ? "Connection: close\r\n" : "");
   if (n < 0 || (size_t)n >= sizeof(headers))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxHttpResponse resp = {0};
@@ -359,7 +360,7 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
     c->date_unix_s = resp.date_unix_s;
   c->last_status = resp.status_code;
   if (resp.status_code == 401) {
-    if (route == PMS)
+    if (route == PMS || route == PMS_ONCE)
       mpx_px_unauthorized(c);
     return MPX_ERR_UNAUTHORIZED;
   }
@@ -704,7 +705,8 @@ static MpxStatus history_request(MpxPlexClient *c, const char *key,
   int n = snprintf(path, sizeof(path), "%s%s", prefix, key);
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;
-  return mpx_px_request(c, PMS, method, path, NULL);
+  /* A second scrobble would count a second view. */
+  return mpx_px_request(c, PMS_ONCE, method, path, NULL);
 }
 
 MpxStatus mpx_plex_remove_from_continue_watching(MpxPlexClient *c,

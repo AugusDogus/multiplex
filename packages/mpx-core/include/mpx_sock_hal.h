@@ -33,6 +33,15 @@ typedef struct MpxSockConnection {
   void *session;
 } MpxSockConnection;
 
+/* The connection of the last request, for the next one to the same server. */
+typedef struct MpxSockKept {
+  MpxSockConnection conn;
+  bool open;
+  char host[256];
+  uint16_t port;
+  uint64_t until_ms; /* Servers close one that stays idle. */
+} MpxSockKept;
+
 enum { MPX_SOCK_MESSAGE_MAX = 8192 };
 /* One WebSocket per context. Operations on a context must be serialized.
  * Attach tls_ops after init and keep the ops and backend alive until shutdown.
@@ -43,6 +52,7 @@ typedef struct MpxSockNetContext {
   const MpxTlsOps *tls_ops;
   MpxSockConnection ws;
   bool connected, fragmented;
+  MpxSockKept kept;
   MpxStatus (*random_bytes)(uint8_t *out, size_t len);
   MpxStatus (*resolve_ipv4)(const char *host, uint8_t out[4]);
   size_t rx_len, message_len, pending_len;

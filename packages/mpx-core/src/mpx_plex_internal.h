@@ -14,6 +14,7 @@ typedef enum PlexRoute {
   SETTINGS,
   IDENTITY,
   PMS,
+  PMS_ONCE, /* A change made with a GET, which must not be sent twice. */
   ARTWORK
 } PlexRoute;
 

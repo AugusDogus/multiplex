@@ -193,6 +193,13 @@ static void proxy_connection(SSL_CTX *ctx, int fd, unsigned backend) {
       _exit(0);
     }
   }
+  /* This looks at one request a connection, so the server is asked to close it
+   * after that one. */
+  static const char open[] = "Connection: keep-alive", shut[] = "Connection: close     ";
+  char *asks = (char *)(uintptr_t)find_bytes(head, n, open);
+  if (asks != NULL) {
+    memcpy(asks, shut, sizeof(shut) - 1u);
+  }
   char armed;
   if (strncmp(head, "GET /:/timeline?", 16) == 0 &&
       find_bytes(head, n, "state=stopped") != NULL &&

@@ -57,6 +57,9 @@ typedef struct MpxHttpResponse {
 typedef MpxStatus (*MpxHttpBodySink)(void *ctx, const uint8_t *data,
                                      size_t len);
 
+/* A GET may be sent twice, if the server closes the connection it went over
+ * without answering. One that must not be has "Connection: close" among its
+ * headers, and a connection of its own. */
 typedef struct MpxNetHal {
   void *ctx;
   MpxStatus (*http_request)(void *ctx, const char *method, const char *url,
