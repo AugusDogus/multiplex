@@ -161,7 +161,7 @@ export function AppHeader({
           />
           <SidebarInput
             placeholder="Search"
-            className="h-8 w-56 cursor-pointer border-(--toolbar-border) bg-(--toolbar-control) pr-14 pl-5.5 lg:w-64 dark:bg-(--toolbar-control)"
+            className="h-8 w-40 cursor-pointer border-(--toolbar-border) bg-(--toolbar-control) pr-14 pl-5.5 lg:w-64 dark:bg-(--toolbar-control)"
             readOnly
             tabIndex={-1}
             aria-hidden="true"
@@ -181,20 +181,18 @@ export function AppHeader({
   return (
     <header
       className={cn(
-        "surface-grain frost @container/appheader sticky top-0 z-30 flex shrink-0 items-center border-b border-(--toolbar-border) bg-(--toolbar-background) text-(--toolbar-foreground)",
-        centerLayout ? "min-h-16 md:h-16" : "h-16",
+        "surface-grain frost @container/appheader sticky top-0 z-30 flex min-h-16 shrink-0 items-center border-b border-(--toolbar-border) bg-(--toolbar-background) text-(--toolbar-foreground)",
       )}
     >
       {centerLayout ? (
-        <div className="flex w-full min-w-0 flex-col gap-1 px-4 py-2 md:grid md:grid-cols-[minmax(2rem,1fr)_auto_minmax(max-content,1fr)] md:items-center md:gap-x-2 md:px-8 md:py-0">
-          <div className="flex w-full min-w-0 items-center md:col-start-1">{leading}</div>
-          {/* Below `md` this is its own full-bleed row, so tabs scroll to the screen edges. */}
-          <div className="-mx-4 flex min-w-0 overflow-hidden md:col-start-2 md:mx-0 md:justify-center">
+        <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-4 py-2 md:px-8 @4xl/appheader:grid-cols-[minmax(2rem,1fr)_auto_minmax(max-content,1fr)] @4xl/appheader:py-0">
+          <div className="flex w-full min-w-0 items-center">{leading}</div>
+          {/* A row of its own until all of it fits beside the title and the search. On phones it
+              runs to the screen edges, so the tabs scroll there. */}
+          <div className="order-last col-span-2 -mx-4 flex min-w-0 overflow-hidden md:mx-0 @4xl/appheader:order-none @4xl/appheader:col-span-1 @4xl/appheader:justify-center">
             {center}
           </div>
-          <div className="hidden shrink-0 items-center justify-self-end md:col-start-3 md:flex">
-            {search}
-          </div>
+          <div className="hidden shrink-0 items-center justify-self-end md:flex">{search}</div>
         </div>
       ) : (
         <div className="flex w-full min-w-0 items-center gap-2 px-4 md:px-8">

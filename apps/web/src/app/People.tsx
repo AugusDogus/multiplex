@@ -196,7 +196,9 @@ function PersonChip(props: {
       disabled={props.disabled === true}
       onClick={props.onClick}
       className={cn(
-        "focus-visible:ring-ring inline-flex cursor-pointer items-center gap-2 rounded-full border py-1.5 pr-3 pl-1.5 text-sm transition-colors outline-none focus-visible:ring-2 disabled:opacity-60",
+        "focus-visible:ring-ring inline-flex cursor-pointer items-center gap-2 rounded-full border py-1.5 pr-3 pl-1.5 text-sm transition-colors outline-none focus-visible:ring-2",
+        // The one in use cannot be pressed either, but it is not unavailable.
+        props.pressed !== true && "disabled:opacity-60",
         props.pressed
           ? "border-primary bg-primary text-primary-foreground"
           : "border-border bg-secondary/60 text-foreground hover:bg-accent",
@@ -204,7 +206,9 @@ function PersonChip(props: {
     >
       <Avatar className="size-6">
         {props.avatar ? <AvatarImage src={props.avatar} alt={props.name} /> : null}
-        <AvatarFallback className="text-xs">{props.name.slice(0, 1).toUpperCase()}</AvatarFallback>
+        <AvatarFallback className="text-foreground text-xs">
+          {props.name.slice(0, 1).toUpperCase()}
+        </AvatarFallback>
       </Avatar>
       <span className="font-medium">{props.name}</span>
       {props.detail ? <span className="text-xs opacity-75">{props.detail}</span> : null}

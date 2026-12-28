@@ -45,7 +45,7 @@ export function LibraryControls(props: {
   const sortTitle = type?.sorts.find((option) => option.key === sort.key)?.title ?? "Title";
 
   return (
-    <div className="flex min-h-8 flex-wrap items-center gap-x-1 gap-y-2 text-sm">
+    <div className="-ml-2 flex min-h-8 flex-wrap items-center gap-x-1 gap-y-2 text-sm">
       {filters.length > 0 ? (
         <Menu open={filtersOpen} onOpenChange={setFiltersOpen}>
           <Trigger label={`Filter: ${filtered ? "Filtered" : "All"}`}>

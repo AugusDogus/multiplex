@@ -1003,14 +1003,18 @@ export function Transport(props: TransportProps) {
           aria-hidden="true"
         />
       )}
-      {blocked ? (
+      {/* The browser waits for a press before it plays. Phones have a button here already. */}
+      {blocked && !phone ? (
         <button
           type="button"
-          className="absolute top-1/2 left-1/2 z-20 -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full bg-white px-6 py-3 text-sm font-semibold text-black shadow-2xl transition-transform hover:bg-white/90 active:scale-95"
-          data-variant="primary"
+          className={cn(
+            centerButtonClass,
+            "absolute top-1/2 left-1/2 z-20 size-20 -translate-x-1/2 -translate-y-1/2 hover:bg-black/70",
+          )}
+          aria-label="Play"
           onClick={togglePlay}
         >
-          Tap to play
+          <PlayerIcon name="play" className="size-10" />
         </button>
       ) : null}
       {skipPrompt || upNextShown ? (

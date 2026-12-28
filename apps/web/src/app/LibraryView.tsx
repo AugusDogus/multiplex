@@ -655,9 +655,15 @@ export function ListBody(
     <section className="flex flex-col gap-5" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <Button type="button" variant="ghost" size="sm" onClick={props.onBack}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-ml-2.5"
+            onClick={props.onBack}
+          >
             <ArrowLeft className="size-4" />
-            {props.backLabel ?? "‹ All items"}
+            {props.backLabel ?? "All items"}
           </Button>
           <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
           {items.kind === "Loaded" ? (

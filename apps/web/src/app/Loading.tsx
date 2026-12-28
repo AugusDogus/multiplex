@@ -71,7 +71,7 @@ export function GridSkelly(props: {
         ) : (
           <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-4">
             {Array.from({ length: 12 }, (_, idx) => (
-              <div key={idx} className="flex w-full max-w-[160px] flex-col gap-2">
+              <div key={idx} className="flex w-full flex-col gap-2">
                 <div className={cn("bg-muted rounded-md", boxClass)} />
                 <div className="bg-muted h-4 w-3/4 rounded" />
                 <div className="bg-muted h-3 w-1/2 rounded" />
