@@ -367,6 +367,24 @@ static MpxStatus decode_video(MpxDcMedia *m, int64_t position_ms) {
   return MPX_OK;
 }
 
+/* A film keeps its colors when a server makes it smaller, and says so. Only a
+ * stream that does not say leaves its size to go by. */
+static bool is_bt709(const AVFrame *f) {
+  switch (f->colorspace) {
+  case AVCOL_SPC_BT709:
+  case AVCOL_SPC_BT2020_NCL: /* Nearer to this than to BT.601. */
+  case AVCOL_SPC_BT2020_CL:
+    return true;
+  case AVCOL_SPC_FCC:
+  case AVCOL_SPC_BT470BG:
+  case AVCOL_SPC_SMPTE170M:
+  case AVCOL_SPC_SMPTE240M:
+    return false;
+  default:
+    return f->height > 576;
+  }
+}
+
 MpxStatus mpx_dc_media_pull(MpxDcMedia *m, uint64_t position_ms,
                             MpxDcVideoFrame *out) {
   if (m == NULL || out == NULL)
@@ -414,6 +432,7 @@ MpxStatus mpx_dc_media_pull(MpxDcMedia *m, uint64_t position_ms,
       .aspect_h = (uint16_t)aspect_h,
       .full_range = f->format == AV_PIX_FMT_YUVJ420P ||
                     f->color_range == AVCOL_RANGE_JPEG,
+      .bt709 = is_bt709(f),
       .time_ms = f->pts,
       .serial = m->serial + 1u};
   if (out->serial != m->shown_serial) {

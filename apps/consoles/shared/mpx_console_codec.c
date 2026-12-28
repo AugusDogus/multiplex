@@ -33,6 +33,7 @@ static MpxStatus pull_video_frame(void *ctx, uint64_t position_ms,
                            .aspect_w = f.aspect_w,
                            .aspect_h = f.aspect_h,
                            .full_range = f.full_range,
+                           .bt709 = f.bt709,
                            .pts_ms = (uint64_t)(f.time_ms > 0 ? f.time_ms : 0)};
   return MPX_OK;
 }

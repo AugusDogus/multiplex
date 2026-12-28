@@ -1,4 +1,5 @@
 #include "avcodec_decode.h"
+#include "mpx_fb_render.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
@@ -30,10 +31,11 @@ static uint8_t clamp_u8(int v) {
   return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 }
 
-/* BT.601 YUV420p to packed 0xRRGGBBAA, limited or full range. */
+/* YUV420p to packed 0xRRGGBBAA, limited or full range. */
 static MpxStatus convert_video(HostAvDecoder *d, const AVFrame *f) {
   bool full =
       f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG;
+  const MpxYuvGains k = mpx_yuv_gains(f->colorspace == AVCOL_SPC_BT709, full);
   if (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) {
     return MPX_ERR_UNSUPPORTED;
   }
@@ -49,18 +51,9 @@ static MpxStatus convert_video(HostAvDecoder *d, const AVFrame *f) {
     uint32_t *out = d->rgba + (size_t)y * w;
     for (uint32_t x = 0u; x < w; ++x) {
       int u = (int)pu[x / 2u] - 128, v = (int)pv[x / 2u] - 128;
-      int r, g, b;
-      if (full) {
-        int c = (int)py[x] * 256;
-        r = (c + 359 * v + 128) / 256;
-        g = (c - 88 * u - 183 * v + 128) / 256;
-        b = (c + 454 * u + 128) / 256;
-      } else {
-        int c = ((int)py[x] - 16) * 298;
-        r = (c + 409 * v + 128) / 256;
-        g = (c - 100 * u - 208 * v + 128) / 256;
-        b = (c + 516 * u + 128) / 256;
-      }
+      int c = ((int)py[x] - (full ? 0 : 16)) * k.y + 128;
+      int r = (c + k.rv * v) / 256, g = (c - k.gu * u - k.gv * v) / 256;
+      int b = (c + k.bu * u) / 256;
       out[x] = ((uint32_t)clamp_u8(r) << 24) | ((uint32_t)clamp_u8(g) << 16) |
                ((uint32_t)clamp_u8(b) << 8) | 0xFFu;
     }
