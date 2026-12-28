@@ -11,6 +11,7 @@ import gg.multiplex.core.account.PlexSidebarPinsClient
 import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discover.WatchlistClient
 import gg.multiplex.core.discovery.Discovery
+import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
@@ -53,12 +54,23 @@ class CredentialStore(context: Context, endpoints: Endpoints) {
     val profileUuid: String?
         get() = prefs.getString("profile:$tokenKey", null)
 
+    /** The server and the viewer to name while Plex has not answered yet. */
+    val serverName: String? get() = prefs.getString("serverName:$tokenKey", null)
+    val userName: String? get() = prefs.getString("userName:$tokenKey", null)
+
     /** Replace the identity atomically. An unverified token must never inherit the last profile. */
     fun saveIdentity(token: String?, profileUuid: String? = null) {
-        prefs.edit().putString(tokenKey, token).putString("profile:$tokenKey", profileUuid).apply()
+        val another = token != this.token
+        prefs.edit().putString(tokenKey, token).putString("profile:$tokenKey", profileUuid)
+            .apply { if (another) remove("serverName:$tokenKey").remove("userName:$tokenKey") }.apply()
     }
 
-    /** Machine identifier of the last server the user picked; not a secret. */
+    /** What opened, which the next start opens again. */
+    fun saveOpened(server: VerifiedServer, userName: String) {
+        prefs.edit().putString(serverKey, server.machineIdentifier).putString("serverName:$tokenKey", server.name).putString("userName:$tokenKey", userName).apply()
+    }
+
+    /** Machine identifier of the last server the user browsed; not a secret. */
     var preferredServer: String?
         get() = prefs.getString(serverKey, null)
         set(value) {

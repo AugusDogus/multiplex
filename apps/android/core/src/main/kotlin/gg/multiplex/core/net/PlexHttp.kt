@@ -151,7 +151,7 @@ class PlexHttp(
         }
         if (response.isSuccessful) return PlexResult.ok(text)
         val hint = when (response.code) {
-            401 -> "The Plex token was rejected; sign in again."
+            401 -> "It refuses this sign-in. Close and reopen Multiplex to connect again."
             404 -> "The resource no longer exists on the server."
             else -> "Retry shortly; if it keeps failing, check the server logs."
         }

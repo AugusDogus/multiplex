@@ -61,6 +61,10 @@ import gg.multiplex.core.playback.ProgressTracker
 import gg.multiplex.core.playback.ViewingReporter
 import gg.multiplex.core.playback.QueueKind
 import gg.multiplex.core.playback.Viewport
+import gg.multiplex.core.reach.Attempt
+import gg.multiplex.core.reach.Reaching
+import gg.multiplex.core.reach.Reconnect
+import gg.multiplex.core.reach.ServerChoice
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncplayAction
@@ -83,6 +87,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -141,23 +146,20 @@ sealed interface SignInStep {
     data class Code(val code: String, val linkUrl: String) : SignInStep
 }
 
-enum class Retry {
-    SignIn,
-    Connect;
-
-    companion object {
-        /** Only plex.tv refusing the token itself means the saved sign-in is dead. In an outage it still works. */
-        fun afterSignIn(error: PlexError): Retry = if (error is PlexError.Http && error.status == 401) SignIn else Connect
-    }
-}
-
 sealed interface Phase {
     data object Starting : Phase
     data class SignIn(val step: SignInStep) : Phase
-    data class Connecting(val message: String) : Phase
+
+    /** Signed in, but the server has not answered yet. The downloads of [offlineProfile] need none. */
+    data class Reaching(val state: gg.multiplex.core.reach.Reaching, val offlineProfile: String?) : Phase
     data class Ready(val home: Home) : Phase
-    data class Failed(val error: PlexError, val retry: Retry, val offlineProfile: String?) : Phase
+
+    /** Signing in went wrong. */
+    data class Failed(val error: PlexError) : Phase
 }
+
+/** A server picked while the wanted one does not answer: on its way, or no more reachable than that. */
+data class ServerPick(val machineIdentifier: String, val failed: Boolean)
 
 /** A room being opened: its card or title shows progress until the room's video is ready or Plex refuses. */
 sealed interface RoomRequest {
@@ -365,6 +367,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var unreachable: List<UnreachableServer> = emptyList()
 
     private val homeLoader = HomeLoader(graph.library, graph.sidebarPins)
+    private val opener = AccountOpener(graph.auth, graph.discovery, homeLoader)
 
     /** Watch changes a server confirmed, also while Home is still loading and has nothing to refresh. */
     private var watchChanges = 0
@@ -415,6 +418,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The channel playing; null when what plays is not one. */
     val liveChannel: StateFlow<LiveChannel?> = _liveChannel.asStateFlow()
 
+    private var reconnect: Reconnect<OpenedAccount>? = null
+    private var pickJob: Job? = null
+    private val _serverPick = MutableStateFlow<ServerPick?>(null)
+    val serverPick: StateFlow<ServerPick?> = _serverPick.asStateFlow()
+
     init {
         exo.connect()
         viewModelScope.launch { graph.transcodes.errors.collect { notify(it) } }
@@ -443,6 +451,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch { reportLive() }
+        // A network that is back also gives up on a try from before it was.
+        viewModelScope.launch { graph.network.online.drop(1).collect { if (it) reconnect?.again(restart = true) } }
         viewModelScope.launch {
             combine(_phase, _watchlist) { phase, watchlist -> (phase as? Phase.Ready)?.home?.scope to Watchlist.guids(watchlist) }
                 .distinctUntilChanged()
@@ -475,9 +485,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = null
     }
 
-    fun retry(retry: Retry) {
-        val token = graph.credentials.token
-        if (retry == Retry.Connect && token != null) connect(token) else _phase.value = Phase.SignIn(SignInStep.Idle)
+    fun signInAgain() {
+        _phase.value = Phase.SignIn(SignInStep.Idle)
     }
 
     /** PIN flow: show the short code, poll plex.tv until the user links it at plex.tv/link. */
@@ -486,13 +495,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _phase.value = Phase.SignIn(SignInStep.Requesting)
         linkJob = viewModelScope.launch {
             val pin = when (val created = graph.auth.createPin()) {
-                is PlexResult.Err -> return@launch fail(created.error, Retry.SignIn)
+                is PlexResult.Err -> return@launch fail(created.error)
                 is PlexResult.Ok -> created.value
             }
             val code = (pin.status(System.currentTimeMillis()) as? PinStatus.Pending)?.code ?: pin.code
             _phase.value = Phase.SignIn(SignInStep.Code(code, graph.plex.endpoints.linkUrl))
             when (val token = graph.auth.waitForToken(pin.id, intervalMs = PIN_POLL_MS, timeoutMs = PIN_TIMEOUT_MS)) {
-                is PlexResult.Err -> fail(token.error, Retry.SignIn)
+                is PlexResult.Err -> fail(token.error)
                 is PlexResult.Ok -> signInWithToken(token.value)
             }
         }
@@ -522,7 +531,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopPlayback()
         clearSearch()
         resetAccountLists()
-        connectJob?.cancel()
+        stopReaching()
         graph.credentials.saveIdentity(null)
         _phase.value = Phase.SignIn(SignInStep.Idle)
     }
@@ -546,42 +555,108 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_together.value !is TogetherState.InRoom) _together.value = TogetherState.Lobby(emptyList())
     }
 
-    private fun fail(error: PlexError, retry: Retry) {
-        _phase.value = Phase.Failed(error, retry, graph.credentials.profileUuid.takeIf { retry == Retry.Connect })
+    private fun fail(error: PlexError) {
+        _phase.value = Phase.Failed(error)
     }
 
+    // Reaching the server
+
+    private suspend fun openAccount(token: String, preferred: String?, tries: Int) = opener.open(
+        token,
+        preferred,
+        tries,
+        // A room link may be for any server, so it waits for all of them.
+        hurry = pendingRoomId == null,
+        watchChanges = { watchChanges },
+        onSignedIn = { graph.credentials.saveIdentity(token, it.user.uuid) },
+    )
+
+    /** Opens the account, trying again until its server answers. Only a refused sign-in asks for a new one. */
     private fun connect(token: String) {
-        connectJob?.cancel()
+        stopReaching()
+        val credentials = graph.credentials
+        val link = Reconnect(Reaching(credentials.serverName, credentials.userName), SystemClock::elapsedRealtime) { tries ->
+            openAccount(token, credentials.preferredServer, tries)
+        }
+        reconnect = link
         connectJob = viewModelScope.launch {
-            _phase.value = Phase.Connecting("Signing in to Plex")
-            val session = when (val signedIn = graph.auth.signIn(token)) {
-                is PlexResult.Err -> return@launch fail(signedIn.error, Retry.afterSignIn(signedIn.error))
-                is PlexResult.Ok -> signedIn.value
-            }
-            graph.credentials.saveIdentity(token, session.user.uuid)
-            _phase.value = Phase.Connecting("Finding your Plex Media Servers")
-            // A room link may be for any server, so it waits for all of them.
-            val servers = when (val found = graph.discovery.survey(token, graph.credentials.preferredServer, hurry = pendingRoomId == null)) {
-                is PlexResult.Err -> return@launch fail(found.error, Retry.Connect)
-                is PlexResult.Ok -> {
-                    unreachable = found.value.unreachable
-                    found.value.verified
-                }
-            }
-            val preferred = servers.firstOrNull { it.machineIdentifier == graph.credentials.preferredServer } ?: servers.firstOrNull()
-                ?: return@launch fail(PlexError.NoServerFound("No media server on this account could be verified. Check a server is online, then retry."), Retry.Connect)
-            loadServer(session, servers, preferred)
+            val shown = launch { link.state.collect { _phase.value = Phase.Reaching(it, credentials.profileUuid) } }
+            val end = link.run()
+            shown.cancel()
+            settle(end)
         }
     }
 
+    /** What the last try, or a server picked meanwhile, came to. False when that one does not answer either. */
+    private suspend fun settle(end: Attempt<OpenedAccount>): Boolean {
+        when (end) {
+            is Attempt.Failed -> return false
+            is Attempt.Opened -> show(end.value)
+            Attempt.Refused -> {
+                _phase.value = Phase.SignIn(SignInStep.Idle)
+                _notice.value = "Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue."
+            }
+        }
+        reconnect = null
+        _serverPick.value = null
+        return true
+    }
+
+    private fun stopReaching() {
+        connectJob?.cancel()
+        pickJob?.cancel()
+        reconnect = null
+        _serverPick.value = null
+    }
+
+    fun tryAgain() {
+        reconnect?.again()
+    }
+
+    /** The app is in front again: a viewer who is back need not sit out the wait. */
+    fun cameToFront() = tryAgain()
+
+    /** Whether the viewer is choosing a server or using a download, and nothing may move away under them. */
+    fun holdReaching(on: Boolean) {
+        if (!on) {
+            pickJob?.cancel()
+            _serverPick.value = null
+        }
+        reconnect?.hold(on)
+    }
+
+    /** Opens [server] instead of the one that does not answer. */
+    fun pickServer(server: ServerChoice) {
+        val token = graph.credentials.token ?: return
+        pickJob?.cancel()
+        _serverPick.value = ServerPick(server.machineIdentifier, failed = false)
+        pickJob = viewModelScope.launch {
+            val opened = openAccount(token, server.machineIdentifier, tries = 1)
+            if (opened is Attempt.Failed) {
+                _serverPick.value = ServerPick(server.machineIdentifier, failed = true)
+            } else {
+                connectJob?.cancel()
+                settle(opened)
+            }
+        }
+    }
+
+    /** Home of [server], for a viewer who is signed in and browsing already. */
     private suspend fun loadServer(session: Session, servers: List<VerifiedServer>, server: VerifiedServer) {
-        _phase.value = Phase.Connecting("Loading ${server.name}")
+        _phase.value = Phase.Reaching(Reaching(server.name, session.user.title), session.user.uuid)
+        when (val loaded = homeLoader.load(session, server) { watchChanges }) {
+            // It is waited for like any other, and the others are offered.
+            is PlexResult.Err -> connect(session.token)
+            is PlexResult.Ok -> show(OpenedAccount(session, server, servers, unreachable, loaded.value))
+        }
+    }
+
+    private fun show(opened: OpenedAccount) {
+        val (session, server, servers, missing, parts) = opened
+        graph.credentials.saveOpened(server, session.user.title)
+        unreachable = missing
         catalog.clear()
         loadWatchlist(session)
-        val parts = when (val loaded = homeLoader.load(session, server) { watchChanges }) {
-            is PlexResult.Err -> return fail(loaded.error, Retry.Connect)
-            is PlexResult.Ok -> loaded.value
-        }
         _pinnedLibraries.value = when (val loaded = parts.pins) {
             is PlexResult.Ok -> PinnedLibraries(loaded.value)
             is PlexResult.Err -> {
@@ -902,7 +977,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopPlayback()
         clearSearch()
         graph.credentials.preferredServer = server.machineIdentifier
-        connectJob?.cancel()
+        stopReaching()
         connectJob = viewModelScope.launch { loadServer(h.session, h.servers, server) }
     }
 
@@ -1087,7 +1162,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Only a verified, persisted identity may play its own copies after a cold-start failure. */
     fun openOffline(key: DownloadKey) {
-        if ((_phase.value as? Phase.Failed)?.offlineProfile != key.profileUuid) return
+        if ((_phase.value as? Phase.Reaching)?.offlineProfile != key.profileUuid) return
         val local = graph.downloads.local(key) ?: return
         val resume = offlineProgress.value.resume(key)?.startMs ?: local.item.viewOffset ?: 0
         val entry = localEntry(local)
@@ -1364,7 +1439,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         combine(phase, graph.network.online) { current, online ->
             if (!online) null else when (current) {
                 is Phase.Ready -> current.home.session.user.uuid
-                is Phase.Failed -> current.offlineProfile
+                is Phase.Reaching -> current.offlineProfile
                 else -> null
             }
         }.distinctUntilChanged().collectLatest { profile ->

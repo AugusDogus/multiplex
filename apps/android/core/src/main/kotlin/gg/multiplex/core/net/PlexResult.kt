@@ -47,6 +47,8 @@ sealed interface PlexError {
         val machineIdentifier: String,
         val attempts: List<ConnectionAttempt>,
         override val message: String,
+        /** Whether something answered at one of its addresses, only with an error. */
+        val answered: Boolean = false,
     ) : PlexError
     data class ItemNotFound(val key: String, override val message: String) : PlexError
 

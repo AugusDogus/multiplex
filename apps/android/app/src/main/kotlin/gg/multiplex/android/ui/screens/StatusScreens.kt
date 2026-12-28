@@ -1,5 +1,9 @@
 package gg.multiplex.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,12 +12,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -21,20 +34,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.ServerPick
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.reach.NextTry
+import gg.multiplex.core.reach.Reaching
+import gg.multiplex.core.reach.ServerChoice
+import kotlinx.coroutines.delay
 
 @Composable
 private fun Centered(content: @Composable () -> Unit) {
@@ -47,9 +70,10 @@ private fun Centered(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun LoadingScreen(message: String) = Centered {
+fun LoadingScreen(message: String, detail: String? = null) = Centered {
     ContainedLoadingIndicator()
-    Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
+    Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary, textAlign = TextAlign.Center)
+    if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary, textAlign = TextAlign.Center)
 }
 
 /** Share of the screen above the logo on every sign-in step, so the brand never moves between them. */
@@ -104,12 +128,96 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onCancel: () -> Unit) = 
 }
 
 @Composable
-fun ErrorScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit, onOffline: (() -> Unit)?) = Centered {
+fun ErrorScreen(message: String, onRetry: () -> Unit) = Centered {
     Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
-    if (onOffline != null) Button(onClick = onOffline) { Text("Open Offline Downloads") }
-    Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
-        Button(onClick = onRetry) { Text("Retry") }
-        OutlinedButton(onClick = onSignOut) { Text("Sign out") }
+    Button(onClick = onRetry) { Text("Try Again") }
+}
+
+/**
+ * Signed in, but the server has not answered: what it waits for, then why and what can be done.
+ * Downloads need no server, so [onOffline] opens them when there are any.
+ */
+@Composable
+internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onOffline: (() -> Unit)?) {
+    if (!state.hasCard) {
+        LoadingScreen(state.connecting, state.signedIn)
+        return
+    }
+    if (choosing) {
+        ServerChoices(viewModel, state) { onChoosing(false) }
+        return
+    }
+    val type = MaterialTheme.typography
+    val palette = Multiplex.palette
+    val now by rememberClock()
+    Centered {
+        Text(state.title, Modifier.semantics { heading() }, style = type.headlineSmall, color = palette.textPrimary, textAlign = TextAlign.Center)
+        Text(state.reason, style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
+        val other = state.failure?.other
+        if (other != null) Text("${other.name} answers.", style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
+        TryStatus(state, now)
+        Button(onClick = viewModel::tryAgain, enabled = state.next !is NextTry.Trying) { Text("Try Again") }
+        if (other != null) {
+            FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+        if (onOffline != null) FilledTonalButton(onClick = onOffline) { Text("Open Offline Downloads") }
+        Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
+            OutlinedButton(onClick = { onChoosing(true) }) { Text("Choose Server") }
+            OutlinedButton(onClick = viewModel::signOut) { Text("Sign Out") }
+        }
+    }
+}
+
+@Composable
+private fun TryStatus(state: Reaching, nowMs: Long) = Row(
+    horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    if (state.next is NextTry.Trying) BusySpinner(Modifier.size(Multiplex.spacing.gutter))
+    Text(state.status(nowMs), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
+}
+
+/** The clock the tries run by, for the seconds left. */
+@Composable
+internal fun rememberClock(): State<Long> = produceState(SystemClock.elapsedRealtime()) {
+    while (true) {
+        value = SystemClock.elapsedRealtime()
+        delay(CLOCK_MS)
+    }
+}
+
+private const val CLOCK_MS = 250L
+
+/** What the list says about [server]. */
+internal fun serverLine(server: ServerChoice, pick: ServerPick?): String = when {
+    pick?.machineIdentifier == server.machineIdentifier -> if (pick.failed) "That server is not reachable from here either." else "Connecting to ${server.name}"
+    server.reachable -> "Reachable"
+    else -> "Not reachable"
+}
+
+internal const val NO_SERVER_LIST = "plex.tv lists your servers, and it has not answered yet."
+
+@Composable
+private fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
+    val pick by viewModel.serverPick.collectAsStateWithLifecycle()
+    val servers = state.failure?.servers.orEmpty()
+    val spacing = Multiplex.spacing
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().safeDrawingPadding(), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        Text("Choose Server", Modifier.padding(horizontal = spacing.gutter).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
+        if (servers.isEmpty()) Text(NO_SERVER_LIST, Modifier.padding(horizontal = spacing.gutter), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
+        LazyColumn(Modifier.weight(1f)) {
+            items(servers, key = { it.machineIdentifier }) { server ->
+                val opening = pick?.let { it.machineIdentifier == server.machineIdentifier && !it.failed } == true
+                ListItem(
+                    onClick = { viewModel.pickServer(server) },
+                    leadingContent = { Icon(Icons.Default.Dns, null) },
+                    trailingContent = if (opening) ({ BusySpinner(Modifier.size(spacing.gutter)) }) else null,
+                    supportingContent = { Text(serverLine(server, pick)) },
+                ) { Text(server.name) }
+            }
+        }
     }
 }
 
