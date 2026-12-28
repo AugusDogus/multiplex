@@ -86,15 +86,18 @@ key() {
   esac
 }
 
-hold() {
-  ask down "$(key "$1")"
-  sleep "$2"
-  ask up "$(key "$1")"
-  sleep 0.3
+press() {
+  ask tap "$(key "$1")"
 }
 
-press() {
-  hold "$1" 0.12
+# While a video plays, Back may only hide the controls, and those also go by
+# themselves. From a paused one it leaves at once. A room has its lobby next.
+leave_player() {
+  mark
+  press play
+  press back
+  wait_log 20 'MPX_SCREEN id=' 'the player to be left'
+  ! since_mark | grep -q 'MPX_SCREEN id=4 ' || press back
 }
 
 # The second quality in the list, from where the title is.
