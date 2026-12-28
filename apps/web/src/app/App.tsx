@@ -1,4 +1,4 @@
-import { Effect, Fiber, Option, Result } from "effect";
+import { Effect, Result } from "effect";
 import { Command, Copy, Play, Users } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -32,13 +32,16 @@ import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
+import { ReachBanner, type ReachActions, ReachPage } from "./Reach";
+import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
-import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
+import { Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
 import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
-import { GridSkelly, ListSkelly, LoadingShell, Spinner } from "./Loading";
+import { GridSkelly, ListSkelly, Spinner } from "./Loading";
+import { loadAccount, loadCatalog, openAccount, type Opened, type Unreached } from "./openAccount";
 import { type Found, Palette, type PaletteAction } from "./palette";
 import { PageActions } from "./pageActions";
 import { gridClass, PagedGrid } from "./PagedGrid";
@@ -69,8 +72,13 @@ type Screen =
       readonly pin: Pin;
       readonly authUrl?: string | undefined;
     }
-  /** A verified sign-in with no catalog snapshot yet: the neutral Home skeleton. */
-  | { readonly kind: "Loading"; readonly label: string }
+  /** Signed in with nothing to show yet: a skeleton, then why the server cannot be reached. */
+  | {
+      readonly kind: "Reaching";
+      readonly client: WebClient;
+      readonly token: string;
+      readonly state: Reaching<Unreached>;
+    }
   /** `Cached` paints the last snapshot while the live catalog loads; `Live` is what Plex said. */
   | { readonly kind: "Ready"; readonly ready: Ready; readonly freshness: "Cached" | "Live" };
 
@@ -130,9 +138,6 @@ function runViewTransition(update: () => void) {
   }
 }
 
-/** Why a sign-in could not be loaded; only `Rejected` means the token itself is no good. */
-type LoadFailure = { readonly kind: "Rejected" | "Unavailable"; readonly message: string };
-
 const defaultEmulator = "http://127.0.0.1:32401";
 const home: View = { kind: "Home" };
 const idle: Stage = { kind: "None" };
@@ -146,113 +151,8 @@ function makeClient(endpoints: Endpoints) {
 const endpointsOf = (saved: SavedSession) =>
   saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
 
-/** What the account keeps on plex.tv, whichever server it browses: its pins and watchlist. */
-const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
-  Effect.all(
-    [
-      Effect.result(client.getPinnedSources(session)),
-      client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
-    ],
-    { concurrency: 2 },
-  );
-
-/**
- * Libraries are required; Live TV, Continue Watching and the account's synced pins are
- * optional, so a server or plex.tv hiccup there never blocks browsing.
- */
-function loadCatalog(
-  client: WebClient,
-  server: VerifiedServer,
-  /** {@link loadAccount}, perhaps already under way. */
-  account: ReturnType<typeof loadAccount>,
-  /** Pins are account-wide, so what is already shown outlives a failed re-read. */
-  knownPins: readonly PinnedSource[] = [],
-) {
-  return Effect.all(
-    [
-      client.libraries(server),
-      Effect.result(client.channels(server)),
-      Effect.result(client.continueWatching(server)),
-      Effect.result(client.homeHubs(server)),
-      account,
-    ],
-    { concurrency: 5 },
-  ).pipe(
-    Effect.map(([libraries, channels, resume, hubs, [pins, wl]]) => {
-      const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
-      const catalog: Catalog = {
-        server,
-        libraries,
-        channels: Result.getOrElse(channels, () => []),
-        continueWatching: Result.getOrElse(resume, () => []),
-        // Without them Home falls back to what each library added last.
-        hubs: Result.getOrElse(hubs, () => []),
-        pinned: Result.getOrElse(pins, () => knownPins),
-        ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
-      };
-      // Say what is missing instead of failing the whole sign-in.
-      const notices = [
-        ...(Result.isFailure(channels)
-          ? [`Live TV guide unavailable: ${describe(channels.failure)}`]
-          : []),
-        ...(Result.isFailure(resume)
-          ? [`Continue Watching unavailable: ${describe(resume.failure)}`]
-          : []),
-        ...(Result.isFailure(pins) && knownPins.length === 0
-          ? [
-              `Pinned libraries unavailable: ${describe(pins.failure)} Every library is still in Library.`,
-            ]
-          : []),
-      ];
-      return { catalog, notice: notices.length > 0 ? notices.join(" ") : null };
-    }),
-  );
-}
-
-const unavailable = (error: { readonly message: string }): LoadFailure => ({
-  kind: "Unavailable",
-  message: describe(error),
-});
-
-function load(client: WebClient, token: string) {
-  const account = client.signIn(token).pipe(
-    // Only plex.tv refusing the token itself (401) means the saved sign-in is dead.
-    Effect.catchTag("HttpStatusError", (error) =>
-      Effect.fail<LoadFailure>({
-        kind: error.status === 401 ? "Rejected" : "Unavailable",
-        message: describe(error),
-      }),
-    ),
-    Effect.catchTags({
-      NetworkError: (e) => Effect.fail(unavailable(e)),
-      DecodeError: (e) => Effect.fail(unavailable(e)),
-    }),
-  );
-  const library = Effect.gen(function* () {
-    const saved = yield* Effect.forkChild(loadAccount(client, { token }));
-    const { server, servers } = yield* client.openServer({ token }, Storage.server());
-    const everyServer = Effect.runPromise(servers);
-    const { catalog, notice } = yield* loadCatalog(client, server, Fiber.join(saved));
-    // Usually all have answered by now; an offline one is not worth waiting for.
-    const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
-    return { catalog, notice, answered, everyServer };
-  }).pipe(Effect.mapError(unavailable));
-  // Both only need the token, so neither waits for the other. A failed library is held back until
-  // the account has answered, which alone says whether the sign-in is dead.
-  return Effect.all([account, Effect.result(library)], { concurrency: 2 }).pipe(
-    Effect.flatMap(([session, opened]) =>
-      Effect.fromResult(opened).pipe(
-        Effect.map(({ catalog, notice, answered, everyServer }) => {
-          const ready: Ready = { client, session, servers: answered, catalog };
-          return { ready, notice, everyServer };
-        }),
-      ),
-    ),
-  );
-}
-
-const rejectedMessage = (failure: LoadFailure) =>
-  `Plex no longer accepts this browser's saved sign-in (${failure.message}). You were signed out here; nothing on your server changed. Sign in again to continue.`;
+const rejectedMessage = (message: string) =>
+  `Plex no longer accepts this browser's saved sign-in (${message}). You were signed out here; nothing on your server changed. Sign in again to continue.`;
 
 function save(endpoints: Endpoints, token: string) {
   Storage.saveSession(
@@ -264,7 +164,7 @@ function save(endpoints: Endpoints, token: string) {
 
 /**
  * The first frame, decided synchronously from storage so a signed-in reload never paints the
- * Connect screen: the cached catalog when there is one, else the neutral skeleton.
+ * Connect screen: the cached catalog when there is one, else what it connects to.
  */
 function boot(): Screen {
   const saved = Storage.session();
@@ -273,8 +173,10 @@ function boot(): Screen {
     CatalogScope.of(saved),
     SessionFingerprint.of(saved.token),
   );
-  if (snapshot === undefined) return { kind: "Loading", label: "Loading your Plex library" };
-  const ready = CatalogCache.restore(makeClient(endpointsOf(saved)), saved, snapshot);
+  const client = makeClient(endpointsOf(saved));
+  if (snapshot === undefined)
+    return { kind: "Reaching", client, token: saved.token, state: Reaching.first };
+  const ready = CatalogCache.restore(client, saved, snapshot);
   return { kind: "Ready", ready, freshness: "Cached" };
 }
 
@@ -501,7 +403,13 @@ export function App() {
 
   // Every catalog Plex confirms becomes the next reload's first frame.
   useEffect(() => {
-    if (screen.kind === "Ready" && screen.freshness === "Live") CatalogCache.save(screen.ready);
+    if (screen.kind !== "Ready" || screen.freshness !== "Live") return;
+    const { ready } = screen;
+    // The next start opens this server again, and names it and the viewer while it waits.
+    if (CatalogCache.save(ready) === "NotSignedIn") return;
+    const { server } = ready.catalog;
+    Storage.saveServer(server.machineIdentifier);
+    Storage.saveRemembered({ user: ready.session.user.title, server: server.name });
   }, [screen]);
 
   // Eagerly prefetch a live Plex PIN while signed out so clicking "Sign in with Plex"
@@ -545,69 +453,114 @@ export function App() {
     );
   }, []);
 
-  const finish = useCallback(async (client: WebClient, token: string) => {
-    setScreen({ kind: "Loading", label: "Loading your Plex library" });
-    const result = await runResult(load(client, token));
-    if (Result.isFailure(result)) {
-      if (result.failure.kind === "Rejected") Storage.forget();
-      setScreen({
-        kind: "Connect",
-        error:
-          result.failure.kind === "Rejected"
-            ? rejectedMessage(result.failure)
-            : result.failure.message,
-      });
-      return;
-    }
-    save(client.ctx.endpoints, token);
-    setNotice(result.success.notice);
-    if (result.success.ready.catalog.watchlist !== undefined)
-      setWatchlist({ kind: "Known", entries: result.success.ready.catalog.watchlist });
-    setScreen({ kind: "Ready", ready: result.success.ready, freshness: "Live" });
-    addServers(token, result.success.everyServer);
-  }, []);
+  /** The tries to open the account, until one does or the sign-in is refused. */
+  const reach = useRef<Reconnect | null>(null);
+  /** How they go, while what was here last time shows. */
+  const [reaching, setReaching] = useState<Reaching<Unreached> | null>(null);
 
   /** Whatever this account was still opening must not land in the next one. */
-  function dropPending() {
+  const dropPending = useCallback(() => {
     navSeq.current += 1;
     setStatus(null);
-  }
+  }, []);
 
-  /** Behind a cached first frame: load the live catalog silently and swap it in. */
-  const revalidate = useCallback(async (client: WebClient, token: string) => {
-    const pinEdit = pinEdits.current;
-    const watchlistEdit = watchlistEdits.current;
-    const result = await runResult(load(client, token));
-    if (Result.isSuccess(result)) {
-      if (readyRef.current?.session.token !== token) return;
-      const { ready } = result.success;
-      setNotice(result.success.notice);
-      setScreen((current) => {
-        if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
-        // What was read before the viewer's latest change must not undo it.
-        const catalog = CatalogCache.refreshed(current.ready.catalog, ready.catalog, {
-          pinsChanged: pinEdits.current !== pinEdit,
-          watchlistChanged: watchlistEdits.current !== watchlistEdit,
-          removed: removedKeys.current,
-        });
-        return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
-      });
-      addServers(token, result.success.everyServer);
-      return;
-    }
-    if (readyRef.current?.session.token !== token) return;
-    if (result.failure.kind === "Rejected") {
+  const reject = useCallback(
+    (message: string) => {
       dropPending();
       Storage.forget();
       routed.current = false;
       setStage(idle);
       setModal(closed);
-      setScreen({ kind: "Connect", error: rejectedMessage(result.failure) });
-      return;
-    }
-    setNotice(
-      `Could not refresh from Plex: ${result.failure.message} You are seeing what was here last time; reload to try again.`,
-    );
+      setReaching(null);
+      setScreen({ kind: "Connect", error: rejectedMessage(message) });
+    },
+    [dropPending],
+  );
+
+  /** Everything Plex said, in place of whatever was on screen. */
+  const show = useCallback(
+    (token: string, { ready, notice: missing, everyServer: servers }: Opened) => {
+      const shown = readyRef.current?.catalog.server.machineIdentifier;
+      // Another server than the one on screen: its pages and items mean nothing here.
+      if (shown !== undefined && shown !== ready.catalog.server.machineIdentifier) {
+        known.current.clear();
+        setStage(idle);
+        setModal(closed);
+        setView(home);
+        write(Route.home, "replace");
+      }
+      setNotice(missing);
+      if (ready.catalog.watchlist !== undefined)
+        setWatchlist({ kind: "Known", entries: ready.catalog.watchlist });
+      setScreen({ kind: "Ready", ready, freshness: "Live" });
+      addServers(token, servers);
+    },
+    [addServers],
+  );
+
+  /**
+   * Opens the account, trying again until it does. `Cached` keeps what was here last time on
+   * screen meanwhile and swaps the live catalog in silently; `Fresh` has nothing to show yet.
+   */
+  const connect = useCallback(
+    (client: WebClient, token: string, over: "Fresh" | "Cached") => {
+      reach.current?.stop();
+      setReaching(null);
+      if (over === "Fresh") {
+        // Kept before anything answers: the sign-in is good, whatever the server does.
+        save(client.ctx.endpoints, token);
+        setScreen({ kind: "Reaching", client, token, state: Reaching.first });
+      }
+      let since = { pins: pinEdits.current, watchlist: watchlistEdits.current };
+      reach.current = reconnect<Opened, Unreached>({
+        attempt: (tries, signal) => {
+          since = { pins: pinEdits.current, watchlist: watchlistEdits.current };
+          return openAccount(client, token, { preferred: Storage.server(), tries, signal });
+        },
+        onChange: (state) => {
+          if (over === "Cached") setReaching(state);
+          else setScreen((now) => (now.kind === "Reaching" ? { ...now, state } : now));
+        },
+        onRejected: reject,
+        onOpened: (opened) => {
+          setReaching(null);
+          const shown = readyRef.current;
+          const { ready } = opened;
+          if (
+            over === "Fresh" ||
+            shown?.catalog.server.machineIdentifier !== ready.catalog.server.machineIdentifier
+          )
+            return show(token, opened);
+          setNotice(opened.notice);
+          setScreen((current) => {
+            if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
+            // What was read before the viewer's latest change must not undo it.
+            const catalog = CatalogCache.refreshed(current.ready.catalog, ready.catalog, {
+              pinsChanged: pinEdits.current !== since.pins,
+              watchlistChanged: watchlistEdits.current !== since.watchlist,
+              removed: removedKeys.current,
+            });
+            return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
+          });
+          addServers(token, opened.everyServer);
+        },
+      });
+    },
+    [addServers, reject, show],
+  );
+
+  // A network that is back, or a viewer who is, need not sit out the wait.
+  useEffect(() => {
+    const online = () => reach.current?.again({ restart: true });
+    const visible = () => {
+      if (document.visibilityState === "visible") reach.current?.again();
+    };
+    window.addEventListener("online", online);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("online", online);
+      document.removeEventListener("visibilitychange", visible);
+    };
   }, []);
 
   // Finish a same-tab Plex OAuth redirect if popup sign-in was blocked.
@@ -629,18 +582,22 @@ export function App() {
         setLinkAbort(null);
         if (token === undefined) return;
         if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
-        else await finish(client, token.success);
+        else connect(client, token.success, "Fresh");
       },
     );
-  }, [finish]);
+  }, [connect]);
 
   useEffect(() => {
     const saved = Storage.session();
     if (!saved || booted.current) return;
     booted.current = true;
-    const client = screen.kind === "Ready" ? screen.ready.client : makeClient(endpointsOf(saved));
-    if (screen.kind === "Ready") void revalidate(client, saved.token);
-    else void finish(client, saved.token);
+    const client =
+      screen.kind === "Ready"
+        ? screen.ready.client
+        : screen.kind === "Reaching"
+          ? screen.client
+          : makeClient(endpointsOf(saved));
+    connect(client, saved.token, screen.kind === "Ready" ? "Cached" : "Fresh");
     // Boot only: later screens never re-read the saved session.
   }, []);
 
@@ -763,7 +720,34 @@ export function App() {
     if (popup && !popup.closed) popup.close();
     if (token === undefined) return;
     if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
-    else await finish(client, token.success);
+    else connect(client, token.success, "Fresh");
+  }
+
+  /** What the viewer can do while a server does not answer. */
+  function reachActions(client: WebClient, token: string): ReachActions {
+    return {
+      onTryAgain: () => reach.current?.again(),
+      onChoosing: (choosing) => {
+        // Whoever closes the list no longer waits for the server they picked from it.
+        if (!choosing) navSeq.current += 1;
+        reach.current?.hold(choosing);
+      },
+      onOpenServer: async ({ machineIdentifier }) => {
+        const seq = ++navSeq.current;
+        const outcome = await openAccount(client, token, {
+          preferred: machineIdentifier,
+          tries: 1,
+        });
+        // The viewer has left the list, or signed out.
+        if (seq !== navSeq.current || Storage.session()?.token !== token) return true;
+        if (outcome.kind === "Failed") return false;
+        reach.current?.stop();
+        setReaching(null);
+        if (outcome.kind === "Rejected") reject(outcome.message);
+        else show(token, outcome.value);
+        return true;
+      },
+    };
   }
 
   /** Plex or SyncPlay answered a room change: say so if it failed, and read the rooms again. */
@@ -795,6 +779,8 @@ export function App() {
 
   function signOut() {
     dropPending();
+    reach.current?.stop();
+    setReaching(null);
     const current = stageRef.current;
     if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
@@ -816,6 +802,7 @@ export function App() {
     if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
     Storage.saveServer(null);
+    Storage.saveRemembered(null);
     Storage.clearCachedCatalog();
     write(Route.home, "replace");
     known.current.clear();
@@ -823,7 +810,7 @@ export function App() {
     setModal(closed);
     setView(home);
     setNotice(null);
-    void finish(client, token);
+    connect(client, token, "Fresh");
   }
 
   if (screen.kind === "Connect") {
@@ -841,7 +828,17 @@ export function App() {
     );
   }
 
-  if (screen.kind === "Loading") return <LoadingShell label={screen.label} />;
+  if (screen.kind === "Reaching") {
+    const { client, token } = screen;
+    return (
+      <ReachPage
+        state={screen.state}
+        waiting={Storage.remembered() ?? {}}
+        {...reachActions(client, token)}
+        onSignOut={signOut}
+      />
+    );
+  }
 
   if (screen.kind === "Linking") {
     const { client, pin, authUrl } = screen;
@@ -1673,6 +1670,14 @@ export function App() {
                 onSearch={() => setModal({ kind: "Palette" })}
                 onHome={() => navigate("Home")}
               />
+
+              {reaching === null ? null : (
+                <ReachBanner
+                  state={reaching}
+                  waiting={{ server: catalog.server.name }}
+                  {...reachActions(client, session.token)}
+                />
+              )}
 
               {notice ? (
                 <div

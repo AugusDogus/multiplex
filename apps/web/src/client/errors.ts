@@ -34,11 +34,23 @@ export class NoServerFound extends S.TaggedError<NoServerFound>()("NoServerFound
 export const ConnectionAttempt = S.Struct({ uri: S.String, outcome: S.String });
 export type ConnectionAttempt = typeof ConnectionAttempt.Type;
 
+/** One of the account's servers, and whether it answered just now. */
+export const ServerChoice = S.Struct({
+  machineIdentifier: S.String,
+  name: S.String,
+  reachable: S.Boolean,
+});
+export type ServerChoice = typeof ServerChoice.Type;
+
 /** Every advertised connection for a server failed, was refused, or answered with another machine ID. */
 export class ServerUnreachable extends S.TaggedError<ServerUnreachable>()("ServerUnreachable", {
   name: S.String,
   machineIdentifier: S.String,
   attempts: S.Array(ConnectionAttempt),
+  /** Whether something answered at one of its addresses, only not as it should. */
+  answered: S.optionalKey(S.Boolean),
+  /** Every server of the account, when the whole account was being opened. */
+  servers: S.optionalKey(S.Array(ServerChoice)),
   message: S.String,
 }) {}
 
