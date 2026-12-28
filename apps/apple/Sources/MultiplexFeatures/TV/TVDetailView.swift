@@ -205,6 +205,7 @@ private struct TVPersonTile: View {
                         .foregroundStyle(theme.palette.textSecondary.color)
                 }
                 .lineLimit(1)
+                .modifier(ClearsFocusedArt())
             }
             .frame(width: TVFrame.avatar)
         }

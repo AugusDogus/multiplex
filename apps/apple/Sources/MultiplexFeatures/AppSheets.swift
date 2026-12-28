@@ -8,8 +8,14 @@ import SwiftUI
 struct AppSheetView: View {
     let sheet: AppSheet
     @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
+        // Posters behind the system's glass make small text hard to read.
+        page.presentationBackground(theme.palette.surface2.color)
+    }
+
+    @ViewBuilder private var page: some View {
         switch sheet {
         case .account: AccountDrawer()
         case .libraries: LibrarySwitcher()

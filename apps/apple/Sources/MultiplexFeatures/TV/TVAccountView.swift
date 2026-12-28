@@ -68,6 +68,7 @@ struct TVAccountView: View {
                 PersonAvatar(name: user.displayName, url: app.profilePhoto(user.thumb), size: TVFrame.avatar * 0.6)
                     .hoverEffect(.highlight)
                 caption(user.displayName, isCurrent ? "Watching now" : user.isProtected ? "PIN protected" : " ")
+                    .modifier(ClearsFocusedArt())
             }
             .frame(width: TVFrame.avatar * 0.75)
         }

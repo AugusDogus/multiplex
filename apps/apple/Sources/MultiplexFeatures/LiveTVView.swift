@@ -73,7 +73,7 @@ public struct LiveTVView: View {
             )
             ScrollView {
                 HStack(alignment: .top, spacing: 0) {
-                    channelColumn(grid)
+                    channelColumn(grid, now: now)
                     ScrollView(.horizontal) { programs(grid, now: now) }
                         .scrollIndicators(.hidden)
                 }
@@ -105,12 +105,18 @@ public struct LiveTVView: View {
         }
     }
 
-    private func channelColumn(_ grid: Grid) -> some View {
+    private func channelColumn(_ grid: Grid, now: Date) -> some View {
         VStack(spacing: 0) {
-            Text("Today")
-                .font(theme.font(.overline))
-                .foregroundStyle(theme.palette.textSecondary.color)
+            // Here rather than on the line, where it would cover the hours.
+            Text(now, format: .dateTime.hour().minute())
+                .font(theme.fineFont.weight(.medium).monospacedDigit())
+                .foregroundStyle(theme.palette.onAccent.color)
+                .fixedSize()
+                .padding(.horizontal, theme.gap / 3)
+                .padding(.vertical, theme.gap / 8)
+                .background(theme.palette.accent.color, in: RoundedRectangle(cornerRadius: theme.tileRadius / 2))
                 .frame(height: grid.headerHeight)
+                .accessibilityLabel("Now \(now.formatted(date: .omitted, time: .shortened))")
             ForEach(app.channels) { channel in
                 Button { Task { await app.tune(channel) } } label: {
                     VStack(alignment: .leading, spacing: 0) {
@@ -163,7 +169,8 @@ public struct LiveTVView: View {
             }
         }
         .frame(width: grid.width, alignment: .leading)
-        .overlay(alignment: .topLeading) { nowLine(grid, now: now) }
+        // Behind the programs, whose tints let it through; over them it would strike their titles.
+        .background(alignment: .topLeading) { nowLine(grid, now: now) }
         .padding(.bottom, theme.gap / 4)
     }
 
@@ -179,6 +186,7 @@ public struct LiveTVView: View {
             ForEach(Array(cells.enumerated()), id: \.element.airing.id) { column, cell in
                 let shape = RoundedRectangle(cornerRadius: theme.tileRadius)
                 let isOn = cell.airing.isOn(at: now)
+                let fill = tint(row + column).opacity(isOn ? 0.5 : 0.25)
                 Button { Task { await app.watch(cell.airing) } } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(cell.airing.item.grandparentTitle ?? cell.airing.title)
@@ -187,13 +195,14 @@ public struct LiveTVView: View {
                     }
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(1)
+                    .background { theme.palette.surface1.color.overlay(fill) }
                     .padding(theme.gap / 3)
                     .frame(
                         width: max(0, cell.spanSlots * grid.hourWidth - theme.gap / 6),
                         height: grid.rowHeight - theme.gap / 6,
                         alignment: .topLeading
                     )
-                    .background(tint(row + column).opacity(isOn ? 0.5 : 0.25), in: shape)
+                    .background(fill, in: shape)
                     .overlay {
                         if isOn, app.tuning == channel.id {
                             ProgressView().accessibilityLabel("Tuning \(channel.displayName)")
@@ -217,23 +226,12 @@ public struct LiveTVView: View {
     }
 
     private func nowLine(_ grid: Grid, now: Date) -> some View {
-        VStack(spacing: 0) {
-            Text(now, format: .dateTime.hour().minute())
-                .font(theme.fineFont.weight(.medium).monospacedDigit())
-                .foregroundStyle(theme.palette.onAccent.color)
-                .fixedSize()
-                .padding(.horizontal, theme.gap / 3)
-                .padding(.vertical, theme.gap / 8)
-                .background(theme.palette.accent.color, in: RoundedRectangle(cornerRadius: theme.tileRadius / 2))
-                .frame(height: grid.headerHeight)
-            theme.palette.accent.color
-                .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx))
-        }
-        .frame(width: 0)
-        // The label stays whole at the start of the hour.
-        .offset(x: max(theme.gap * 1.6, grid.offset(of: now)))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        theme.palette.accent.color
+            .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx))
+            .padding(.top, grid.headerHeight)
+            .offset(x: grid.offset(of: now))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 #endif

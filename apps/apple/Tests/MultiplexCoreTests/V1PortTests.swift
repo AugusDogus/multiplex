@@ -53,7 +53,7 @@ struct MediaDetailsTests {
         #expect(movie.timeLeft == "45m left")
         #expect(movie.librarySectionID?.key == "1")
         #expect(movie.technicalFacts == [
-            MediaFact("Video", "1080 (H.264)"), MediaFact("Audio", "English (AC3 5.1)"), MediaFact("Subtitles", "English (SRT)"),
+            MediaFact("Video", "1080p (H.264)"), MediaFact("Audio", "English (AC3 5.1)"), MediaFact("Subtitles", "English (SRT)"),
         ])
     }
 
@@ -61,7 +61,7 @@ struct MediaDetailsTests {
         let versions = try item(Self.movie).versions
         let version = try #require(versions.first)
         #expect(versions.count == 1 && version.label == "Media")
-        #expect(version.facts.map(\.value) == ["MKV", "1080 (1920×1080)", "H.264", "24p", "8.0 Mbps", "AC3", "6"])
+        #expect(version.facts.map(\.value) == ["MKV", "1080p (1920×1080)", "H.264", "24p", "8.0 Mbps", "AC3", "6"])
         let file = try #require(version.files.first)
         #expect(file.path == "/media/101.mkv")
         #expect(file.facts == [MediaFact("Size", "3.9 GB"), MediaFact("Duration", "2h")])
