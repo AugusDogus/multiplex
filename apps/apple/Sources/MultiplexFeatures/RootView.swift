@@ -4,7 +4,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Sign-in, discovery and error states; `ready` content comes from the platform shell.
+/// Sign-in, waiting for the server and error states; `ready` content comes from the platform shell.
 public struct MultiplexRootView<Ready: View>: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -17,11 +17,14 @@ public struct MultiplexRootView<Ready: View>: View {
     public var body: some View {
         Group {
             switch app.phase {
-            case .restoring, .connecting:
-                ProgressView(app.phase == .connecting ? "Finding your Plex server" : "Starting")
-                    .font(theme.font(.body))
+            case .restoring:
+                ProgressView()
+                    .accessibilityLabel("Starting")
             case .signedOut:
                 SignInView()
+                    .overlay(alignment: .bottom) { NoticeBanner() }
+            case let .reaching(state):
+                ReachView(state: state)
             case let .linking(code, link):
                 LinkCodeView(code: code, link: link)
             case let .failed(error):
@@ -79,8 +82,8 @@ struct SignInView: View {
     }
 }
 
-/// The card both signed-out screens sit on, under the logo.
-private struct SignInCard<Content: View>: View {
+/// The card the signed-out screens and the wait for a server sit on, under the logo.
+struct SignInCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @Environment(\.multiplexTheme) private var theme
 
@@ -146,7 +149,6 @@ struct LinkCodeView: View {
 
 struct FailureView: View {
     let message: String
-    @State private var offlineDownloadsVisible = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -158,12 +160,6 @@ struct FailureView: View {
             Text(message)
                 .font(theme.font(.body))
                 .multilineTextAlignment(.center)
-            if app.hasOfflineDownloads {
-                Button("Offline Downloads", systemImage: "arrow.down.circle.fill") {
-                    offlineDownloadsVisible = true
-                }
-                .multiplexButton(prominent: true)
-            }
             HStack(spacing: theme.gap) {
                 Button("Try again") { Task { await app.start() } }
                 Button("Sign out", role: .destructive) { app.signOut() }
@@ -171,17 +167,12 @@ struct FailureView: View {
             .multiplexButton()
         }
         .padding(theme.edgeInset)
-        .fullScreenCover(isPresented: $offlineDownloadsVisible) {
-            OfflineDownloadsCover(dismiss: { offlineDownloadsVisible = false })
-                .environment(app)
-                .environment(\.multiplexTheme, theme)
-        }
     }
 }
 
 /// Cold-start airplane-mode shell hosting offline `DownloadsView` and `PlayerScreen`
 /// without requiring `plex.tv` or PMS connectivity.
-private struct OfflineDownloadsCover: View {
+struct OfflineDownloadsCover: View {
     let dismiss: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -203,8 +194,8 @@ private struct OfflineDownloadsCover: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Retry") {
+                            app.tryAgain()
                             dismiss()
-                            Task { await app.start() }
                         }
                     }
                 }

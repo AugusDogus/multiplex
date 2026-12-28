@@ -163,7 +163,7 @@ public enum AppleScreenCopy {
     public static func strings(for screen: AppleScreen) -> [String] {
         switch screen {
         case .signIn:
-            ["Multiplex", welcome, welcomeDetail, signInButton, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")]
+            ["Multiplex", welcome, welcomeDetail, signInButton, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")] + ReachCopy.all
         case .home:
             [
                 "Home", WatchTogetherCopy.title, WatchTogetherCopy.badge, WatchTogetherCopy.joining, "Continue Watching", "Watchlist",

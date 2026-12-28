@@ -124,7 +124,7 @@ struct DiscoveryTests {
         }
     }
 
-    @Test func allServersReturnsVerifiedServersWithOwnedFirst() async throws {
+    @Test func surveySortsServersByWhetherTheyAnswerWithOwnedFirst() async throws {
         let http = FakeHTTP([
             "plex.tv/api/v2/resources": FakeHTTP.json(#"""
             [
@@ -137,31 +137,18 @@ struct DiscoveryTests {
             "home.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"m-home"}}"#),
         ])
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
-        let servers = try await Discovery.allServers(ctx, token: "user-token")
-        #expect(servers.map(\.machineIdentifier) == ["m-home", "m-shared"])
-        #expect(servers.map(\.owned) == [true, false])
+        let survey = try await Discovery.survey(ctx, token: "user-token")
+        #expect(survey.verified.map(\.machineIdentifier) == ["m-home", "m-shared"])
+        #expect(survey.verified.map(\.owned) == [true, false])
+        #expect(survey.unreachable.map(\.machineIdentifier) == ["m-down"])
     }
 
-    @Test func allServersThrowsWhenNoneFoundOrAllUnreachable() async {
+    @Test func surveyThrowsWhenTheAccountHasNoServer() async {
         let empty = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
             "plex.tv/api/v2/resources": FakeHTTP.json("[]"),
         ]))
         await #expect(throws: PlexError.noServerFound) {
-            try await Discovery.allServers(empty, token: "t")
-        }
-
-        let unreachable = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
-            "plex.tv/api/v2/resources": FakeHTTP.json(#"""
-            [{"name":"Down","product":"Plex Media Server","provides":"server","clientIdentifier":"m-down","owned":true,"connections":[{"protocol":"https","address":"a","port":32400,"uri":"https://down.plex.direct:32400","local":true,"relay":false}]}]
-            """#),
-        ]))
-        do throws(PlexError) {
-            _ = try await Discovery.allServers(unreachable, token: "t")
-            Issue.record("expected serverUnreachable")
-        } catch let .serverUnreachable(name, machine, attempts) {
-            #expect(name == "Down" && machine == "m-down" && attempts.count == 1)
-        } catch {
-            Issue.record("unexpected \(error)")
+            try await Discovery.survey(empty, token: "t")
         }
     }
 }
