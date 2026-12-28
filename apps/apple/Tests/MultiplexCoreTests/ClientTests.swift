@@ -1160,6 +1160,14 @@ struct DailyDriverLibraryTests {
         #expect(!ipErr.userFacingMessage.contains("192.168.1.42"))
     }
 
+    @Test func aRoomThatIsGoneReadsAsEnded() {
+        func words(_ status: Int) -> String {
+            PlexError.httpStatus(operation: "Join room", url: "https://together.plex.tv/rooms/abc", status: status).userFacingMessage
+        }
+        #expect([403, 404].map(words) == Array(repeating: "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link.", count: 2))
+        #expect(words(500).hasPrefix("Plex ran into a problem"))
+    }
+
     /// The same sentences as on Android: `ErrorWordsTest.kt`.
     @Test func aFailedRequestReadsPlainlyAndKeepsTheRestAsDetails() {
         let addresses = ["https://192-168-1-2.abc.plex.direct:32400/library/metadata/9?X-Plex-Token=secret", "https://plex.tv/api/v2/user"]
