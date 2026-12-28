@@ -242,16 +242,18 @@ const item = (all: readonly Stream[]): MediaItem => ({
 
 propTest(
   "Streams.withSelection: the saved pair is exactly what the part reports as selected",
-  property(streams, gen.int({ min: 0, max: 6 }), gen.int({ min: 0, max: 6 }), (all, a, s, cx) => {
-    const audio = all.find((x) => x.streamType === 2 && x.id === a);
-    const subtitle = all.find((x) => x.streamType === 3 && x.id === s);
+  property(streams, gen.int({ min: 0, max: 5 }), gen.int({ min: 0, max: 2 }), (all, a, s, cx) => {
+    // Picked among the tracks there are, or nearly every trial would be thrown away.
+    const tracks = all.filter((x) => x.streamType === 2);
+    const audio = tracks[a % tracks.length];
+    const subtitle = all.filter((x) => x.streamType === 3)[s];
     cx.assume(audio !== undefined);
     cx.collect(subtitle === undefined ? "subtitles-off" : "subtitle-on");
     const picked = Streams.withSelection(item(all), {
-      audioId: String(a),
-      subtitleId: subtitle === undefined ? "off" : String(s),
+      audioId: String(audio?.id),
+      subtitleId: subtitle === undefined ? "off" : String(subtitle.id),
     });
-    expect(Streams.currentAudio(picked)?.id).toBe(a);
+    expect(Streams.currentAudio(picked)?.id).toBe(audio?.id);
     expect(Streams.selectedSubtitle(picked)?.id).toBe(subtitle?.id);
     expect(Streams.all(picked).filter((x) => x.selected === true).length).toBe(
       subtitle === undefined ? 1 : 2,
