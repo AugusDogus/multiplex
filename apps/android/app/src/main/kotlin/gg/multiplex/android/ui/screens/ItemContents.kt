@@ -78,7 +78,7 @@ internal fun About(summary: String) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Column(
-        Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).padding(spacing.gutter),
+        Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, palette.surface3, Multiplex.sheetShape).padding(spacing.gutter),
         verticalArrangement = Arrangement.spacedBy(spacing.half),
     ) {
         Text("About", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, modifier = Modifier.semantics { heading() })
