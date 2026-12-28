@@ -8,14 +8,16 @@ import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.SyncPlaySession
+import gg.multiplex.core.syncplay.SyncplayAction
+import gg.multiplex.core.syncplay.SyncplayStep
 import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
+import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
-import kotlin.math.abs
 
 /** What the room's primary action offers this seat. */
 sealed interface RoomStart {
@@ -153,6 +155,14 @@ object WatchTogether {
     }
 
     /**
+     * Where the player is at [elapsedMs], or null when that says nothing about the room: other media,
+     * or a video that is still loading. The room moves on meanwhile, and a correction for that would
+     * start the loading over, once a second and for good on a device or server that needs longer.
+     */
+    fun measuredPositionMs(status: PlaybackStatus, roomRatingKey: String?, elapsedMs: Long): Long? =
+        (status as? PlaybackStatus.Active)?.takeIf { roomRatingKey != null && it.nowPlaying.ratingKey == roomRatingKey && !it.buffering }?.positionAt(elapsedMs)
+
+    /**
      * The room's sync state from measured playback, never from an open socket alone. [wallMs] is on
      * the arbiter's clock and [elapsedMs] on the player's; both are read at the same moment.
      */
@@ -176,6 +186,42 @@ object WatchTogether {
             abs(machine.projectedPositionMs(wallMs) - local.positionAt(elapsedMs)) > machine.drift.hardSeekThresholdMs -> SyncStatus.Syncing
             else -> SyncStatus.InSync
         }
+    }
+}
+
+/**
+ * Aims the jumps that keep a player with a playing room. The room does not wait while a player gets
+ * going again, so one that needs longer than the room's hard limit would land behind every time and
+ * be sent on for good. Once a second jump in a row has missed, the next aim ahead by what it lost.
+ */
+class JumpLead {
+    private var leadMs = 0L
+
+    /** The room's command, and the jumps made under it since the player was last near enough. */
+    private var command: Long? = null
+    private var jumps = 0
+
+    /** [step] with its jump aimed ahead. Both positions are of this moment; [playerMs] is null while the player loads. */
+    fun aim(step: SyncplayStep, roomMs: Long, playerMs: Long?): SyncplayStep {
+        val room = step.machine
+        if (room.paused || room.commandId != command) {
+            command = room.commandId
+            jumps = 0
+        }
+        val jump = step.action as? SyncplayAction.HardSeek
+        if (playerMs != null) {
+            // The first jump may have had to fetch the video, which the next need not. How that one
+            // lands says how quick the player itself is.
+            if (jumps >= 2) leadMs = (leadMs + roomMs - playerMs).coerceIn(0, MAX_LEAD_MS)
+            if (jump == null) jumps = 0
+        }
+        if (jump == null || room.paused) return step
+        jumps += 1
+        return step.copy(action = jump.copy(targetPositionMs = jump.targetPositionMs + leadMs))
+    }
+
+    private companion object {
+        const val MAX_LEAD_MS = 5_000L
     }
 }
 
