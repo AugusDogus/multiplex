@@ -821,7 +821,6 @@ MpxStatus mpx_plex_prepare_playback(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
   app->marker_count = app->chapter_count = 0;
-  app->scrobble = MPX_SCROBBLE_PENDING;
   memset(&app->detail, 0, sizeof(app->detail));
   app->burn_subtitles = false;
   if (app->player_kind != MPX_MEDIA_MOVIE && app->player_kind != MPX_MEDIA_TV)

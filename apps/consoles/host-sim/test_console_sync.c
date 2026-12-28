@@ -1559,7 +1559,6 @@ static void test_library(void) {
   pump_for_ms(600u);
   CHECK(pos(&g_a) == 105000u, "skip into the credits (%" PRIu64 ")", pos(&g_a));
   press(&g_a, MPX_BTN_ACCEPT);
-  CHECK(app->scrobble == MPX_SCROBBLE_DONE, "Skip Credits scrobbles");
   if (app->screen == MPX_SCREEN_PLAYER)
     leave_player(&g_a);
   CHECK(app->screen == MPX_SCREEN_HOME &&

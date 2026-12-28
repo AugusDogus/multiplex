@@ -730,21 +730,6 @@ bool mpx_px_path_id(const char *key) {
   return mpx_px_identifier(key) && strcmp(key, ".") && strcmp(key, "..");
 }
 
-MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *c, MpxApp *app,
-                                 const MpxCatalogItem *item) {
-  if (!c || !app || !item)
-    return MPX_ERR_INVALID_ARG;
-  if (app->scrobble != MPX_SCROBBLE_PENDING || !item->duration_ms ||
-      (item->kind != MPX_MEDIA_MOVIE && item->kind != MPX_MEDIA_TV &&
-       item->kind != MPX_MEDIA_MUSIC) ||
-      app->player_pos_ms < item->duration_ms - item->duration_ms / 10u)
-    return MPX_OK;
-  MpxStatus st = mpx_plex_scrobble(c, item->rating_key);
-  /* A timeout may have committed on PMS. Never increment twice on retry. */
-  app->scrobble = st == MPX_OK ? MPX_SCROBBLE_DONE : MPX_SCROBBLE_FAILED;
-  return st;
-}
-
 MpxStatus mpx_plex_open_stream(MpxPlexClient *c, MpxMediaHal *media,
                                const MpxPlexStream *stream) {
   if (!c || !media || !media->open_stream || !media->play || !stream ||
@@ -811,7 +796,10 @@ MpxStatus mpx_plex_report_timeline(MpxPlexClient *c, const char *key,
                    key, state, pos, duration);
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;
-  return mpx_px_request(c, PMS, "GET", path, NULL);
+  /* The server counts a view by where a title stopped. Said twice, it may count
+   * two. */
+  return mpx_px_request(c, strcmp(state, "stopped") ? PMS : PMS_ONCE, "GET", path,
+                        NULL);
 }
 
 static const char library_provider[] = "/com.plexapp.plugins.library";

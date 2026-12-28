@@ -127,7 +127,6 @@ static void start_player(MpxApp *app, uint64_t from_ms) {
   app->prompt_col = 0u;
   app->stay = false;
   app->marker_count = app->chapter_count = 0u;
-  app->scrobble = MPX_SCROBBLE_PENDING;
   app->hud = MPX_HUD_BAR;
   app->hud_until_ms = app->now_ms + 4000u;
   app->prev_screen = app->screen;
@@ -313,7 +312,6 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->player_in_room = true;
   app->player_failed = MPX_FAILURE_NONE;
   app->marker_count = app->chapter_count = 0u;
-  app->scrobble = MPX_SCROBBLE_PENDING;
   app->stream_path[0] = '\0';
   app->live_channel = 0u;
   app->sync_ok = true;

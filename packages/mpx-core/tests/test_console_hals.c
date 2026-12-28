@@ -1191,7 +1191,9 @@ static struct {
   bool live;         /* More may follow. */
   unsigned timeouts; /* How many segment requests time out from here on. */
   bool refuse_rows;  /* The token is no longer good for browsing. */
-  unsigned playlists, stops, rooms;
+  unsigned playlists, stops, rooms, scrobbles;
+  unsigned ends; /* Reports of where something stopped, and the last place. */
+  uint64_t ended_ms;
 } plays;
 
 static MpxStatus plays_http(void *ctx, const char *method, const char *url,
@@ -1207,6 +1209,11 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
   *resp = (MpxHttpResponse){.status_code = 200u};
   if (strstr(url, "/stop?") != NULL) {
     ++plays.stops;
+  } else if (strstr(url, "/:/scrobble?") != NULL) {
+    ++plays.scrobbles;
+  } else if (strstr(url, "state=stopped&time=") != NULL) {
+    ++plays.ends;
+    plays.ended_ms = strtoull(strstr(url, "&time=") + 6, NULL, 10);
   } else if (plays.refuse_rows && strstr(url, "/children") != NULL) {
     resp->status_code = 401u;
   } else if (strstr(url, "/rooms") != NULL) {
@@ -1324,6 +1331,68 @@ static void verify_playback_waits_for_the_server(void) {
         "one slow segment does not end a title");
 }
 
+/* A film or a book of ten hours, stopped at a place, and what its tile says
+ * then. The server is told where, once, and counts for itself. */
+static const MpxCatalogItem *left_at(MpxPlatformHal *hal, bool film_too,
+                                     uint64_t at, uint64_t back) {
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxShelf *row = &s->app.home[0];
+  const MpxCatalogItem book = {
+      .type = film_too ? MPX_ITEM_MOVIE : MPX_ITEM_TRACK,
+      .kind = film_too ? MPX_MEDIA_MOVIE : MPX_MEDIA_MUSIC,
+      .duration_ms = 36000000u,
+      .rating_key = "9",
+      .title = "Long"};
+  plays.ends = plays.scrobbles = 0u;
+  mpx_list_init(&row->list, row->items, MPX_APP_SHELF_ITEMS, MPX_APP_SHELF_PAGE,
+                MPX_SHAPE_ALBUM, "Books");
+  mpx_list_put(&row->list, row->items, 0u, &book);
+  row->list.total = 1u;
+  row->list.load = MPX_LOAD_READY;
+  s->app.home_count = 1u;
+  if (film_too)
+    mpx_app_play(&s->app, &row->items[0], 0u);
+  else
+    mpx_app_play_songs(&s->app, &row->list, row->items, 0u);
+  s->app.player_pos_ms = at;
+  play_for(hal, 500u);
+  if (back != 0u) {
+    s->app.player_pos_ms = back;
+    s->app.player_seek = true;
+    mpx_console_update_media(s, &hal->media, 16u);
+    play_for(hal, 500u);
+  }
+  mpx_app_stop_player(&s->app);
+  mpx_console_update_media(s, &hal->media, 16u);
+  CHECK(s->playing_key[0] == '\0' && plays.ends == 1u &&
+            plays.scrobbles == 0u && plays.ended_ms >= (back != 0u ? back : at) &&
+            plays.ended_ms < (back != 0u ? back : at) + 2000u,
+        "the server is told once where it stopped, and nothing more");
+  return &row->items[0];
+}
+
+static void verify_the_server_counts(void) {
+  static MpxMediaPlayer player;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_runner(&hal, &player);
+  memset(&plays, 0, sizeof(plays));
+  plays.segments = 30u;
+  uint32_t at = left_at(&hal, false, 35400000u, 0u)->view_offset_ms;
+  CHECK(at >= 35400000u && at < 35402000u,
+        "a book left ten minutes before its end stays there");
+  at = left_at(&hal, false, 35900000u, 18000000u)->view_offset_ms;
+  CHECK(at >= 18000000u && at < 18002000u,
+        "at its end and taken back, it stays where it was left");
+  at = left_at(&hal, false, 35900000u, 0u)->view_offset_ms;
+  CHECK(at == 0u, "at its end it begins again");
+  const MpxCatalogItem *tile = left_at(&hal, true, 32000000u, 0u);
+  CHECK(!tile->watched && tile->view_offset_ms >= 32000000u,
+        "a film left at 89 in 100 goes on from there");
+  tile = left_at(&hal, true, 32500000u, 0u);
+  CHECK(tile->watched && tile->view_offset_ms == 0u,
+        "one left at 91 is watched, at once and without a request");
+}
+
 /* The episode row asks the server while the episode plays. */
 static void verify_refused_browsing_ends_playback(void) {
   static MpxMediaPlayer player;
@@ -1389,6 +1458,7 @@ int main(void) {
   verify_refused_title_is_closed();
   verify_playback_waits_for_the_server();
   verify_rejoin_is_paced();
+  verify_the_server_counts();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "

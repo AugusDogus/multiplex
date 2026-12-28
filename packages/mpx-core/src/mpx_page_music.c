@@ -8,6 +8,14 @@
 
 /* ---- What plays ----------------------------------------------------------- */
 
+bool mpx_app_finished(MpxMediaKind kind, uint64_t at_ms, uint64_t of_ms) {
+  enum { LAST_MS = 2 * 60 * 1000 };
+  uint64_t last = of_ms / 10u;
+  if (kind == MPX_MEDIA_MUSIC)
+    last = of_ms / 120u < LAST_MS ? of_ms / 120u : LAST_MS;
+  return at_ms >= of_ms - last;
+}
+
 bool mpx_app_playing(const MpxApp *app) {
   return app->screen == MPX_SCREEN_PLAYER || app->music_on;
 }
@@ -38,7 +46,6 @@ static void take_song(MpxApp *app) {
   app->player_pos_ms = app->player_dur_ms = 0u;
   app->stream_path[0] = '\0';
   app->live_channel = 0u;
-  app->scrobble = MPX_SCROBBLE_PENDING;
   app->marker_count = app->chapter_count = 0u;
   if (song == NULL) {
     memset(&app->playing, 0, sizeof(app->playing));
@@ -46,8 +53,8 @@ static void take_song(MpxApp *app) {
   }
   app->playing = *song;
   app->player_dur_ms = song->duration_ms;
-  /* A server keeps the place of a spoken book. Near the end it starts over. */
-  if (song->view_offset_ms < song->duration_ms - song->duration_ms / 10u)
+  /* A server keeps the place of a spoken book. At its end it starts over. */
+  if (!mpx_app_finished(song->kind, song->view_offset_ms, song->duration_ms))
     app->player_pos_ms = song->view_offset_ms;
 }
 
