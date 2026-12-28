@@ -1384,6 +1384,9 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
                             ? hints[i].label
                         : app->player_paused ? "Play Music"
                                              : "Pause Music";
+    /* PlayStation's button is itself called Options. */
+    if (!strcmp(label, b.mark))
+      label = "More";
     const int16_t text = mpx_ui_width(ui, label, ui->font.caption);
     const int16_t mark = mark_width(ui, b);
     if (x + mark + h / 3 + text > ui->safe.x + ui->safe.w)
