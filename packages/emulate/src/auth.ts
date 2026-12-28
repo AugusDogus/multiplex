@@ -1,5 +1,6 @@
 import { Result, Schema as S } from "effect";
 import { artworkOf, type EmulateFixture } from "./catalog";
+import type { Films } from "./films";
 import { machineIdentifier } from "./media";
 
 const SettingEntry = S.Struct({
@@ -28,7 +29,17 @@ interface StoredWatchlistItem {
   art: string;
 }
 
-function defaultWatchlist(fixture: EmulateFixture = "default"): StoredWatchlistItem[] {
+function defaultWatchlist(fixture: EmulateFixture, films?: Films): StoredWatchlistItem[] {
+  if (films)
+    return films.entries.slice(-4).map(({ ratingKey, guid, type, title, year, thumb, art }) => ({
+      ratingKey,
+      guid,
+      type,
+      title,
+      year,
+      thumb,
+      art,
+    }));
   const base: StoredWatchlistItem[] = [
     {
       ratingKey: "102",
@@ -252,7 +263,7 @@ export function resources(
     },
   ];
 }
-export function auth(fixture: EmulateFixture = "default") {
+export function auth(fixture: EmulateFixture = "default", films?: Films) {
   const pins = new Map<
     string,
     {
@@ -279,7 +290,7 @@ export function auth(fixture: EmulateFixture = "default") {
   function watchlistFor(id: number): StoredWatchlistItem[] {
     let existing = userWatchlists.get(id);
     if (!existing) {
-      existing = defaultWatchlist(fixture);
+      existing = defaultWatchlist(fixture, films);
       userWatchlists.set(id, existing);
     }
     return existing;

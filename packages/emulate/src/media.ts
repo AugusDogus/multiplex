@@ -14,6 +14,7 @@ import {
   transcode,
 } from "./catalog";
 import { browseMeta, browseValues, credit, describe, rowFilter } from "./details";
+import type { Films } from "./films";
 import { playbackHistory, unsigned } from "./history";
 import { retime, tunerStream } from "./transport";
 
@@ -257,10 +258,13 @@ function page(
   });
 }
 
-export function library(fixture: EmulateFixture = "default") {
+export function library(fixture: EmulateFixture = "default", films?: Films) {
   const tuners = new Map<string, Tuner>();
-  const history = playbackHistory(fixture);
-  const items = structuredClone(catalogFor(fixture));
+  const history = playbackHistory(fixture, films);
+  const items: (ReturnType<typeof catalogFor> | Films["entries"])[number][] = [
+    ...(films ? structuredClone(films.entries) : []),
+    ...structuredClone(catalogFor(fixture)).filter((i) => !films || i.type !== "movie"),
+  ];
   const parts = items.flatMap((entry) =>
     "Media" in entry ? entry.Media.flatMap((media) => media.Part) : [],
   );
@@ -479,14 +483,17 @@ export function library(fixture: EmulateFixture = "default") {
       };
     };
     const decorate = (entry: (typeof items)[number]) => ({
-      ...describe(entry),
+      // What is made up for every other title would be untrue about a real film.
+      ...(films?.has(entry.ratingKey) ? {} : describe(entry)),
       ...entry,
       ...leaves(entry),
       ...history.get(entry.ratingKey),
-      ...(includeMarkers && (entry.type === "movie" || entry.type === "episode")
+      ...(includeMarkers &&
+      !films?.has(entry.ratingKey) &&
+      (entry.type === "movie" || entry.type === "episode")
         ? { Marker: markers }
         : {}),
-      ...(q.get("includeChapters") === "1" && entry.type === "movie"
+      ...(q.get("includeChapters") === "1" && entry.type === "movie" && !films?.has(entry.ratingKey)
         ? { Chapter: chaptersOf(entry.ratingKey) }
         : {}),
       ...(q.get("includeChapters") === "1" && entry.type === "track" && "parentTitle" in entry
@@ -730,7 +737,10 @@ export function library(fixture: EmulateFixture = "default") {
       return metadata(
         items
           .filter((i) => (match[2] ? i.parentRatingKey === match[1] : i.ratingKey === match[1]))
-          .map((i) => ({ ...decorate(i), ...(match[2] ? {} : credit(i, items)) })),
+          .map((i) => ({
+            ...decorate(i),
+            ...(match[2] || films?.has(i.ratingKey) ? {} : credit(i, items)),
+          })),
       );
     return guide(path, url);
   };
@@ -766,6 +776,20 @@ function photo(q: URLSearchParams, format: "png" | "svg") {
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 320 180"><filter id="b"><feGaussianBlur stdDeviation="${blur}"/></filter><circle cx="160" cy="90" r="72" filter="url(#b)"/></svg>`,
     { headers: { "Content-Type": "image/svg+xml" } },
   );
+}
+/** A film's own picture, fitted inside the size asked for. It ignores `blur`. */
+async function filmPicture(q: URLSearchParams, films: Films) {
+  const source = q.get("url") ?? "";
+  const file = films.picture(
+    URL.canParse(source, "http://pms") ? new URL(source, "http://pms").pathname : source,
+  );
+  const [width, height] = [unsigned(q.get("width")), unsigned(q.get("height"))];
+  if (!file || !width || !height) return;
+  const image = new Bun.Image(file).resize(width, height, { fit: "inside" });
+  const isJpeg = /^jpe?g$/.test(q.get("format") ?? "");
+  return new Response(await (isJpeg ? image.jpeg({ quality: 90 }) : image.png()).blob(), {
+    headers: { "Content-Type": isJpeg ? "image/jpeg" : "image/png" },
+  });
 }
 /**
  * A song's stream has no picture in it. As on a real server, start.m3u8 leads to a playlist that
@@ -820,10 +844,19 @@ function songList(length: number, from: number, range: string | null) {
 const tsHeaders = { "Content-Type": "video/mp2t" };
 /** A live playlist keeps its last minute, so a viewer can go back a little. */
 const liveSegments = 30;
-async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<string>) {
+async function playlist(
+  q: URLSearchParams,
+  live: boolean,
+  transcodes?: Set<string>,
+  film?: ReturnType<Films["stream"]>,
+) {
   const offset = Number(q.get("offset") ?? 0);
-  if (!Number.isFinite(offset) || offset < 0 || offset >= 120)
-    return Response.json({ error: "Offset outside 120 second fixture" }, { status: 416 });
+  const segments = film?.segments ?? 60;
+  if (!Number.isFinite(offset) || offset < 0 || offset >= segments * 2)
+    return Response.json(
+      { error: `Offset outside ${segments * 2} second fixture` },
+      { status: 416 },
+    );
   // Register before waiting for segments so a concurrent stop or reset wins.
   const session = q.get("session");
   if (session) transcodes?.add(session);
@@ -839,11 +872,14 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
   // The four pre-encoded segments share one continuous eight-second timeline.
   if (q.get("waitForSegments") === "1")
     await Promise.all([0, 1, 2, 3].map((i) => clip(i).arrayBuffer()));
-  for (let i = first; i < (live ? first + liveSegments : 60); i++) {
-    if (i > first && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
+  for (let i = first; i < (live ? first + liveSegments : segments); i++) {
+    if (!film && i > first && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
     // Live segments are numbered by the clock, two seconds each.
     if (live) lines.push(`#EXT-X-PROGRAM-DATE-TIME:${new Date(i * 2000).toISOString()}`);
-    lines.push("#EXTINF:2.000,", `/video/segments/${i}.ts`);
+    lines.push(
+      "#EXTINF:2.000,",
+      film ? `/video/films/${film.id}/${i}.ts` : `/video/segments/${i}.ts`,
+    );
   }
   if (!live) lines.push("#EXT-X-ENDLIST");
   return new Response(lines.join("\n") + "\n", {
@@ -853,8 +889,21 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
 const knownPlatforms = new Set(["web", "chrome", "safari", "firefox", "ios", "tvos", "android"]);
 /** Sessions streaming now, and sessions the transcoder has decided how to play. */
 type Transcoder = { readonly transcodes: Set<string>; readonly decided: Set<string> };
-export async function streams(url: URL, transcoder?: Transcoder, range: string | null = null) {
+export async function streams(
+  url: URL,
+  transcoder?: Transcoder,
+  range: string | null = null,
+  films?: Films,
+) {
   const path = url.pathname;
+  const segment = films?.segment(path);
+  if (segment) return new Response(segment, { headers: tsHeaders });
+  if (films && path === "/photo/:/transcode") {
+    const shown = await filmPicture(url.searchParams, films);
+    if (shown) return shown;
+  }
+  const picture = films?.picture(path);
+  if (picture) return new Response(Bun.file(picture));
   const session = url.searchParams.get("session");
   if (
     path === "/video/:/transcode/universal/decision" ||
@@ -884,7 +933,12 @@ export async function streams(url: URL, transcoder?: Transcoder, range: string |
       );
     if (path !== transcode) return songStart(url.searchParams, transcoder?.transcodes);
     const live = url.searchParams.get("path")?.startsWith("/livetv/sessions/") ?? false;
-    return playlist(url.searchParams, live, transcoder?.transcodes);
+    return playlist(
+      url.searchParams,
+      live,
+      transcoder?.transcodes,
+      films?.stream(url.searchParams.get("path")),
+    );
   }
   if (
     path === "/video/:/transcode/universal/stop" ||

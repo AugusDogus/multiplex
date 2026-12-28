@@ -177,7 +177,7 @@ function song(id: string, title: string, index: number, duration: number, on = s
     index,
   };
 }
-function movie(id: string, title: string, year: number, rating: number, addedAt: number) {
+export function movie(id: string, title: string, year: number, rating: number, addedAt: number) {
   return {
     ...playable(id, "movie", title, transcode + "?path=/library/metadata/" + id, "m3u8", 120000),
     year,

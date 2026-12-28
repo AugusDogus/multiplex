@@ -1,6 +1,7 @@
 import { Result, Schema as S } from "effect";
 import { ArchiveToken, auth, resources } from "./auth";
 import type { EmulateFixture } from "./catalog";
+import { type Films, readFilms } from "./films";
 import { library, machineIdentifier, streams } from "./media";
 import { rooms } from "./rooms";
 
@@ -39,13 +40,17 @@ export const Status = S.Struct({
 
 export interface EmulatorOptions {
   readonly fixture?: EmulateFixture;
+  /** A folder of films to show in place of the made-up movies: see the README. */
+  readonly films?: string;
 }
 
 export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
   const fixture: EmulateFixture =
     options?.fixture ?? (process.env["MPX_EMULATE_FIXTURE"] === "stress" ? "stress" : "default");
-  let session = auth(fixture);
-  let catalog = library(fixture);
+  const folder = options?.films ?? process.env["MPX_EMULATE_FILMS"];
+  const films: Films | undefined = folder ? readFilms(folder) : undefined;
+  let session = auth(fixture, films);
+  let catalog = library(fixture, films);
   const watch = rooms();
   const transcodes = new Set<string>();
   const decided = new Set<string>();
@@ -60,8 +65,8 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     const path = url.pathname;
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (req.method === "POST" && path === "/emulate/reset") {
-      session = auth(fixture);
-      catalog = library(fixture);
+      session = auth(fixture, films);
+      catalog = library(fixture, films);
       transcodes.clear();
       decided.clear();
       watch.reset();
@@ -102,6 +107,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
         url,
         req.method === "GET" ? { transcodes, decided } : undefined,
         req.headers.get("range"),
+        films,
       );
       if (media) return media;
     }
