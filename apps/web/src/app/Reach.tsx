@@ -23,6 +23,8 @@ const reasons: Record<Unreached["why"], string> = {
     "plex.tv, which says where your server is, answers only with an error. It may work again soon.",
   Server: "It does not answer. It may be off, or on a network this browser cannot get to.",
   ServerError: "It answers, but only with an error. It may still be starting.",
+  Refused:
+    "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now.",
   NoServers: "This Plex account has no server yet. Add or share one at plex.tv.",
 };
 

@@ -2,7 +2,7 @@
 export type Outcome<A, F> =
   | { readonly kind: "Opened"; readonly value: A }
   /** The sign-in itself was refused. Nothing else ends the trying. */
-  | { readonly kind: "Rejected"; readonly message: string }
+  | { readonly kind: "Rejected" }
   | { readonly kind: "Failed"; readonly failure: F };
 
 export type Reaching<F> = {
@@ -55,7 +55,7 @@ export function reconnect<A, F>(options: {
   readonly attempt: (tries: number, signal: AbortSignal) => Promise<Outcome<A, F>>;
   readonly onChange: (state: Reaching<F>) => void;
   readonly onOpened: (value: A) => void;
-  readonly onRejected: (message: string) => void;
+  readonly onRejected: () => void;
   readonly clock?: Clock;
 }): Reconnect {
   const clock = options.clock ?? systemClock;
@@ -101,7 +101,7 @@ export function reconnect<A, F>(options: {
         });
       case "Rejected":
         stop();
-        return options.onRejected(outcome.message);
+        return options.onRejected();
       case "Failed": {
         const delay = Reaching.delayMs(tries);
         tries += 1;

@@ -49,6 +49,9 @@ describe("the page of a server that does not answer", () => {
     for (const way of ["Try Again", "Choose Server", "Sign Out"]) expect(card).toContain(way);
     expect(card).not.toMatch(/sign in with plex|welcome/i);
     expect(page(failed("ServerError"))).toContain("Trying again");
+    expect(page(failed("Refused"))).toContain(
+      "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now. You are still signed in as Augie.",
+    );
   });
 
   test("another server that answers is offered, never the one that does not", () => {

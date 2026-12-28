@@ -151,8 +151,8 @@ function makeClient(endpoints: Endpoints) {
 const endpointsOf = (saved: SavedSession) =>
   saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
 
-const rejectedMessage = (message: string) =>
-  `Plex no longer accepts this browser's saved sign-in (${message}). You were signed out here; nothing on your server changed. Sign in again to continue.`;
+const rejectedMessage =
+  "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.";
 
 function save(endpoints: Endpoints, token: string) {
   Storage.saveSession(
@@ -464,18 +464,15 @@ export function App() {
     setStatus(null);
   }, []);
 
-  const reject = useCallback(
-    (message: string) => {
-      dropPending();
-      Storage.forget();
-      routed.current = false;
-      setStage(idle);
-      setModal(closed);
-      setReaching(null);
-      setScreen({ kind: "Connect", error: rejectedMessage(message) });
-    },
-    [dropPending],
-  );
+  const reject = useCallback(() => {
+    dropPending();
+    Storage.forget();
+    routed.current = false;
+    setStage(idle);
+    setModal(closed);
+    setReaching(null);
+    setScreen({ kind: "Connect", error: rejectedMessage });
+  }, [dropPending]);
 
   /** Everything Plex said, in place of whatever was on screen. */
   const show = useCallback(
@@ -743,7 +740,7 @@ export function App() {
         if (outcome.kind === "Failed") return false;
         reach.current?.stop();
         setReaching(null);
-        if (outcome.kind === "Rejected") reject(outcome.message);
+        if (outcome.kind === "Rejected") reject();
         else show(token, outcome.value);
         return true;
       },

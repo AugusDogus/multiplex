@@ -32,7 +32,7 @@ function setup() {
       }),
     onChange: (state) => seen.push(state),
     onOpened: (value) => ends.push(`opened ${value}`),
-    onRejected: (message) => ends.push(`rejected ${message}`),
+    onRejected: () => ends.push("rejected"),
     clock,
   });
   const pass = (ms: number) => {
@@ -83,9 +83,9 @@ test("a first try without an answer is called slow after six seconds, and goes o
 
 test("a refused sign-in ends it", async () => {
   const { pass, tries, ends } = setup();
-  await tries[0]?.answer({ kind: "Rejected", message: "401" });
+  await tries[0]?.answer({ kind: "Rejected" });
   pass(600_000);
-  expect(ends).toEqual(["rejected 401"]);
+  expect(ends).toEqual(["rejected"]);
   expect(tries).toHaveLength(1);
 });
 
