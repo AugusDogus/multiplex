@@ -2,7 +2,7 @@
 
 What the console apps share. What only concerns one console is on its page: [Dreamcast](dreamcast/README.md), [GameCube](gamecube/README.md) and [Wii](wii/README.md) (with [`gx-common`](gx-common/README.md) for both), [PlayStation 2](ps2/README.md), [Xbox](xbox/README.md), [PlayStation 3](ps3/README.md), [Xbox 360](xbox360/README.md), [Switch](switch/README.md), [PlayStation 4](ps4/README.md), [PlayStation 5](ps5/README.md), [Xbox One and One X](xbox-one/README.md).
 
-How far each console is stands in one place, the [status table](../../README.md#status). Do not repeat it here: change it there. Speeds on the console pages come from emulators or estimates, never from a console.
+How far each console is stands in one place, the [status table](../../docs/status.md#apps). Do not repeat it here: change it there. Speeds on the console pages come from emulators or estimates, never from a console.
 
 - [How the code fits together](#how-the-code-fits-together)
 - [The interface](#the-interface), [photos](#photos), [music](#music), [other speeds](#playing-faster-or-slower) and [settings](#playback-settings)

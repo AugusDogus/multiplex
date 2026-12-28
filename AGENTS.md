@@ -1,6 +1,6 @@
 # Multiplex v2
 
-A Plex client for web, desktop, phones, TVs and consoles, alone or in a Watch Together room. It is written mostly by AI agents. [README.md](README.md) says what it is for users, and its [Status](README.md#status) table is the only place that says how far each app is: change it there when a console or platform gets further, and point to it from elsewhere.
+A Plex client for web, desktop, phones, TVs and consoles, alone or in a Watch Together room. It is written mostly by AI agents. [README.md](README.md) says what it is for users, and the table in [docs/status.md](docs/status.md#apps) is the only place that says how far each app is: change it there when a console or platform gets further, and point to it from elsewhere.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ A Plex client for web, desktop, phones, TVs and consoles, alone or in a Watch To
 - **TV design (`spec/design/tv.md`)**: One 10-foot structure for Apple TV, Android TV and consoles, with each platform's own focus, menus, text entry and buttons.
 - **Design tokens (`spec/tokens/multiplex.tokens.json`, `packages/tokens`)**: One DTCG JSON source compiled to CSS, Swift, Kotlin, Rust (Rune), and C11 (`mpx_tokens.h`), gated by Tier 1 to Tier 4 capability profiles.
 - **Client cores (`crates/mpx-core-rs`, `packages/mpx-core`, plus native TS/Kotlin/Swift cores)**: Deterministic state machines (Rust native/WASM-ready for Desktop, pure C11 for consoles, and idiomatic native TS/Kotlin/Swift cores for Web, Android, and Apple), all verified against the same shared cases (`spec/conformance/README.md`).
-- **Console engine (`packages/mpx-core`, `apps/consoles/`)**: Pure C11 zero-malloc core, GPU draw-list engine and 480i/1080p host visual oracle, with an app for each of 12 consoles (Dreamcast, GameCube, Wii, PS2, Original Xbox, PS3, Xbox 360, Switch, PS4, PS5, Xbox One, Xbox One X). These are full clients held to the same design and parity as the others, not scaffolds. None has run on a real console yet, and Xbox 360 and PS5 are experimental: see the [Status](README.md#status) table. `apps/consoles/ENGINEERING.md` has the shared notes and each console's folder its own. A call that a console cannot serve returns `MPX_ERR_UNSUPPORTED`.
+- **Console engine (`packages/mpx-core`, `apps/consoles/`)**: Pure C11 zero-malloc core, GPU draw-list engine and 480i/1080p host visual oracle, with an app for each of 12 consoles (Dreamcast, GameCube, Wii, PS2, Original Xbox, PS3, Xbox 360, Switch, PS4, PS5, Xbox One, Xbox One X). These are full clients held to the same design and parity as the others, not scaffolds. None has run on a real console yet, and Xbox 360 and PS5 are experimental: see the [Status](docs/status.md#apps) table. `apps/consoles/ENGINEERING.md` has the shared notes and each console's folder its own. A call that a console cannot serve returns `MPX_ERR_UNSUPPORTED`.
 - **Legacy v1 reference**: Preserved in the history at commit `bc1438dd`. Inspect with `git show bc1438dd:<path>`. (The tag `archive/v1-legacy` names the same commit, but it is not on GitHub.)
 
 ## Commands
