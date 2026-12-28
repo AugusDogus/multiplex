@@ -102,7 +102,7 @@ The account panel has a Playback page with the settings of every Multiplex app: 
 - **Picks**: tracks chosen in the player count for that title from then on. A console keeps the last 100, not 500 as other apps do, because one stored value holds 1 KB.
 - **Quality**: a console offers the qualities its player has. One picked in the player lasts through the episodes that follow by themselves.
 - **Home** is a server that plex.tv lists as local. A server set at build time is at home if its address is a private one.
-- **The console's language** decides which audio is foreign when no audio language is set. GameCube, Wii, Dreamcast, Xbox, PS3, PS4, Switch and Xbox One say theirs (`MpxConsoleHooks.language`). PS2, PS5 and Xbox 360 do not yet, so With Foreign Audio needs an audio language there.
+- **The console's language** decides which audio is foreign when no audio language is set. Every console says its own (`MpxConsoleHooks.language`) except the Xbox 360: libxenon reads only its region and network settings, so With Foreign Audio needs an audio language there. A PS2 whose menus are in Russian, Korean or Chinese says English.
 - **Storage**: they are kept beside the sign-in under the name `playback`, and signing out keeps them. A memory card is slow to write, so a change made during a film is stored at the next pause or stream.
 
 ## Drawing speed
