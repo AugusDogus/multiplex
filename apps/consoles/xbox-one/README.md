@@ -30,7 +30,7 @@ At [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com), choose 
 
 ### 4. Download and install Multiplex
 
-1. Sign in to GitHub and open the [CI runs on `main`](https://github.com/AugusDogus/multiplex/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess). Open the newest one, and under **Artifacts** at the bottom of its page download **xbox-one-developer-mode**. Unzip it to get `Multiplex.msix`.
+1. Sign in to GitHub and open the [CI runs on `main`](https://github.com/AugusDogus/multiplex/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess). Open the newest one, and under **Artifacts** at the bottom of its page download **xbox-one-developer-mode**. Unzip it to get `Multiplex.msix`. The folder `licenses` beside it says what the app is made of, and `sources` has the source code of the libraries in it.
 2. On the portal's **Home** page, under **My games & apps**, select **Add**, choose `Multiplex.msix`, and go on until it installs. It needs no certificate and no other packages. (Microsoft does not describe this window, so its words may differ.) Or, from a checkout of this repository:
 
    ```sh

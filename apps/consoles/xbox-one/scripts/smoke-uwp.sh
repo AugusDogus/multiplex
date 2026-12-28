@@ -30,8 +30,9 @@ if [ "$STEP" != run ]; then
   cmake -S "$ROOT_DIR/apps/consoles/xbox-one" -B "$OUT/app" -A x64 \
     -DMPX_XBOX_UWP=ON -DPLEX_AUTH_URL="$URL" -DMPX_CA_HEADER="$OUT/tls/ca.h"
   cmake --build "$OUT/app" --config Release
+  sh "$ROOT_DIR/apps/consoles/scripts/licenses.sh" xbox-one "$OUT/licenses"
   pwsh -NoProfile -File "$SELF_DIR/../package.ps1" -Trust \
-    -Exe "$OUT/app/Release/multiplex.exe" -Out "$OUT/Multiplex.msix"
+    -Licenses "$OUT/licenses" -Exe "$OUT/app/Release/multiplex.exe" -Out "$OUT/Multiplex.msix"
   [ "$STEP" != build ] || exit 0
 fi
 

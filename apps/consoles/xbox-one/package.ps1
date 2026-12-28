@@ -1,15 +1,22 @@
 # Puts a UWP build of multiplex.exe in Multiplex.msix, signed with a certificate
 # that exists only while this runs. Developer Mode takes any signature.
-#   pwsh package.ps1 -Exe build/multiplex.exe -Out build/Multiplex.msix
+#   sh apps/consoles/scripts/licenses.sh xbox-one build/licenses
+#   pwsh package.ps1 -Exe build/multiplex.exe -Licenses build/licenses -Out build/Multiplex.msix
 param(
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Out,
+  # What ../scripts/licenses.sh wrote. Nobody may pass the program on without it.
+  [Parameter(Mandatory)] [string] $Licenses,
   # An installed app is only replaced by one with another version.
   [version] $Version = '1.0.0.0',
   # Trusts the certificate on this PC, so that the package installs here too.
   [switch] $Trust
 )
 $ErrorActionPreference = 'Stop'
+
+if (-not (Test-Path "$Licenses\README.txt")) {
+  throw "No licenses in $Licenses. Write them with apps/consoles/scripts/licenses.sh."
+}
 
 $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
 $bin = Get-ChildItem $kits -Directory -Filter '10.*' |
@@ -21,6 +28,7 @@ $tools = "$($bin.FullName)\x64"
 $stage = Join-Path ([IO.Path]::GetTempPath()) "multiplex-$([guid]::NewGuid())"
 Copy-Item "$PSScriptRoot\package" $stage -Recurse
 Copy-Item $Exe "$stage\multiplex.exe"
+Copy-Item $Licenses "$stage\licenses" -Recurse
 $manifest = [xml](Get-Content "$stage\AppxManifest.xml" -Raw)
 $manifest.Package.Identity.Version = "$Version"
 $manifest.Save("$stage\AppxManifest.xml")
