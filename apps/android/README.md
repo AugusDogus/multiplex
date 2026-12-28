@@ -13,6 +13,10 @@ One APK serves phones, tablets and televisions. On a television (`UiModeManager`
 
 `:core` has no Android dependency, so its tests run on any JVM in seconds.
 
+## Icons
+
+The launcher icon, its themed layer, the television banner and the logo inside the app are drawn from `icons/mark.svg` and `icons/wordmark.svg` in token colors. To change the logo, replace `mark.svg` and run `bun apps/android/icons/make.ts` from the repository root.
+
 ## Design tokens
 
 `app/build.gradle.kts` registers `syncMultiplexTokens`, which copies `packages/tokens/generated/MultiplexTokens.kt` (package `gg.multiplex.tokens`) into `app/build/generated/kotlin/syncMultiplexTokens/` and adds it as a generated Kotlin source directory. Nothing is hand-copied: colors, radii, focus lift, motion, typography (vh-based), and primitive sizes all come from that file. Spacing is derived from the tier's `posterGapPx` token. Regenerate tokens with `bun run tokens:build` from the repo root.

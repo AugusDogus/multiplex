@@ -4,6 +4,7 @@
   "workspaces": {
     ".": {
       "entry": [
+        "apps/android/icons/make.ts",
         "apps/consoles/smoke/emulate-tls.ts",
         "apps/consoles/smoke/threads.ts",
         "apps/consoles/host-sim/journey-server.ts",
