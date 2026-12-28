@@ -30,6 +30,7 @@ use std::{
 
 mod account;
 mod browse;
+mod chase;
 mod live_tv;
 mod messages;
 mod plan;
@@ -40,11 +41,11 @@ mod timeline;
 mod tracks;
 use account::{Reached, reach};
 use browse::or_empty;
+use chase::Chase;
 pub(crate) use messages::{
     Command, Installed, LibraryCommand, ListSource, Opening, QueueEnd, SectionContent, Update,
 };
 use plan::{ServerTrack, ServerTracks, plex_selection};
-use room::correct;
 use timeline::{BEGINS_MS, Finish};
 
 pub(crate) struct Controller {
@@ -237,22 +238,32 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             Err(RecvTimeoutError::Timeout) => {}
         }
         if let Some(room) = &mut worker.room {
-            match room.poll_with_position(|| match worker.player.as_mut()?.sample() {
-                Ok(position) => position,
+            let mut player_ms = None;
+            match room.poll_newest(|| match worker.player.as_mut()?.measured() {
+                Ok(position) => {
+                    player_ms = position;
+                    position
+                }
                 Err(error) => {
                     send(Update::Status(error.to_string()));
                     None
                 }
             }) {
                 Ok(Some(outcome)) => {
-                    if matches!(outcome.action, SyncplayAction::HardSeek { .. }) {
-                        worker.report_readiness(false);
-                    }
+                    let now = room.state.clock_ms;
                     if let Some(player) = &mut worker.player {
-                        match correct(player.as_mut(), &outcome.action) {
+                        match worker
+                            .chase
+                            .follow(player.as_mut(), &outcome, player_ms, now)
+                        {
                             Ok(deadline) => worker.reset_rate = deadline,
                             Err(err) => send(Update::Status(err.to_string())),
                         }
+                    }
+                    if matches!(outcome.action, SyncplayAction::HardSeek { .. })
+                        && !worker.chase.is_holding()
+                    {
+                        worker.report_readiness(false);
                     }
                     changed = true;
                 }
@@ -263,6 +274,14 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                     }
                 }
             }
+        }
+        if let (Some(room), Some(player)) = (&worker.room, &mut worker.player)
+            && let Err(error) =
+                worker
+                    .chase
+                    .settle(player.as_mut(), &room.state.syncplay, crate::net::now_ms())
+        {
+            send(Update::Status(error.to_string()));
         }
         if changed || last.elapsed() >= tick {
             last = Instant::now();
@@ -275,7 +294,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                     .is_some_and(|deadline| Instant::now() >= deadline)
                 {
                     worker.reset_rate = None;
-                    if let Err(error) = player.set_rate(1.0) {
+                    if let Err(error) = player.nudge(1.0) {
                         send(Update::Status(error.to_string()));
                     }
                 }
@@ -328,6 +347,7 @@ struct Worker {
     playing: String,
     playing_key: String,
     reset_rate: Option<Instant>,
+    chase: Chase,
     last_progress: Option<(u64, Instant)>,
     /// Titles the viewer lined up, ahead of the following episode.
     queue: VecDeque<MediaItem>,
@@ -363,6 +383,7 @@ impl Worker {
             playing: String::new(),
             playing_key: String::new(),
             reset_rate: None,
+            chase: Chase::default(),
             last_progress: None,
             reported: Instant::now(),
             played: false,
@@ -894,13 +915,17 @@ impl Worker {
                 }
                 let player = self.player.as_mut().ok_or(Error::Media)?;
                 if self.room.is_some() {
-                    player.set_rate(1.0)?;
+                    self.chase.end(player.as_mut())?;
+                    player.nudge(1.0)?;
                 }
                 let (position, pause) = if let Command::Seek(target) = cmd {
                     let Some(position) = target.resolve(&tel) else {
                         return Ok(());
                     };
                     player.seek_ms(position)?;
+                    if self.room.is_some() {
+                        self.chase.sent(crate::net::now_ms());
+                    }
                     (position, None)
                 } else {
                     let pause = if let Command::Pause(value) = cmd {
@@ -1186,6 +1211,9 @@ mod tests {
         }
         fn set_rate(&mut self, rate: f64) -> std::result::Result<(), PlaybackError> {
             self.surface.set_rate(rate)
+        }
+        fn hold(&mut self, held: bool) -> std::result::Result<(), PlaybackError> {
+            self.surface.hold(held)
         }
         // GStreamer reports a failed manifest fetch or decode on the bus during preroll.
         fn tick(&mut self, delta_ms: u64) -> std::result::Result<(), PlaybackError> {

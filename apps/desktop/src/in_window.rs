@@ -234,6 +234,9 @@ pub struct InWindowPlayer {
     /// When the seek under way was sent.
     seeking: Option<Instant>,
     buffering: bool,
+    hls: bool,
+    /// Whether the pipeline is paused although the viewer has not paused it.
+    held: bool,
 }
 
 impl InWindowPlayer {
@@ -297,6 +300,8 @@ impl InWindowPlayer {
             preroll: false,
             seeking: None,
             buffering: false,
+            hls: false,
+            held: false,
             info: PlaybackTelemetry {
                 backend_name: "GStreamer",
                 state: TransportState::Idle,
@@ -471,6 +476,8 @@ impl PlaybackBackend for InWindowPlayer {
         self.preroll = true;
         self.seeking = None;
         self.buffering = false;
+        self.held = false;
+        self.hls = url::Url::parse(key).is_ok_and(|url| url.path().ends_with(".m3u8"));
         self.pending_seek = None;
         self.info.presented_frames = 0;
         #[cfg(target_os = "linux")]
@@ -483,7 +490,7 @@ impl PlaybackBackend for InWindowPlayer {
     }
     // While loading, only record what was asked for. `tick` applies it after preroll.
     fn play(&mut self) -> Result<()> {
-        if !self.preroll {
+        if !self.preroll && !self.held {
             self.state(gst::State::Playing)?;
         }
         self.info.state = TransportState::Playing;
@@ -499,6 +506,20 @@ impl PlaybackBackend for InWindowPlayer {
     fn seek_ms(&mut self, ms: u64) -> Result<()> {
         self.seek(ms, self.info.playback_rate)
     }
+    fn hold(&mut self, held: bool) -> Result<()> {
+        if held == self.held {
+            return Ok(());
+        }
+        self.held = held;
+        if self.preroll || self.info.state != TransportState::Playing {
+            return Ok(());
+        }
+        self.state(if held {
+            gst::State::Paused
+        } else {
+            gst::State::Playing
+        })
+    }
     fn set_rate(&mut self, rate: f64) -> Result<()> {
         if !rate.is_finite() {
             return Err(PlaybackError::Pipeline("apply playback speed"));
@@ -508,6 +529,27 @@ impl PlaybackBackend for InWindowPlayer {
                 self.position().unwrap_or(self.info.position_ms),
                 rate.clamp(0.5, 2.0),
             )?;
+        }
+        Ok(())
+    }
+    /// Only an HLS stream does, as it plays. `set_rate` seeks, and starting over loses more time than
+    /// a nudge wins back, so the player would be nudged again every second. In a file GStreamer
+    /// cannot be relied on to do without a seek: it stops an MKV with subtitles that is asked to, and
+    /// ignores it for TS. There a gap too small for a jump stays.
+    fn nudge(&mut self, rate: f64) -> Result<()> {
+        if !self.hls || rate == self.info.playback_rate {
+            return Ok(());
+        }
+        let changed = self.pipeline.seek(
+            rate,
+            gst::SeekFlags::INSTANT_RATE_CHANGE,
+            gst::SeekType::None,
+            ClockTime::NONE,
+            gst::SeekType::None,
+            ClockTime::NONE,
+        );
+        if changed.is_ok() {
+            self.info.playback_rate = rate;
         }
         Ok(())
     }
@@ -591,7 +633,13 @@ pub(crate) enum Setting {
 }
 
 pub(crate) trait LivePlayer: PlaybackBackend {
+    /// Where the player is, or is on its way to.
     fn sample(&mut self) -> Result<Option<u64>>;
+    /// Where the player is, or `None` while it loads: a room moves on meanwhile, and a correction for
+    /// that would start the loading over, once a second and for good on a server that needs longer.
+    fn measured(&mut self) -> Result<Option<u64>> {
+        self.sample()
+    }
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()>;
     fn configure(&mut self, setting: Setting) -> Result<()>;
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()>;
@@ -614,6 +662,11 @@ impl LivePlayer for InWindowPlayer {
     fn sample(&mut self) -> Result<Option<u64>> {
         Ok(self.position())
     }
+    fn measured(&mut self) -> Result<Option<u64>> {
+        // Before the first preroll a seek only replaces the wish that waits for it.
+        let landed = self.preroll || self.seeking.is_none();
+        Ok(self.position().filter(|_| landed))
+    }
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()> {
         self.audio(volume, muted);
         Ok(())
@@ -633,7 +686,9 @@ impl LivePlayer for InWindowPlayer {
         }
     }
     fn hurried(&self) -> bool {
-        self.pending_seek.is_some() || !matches!(self.subtitle, Subtitle::Off)
+        self.pending_seek.is_some()
+            || self.seeking.is_some()
+            || !matches!(self.subtitle, Subtitle::Off)
     }
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
         let captions = Captions::default();
@@ -661,6 +716,10 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
     }
     fn sample(&mut self) -> Result<Option<u64>> {
         self.sample_position()
+    }
+    fn measured(&mut self) -> Result<Option<u64>> {
+        let position = self.sample_position()?;
+        Ok(position.filter(|_| self.can_play()))
     }
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()> {
         self.set_audio(volume, muted)
@@ -928,6 +987,50 @@ mod tests {
     }
 
     #[test]
+    fn a_nudge_seeks_nowhere_and_leaves_files_alone() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let sub = dir.path().join("lines.srt");
+        // Long enough that the file is still being read when the speed changes, with lines to come.
+        let lines = (10..30).map(|s| format!("{s}\n00:00:{s},000 --> 00:00:{s},900\nLine\n\n"));
+        std::fs::write(&sub, lines.collect::<String>())?;
+        let files = ["lines.mkv", "stream.m3u8"].map(|name| dir.path().join(name));
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64"])
+                .arg("-i")
+                .arg(sub)
+                .args([
+                    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:s", "srt", "-t", "30"
+                ])
+                .arg(&files[0])
+                .args(["-map", "0", "-c:v", "libx264", "-g", "25", "-t", "30"])
+                .args(["-hls_time", "1", "-hls_list_size", "0"])
+                .arg(&files[1])
+                .status()?
+                .success()
+        );
+        for path in files {
+            let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+            let mut player = InWindowPlayer::new(NativeSurface::new())?;
+            player.load(url.as_str(), MediaKind::Movie, 30_000)?;
+            for rate in [1.0, 1.03, 1.0] {
+                player.nudge(rate)?;
+                let file = url.path().ends_with(".mkv");
+                let expected = if file { 1.0 } else { rate };
+                assert_eq!(player.telemetry().playback_rate, expected);
+                assert!(player.seeking.is_none(), "it started over");
+                let (start, from) = (Instant::now(), player.telemetry().position_ms);
+                while !player.playback_ready() || player.telemetry().position_ms < from + 700 {
+                    assert!(start.elapsed().as_secs() < 20, "{url} stopped at {rate}");
+                    run_for(&mut player, Duration::from_millis(5))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_slow_seek_keeps_its_place_and_its_subtitle() -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("lines.mkv");
@@ -962,6 +1065,15 @@ mod tests {
         }
         player.subtitle(Some(0))?;
         run_for(&mut player, Duration::from_millis(200))?;
+        player.hold(true)?;
+        run_for(&mut player, Duration::from_millis(100))?;
+        let still = player.sample()?;
+        run_for(&mut player, Duration::from_millis(300))?;
+        assert_eq!(player.sample()?, still);
+        assert_eq!(player.telemetry().state, TransportState::Playing);
+        player.hold(false)?;
+        run_for(&mut player, Duration::from_millis(300))?;
+        assert!(player.sample()? > still);
         // Subtitles arrive at once, the picture long after the second line would have started.
         video.add_probe(gst::PadProbeType::BUFFER, |_, _| {
             std::thread::sleep(Duration::from_millis(2300));
@@ -972,6 +1084,7 @@ mod tests {
         while !player.playback_ready() {
             assert!(start.elapsed().as_secs() < 20, "the seek never landed");
             assert_eq!(player.telemetry().position_ms, 1000);
+            assert_eq!(player.measured()?, None);
             assert_ne!(player.caption().as_deref(), Some("Second"));
             run_for(&mut player, Duration::from_millis(5))?;
         }

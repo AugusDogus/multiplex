@@ -185,6 +185,15 @@ pub trait PlaybackBackend {
     /// Adjusts playback speed. SyncPlay limits drift corrections before calling this backend.
     fn set_rate(&mut self, rate: f64) -> Result<(), PlaybackError>;
 
+    /// Lets the picture stand still, or go on. The viewer has not paused, so the telemetry says that
+    /// it plays.
+    fn hold(&mut self, held: bool) -> Result<(), PlaybackError>;
+
+    /// Runs a little faster or slower for a while, to close a small gap to a Watch Together room.
+    fn nudge(&mut self, rate: f64) -> Result<(), PlaybackError> {
+        self.set_rate(rate)
+    }
+
     /// Advances deterministic media time by `delta_ms` and pushes a fresh frame when needed.
     fn tick(&mut self, delta_ms: u64) -> Result<(), PlaybackError>;
 
@@ -210,6 +219,7 @@ pub struct MockVideoSurface {
     playback_rate: f64,
     pub(crate) volume: u8,
     pub(crate) muted: bool,
+    held: bool,
     presented_frames: u64,
     base_frame: Vec<u8>,
 }
@@ -231,6 +241,7 @@ impl MockVideoSurface {
             duration_ms: 9_780_000,
             volume: 75,
             muted: false,
+            held: false,
             playback_rate: 1.0,
             presented_frames: 0,
             base_frame: Vec::new(),
@@ -354,8 +365,13 @@ impl PlaybackBackend for MockVideoSurface {
         Ok(())
     }
 
+    fn hold(&mut self, held: bool) -> Result<(), PlaybackError> {
+        self.held = held;
+        Ok(())
+    }
+
     fn tick(&mut self, delta_ms: u64) -> Result<(), PlaybackError> {
-        if self.state == TransportState::Playing && delta_ms > 0 {
+        if self.state == TransportState::Playing && !self.held && delta_ms > 0 {
             let scaled = ((delta_ms as f64) * self.playback_rate).round().max(0.0) as u64;
             self.position_ms = self
                 .position_ms
@@ -403,6 +419,7 @@ pub struct MpvIpcBackend {
     has_playhead: bool,
     seeking: bool,
     paused_for_cache: bool,
+    held: bool,
     emulator: Option<String>,
 }
 
@@ -496,6 +513,7 @@ impl MpvIpcBackend {
             has_playhead: false,
             seeking: false,
             paused_for_cache: false,
+            held: false,
             emulator: emulator.map(str::to_owned),
             info: PlaybackTelemetry {
                 backend_name: "mpv",
@@ -627,6 +645,7 @@ impl PlaybackBackend for MpvIpcBackend {
             return Err(PlaybackError::Rejected("media URL"));
         }
         self.has_playhead = false;
+        self.held = false;
         self.command("loadfile", json!(["loadfile", key, "replace"]))?;
         let start = Instant::now();
         while self.receive()?["event"] != "file-loaded" {
@@ -643,13 +662,23 @@ impl PlaybackBackend for MpvIpcBackend {
         self.play()
     }
     fn play(&mut self) -> Result<(), PlaybackError> {
-        self.command("play", json!(["set_property", "pause", false]))?;
+        self.command("play", json!(["set_property", "pause", self.held]))?;
         self.info.state = TransportState::Playing;
         Ok(())
     }
     fn pause(&mut self) -> Result<(), PlaybackError> {
         self.command("pause", json!(["set_property", "pause", true]))?;
         self.info.state = TransportState::Paused;
+        Ok(())
+    }
+    fn hold(&mut self, held: bool) -> Result<(), PlaybackError> {
+        if held == self.held {
+            return Ok(());
+        }
+        self.held = held;
+        if self.info.state == TransportState::Playing {
+            self.command("hold", json!(["set_property", "pause", held]))?;
+        }
         Ok(())
     }
     fn seek_ms(&mut self, ms: u64) -> Result<(), PlaybackError> {
@@ -673,7 +702,7 @@ impl PlaybackBackend for MpvIpcBackend {
         }
         let paused = self.command("pause", json!(["get_property", "pause"]))?;
         if self.info.state != TransportState::Idle {
-            self.info.state = if paused == true {
+            self.info.state = if paused == true && !self.held {
                 TransportState::Paused
             } else {
                 TransportState::Playing

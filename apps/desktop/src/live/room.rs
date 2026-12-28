@@ -1,8 +1,8 @@
 //! Watch Together: entering a room, keeping the player in step with it, and leaving.
-use super::{Command, Update, Worker};
+use super::{Command, Update, Worker, chase::Chase};
 use crate::{
     net::{Error, Result, Room, room_rating_key},
-    playback::{PlaybackBackend, PlaybackTelemetry, TransportState},
+    playback::{PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState},
     state::WatchTogetherState,
     syncplay_ws::Syncplay,
 };
@@ -20,9 +20,9 @@ fn nudge_deadline(now: Instant, drift_ms: i64, playback_rate: f64) -> Option<Ins
 }
 
 pub(super) fn correct(
-    player: &mut dyn PlaybackBackend,
+    player: &mut (impl PlaybackBackend + ?Sized),
     action: &SyncplayAction,
-) -> Result<Option<Instant>> {
+) -> std::result::Result<Option<Instant>, PlaybackError> {
     match action {
         SyncplayAction::HardSeek {
             target_position_ms,
@@ -34,7 +34,7 @@ pub(super) fn correct(
             if !*paused && end > 0 && *target_position_ms >= end && now.position_ms >= end {
                 return Ok(None);
             }
-            player.set_rate(1.0)?;
+            player.nudge(1.0)?;
             player.seek_ms(*target_position_ms)?;
             if *paused {
                 player.pause()?
@@ -52,10 +52,10 @@ pub(super) fn correct(
                 1.
             };
             let deadline = nudge_deadline(Instant::now(), *drift_ms, rate);
-            player.set_rate(if deadline.is_some() { rate } else { 1.0 })?;
+            player.nudge(if deadline.is_some() { rate } else { 1.0 })?;
             return Ok(deadline);
         }
-        SyncplayAction::None => player.set_rate(1.0)?,
+        SyncplayAction::None => player.nudge(1.0)?,
         SyncplayAction::Broadcast { .. } => {}
     }
     Ok(None)
@@ -75,7 +75,13 @@ impl Worker {
     }
 
     pub(super) fn local_playback_ready(&mut self, tel: &PlaybackTelemetry, now: Instant) -> bool {
-        let buffered = self.room.as_ref().is_some_and(Syncplay::connected)
+        let connected = self.room.as_ref().is_some_and(Syncplay::connected);
+        // A picture held for the room could go on at any moment.
+        if self.chase.is_holding() {
+            self.last_progress = None;
+            return connected;
+        }
+        let buffered = connected
             && self
                 .player
                 .as_ref()
@@ -126,6 +132,8 @@ impl Worker {
         }
         let room = Syncplay::connect(&self.session, room)?;
         self.picked_quality = None;
+        self.chase = Chase::default();
+        self.chase.opens(crate::net::now_ms());
         self.load(&item, true)?;
         self.room = Some(room);
         Ok(())
@@ -182,8 +190,9 @@ impl Worker {
         }
         // Match the fresh machine's paused state until the first room replay.
         if let Some(player) = &mut self.player {
+            self.chase.end(player.as_mut())?;
             player.pause()?;
-            player.set_rate(1.0)?;
+            player.nudge(1.0)?;
         }
         self.reset_rate = None;
         self.last_progress = None;
