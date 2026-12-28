@@ -158,10 +158,7 @@ function main(): void {
       continue;
     }
     const content = readFileSync(full, "utf8");
-    if (
-      suite !== "packages/mpx-core/tests/test_mpx_core.c" &&
-      !content.includes("parity.contract.json")
-    ) {
+    if (!content.includes("parity.contract.json")) {
       violations.push(`${suite}: must load spec/conformance/parity.contract.json`);
     }
   }

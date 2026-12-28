@@ -1820,47 +1820,56 @@ static void run_room_vectors(JsonCursor root) {
   printf("  [PASS] roomVectors (%zu vectors)\n", count);
 }
 
+/* The formatting cases of spec/conformance/parity.contract.json. */
+static void run_format_vectors(JsonCursor root) {
+  static const char *const groups[] = {"episodeCode", "duration",
+                                       "remainingTime", "itemCount"};
+  JsonCursor formatting, arr, item, val;
+  EXPECT(json_find_field(root, "formatting", &formatting), "formatting");
+  size_t total = 0u;
+  for (size_t g = 0u; g < sizeof(groups) / sizeof(groups[0]); ++g) {
+    const char *group = groups[g];
+    if (!json_find_field(formatting, group, &arr)) {
+      EXPECT(false, "missing %s", group);
+      continue;
+    }
+    bool first = true;
+    size_t count = 0u;
+    while (json_next_array_item(&arr, &first, &item)) {
+      count++;
+      char want[64] = {0}, got[64] = {0};
+      EXPECT(json_find_field(item, "expected", &val) &&
+                 json_parse_string(&val, want, sizeof(want)),
+             "%s %zu: expected", group, count);
+      if (g == 0u)
+        mpx_format_episode_code((uint32_t)room_u64(item, "season", group),
+                                (uint32_t)room_u64(item, "episode", group),
+                                got, sizeof(got));
+      else if (g == 1u)
+        mpx_format_duration(room_u64(item, "durationMs", group), got,
+                            sizeof(got));
+      else if (g == 2u)
+        mpx_format_remaining_time(room_u64(item, "durationMs", group),
+                                  room_u64(item, "viewOffsetMs", group), got,
+                                  sizeof(got));
+      else
+        mpx_format_item_count((size_t)room_u64(item, "count", group), got,
+                              sizeof(got));
+      EXPECT(strcmp(got, want) == 0, "%s %zu: got '%s', expected '%s'", group,
+             count, got, want);
+    }
+    EXPECT(count > 0u && json_array_done(&arr), "%s stopped at %zu", group,
+           count);
+    total += count;
+  }
+  printf("  [PASS] formatting (%zu vectors)\n", total);
+}
+
 static void run_live_parity_tests(void) {
-  /* 1. Formatting helpers verified against spec/conformance/parity.contract.json */
-  char buf[64];
-  mpx_format_episode_code(1u, 1u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "S1 \xC2\xB7 E1") == 0, "ep 1x1: got '%s'", buf);
-  mpx_format_episode_code(1u, 9u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "S1 \xC2\xB7 E9") == 0, "ep 1x9: got '%s'", buf);
-  mpx_format_episode_code(10u, 12u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "S10 \xC2\xB7 E12") == 0, "ep 10x12: got '%s'", buf);
-
-  mpx_format_duration(60000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "1m") == 0, "dur 60000: got '%s'", buf);
-  mpx_format_duration(2700000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "45m") == 0, "dur 2700000: got '%s'", buf);
-  mpx_format_duration(3600000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "1h") == 0, "dur 3600000: got '%s'", buf);
-  mpx_format_duration(7260000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "2h 1m") == 0, "dur 7260000: got '%s'", buf);
-  mpx_format_duration(8640000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "2h 24m") == 0, "dur 8640000: got '%s'", buf);
-
-  mpx_format_remaining_time(1320000u, 1290000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "1m left") == 0, "rem 1m: got '%s'", buf);
-  mpx_format_remaining_time(2700000u, 0u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "45m left") == 0, "rem 45m: got '%s'", buf);
-  mpx_format_remaining_time(7200000u, 0u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "2h left") == 0, "rem 2h: got '%s'", buf);
-  mpx_format_remaining_time(7320000u, 60000u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "2h 1m left") == 0, "rem 2h 1m: got '%s'", buf);
-
-  mpx_format_item_count(0u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "0 items") == 0, "count 0: got '%s'", buf);
-  mpx_format_item_count(1u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "1 item") == 0, "count 1: got '%s'", buf);
-  mpx_format_item_count(42u, buf, sizeof(buf));
-  EXPECT(strcmp(buf, "42 items") == 0, "count 42: got '%s'", buf);
-
   static MpxApp live_app;
   EXPECT(mpx_app_init(&live_app, NULL, 0u) == MPX_OK, "live app init");
 
-  /* 2. Live SyncPlay wire compliance test for syncplay.plex.tv */
+  /* Live SyncPlay wire compliance test for syncplay.plex.tv */
   LiveWireCapture wire;
   memset(&wire, 0, sizeof(wire));
   uint8_t io_buf[1024];
@@ -1943,7 +1952,7 @@ static void run_live_parity_tests(void) {
              mpx_measure_text_px(MPX_TIER_4, cut_text, 20u) <= narrow.w,
          "cut to '%s'", cut_text);
 
-  printf("  [PASS] formatting vectors and live SyncPlay wire\n");
+  printf("  [PASS] live SyncPlay wire\n");
 }
 
 /* Plex apps announce an account and a device as JSON. People are matched by
@@ -3213,13 +3222,16 @@ int main(int argc, char **argv) {
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
   const char *room_path =
       argc > 2 ? argv[2] : "spec/conformance/room.vectors.json";
+  const char *parity_path =
+      argc > 3 ? argv[3] : "spec/conformance/parity.contract.json";
 
-  char *raw = NULL, *room_raw = NULL;
-  size_t raw_len = 0, room_len = 0;
+  char *raw = NULL, *room_raw = NULL, *parity_raw = NULL;
+  size_t raw_len = 0, room_len = 0, parity_len = 0;
   if (!read_file_all(vectors_path, &raw, &raw_len) ||
-      !read_file_all(room_path, &room_raw, &room_len)) {
-    fprintf(stderr, "FATAL: failed to read %s or %s\n", vectors_path,
-            room_path);
+      !read_file_all(room_path, &room_raw, &room_len) ||
+      !read_file_all(parity_path, &parity_raw, &parity_len)) {
+    fprintf(stderr, "FATAL: failed to read %s, %s or %s\n", vectors_path,
+            room_path, parity_path);
     return 1;
   }
 
@@ -3229,6 +3241,7 @@ int main(int argc, char **argv) {
   run_syncplay_vectors(root);
   run_leader_vectors(root);
   run_room_vectors((JsonCursor){room_raw, room_raw + room_len});
+  run_format_vectors((JsonCursor){parity_raw, parity_raw + parity_len});
   run_drawlist_and_layout_tests();
   run_perf_json_test();
   run_http_and_extractors_tests();
@@ -3250,6 +3263,7 @@ int main(int argc, char **argv) {
 
   free(raw);
   free(room_raw);
+  free(parity_raw);
 
   size_t total_static_core = sizeof(MpxSyncState) +
                              sizeof(MpxDrawList) + sizeof(MpxPerfFrame) +
