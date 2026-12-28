@@ -328,8 +328,9 @@ public actor SyncPlaySession {
     // MARK: Inbound
 
     /// Arbiter event for a State frame, or `nil` when a counter-only frame carries nothing new.
-    /// Live counter-only frames: a server counter means a peer changed playback; a client
-    /// counter acknowledges our own command; anything else is a heartbeat for the current state.
+    /// Live counter-only frames: a client counter acknowledges our own command, also when the
+    /// server sends that change to everybody with its own counter; any other server counter means
+    /// a peer changed playback; anything else is a heartbeat for the current state.
     static func remoteEvent(
         for state: SyncPlayFrames.State,
         machine: SyncplayMachine,
@@ -338,11 +339,12 @@ public actor SyncPlaySession {
         localPositionMs: UInt64?,
         roomMs: UInt64? = nil
     ) -> SyncplayEvent? {
+        let ours = state.clientAck > 0 && state.playstate.setBy == username
         let from: String?
         let commandID: UInt64
         if let explicit = state.commandId {
             (from, commandID) = (state.playstate.setBy, explicit)
-        } else if state.serverAck > 0 {
+        } else if state.serverAck > 0, !ours {
             (from, commandID) = (state.playstate.setBy, machine.commandID == .max ? .max : machine.commandID + 1)
         } else if state.clientAck > 0 {
             // Only the ack naming our current claim confirms it; older acks are stale.

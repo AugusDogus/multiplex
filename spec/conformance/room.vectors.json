@@ -1,0 +1,598 @@
+{
+  "version": "1.0.0",
+  "protocolVersion": "1.6.4",
+  "silentLink": { "probeAfterMs": 15000 },
+  "roomVectors": [
+    {
+      "id": "room-01-a-playing-frame-is-aged-by-the-network",
+      "rule": "network-delay",
+      "description": "First trip 100ms: 100/2. Second trip 300ms: average 0.85*100 + 0.15*300 = 130, so 130/2 plus the 200ms the server does not see. A paused frame is never aged",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11100,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 61, "setBy": "bob" },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0.1, "clientLatencyCalculation": 11 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 61050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 61050 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12300,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 62, "setBy": "bob" },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0.1, "clientLatencyCalculation": 12 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 62265, "clientRttMs": 300 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 62265 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 13300,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 62.3, "setBy": "bob" },
+              "ping": {
+                "latencyCalculation": 13,
+                "serverRtt": 0.1,
+                "clientLatencyCalculation": 13.2
+              }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 62300, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 62300 }
+        }
+      ]
+    },
+    {
+      "id": "room-02-a-bad-stamp-measures-nothing",
+      "rule": "network-delay",
+      "description": "After one 100ms trip, a missing stamp, one from the future, one 61s old and a negative serverRtt all leave the delay at 50ms",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 100000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 100, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 101100,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 61, "setBy": "bob" },
+              "ping": {
+                "latencyCalculation": 101,
+                "serverRtt": 0.1,
+                "clientLatencyCalculation": 101
+              }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 61050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 61050 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 102000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 62, "setBy": "bob" },
+              "ping": { "latencyCalculation": 102, "serverRtt": 0.1 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 62050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 62050 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 103000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 63, "setBy": "bob" },
+              "ping": {
+                "latencyCalculation": 103,
+                "serverRtt": 0.1,
+                "clientLatencyCalculation": 104
+              }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 63050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 63050 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 104000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 64, "setBy": "bob" },
+              "ping": {
+                "latencyCalculation": 104,
+                "serverRtt": 0.1,
+                "clientLatencyCalculation": 43
+              }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 64050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 64050 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 105000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 65, "setBy": "bob" },
+              "ping": {
+                "latencyCalculation": 105,
+                "serverRtt": -0.1,
+                "clientLatencyCalculation": 104.5
+              }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 65050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 65050 }
+        }
+      ]
+    },
+    {
+      "id": "room-03-a-trip-of-0ms-does-not-start-the-average",
+      "rule": "network-delay",
+      "description": "As in SyncPlay's own PingService, an average of 0 means nothing is measured yet, so the next trip of 100ms counts in full",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 61, "setBy": "bob" },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0, "clientLatencyCalculation": 11 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 61000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 61000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12100,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 62, "setBy": "bob" },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0.1, "clientLatencyCalculation": 12 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 62050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 62050 }
+        }
+      ]
+    },
+    {
+      "id": "room-04-a-tick-is-answered-with-the-player",
+      "rule": "tick-answer",
+      "description": "The player's own position up to 400ms from the room's; the room's when the player is further off, still loading, not measured or paused",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": 59880,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 59880 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11000,
+          "playerMs": 61400,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 61, "setBy": "bob" },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 61400 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 61000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12000,
+          "playerMs": 62401,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 62, "setBy": "bob" },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 62000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 62000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 13000,
+          "playerMs": 0,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 63, "setBy": "bob" },
+              "ping": { "latencyCalculation": 13, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 63000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 63000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 14000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 64, "setBy": "bob" },
+              "ping": { "latencyCalculation": 14, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 64000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 64000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 15000,
+          "playerMs": 64900,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 65, "setBy": "bob" },
+              "ping": { "latencyCalculation": 15, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 65000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 65000 }
+        }
+      ]
+    },
+    {
+      "id": "room-05-the-answer-is-judged-against-the-aged-room",
+      "rule": "tick-answer",
+      "description": "With a delay of 50ms the room is at 61050: a player at 61430 is 380ms off and answers for itself, one at 61640 is 410ms from 62050 and does not",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11100,
+          "playerMs": 61430,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 61, "setBy": "bob" },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0.1, "clientLatencyCalculation": 11 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 61430, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 61050 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 12100,
+          "playerMs": 61640,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 62, "setBy": "bob" },
+              "ping": { "latencyCalculation": 12, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 62050, "clientRttMs": 100 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 62050 }
+        }
+      ]
+    },
+    {
+      "id": "room-06-a-peers-change-is-acknowledged-with-the-room",
+      "rule": "peer-change",
+      "description": "A server counter is a peer's change: it takes the next commandId, and is answered with that counter and the room's position even though the player is close",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": 60000,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 11000,
+          "playerMs": 61000,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 61.2, "setBy": "bob" },
+              "ignoringOnTheFly": { "client": 0, "server": 1 },
+              "ping": { "latencyCalculation": 11, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": false, "positionMs": 61200 },
+          "room": { "commandId": 1, "authority": "confirmed", "paused": false, "positionMs": 61200 }
+        }
+      ]
+    },
+    {
+      "id": "room-07-only-the-newest-claim-can-be-confirmed",
+      "rule": "claim-counter",
+      "description": "While a claim waits, a plain tick and the counter of an older claim are answered but change nothing; the counter of the newest claim confirms it",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10200,
+          "positionMs": 30000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10300,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10400,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 20, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 0 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 20000 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10500,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 30, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 2, "server": 0 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 30000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 30000 }
+        }
+      ]
+    },
+    {
+      "id": "room-08-a-peers-change-beats-a-waiting-claim",
+      "rule": "peer-change",
+      "description": "A server counter in a frame that names a peer is that peer's change, even when it also acknowledges one of our claims, so the claim is given up and the peer's state adopted",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10200,
+          "positionMs": 30000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10300,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 75, "setBy": "bob" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": false, "positionMs": 75000 },
+          "room": { "commandId": 3, "authority": "confirmed", "paused": false, "positionMs": 75000 }
+        }
+      ]
+    },
+    {
+      "id": "room-09-our-own-change-comes-back",
+      "rule": "claim-counter",
+      "description": "The server sends a change to everybody, also to whoever made it, with its own counter next to theirs. That is no peer's change: the first seek coming back does not undo the second, and the second is confirmed by its own",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 10, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 10000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10200,
+          "positionMs": 30000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10300,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 20, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 20000 },
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10400,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 30, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 2, "server": 2 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 2, "paused": true, "positionMs": 30000 },
+          "room": { "commandId": 2, "authority": "confirmed", "paused": true, "positionMs": 30000 }
+        }
+      ]
+    },
+    {
+      "id": "room-10-a-lost-socket-takes-its-claims-with-it",
+      "rule": "lost-socket",
+      "description": "Both unanswered seeks are undone, back to the last state the server confirmed, so the state it replays on reconnect is not stale",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 60000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10100,
+          "positionMs": 20000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 20000 }
+        },
+        {
+          "kind": "local_seek",
+          "nowMs": 10200,
+          "positionMs": 30000,
+          "room": { "commandId": 2, "authority": "claimed", "paused": true, "positionMs": 30000 }
+        },
+        {
+          "kind": "socket_lost",
+          "nowMs": 10300,
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 60000 }
+        }
+      ]
+    }
+  ]
+}

@@ -422,14 +422,16 @@ class SyncPlaySession(
 
     /**
      * Arbiter event for a State frame, or null when a counter-only frame carries nothing new.
-     * Live counter-only frames: a server counter means a peer changed playback; a client counter
-     * acknowledges our own command; anything else is a heartbeat for the current state.
+     * Live counter-only frames: a client counter acknowledges our own command, also when the server
+     * sends that change to everybody with its own counter; any other server counter means a peer
+     * changed playback; anything else is a heartbeat for the current state.
      */
     private fun remoteEvent(machine: SyncplayMachine, frame: InboundFrame.State, now: Long): SyncplayEvent.RemoteState? {
         val measured = localPositionMs()
+        val ours = frame.clientAck > 0 && frame.setBy == options.username
         val (from, commandId) = when {
             frame.commandId != null -> frame.setBy to frame.commandId
-            frame.serverAck > 0 -> frame.setBy to machine.commandId + 1
+            frame.serverAck > 0 && !ours -> frame.setBy to machine.commandId + 1
             frame.clientAck > 0 -> if (frame.clientAck == machine.commandId) options.username to machine.commandId else return null
             machine.authority == Authority.Claimed -> return null
             else -> frame.setBy to machine.commandId

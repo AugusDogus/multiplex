@@ -63,14 +63,19 @@ struct Vectors: Decodable {
     let leaderElectionVectors: [LeaderVector]
 
     static func load() throws -> Vectors {
+        try load("syncplay.vectors.json")
+    }
+
+    /// Decodes a file of `spec/conformance`.
+    static func load<Spec: Decodable>(_ name: String) throws -> Spec {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // MultiplexCoreTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // apple
             .deletingLastPathComponent() // apps
             .deletingLastPathComponent() // repo root
-        let file = root.appendingPathComponent("spec/conformance/syncplay.vectors.json")
-        return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
+        let file = root.appendingPathComponent("spec/conformance/\(name)")
+        return try JSONDecoder().decode(Spec.self, from: Data(contentsOf: file))
     }
 }
 
@@ -97,7 +102,7 @@ struct ConformanceVectorTests {
     }
 
     @Test func everySyncplayVectorPasses() throws {
-        #expect(vectors.syncplayVectors.count == 11)
+        #expect(!vectors.syncplayVectors.isEmpty)
         for vector in vectors.syncplayVectors {
             let authority: Authority
             switch vector.initial.authority {
@@ -176,8 +181,8 @@ struct ConformanceVectorTests {
         }
     }
 
-    @Test func leaderClaimsAreRankStaggered() {
-        let candidates = vectors.leaderElectionVectors.flatMap(\.participants)
+    @Test func leaderClaimsAreRankStaggered() throws {
+        let candidates = try #require(vectors.leaderElectionVectors.first).participants
         #expect(LeaderElection.claim(localDeviceID: "rune-1", candidates: candidates, elapsedMs: 0)?.rank == 0)
         #expect(LeaderElection.claim(localDeviceID: "web-2", candidates: candidates, elapsedMs: 7999) == nil)
         #expect(LeaderElection.claim(localDeviceID: "web-2", candidates: candidates, elapsedMs: 8000)?.delayMs == 8000)

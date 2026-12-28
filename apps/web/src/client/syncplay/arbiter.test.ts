@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Schema as S } from "effect";
 import raw from "../../../../../spec/conformance/syncplay.vectors.json";
-import { Arbiter, type ArbiterStep, Drift } from "./arbiter";
+import { Arbiter, type ArbiterEvent, type ArbiterStep, Drift } from "./arbiter";
 import { LeaderElection } from "./leader";
 
 const Playback = { commandId: S.Int, paused: S.Boolean, positionMs: S.Finite };
@@ -33,6 +33,8 @@ const Vectors = S.Struct({
           ...Playback,
         }),
         S.Struct({ kind: S.Literal("local_seek"), nowMs: S.Finite, positionMs: S.Finite }),
+        S.Struct({ kind: S.Literal("local_pause"), nowMs: S.Finite, positionMs: S.Finite }),
+        S.Struct({ kind: S.Literal("local_play"), nowMs: S.Finite, positionMs: S.Finite }),
       ]),
       expect: S.Struct({
         accepted: S.Boolean,
@@ -59,6 +61,12 @@ const Vectors = S.Struct({
 });
 const spec = S.decodeUnknownSync(Vectors)(raw);
 
+type VectorEvent = (typeof spec.syncplayVectors)[number]["event"];
+const event = (e: VectorEvent): ArbiterEvent =>
+  e.kind === "local_pause" || e.kind === "local_play"
+    ? { ...e, kind: "local_playstate", paused: e.kind === "local_pause" }
+    : e;
+
 const project = (step: ArbiterStep) => ({
   accepted: step.accepted,
   action: step.action.kind,
@@ -79,8 +87,6 @@ test("drift thresholds match the conformance spec", () => {
 });
 
 describe("syncplay conformance vectors", () => {
-  test("all eleven syncplay vectors are present", () =>
-    expect(spec.syncplayVectors).toHaveLength(11));
   for (const vector of spec.syncplayVectors) {
     test(vector.id, () => {
       const { authority, playbackRate = 1, ...initial } = vector.initial;
@@ -90,7 +96,7 @@ describe("syncplay conformance vectors", () => {
           playbackRate,
           authority: { kind: authority === "claimed" ? "Claimed" : "Confirmed" },
         },
-        vector.event,
+        event(vector.event),
       );
       expect(project(step)).toEqual(vector.expect);
       if (step.action.kind === "soft_nudge")

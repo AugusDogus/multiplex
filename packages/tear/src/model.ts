@@ -18,7 +18,11 @@ const Event = S.Union([
     nowMs: n,
     localPositionMs: S.optionalKey(n),
   }),
-  S.Struct({ kind: S.Literal("local_seek"), positionMs: n, nowMs: n }),
+  S.Struct({
+    kind: S.Literals(["local_seek", "local_pause", "local_play"]),
+    positionMs: n,
+    nowMs: n,
+  }),
 ]);
 const candidate = S.Struct({
   plexUserId: n,
@@ -26,7 +30,7 @@ const candidate = S.Struct({
   canCreateRoom: S.Boolean,
   isPresent: S.Boolean,
 });
-const vector = { id, description: S.String };
+const vector = { id, rule: id, description: S.String };
 export const Suite = S.Struct({
   version: S.Literal("2.1.0"),
   protocolVersion: S.Literal("1.6.4"),
@@ -67,10 +71,11 @@ export type Suite = typeof Suite.Type;
 export type Playback = typeof initial.Type;
 export function apply(state: Playback, input: typeof Event.Type, drift: Suite["drift"]) {
   const { positionMs, nowMs } = input;
-  if (input.kind === "local_seek") {
+  if (input.kind !== "remote_state") {
     return {
       state: {
         ...state,
+        paused: input.kind === "local_seek" ? state.paused : input.kind === "local_pause",
         authority: "claimed",
         positionMs,
         lastUpdateMs: nowMs,

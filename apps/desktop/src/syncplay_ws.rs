@@ -80,7 +80,9 @@ fn identity(name: &str) -> Option<(u64, String)> {
     Some((decoded.id.parse().ok()?, decoded.device))
 }
 
-// Legacy server counters acknowledge transport messages, not new command revisions.
+// Frames of the real server carry no command, only counters. A client counter acknowledges our own
+// claim, also when the server sends that change to everybody with its own counter. Any other server
+// counter means a peer changed playback, and anything else is a tick.
 fn resolve_revision(
     machine: &SyncplayMachine,
     command: Option<u64>,
@@ -98,6 +100,13 @@ fn resolve_revision(
     let current = machine.snapshot().command_id;
     let ack = counters.client.unwrap_or_default();
     let local = machine.local_device_id();
+    let ours = ack > 0 && sender.as_deref() == Some(local);
+    if counters.server.unwrap_or_default() > 0 && !ours {
+        return Some((
+            current.saturating_add(1),
+            sender.unwrap_or_else(|| "server".into()),
+        ));
+    }
     if ack > 0 && ack != current {
         return None;
     }
@@ -106,8 +115,7 @@ fn resolve_revision(
             return Some((current, local.to_owned()));
         }
         // An ordinary tick in flight before our seek cannot settle the claim.
-        if ack == 0 && counters.server.unwrap_or_default() == 0 && sender.as_deref() != Some(local)
-        {
+        if ack == 0 && sender.as_deref() != Some(local) {
             return None;
         }
     }
@@ -415,19 +423,28 @@ impl Syncplay {
         state.phase = RoomPhase::Connecting;
         let frames = Frames::for_host(url.host_str().ok_or(Error::Socket)?);
         let hello = frames.hello(&state.room_id, session.user.id, &device);
-        let mut this = Self {
+        let mut this = Self::joining(ws, state, frames, room.source_uri);
+        this.send(hello)?;
+        Ok(this)
+    }
+
+    fn joining(
+        ws: WebSocket<MaybeTlsStream<TcpStream>>,
+        state: WatchTogetherState,
+        frames: Frames,
+        source_uri: String,
+    ) -> Self {
+        Self {
             ws: Some(ws),
             state,
             frames,
-            source_uri: room.source_uri,
+            source_uri,
             watchdog: LivenessWatchdog::new(15_000, 5_000),
             before_claim: None,
             latency: Latency::default(),
             last_pong: None,
             last_ready: None,
-        };
-        this.send(hello)?;
-        Ok(this)
+        }
     }
 
     #[must_use]
@@ -546,8 +563,17 @@ impl Syncplay {
             }
             _ => return Ok(None),
         };
+        self.receive(&msg, sample)
+    }
+
+    /// Applies one frame that arrived at `state.clock_ms`, and answers it where SyncPlay expects that.
+    fn receive(
+        &mut self,
+        msg: &str,
+        sample: impl FnOnce() -> Option<u64>,
+    ) -> Result<Option<SyncplayOutcome>> {
         let now = self.state.clock_ms;
-        match serde_json::from_str(&msg).map_err(|_| Error::Frame)? {
+        match serde_json::from_str(msg).map_err(|_| Error::Frame)? {
             Frame::Hello(_) => {
                 for frame in self.frames.after_hello(&self.source_uri, now) {
                     self.send(frame)?;
@@ -676,6 +702,153 @@ impl Drop for Syncplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tungstenite::protocol::Role;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RoomSpec {
+        silent_link: SilentLink,
+        room_vectors: Vec<RoomVector>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SilentLink {
+        probe_after_ms: u64,
+    }
+    #[derive(Deserialize)]
+    struct RoomVector {
+        id: String,
+        steps: Vec<RoomStep>,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum RoomStep {
+        #[serde(rename_all = "camelCase")]
+        ServerState {
+            now_ms: u64,
+            player_ms: Option<u64>,
+            frame: Value,
+            answer: RoomAnswer,
+            room: RoomExpect,
+        },
+        #[serde(rename_all = "camelCase")]
+        LocalSeek {
+            position_ms: u64,
+            room: RoomExpect,
+        },
+        SocketLost {
+            room: RoomExpect,
+        },
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RoomAnswer {
+        server: u64,
+        paused: bool,
+        position_ms: f64,
+        client_rtt_ms: Option<f64>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RoomExpect {
+        command_id: u64,
+        authority: Authority,
+        paused: bool,
+        position_ms: u64,
+    }
+
+    /// A joined client named "alice" and the server's end of its socket.
+    fn joined() -> std::result::Result<(Syncplay, WebSocket<TcpStream>), Box<dyn std::error::Error>>
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        let (server, _) = listener.accept()?;
+        server.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
+        let state = WatchTogetherState::empty("alice", &[]);
+        let client = Syncplay::joining(ws, state, Frames::for_host("127.0.0.1"), String::new());
+        Ok((
+            client,
+            WebSocket::from_raw_socket(server, Role::Server, None),
+        ))
+    }
+
+    #[test]
+    fn every_shared_room_case_passes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/conformance/room.vectors.json"
+        );
+        let spec: RoomSpec = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        assert!(!spec.room_vectors.is_empty());
+        for vector in spec.room_vectors {
+            let (mut client, mut server) = joined()?;
+            assert_eq!(
+                client.watchdog.idle_ping,
+                Duration::from_millis(spec.silent_link.probe_after_ms)
+            );
+            for (index, step) in vector.steps.into_iter().enumerate() {
+                let at = format!("{} step {}", vector.id, index + 1);
+                let room = match step {
+                    RoomStep::ServerState {
+                        now_ms,
+                        player_ms,
+                        frame,
+                        answer,
+                        room,
+                    } => {
+                        client.state.clock_ms = now_ms;
+                        client.receive(&frame.to_string(), || player_ms)?;
+                        let sent: Value = serde_json::from_str(server.read()?.to_text()?)?;
+                        let sent = &sent["State"];
+                        let ms = |value: &Value| value.as_f64().map(|seconds| seconds * 1000.0);
+                        let near =
+                            |value: Option<f64>, expected: Option<f64>| match (value, expected) {
+                                (Some(value), Some(expected)) => (value - expected).abs() <= 1.0,
+                                (value, expected) => value == expected,
+                            };
+                        assert!(
+                            near(ms(&sent["playstate"]["position"]), Some(answer.position_ms)),
+                            "{at}: position in {sent}"
+                        );
+                        assert_eq!(sent["playstate"]["paused"], answer.paused, "{at}: paused");
+                        assert_eq!(
+                            sent["ignoringOnTheFly"]["server"], answer.server,
+                            "{at}: server"
+                        );
+                        assert!(
+                            near(ms(&sent["ping"]["clientRtt"]), answer.client_rtt_ms),
+                            "{at}: clientRtt in {sent}"
+                        );
+                        room
+                    }
+                    RoomStep::LocalSeek { position_ms, room } => {
+                        client.control(position_ms, None)?;
+                        server.read()?;
+                        room
+                    }
+                    RoomStep::SocketLost { room } => {
+                        client.disconnect();
+                        room
+                    }
+                };
+                let now = client.state.syncplay.snapshot();
+                assert_eq!(now.command_id, room.command_id, "{at}: commandId");
+                assert_eq!(
+                    client.state.syncplay.authority(),
+                    room.authority,
+                    "{at}: authority"
+                );
+                assert_eq!(now.paused, room.paused, "{at}: paused");
+                assert!(
+                    now.position_ms.abs_diff(room.position_ms) <= 1,
+                    "{at}: positionMs is {}",
+                    now.position_ms
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_frame_is_as_old_as_half_the_round_trip_plus_what_the_server_does_not_see() {
@@ -730,7 +903,7 @@ mod tests {
         };
         assert_eq!(
             resolve_revision(&machine, None, Some("other".into()), &remote),
-            Some((2, "other".into()))
+            Some((3, "other".into()))
         );
     }
 }

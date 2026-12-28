@@ -20,6 +20,7 @@
   "syncplayVectors": [
     {
       "id": "sync-01-initial-play-apply",
+      "rule": "newer-command",
       "description": "Remote play command with higher commandId updates target state and emits hard_seek",
       "initial": {
         "localDeviceId": "dev-a",
@@ -48,6 +49,7 @@
     },
     {
       "id": "sync-02-stale-command-ignored",
+      "rule": "stale-command",
       "description": "Remote command with commandId lower than current state is rejected without mutating playback",
       "initial": {
         "localDeviceId": "dev-a",
@@ -76,6 +78,7 @@
     },
     {
       "id": "sync-03-self-echo-suppressed",
+      "rule": "own-echo",
       "description": "Echo of local device's own claimed commandId confirms authority without triggering redundant seek",
       "initial": {
         "localDeviceId": "dev-a",
@@ -104,6 +107,7 @@
     },
     {
       "id": "sync-04-small-drift-soft-nudge",
+      "rule": "drift-correction",
       "description": "Drift strictly above 40ms and up to 400ms while playing emits proportional soft_nudge",
       "initial": {
         "localDeviceId": "dev-a",
@@ -132,6 +136,7 @@
     },
     {
       "id": "sync-05-tiny-drift-ignored",
+      "rule": "drift-correction",
       "description": "Drift within 40ms (including exact 40ms boundary) while playing updates commandId with no corrective seek",
       "initial": {
         "localDeviceId": "dev-a",
@@ -160,6 +165,7 @@
     },
     {
       "id": "sync-06-local-seek-increments-counter",
+      "rule": "local-command",
       "description": "Local user seek increments commandId monotonically, marks authority claimed, and requests broadcast",
       "initial": {
         "localDeviceId": "dev-a",
@@ -185,6 +191,7 @@
     },
     {
       "id": "sync-07-equal-id-claim-lost-to-peer",
+      "rule": "lost-claim",
       "description": "When local device claimed commandId=11 and server echoes winning peer dev-b at commandId=11, local adopts dev-b and hard-seeks",
       "initial": {
         "localDeviceId": "dev-a",
@@ -213,6 +220,7 @@
     },
     {
       "id": "sync-08-heartbeat-measured-drift-nudge",
+      "rule": "drift-correction",
       "description": "Server heartbeat repeating confirmed commandId measures drift against actual localPositionMs and emits soft_nudge",
       "initial": {
         "localDeviceId": "dev-a",
@@ -242,6 +250,7 @@
     },
     {
       "id": "sync-09-paused-small-drift-hard-seeks",
+      "rule": "drift-correction",
       "description": "While paused, any non-zero drift (e.g. 10ms) hard-seeks so frames match exactly",
       "initial": {
         "localDeviceId": "dev-a",
@@ -270,6 +279,7 @@
     },
     {
       "id": "sync-10-pause-transition-zero-drift-applies",
+      "rule": "drift-correction",
       "description": "Changing paused state with zero drift still emits hard_seek/apply so the player pauses immediately",
       "initial": {
         "localDeviceId": "dev-a",
@@ -298,6 +308,7 @@
     },
     {
       "id": "sync-11-projected-timeline-stays-1x-after-nudge",
+      "rule": "room-timeline",
       "description": "Authoritative room timeline advances at 1.0x wall-clock time even when local playbackRate is nudged (0.97x), preventing artificial drift on subsequent heartbeats without localPositionMs",
       "initial": {
         "localDeviceId": "dev-a",
@@ -324,11 +335,146 @@
         "action": "none",
         "playbackRate": 1.0
       }
+    },
+    {
+      "id": "sync-12-full-nudge-at-400ms-ahead",
+      "rule": "drift-correction",
+      "description": "A player exactly 400ms ahead of the room is still slowed down, at the 0.97x limit, not seeked",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 15,
+        "authority": "confirmed",
+        "paused": false,
+        "positionMs": 200000,
+        "lastUpdateMs": 50000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 51000,
+        "fromDeviceId": "dev-b",
+        "commandId": 15,
+        "paused": false,
+        "positionMs": 201000,
+        "localPositionMs": 201400
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 15,
+        "paused": false,
+        "positionMs": 201000,
+        "action": "soft_nudge",
+        "playbackRate": 0.97
+      }
+    },
+    {
+      "id": "sync-13-heartbeat-hard-seek-past-400ms",
+      "rule": "drift-correction",
+      "description": "A player 401ms behind on a heartbeat hard-seeks to the room, and the commandId does not move",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 15,
+        "authority": "confirmed",
+        "paused": false,
+        "positionMs": 200000,
+        "lastUpdateMs": 50000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 51000,
+        "fromDeviceId": "dev-b",
+        "commandId": 15,
+        "paused": false,
+        "positionMs": 201000,
+        "localPositionMs": 200599
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 15,
+        "paused": false,
+        "positionMs": 201000,
+        "action": "hard_seek",
+        "playbackRate": 1.0
+      }
+    },
+    {
+      "id": "sync-14-paused-in-place-does-nothing",
+      "rule": "drift-correction",
+      "description": "A heartbeat while paused at exactly the room's position asks for nothing",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 15,
+        "authority": "confirmed",
+        "paused": true,
+        "positionMs": 200000,
+        "lastUpdateMs": 50000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 51000,
+        "fromDeviceId": "dev-b",
+        "commandId": 15,
+        "paused": true,
+        "positionMs": 200000,
+        "localPositionMs": 200000
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 15,
+        "paused": true,
+        "positionMs": 200000,
+        "action": "none",
+        "playbackRate": 1.0
+      }
+    },
+    {
+      "id": "sync-15-local-pause-claims",
+      "rule": "local-command",
+      "description": "Pausing takes the next commandId and is broadcast with the position it happened at",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 15,
+        "authority": "confirmed",
+        "paused": false,
+        "positionMs": 200000,
+        "lastUpdateMs": 50000
+      },
+      "event": { "kind": "local_pause", "nowMs": 51000, "positionMs": 200990 },
+      "expect": {
+        "accepted": true,
+        "commandId": 16,
+        "paused": true,
+        "positionMs": 200990,
+        "action": "broadcast",
+        "playbackRate": 1.0
+      }
+    },
+    {
+      "id": "sync-16-local-play-claims-on-top-of-a-claim",
+      "rule": "local-command",
+      "description": "Playing again before the server answered the pause takes the commandId after it",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 16,
+        "authority": "claimed",
+        "paused": true,
+        "positionMs": 200000,
+        "lastUpdateMs": 50000
+      },
+      "event": { "kind": "local_play", "nowMs": 51000, "positionMs": 200000 },
+      "expect": {
+        "accepted": true,
+        "commandId": 17,
+        "paused": false,
+        "positionMs": 200000,
+        "action": "broadcast",
+        "playbackRate": 1.0
+      }
     }
   ],
   "leaderElectionVectors": [
     {
       "id": "leader-01-capability-priority-and-id-tiebreak",
+      "rule": "leader-election",
       "description": "Clients supporting room creation sort before observer-only clients, then by plexUserId and deviceId",
       "participants": [
         { "plexUserId": 200, "deviceId": "gc-1", "canCreateRoom": false, "isPresent": true },
@@ -337,6 +483,17 @@
         { "plexUserId": 100, "deviceId": "ios-1", "canCreateRoom": true, "isPresent": false }
       ],
       "expectOrder": ["rune-1", "web-2", "gc-1"]
+    },
+    {
+      "id": "leader-02-same-person-on-two-devices",
+      "rule": "leader-election",
+      "description": "Two devices of one Plex user are ordered by deviceId",
+      "participants": [
+        { "plexUserId": 100, "deviceId": "web-1", "canCreateRoom": true, "isPresent": true },
+        { "plexUserId": 100, "deviceId": "android-1", "canCreateRoom": true, "isPresent": true },
+        { "plexUserId": 50, "deviceId": "wii-1", "canCreateRoom": false, "isPresent": true }
+      ],
+      "expectOrder": ["android-1", "web-1", "wii-1"]
     }
   ]
 }

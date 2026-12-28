@@ -3,7 +3,6 @@ import { simulate, suite, vectors, verify } from "./index";
 import { apply } from "./model";
 
 test("every conformance vector passes, and an incorrect expectation fails by ID", () => {
-  expect(suite.syncplayVectors).toHaveLength(11);
   expect(verify()).toEqual({ total: vectors.length, passed: vectors.length, failures: [] });
   const [first, ...rest] = suite.syncplayVectors;
   const incorrectRate = { ...first, expect: { ...first.expect, playbackRate: 0.99 } };

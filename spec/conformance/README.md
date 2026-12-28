@@ -1,33 +1,64 @@
-# Multiplex Protocol Conformance Specification
+# Watch Together conformance cases
 
-Golden protocol vectors and behavioral invariants shared across all five Multiplex client runtimes:
+Multiplex keeps people in a Watch Together room in step. The rules for that are written five times, once per language, and the files here are the cases all five must pass:
 
-- **TypeScript (`apps/web`, `packages/tear`, `packages/emulate`)**
-- **Rust (`crates/mpx-protocol`, `crates/mpx-core-rs`, `apps/desktop`)**
-- **C11 (`packages/mpx-core`)**
-- **Kotlin (`apps/android/:core`)**
-- **Swift 6 (`apps/apple/Sources/MultiplexCore`)**
+| Core       | Code                                 | Runs `syncplay.vectors.json`                                                    | Runs `room.vectors.json`                                                 |
+| ---------- | ------------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| TypeScript | `apps/web/src/client/syncplay`       | `apps/web/src/client/syncplay/arbiter.test.ts`                                  | `apps/web/src/client/syncplay/room.test.ts`                              |
+| Rust       | `crates/mpx-core-rs`, `apps/desktop` | `crates/mpx-core-rs/tests/conformance.rs`                                       | `apps/desktop/src/syncplay_ws.rs`                                        |
+| Kotlin     | `apps/android/core`                  | `apps/android/core/src/test/kotlin/gg/multiplex/core/ConformanceVectorsTest.kt` | `apps/android/core/src/test/kotlin/gg/multiplex/core/RoomVectorsTest.kt` |
+| Swift      | `apps/apple/Sources/MultiplexCore`   | `apps/apple/Tests/MultiplexCoreTests/ConformanceVectorTests.swift`              | `apps/apple/Tests/MultiplexCoreTests/RoomVectorTests.swift`              |
+| C11        | `packages/mpx-core`                  | `packages/mpx-core/tests/test_mpx_core.c`                                       | `packages/mpx-core/tests/test_mpx_core.c`                                |
+
+- `syncplay.vectors.json`: one event for the state machine, and the state and action that must come out.
+- `room.vectors.json`: a short script for a whole session. The server sends real `State` frames, and each step says what the client answers and where that leaves the room. Every session starts as "alice", at `commandId` 0 and paused at 0. Times and positions may be off by 1 ms, because some cores round to whole milliseconds.
+- `playback-preferences.vectors.json` and `parity.contract.json` are about other things: the playback settings, and words and frames that no app may use.
+
+`packages/tear` also runs `syncplay.vectors.json`, against a model of its own. `packages/emulate` plays the server and never imports client code. No recording of a real server is kept here: the numbers follow from the rules below, and, for the network delay and the counters, from SyncPlay's own source ([`protocols.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/protocols.py), [`server.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/server.py)).
+
+## Adding a rule
+
+1. Write the rule below, with a name.
+2. Add a case with that name as its `rule`. All five cores read every case in the files, so nothing has to be registered.
+3. Run the five test suites. A core that fails is wrong, or the rule is not clear yet.
+
+`bun run check` fails when a rule below has no case, when a case names no rule below, or when a test file in the table no longer reads its cases. It cannot notice a rule that nobody wrote down here.
 
 ## Rules
 
-1. Every core implementation MUST load and pass all 12 vectors in `syncplay.vectors.json` with zero skipped cases, asserting exact `accepted`, `commandId`, `paused`, `positionMs`, `action`, and `playbackRate`.
-2. `packages/emulate` MUST implement the server side independently (never importing client arbitration reducers).
-3. Adding a new bug fix or minimized failing trace from `packages/tear` adds a vector here so all five runtimes lock down the regression simultaneously.
+A client's state is `confirmed` when the server has acknowledged it, and `claimed` while a command of its own waits for that.
 
-## SyncPlay Arbitration & Drift Contract (v2.1.0)
+- `newer-command`: a frame with a higher `commandId` is adopted, and the state is `confirmed`.
+- `stale-command`: a frame with a lower `commandId` is ignored.
+- `own-echo`: a frame with the claimed `commandId` that comes from this device confirms the claim and changes nothing else.
+- `lost-claim`: a frame with the claimed `commandId` that comes from another device wins, and is adopted.
+- `local-command`: a seek, pause or play on this device takes the next `commandId`, is `claimed`, and is sent to the room.
+- `room-timeline`: the room moves at normal speed, also while this player is nudged. This is where the player is taken to be when its position is not measured.
+- `drift-correction`: an adopted frame, and every frame that repeats a confirmed `commandId`, corrects the player. The drift is the room's position minus the player's.
+  - When `paused` changes, and when paused with any drift: `hard_seek`.
+  - Playing, up to 40 ms: `none`.
+  - Playing, over 40 ms and up to 400 ms: `soft_nudge` at `clamp(1 + drift / 400 * 0.03, 0.97, 1.03)`.
+  - Playing, over 400 ms: `hard_seek`.
+- `network-delay`: a playing frame is as old as the network made it, so the delay is added to its position. A paused frame is taken as it is.
+  - The round trip is the time since `ping.clientLatencyCalculation`, which the client stamped on its last answer.
+  - The delay is `average / 2 + max(0, round trip - ping.serverRtt)`. The average keeps 0.85 of its old value for each new trip. An average of 0 counts as none, and the next trip replaces it.
+  - A missing stamp, one from the future, one older than 60 seconds and a negative `serverRtt` measure nothing.
+  - The last round trip goes back to the server as `ping.clientRtt`, once there is one above 0.
+- `tick-answer`: every frame without a `commandId` is answered, which is every frame of the real server. The server adds network delay to the position it is told, so a client that repeats the server's own number makes the room run about 1% fast. A playing client answers with its measured position when that is within 400 ms of the room's, delay included. It answers with the room's position when paused, when nothing is measured, and when further off, so that one slow client does not drag the others back. A frame with a server counter is answered with that counter and the room's position, because the player has not moved there yet.
+- `claim-counter`: in a frame without a `commandId`, `ignoringOnTheFly.client` is the server's receipt for a claim. It confirms the newest claim, and only when it has that claim's `commandId`. Until then the client answers, but its state stays as claimed. The server sends a change to everybody, also to whoever made it, so a frame with both counters whose `setBy` is this client is such a receipt too.
+- `peer-change`: in a frame without a `commandId`, any other `ignoringOnTheFly.server` above 0 means that somebody else changed playback. It takes the next `commandId` and wins over any claim, also when the frame carries a receipt for one.
+- `lost-socket`: when the connection is lost, claims that were never confirmed are undone, back to the last confirmed state. Otherwise the state the server sends after a reconnect would look stale.
+- `leader-election`: of the people present, those who can create a room come first, then the lowest `plexUserId`, then the lowest `deviceId`.
 
-- **Authority states**: `confirmed` (server-acknowledged state) vs `claimed` (optimistic local command awaiting server resolution).
-  - If `incoming.commandId < current.commandId`: reject as stale (`accepted: false, action: "none"`).
-  - If `incoming.commandId == current.commandId`:
-    - When `authority == "claimed"` and `incoming.fromDeviceId == localDeviceId`: confirm authority (`authority = "confirmed"`), suppress echo (`accepted: false, action: "none"`).
-    - When `authority == "claimed"` and `incoming.fromDeviceId != localDeviceId`: local lost the tie-break; adopt winning remote state (`authority = "confirmed"`, `accepted: true`) and reconcile playback!
-    - When `authority == "confirmed"`: treat as a server heartbeat; measure drift against `localPositionMs` (or projected timeline if omitted) and emit `none`, `soft_nudge`, or `hard_seek`!
-  - If `incoming.commandId > current.commandId`: adopt as `confirmed` and reconcile playback.
-- **Drift reconciliation**:
-  - When `paused` changes OR (`paused == true` and `abs(driftMs) > 0`): emit `hard_seek` at `playbackRate = 1.0`.
-  - When playing and `abs(driftMs) <= 40`: emit `none` at `playbackRate = 1.0`.
-  - When playing and `40 < abs(driftMs) <= 400`: emit `soft_nudge` with proportional rate `clamp(1.0 + (driftMs / 400.0) * 0.03, 0.97, 1.03)`.
-  - When playing and `abs(driftMs) > 400`: emit `hard_seek` at `playbackRate = 1.0`.
-- **Answering server ticks**: the live server adds network delay to the position a client reports, so a client that echoes the server's own number makes the room run about 1% fast. While playing, answer with the measured player position when it is within 400 ms of the room's; echo the room's position when paused, when nothing is measured, when acknowledging a peer's change, or when further off (loading), so one slow client never drags the rest back.
-- **Network delay**: each client measures its round trip from `ping.clientLatencyCalculation`, returns it as `ping.clientRtt`, and adds the forward delay (`average / 2 + max(0, clientRtt - serverRtt)`, average weight 0.85) to the position of a playing `State`.
-- **Leader election**: Capability-first (`canCreateRoom` desc), then `plexUserId` asc, then `deviceId` asc, filtering to `isPresent == true`.
+## Shared numbers
+
+- `drift` in `syncplay.vectors.json` holds the numbers of `drift-correction`. `silentLink` in `room.vectors.json` says how long a connection may stay silent before the client asks for a sign of life. The tests of every core compare or use them.
+- `rotation` holds the numbers for moving a room to its next episode. Rust, Kotlin and Swift read them.
+
+## Where the apps differ
+
+These are not rules, because the apps do not agree or only the emulator is concerned:
+
+- After asking for a sign of life, Android waits 10 seconds before it gives a connection up. The others wait 5.
+- Only the emulator puts a `commandId` in its frames. Consoles answer such a frame when it carries `ping.latencyCalculation`. The others answer it only when it carries a server counter.
+- A receipt for the newest claim that names a peer in `setBy`, without a server counter: the desktop adopts the frame, the others confirm the claim and correct at the next tick.
