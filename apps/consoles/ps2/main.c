@@ -32,8 +32,9 @@ static MpxStatus step_and_log(void *ctx, uint32_t step_ms) {
 #endif
 
 #ifdef MPX_ENABLE_CODECS
-/* The software decoder keeps up with a small picture only. The player asks for
- * a transcode decision with this very URL, so both agree. */
+/* The software decoder keeps up with a small picture only. The menu offers no
+ * larger one, and this makes sure. The player asks for a transcode decision with
+ * this very URL, so both agree. */
 static MpxStatus (*g_open_stream)(void *, MpxMediaKind, const char *, uint64_t);
 static MpxStatus open_small_stream(void *ctx, MpxMediaKind kind,
                                    const char *url, uint64_t start) {
@@ -68,6 +69,8 @@ int main(void) {
   }
   g_open_stream = g_hal.media.open_stream;
   g_hal.media.open_stream = open_small_stream;
+  mpx_console_state.hooks.quality_count =
+      mpx_dc_media_qualities(mpx_console_state.hooks.qualities);
   mpx_console_state.hooks.ctx = &g_codec;
 #ifdef MPX_LOG_MEDIA
   mpx_console_state.hooks.step_media = step_and_log;

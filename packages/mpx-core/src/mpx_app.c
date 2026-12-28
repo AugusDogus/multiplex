@@ -9,8 +9,51 @@
 
 static uint64_t default_budget(MpxTier tier) {
   const uint64_t mib = UINT64_C(1024) * 1024u;
-  return tier == MPX_TIER_4 ? 24u * mib : tier == MPX_TIER_3 ? 256u * mib
-                                                             : 1024u * mib;
+  return tier == MPX_TIER_4   ? 24u * mib
+         : tier == MPX_TIER_3 ? 256u * mib
+                              : 1024u * mib;
+}
+
+static const MpxQuality tier_qualities[][MPX_APP_QUALITIES] = {
+    {{12000u, 1920u, 1080u},
+     {8000u, 1920u, 1080u},
+     {4000u, 1280u, 720u},
+     {2000u, 1280u, 720u},
+     {1500u, 854u, 480u}},
+    {{4000u, 1280u, 720u}, {2000u, 1280u, 720u}, {1500u, 854u, 480u}},
+    {{4000u, 640u, 480u}, {2000u, 640u, 480u}, {1000u, 640u, 480u}},
+};
+
+void mpx_app_set_qualities(MpxApp *app, const MpxQuality *qualities,
+                           size_t count) {
+  app->quality = app->quality_count = 0u;
+  for (size_t i = 0u; i < count && i < MPX_APP_QUALITIES; ++i) {
+    const MpxQuality *q = &qualities[i];
+    char size[16], rate[16];
+    /* "480p" would promise a small picture more than it has. */
+    if (q->h >= 480u)
+      (void)snprintf(size, sizeof(size), "%up", (unsigned)q->h);
+    else
+      (void)snprintf(size, sizeof(size), "%ux%u", (unsigned)q->w,
+                     (unsigned)q->h);
+    if (q->kbps < 1000u)
+      (void)snprintf(rate, sizeof(rate), "%u kbps", (unsigned)q->kbps);
+    else if (q->kbps % 1000u == 0u)
+      (void)snprintf(rate, sizeof(rate), "%u Mbps",
+                     (unsigned)(q->kbps / 1000u));
+    else
+      (void)snprintf(rate, sizeof(rate), "%u.%u Mbps",
+                     (unsigned)(q->kbps / 1000u),
+                     (unsigned)(q->kbps % 1000u / 100u));
+    (void)snprintf(app->quality_labels[i], sizeof(app->quality_labels[i]),
+                   "%s \xC2\xB7 %s", size, rate);
+    app->qualities[i] = *q;
+    app->quality_count++;
+  }
+}
+
+MpxQuality mpx_app_quality(const MpxApp *app) {
+  return app->qualities[app->quality];
 }
 
 MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
@@ -25,6 +68,12 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
                                                           : "host-sim");
   app->tier = cfg != NULL ? cfg->tier : MPX_TIER_4;
   app->pad = cfg != NULL ? cfg->pad : MPX_PAD_XBOX;
+  const bool hd = app->tier <= MPX_TIER_2;
+  mpx_app_set_qualities(app,
+                        tier_qualities[hd                        ? 0
+                                       : app->tier == MPX_TIER_3 ? 1
+                                                                 : 2],
+                        hd ? 5u : 3u);
   app->screen = app->prev_screen = MPX_SCREEN_PIN_AUTH;
   app->now_ms = now_ms;
   (void)mpx_sync_init(&app->sync, device, 0u, true, 0u, now_ms,
@@ -66,46 +115,12 @@ void mpx_app_art_reset(MpxApp *app) {
 
 /* ---- Playback ------------------------------------------------------------ */
 
-/* HD first. SD consoles decode into their own small picture, so only the
- * bitrate is a choice there. */
-static const MpxQuality qualities[][5] = {
-    {{"1080p \xC2\xB7 12 Mbps", 12000u, 1920u, 1080u},
-     {"1080p \xC2\xB7 8 Mbps", 8000u, 1920u, 1080u},
-     {"720p \xC2\xB7 4 Mbps", 4000u, 1280u, 720u},
-     {"720p \xC2\xB7 2 Mbps", 2000u, 1280u, 720u},
-     {"480p \xC2\xB7 1.5 Mbps", 1500u, 854u, 480u}},
-    {{"720p \xC2\xB7 4 Mbps", 4000u, 1280u, 720u},
-     {"720p \xC2\xB7 2 Mbps", 2000u, 1280u, 720u},
-     {"480p \xC2\xB7 1.5 Mbps", 1500u, 854u, 480u}},
-    {{"4 Mbps", 4000u, 640u, 480u},
-     {"2 Mbps", 2000u, 640u, 480u},
-     {"1 Mbps", 1000u, 640u, 480u}},
-};
-
 /* A room clock this close to the end has finished: there is nothing left to
  * open, and opening it would start the title over. */
 static bool room_finished(const MpxApp *app, uint64_t position_ms) {
   enum { END_SLACK_MS = 500 };
   return app->player_dur_ms > 0u &&
          position_ms + END_SLACK_MS >= app->player_dur_ms;
-}
-
-static size_t quality_tier(MpxTier tier) {
-  return tier == MPX_TIER_4 ? 2u : tier == MPX_TIER_3 ? 1u : 0u;
-}
-
-size_t mpx_app_quality_count(MpxTier tier) {
-  return quality_tier(tier) == 0u ? 5u : 3u;
-}
-
-MpxQuality mpx_app_quality_at(MpxTier tier, size_t index) {
-  return qualities[quality_tier(tier)][index < mpx_app_quality_count(tier)
-                                           ? index
-                                           : 0u];
-}
-
-MpxQuality mpx_app_quality(const MpxApp *app) {
-  return mpx_app_quality_at(app->tier, app->quality);
 }
 
 static void start_player(MpxApp *app, uint64_t from_ms) {

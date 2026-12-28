@@ -1485,7 +1485,7 @@ static void test_playback_failed(void) {
     EXPECT(app.player_failed == MPX_FAILURE_NONE && app.quality == 0u &&
                app.player_pos_ms == 90000u && app.player_waiting,
            "Retry starts again from its place");
-    const size_t most = mpx_app_quality_count(app.tier);
+    const size_t most = app.quality_count;
     for (size_t i = 1u; i < most; ++i) {
       mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
       press(MPX_BTN_RIGHT);
@@ -1782,6 +1782,17 @@ static void test_player_settings(void) {
   render("player settings");
   EXPECT(says("Quality") && says("Subtitles") && !says("Audio"),
          "one audio track is no choice");
+  EXPECT(says("720p \xC2\xB7 4 Mbps") || says("1080p \xC2\xB7 12 Mbps"),
+         "it names the size and rate");
+  static const MpxQuality small[] = {{1500u, 480u, 360u}, {500u, 320u, 240u}};
+  const MpxApp usual = app;
+  mpx_app_set_qualities(&app, small, 1u);
+  render("one quality");
+  EXPECT(!says("Quality") && says("Subtitles"), "one quality is no choice");
+  mpx_app_set_qualities(&app, small, 2u);
+  render("a small console");
+  EXPECT(says("480x360 \xC2\xB7 1.5 Mbps"), "a small picture in full");
+  app = usual;
   press(MPX_BTN_ACCEPT);
   press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);

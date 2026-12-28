@@ -292,7 +292,27 @@ static void start(void) {
   setenv("MPX_PLEX_SYNCPLAY_URL", g_syncplay, 1);
 }
 
+/* Films, channels and rooms all ask the server for the chosen quality. */
+static MpxStatus (*g_open_stream)(void *, MpxMediaKind, const char *, uint64_t);
+static unsigned g_opened;
+static MpxStatus open_as_chosen(void *ctx, MpxMediaKind kind, const char *url,
+                                uint64_t start_ms) {
+  const MpxQuality q = mpx_app_quality(app());
+  char rate[40], size[40];
+  snprintf(rate, sizeof(rate), "&maxVideoBitrate=%u&", (unsigned)q.kbps);
+  snprintf(size, sizeof(size), "&videoResolution=%ux%u&", (unsigned)q.w,
+           (unsigned)q.h);
+  CHECK(kind == MPX_MEDIA_MUSIC || (strstr(url, rate) && strstr(url, size)),
+        "asks for %s and %s", rate, size);
+  g_opened++;
+  return g_open_stream(ctx, kind, url, start_ms);
+}
+
 static void boot(void) {
+  if (g_hal.media.open_stream != open_as_chosen) {
+    g_open_stream = g_hal.media.open_stream;
+    g_hal.media.open_stream = open_as_chosen;
+  }
   g_last_draw_us = mpx_console_now_us();
   g_longest_gap_us = 0u;
   CHECK(mpx_console_app_start(state(), &g_hal, &g_player, &g_net, &g_cfg,
@@ -608,6 +628,10 @@ static bool sought(void) {
 
 static void journey_play(void) {
   puts("Playing, slow server");
+  /* As on a console whose decoder takes a small picture only. */
+  state()->hooks.qualities[0] = (MpxQuality){300u, 256u, 192u};
+  state()->hooks.qualities[1] = (MpxQuality){200u, 192u, 144u};
+  state()->hooks.quality_count = 2u;
   sign_in();
   open_grid(0u);
   slow();
@@ -637,12 +661,16 @@ static void journey_play(void) {
   prompt(MPX_BTN_MENU, panel_open, "settings open");
   press(MPX_BTN_ACCEPT); /* Quality */
   press(MPX_BTN_DOWN);
+  g_opened = 0u;
   prompt(MPX_BTN_ACCEPT, spinner, "a new quality");
   CHECK(app()->quality == 1u, "the quality changed");
+  CHECK(!strcmp(app()->quality_labels[1], "192x144 \xC2\xB7 200 kbps"), "to %s",
+        app()->quality_labels[1]);
   press(MPX_BTN_BACK);
   g_mark_ms = at;
   eventually(played_on, "it plays on");
   CHECK(g_player.position_ms < at + 9000u, "from the same place");
+  CHECK(g_opened == 1u, "in a new stream");
   if (app()->detail.stream_count > 0u) {
     press(MPX_BTN_MENU);
     press(MPX_BTN_DOWN);

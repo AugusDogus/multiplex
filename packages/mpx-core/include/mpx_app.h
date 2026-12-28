@@ -30,6 +30,7 @@ enum {
   MPX_INFO_VALUE_MAX = 112,
   MPX_APP_CHAPTERS = 400, /* A long book was seen to have 368. */
   MPX_APP_FILTERS = 32,
+  MPX_APP_QUALITIES = 5,
   MPX_APP_VALUES = 48, /* As many of a filter's as are loaded at once. */
   /* From here on a track is a book or a mix, and goes on where it was left. */
   MPX_APP_LONG_TRACK_MS = 20 * 60 * 1000,
@@ -515,6 +516,12 @@ typedef struct MpxPointer {
   uint16_t panel_first, guide_first; /* Lists do not slide away under it. */
 } MpxPointer;
 
+/* What the server is asked to convert a video to. */
+typedef struct MpxQuality {
+  uint32_t kbps;
+  uint16_t w, h;
+} MpxQuality;
+
 typedef struct MpxAppConfig {
   const char *platform_name;
   const char *local_device_id;
@@ -667,7 +674,9 @@ typedef struct MpxApp {
   bool stay; /* Up Next was called off for this title. */
   MpxHud hud;
   uint64_t hud_until_ms;
-  uint8_t quality;
+  MpxQuality qualities[MPX_APP_QUALITIES]; /* Best first. */
+  char quality_labels[MPX_APP_QUALITIES][40];
+  uint8_t quality_count, quality;
   bool burn_subtitles;
   MpxShelf episodes; /* The playing episode's season. */
   MpxMarker markers[MPX_APP_MAX_MARKERS];
@@ -815,14 +824,11 @@ void mpx_app_art_reset(MpxApp *app);
 size_t mpx_app_panel_labels(const MpxApp *app, const char **labels, size_t cap);
 
 /* Transcode limits of the chosen quality. */
-typedef struct MpxQuality {
-  const char *label;
-  uint32_t kbps;
-  uint16_t w, h;
-} MpxQuality;
 MpxQuality mpx_app_quality(const MpxApp *app);
-MpxQuality mpx_app_quality_at(MpxTier tier, size_t index);
-size_t mpx_app_quality_count(MpxTier tier);
+/* What this console can play, best first, instead of what its tier usually can.
+ * Starts with the best. */
+void mpx_app_set_qualities(MpxApp *app, const MpxQuality *qualities,
+                           size_t count);
 
 /* Cross-client formatting (spec/conformance/parity.contract.json). */
 size_t mpx_format_episode_code(uint32_t season, uint32_t episode, char *out,

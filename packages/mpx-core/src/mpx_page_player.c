@@ -125,7 +125,7 @@ static size_t ways_on(const MpxApp *app, WayOn out[3]) {
   size_t n = 0u;
   out[n++] = WAY_RETRY;
   if (app->player_kind != MPX_MEDIA_LIVE_TV &&
-      app->quality + 1u < mpx_app_quality_count(app->tier))
+      app->quality + 1u < app->quality_count)
     out[n++] = WAY_LOWER;
   if (app->in_room)
     out[n++] = WAY_ROOM;
