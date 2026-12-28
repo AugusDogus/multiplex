@@ -47,7 +47,7 @@ export type PersonView = {
   readonly name: string;
   readonly you: boolean;
   readonly status: "In lobby" | "Invited";
-  /** Their place in the room, once they are connected. */
+  /** Their place in the room, once they are connected, with all their devices taken together. */
   readonly seat?: SeatView | undefined;
 };
 
@@ -56,6 +56,18 @@ export type PersonView = {
  * as "viewer36_" on a second device.
  */
 const seatKey = (name: string) => name.toLowerCase().replace(/\s+|_+$/g, "");
+
+/** One place for the devices one person is here with: ready once every one of them is. */
+const joined = (devices: readonly SeatView[]): SeatView | undefined => {
+  const seat = devices.find((device) => device.you) ?? devices[0];
+  if (!seat) return undefined;
+  const waiting = devices.find((device) => device.ready !== true);
+  return {
+    ...seat,
+    host: devices.some((device) => device.host),
+    ready: waiting ? waiting.ready : true,
+  };
+};
 
 export const People = {
   /**
@@ -66,24 +78,28 @@ export const People = {
     invited: readonly { readonly name: string; readonly you: boolean }[],
     seats: readonly SeatView[],
   ): readonly PersonView[] => {
+    const sits = (person: { readonly name: string; readonly you: boolean }, seat: SeatView) =>
+      (person.you && seat.you) || seatKey(person.name) === seatKey(seat.name);
     const seated = invited.map((person): PersonView => {
-      const seat = seats.find((s) =>
-        person.you ? s.you : !s.you && seatKey(s.name) === seatKey(person.name),
-      );
+      const seat = joined(seats.filter((s) => sits(person, s)));
       return { ...person, seat, status: person.you || seat ? "In lobby" : "Invited" };
     });
+    const others = seats.filter(
+      (seat) => !seat.you && !seated.some((person) => sits(person, seat)),
+    );
     return [
       ...seated,
-      ...seats
-        .filter(
-          (seat) =>
-            !seat.you &&
-            // Nor someone already listed, here a second time from another device.
-            !seated.some((person) => seatKey(person.name) === seatKey(seat.name)),
-        )
-        .map((seat): PersonView => ({ name: seat.name, you: false, status: "In lobby", seat })),
+      ...others
+        .filter((seat, i) => others.findIndex((s) => seatKey(s.name) === seatKey(seat.name)) === i)
+        .map((seat): PersonView => {
+          const devices = others.filter((s) => seatKey(s.name) === seatKey(seat.name));
+          return { name: seat.name, you: false, status: "In lobby", seat: joined(devices) };
+        }),
     ];
   },
+  /** Who is in the room now, each person once and by the name the lobby gives them. */
+  here: (people: readonly PersonView[]): readonly SeatView[] =>
+    people.flatMap(({ name, seat }) => (seat ? [{ ...seat, name }] : [])),
 } as const;
 
 function Participants(props: { readonly people: readonly PersonView[] }) {

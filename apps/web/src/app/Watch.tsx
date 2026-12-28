@@ -1018,6 +1018,14 @@ export function TogetherSession(props: {
   const { title, detail, rating, meta } = heading(item);
   const poster = useServerImage(itemPosterThumb(item), 320, 480);
   const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
+  const people = People.of(
+    members.map((member) => {
+      const you = member.id === props.session.user.id;
+      return { name: you ? props.session.user.title : member.title, you };
+    }),
+    view.seats,
+  );
+  const here = People.here(people);
   const lobby =
     live && planned ? null : (
       <main className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-4 pb-24 md:px-8 md:pb-8">
@@ -1029,13 +1037,7 @@ export function TogetherSession(props: {
           {...(poster ? { posterUrl: poster } : {})}
           {...(backdrop ? { backdropUrl: backdrop } : {})}
           seats={view.seats}
-          people={People.of(
-            members.map((member) => {
-              const you = member.id === props.session.user.id;
-              return { name: you ? props.session.user.title : member.title, you };
-            }),
-            view.seats,
-          )}
+          people={people}
           isHost={view.isHost}
           onStart={() => act(sync.setPaused(false, 0))}
           onLeave={() => exit(props.onLeave)}
@@ -1066,16 +1068,21 @@ export function TogetherSession(props: {
       <Transport
         intent={planned.intent}
         {...heading(item)}
-        subtitle={`Watching together · ${view.seats.length} in room`}
+        subtitle={
+          view.connected
+            ? `Watching together · ${here.length} in room`
+            : "Watching without the room"
+        }
         {...(art ? { artworkUrl: art } : {})}
         startAtSeconds={start.atSeconds}
         autoplay={start.autoplay}
         {...(view.command ? { command: view.command } : {})}
-        drift={view.drift}
-        seats={view.seats}
+        // Without the room there is nothing to be in sync with.
+        drift={view.connected ? view.drift : { kind: "Solo" }}
+        seats={view.connected ? here : []}
         roomPanel={
           <RoomPanel
-            seats={view.seats}
+            seats={view.connected ? here : []}
             link={link}
             onLeave={() => exit(props.onLeave)}
             {...(view.isHost ? { invite: inviteFriends } : {})}
