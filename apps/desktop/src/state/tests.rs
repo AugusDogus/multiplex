@@ -887,6 +887,23 @@ fn waiting_for(why: Option<Why>, next: Next) -> Update {
 }
 
 #[test]
+fn the_card_says_alone_that_the_server_is_out_of_reach() -> TestResult {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let (control, _commands, updates) = Controller::test_channels();
+    rt.state = DesktopState::interactive_with_token(Client::new(None)?, Some("token".into()));
+    rt.state.mode = Mode::Online(control);
+    rt.state.network = Some(Arc::new(AtomicBool::new(true)));
+    let card = waiting_for(Some(Why::Plex), Next::Waiting(3));
+    deliver(&mut rt, &updates, card)?;
+    assert!(rt.find("reach-again").is_some() && rt.find("offline-banner").is_none());
+    // Over the downloads nothing else says it.
+    rt.update(|state, _| state.panel = Panel::Downloads);
+    rt.frame(1.);
+    assert!(rt.find("offline-banner").is_some());
+    Ok(())
+}
+
+#[test]
 fn a_server_that_does_not_answer_is_named_and_can_be_left() -> TestResult {
     let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
     let (control, commands, updates) = Controller::test_channels();

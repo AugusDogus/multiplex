@@ -40,7 +40,7 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
             Some("Sign in with your Plex account to continue"),
         ),
     };
-    let mut card = card("Sign in", title, detail);
+    let mut card = card("Sign in", heading(title, detail).items_center()).items_center();
     if !s.status.is_empty() {
         card = card.child(alert(&s.status));
     }
@@ -82,10 +82,9 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
     page(s, card)
 }
 
-/// A card under the logo.
-fn card(label: &'static str, title: &str, detail: Option<&'static str>) -> El {
-    let heading = col()
-        .items_center()
+/// The logo over what the card is about.
+fn heading(title: &str, detail: Option<&'static str>) -> El {
+    col()
         .gap(space::SM)
         .child(
             el().size(space::XL * 2.0, space::XL * 2.0)
@@ -105,14 +104,15 @@ fn card(label: &'static str, title: &str, detail: Option<&'static str>) -> El {
             text(detail)
                 .font(font(TypeRole::Caption, 0.0))
                 .color(c(p().text_secondary))
-        }));
+        }))
+}
 
+fn card(label: &'static str, heading: El) -> El {
     col()
         .key("sign-in")
         .role("region")
         .label(label)
         .w(CARD_W)
-        .items_center()
         .gap(space::XL)
         .padding(space::XL + space::SM)
         .radius(tokens::sheet_radius() + space::XS)
@@ -147,6 +147,7 @@ fn page(s: &DesktopState, card: El) -> El {
 }
 
 /// Signed in, but the server has not answered: what it waits for, then why and what can be done.
+/// Its lines wrap, so everything on it starts at the left.
 fn reach(s: &DesktopState, reaching: &Reaching) -> El {
     let line = |words: String, ink| {
         text(words)
@@ -155,14 +156,18 @@ fn reach(s: &DesktopState, reaching: &Reaching) -> El {
             .color(c(ink))
     };
     if !reaching.has_card() {
-        let card = card("Connecting", &reaching.connecting(), None)
-            .child(line(reaching.signed_in(), p().text_secondary))
-            .child(spinner(space::XL).color(c(p().text_secondary)));
+        let card = card(
+            "Connecting",
+            heading(&reaching.connecting(), None).items_start(),
+        )
+        .items_start()
+        .child(line(reaching.signed_in(), p().text_secondary))
+        .child(spinner(space::XL).color(c(p().text_secondary)));
         return page(s, card);
     }
     let trying = reaching.next == Next::Trying;
     let offer = reaching.failure.as_ref().and_then(Unreached::other);
-    let mut card = card("Server", &reaching.title(), None);
+    let mut card = card("Server", heading(&reaching.title(), None).items_start()).items_start();
     if !s.status.is_empty() {
         card = card.child(alert(&s.status));
     }
@@ -171,7 +176,6 @@ fn reach(s: &DesktopState, reaching: &Reaching) -> El {
         .role("status")
         .label(reaching.status())
         .items_center()
-        .justify_center()
         .gap(space::SM);
     if trying {
         status = status.child(spinner(space::LG).color(c(p().text_secondary)));

@@ -357,7 +357,8 @@ fn servers(reaching: &Reaching) -> El {
             Tone::Secondary,
             move |s| s.open_other_server(id.clone()),
         )
-        .w_full();
+        .w_full()
+        .justify_start();
         if matches!(&reaching.picked, Some(Picked::Opening(id)) if *id == server.machine_id) {
             busy(row)
         } else {

@@ -311,8 +311,10 @@ fn toast(s: &DesktopState) -> Option<El> {
     })
 }
 
+/// Left out where the card says why the server does not answer.
 fn offline_banner(s: &DesktopState) -> Option<El> {
-    s.is_network_down().then(|| {
+    let on_card = s.reaching().is_some() && !matches!(s.panel, Panel::Downloads);
+    (s.is_network_down() && !on_card).then(|| {
         let label = "Offline, waiting to reconnect";
         row()
             .pin(Some(0.0), Some(space::MD), Some(0.0), None)
