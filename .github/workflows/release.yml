@@ -1,23 +1,22 @@
+# Builds what somebody could really use, and leaves it as a draft for the owner to
+# try and publish. Nothing starts it by itself, a tag neither.
+#
+# Not here, until they are more than a file: Android (the APK is not signed, so no
+# phone installs it), iPhone, iPad and Apple TV (only a build for the Simulator),
+# macOS and Windows (nobody has tried them), and the consoles whose licenses
+# apps/consoles/scripts/licenses.sh does not know yet. CI publishes the Xbox One app.
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
         description: "Release version (for example 2.0.0 or 2.0.0-rc.1)"
         required: true
         type: string
-      draft:
-        description: "Create as a draft GitHub Release"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -32,23 +31,14 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
-      draft: ${{ steps.meta.outputs.draft }}
     steps:
       - id: meta
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_DRAFT: ${{ inputs.draft }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            raw="${INPUT_VERSION#v}"
-            draft="${INPUT_DRAFT:-false}"
-          else
-            raw="${GITHUB_REF_NAME#v}"
-            draft="false"
-          fi
+          raw="${INPUT_VERSION#v}"
           if ! [[ "$raw" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid semantic version: $raw" >&2
             exit 1
@@ -60,50 +50,22 @@ jobs:
           echo "version=$raw" >> "$GITHUB_OUTPUT"
           echo "tag=v$raw" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
 
   desktop:
-    name: Desktop (${{ matrix.asset_target }})
+    name: Desktop (Linux)
     needs: preflight
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            rust_target: x86_64-unknown-linux-gnu
-            asset_target: linux-x86_64
-            bin_name: multiplex
-            archive: tar.gz
-          - os: macos-26
-            rust_target: aarch64-apple-darwin
-            asset_target: macos-arm64
-            bin_name: multiplex
-            archive: tar.gz
-          - os: macos-26
-            rust_target: x86_64-apple-darwin
-            asset_target: macos-x86_64
-            bin_name: multiplex
-            archive: tar.gz
-          - os: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            asset_target: windows-x86_64
-            bin_name: multiplex.exe
-            archive: zip
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.rust_target }}
+          key: release-x86_64-unknown-linux-gnu
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -113,151 +75,38 @@ jobs:
             libwayland-dev \
             libxkbcommon-dev
 
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: |
-          brew install pkg-config gstreamer
-          echo "PKG_CONFIG_PATH=$(brew --prefix gstreamer)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+      - name: Build
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p mpx-desktop --bin multiplex
 
-      - name: Install Windows dependencies
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install -y gstreamer gstreamer-devel pkgconfiglite
-          $gstRoot = "C:\gstreamer\1.0\msvc_x86_64"
-          if (-not (Test-Path $gstRoot)) { $gstRoot = "C:\Program Files\gstreamer\1.0\msvc_x86_64" }
-          "GSTREAMER_1_0_ROOT_MSVC_X86_64=$gstRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "PKG_CONFIG_PATH=$gstRoot\lib\pkgconfig" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "$gstRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.rust_target }} -p mpx-desktop --bin multiplex
-
-      - name: Package Unix release archive
-        if: matrix.archive == 'tar.gz'
-        shell: bash
+      - name: Package it with its licenses
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          bin="target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }}"
-          test -x "$bin"
-          stage="release-stage/multiplex"
-          mkdir -p "$stage" release-publish
-          cp "$bin" "$stage/${{ matrix.bin_name }}"
-          tar -czf "release-publish/multiplex-${{ needs.preflight.outputs.version }}-${{ matrix.asset_target }}.tar.gz" -C release-stage multiplex
+          stage=release-stage/multiplex
+          mkdir -p "$stage/licenses" release-publish
+          cp target/x86_64-unknown-linux-gnu/release/multiplex "$stage/"
+          cp LICENSE.md "$stage/licenses/Multiplex-MIT.txt"
+          cp apps/desktop/assets/NOTICE "$stage/licenses/themes-NOTICE.txt"
+          python3 scripts/rust-licenses.py mpx-desktop x86_64-unknown-linux-gnu "$stage/licenses/libraries.txt"
+          cat > "$stage/README.txt" <<EOF
+          Multiplex $VERSION for Linux (x86_64), built on Ubuntu 24.04
 
-      - name: Package Windows release archive
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          $bin = "target\${{ matrix.rust_target }}\release\${{ matrix.bin_name }}"
-          if (-not (Test-Path $bin)) { throw "Missing $bin" }
-          New-Item -ItemType Directory -Force -Path release-stage\multiplex, release-publish | Out-Null
-          Copy-Item $bin "release-stage\multiplex\${{ matrix.bin_name }}"
-          Compress-Archive -Path release-stage\multiplex -DestinationPath "release-publish\multiplex-${{ needs.preflight.outputs.version }}-${{ matrix.asset_target }}.zip"
+          Start it with ./multiplex. It uses GStreamer 1.18 or newer from your system,
+          with its base, good, bad and libav plugins. On Ubuntu and Debian:
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-desktop-${{ matrix.asset_target }}
-          path: release-publish/*
-          if-no-files-found: error
+            sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \\
+              gstreamer1.0-plugins-bad gstreamer1.0-libav
 
-  web:
-    name: Web SPA
-    needs: preflight
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-
-      - name: Install and build web SPA
-        run: |
-          bun install --frozen-lockfile
-          bun --filter @multiplex/web build
-          mkdir -p release-publish
-          tar -czf "release-publish/multiplex-${{ needs.preflight.outputs.version }}-web.tar.gz" -C apps/web/dist .
+          Multiplex is not affiliated with or endorsed by Plex. The licenses are in the
+          folder of that name. The source code is at
+          https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA
+          EOF
+          tar -czf "release-publish/multiplex-$VERSION-linux-x86_64.tar.gz" -C release-stage multiplex
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-web
-          path: release-publish/*
-          if-no-files-found: error
-
-  android:
-    name: Android APK
-    needs: preflight
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 37.1
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Build Android APK
-        working-directory: apps/android
-        run: ./gradlew :app:assembleRelease
-
-      - name: Stage release APK
-        run: |
-          set -euo pipefail
-          mkdir -p release-publish
-          apk=$(find apps/android/app/build/outputs/apk/release -name 'multiplex-*.apk' | head -n 1)
-          test -s "$apk"
-          cp "$apk" "release-publish/multiplex-${{ needs.preflight.outputs.version }}-android.apk"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-android
-          path: release-publish/*
-          if-no-files-found: error
-
-  apple:
-    name: Apple iOS App
-    needs: preflight
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build Multiplex.app (iOS Simulator)
-        working-directory: apps/apple
-        run: |
-          xcodebuild \
-            -project MultiplexApp.xcodeproj \
-            -scheme MultiplexiOS \
-            -configuration Release \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
-      - name: Package Multiplex.app
-        run: |
-          set -euo pipefail
-          mkdir -p release-publish
-          app="apps/apple/build/DerivedData/Build/Products/Release-iphonesimulator/Multiplex.app"
-          test -d "$app"
-          ditto -c -k --sequesterRsrc --keepParent "$app" \
-            "release-publish/multiplex-${{ needs.preflight.outputs.version }}-ios-simulator.zip"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-apple
+          name: release-desktop-linux-x86_64
           path: release-publish/*
           if-no-files-found: error
 
@@ -269,35 +118,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build GameCube (multiplex.dol) and Wii (boot.dol)
+      - name: Build
         run: |
           set -euo pipefail
-          docker build -f apps/consoles/gx-common/Containerfile -t multiplex-devkitppc:latest apps/consoles/gx-common
-          docker run --rm -v "$PWD:/workspace" -w /workspace multiplex-devkitppc:latest sh -eu -c '
+          docker build -f apps/consoles/gx-common/Containerfile -t multiplex-devkitppc apps/consoles/gx-common
+          docker run --rm -v "$PWD:/workspace" -w /workspace multiplex-devkitppc sh -eu -c '
             make -C apps/consoles/gamecube
             make -C apps/consoles/wii
           '
-          mkdir -p release-publish release-stage/gamecube release-stage/wii/apps/multiplex
-          publish_dir="$PWD/release-publish"
 
-          # GameCube: plain multiplex.dol inside versioned release archive
-          cp apps/consoles/gamecube/build/multiplex.dol release-stage/gamecube/multiplex.dol
-          (cd release-stage/gamecube && zip -qr "$publish_dir/multiplex-${{ needs.preflight.outputs.version }}-gamecube.zip" multiplex.dol)
+      - name: Package them with their licenses
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          publish=$PWD/release-publish
+          gamecube=release-stage/gamecube wii=release-stage/wii/apps/multiplex
+          mkdir -p "$publish" "$gamecube" "$wii"
+          cp apps/consoles/gamecube/build/multiplex.dol "$gamecube/"
+          # The sources of their libraries go beside them in the release.
+          sh apps/consoles/scripts/licenses.sh gamecube "$gamecube/licenses" "$publish"
+          (cd "$gamecube" && zip -qr "$publish/multiplex-$VERSION-gamecube.zip" .)
 
-          # Wii: Homebrew Channel directory layout (apps/multiplex/boot.dol + meta.xml)
-          cp apps/consoles/wii/build/boot.dol release-stage/wii/apps/multiplex/boot.dol
-          cat > release-stage/wii/apps/multiplex/meta.xml <<EOF
+          # The Homebrew Channel wants apps/<name>/boot.dol and meta.xml.
+          cp apps/consoles/wii/build/boot.dol "$wii/"
+          sh apps/consoles/scripts/licenses.sh wii "$wii/licenses"
+          cat > "$wii/meta.xml" <<EOF
           <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           <app version="1">
             <name>Multiplex</name>
             <coder>Multiplex</coder>
-            <version>${{ needs.preflight.outputs.version }}</version>
+            <version>$VERSION</version>
             <release_date>$(date -u +%Y%m%d%H%M%S)</release_date>
-            <short_description>Client-direct Plex and Watch Together</short_description>
-            <long_description>Client-direct Plex and Watch Together client for Nintendo Wii.</long_description>
+            <short_description>Plex and Watch Together</short_description>
+            <long_description>Plays your Plex library, and joins Watch Together rooms. Not affiliated with or endorsed by Plex.</long_description>
           </app>
           EOF
-          (cd release-stage/wii && zip -qr "$publish_dir/multiplex-${{ needs.preflight.outputs.version }}-wii.zip" apps)
+          (cd release-stage/wii && zip -qr "$publish/multiplex-$VERSION-wii.zip" apps)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -306,16 +163,15 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
+    name: Draft GitHub Release
     needs:
       - preflight
       - desktop
-      - web
-      - android
-      - apple
       - consoles
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -331,12 +187,13 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - name: Leave a draft
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: Multiplex ${{ needs.preflight.outputs.tag }}
-          draft: ${{ needs.preflight.outputs.draft == 'true' }}
+          draft: true
           prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
