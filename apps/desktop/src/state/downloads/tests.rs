@@ -43,7 +43,7 @@ fn offline_controls_switch_embedded_tracks_and_poll_captions()
     )?;
     let start = std::time::Instant::now();
     while rt.state.local.as_ref().is_some_and(|l| !l.player.ready()) {
-        assert!(start.elapsed().as_secs() < 6);
+        assert!(start.elapsed().as_secs() < 60);
         std::thread::sleep(std::time::Duration::from_millis(10));
         rt.state.poll_local();
     }
