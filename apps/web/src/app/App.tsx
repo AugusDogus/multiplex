@@ -1,13 +1,13 @@
 import { Effect, Result } from "effect";
-import { Command, Copy, Play, Users } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Command, Copy } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Auth, type Pin, type Session } from "../client/auth";
-import { ClientIdentity, Endpoints } from "../client/config";
+import { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
-import { HomePinRejected, HttpStatusError, ItemNotFound } from "../client/errors";
+import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
-import { createWebClient, type WebClient } from "../client/index";
+import type { WebClient } from "../client/index";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { Quality } from "../client/playback";
@@ -15,9 +15,8 @@ import { type Described, Problem } from "../client/problem";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { hostId, type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
-import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { LoadFailed, ProblemDetails, ProblemText } from "../components/ui/problem";
+import { ProblemText } from "../components/ui/problem";
 import {
   Dialog,
   DialogDescription,
@@ -36,20 +35,20 @@ import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
-import { ReachBanner, type ReachActions, ReachPage, type Waiting } from "./Reach";
+import { ReachBanner, type ReachActions, ReachPage } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
 import { EmulatorSwitch } from "./emulatorSwitch";
-import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
+import type { WatchlistState } from "./Home";
 import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
-import { GridSkelly, ListSkelly, Spinner } from "./Loading";
+import { Spinner } from "./Loading";
 import { loadAccount, loadCatalog, openAccount, type Opened, type Unreached } from "./openAccount";
 import { type Found, Palette, type PaletteAction } from "./palette";
 import { PageActions } from "./pageActions";
-import { gridClass, PagedGrid } from "./PagedGrid";
+import { PagedGrid } from "./PagedGrid";
 import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
 import { release } from "./liveChannel";
@@ -59,8 +58,27 @@ import { runCancellable, runResult } from "./run";
 import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
-import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
+import { Storage } from "./storage";
 import { useNotice } from "./useNotice";
+import { PageNotice } from "./PageNotice";
+import { HomeWithRooms, Rooms } from "./Rooms";
+import { WatchlistGrid } from "./WatchlistGrid";
+import { currentRoute, write } from "./addressBar";
+import {
+  boot,
+  endpointsOf,
+  makeClient,
+  rejectedSignIn,
+  save,
+  savedSession,
+  type Screen,
+  waitingFor,
+} from "./firstScreen";
+import { closedRoom, deadLink, linkUnreachable, onHome, unknownPage } from "./linkProblems";
+import { type Owner, ownerOf, owns, reinsert, withCatalog } from "./owner";
+import { freshEnough, openPlexAuthPopup } from "./plexPin";
+import { useHomeUsers } from "./useHomeUsers";
+import { pageDrawn, runViewTransition } from "./viewTransition";
 import {
   type Planned,
   type PositionProbe,
@@ -69,24 +87,6 @@ import {
   SoloPlayer,
   TogetherSession,
 } from "./Watch";
-
-type Screen =
-  | { readonly kind: "Connect"; readonly error: Problem | null }
-  | {
-      readonly kind: "Linking";
-      readonly client: WebClient;
-      readonly pin: Pin;
-      readonly authUrl?: string | undefined;
-    }
-  /** Signed in with nothing to show yet: a skeleton, then why the server cannot be reached. */
-  | {
-      readonly kind: "Reaching";
-      readonly client: WebClient;
-      readonly token: string;
-      readonly state: Reaching<Unreached>;
-    }
-  /** `Cached` paints the last snapshot while the live catalog loads; `Live` is what Plex said. */
-  | { readonly kind: "Ready"; readonly ready: Ready; readonly freshness: "Cached" | "Live" };
 
 type Joined = {
   readonly room: RoomData;
@@ -122,180 +122,10 @@ type PinSaving =
   /** Section keys repeat across servers, so the whole pin says which library is saving. */
   | { readonly kind: "Saving"; readonly source: PinnedSource };
 
-/** Settles once the latest transition has drawn its page, which is after its address changed. */
-let pageDrawn: Promise<void> = Promise.resolve();
-
-function runViewTransition(update: () => void) {
-  if (
-    typeof document === "undefined" ||
-    typeof document.startViewTransition !== "function" ||
-    (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-  ) {
-    update();
-    return;
-  }
-  try {
-    const transition = document.startViewTransition(() => {
-      flushSync(update);
-    });
-    pageDrawn = transition.updateCallbackDone.catch(() => undefined);
-  } catch {
-    update();
-  }
-}
-
 const home: View = { kind: "Home" };
 const idle: Stage = { kind: "None" };
 const closed: Modal = { kind: "None" };
-const unknownPage = Problem.say("There is no page at that address, so you are on Home instead.");
 const unknownWatchlist: WatchlistState = { kind: "Unknown" };
-
-function makeClient(endpoints: Endpoints) {
-  return createWebClient({ endpoints, identity: ClientIdentity.make(Storage.clientIdentifier()) });
-}
-
-const endpointsOf = (saved: SavedSession) =>
-  saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
-
-/** The saved sign-in, unless it is for an emulator that this build does not talk to. */
-function savedSession(): SavedSession | undefined {
-  const saved = Storage.session();
-  const usable =
-    saved?.mode !== "Emulator" ||
-    (EmulatorSwitch.available && EmulatorSwitch.local(saved.origin) !== undefined);
-  return usable ? saved : undefined;
-}
-
-const rejectedSignIn = Problem.say(
-  "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.",
-);
-
-const onHome = "You are on Home instead.";
-
-/** Why the page of a link on `server` did not open. `now` says what shows instead. */
-function deadLink(failure: Described, server: string, now: string): Problem {
-  const gone =
-    (failure instanceof HttpStatusError && failure.status === 404) ||
-    failure instanceof ItemNotFound;
-  return gone
-    ? {
-        text: `${server} does not have the title of that link. It may have been removed, or be on another server. ${now}`,
-        ...(failure.detail === undefined ? {} : { details: failure.detail }),
-      }
-    : Problem.of(failure, { before: `That link did not open on ${server}.`, after: now });
-}
-
-/** Why a room did not open. One that Plex does not know has ended, or never invited this viewer. */
-const closedRoom = (failure: Described): Problem =>
-  failure instanceof HttpStatusError && (failure.status === 404 || failure.status === 403)
-    ? {
-        text: "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link.",
-        details: failure.detail,
-      }
-    : Problem.of(failure, { before: "The Watch Together room did not open." });
-
-function save(endpoints: Endpoints, token: string) {
-  Storage.saveSession(
-    endpoints.kind === "Live"
-      ? { mode: "Live", token }
-      : { mode: "Emulator", origin: endpoints.origin, token },
-  );
-}
-
-/**
- * The first frame, decided synchronously from storage so a signed-in reload never paints the
- * Connect screen: the cached catalog when there is one, else what it connects to.
- */
-function boot(): Screen {
-  const saved = savedSession();
-  if (saved === undefined) return { kind: "Connect", error: null };
-  const snapshot = Storage.cachedCatalog(
-    CatalogScope.of(saved),
-    SessionFingerprint.of(saved.token),
-  );
-  const client = makeClient(endpointsOf(saved));
-  // A link to another server must not show this one's things under the same numbers.
-  const linked = Route.server(currentRoute());
-  if (
-    snapshot === undefined ||
-    (linked !== undefined && linked !== snapshot.server.machineIdentifier)
-  )
-    return { kind: "Reaching", client, token: saved.token, state: Reaching.first };
-  const ready = CatalogCache.restore(client, saved, snapshot);
-  return { kind: "Ready", ready, freshness: "Cached" };
-}
-
-const freshEnough = (pin: Pin, requestedAt: number) => {
-  const now = Date.now();
-  if (now - requestedAt >= 5 * 60 * 1000) return false;
-  if (pin.expiresAt !== undefined && Date.parse(pin.expiresAt) - now <= 60_000) return false;
-  return true;
-};
-
-function openPlexAuthPopup(url: string): Window | null {
-  const width = 620;
-  const height = 740;
-  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
-  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
-  return window.open(
-    url,
-    "multiplex-plex-auth",
-    `popup=yes,width=${width},height=${height},left=${left},top=${top}`,
-  );
-}
-
-const currentRoute = () => Route.parse(window.location.href);
-
-const linkUnreachable = Problem.say(
-  "This link leads to something on a Plex server that this browser cannot reach with your account. If the server is a friend's, ask them to share it with you in Plex. If it is yours, check that it is on. Then open the link again.",
-);
-
-/** The account and server an optimistic change was made under. */
-type Owner = { readonly token: string; readonly machineIdentifier: string };
-
-const ownerOf = (ready: Ready): Owner => ({
-  token: ready.session.token,
-  machineIdentifier: ready.catalog.server.machineIdentifier,
-});
-
-/**
- * Whether `ready` is still the account and server `owner` names. A late answer for another Plex
- * Home profile or server is dropped instead of being written over what is shown now.
- */
-const owns = (ready: Ready | undefined, owner: Owner) =>
-  ready !== undefined &&
-  ready.session.token === owner.token &&
-  ready.catalog.server.machineIdentifier === owner.machineIdentifier;
-
-/** `row` with `item` put back at `index`, unless it is already there again. */
-const reinsert = (row: readonly MediaItem[], item: MediaItem, index: number) =>
-  row.some((i) => i.ratingKey === item.ratingKey)
-    ? row
-    : [...row.slice(0, index), item, ...row.slice(index)];
-
-/** The account on another server. Pins changed while its catalog loaded stay as they are shown. */
-const withCatalog =
-  (token: string, catalog: Catalog, pinsCurrent: boolean) =>
-  (now: Screen): Screen =>
-    now.kind === "Ready" && now.ready.session.token === token
-      ? {
-          kind: "Ready",
-          ready: {
-            ...now.ready,
-            catalog: pinsCurrent ? catalog : { ...catalog, pinned: now.ready.catalog.pinned },
-          },
-          freshness: "Live",
-        }
-      : now;
-
-/** Whom and what the first page waits for. A link's own server has no name yet. */
-function waitingFor(remembered: ReturnType<typeof Storage.remembered>): Waiting {
-  const linked = Route.server(currentRoute());
-  if (remembered === undefined) return {};
-  return linked === undefined || linked === Storage.server()
-    ? remembered
-    : { user: remembered.user };
-}
 
 /** The view a route is drawn over: its own destination, else Home. */
 function viewOf(route: Route | undefined): View {
@@ -320,19 +150,6 @@ function routeOf(view: View, stage: Stage): Route {
     case "None":
       return view;
   }
-}
-
-/**
- * Record a route in the address bar. `push` adds a Back step (skipped when already there),
- * `replace` rewrites the current one. Routes whose keys cannot round-trip are not written.
- */
-function write(route: Route, mode: "push" | "replace") {
-  const path = Route.format(route);
-  if (Route.parse(new URL(path, window.location.origin).href) === undefined) return;
-  const depth = Route.depth(window.history.state);
-  if (mode === "replace") window.history.replaceState(Route.state(depth), "", path);
-  else if (`${window.location.pathname}${window.location.search}` !== path)
-    window.history.pushState(Route.state(depth + 1), "", path);
 }
 
 const typing = (event: KeyboardEvent) =>
@@ -2114,134 +1931,11 @@ export function App() {
   );
 }
 
-/** Something that went wrong, above the page. It stays until it is dismissed or settled. */
-function PageNotice(props: { readonly problem: Problem | null; readonly onDismiss: () => void }) {
-  const { problem } = props;
-  if (problem === null) return null;
-  return (
-    <div
-      className="border-destructive/30 bg-destructive/10 mx-4 mt-4 flex items-start justify-between gap-3 rounded-xl border py-2 pr-2 pl-4 text-sm md:mx-8"
-      role="alert"
-    >
-      <div className="min-w-0 py-1">
-        <p className="text-pretty">{problem.text}</p>
-        <ProblemDetails problem={problem} />
-      </div>
-      <Button type="button" variant="ghost" size="sm" onClick={props.onDismiss}>
-        Dismiss
-      </Button>
-    </div>
-  );
-}
-
-/** Memoized, so a dialog or notice over Home does not redraw it. */
-const HomeWithRooms = memo(function HomeWithRooms({
-  client,
-  session,
-  revision,
-  ...props
-}: Omit<HomeProps, "rooms"> & {
-  readonly client: WebClient;
-  readonly session: Session;
-  /** Changes when the rooms should be read again. */
-  readonly revision: number;
-}) {
-  const [rooms, setRooms] = useState<readonly RoomData[]>([]);
-  useEffect(
-    () =>
-      watchRooms(client, session, (result) => {
-        if (Result.isSuccess(result)) setRooms(result.success);
-      }),
-    [client, session, revision],
-  );
-  return <Home {...props} rooms={rooms} />;
-});
-
-/** How often a room list on screen is read again. */
-const roomRefreshMs = 10_000;
-
-/**
- * Read the account's rooms now and then again while the tab is showing: friends open and close them,
- * and Plex sends nothing to say so. `onResult` hears about changes and failures only. Returns the
- * way to stop.
- */
-function watchRooms(
-  client: WebClient,
-  session: Session,
-  onResult: (result: Result.Result<readonly RoomData[], Described>) => void,
-): () => void {
-  let stopped = false;
-  let shown: string | undefined;
-  const read = () =>
-    void runResult(client.rooms.list(session)).then((result) => {
-      if (stopped) return;
-      // The same rooms again are not news: the page around them would redraw for nothing.
-      const rooms = Result.isSuccess(result) ? JSON.stringify(result.success) : undefined;
-      if (rooms !== undefined && rooms === shown) return;
-      shown = rooms;
-      onResult(result);
-    });
-  const readIfShowing = () => {
-    if (document.visibilityState === "visible") read();
-  };
-  read();
-  const timer = window.setInterval(readIfShowing, roomRefreshMs);
-  document.addEventListener("visibilitychange", readIfShowing);
-  return () => {
-    stopped = true;
-    window.clearInterval(timer);
-    document.removeEventListener("visibilitychange", readIfShowing);
-  };
-}
-/** The Plex Home's profiles, or none outside a Home. */
-function useHomeUsers(client: WebClient | undefined, session: Session | undefined) {
-  const [users, setUsers] = useState<readonly HomeUser[]>([]);
-  const token = session?.token;
-  useEffect(() => {
-    setUsers([]);
-    if (client === undefined || session === undefined) return;
-    let cancelled = false;
-    void runResult(client.home.users(session)).then((result) => {
-      if (!cancelled && Result.isSuccess(result) && result.success.kind === "Home")
-        setUsers(result.success.users);
-    });
-    return () => {
-      cancelled = true;
-    };
-    // The live session replaces the restored one with the same token.
-  }, [client, token]);
-  return users;
-}
-
 function GridPage({ children }: { readonly children: ReactNode }) {
   return (
     <main className="flex min-w-0 flex-1 flex-col px-4 py-4 pb-24 md:px-8 md:pb-10">
       {children}
     </main>
-  );
-}
-
-function WatchlistGrid(props: {
-  readonly watchlist: WatchlistState;
-  readonly onSelect: (entry: WatchlistEntry) => void;
-}) {
-  const { watchlist } = props;
-  if (watchlist.kind === "Unknown")
-    return <GridSkelly name="multiplex-watchlist" shape="poster" label="Loading your watchlist" />;
-  if (watchlist.entries.length === 0)
-    return (
-      <p className="text-muted-foreground text-sm">
-        Your Plex watchlist is empty. Add movies and shows to it from their menu.
-      </p>
-    );
-  return (
-    <ul className={gridClass} aria-label="Watchlist items">
-      {watchlist.entries.map((entry) => (
-        <li key={entry.ratingKey}>
-          <WatchlistTile entry={entry} onSelect={props.onSelect} />
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -2287,88 +1981,5 @@ export function Connect(props: {
         onEmulatorConnect={handleEmulator}
       />
     </div>
-  );
-}
-
-const members = (count: number) => (count === 1 ? "1 member" : `${count} members`);
-
-function Rooms(props: {
-  readonly client: WebClient;
-  readonly session: Session;
-  /** Changes when the rooms should be read again. */
-  readonly revision: number;
-  readonly onOpen: (id: string) => void;
-}) {
-  const { client, session, revision } = props;
-  const [rooms, setRooms] = useState<RoomList>({ kind: "Loading" });
-  useEffect(
-    () =>
-      watchRooms(client, session, (result) =>
-        setRooms((shown) =>
-          Result.isSuccess(result)
-            ? { kind: "Loaded", rooms: result.success }
-            : // A refresh that fails keeps the list on screen; the next one tries again.
-              shown.kind === "Loaded"
-              ? shown
-              : { kind: "Failed", problem: Problem.of(result.failure) },
-        ),
-      ),
-    [client, session, revision],
-  );
-  return <RoomsView rooms={rooms} onOpen={props.onOpen} />;
-}
-
-type RoomList =
-  | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly problem: Problem }
-  | { readonly kind: "Loaded"; readonly rooms: readonly RoomData[] };
-
-export function RoomsView(props: {
-  readonly rooms: RoomList;
-  readonly onOpen: (id: string) => void;
-}) {
-  const { rooms } = props;
-  return (
-    <main className="flex w-full flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">Watch Together</h1>
-        <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
-      </header>
-      {rooms.kind === "Failed" ? (
-        <LoadFailed what="your rooms" problem={rooms.problem} />
-      ) : rooms.kind === "Loading" ? (
-        <ListSkelly name="multiplex-rooms" count={3} label="Loading Watch Together rooms" />
-      ) : rooms.rooms.length === 0 ? (
-        <div className="bg-card/60 flex flex-col items-center gap-3 rounded-2xl border p-10 text-center">
-          <div className="bg-muted flex size-12 items-center justify-center rounded-full">
-            <Users className="text-muted-foreground size-6" />
-          </div>
-          <p className="text-sm font-medium">No active rooms</p>
-          <p className="text-muted-foreground max-w-sm text-xs">
-            No rooms you are invited to. Start one from any movie or episode.
-          </p>
-        </div>
-      ) : (
-        <ul className="flex flex-col gap-3">
-          {rooms.rooms.map((room) => (
-            <li
-              key={room.id}
-              className="bg-card/70 flex items-center justify-between gap-4 rounded-xl border p-4"
-            >
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="truncate font-medium">{room.title}</span>
-                <div className="flex items-center gap-2">
-                  <Badge variant="secondary">{members(room.users.length)}</Badge>
-                </div>
-              </div>
-              <Button type="button" variant="secondary" onClick={() => props.onOpen(room.id)}>
-                <Play className="size-3.5 fill-current" />
-                Open
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </main>
   );
 }

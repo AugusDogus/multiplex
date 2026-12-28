@@ -1,0 +1,91 @@
+/** What App shows first: the saved sign-in, and the page it opens on. */
+import type { Pin } from "../client/auth";
+import { ClientIdentity, Endpoints } from "../client/config";
+import { createWebClient, type WebClient } from "../client/index";
+import { Problem } from "../client/problem";
+import type { Waiting } from "./Reach";
+import { Reaching } from "./reconnect";
+import { CatalogCache, type Ready } from "./catalogCache";
+import { EmulatorSwitch } from "./emulatorSwitch";
+import type { Unreached } from "./openAccount";
+import { Route } from "./router";
+import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
+import { currentRoute } from "./addressBar";
+
+export type Screen =
+  | { readonly kind: "Connect"; readonly error: Problem | null }
+  | {
+      readonly kind: "Linking";
+      readonly client: WebClient;
+      readonly pin: Pin;
+      readonly authUrl?: string | undefined;
+    }
+  /** Signed in with nothing to show yet: a skeleton, then why the server cannot be reached. */
+  | {
+      readonly kind: "Reaching";
+      readonly client: WebClient;
+      readonly token: string;
+      readonly state: Reaching<Unreached>;
+    }
+  /** `Cached` paints the last snapshot while the live catalog loads; `Live` is what Plex said. */
+  | { readonly kind: "Ready"; readonly ready: Ready; readonly freshness: "Cached" | "Live" };
+
+export function makeClient(endpoints: Endpoints) {
+  return createWebClient({ endpoints, identity: ClientIdentity.make(Storage.clientIdentifier()) });
+}
+
+export const endpointsOf = (saved: SavedSession) =>
+  saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
+
+/** The saved sign-in, unless it is for an emulator that this build does not talk to. */
+export function savedSession(): SavedSession | undefined {
+  const saved = Storage.session();
+  const usable =
+    saved?.mode !== "Emulator" ||
+    (EmulatorSwitch.available && EmulatorSwitch.local(saved.origin) !== undefined);
+  return usable ? saved : undefined;
+}
+
+export const rejectedSignIn = Problem.say(
+  "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.",
+);
+
+export function save(endpoints: Endpoints, token: string) {
+  Storage.saveSession(
+    endpoints.kind === "Live"
+      ? { mode: "Live", token }
+      : { mode: "Emulator", origin: endpoints.origin, token },
+  );
+}
+
+/**
+ * The first frame, decided synchronously from storage so a signed-in reload never paints the
+ * Connect screen: the cached catalog when there is one, else what it connects to.
+ */
+export function boot(): Screen {
+  const saved = savedSession();
+  if (saved === undefined) return { kind: "Connect", error: null };
+  const snapshot = Storage.cachedCatalog(
+    CatalogScope.of(saved),
+    SessionFingerprint.of(saved.token),
+  );
+  const client = makeClient(endpointsOf(saved));
+  // A link to another server must not show this one's things under the same numbers.
+  const linked = Route.server(currentRoute());
+  if (
+    snapshot === undefined ||
+    (linked !== undefined && linked !== snapshot.server.machineIdentifier)
+  )
+    return { kind: "Reaching", client, token: saved.token, state: Reaching.first };
+  const ready = CatalogCache.restore(client, saved, snapshot);
+  return { kind: "Ready", ready, freshness: "Cached" };
+}
+
+/** Whom and what the first page waits for. A link's own server has no name yet. */
+export function waitingFor(remembered: ReturnType<typeof Storage.remembered>): Waiting {
+  const linked = Route.server(currentRoute());
+  if (remembered === undefined) return {};
+  return linked === undefined || linked === Storage.server()
+    ? remembered
+    : { user: remembered.user };
+}
