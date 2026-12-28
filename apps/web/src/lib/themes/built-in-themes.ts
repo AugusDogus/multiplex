@@ -2,6 +2,8 @@
 import palettes from "./built-in-themes.json";
 import type { VsCodeTheme } from "./vscode-theme";
 
+// Browsers save a choice by its id, so ids stay as they are when a palette gets another name:
+// Berry is still `t3-chat`.
 const pairs = palettes.map((palette) => ({
   id: palette.id,
   name: palette.name,

@@ -1,6 +1,6 @@
 //! Appearance settings: color scheme and themes. The previews are adapted from T3 Code, MIT. See
 //! assets/NOTICE.
-use mpx_tokens::{Palette, Rgba8, TypeRole};
+use mpx_tokens::{Palette, TypeRole};
 use rune::{El, col, el, icon, row, text};
 
 use super::{
@@ -191,79 +191,121 @@ fn scheme_card(s: &DesktopState, scheme: Scheme, w: f32) -> El {
         )
 }
 
-/// A miniature of the app in a theme: sidebar, page, floating panel and field.
+/// How strongly each poster of a shelf takes the theme's accent, so a row looks like films.
+const POSTER_TINTS: [f32; 5] = [0.30, 0.62, 0.18, 0.44, 0.26];
+/// The poster in focus: one the System card's split shows half of on either side.
+const FOCUSED: usize = 1;
+
+/// A miniature of Home in a theme: the sidebar, then shelves of posters with one title in focus.
+/// The same picture as on the web.
 fn wireframe(skin: Skin, w: f32) -> El {
-    let page = skin.page;
+    let (page, side) = (skin.page, skin.sidebar);
     let h = FRAME_H;
-    let line = a(page.text_secondary, veil::TRACK);
-    let block = |x: f32, y: f32, bw: f32, bh: f32, fill: rune::Color| {
-        el().absolute(x * w, y * h)
-            .size(bw * w, bh * h)
-            .radius((bh * h / 2.0).min(space::SM))
+    let line = a(page.text_primary, veil::TRACK / 2.0);
+    let bar = |x: f32, y: f32, bw: f32, fill: rune::Color| {
+        el().absolute(x, y)
+            .size(bw, space::XS)
+            .radius(space::XS / 2.0)
             .fill(fill)
     };
-    let island_row = |i: usize, dot: Rgba8| {
-        row()
-            .items_center()
-            .gap(space::XS)
-            .child(
-                el().size(space::XS, space::XS)
-                    .radius(PILL)
-                    .fill(a(dot, veil::GLASS)),
-            )
-            .child(el().w(w * 0.09).h(space::XS).radius(space::XS).fill(line))
-            .key(format!("row-{i}"))
+    let side_w = (w * 0.22).round();
+    let inset = w * 0.03;
+    let row_h = space::LG;
+    let links = [0.75, 0.6, 0.85]
+        .into_iter()
+        .enumerate()
+        .map(|(i, length)| {
+            let open = i == 0;
+            let ink = a(side.text_primary, if open { 0.8 } else { 0.35 });
+            let mark = space::XS + space::LINE;
+            el().absolute(inset, inset + (row_h + space::XS) * i as f32)
+                .size(side_w - inset * 2.0, row_h)
+                .radius(space::XS + space::LINE)
+                .fill(if open {
+                    c(side.surface2)
+                } else {
+                    a(side.surface2, 0.0)
+                })
+                .child(
+                    el().absolute(space::XS, (row_h - mark) / 2.0)
+                        .size(mark, mark)
+                        .radius(space::LINE * 2.0)
+                        .fill(ink),
+                )
+                .child(bar(
+                    space::MD + space::LINE * 2.0,
+                    (row_h - space::XS) / 2.0,
+                    (side_w - inset * 2.0 - space::LG - space::XS) * length,
+                    ink,
+                ))
+        });
+    let account = space::SM;
+    let account_y = h - inset - account;
+    let left = w * 0.27;
+    let poster_w = (w * 0.139).round();
+    let step = poster_w + w * 0.029;
+    let shelf = |top: f32, from: usize, focus: bool| {
+        let y = h * top;
+        let posters_y = y + space::XS + space::SM;
+        let poster_h = (poster_w * 1.5).round();
+        (0..POSTER_TINTS.len())
+            .flat_map(move |i| {
+                let tint = POSTER_TINTS[(i + from) % POSTER_TINTS.len()];
+                let shade = |amount| c(color::blend(page.surface1, page.accent, amount));
+                let x = left + step * i as f32;
+                let on = focus && i == FOCUSED;
+                let radius = space::XS + space::LINE;
+                let ring = on.then(|| {
+                    let out = space::LINE * 3.0;
+                    el().absolute(x - out, posters_y - out)
+                        .size(poster_w + out * 2.0, poster_h + out * 2.0)
+                        .radius(radius + out)
+                        .border(space::LINE * 2.0, c(page.accent))
+                });
+                let poster = el()
+                    .absolute(x, posters_y)
+                    .size(poster_w, poster_h)
+                    .radius(radius)
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [(0.0, shade(tint)), (1.0, shade(tint / 3.0))],
+                    )
+                    .border(space::LINE, line);
+                let caption = bar(
+                    x,
+                    posters_y + poster_h + space::XS + space::LINE * 2.0,
+                    poster_w * if on { 0.9 } else { 0.65 },
+                    if on { c(page.text_primary) } else { line },
+                );
+                ring.into_iter().chain([poster, caption])
+            })
+            .chain([bar(left, y, w * 0.24, a(page.text_primary, 0.55))])
+            .collect::<Vec<_>>()
     };
     el().size(w, h)
         .inert()
         .fill(c(page.canvas))
         .child(
             el().absolute(0.0, 0.0)
-                .size(w * 0.22, h)
-                .fill(c(skin.sidebar.surface1)),
+                .size(side_w, h)
+                .fill(c(side.surface1)),
         )
-        .child(el().absolute(w * 0.22, 0.0).size(space::LINE, h).fill(line))
-        .child(block(0.03, 0.08, 0.16, 0.08, c(page.surface1)).border(space::LINE, line))
-        .child(block(0.03, 0.22, 0.16, 0.07, c(page.surface2)))
-        .child(block(0.03, 0.32, 0.16, 0.07, a(page.surface4, 0.7)))
-        .child(block(0.03, 0.42, 0.16, 0.07, a(page.surface4, 0.5)))
-        .child(block(0.48, 0.11, 0.24, 0.09, c(page.surface4)))
-        .child(block(0.27, 0.28, 0.34, 0.05, line))
-        .child(block(0.27, 0.38, 0.26, 0.05, line))
+        .child(el().absolute(side_w, 0.0).size(space::LINE, h).fill(line))
+        .children(links)
         .child(
-            block(0.26, 0.77, 0.68, 0.15, c(page.surface1))
-                .border(space::LINE, line)
-                .items_center()
-                .justify_between()
-                .px(space::SM)
-                .child(
-                    el().w(w * 0.21)
-                        .h(space::XS + space::LINE)
-                        .radius(space::XS)
-                        .fill(line),
-                )
-                .child(
-                    el().size(space::MD, space::MD)
-                        .radius(PILL)
-                        .fill(c(page.accent)),
-                ),
+            el().absolute(inset + space::XS, account_y)
+                .size(account, account)
+                .radius(PILL)
+                .fill(c(page.accent)),
         )
-        .child(
-            col()
-                .absolute(w * 0.75, h * 0.08)
-                .size(w * 0.2, h * 0.46)
-                .radius(space::SM + space::XS / 2.0)
-                .fill(c(page.surface1))
-                .border(space::LINE, line)
-                .justify_around()
-                .px(space::SM)
-                .children(
-                    [page.sync_active, page.accent, page.warning]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, dot)| island_row(i, dot)),
-                ),
-        )
+        .child(bar(
+            inset + space::LG,
+            account_y + (account - space::XS) / 2.0,
+            side_w * 0.35,
+            line,
+        ))
+        .children(shelf(0.09, 0, true))
+        .children(shelf(0.72, 2, false))
 }
 
 fn card(s: &DesktopState, id: &str, name: &str, sides: Vec<Choice>, saved: Option<&Theme>) -> El {
