@@ -226,7 +226,8 @@ uint32_t x1_uwp_audio_device_lag(void) {
 
 bool x1_uwp_audio_ready(void) {
   if (g_sound.voice == nullptr) {
-    return true;
+    /* As much as a voice would hold, or whoever fills it would never finish. */
+    return x1_uwp_audio_queued() < kAudioBuffers * X1_UWP_AUDIO_FRAMES;
   }
   XAUDIO2_VOICE_STATE state = {};
   g_sound.voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
