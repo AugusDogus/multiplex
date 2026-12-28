@@ -367,7 +367,7 @@ type Opened = (Session, Catalog, LateServers);
 /// What waiting for the account's server came to.
 enum Reached {
     Open(Box<Opened>),
-    /// A 401, from plex.tv or the server. Nothing else gives the sign-in up.
+    /// A 401 from plex.tv. Nothing else gives the sign-in up, not even one from the server.
     Refused,
     SignedOut,
     /// The app is closing.
@@ -376,12 +376,19 @@ enum Reached {
 
 /// Everything the first page needs, from `wanted` or else the first server that answers.
 fn open_account(client: &Client, token: &str, wanted: Option<&str>) -> Result<Opened> {
+    match try_account(client, token, wanted) {
+        // plex.tv may have a newer access token for a server that refuses this one.
+        Err(Error::Unreached(u)) if u.why == Why::Refused => try_account(client, token, wanted),
+        opened => opened,
+    }
+}
+
+fn try_account(client: &Client, token: &str, wanted: Option<&str>) -> Result<Opened> {
     let (session, late) = client
         .connect(token, wanted)
         .map_err(Unreached::from_plex)?;
     let catalog = match session.launch_catalog() {
         Ok(catalog) => catalog,
-        Err(e @ Error::Status(_, 401)) => return Err(e),
         Err(e) => {
             // It said who it is, but it cannot be opened.
             let endpoint = &session.endpoint;
@@ -391,6 +398,7 @@ fn open_account(client: &Client, token: &str, wanted: Option<&str>) -> Result<Op
             return Err(Unreached {
                 why: match e {
                     Error::Transport(_) => Why::Server,
+                    Error::Status(_, 401) => Why::Refused,
                     _ => Why::ServerError,
                 },
                 server: Some((id.clone(), endpoint.server_name.clone())),
@@ -2742,13 +2750,67 @@ mod tests {
     }
 
     #[test]
-    fn only_a_refused_sign_in_ends_the_wait() -> TestResult {
-        for path in ["/api/v2/user", "/library/sections"] {
-            let origin =
-                plex(move |_, asked| (asked == path).then(|| (401, serde_json::json!({}))))?;
+    fn only_plex_tv_refusing_the_sign_in_ends_the_wait() -> TestResult {
+        // Whatever the server says of it.
+        for refusing in [
+            &["/api/v2/user"][..],
+            &["/api/v2/user", "/library/sections"],
+        ] {
+            let origin = plex(move |_, asked| {
+                refusing
+                    .contains(&asked)
+                    .then(|| (401, serde_json::json!({})))
+            })?;
             let start = Start::on(&origin)?;
             let ended = start.worker.join().map_err(|_| "worker")?;
-            assert!(matches!(ended, Err(Error::Status(_, 401))), "{path}");
+            assert!(matches!(ended, Err(Error::Status(_, 401))), "{refusing:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_that_refuses_is_asked_again_with_what_plex_tv_says_now() -> TestResult {
+        let mut asked = 0;
+        // Its access token was renewed since plex.tv listed it.
+        let origin = plex(move |_, path| {
+            asked += i32::from(path == "/library/sections");
+            (path == "/library/sections" && asked == 1).then(|| (401, serde_json::json!({})))
+        })?;
+        let start = Start::on(&origin)?;
+        loop {
+            match start.updates.recv_timeout(Duration::from_secs(9))? {
+                Update::Library(_) => return start.end(),
+                Update::SignIn(SignIn::Reaching(state)) => assert_eq!(state.failure, None),
+                Update::SignIn(other) => return Err(format!("{other:?}").into()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_goes_on_refusing_keeps_the_sign_in() -> TestResult {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for (plex_fails, why) in [(false, Why::Refused), (true, Why::PlexError)] {
+            let refuses = Arc::new(AtomicBool::new(true));
+            let (refusing, mut refused) = (refuses.clone(), false);
+            let origin = plex(move |_, path| {
+                let on = refusing.load(Ordering::Acquire);
+                refused |= path == "/library/sections";
+                match path {
+                    "/library/sections" if on => Some((401, serde_json::json!({}))),
+                    // plex.tv fails from the server's refusal on.
+                    "/api/v2/resources" if on && plex_fails && refused => {
+                        Some((502, serde_json::json!({})))
+                    }
+                    _ => None,
+                }
+            })?;
+            let start = Start::on(&origin)?;
+            let state = start.until(is_waiting)?;
+            assert_eq!(state.failure.map(|f| f.why), Some(why));
+            refuses.store(false, Ordering::Release);
+            start.opens()?;
+            start.end()?;
         }
         Ok(())
     }
