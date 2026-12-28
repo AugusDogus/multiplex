@@ -3363,6 +3363,8 @@ static void test_long_song(void) {
     press(MPX_BTN_DOWN);
     render("with chapters");
     EXPECT(says("Chapters") && says("Part 371"), "it names the one that plays");
+    EXPECT(says("Speed"), "and there is room for the speed, tier %u",
+           (unsigned)tiers[t]);
     while (!(app.panel_depth > 0u)) {
       press(MPX_BTN_RIGHT);
       if (app.col == 3u)
@@ -3388,6 +3390,86 @@ static void test_long_song(void) {
     press(MPX_BTN_DOWN);
     EXPECT(app.panel_depth == 0u && app.chapter_count == 0u,
            "the next song has none, and the list closes");
+  }
+}
+
+static bool offers(const char *label) {
+  const char *labels[8];
+  const size_t n = mpx_app_panel_labels(&app, labels, 8u);
+  for (size_t i = 0u; i < n; ++i)
+    if (!strcmp(labels[i], label)) {
+      app.panel[app.panel_depth - 1u].focus = (uint8_t)i;
+      return true;
+    }
+  return false;
+}
+
+/* Films and books each have a speed of their own. */
+static void test_speeds(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    open_songs(tiers[t], 2u);
+    app.grid.items[0].duration_ms = 111600000u;
+    press(MPX_BTN_PLAY_PAUSE);
+    app.player_waiting = false;
+    while (!app.on_song)
+      press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("a book");
+    EXPECT(says("Speed"), "a book has speeds, tier %u", (unsigned)tiers[t]);
+    for (int i = 0; i < 4; ++i)
+      press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    render("speeds");
+    EXPECT(app.panel_depth == 1u && says("Normal") && says("0.5x") && says("2x"),
+           "which it lists");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("a faster book");
+    EXPECT(app.panel_depth == 0u && says("1.5x") && !says("Speed") &&
+               mpx_app_speed_at(mpx_app_speed(&app)).rate_milli == 1500,
+           "from the one it has, and names the new one");
+    mpx_app_step_song(&app, 1);
+    app.player_waiting = false;
+    render("a song");
+    EXPECT(!says("1.5x") && mpx_app_speed(&app) == MPX_APP_SPEED_NORMAL,
+           "a song has none");
+
+    MpxCatalogItem film = title(MPX_ITEM_MOVIE, "9", "Film");
+    film.duration_ms = 6000000u;
+    mpx_app_play(&app, &film, 0u);
+    EXPECT(mpx_app_speed(&app) == MPX_APP_SPEED_NORMAL, "nor has a film the book's");
+    mpx_panel_open(&app, MPX_PANEL_PLAYER);
+    EXPECT(offers("Speed"), "it has its own");
+    press(MPX_BTN_ACCEPT);
+    for (int i = 0; i < 4; ++i)
+      press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("a faster film");
+    EXPECT(app.panel_depth == 1u && says("2x"), "twice as fast");
+    mpx_app_play(&app, &film, 0u);
+    EXPECT(mpx_app_speed(&app) == MPX_APP_SPEEDS - 1u, "Up Next keeps it");
+    mpx_app_stop_player(&app);
+    mpx_app_play(&app, &film, 0u);
+    EXPECT(mpx_app_speed(&app) == MPX_APP_SPEED_NORMAL,
+           "closing the player ends it");
+    mpx_app_set_speed(&app, 0u);
+    app.player_in_room = true;
+    mpx_panel_open(&app, MPX_PANEL_PLAYER);
+    EXPECT(mpx_app_speed(&app) == MPX_APP_SPEED_NORMAL && !offers("Speed"),
+           "a room plays at one speed");
+    app.player_in_room = false;
+    app.player_kind = MPX_MEDIA_LIVE_TV;
+    EXPECT(mpx_app_speed(&app) == MPX_APP_SPEED_NORMAL && !offers("Speed"),
+           "and so does a channel");
+    mpx_app_stop_player(&app);
+    MpxCatalogItem book = title(MPX_ITEM_TRACK, "8", "Book");
+    book.kind = MPX_MEDIA_MUSIC;
+    book.duration_ms = 111600000u;
+    fill(&app.home[0], "Books", "", &book, 1u);
+    mpx_app_play_songs(&app, &app.home[0].list, app.home[0].items, 0u);
+    EXPECT(mpx_app_speed_at(mpx_app_speed(&app)).rate_milli == 1500,
+           "a book's stays, after a film as well");
   }
 }
 
@@ -4207,6 +4289,7 @@ int main(void) {
   test_back_past_the_music();
   test_song_playlist();
   test_long_song();
+  test_speeds();
   test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();

@@ -357,6 +357,7 @@ typedef enum MpxPanelKind {
   MPX_PANEL_CHAPTERS,
   MPX_PANEL_PLAYER,
   MPX_PANEL_QUALITY,
+  MPX_PANEL_SPEED,
   MPX_PANEL_SUBTITLES,
   MPX_PANEL_AUDIO,
   MPX_PANEL_INVITE
@@ -677,6 +678,9 @@ typedef struct MpxApp {
   MpxQuality qualities[MPX_APP_QUALITIES]; /* Best first. */
   char quality_labels[MPX_APP_QUALITIES][40];
   uint8_t quality_count, quality;
+  /* Of mpx_app_speed_at. A film's goes back to normal when the player closes,
+   * and long tracks keep theirs for as long as the app runs. */
+  uint8_t film_speed, book_speed;
   bool burn_subtitles;
   MpxShelf episodes; /* The playing episode's season. */
   MpxMarker markers[MPX_APP_MAX_MARKERS];
@@ -829,6 +833,17 @@ MpxQuality mpx_app_quality(const MpxApp *app);
  * Starts with the best. */
 void mpx_app_set_qualities(MpxApp *app, const MpxQuality *qualities,
                            size_t count);
+/* How fast what plays may be played, and is. Everyone in a room plays at one
+ * speed, a channel has no other, and a song is not a book. */
+typedef struct MpxSpeed {
+  const char *label;
+  int32_t rate_milli;
+} MpxSpeed;
+enum { MPX_APP_SPEEDS = 7, MPX_APP_SPEED_NORMAL = 2 };
+MpxSpeed mpx_app_speed_at(size_t index);
+bool mpx_app_has_speeds(const MpxApp *app);
+size_t mpx_app_speed(const MpxApp *app);
+void mpx_app_set_speed(MpxApp *app, size_t index);
 
 /* Cross-client formatting (spec/conformance/parity.contract.json). */
 size_t mpx_format_episode_code(uint32_t season, uint32_t episode, char *out,

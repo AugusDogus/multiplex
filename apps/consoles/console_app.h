@@ -983,6 +983,7 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
   if (st == MPX_OK && !app->in_room) {
     st = media->set_rate_milli(media->ctx, 1000); /* A room may nudge it. */
   }
+  mpx_player_set_speed(player, mpx_app_speed_at(mpx_app_speed(app)).rate_milli);
   if (st == MPX_OK && player->state == MPX_PLAYER_PLAYING && paused) {
     st = media->pause(media->ctx);
   } else if (st == MPX_OK && player->state == MPX_PLAYER_PAUSED && !paused) {
@@ -1319,7 +1320,7 @@ static inline void mpx_console_idle_play(MpxConsoleAppState *s,
                             : 0u;
   uint64_t step = now_ms - s->now_ms;
   step = step > MPX_CONSOLE_MAX_STEP_MS ? MPX_CONSOLE_MAX_STEP_MS : step;
-  const uint64_t most = left * 1000u / (uint64_t)player->rate_milli;
+  const uint64_t most = left * 1000u / mpx_player_pace(player);
   step = step > most ? most : step;
   /* A failure shows again on the next frame, which handles it. */
   if (step > 0u) {

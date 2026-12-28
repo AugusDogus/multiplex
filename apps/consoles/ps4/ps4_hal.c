@@ -517,10 +517,10 @@ static MpxStatus ps4_submit_drawlist(void *vctx, const MpxDrawList *list) {
                                            ? ctx->fb_stride_px
                                            : ctx->fb_width,
                           .format = MPX_FB_PIX_ARGB8888};
-    uint64_t position = ctx->media_ctx.position_ms;
     mpx_fb_renderer_set_video_position_ms(
         &ctx->fb_renderer,
-        ctx->audio_out_ready ? mpx_audio_heard_ms(position) : position);
+        mpx_player_heard_ms(&ctx->media_ctx,
+                            ctx->audio_out_ready ? MPX_AUDIO_LEAD_MS : 0u));
 #if defined(MPX_PS4_TARGET)
     return ps4_draw(&ctx->fb_renderer, &target, list);
 #else

@@ -376,12 +376,12 @@ static MpxStatus sw_submit_drawlist(void *vctx, const MpxDrawList *list) {
                               .stride_px = ctx->fb_stride_px,
                               .format = MPX_FB_PIX_ABGR8888,
                               .even_scanlines = false};
-  uint64_t position = ctx->media_ctx.position_ms;
+  uint32_t lag_ms = 0u;
 #ifdef MPX_SWITCH_LIBNX
-  const uint32_t lag = sw_sound_lag_ms(ctx);
-  position = position > lag ? position - lag : 0u;
+  lag_ms = sw_sound_lag_ms(ctx);
 #endif
-  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer, position);
+  mpx_fb_renderer_set_video_position_ms(
+      &ctx->fb_renderer, mpx_player_heard_ms(&ctx->media_ctx, lag_ms));
   return sw_draw(&ctx->fb_renderer, &target, list);
 }
 

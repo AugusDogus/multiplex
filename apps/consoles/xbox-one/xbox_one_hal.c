@@ -722,10 +722,9 @@ static MpxStatus x1_submit_drawlist(void *vctx, const MpxDrawList *list) {
       break;
     }
   }
-  const uint64_t position = ctx->media_ctx.position_ms;
-  const uint64_t lag = (uint64_t)ctx->sound_lag_q4 / 16u;
-  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
-                                        position > lag ? position - lag : 0u);
+  mpx_fb_renderer_set_video_position_ms(
+      &ctx->fb_renderer, mpx_player_heard_ms(&ctx->media_ctx,
+                                             (uint32_t)ctx->sound_lag_q4 / 16u));
   MpxFbTarget target = {ctx->fb_pixels,    ctx->fb_width,       ctx->fb_height,
                         ctx->fb_stride_px, MPX_FB_PIX_ARGB8888, false};
 #if defined(MPX_X1_UWP)

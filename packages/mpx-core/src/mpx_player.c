@@ -621,6 +621,7 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   p->kind = kind;
   p->rate_milli = 1000;
   p->fraction = 0;
+  mpx_stretch_reset(&p->stretch);
   p->segments_fetched = p->bytes_downloaded = 0;
   p->audio_frames_decoded = p->video_frames_decoded = 0;
   p->origin_ms = p->position_ms = p->segment_end_ms = start;
@@ -677,6 +678,13 @@ static MpxStatus pause_player(void *v) {
   return MPX_OK;
 }
 
+/* What was queued to play belongs to another place. */
+static void jumped(MpxMediaPlayer *p, uint64_t target) {
+  mpx_stretch_reset(&p->stretch);
+  if (p->on_seek)
+    p->on_seek(p->on_seek_ctx, target);
+}
+
 static void drop_partial_packets(MpxMediaPlayer *p) {
   p->ts.used = p->ts.pat.used = p->ts.pmt.used = 0;
   p->ts.video.active = p->ts.audio.active = false;
@@ -720,8 +728,7 @@ static MpxStatus reopen_dropped(MpxMediaPlayer *p) {
       p->since_reopen_ms < REOPEN_MS)
     return MPX_ERR_NOT_FOUND;
   p->since_reopen_ms = 0;
-  if (p->on_seek)
-    p->on_seek(p->on_seek_ctx, p->position_ms);
+  jumped(p, p->position_ms);
   drop_partial_packets(p);
   return restart(p, p->position_ms);
 }
@@ -754,8 +761,7 @@ static MpxStatus seek(void *v, uint64_t target) {
   if (p->state == MPX_PLAYER_ENDED)
     p->state = MPX_PLAYER_PAUSED;
   if (p->playlist_url[0]) {
-    if (p->on_seek)
-      p->on_seek(p->on_seek_ctx, target);
+    jumped(p, target);
     /* Drop partial packets and PES data, retaining cumulative statistics. */
     drop_partial_packets(p);
     p->restarting = false;
@@ -792,6 +798,24 @@ static MpxStatus set_rate(void *v, int32_t rate) {
   p->rate_milli = rate < 500 ? 500 : rate > 2000 ? 2000 : rate;
   return MPX_OK;
 }
+void mpx_player_set_speed(MpxMediaPlayer *p, int32_t speed) {
+  p->speed_milli = speed < 500 ? 500 : speed > 2000 ? 2000 : speed;
+}
+
+/* No clock runs exactly like the broadcaster's. One that is faster would use up
+ * what is in reserve, and from then on every small delay would be heard. */
+static int32_t step_rate(const MpxMediaPlayer *p) {
+  enum { SHORT_MS = 1000, SLOWER_MILLI = 10 };
+  const bool runs_short = p->stretches_sound && p->kind == MPX_MEDIA_LIVE_TV &&
+                          p->position_ms + p->ahead_ms >
+                              p->segment_end_ms + SHORT_MS;
+  return p->rate_milli - (runs_short ? SLOWER_MILLI : 0);
+}
+
+uint32_t mpx_player_pace(const MpxMediaPlayer *p) {
+  return (uint32_t)(p->speed_milli * step_rate(p)) / 1000u;
+}
+
 static MpxStatus position(void *v, uint64_t *out) {
   MpxMediaPlayer *p = v;
   if (!p || !out)
@@ -811,7 +835,7 @@ MpxStatus mpx_player_init(MpxMediaPlayer *p, MpxNetHal net,
   p->net = net;
   if (audio)
     p->audio = *audio;
-  p->rate_milli = 1000;
+  p->speed_milli = p->rate_milli = 1000;
   p->net_buf = buf;
   p->net_buf_cap = cap;
   p->has_net_buf = true;
@@ -844,7 +868,11 @@ static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t start, uint64_t end) {
         pcm[i] = (int16_t)(b[i * 2] | (unsigned)b[i * 2 + 1] << 8);
     }
     p->audio_frames_decoded += frames;
-    MpxStatus st = p->audio.submit_pcm16(p->audio.ctx, pcm, frames);
+    const int16_t *out = NULL;
+    const size_t heard =
+        mpx_stretch_push(&p->stretch, p->speed_milli, pcm, frames, &out);
+    MpxStatus st = heard ? p->audio.submit_pcm16(p->audio.ctx, out, heard)
+                         : MPX_OK;
     if (st != MPX_OK)
       return st;
     pos += ms;
@@ -852,14 +880,13 @@ static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t start, uint64_t end) {
   return MPX_OK;
 }
 
-/* No clock runs exactly like the broadcaster's. One that is faster would use up
- * what is in reserve, and from then on every small delay would be heard. */
-static uint64_t step_rate(const MpxMediaPlayer *p) {
-  enum { SHORT_MS = 1000, SLOWER_MILLI = 10 };
-  const bool runs_short = p->stretches_sound && p->kind == MPX_MEDIA_LIVE_TV &&
-                          p->position_ms + p->ahead_ms >
-                              p->segment_end_ms + SHORT_MS;
-  return (uint64_t)(p->rate_milli - (runs_short ? SLOWER_MILLI : 0));
+uint64_t mpx_player_heard_ms(const MpxMediaPlayer *p, uint32_t lead_ms) {
+  uint64_t lag = lead_ms;
+  if (p->speed_milli != 1000)
+    lag = (lead_ms + (uint64_t)MPX_STRETCH_OUT_LAG_MS) *
+              (uint64_t)p->speed_milli / 1000u +
+          MPX_STRETCH_IN_LAG_MS;
+  return p->position_ms > lag ? p->position_ms - lag : 0u;
 }
 
 MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
@@ -874,7 +901,7 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     if (st != MPX_OK)
       return st;
   }
-  uint64_t scaled = (uint64_t)delta * step_rate(p) + p->fraction;
+  uint64_t scaled = (uint64_t)delta * mpx_player_pace(p) + p->fraction;
   if (UINT64_MAX - p->position_ms < scaled / 1000)
     return MPX_ERR_CAPACITY;
   uint64_t target = p->position_ms + scaled / 1000;
@@ -884,9 +911,10 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
       target = p->position_ms;
     p->state = MPX_PLAYER_ENDED;
   }
-  /* Keep the newest 85 ms (4080 stereo frames) across the entire step,
-   * including steps that cross multiple HLS segment boundaries. */
-  const uint64_t audio_start = target > 85 ? target - 85 : 0;
+  /* Keep the newest 85 ms (4080 stereo frames), as they are heard, across the
+   * entire step, including steps that cross multiple HLS segment boundaries. */
+  const uint64_t newest = 85u * (uint64_t)p->speed_milli / 1000u;
+  const uint64_t audio_start = target > newest ? target - newest : 0;
   while (p->playlist_url[0] && target >= p->segment_end_ms) {
     MpxStatus st = render_audio(p, audio_start, p->segment_end_ms);
     if (st != MPX_OK)
@@ -895,8 +923,7 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     st = next_segment(p, p->segment_end_ms);
     if (st == MPX_ERR_NOT_FOUND && p->kind == MPX_MEDIA_LIVE_TV) {
       /* Paused for longer than the server keeps: go on from its oldest. */
-      if (p->on_seek)
-        p->on_seek(p->on_seek_ctx, p->position_ms);
+      jumped(p, p->position_ms);
       drop_partial_packets(p);
       uint64_t from = p->position_ms;
       st = live_seek(p, &from);

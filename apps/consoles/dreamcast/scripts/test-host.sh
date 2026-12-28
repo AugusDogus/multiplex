@@ -19,7 +19,7 @@ build platform tests/test_platform.c dreamcast_vmu.c dreamcast_pvr.c \
   "$core/src/mpx_fb_render.c" "$core/src/mpx_fb_prims.c"
 "$tmp/platform"
 # shellcheck disable=SC2046
-build media tests/test_media.c dreamcast_media.c "$core/src/mpx_player.c" \
+build media tests/test_media.c dreamcast_media.c "$core/src/mpx_player.c" "$core/src/mpx_stretch.c" \
   "$core/src/mpx_hls.c" "$core/src/mpx_ts.c" \
   $(pkg-config --cflags --libs libavcodec libavutil)
 cd "$root/packages/emulate/fixtures"

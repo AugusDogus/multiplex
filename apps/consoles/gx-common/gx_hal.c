@@ -833,9 +833,8 @@ static void gx_upload_i8_plane(GXTexObj *tex, uint8_t *tiled,
 /* What is being heard: sound waits in the queue, and then for the buffer of
  * 21 ms that is playing. Pictures keep to it. */
 static uint64_t gx_heard_ms(const MpxGxContext *ctx) {
-  const uint64_t delay = mpx_pcm_ring_delay_ms(&ctx->audio_ctx) + 21u;
-  const uint64_t at = ctx->media_ctx.position_ms;
-  return at > delay ? at - delay : 0u;
+  const uint32_t delay = mpx_pcm_ring_delay_ms(&ctx->audio_ctx) + 21u;
+  return mpx_player_heard_ms(&ctx->media_ctx, delay);
 }
 
 /* The decoded picture at its own shape, on the plane's letterbox color. */

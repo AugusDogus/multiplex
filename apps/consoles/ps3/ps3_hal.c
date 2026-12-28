@@ -314,13 +314,14 @@ static MpxStatus ps3_submit_drawlist(void *vctx, const MpxDrawList *list) {
                               .stride_px = ctx->fb_stride_px,
                               .format = MPX_FB_PIX_ARGB8888,
                               .even_scanlines = false};
-  uint64_t position = ctx->media_ctx.position_ms;
+  uint32_t lead_ms = 0u;
 #if defined(MPX_PS3_SDK)
   if (ctx->audio_ready) {
-    position = mpx_audio_heard_ms(position);
+    lead_ms = MPX_AUDIO_LEAD_MS;
   }
 #endif
-  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer, position);
+  mpx_fb_renderer_set_video_position_ms(
+      &ctx->fb_renderer, mpx_player_heard_ms(&ctx->media_ctx, lead_ms));
 #if defined(MPX_PS3_SDK)
   MpxStatus st =
       mpx_bands_draw_alone(&g_ps3_bands, &ctx->fb_renderer, &target, list);

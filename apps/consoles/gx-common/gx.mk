@@ -49,6 +49,7 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_sock_hal.c \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
+	$(CORE_DIR)/src/mpx_stretch.c \
 	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(MPX_APP_SRCS)
 # The reference scenes instead of the app: see ../smoke/gallery.h.

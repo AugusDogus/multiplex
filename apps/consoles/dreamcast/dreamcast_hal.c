@@ -225,10 +225,9 @@ static void dc_flip_video(MpxDreamcastContext *ctx) {
 /* What is being heard: sound waits in the queue, and then in sound RAM, whose
  * two halves are filled in turn. Pictures keep to it. */
 static uint64_t dc_heard_ms(const MpxDreamcastContext *ctx) {
-  const uint64_t delay = mpx_pcm_ring_delay_ms(&ctx->audio_ctx) +
+  const uint32_t delay = mpx_pcm_ring_delay_ms(&ctx->audio_ctx) +
                          DC_AUDIO_BUFFER_BYTES / 2u / sizeof(int16_t) / 48u;
-  const uint64_t at = ctx->media_ctx.position_ms;
-  return at > delay ? at - delay : 0u;
+  return mpx_player_heard_ms(&ctx->media_ctx, delay);
 }
 
 /* Decodes up to the playback position and publishes the picture that is due. */

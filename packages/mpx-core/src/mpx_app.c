@@ -80,6 +80,7 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
                       mpx_drift_config_default());
   app->player_kind = MPX_MEDIA_MOVIE;
   app->player_paused = true;
+  app->film_speed = app->book_speed = MPX_APP_SPEED_NORMAL;
   mpx_copy_text(app->perf.platform, sizeof(app->perf.platform),
                 app->platform_name);
   app->perf.tier = app->tier;
@@ -123,6 +124,34 @@ static bool room_finished(const MpxApp *app, uint64_t position_ms) {
          position_ms + END_SLACK_MS >= app->player_dur_ms;
 }
 
+MpxSpeed mpx_app_speed_at(size_t index) {
+  static const MpxSpeed speeds[MPX_APP_SPEEDS] = {
+      {"0.5x", 500},   {"0.75x", 750}, {"Normal", 1000}, {"1.25x", 1250},
+      {"1.5x", 1500}, {"1.75x", 1750}, {"2x", 2000}};
+  return speeds[index < MPX_APP_SPEEDS ? index : MPX_APP_SPEED_NORMAL];
+}
+
+bool mpx_app_has_speeds(const MpxApp *app) {
+  if (app->music_on)
+    return app->player_dur_ms >= MPX_APP_LONG_TRACK_MS;
+  return !app->player_in_room && app->player_kind != MPX_MEDIA_LIVE_TV;
+}
+
+size_t mpx_app_speed(const MpxApp *app) {
+  return !mpx_app_has_speeds(app) ? (size_t)MPX_APP_SPEED_NORMAL
+         : app->music_on          ? app->book_speed
+                                  : app->film_speed;
+}
+
+void mpx_app_set_speed(MpxApp *app, size_t index) {
+  if (index >= MPX_APP_SPEEDS || !mpx_app_has_speeds(app))
+    return;
+  if (app->music_on)
+    app->book_speed = (uint8_t)index;
+  else
+    app->film_speed = (uint8_t)index;
+}
+
 static void start_player(MpxApp *app, uint64_t from_ms) {
   const MpxCatalogItem *item = &app->playing;
   app->music_on = app->on_song = false; /* One thing plays at a time. */
@@ -144,6 +173,8 @@ static void start_player(MpxApp *app, uint64_t from_ms) {
   app->marker_count = app->chapter_count = 0u;
   app->hud = MPX_HUD_BAR;
   app->hud_until_ms = app->now_ms + 4000u;
+  if (app->screen != MPX_SCREEN_PLAYER) /* The next episode keeps it. */
+    app->film_speed = MPX_APP_SPEED_NORMAL;
   app->prev_screen = app->screen;
   app->screen = MPX_SCREEN_PLAYER;
   app->panel_depth = 0u;

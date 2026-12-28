@@ -83,6 +83,13 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 
 "$BUILD_DIR/test_mpx_app"
 
+echo "Building ASan+UBSan sound stretching test with $CC..."
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES "$PKG_DIR/src/mpx_stretch.c" \
+  "$PKG_DIR/tests/test_mpx_stretch.c" -lm -o "$BUILD_DIR/test_mpx_stretch"
+
+"$BUILD_DIR/test_mpx_stretch"
+
 echo "Building TSan text drawing test with $CC..."
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=thread -pthread $INCLUDES \
