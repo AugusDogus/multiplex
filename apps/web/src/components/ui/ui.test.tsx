@@ -389,6 +389,12 @@ describe("Room", () => {
     expect(seatStates(html)).toEqual(["In lobby", "In lobby", "Invited", "In lobby"]);
     expect(html).toContain("4 invited");
   });
+
+  test("someone here on two devices is listed once", () => {
+    const seat = { name: "Viewer 81", host: false, you: false, ready: true };
+    const people = People.of([{ name: "Viewer 81", you: false }], [seat, { ...seat }]);
+    expect(people.map((person) => person.name)).toEqual(["Viewer 81"]);
+  });
 });
 
 /** The text nodes of rendered markup, in order. */

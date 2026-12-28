@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import { Arbiter } from "../client/syncplay/arbiter";
+import { SeatName } from "../client/syncplay/seatName";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { hostId, type Room } from "../client/together";
 import { DriftStatus, type RoomPhase, type SeatView, type SyncCommand } from "../components/ui";
@@ -15,11 +16,17 @@ export type RoomView = {
 };
 
 /** React view of one SyncPlay session. Only remote decisions become player commands. */
-export function useRoom(sync: SyncPlaySession, room: Room, session: Session): RoomView {
+export function useRoom(
+  sync: SyncPlaySession,
+  room: Room,
+  session: Session,
+  /** Everyone invited, also after the room was opened, to name the seats by. */
+  members: Room["users"],
+): RoomView {
   const seq = useRef(0);
   const host = room.users.find((user) => user.id === hostId(room));
   const isHost = hostId(room) === session.user.id;
-  // Seats carry usernames only, so a guest knows the host by the name the room lists.
+  // Seats without an account in their name leave a guest the name the room lists for the host.
   const hostName = isHost ? sync.username : host?.title;
   const [seats, setSeats] = useState(() => sync.seats());
   const [live, setLive] = useState(() => sync.hasAuthoritativeState());
@@ -79,12 +86,12 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
   const seatViews = useMemo(
     () =>
       Array.from(seats.values(), (seat) => ({
-        name: seat.username,
+        name: SeatName.shown(seat.username, members),
         you: seat.username === sync.username,
-        host: seat.username === hostName,
+        host: seat.username === hostName || SeatName.account(seat.username) === hostId(room),
         ready: seat.isReady,
       })),
-    [seats, sync.username, hostName],
+    [seats, sync.username, hostName, room, members],
   );
 
   return {

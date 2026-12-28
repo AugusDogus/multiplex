@@ -780,7 +780,6 @@ export function TogetherSession(props: {
   readonly onProgressSaved: () => void;
 }) {
   const { client, server, sync, probe } = props;
-  const view = useRoom(sync, props.room, props.session);
   const handle = useRef<TransportHandle>(null);
   const [planned, setPlanned] = useState<Planned | null>(null);
   // The player loads paused behind the lobby; the room's commands decide when it plays.
@@ -791,10 +790,12 @@ export function TogetherSession(props: {
   const [invited, setInvited] = useState<
     readonly { readonly id: number; readonly title: string }[]
   >([]);
-  const members = [
-    ...props.room.users,
-    ...invited.filter((friend) => !props.room.users.some((user) => user.id === friend.id)),
-  ];
+  const { users } = props.room;
+  const members = useMemo(
+    () => [...users, ...invited.filter((friend) => !users.some((user) => user.id === friend.id))],
+    [users, invited],
+  );
+  const view = useRoom(sync, props.room, props.session, members);
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, setNotice);
