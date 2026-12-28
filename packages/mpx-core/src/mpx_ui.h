@@ -310,6 +310,8 @@ void mpx_page_grid_focus(MpxApp *app, uint32_t index);
 void mpx_page_player_scrub(MpxApp *app, uint32_t at, uint32_t of);
 void mpx_page_pin_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_pin_render(MpxUi *ui);
+void mpx_page_reach_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_reach_render(MpxUi *ui);
 
 /* The program under the guide's cursor. */
 const MpxProgram *mpx_guide_focused(const MpxApp *app);

@@ -809,6 +809,27 @@ static void message_long(MpxApp *app) {
                    "Try a lower quality, or play it on another device.");
 }
 
+static void reach(MpxApp *app) {
+  app->screen = MPX_SCREEN_REACH;
+  app->ambient[0] = app->ambient_next[0] = '\0';
+  mpx_copy_text(app->server_name, sizeof(app->server_name), "Living Room Plex");
+  mpx_copy_text(app->profile_name, sizeof(app->profile_name), "Robin");
+  app->reach = (MpxReach){.trying = true, .since_ms = app->now_ms};
+}
+
+static void reach_card(MpxApp *app, MpxReachWhy why) {
+  reach(app);
+  app->reach =
+      (MpxReach){.why = why, .since_ms = app->now_ms, .next_ms = app->now_ms + 12000u};
+}
+static void reach_server(MpxApp *app) { reach_card(app, MPX_REACH_SERVER); }
+static void reach_network(MpxApp *app) { reach_card(app, MPX_REACH_NETWORK); }
+static void reach_error(MpxApp *app) {
+  reach_card(app, MPX_REACH_ERROR);
+  app->reach.trying = true;
+  app->prompt_col = 1u;
+}
+
 static void pin_no_code(MpxApp *app) {
   app->screen = MPX_SCREEN_PIN_AUTH;
   app->ambient[0] = app->ambient_next[0] = app->pin_code[0] = '\0';
@@ -1258,6 +1279,10 @@ static void pin(MpxApp *app) {
 
 const Scene scenes[] = {
     {"pin", pin},
+    {"reach", reach},
+    {"reach-server", reach_server},
+    {"reach-network", reach_network},
+    {"reach-error", reach_error},
     {"home", home},
     {"home-down", home_down},
     {"home-pointer", home_pointer},

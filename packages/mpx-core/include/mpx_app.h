@@ -77,8 +77,24 @@ typedef enum MpxScreen {
   MPX_SCREEN_GUIDE = 9,
   MPX_SCREEN_LIBRARIES = 10,
   MPX_SCREEN_ALBUM = 11, /* An album or a playlist of songs. */
-  MPX_SCREEN_MUSIC = 12  /* The song that plays, large. */
+  MPX_SCREEN_MUSIC = 12, /* The song that plays, large. */
+  MPX_SCREEN_REACH = 13  /* Signed in, and the server has not answered yet. */
 } MpxScreen;
+
+/* Why Home is not there yet. The sign-in is kept through all of them. */
+typedef enum MpxReachWhy {
+  MPX_REACH_FIRST = 0, /* The first try is still running. */
+  MPX_REACH_NETWORK,   /* Neither the server nor plex.tv answers. */
+  MPX_REACH_SERVER,    /* The server does not answer. */
+  MPX_REACH_ERROR      /* It answers, with an error. */
+} MpxReachWhy;
+
+typedef struct MpxReach {
+  MpxReachWhy why;
+  bool trying;
+  bool again; /* Asked for. The runner tries and clears this. */
+  uint64_t since_ms, next_ms; /* When it began, and the next try. */
+} MpxReach;
 
 /* Which symbols the platform prints on its buttons. */
 typedef enum MpxPad {
@@ -473,7 +489,7 @@ typedef enum MpxTouchKind {
   MPX_TOUCH_LETTER, /* Where a letter starts in the grid. */
   MPX_TOUCH_GUIDE,  /* A channel, and a time on it. */
   MPX_TOUCH_HUD,    /* A row of the player's controls. */
-  MPX_TOUCH_PROMPT, /* A button of the card over a video. */
+  MPX_TOUCH_PROMPT, /* A button of a card. */
   MPX_TOUCH_SEEK,   /* The player's track: how far along is the time. */
   MPX_TOUCH_SONG    /* The bar that says what plays. */
 } MpxTouchKind;
@@ -551,6 +567,7 @@ typedef struct MpxApp {
   char pin_code[MPX_APP_PIN_CODE_MAX];
   bool new_code; /* Asked for. The runner gets it and clears this. */
   bool authenticated;
+  MpxReach reach;
   char profile_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
 
   /* True only after mpx_app_seed_demo: no server could be reached. */
@@ -671,7 +688,7 @@ typedef struct MpxApp {
   uint64_t live_oldest_ms, live_edge_ms, live_behind_ms;
   MpxPlayerFailure player_failed;
   uint64_t failed_ms; /* When, in a lobby, which tries again a while later. */
-  uint8_t prompt_col; /* The focused button of a card over the video. */
+  uint8_t prompt_col; /* The focused button of a card. */
   bool stay; /* Up Next was called off for this title. */
   MpxHud hud;
   uint64_t hud_until_ms;

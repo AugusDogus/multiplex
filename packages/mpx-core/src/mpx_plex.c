@@ -472,6 +472,26 @@ MpxStatus mpx_plex_check_identity(MpxPlexClient *c) {
   return MPX_OK;
 }
 
+MpxStatus mpx_plex_confirm_server(MpxPlexClient *c) {
+  if (!c || !c->machine_id[0])
+    return MPX_ERR_INVALID_ARG;
+  MpxPlexClient probe;
+  MpxStatus st = mpx_plex_init(&probe, c->net, c->storage, c->server_base_url,
+                               c->client_id, c->io_buf, c->io_cap);
+  if (st != MPX_OK)
+    return st;
+  st = mpx_plex_check_identity(&probe);
+  c->last_status = probe.last_status;
+  /* It was not told who asks, so a 401 is about something else: a router that
+   * has taken over the address, say. */
+  if (st == MPX_ERR_UNAUTHORIZED ||
+      (st == MPX_OK && strcmp(c->machine_id, probe.machine_id)))
+    return MPX_ERR_NOT_FOUND;
+  if (st == MPX_OK)
+    memcpy(c->server_version, probe.server_version, sizeof(c->server_version));
+  return st;
+}
+
 MpxStatus mpx_px_try_server(MpxPlexClient *c, MpxStrSlice resource) {
   char id[128], token[256] = {0};
   MpxStrSlice connections;

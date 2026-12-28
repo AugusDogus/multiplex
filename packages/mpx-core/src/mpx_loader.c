@@ -838,8 +838,10 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   if (app->request.kind == MPX_REQUEST_SWITCH_SERVER) {
     MpxStatus st = rediscover(ld, c, app, person.key, event);
     if (st != MPX_OK && st != MPX_ERR_UNAUTHORIZED)
-      mpx_app_say(app, "That server is not reachable from here. You are still "
-                       "on the one you were using.");
+      mpx_app_say(app, app->screen == MPX_SCREEN_REACH
+                           ? "That server is not reachable from here either."
+                           : "That server is not reachable from here. You are "
+                             "still on the one you were using.");
     return st;
   }
   char token[sizeof(c->token)], account[sizeof(c->account_token)];

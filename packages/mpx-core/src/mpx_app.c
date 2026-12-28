@@ -702,6 +702,8 @@ static Page page_of(MpxScreen screen) {
     return (Page){mpx_page_music_tick, mpx_page_music_render};
   case MPX_SCREEN_PIN_AUTH:
     return (Page){mpx_page_pin_tick, mpx_page_pin_render};
+  case MPX_SCREEN_REACH:
+    return (Page){mpx_page_reach_tick, mpx_page_reach_render};
   case MPX_SCREEN_HOME:
   default:
     return (Page){mpx_page_home_tick, mpx_page_home_render};
@@ -791,7 +793,8 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   if ((pressed & MPX_BTN_DOWN) != 0u && !app->repeating &&
       mpx_music_barred(app) && place == place_of(app))
     app->on_song = true;
-  if (app->screen != MPX_SCREEN_PLAYER && app->screen != MPX_SCREEN_PIN_AUTH)
+  if (app->screen != MPX_SCREEN_PLAYER && app->screen != MPX_SCREEN_PIN_AUTH &&
+      app->screen != MPX_SCREEN_REACH)
     follow_focus(app);
   return MPX_OK;
 }

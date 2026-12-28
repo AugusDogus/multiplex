@@ -22,8 +22,11 @@
 #include <gccore.h>
 #include <malloc.h>
 #include <ogc/lwp_watchdog.h>
+#include <unistd.h>
 #endif
 
+#include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -87,17 +90,57 @@ static MpxStatus poll_input(void *ctx, MpxInputState *out) {
   return st;
 }
 
-static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
-  MpxStatus st = mpx_gx_hal_init_network(&g_gx, true, 20);
-  printf("MPX_NET status=%d ip=%s gateway=%s\n", st, g_gx.local_ip,
-         g_gx.gateway_ip);
-  if (g_gx.network_ready) {
-    st = mpx_gx_tls_init(&g_gx);
+/* The link and DHCP may take longer than anyone waits at a black screen, so
+ * they go on beside the interface until there is an address. */
+static atomic_bool g_net_up;
+
+#if defined(__GAMECUBE__) || defined(__WII__)
+static lwp_t g_net_thread;
+static uint8_t g_net_stack[16 * 1024] __attribute__((aligned(32)));
+
+static void *bring_up_network(void *arg) {
+  (void)arg;
+  /* libogc takes only one call that waits for DHCP on a GameCube, so that one
+   * waits for as long as it takes. A failure is a missing cable, or a Wii that
+   * has not joined its wireless network yet. */
+  while (mpx_gx_hal_init_network(&g_gx, true, INT_MAX) != MPX_OK)
+    sleep(5);
+  atomic_store(&g_net_up, true);
+  return NULL;
+}
+#endif
+
+/* TLS wants the gateway, which answers names on a GameCube. */
+static bool network_up(void *ctx) {
+  (void)ctx;
+  static bool ready;
+  if (!ready && atomic_load(&g_net_up)) {
+    ready = true;
+    printf("MPX_NET status=0 ip=%s gateway=%s\n", g_gx.local_ip,
+           g_gx.gateway_ip);
+    const MpxStatus st = mpx_gx_tls_init(&g_gx);
     printf("MPX_TLS init=%d\n", st);
   }
+  return ready;
+}
+
+static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
+#if defined(__GAMECUBE__) || defined(__WII__)
+  enum { LIMIT_FRAMES = 600 }; /* Ten seconds, or twelve on PAL. */
+  if (LWP_CreateThread(&g_net_thread, bring_up_network, NULL, g_net_stack,
+                       sizeof(g_net_stack), 64) < 0)
+    return MPX_ERR_CAPACITY;
+  for (int i = 0; i < LIMIT_FRAMES && !atomic_load(&g_net_up); ++i)
+    VIDEO_WaitVSync();
+#else
+  atomic_store(&g_net_up, mpx_gx_hal_init_network(&g_gx, true, 1) == MPX_OK);
+#endif
+  if (!network_up(NULL))
+    printf("MPX_NET status=%d\n", (int)MPX_ERR_TIMEOUT);
   s->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
                                .reset_decoder = reset_decoder,
-                               .now_us = gx_now_us};
+                               .now_us = gx_now_us,
+                               .network_up = network_up};
   s->hooks.quality_count = mpx_dc_media_qualities(s->hooks.qualities);
   return mpx_console_app_start(s, &g_hal, &g_gx.media_ctx, &g_gx.net_ctx, cfg,
                                NULL);

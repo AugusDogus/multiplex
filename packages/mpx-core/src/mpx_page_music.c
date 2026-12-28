@@ -566,7 +566,7 @@ bool mpx_music_has_button(const MpxApp *app) {
 bool mpx_music_barred(const MpxApp *app) {
   return app->music_on && app->screen != MPX_SCREEN_PLAYER &&
          app->screen != MPX_SCREEN_MUSIC && app->screen != MPX_SCREEN_ROOM &&
-         app->screen != MPX_SCREEN_PIN_AUTH;
+         app->screen != MPX_SCREEN_PIN_AUTH && app->screen != MPX_SCREEN_REACH;
 }
 
 void mpx_ui_song(MpxUi *ui) {

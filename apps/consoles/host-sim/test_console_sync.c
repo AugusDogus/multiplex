@@ -1446,22 +1446,36 @@ static void test_recovery(void) {
   settle();
   printf("PASS: a restart keeps the sign-in\n");
 
-  /* A server that is off or has moved is found again through plex.tv. */
-  const char gone[] = "https://127.0.0.1:1";
+  /* A server that has moved is found again through plex.tv, with the saved
+   * sign-in. */
+  char gone[256];
+  snprintf(gone, sizeof(gone), "https://127.0.0.1:1\n%s\nAttic\nRobin",
+           g_a.s->plex.machine_id);
   CHECK(g_a.hal.storage.write_blob(g_a.hal.storage.ctx, MPX_KV_LAST_SERVER_KEY,
                                    (const uint8_t *)gone,
-                                   sizeof(gone) - 1u) == MPX_OK,
+                                   strlen(gone)) == MPX_OK,
         "remember a server that is gone");
   restart(&g_a);
-  CHECK(g_a.s->link == MPX_CONSOLE_LINK_PIN && !g_a.s->app.is_demo_mode,
-        "A asks for a PIN when its server is gone (link=%d)",
-        (int)g_a.s->link);
-  approve_pin(&g_a);
-  CHECK(pump_until_ms(15000u, a_online) &&
+  CHECK(g_a.s->link == MPX_CONSOLE_LINK_ONLINE &&
             !strcmp(g_a.s->plex.server_base_url, server),
-        "A found its server again");
+        "A found its server again (link=%d server=%s)", (int)g_a.s->link,
+        g_a.s->plex.server_base_url);
   settle();
-  printf("PASS: a remembered server that is gone falls back to a PIN\n");
+  printf("PASS: a remembered server that has moved is found without a PIN\n");
+
+  /* Earlier versions stored the address alone. */
+  CHECK(g_a.hal.storage.write_blob(g_a.hal.storage.ctx, MPX_KV_LAST_SERVER_KEY,
+                                   (const uint8_t *)server,
+                                   strlen(server)) == MPX_OK,
+        "remember only an address");
+  restart(&g_a);
+  CHECK(g_a.s->link == MPX_CONSOLE_LINK_ONLINE && g_a.s->uses_discovery,
+        "A is signed in with an address from before (link=%d)",
+        (int)g_a.s->link);
+  settle();
+  CHECK(g_a.s->saved.machine[0] != '\0',
+        "and stores the server's name with it");
+  printf("PASS: an address stored by an earlier version still signs in\n");
 }
 
 /* ---- Libraries and history -------------------------------------------------- */

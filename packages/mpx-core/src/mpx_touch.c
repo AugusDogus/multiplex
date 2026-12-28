@@ -300,6 +300,7 @@ static uint32_t edge_at(MpxApp *app) {
   const bool sheet = app->panel_depth > 0u || app->menu_open;
   const bool typing = app->screen == MPX_SCREEN_SEARCH && app->row == 0u;
   if (!sheet && (typing || app->screen == MPX_SCREEN_PIN_AUTH ||
+                 app->screen == MPX_SCREEN_REACH ||
                  app->screen == MPX_SCREEN_ROOM ||
                  (app->screen == MPX_SCREEN_PLAYER &&
                   app->hud < MPX_HUD_EPISODES)))
