@@ -368,7 +368,8 @@ journey_music() {
   mark
   wait_log 40 'MPX_MEDIA open=0' 'the next song'
   mark
-  wait_log 10 'MPX_PLAY .*heard=[1-9]' 'the next song to be heard'
+  # To the end of the line, which may still be being written.
+  wait_log 10 'MPX_PLAY .*heard=[1-9].* cut=[0-9]* ' 'the next song to be heard'
   cut=$(($(sound_cut) - before))
   echo "$cut ms of the song were cut off"
   [ "$cut" = 0 ] || fail "the end of the song was cut off by $cut ms"
