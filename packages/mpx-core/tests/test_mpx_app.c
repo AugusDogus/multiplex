@@ -2801,7 +2801,7 @@ typedef struct Server {
   const char *tune;    /* Body of a tune's answer. */
   bool unauthorized, down, together_down, resources_down;
   bool grid_down, dvrs_down;
-  bool clips; /* Title 3 and the third page are clips nothing here can show. */
+  bool unknown; /* Title 3 and the third page are nothing that can be shown here. */
   char last[768];
   char log[64][160]; /* METHOD path */
   size_t logged;
@@ -2823,8 +2823,8 @@ static void put_row(char *body, size_t cap, size_t *len, const char *type,
   *len += n > 0 ? (size_t)n : 0u;
 }
 
-static bool is_clip(const Server *server, unsigned index) {
-  return server->clips && (index == 2u || index / MPX_APP_GRID_PAGE == 2u);
+static bool is_unknown(const Server *server, unsigned index) {
+  return server->unknown && (index == 2u || index / MPX_APP_GRID_PAGE == 2u);
 }
 
 /* A server with a 900-title library, one friend's room and a tuner. */
@@ -2887,7 +2887,7 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     size_t len = (size_t)snprintf(
         text, cap, "{\"MediaContainer\":{\"totalSize\":900,\"Metadata\":[");
     for (unsigned i = from; i < from + count && i < 900u; ++i)
-      put_row(text, cap, &len, is_clip(server, i) ? "clip" : "movie", i + 1u,
+      put_row(text, cap, &len, is_unknown(server, i) ? "station" : "movie", i + 1u,
               "Movie");
     len += (size_t)snprintf(text + len, cap - len, "]}}");
     resp->body_len = len;
@@ -3198,8 +3198,8 @@ static void test_auto_play(void) {
   }
 }
 
-static void test_loader_clips(void) {
-  Server server = {.clips = true};
+static void test_loader_unknown(void) {
+  Server server = {.unknown = true};
   connect_loader(&server, MPX_TIER_2);
   settle(&server);
   press(MPX_BTN_LEFT);
@@ -3218,7 +3218,7 @@ static void test_loader_clips(void) {
       snprintf(name, sizeof(name), "Movie %" PRIu32, item->slot);
       EXPECT(!strcmp(item->title, name) &&
                  (item->type == MPX_ITEM_UNKNOWN) ==
-                     is_clip(&server, item->slot - 1u),
+                     is_unknown(&server, item->slot - 1u),
              "place %" PRIu32 " holds %s", item->slot, item->title);
       if (item->slot <= 60u)
         seen[item->slot - 1u] = true;
@@ -3242,7 +3242,7 @@ static void test_loader_clips(void) {
   press(MPX_BTN_RIGHT);
   settle(&server);
   render("a title that cannot be shown");
-  EXPECT(grid->list.focus == 2u, "on the clip, not %" PRIu32, grid->list.focus);
+  EXPECT(grid->list.focus == 2u, "on that one, not %" PRIu32, grid->list.focus);
   const uint32_t buttons[] = {MPX_BTN_ACCEPT, MPX_BTN_PLAY_PAUSE, MPX_BTN_MENU};
   for (size_t i = 0u; i < 3u; ++i) {
     press(buttons[i]);
@@ -3699,7 +3699,7 @@ static void test_speeds(void) {
   }
 }
 
-/* Photos, with an album among them. */
+/* Photos, with an album and a video among them. */
 static void test_photos(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
     start_live(tiers[t]);
@@ -3713,22 +3713,27 @@ static void test_photos(void) {
     EXPECT(rows[mpx_nav_menu_here(&app)].kind == MPX_MENU_LIBRARY &&
                rows[mpx_nav_menu_here(&app)].library == 0u,
            "which the menu marks");
-    grid->total = 5u;
+    grid->total = 6u;
     grid->load = MPX_LOAD_READY;
-    for (uint32_t i = 0u; i < 5u; ++i) {
+    for (uint32_t i = 0u; i < 6u; ++i) {
       char key[8], name[80];
       snprintf(key, sizeof(key), "p%u", (unsigned)i);
       snprintf(name, sizeof(name),
                i == 1u ? "The last evening of the summer at the lake" : "Photo %u",
                (unsigned)i);
       MpxCatalogItem photo =
-          title(i == 2u ? MPX_ITEM_PHOTO_ALBUM : MPX_ITEM_PHOTO, key, name);
-      photo.kind = MPX_MEDIA_PHOTO;
+          title(i == 2u   ? MPX_ITEM_PHOTO_ALBUM
+                : i == 3u ? MPX_ITEM_MOVIE
+                          : MPX_ITEM_PHOTO,
+                key, name);
+      photo.kind = i == 3u ? MPX_MEDIA_MOVIE : MPX_MEDIA_PHOTO;
       snprintf(photo.thumb, sizeof(photo.thumb), "/thumb/%u", (unsigned)i);
       snprintf(photo.poster, sizeof(photo.poster), "/library/parts/%u", (unsigned)i);
       mpx_list_put(grid, app.grid.items, i, &photo);
     }
     render("photos");
+    EXPECT(says(MPX_ICON_GRID) && says(MPX_ICON_PLAY),
+           "an album and a video are marked");
     press(MPX_BTN_MENU);
     press(MPX_BTN_PLAY_PAUSE);
     EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_LIST,
@@ -3777,17 +3782,23 @@ static void test_photos(void) {
     EXPECT(says("2 of 4"), "and comes back");
     press(MPX_BTN_RIGHT);
     render("past an album");
-    EXPECT(grid->focus == 3u && says("3 of 4"), "Right passes the album");
+    EXPECT(grid->focus == 4u && says("3 of 4"), "Right passes album and video");
     app.photo.load = MPX_LOAD_FAILED;
     render("one that failed");
     EXPECT(says("This photo could not be shown"), "a failure says so");
     press(MPX_BTN_R1);
     press(MPX_BTN_RIGHT);
-    EXPECT(grid->focus == 4u, "the last one stays");
+    EXPECT(grid->focus == 5u, "the last one stays");
     press(MPX_BTN_BACK);
-    EXPECT(app.screen == MPX_SCREEN_LIST && grid->focus == 4u &&
+    EXPECT(app.screen == MPX_SCREEN_LIST && grid->focus == 5u &&
                grid->load == MPX_LOAD_READY,
            "Back leads to the one last seen, without loading again");
+    grid->focus = 3u;
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_DETAIL && !strcmp(app.item.rating_key, "p3"),
+           "a video has a page to play it from");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_LIST && grid->focus == 3u, "and Back returns");
     grid->focus = 2u;
     press(MPX_BTN_ACCEPT);
     EXPECT(app.screen == MPX_SCREEN_LIST && app.stack_depth == 1u &&
@@ -4606,7 +4617,7 @@ int main(void) {
   test_loader_pages();
   test_loader_people();
   test_auto_play();
-  test_loader_clips();
+  test_loader_unknown();
   test_loader_search();
   test_loader_switch();
   test_album();

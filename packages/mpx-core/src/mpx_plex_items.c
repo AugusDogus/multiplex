@@ -55,6 +55,7 @@ static MpxItemType type_of(const char *name) {
     const char *name;
     MpxItemType type;
   } types[] = {{"movie", MPX_ITEM_MOVIE},
+               {"clip", MPX_ITEM_MOVIE}, /* A home video plays like one. */
                {"show", MPX_ITEM_SHOW},
                {"season", MPX_ITEM_SEASON},
                {"episode", MPX_ITEM_EPISODE},
@@ -196,8 +197,9 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   if (!item.poster[0])
     (void)path_text(xml, obj, "parentThumb", item.poster);
   if (!path_text(xml, obj, "art", item.art) &&
-      !path_text(xml, obj, "grandparentArt", item.art))
-    (void)path_text(xml, obj, "parentArt", item.art);
+      !path_text(xml, obj, "grandparentArt", item.art) &&
+      !path_text(xml, obj, "parentArt", item.art) && !strcmp(type, "clip"))
+    memcpy(item.art, item.thumb, sizeof(item.art));
   MpxStrSlice images, image;
   bool first = true;
   if (!xml && mpx_json_find_value(obj, "Image", &images) == MPX_OK)

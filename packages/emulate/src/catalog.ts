@@ -135,7 +135,7 @@ function playable(
             key,
             container,
             duration,
-            ...(type === "movie" || type === "episode" ? { Stream: videoStreams() } : {}),
+            ...(["movie", "episode", "clip"].includes(type) ? { Stream: videoStreams() } : {}),
           },
         ],
       },
@@ -222,6 +222,16 @@ const items = [
   item("501", "photoalbum", "Test Images"),
   playable("502", "photo", "Test Pattern", thumb, "png", 0, "501"),
   playable("503", "photo", "Aperture", "/fixtures/photo.svg", "svg", 0, "501"),
+  // A home video lies among the photos.
+  playable(
+    "504",
+    "clip",
+    "Harbor Walk",
+    transcode + "?path=/library/metadata/504",
+    "m3u8",
+    120000,
+    "501",
+  ),
 ] as const;
 
 export type EmulateFixture = "default" | "stress";

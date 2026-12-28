@@ -529,6 +529,8 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
                    (int16_t)(y & ~1), grid.size.w, grid.size.h};
       const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
       mpx_ui_tile(ui, r, list->shape, item, here, true);
+      if (list->shape == MPX_SHAPE_PHOTO && item != NULL)
+        mpx_ui_kind_badge(ui, r, item);
       mpx_ui_touch(ui, (MpxTouchTarget){
                            .rect = r,
                            .kind = MPX_TOUCH_TILE,

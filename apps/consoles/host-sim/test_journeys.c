@@ -1418,21 +1418,22 @@ static void journey_photos(void) {
     ++library;
   mpx_nav_open_library(app(), library);
   eventually(on_photos, "its albums");
-  CHECK(app()->grid.list.total == 3u, "an album lies between two photos");
+  CHECK(app()->grid.list.total == 4u,
+        "a video and an album lie between two photos");
   press(MPX_BTN_ACCEPT);
   eventually(photo_ready, "the first of them");
-  CHECK(says("1 of 2"), "which are counted without the album");
+  CHECK(says("1 of 2"), "which are counted without them");
   press(MPX_BTN_RIGHT);
-  eventually(photo_ready, "past the album to the other");
-  CHECK(app()->grid.list.focus == 2u && says("2 of 2"), "the last one");
+  eventually(photo_ready, "past both to the other");
+  CHECK(app()->grid.list.focus == 3u && says("2 of 2"), "the last one");
   press(MPX_BTN_BACK);
   press(MPX_BTN_LEFT);
-  CHECK(app()->grid.items[1].type == MPX_ITEM_PHOTO_ALBUM && says("Test Images"),
+  CHECK(app()->grid.items[2].type == MPX_ITEM_PHOTO_ALBUM && says("Test Images"),
         "the album between them");
   press(MPX_BTN_ACCEPT);
   eventually(on_photos, "what is in it");
   const uint32_t photos = app()->grid.list.total;
-  CHECK(photos == 2u, "%u photos", (unsigned)photos);
+  CHECK(photos == 3u, "%u in it", (unsigned)photos);
   press(MPX_BTN_ACCEPT);
   eventually(photo_ready, "a photo fills the screen");
   CHECK(says("1 of 2"), "with its number");
@@ -1452,6 +1453,23 @@ static void journey_photos(void) {
   run_ms(500);
   CHECK(on_photos() && app()->grid.list.focus == 1u && app()->photo.tiles == 0u,
         "Back leads to the one that was last shown");
+  press(MPX_BTN_RIGHT);
+  CHECK(says("Harbor Walk"), "a home video beside them");
+  prompt(MPX_BTN_ACCEPT, on_detail, "has a page of its own");
+  CHECK(app()->item.art[0] != '\0', "with its own picture behind it");
+  prompt(MPX_BTN_ACCEPT, in_player, "and plays");
+  g_mark_ms = 3000u;
+  eventually(played_on, "for a while");
+  if (app()->hud != MPX_HUD_HIDDEN)
+    press(MPX_BTN_BACK);
+  if (in_player())
+    prompt(MPX_BTN_BACK, on_detail, "Back leaves the player");
+  /* From the server: the page asks again, as for any title. */
+  run_ms(2500);
+  CHECK(app()->item.view_offset_ms >= 3000u && says("Resume"),
+        "which kept its place: %u", (unsigned)app()->item.view_offset_ms);
+  press(MPX_BTN_BACK);
+  eventually(on_photos, "Back to the album");
   no_freeze("among photos");
 }
 

@@ -23,8 +23,8 @@ void mpx_photo_open(MpxApp *app) {
   show(app, app->grid.list.focus);
 }
 
-/* The next photo that way. Albums can lie between them, and one that has not
- * loaded yet is taken for a photo. */
+/* The next photo that way. Albums and videos can lie between them, and one that
+ * has not loaded yet is taken for a photo. */
 static bool step(MpxApp *app, int way) {
   const uint32_t total = app->grid.list.total;
   for (uint32_t i = app->grid.list.focus; way > 0 ? i + 1u < total : i > 0u;) {
@@ -54,13 +54,13 @@ void mpx_page_photo_tick(MpxApp *app, uint32_t pressed) {
     app->photo.caption_ms =
         app->now_ms < app->photo.caption_ms ? 0u : app->now_ms + CAPTION_MS;
   } else if (here != NULL && here->type != MPX_ITEM_PHOTO) {
-    /* It loaded, and is an album. */
+    /* It loaded, and is no photo. */
     if (!step(app, app->photo.way) && !step(app, -app->photo.way))
       (void)mpx_nav_back(app);
   }
 }
 
-/* Which one it is, without counting albums. 0 while that is not known. */
+/* Which one it is, among the photos only. 0 while that is not known. */
 static uint32_t number_of(const MpxApp *app, uint32_t *of) {
   uint32_t at = 0u;
   *of = 0u;

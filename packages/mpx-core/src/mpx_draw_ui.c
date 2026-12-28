@@ -1037,6 +1037,25 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
                 ui->font.caption, align);
 }
 
+/* The dark corner that a tile's number or kind is on. */
+static MpxRect badge(MpxUi *ui, MpxRect r, int16_t w, int16_t h) {
+  const int16_t inset = ui->sd ? 6 : 12;
+  const MpxRect at = {(int16_t)(r.x + inset), even(r.y + inset), w, h};
+  mpx_ui_fill(ui, at, mpx_ui_surface(ui, MPX_COLOR_CANVAS_RGBA8, 0xD0u),
+              (int16_t)(h / 4));
+  return at;
+}
+
+void mpx_ui_kind_badge(MpxUi *ui, MpxRect r, const MpxCatalogItem *item) {
+  const char *icon = item->type == MPX_ITEM_PHOTO_ALBUM ? MPX_ICON_GRID
+                     : item->type == MPX_ITEM_MOVIE     ? MPX_ICON_PLAY
+                                                        : NULL;
+  if (icon == NULL)
+    return;
+  const int16_t h = even(ui->font.body + (ui->sd ? 8 : 14));
+  mpx_ui_icon(ui, badge(ui, r, h, h), icon, MPX_COLOR_TEXT_PRIMARY_RGBA8);
+}
+
 /* "E4" in the corner, for rows whose names are in the title block, and "S1" on
  * SD, which has no line for a season's name. */
 static void number_badge(MpxUi *ui, MpxRect r, char kind, uint32_t number) {
@@ -1045,12 +1064,8 @@ static void number_badge(MpxUi *ui, MpxRect r, char kind, uint32_t number) {
   const int16_t h = even(ui->font.caption + (ui->sd ? 6 : 10));
   const int16_t w =
       (int16_t)(mpx_ui_width(ui, text, ui->font.caption) + h * 2 / 3);
-  const int16_t inset = ui->sd ? 6 : 12;
-  MpxRect badge = {(int16_t)(r.x + inset), even(r.y + inset), w, h};
-  mpx_ui_fill(ui, badge, mpx_ui_surface(ui, MPX_COLOR_CANVAS_RGBA8, 0xD0u),
-              (int16_t)(h / 4));
-  mpx_ui_text(ui, badge, text, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption,
-              MPX_ALIGN_CENTER);
+  mpx_ui_text(ui, badge(ui, r, w, h), text, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+              ui->font.caption, MPX_ALIGN_CENTER);
 }
 
 void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
