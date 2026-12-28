@@ -106,6 +106,10 @@ enum {
   /* While something plays, most answers arrive before a frame is missed, and
    * drawing one would only keep the next segment waiting. */
   MPX_CONSOLE_IDLE_PLAYING_MS = 100,
+  /* While a film is on screen. A picture lasts 42 ms, and drawing may take half
+   * of that to decode it. With a longer rest every draw would find several to
+   * decode, take longer still, and show only the last of them. */
+  MPX_CONSOLE_IDLE_FILM_MS = 16,
   MPX_CONSOLE_TIMELINE_MS = 10000,
   /* A server that starts by converting 4K takes a while to its first segment.
    * Back calls it off sooner. */
@@ -325,14 +329,23 @@ static inline MpxStatus mpx_console_attach_tls(MpxConsoleAppState *s,
 
 static inline MpxStatus mpx_console_idle(void *ctx);
 
+/* Consoles with a decoder run it when they draw the player. */
+static inline bool mpx_console_shows_film(const MpxConsoleAppState *s) {
+  return s->hooks.decoder_status != NULL && s->playing_key[0] != '\0' &&
+         s->app.screen == MPX_SCREEN_PLAYER;
+}
+
 static inline void mpx_console_wait(MpxConsoleAppState *s, MpxConsoleWait wait) {
   s->wait = wait;
   s->wait_plays = false;
   s->wait_page = mpx_app_page_key(&s->app);
   s->wait_since_ms = s->app.now_ms;
+  const uint64_t rest_ms = mpx_console_shows_film(s)
+                               ? MPX_CONSOLE_IDLE_FRAME_MS
+                               : MPX_CONSOLE_IDLE_PLAYING_MS;
   if (s->player != NULL && s->player->state == MPX_PLAYER_PLAYING &&
-      s->idle_draw_ms < s->app.now_ms + MPX_CONSOLE_IDLE_PLAYING_MS) {
-    s->idle_draw_ms = s->app.now_ms + MPX_CONSOLE_IDLE_PLAYING_MS;
+      s->idle_draw_ms < s->app.now_ms + rest_ms) {
+    s->idle_draw_ms = s->app.now_ms + rest_ms;
   }
   mpx_sock_set_idle(wait != MPX_CONSOLE_WAIT_NONE ? mpx_console_idle : NULL,
                     wait != MPX_CONSOLE_WAIT_NONE ? s : NULL);
@@ -1326,7 +1339,9 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
     return MPX_OK;
   }
   /* Often enough that no tap falls between two looks. */
-  s->idle_poll_ms = now_ms + MPX_CONSOLE_IDLE_FRAME_MS;
+  const bool film = s->wait_plays && mpx_console_shows_film(s);
+  s->idle_poll_ms =
+      now_ms + (film ? MPX_CONSOLE_IDLE_FILM_MS : MPX_CONSOLE_IDLE_FRAME_MS);
   MpxInputState input = {0};
   if (s->hal->input.poll == NULL ||
       s->hal->input.poll(s->hal->input.ctx, &input) != MPX_OK) {
@@ -1349,13 +1364,18 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
   }
   mpx_console_idle_play(s, now_us, now_ms);
   /* Some consoles draw with the CPU. The answer comes first there: unless a
-   * button was pressed, drawing takes a third of the wait at most. */
+   * button was pressed or a film plays on, drawing takes a third of the wait
+   * at most. */
   if (now_ms >= s->idle_draw_ms || input.buttons_pressed != 0u ||
       input.touching || s->app.pointer.shown) {
     mpx_console_draw(s);
     const uint64_t done_ms =
         (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000);
-    s->idle_draw_ms = done_ms + 2u * (done_ms - now_ms);
+    uint64_t rest_ms = 2u * (done_ms - now_ms);
+    if (film && rest_ms > MPX_CONSOLE_IDLE_FILM_MS) {
+      rest_ms = MPX_CONSOLE_IDLE_FILM_MS;
+    }
+    s->idle_draw_ms = done_ms + rest_ms;
   }
   const bool left =
       (s->wait == MPX_CONSOLE_WAIT_PAGE &&
