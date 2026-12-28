@@ -29,7 +29,9 @@ enum {
 
 typedef bool (*Goal)(void);
 
-static char g_server[64], g_control[64], g_syncplay[64];
+static char g_server[64], g_control[64], g_syncplay[64], g_plex[64];
+static bool g_discovers; /* Finds its server through plex.tv. */
+static unsigned g_left; /* Frames that showed the sign-in page or the demo. */
 static MpxPlatformHal g_hal;
 static MpxSockNetContext g_net, g_control_net;
 static MpxNetHal g_control_hal;
@@ -88,6 +90,8 @@ static MpxStatus submit(void *ctx, const MpxDrawList *list) {
   if (g_last_draw_us != 0u && now - g_last_draw_us > g_longest_gap_us)
     g_longest_gap_us = now - g_last_draw_us;
   g_last_draw_us = now;
+  if (app()->screen == MPX_SCREEN_PIN_AUTH || app()->is_demo_mode)
+    ++g_left;
   if (g_goal != NULL && g_goal_us == 0u && g_press == 0u && !g_tapping &&
       g_goal())
     g_goal_us = now;
@@ -316,7 +320,7 @@ static void boot(void) {
   g_last_draw_us = mpx_console_now_us();
   g_longest_gap_us = 0u;
   CHECK(mpx_console_app_start(state(), &g_hal, &g_player, &g_net, &g_cfg,
-                              g_server) == MPX_OK,
+                              g_discovers ? NULL : g_server) == MPX_OK,
         "start");
 }
 
@@ -1474,9 +1478,220 @@ static void journey_revoked(void) {
   eventually(home_ready, "Home is complete");
 }
 
+/* ---- A saved sign-in and a server that does not answer --------------------- */
+
+static bool on_reach(void) { return app()->screen == MPX_SCREEN_REACH; }
+static bool connecting(void) {
+  return on_reach() && says("Connecting to Multiplex Local") &&
+         says("Signed in as");
+}
+static bool card(void) {
+  return on_reach() && says("Cannot reach") && says("still signed in as");
+}
+static bool counting(void) { return card() && says("Trying again in"); }
+static bool network_card(void) { return card() && says("nor plex.tv"); }
+static bool off_card(void) { return card() && says("does not answer"); }
+static bool error_card(void) { return card() && says("with an error"); }
+static bool servers_listed(void) {
+  return app()->panel_depth > 0u && app()->people_count > 1u;
+}
+
+static void sign_in_and_save(void) {
+  g_discovers = true;
+  setenv("MPX_PLEX_AUTH_URL", g_plex, 1);
+  sign_in();
+}
+
+static void power_off(void) {
+  mpx_console_app_finish(state(), &g_hal);
+  mpx_sock_net_detach_tls(&g_net);
+  mpx_console_app_release(state());
+}
+
+/* Off and on again. Something says so from the first frame. */
+static void restart(void) {
+  power_off();
+  g_left = 0u;
+  g_goal = connecting;
+  g_goal_us = 0u;
+  boot();
+  CHECK(g_goal_us != 0u, "a spinner says what it connects to");
+  no_freeze("while it connects");
+  g_goal = NULL;
+}
+
+static void still_signed_in(void) {
+  CHECK(g_left == 0u, "%u frames of the sign-in page or the demo", g_left);
+}
+
+static void journey_reach_off(void) {
+  puts("A saved sign-in, and the server is off");
+  sign_in_and_save();
+  server("{\"away\":true}");
+  restart();
+  eventually(off_card, "a card says that the server does not answer");
+  eventually(counting, "and when it tries again");
+  run_ms(9000);
+  CHECK(off_card() && state()->reach_tries >= 2u, "it keeps trying");
+  server("{\"away\":false}");
+  CHECK(until(at_home) < PATIENCE_MS || until(at_home) < PATIENCE_MS,
+        "Home appears by itself once the server is back");
+  still_signed_in();
+  eventually(home_ready, "Home is complete");
+
+  puts("The same, and the viewer does not wait");
+  server("{\"away\":true}");
+  restart();
+  run_ms(4000);
+  eventually(counting, "the card");
+  server("{\"away\":false}");
+  press(MPX_BTN_ACCEPT);
+  CHECK(until(at_home) < 1500u, "Try Again tries at once");
+  still_signed_in();
+}
+
+static void journey_reach_error(void) {
+  puts("A saved sign-in, and the server answers with a 500");
+  sign_in_and_save();
+  server("{\"failing\":true}");
+  restart();
+  eventually(error_card, "a card says that it answers with an error");
+  server("{\"failing\":false}");
+  eventually(at_home, "Home appears");
+  still_signed_in();
+}
+
+static void journey_reach_slow(void) {
+  puts("A saved sign-in, and a server slower than a request may take");
+  sign_in_and_save();
+  g_net.default_timeout_ms = g_net.timeout_ms = 1000u;
+  server("{\"delayMs\":1500}");
+  restart();
+  eventually(card, "a card");
+  CHECK(until(at_home) < PATIENCE_MS || until(at_home) < PATIENCE_MS,
+        "Home appears: the next try waits longer");
+  no_freeze("meanwhile");
+  still_signed_in();
+}
+
+static bool g_network;
+static bool network_up(void *ctx) {
+  (void)ctx;
+  return g_network;
+}
+
+static void journey_reach_network(void) {
+  puts("A saved sign-in, and no network");
+  sign_in_and_save();
+  server("{\"away\":true,\"offline\":true}");
+  restart();
+  eventually(network_card, "a card says to check the network");
+  server("{\"away\":false,\"offline\":false}");
+  eventually(at_home, "Home appears once there is one");
+  still_signed_in();
+
+  puts("The network comes up after the interface");
+  state()->hooks.network_up = network_up;
+  power_off();
+  g_left = 0u;
+  boot();
+  run_ms(4000);
+  CHECK(connecting(), "a spinner until then");
+  g_network = true;
+  CHECK(until(at_home) < 1500u, "Home appears at once");
+  still_signed_in();
+
+  puts("Nobody is signed in, and it comes up later still");
+  CHECK(g_hal.storage.delete_blob(g_hal.storage.ctx, MPX_KV_LAST_SERVER_KEY) ==
+            MPX_OK,
+        "forget the server");
+  g_network = false;
+  power_off();
+  boot();
+  CHECK(demo(), "there is the demo");
+  g_network = true;
+  CHECK(until(has_code) < PATIENCE_MS || until(has_code) < PATIENCE_MS,
+        "and then a code");
+}
+
+static void journey_reach_moved(void) {
+  puts("A saved sign-in, and the server has another address");
+  sign_in_and_save();
+  char before[sizeof(state()->plex.server_base_url)];
+  memcpy(before, state()->plex.server_base_url, sizeof(before));
+  server("{\"moved\":true}");
+  restart();
+  eventually(home_ready, "Home is complete");
+  still_signed_in();
+  CHECK(strcmp(before, state()->plex.server_base_url) != 0, "at the new address");
+  settle();
+  server("{\"offline\":true}");
+  restart();
+  eventually(at_home, "The next start goes there without plex.tv");
+  still_signed_in();
+}
+
+static void journey_reach_refused(void) {
+  puts("A saved sign-in that the server refuses");
+  sign_in_and_save();
+  server("{\"revoke\":true}");
+  restart();
+  eventually(has_code, "a code");
+  CHECK(says("no longer accepts"), "and it says why");
+  approve();
+  eventually(home_ready, "Home is complete");
+  settle();
+
+  puts("The server is off, and plex.tv refuses the sign-in");
+  server("{\"away\":true,\"revoke\":true}");
+  restart();
+  eventually(has_code, "a code");
+  CHECK(says("no longer accepts"), "and it says why");
+}
+
+static void journey_reach_other(void) {
+  puts("The server is off, and the viewer has another one");
+  sign_in_and_save();
+  char first[sizeof(state()->plex.machine_id)];
+  memcpy(first, state()->plex.machine_id, sizeof(first));
+  server("{\"away\":true}");
+  restart();
+  eventually(card, "the card");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(servers_listed, "the servers of the account");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(home_ready, "Home of the other server");
+  CHECK(strcmp(first, state()->plex.machine_id) != 0, "it is another server");
+  still_signed_in();
+  settle();
+  power_off();
+  boot();
+  eventually(at_home, "The next start goes there");
+  CHECK(strcmp(first, state()->plex.machine_id) != 0, "it is still the other");
+  still_signed_in();
+
+}
+
+static void journey_reach_sign_out(void) {
+  puts("The server is off, and the viewer signs out");
+  sign_in_and_save();
+  server("{\"away\":true}");
+  restart();
+  eventually(card, "the card");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(has_code, "a code");
+  power_off();
+  boot();
+  CHECK(has_code(), "the next start asks for one too");
+}
+
 int main(int argc, char **argv) {
-  if (argc < 5) {
-    fprintf(stderr, "usage: %s <port> <control> <emulator> <journey>\n",
+  if (argc < 6) {
+    fprintf(stderr, "usage: %s <port> <control> <emulator> <plex> <journey>\n",
             argv[0]);
     return 2;
   }
@@ -1484,6 +1699,7 @@ int main(int argc, char **argv) {
   snprintf(g_server, sizeof(g_server), "http://127.0.0.1:%s", argv[1]);
   snprintf(g_control, sizeof(g_control), "http://127.0.0.1:%s/journey", argv[2]);
   snprintf(g_syncplay, sizeof(g_syncplay), "http://127.0.0.1:%s", argv[3]);
+  snprintf(g_plex, sizeof(g_plex), "http://127.0.0.1:%s", argv[4]);
   static const struct {
     const char *name;
     void (*run)(void);
@@ -1505,19 +1721,27 @@ int main(int argc, char **argv) {
                   {"room", journey_room},
                   {"touch", journey_touch},
                   {"away", journey_away},
-                  {"revoked", journey_revoked}};
+                  {"revoked", journey_revoked},
+                  {"reach-off", journey_reach_off},
+                  {"reach-error", journey_reach_error},
+                  {"reach-slow", journey_reach_slow},
+                  {"reach-network", journey_reach_network},
+                  {"reach-moved", journey_reach_moved},
+                  {"reach-refused", journey_reach_refused},
+                  {"reach-other", journey_reach_other},
+                  {"reach-sign-out", journey_reach_sign_out}};
   start();
   for (size_t i = 0u; i < sizeof(journeys) / sizeof(journeys[0]); ++i) {
-    if (strcmp(argv[4], journeys[i].name) != 0)
+    if (strcmp(argv[5], journeys[i].name) != 0)
       continue;
     journeys[i].run();
     server("{\"delayMs\":0,\"away\":false}");
     mpx_console_app_finish(state(), &g_hal);
     mpx_sock_net_shutdown(&g_net);
     mpx_sock_net_shutdown(&g_control_net);
-    printf("PASS %s\n", argv[4]);
+    printf("PASS %s\n", argv[5]);
     return 0;
   }
-  fprintf(stderr, "no journey named %s\n", argv[4]);
+  fprintf(stderr, "no journey named %s\n", argv[5]);
   return 2;
 }

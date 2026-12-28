@@ -122,6 +122,14 @@ enum {
   /* The offline demo looks for the server again this often, this long. */
   MPX_CONSOLE_OFFLINE_RETRY_MS = 10000,
   MPX_CONSOLE_OFFLINE_TIMEOUT_MS = 3000,
+  /* A server that does not answer is tried again after this, then twice as
+   * long each time up to the most. Each try also gives it longer to answer. */
+  MPX_CONSOLE_REACH_MS = 3000,
+  MPX_CONSOLE_REACH_MAX_MS = 60000,
+  MPX_CONSOLE_REACH_TIMEOUT_MS = 10000,
+  MPX_CONSOLE_REACH_TIMEOUT_MAX_MS = 20000,
+  /* How long the network may take to come up before the card says so. */
+  MPX_CONSOLE_NETWORK_MS = 15000,
   /* A segment later than this gets the spinner. */
   MPX_CONSOLE_LATE_MS = 500,
   MPX_CONSOLE_QUEUED_PRESSES = 8,
@@ -131,7 +139,8 @@ enum {
 typedef enum MpxConsoleLink {
   MPX_CONSOLE_LINK_OFFLINE = 0, /* demo catalog, no network calls */
   MPX_CONSOLE_LINK_PIN = 1,     /* waiting for PIN approval */
-  MPX_CONSOLE_LINK_ONLINE = 2   /* live catalog and playback */
+  MPX_CONSOLE_LINK_ONLINE = 2,  /* live catalog and playback */
+  MPX_CONSOLE_LINK_WAITING = 3  /* signed in; the server has yet to answer */
 } MpxConsoleLink;
 
 /* What the interface may do while a request waits. */
@@ -140,6 +149,7 @@ typedef enum MpxConsoleWait {
   MPX_CONSOLE_WAIT_QUEUE,  /* Draws; presses wait for the answer. */
   MPX_CONSOLE_WAIT_FINISH, /* Goes on as usual; the request still finishes. */
   MPX_CONSOLE_WAIT_PAGE,   /* Leaving the page calls the request off. */
+  MPX_CONSOLE_WAIT_REACH,  /* So does choosing something else on the card. */
   MPX_CONSOLE_WAIT_MEDIA   /* So does no longer wanting what is opening. */
 } MpxConsoleWait;
 
@@ -154,11 +164,22 @@ typedef struct MpxConsoleHooks {
   /* Before a title opens and after it closes. */
   void (*reset_decoder)(void *ctx);
   uint64_t (*now_us)(void *ctx);
+  /* Whether the network is up, on a console that brings it up beside the
+   * interface. Nothing is asked of it before. */
+  bool (*network_up)(void *ctx);
   /* What this console can play, best first, if its decoder sets the limit and
    * not its tier: see mpx_dc_media_qualities(). */
   MpxQuality qualities[MPX_APP_QUALITIES];
   size_t quality_count;
 } MpxConsoleHooks;
+
+/* What the next boot needs to find the server again and to say which one it is
+ * waiting for, one a line under MPX_KV_LAST_SERVER_KEY. The token is stored
+ * under the machine's own name. */
+typedef struct MpxConsoleSaved {
+  char url[256], machine[128];
+  char server[MPX_APP_NAME_MAX], profile[MPX_APP_NAME_MAX];
+} MpxConsoleSaved;
 
 typedef struct MpxConsoleAppState {
   MpxApp app;
@@ -190,8 +211,8 @@ typedef struct MpxConsoleAppState {
   uint64_t idle_poll_ms, idle_draw_ms, next_pin_ms, next_offline_ms;
   /* Configured origins; a room may advertise a trusted SyncPlay origin. */
   char auth_url[256], together_url[256], syncplay_url[256];
-  /* The server the next boot tries first. */
-  char last_server[256];
+  MpxConsoleSaved saved;
+  unsigned reach_tries;
   /* What is open: a rating key, or a tuned live session. */
   char playing_key[96];
   bool playing_music;
@@ -379,12 +400,12 @@ static inline MpxStatus mpx_console_request_pin(MpxConsoleAppState *s) {
 }
 
 /* Shows Home, which fills in as the loader runs. Reading the libraries here
- * proves the token, so a refused one goes to the PIN instead of an empty
- * Home. */
-static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
+ * proves the token, so a refused one never gets an empty Home. */
+static inline MpxStatus mpx_console_open_home(MpxConsoleAppState *s,
+                                              MpxConsoleWait wait) {
   mpx_loader_reset(&s->loader, &s->app, s->together_url);
   mpx_app_art_reset(&s->app);
-  mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
+  mpx_console_wait(s, wait);
   MpxStatus st = mpx_plex_load_libraries(&s->plex, &s->app);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
   printf("MPX_PLEX catalog=%d libraries=%u\n", (int)st,
@@ -394,6 +415,11 @@ static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
     return mpx_app_set_screen(&s->app, MPX_SCREEN_HOME);
   }
   s->app.authenticated = false;
+  return st;
+}
+
+static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
+  MpxStatus st = mpx_console_open_home(s, MPX_CONSOLE_WAIT_QUEUE);
   if (st == MPX_ERR_UNAUTHORIZED) {
     /* The client already deleted the rejected server-bound token. */
     printf("MPX_PLEX unauthorized -> PIN recovery\n");
@@ -489,6 +515,10 @@ static inline bool mpx_console_transient(MpxStatus st) {
   return st == MPX_ERR_TIMEOUT || st == MPX_ERR_IO || st == MPX_ERR_PROTOCOL;
 }
 
+static inline bool mpx_console_network_up(const MpxConsoleAppState *s) {
+  return s->hooks.network_up == NULL || s->hooks.network_up(s->hooks.ctx);
+}
+
 /* The server may have been switched on after the console. The demo stays usable
  * while it is looked for. */
 static inline void mpx_console_retry_offline(MpxConsoleAppState *s) {
@@ -496,6 +526,9 @@ static inline void mpx_console_retry_offline(MpxConsoleAppState *s) {
     return;
   }
   s->next_offline_ms = s->now_ms + MPX_CONSOLE_OFFLINE_RETRY_MS;
+  if (!mpx_console_network_up(s)) {
+    return;
+  }
   mpx_console_timeout(s, MPX_CONSOLE_OFFLINE_TIMEOUT_MS);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_FINISH);
   MpxStatus st = s->uses_discovery ? mpx_plex_pin_request(&s->plex)
@@ -1335,6 +1368,11 @@ static inline void mpx_console_idle_play(MpxConsoleAppState *s,
   s->last_frame_us = now_us;
 }
 
+/* The viewer has gone on from the card to something else. */
+static inline bool mpx_console_reach_left(const MpxConsoleAppState *s) {
+  return s->app.panel_depth > 0u || s->app.request.kind != MPX_REQUEST_NONE;
+}
+
 /* Runs while a request waits, so that nothing ever freezes. */
 static inline MpxStatus mpx_console_idle(void *ctx) {
   MpxConsoleAppState *s = ctx;
@@ -1383,6 +1421,7 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
     s->idle_draw_ms = done_ms + rest_ms;
   }
   const bool left =
+      (s->wait == MPX_CONSOLE_WAIT_REACH && mpx_console_reach_left(s)) ||
       (s->wait == MPX_CONSOLE_WAIT_PAGE &&
        mpx_app_page_key(&s->app) != s->wait_page) ||
       (s->wait == MPX_CONSOLE_WAIT_MEDIA &&
@@ -1442,14 +1481,110 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   } else if (event == MPX_LOADER_TOKEN) {
     /* Another server or profile: its token is stored under its own name. */
     s->uses_discovery = true;
+    s->link = MPX_CONSOLE_LINK_ONLINE;
     printf("MPX_PLEX switched credentials_save=%d\n",
            (int)mpx_plex_save_token(&s->plex));
   } else if (event == MPX_LOADER_SIGNED_OUT) {
+    if (s->hal->storage.delete_blob != NULL) {
+      (void)s->hal->storage.delete_blob(s->hal->storage.ctx,
+                                        MPX_KV_LAST_SERVER_KEY);
+    }
+    s->saved = (MpxConsoleSaved){0};
     s->discover_after_pin = s->uses_discovery;
     st = mpx_console_request_pin(s);
     if (st != MPX_OK) {
       mpx_console_go_offline(s, st);
     }
+  }
+}
+
+/* One try at the server the saved sign-in is for: where it was, then where
+ * plex.tv says it is. Only a 401 from either gives the sign-in up. */
+static inline void mpx_console_reach(MpxConsoleAppState *s) {
+  MpxReach *reach = &s->app.reach;
+  uint32_t patience = 0u; /* The first try is over at the usual time. */
+  if (s->reach_tries > 0u) {
+    patience = s->reach_tries * (uint32_t)MPX_CONSOLE_REACH_TIMEOUT_MS;
+    if (patience > MPX_CONSOLE_REACH_TIMEOUT_MAX_MS) {
+      patience = MPX_CONSOLE_REACH_TIMEOUT_MAX_MS;
+    }
+  }
+  reach->again = false;
+  reach->trying = true;
+  mpx_console_timeout(s, patience);
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_REACH);
+  MpxStatus st = mpx_plex_confirm_server(&s->plex);
+  MpxReachWhy why = s->plex.last_status != 0u && st != MPX_ERR_NOT_FOUND
+                        ? MPX_REACH_ERROR
+                        : MPX_REACH_SERVER;
+  if (st != MPX_OK && s->uses_discovery && !mpx_console_reach_left(s)) {
+    mpx_console_timeout(s, 0u);
+    memcpy(s->plex.wanted_machine, s->plex.machine_id,
+           sizeof(s->plex.wanted_machine));
+    const MpxStatus found = mpx_plex_discover_server(&s->plex);
+    s->plex.wanted_machine[0] = '\0';
+    if (found == MPX_OK) {
+      printf("MPX_PLEX moved credentials_save=%d\n",
+             (int)mpx_plex_save_token(&s->plex));
+    }
+    if (found == MPX_OK || found == MPX_ERR_UNAUTHORIZED) {
+      st = found;
+    } else if (why == MPX_REACH_SERVER && s->plex.last_status == 0u) {
+      why = MPX_REACH_NETWORK;
+    }
+    mpx_console_timeout(s, patience);
+  }
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+  if (st == MPX_OK && !mpx_console_reach_left(s)) {
+    st = mpx_console_open_home(s, MPX_CONSOLE_WAIT_REACH);
+    why = s->plex.last_status != 0u ? MPX_REACH_ERROR : MPX_REACH_SERVER;
+  }
+  mpx_console_timeout(s, 0u);
+  reach->trying = false;
+  if (s->link == MPX_CONSOLE_LINK_ONLINE) {
+    printf("MPX_PLEX reached tries=%u\n", s->reach_tries + 1u);
+    return;
+  }
+  if (st == MPX_ERR_UNAUTHORIZED) {
+    mpx_console_handle_unauthorized(s);
+    return;
+  }
+  uint64_t rest_ms = MPX_CONSOLE_REACH_MS;
+  if (!mpx_console_reach_left(s)) {
+    for (unsigned i = 0u;
+         i < s->reach_tries && rest_ms < MPX_CONSOLE_REACH_MAX_MS; ++i) {
+      rest_ms *= 2u;
+    }
+    if (rest_ms > MPX_CONSOLE_REACH_MAX_MS) {
+      rest_ms = MPX_CONSOLE_REACH_MAX_MS;
+    }
+    reach->why = why;
+    ++s->reach_tries;
+  }
+  reach->next_ms = s->now_ms + rest_ms;
+  printf("MPX_PLEX waiting=%d why=%d tries=%u next_ms=%u\n", (int)st, (int)why,
+         s->reach_tries, (unsigned)rest_ms);
+}
+
+static inline void mpx_console_keep_reaching(MpxConsoleAppState *s) {
+  MpxReach *reach = &s->app.reach;
+  if (s->app.request.kind != MPX_REQUEST_NONE) {
+    mpx_console_browse(s);
+    return;
+  }
+  if (s->app.panel_depth > 0u) {
+    return;
+  }
+  if (!mpx_console_network_up(s)) {
+    reach->again = false;
+    reach->trying = true;
+    if (s->now_ms - reach->since_ms >= MPX_CONSOLE_NETWORK_MS) {
+      reach->why = MPX_REACH_NETWORK;
+    }
+    return;
+  }
+  if (reach->again || s->now_ms >= reach->next_ms) {
+    mpx_console_reach(s);
   }
 }
 
@@ -1532,8 +1667,68 @@ static inline void mpx_console_app_release(MpxConsoleAppState *s) {
 #endif
 }
 
+static inline bool mpx_console_read_saved(const MpxStorageHal *storage,
+                                          MpxConsoleSaved *out) {
+  char text[sizeof(MpxConsoleSaved)];
+  size_t len = 0u;
+  *out = (MpxConsoleSaved){0};
+  if (storage->read_blob == NULL ||
+      storage->read_blob(storage->ctx, MPX_KV_LAST_SERVER_KEY, (uint8_t *)text,
+                         sizeof(text) - 1u, &len) != MPX_OK ||
+      len >= sizeof(text)) {
+    return false;
+  }
+  text[len] = '\0';
+  char *const lines[] = {out->url, out->machine, out->server, out->profile};
+  const size_t caps[] = {sizeof(out->url), sizeof(out->machine),
+                         sizeof(out->server), sizeof(out->profile)};
+  const char *at = text;
+  for (size_t i = 0u; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+    const size_t n = strcspn(at, "\n");
+    if (n >= caps[i]) {
+      return false;
+    }
+    memcpy(lines[i], at, n);
+    at += n + (at[n] != '\0' ? 1u : 0u);
+  }
+  return out->url[0] != '\0';
+}
+
+/* Takes up the sign-in that is stored for this server. Nothing is asked of the
+ * network for that. */
+static inline bool mpx_console_resume(MpxConsoleAppState *s,
+                                      const MpxConsoleSaved *saved) {
+  if (saved->machine[0] == '\0' ||
+      mpx_plex_set_endpoints(&s->plex, s->auth_url, saved->url,
+                             s->syncplay_url) != MPX_OK) {
+    return false;
+  }
+  memcpy(s->plex.machine_id, saved->machine, sizeof(s->plex.machine_id));
+  const MpxStatus loaded = mpx_plex_load_token(&s->plex);
+  printf("MPX_PLEX credentials_load=%d\n", (int)loaded);
+  if (loaded != MPX_OK) {
+    return false;
+  }
+  s->saved = *saved;
+  memcpy(s->plex.server_name, saved->server, sizeof(s->plex.server_name));
+  memcpy(s->app.server_name, saved->server, sizeof(s->app.server_name));
+  memcpy(s->app.profile_name, saved->profile, sizeof(s->app.profile_name));
+  s->link = MPX_CONSOLE_LINK_WAITING;
+  s->app.reach = (MpxReach){.trying = true, .since_ms = s->now_ms};
+  s->app.prompt_col = 0u;
+  s->reach_tries = 0u;
+  (void)mpx_app_set_screen(&s->app, MPX_SCREEN_REACH);
+  return true;
+}
+
+/* Initializes the app, attaches TLS (MPX_ENABLE_TLS) and connects. With a
+ * stored sign-in a server that does not answer is waited for. Without one a
+ * network failure falls back to the offline demo. Invalid configuration fails
+ * early.
+ *
+ * Without a configured server one is found through plex.tv after a PIN. */
 static inline MpxStatus
-mpx_console_start_on(MpxConsoleAppState *s, MpxPlatformHal *hal,
+mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
                       MpxMediaPlayer *player, MpxSockNetContext *net_ctx,
                       const MpxAppConfig *cfg, const char *server_url_opt) {
   MpxConsoleHooks hooks = s != NULL ? s->hooks : (MpxConsoleHooks){0};
@@ -1565,12 +1760,46 @@ mpx_console_start_on(MpxConsoleAppState *s, MpxPlatformHal *hal,
   (void)mpx_console_attach_tls(s, net_ctx);
 #endif
   s->clock_origin_us = s->last_frame_us = mpx_console_time_us(s);
+  MpxConsoleSaved saved;
+  const bool known = mpx_console_read_saved(&hal->storage, &saved) &&
+                     (s->uses_discovery ||
+                      !strcmp(saved.url, s->plex.server_base_url));
+  const bool network = mpx_console_network_up(s);
+  if (known && mpx_console_resume(s, &saved)) {
+    if (network) {
+      mpx_console_reach(s);
+    }
+    s->queued_count = 0u;
+    return MPX_OK;
+  }
+  if (known && network && s->uses_discovery && saved.machine[0] == '\0' &&
+      mpx_plex_set_endpoints(&s->plex, s->auth_url, saved.url,
+                             s->syncplay_url) == MPX_OK) {
+    /* Stored before the machine's name was: only the server can tell it. */
+    s->uses_discovery = false;
+    s->app.screen = MPX_SCREEN_HOME;
+    st = mpx_console_connect(s);
+    s->uses_discovery = true;
+    s->queued_count = 0u;
+    if (st == MPX_OK) {
+      s->discover_after_pin = s->link == MPX_CONSOLE_LINK_PIN;
+      return MPX_OK;
+    }
+    s->app.screen = MPX_SCREEN_PIN_AUTH;
+  }
+  if (known && s->uses_discovery) {
+    st = mpx_plex_set_endpoints(&s->plex, s->auth_url, s->auth_url,
+                                s->syncplay_url);
+    if (st != MPX_OK) {
+      return st;
+    }
+  }
   /* Something to look at while the server answers: Home taking shape where one
    * is known, else the sign-in page, which needs a code first. */
   if (!s->uses_discovery) {
     s->app.screen = MPX_SCREEN_HOME;
   }
-  st = mpx_console_connect(s);
+  st = network ? mpx_console_connect(s) : MPX_ERR_IO;
   s->queued_count = 0u;
   if (st != MPX_OK) {
     mpx_console_go_offline(s, st);
@@ -1578,57 +1807,29 @@ mpx_console_start_on(MpxConsoleAppState *s, MpxPlatformHal *hal,
   return MPX_OK;
 }
 
-/* Initializes the app, attaches TLS (MPX_ENABLE_TLS) and connects. Network
- * failures fall back to the offline demo. Invalid configuration fails early.
- *
- * Without a configured server one is found through plex.tv, and tokens are
- * stored per server. Trying the last server first lets a boot skip the PIN. */
-static inline MpxStatus
-mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
-                      MpxMediaPlayer *player, MpxSockNetContext *net_ctx,
-                      const MpxAppConfig *cfg, const char *server_url_opt) {
-#ifndef MPX_PLEX_SERVER_URL
-  if (hal != NULL && hal->storage.read_blob != NULL &&
-      (server_url_opt == NULL || server_url_opt[0] == '\0')) {
-    char last[sizeof(s->last_server)];
-    size_t len = 0u;
-    if (hal->storage.read_blob(hal->storage.ctx, MPX_KV_LAST_SERVER_KEY,
-                               (uint8_t *)last, sizeof(last) - 1u,
-                               &len) == MPX_OK &&
-        len > 0u) {
-      last[len] = '\0';
-      MpxStatus st = mpx_console_start_on(s, hal, player, net_ctx, cfg, last);
-      if (st == MPX_OK && s->link != MPX_CONSOLE_LINK_OFFLINE) {
-        /* From here on behave as if discovery had found it. */
-        s->uses_discovery = true;
-        s->discover_after_pin = s->link == MPX_CONSOLE_LINK_PIN;
-        memcpy(s->last_server, last, len + 1u);
-        printf("MPX_PLEX last_server=ok link=%d\n", (int)s->link);
-        return st;
-      }
-      /* It moved or is off. Discovery can find its new address. Starting over
-       * attaches TLS again, so let go of this one. */
-      printf("MPX_PLEX last_server=unreachable\n");
-      mpx_sock_net_detach_tls(net_ctx);
-      mpx_console_app_release(s);
-    }
-  }
-#endif
-  return mpx_console_start_on(s, hal, player, net_ctx, cfg, server_url_opt);
-}
-
-/* Keeps the server in use, found by discovery or chosen in the menu, for the
- * next boot. A failed write is not retried: it costs one more PIN. */
+/* Keeps the server in use for the next boot, once its libraries have said who
+ * is signed in. A failed write is not retried: it costs one more PIN. */
 static inline void mpx_console_remember_server(MpxConsoleAppState *s) {
-  const char *url = s->plex.server_base_url;
-  if (!s->uses_discovery || s->link != MPX_CONSOLE_LINK_ONLINE ||
-      s->hal->storage.write_blob == NULL || !strcmp(url, s->last_server)) {
+  if (s->link != MPX_CONSOLE_LINK_ONLINE ||
+      s->app.libraries_load != MPX_LOAD_READY ||
+      s->hal->storage.write_blob == NULL) {
     return;
   }
-  snprintf(s->last_server, sizeof(s->last_server), "%s", url);
+  MpxConsoleSaved now = {0};
+  snprintf(now.url, sizeof(now.url), "%s", s->plex.server_base_url);
+  snprintf(now.machine, sizeof(now.machine), "%s", s->plex.machine_id);
+  snprintf(now.server, sizeof(now.server), "%s", s->app.server_name);
+  snprintf(now.profile, sizeof(now.profile), "%s", s->app.profile_name);
+  if (memcmp(&now, &s->saved, sizeof(now)) == 0) {
+    return;
+  }
+  s->saved = now;
+  char text[sizeof(now) + 4u];
+  const int n = snprintf(text, sizeof(text), "%s\n%s\n%s\n%s", now.url,
+                         now.machine, now.server, now.profile);
   MpxStatus st = s->hal->storage.write_blob(
-      s->hal->storage.ctx, MPX_KV_LAST_SERVER_KEY, (const uint8_t *)url,
-      strlen(url));
+      s->hal->storage.ctx, MPX_KV_LAST_SERVER_KEY, (const uint8_t *)text,
+      (size_t)n);
   printf("MPX_PLEX last_server_save=%d\n", (int)st);
 }
 
@@ -1653,6 +1854,9 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
   mpx_console_tick(s, input);
   if (s->link == MPX_CONSOLE_LINK_OFFLINE) {
     mpx_console_retry_offline(s);
+  }
+  if (s->link == MPX_CONSOLE_LINK_WAITING) {
+    mpx_console_keep_reaching(s);
   }
   mpx_console_remember_server(s);
   if (s->link == MPX_CONSOLE_LINK_ONLINE) {

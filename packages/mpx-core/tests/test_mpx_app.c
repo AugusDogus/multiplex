@@ -82,6 +82,13 @@ static bool says_start(const char *start) {
   return false;
 }
 
+static bool says_part(const char *part) {
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (strstr(run_text(&list.cmds[i]), part) != NULL)
+      return true;
+  return false;
+}
+
 /* Every frame: inside the safe area, native type sizes, nothing cut off. */
 static void render(const char *where) {
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "%s renders", where);
@@ -387,6 +394,7 @@ static void test_grid(void) {
 }
 
 static void tap_middle(MpxRect r);
+static void tap_text(const char *text);
 
 /* Under a shelf of stills the next one begins, as far as there is room. */
 static void test_next_shelf(void) {
@@ -2227,6 +2235,64 @@ static void test_live_pages(void) {
   printf("  [PASS] %zu live page states: safe area, native type, no cut text, "
          "no built-in copy\n",
          states);
+}
+
+/* Signed in, and the server does not answer: a spinner, then a card. */
+static void test_reach_page(void) {
+  static const MpxReachWhy whys[] = {MPX_REACH_FIRST, MPX_REACH_NETWORK,
+                                     MPX_REACH_SERVER, MPX_REACH_ERROR};
+  static const char *const says_why[] = {"long time", "nor plex.tv",
+                                         "may be off", "with an error"};
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_REACH);
+    mpx_copy_text(app.server_name, sizeof(app.server_name), "Attic");
+    mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Robin");
+    app.reach = (MpxReach){.trying = true, .since_ms = app.now_ms};
+    render("reach spinner");
+    EXPECT(says("Connecting to Attic") && says("Signed in as Robin"),
+           "it says who and what it waits for");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(!app.reach.again && app.request.kind == MPX_REQUEST_NONE,
+           "there is nothing to press under the spinner");
+    app.reach.since_ms = app.now_ms;
+    for (int i = 0; i < 12; ++i)
+      (void)mpx_app_tick(&app, NULL, app.now_ms + 600u);
+    render("reach slow");
+    EXPECT(says("Waiting for Attic") && says("Still trying"),
+           "a server that takes long gets the card too");
+
+    for (size_t i = 0u; i < sizeof(whys) / sizeof(whys[0]); ++i)
+      for (unsigned longest = 0u; longest < 2u; ++longest) {
+        if (longest != 0u) {
+          memset(app.server_name, 'W', sizeof(app.server_name) - 1u);
+          memset(app.profile_name, 'M', sizeof(app.profile_name) - 1u);
+        }
+        app.reach = (MpxReach){.why = whys[i], .next_ms = app.now_ms + 11500u};
+        render("reach card");
+        if (whys[i] != MPX_REACH_FIRST)
+          EXPECT(says_part(says_why[i]) && says("Trying again in 12 s") && says("Try Again") &&
+                     says("Choose Server") && says("Sign Out"),
+                 "the card says why, when and what to do (%u)", (unsigned)i);
+      }
+    app.reach = (MpxReach){.why = MPX_REACH_SERVER, .next_ms = app.now_ms + 99999u};
+    render("reach card");
+    press(MPX_BTN_LEFT | MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_REACH && !app.menu_open,
+           "Left and Back stay on the card");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.reach.again, "Try Again asks the runner");
+    app.reach.again = false;
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.panel_depth == 1u && app.request.kind == MPX_REQUEST_SERVERS,
+           "Choose Server lists them");
+    app.panel_depth = 0u;
+    app.request.kind = MPX_REQUEST_NONE;
+    render("reach card");
+    tap_text("Sign Out");
+    EXPECT(app.request.kind == MPX_REQUEST_SIGN_OUT, "a tap signs out");
+  }
 }
 
 static void test_perf_line(void) {
@@ -4273,6 +4339,7 @@ int main(void) {
   test_watched_options();
   test_live_pages();
   test_offline_label();
+  test_reach_page();
   test_perf_line();
   test_hints();
   test_skip_hints();

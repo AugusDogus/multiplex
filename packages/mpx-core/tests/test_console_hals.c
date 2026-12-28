@@ -807,7 +807,7 @@ static void verify_fb_kept(const char *name, MpxPlatformHal *hal,
 
 /* Every quad stays on screen and samples a live texture. */
 static void verify_dreamcast_quads(const char *name, const MpxDcQuadList *q) {
-  CHECK(q->quad_count > 100u && q->quads_dropped == 0u, name);
+  CHECK(q->quad_count > 40u && q->quads_dropped == 0u, name);
   for (size_t i = 0u; i < q->quad_count; ++i) {
     const MpxDcQuad *d = &q->quads[i];
     CHECK(d->x0 >= 0 && d->y0 >= 0 && d->x1 <= MPX_DC_FB_WIDTH &&

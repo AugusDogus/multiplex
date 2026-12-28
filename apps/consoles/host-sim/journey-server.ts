@@ -4,6 +4,9 @@
  * POST /journey on the control port takes any of:
  *   delayMs      how long every answer takes
  *   away         true closes the server, false opens it again on the same port
+ *   moved        true closes the server and opens it on another port
+ *   offline      true closes plex.tv, which has a port of its own, false opens it
+ *   failing      true answers every request to the server with a 500
  *   revoke       true refuses every token seen so far
  *   movies       how many movies library 1 holds
  *   broken       true refuses every segment of a video or a song
@@ -16,6 +19,9 @@ type Settings = {
   delayMs?: number;
   movies?: number;
   away?: boolean;
+  moved?: boolean;
+  offline?: boolean;
+  failing?: boolean;
   revoke?: boolean;
   broken?: boolean;
   title?: string;
@@ -31,7 +37,12 @@ function settings(ask: unknown): Settings {
     if ((name === "delayMs" || name === "movies" || name === "place") && typeof value === "number")
       parsed[name] = value;
     else if (
-      (name === "away" || name === "revoke" || name === "broken") &&
+      (name === "away" ||
+        name === "moved" ||
+        name === "offline" ||
+        name === "failing" ||
+        name === "revoke" ||
+        name === "broken") &&
       typeof value === "boolean"
     )
       parsed[name] = value;
@@ -48,7 +59,7 @@ function dvrs(reply: unknown): readonly unknown[] {
 }
 
 const emulator = startEmulator(0);
-const state = { delayMs: 0, movies: 0, title: "", broken: false };
+const state = { delayMs: 0, movies: 0, title: "", broken: false, failing: false };
 const seen = new Set<string>();
 const revoked = new Set<string>();
 let requests = 0;
@@ -106,6 +117,23 @@ function retitle(url: URL) {
     url.searchParams.set("query", original);
 }
 
+/** Where plex.tv says the servers are: the one under test, and one that never fails. */
+function placed(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.map((entry: unknown) =>
+    typeof entry === "object" && entry !== null
+      ? {
+          ...entry,
+          connections: [
+            {
+              uri: `http://127.0.0.1:${field(entry, "name") === "Multiplex Local" ? serverPort : other.port}`,
+            },
+          ],
+        }
+      : entry,
+  );
+}
+
 async function answer(req: Request) {
   const url = new URL(req.url);
   const token = req.headers.get("X-Plex-Token") ?? url.searchParams.get("X-Plex-Token") ?? "";
@@ -137,9 +165,30 @@ async function answer(req: Request) {
   return new Response(await reply.arrayBuffer(), { status: reply.status, headers: reply.headers });
 }
 
-const open = (port: number) => Bun.serve({ hostname: "127.0.0.1", port, fetch: answer });
+const listen = (port: number, fetch: (req: Request) => Promise<Response>) =>
+  Bun.serve({ hostname: "127.0.0.1", port, fetch });
+const open = (port: number) =>
+  listen(port, async (req) =>
+    state.failing ? Response.json({ error: "Starting" }, { status: 500 }) : answer(req),
+  );
 let server: ReturnType<typeof open> | undefined = open(Number(process.argv[2] ?? 0));
-const port = server.port ?? 0;
+let serverPort = server.port ?? 0;
+const other = listen(0, async (req) =>
+  new URL(req.url).pathname === "/identity"
+    ? Response.json({
+        MediaContainer: { machineIdentifier: "multiplex-archive-pms", version: "1.40.0" },
+      })
+    : answer(req),
+);
+const openPlex = (port: number) =>
+  listen(port, async (req) => {
+    const reply = await answer(req);
+    return new URL(req.url).pathname === "/api/v2/resources" && reply.ok
+      ? Response.json(placed(await reply.json()))
+      : reply;
+  });
+let plex: ReturnType<typeof openPlex> | undefined = openPlex(0);
+const plexPort = plex.port ?? 0;
 
 const control = Bun.serve({
   hostname: "127.0.0.1",
@@ -157,13 +206,23 @@ const control = Bun.serve({
           await fetch(`${emulator.url}/:/timeline?${q}`, { headers: { "X-Plex-Token": token } });
       }
       if (ask.revoke === true) for (const token of seen) revoked.add(token);
-      if (ask.away === true) {
+      state.failing = ask.failing ?? state.failing;
+      if (ask.away === true || ask.moved === true) {
         await server?.stop(true);
         server = undefined;
       }
-      if (ask.away === false) server ??= open(port);
+      if (ask.moved === true) {
+        server = open(0);
+        serverPort = server.port ?? 0;
+      }
+      if (ask.offline === true) {
+        await plex?.stop(true);
+        plex = undefined;
+      }
+      if (ask.offline === false) plex ??= openPlex(plexPort);
+      if (ask.away === false) server ??= open(serverPort);
     }
     return Response.json({ requests });
   },
 });
-console.log(`PORTS ${port} ${control.port} ${emulator.port}`);
+console.log(`PORTS ${serverPort} ${control.port} ${emulator.port} ${plexPort}`);

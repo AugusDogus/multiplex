@@ -53,6 +53,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_page_room.c"
   "${MPX_CORE}/src/mpx_page_player.c"
   "${MPX_CORE}/src/mpx_page_pin.c"
+  "${MPX_CORE}/src/mpx_page_reach.c"
   "${MPX_CORE}/src/mpx_fb_render.c"
 )
 

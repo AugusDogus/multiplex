@@ -75,6 +75,10 @@ MpxStatus mpx_plex_clear_token(MpxPlexClient *client);
 MpxStatus mpx_plex_load_token(MpxPlexClient *client);
 MpxStatus mpx_plex_save_token(MpxPlexClient *client);
 MpxStatus mpx_plex_check_identity(MpxPlexClient *client);
+/* Whether the server with this machine_id still answers at its address, asked
+ * without the token and without giving it up. MPX_ERR_NOT_FOUND when something
+ * else does. last_status is 0 when nothing does. */
+MpxStatus mpx_plex_confirm_server(MpxPlexClient *client);
 /* Request sets pin_code and pin_id. Poll sets token when approved and
  * returns MPX_ERR_INCOMPLETE while authorization is pending. */
 MpxStatus mpx_plex_pin_request(MpxPlexClient *client);
