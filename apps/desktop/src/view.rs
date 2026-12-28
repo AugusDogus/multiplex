@@ -161,6 +161,11 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 }
 
 fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
+    // The state looks at this as it polls: a viewer who is back need not sit out a wait.
+    let focused = cx.window_focused();
+    if s.window_focused.replace(focused) != focused {
+        s.wake_soon();
+    }
     if let Some((title, tel)) = &s.player
         && s.player_open()
         && !matches!(

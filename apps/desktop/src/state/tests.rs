@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     catalog::{Collection, Watchlist},
     live::{ListSource, Opening, SectionContent},
+    reach::{Choice, Next, Reaching, Unreached, Why},
 };
 #[test]
 fn removal_clears_resume_without_changing_watched() -> TestResult {
@@ -860,8 +861,118 @@ fn a_code_that_arrives_after_cancel_stays_hidden() -> TestResult {
     deliver(&mut rt, &updates, Update::Status("Offline.".into()))?;
     deliver(&mut rt, &updates, Update::SignIn(SignIn::RequestingPin))?;
     assert!(rt.find("sign-in-error").is_some());
-    deliver(&mut rt, &updates, Update::SignIn(SignIn::Connecting))?;
+    deliver(&mut rt, &updates, waiting_for(None, Next::Trying))?;
     assert!(rt.find("sign-in-error").is_none());
+    Ok(())
+}
+
+fn waiting_for(why: Option<Why>, next: Next) -> Update {
+    let choice = |id: &str, name: &str, reachable| Choice {
+        machine_id: id.into(),
+        name: name.into(),
+        reachable,
+    };
+    Update::SignIn(SignIn::Reaching(Box::new(Reaching {
+        failure: why.map(|why| Unreached {
+            why,
+            server: Some(("haus".into(), "Haus".into())),
+            servers: vec![
+                choice("haus", "Haus", false),
+                choice("cabin", "Cabin", true),
+            ],
+        }),
+        next,
+        ..Reaching::first(Some("Haus".into()), Some("Augie".into()))
+    })))
+}
+
+#[test]
+fn a_server_that_does_not_answer_is_named_and_can_be_left() -> TestResult {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let (control, commands, updates) = Controller::test_channels();
+    rt.state = DesktopState::interactive_with_token(Client::new(None)?, Some("token".into()));
+    rt.state.mode = Mode::Online(control);
+    rt.frame(0.);
+    // Never the sign-in page: this viewer is signed in.
+    assert!(rt.find("sign-in-start").is_none());
+    let says = |rt: &rune::Runtime<DesktopState>, words: &str| {
+        rt.accessibility_json().to_string().contains(words)
+    };
+    deliver(&mut rt, &updates, waiting_for(None, Next::Trying))?;
+    assert!(says(&rt, "Connecting to Haus") && says(&rt, "Signed in as Augie"));
+    assert!(rt.find("reach-again").is_none());
+
+    let failed = || waiting_for(Some(Why::Server), Next::Waiting(3));
+    deliver(&mut rt, &updates, failed())?;
+    for words in [
+        "Cannot reach Haus",
+        "You are still signed in as Augie.",
+        "Trying again in 3 s",
+        "Cabin answers.",
+    ] {
+        assert!(says(&rt, words), "{words}");
+    }
+    rt.click("reach-again");
+    assert!(matches!(
+        commands.try_recv()?,
+        Command::TryAgain { restart: false }
+    ));
+
+    // The list holds the tries until it closes, and so do the downloads.
+    let holds = |state: &mut DesktopState| {
+        state.poll_live();
+        commands.try_iter().find_map(|command| match command {
+            Command::HoldReaching(on) => Some(on),
+            _ => None,
+        })
+    };
+    rt.click("reach-servers");
+    assert_eq!(holds(&mut rt.state), Some(true));
+    rt.frame(0.);
+    rt.click("server-haus");
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::OpenServer(id) if id == "haus"))
+    );
+    rt.state.handle_key(&Key::Escape);
+    assert_eq!(holds(&mut rt.state), Some(false));
+    rt.state.panel = Panel::Downloads;
+    assert_eq!(holds(&mut rt.state), Some(true));
+    rt.state.handle_key(&Key::Escape);
+    assert_eq!(holds(&mut rt.state), Some(false));
+    rt.frame(0.);
+    rt.click("reach-other");
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::OpenServer(id) if id == "cabin"))
+    );
+    rt.state.handle_key(&Key::Escape);
+    rt.frame(0.);
+
+    // Back in front, or back on a network, there is no reason to sit out the wait.
+    rt.state.window_focused.set(false);
+    rt.state.poll_live();
+    commands.try_iter().for_each(drop);
+    rt.state.window_focused.set(true);
+    rt.state.poll_live();
+    assert!(matches!(
+        commands.try_recv()?,
+        Command::TryAgain { restart: false }
+    ));
+    let down = Arc::new(AtomicBool::new(true));
+    rt.state.network = Some(down.clone());
+    rt.state.poll_live();
+    down.store(false, Ordering::Release);
+    rt.state.poll_live();
+    assert!(matches!(
+        commands.try_recv()?,
+        Command::TryAgain { restart: true }
+    ));
+
+    rt.click("reach-sign-out");
+    assert!(matches!(commands.try_recv()?, Command::SignOut));
     Ok(())
 }
 

@@ -5,10 +5,15 @@ use rune::{El, Tx, col, el, icon, row, text};
 use super::controls::{BUTTON_H, Tone, button, enabled};
 use super::{
     a, c, font,
-    icons::{ICON_ACCOUNT, ICON_ALERT, ICON_DOWNLOAD, MULTIPLEX_LOGO},
+    icons::{
+        ICON_ACCOUNT, ICON_ALERT, ICON_DOWNLOAD, ICON_LOG_OUT, ICON_MONITOR, ICON_REFRESH,
+        MULTIPLEX_LOGO,
+    },
     skeleton, spinner, subheading,
 };
 use crate::{
+    live::Command,
+    reach::{Next, Reaching, Unreached},
     state::{DesktopState, Panel, SignIn},
     tokens::{self, palette as p, space, veil},
 };
@@ -22,7 +27,7 @@ const CELL_H: f32 = space::XL * 3.0;
 
 pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
     let (title, detail) = match sign_in {
-        SignIn::Connecting => ("Welcome to Multiplex", None),
+        SignIn::Reaching(reaching) => return reach(s, reaching),
         SignIn::RequestingPin | SignIn::Pin(_) => {
             ("Sign in with Plex", Some("Go to plex.tv/link and enter"))
         }
@@ -35,46 +40,12 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
             Some("Sign in with your Plex account to continue"),
         ),
     };
-    let heading = col()
-        .items_center()
-        .gap(space::SM)
-        .child(
-            el().size(space::XL * 2.0, space::XL * 2.0)
-                .mb(space::SM)
-                .radius(space::MD)
-                .center()
-                .fill(a(p().text_primary, veil::SOFT))
-                .child(
-                    icon(&MULTIPLEX_LOGO, space::XL)
-                        .role("img")
-                        .label("Multiplex logo")
-                        .color(c(p().text_primary)),
-                ),
-        )
-        .child(subheading(title))
-        .children(detail.map(|detail| {
-            text(detail)
-                .font(font(TypeRole::Caption, 0.0))
-                .color(c(p().text_secondary))
-        }));
-
-    let mut card = col()
-        .key("sign-in")
-        .role("region")
-        .label("Sign in")
-        .w(CARD_W)
-        .items_center()
-        .gap(space::XL)
-        .padding(space::XL + space::SM)
-        .radius(tokens::sheet_radius() + space::XS)
-        .fill(c(p().surface1))
-        .border(space::LINE, a(p().text_primary, veil::FAINT))
-        .child(heading);
+    let mut card = card("Sign in", title, detail);
     if !s.status.is_empty() {
         card = card.child(alert(&s.status));
     }
     card = match sign_in {
-        SignIn::Connecting => card.child(waiting("Connecting to Plex")),
+        SignIn::Reaching(_) => card,
         SignIn::RequestingPin => card
             .child(code_skeleton())
             .child(copy_button(None))
@@ -108,6 +79,50 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
             .child(terms()),
     };
 
+    page(s, card)
+}
+
+/// A card under the logo.
+fn card(label: &'static str, title: &str, detail: Option<&'static str>) -> El {
+    let heading = col()
+        .items_center()
+        .gap(space::SM)
+        .child(
+            el().size(space::XL * 2.0, space::XL * 2.0)
+                .mb(space::SM)
+                .radius(space::MD)
+                .center()
+                .fill(a(p().text_primary, veil::SOFT))
+                .child(
+                    icon(&MULTIPLEX_LOGO, space::XL)
+                        .role("img")
+                        .label("Multiplex logo")
+                        .color(c(p().text_primary)),
+                ),
+        )
+        .child(subheading(title))
+        .children(detail.map(|detail| {
+            text(detail)
+                .font(font(TypeRole::Caption, 0.0))
+                .color(c(p().text_secondary))
+        }));
+
+    col()
+        .key("sign-in")
+        .role("region")
+        .label(label)
+        .w(CARD_W)
+        .items_center()
+        .gap(space::XL)
+        .padding(space::XL + space::SM)
+        .radius(tokens::sheet_radius() + space::XS)
+        .fill(c(p().surface1))
+        .border(space::LINE, a(p().text_primary, veil::FAINT))
+        .child(heading)
+}
+
+/// The whole window, with the downloads at hand: they need no server.
+fn page(s: &DesktopState, card: El) -> El {
     let mut page = col()
         .key("multiplex-root")
         .role("main")
@@ -129,6 +144,90 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
         ));
     }
     page
+}
+
+/// Signed in, but the server has not answered: what it waits for, then why and what can be done.
+fn reach(s: &DesktopState, reaching: &Reaching) -> El {
+    let line = |words: String, ink| {
+        text(words)
+            .wrap()
+            .font(font(TypeRole::Caption, 0.0))
+            .color(c(ink))
+    };
+    if !reaching.has_card() {
+        let card = card("Connecting", &reaching.connecting(), None)
+            .child(line(reaching.signed_in(), p().text_secondary))
+            .child(spinner(space::XL).color(c(p().text_secondary)));
+        return page(s, card);
+    }
+    let trying = reaching.next == Next::Trying;
+    let offer = reaching.failure.as_ref().and_then(Unreached::other);
+    let mut card = card("Server", &reaching.title(), None);
+    if !s.status.is_empty() {
+        card = card.child(alert(&s.status));
+    }
+    let mut status = row()
+        .key("reach-status")
+        .role("status")
+        .label(reaching.status())
+        .items_center()
+        .justify_center()
+        .gap(space::SM);
+    if trying {
+        status = status.child(spinner(space::LG).color(c(p().text_secondary)));
+    }
+    card = card
+        .child(line(reaching.reason(), p().text_primary).key("reach-why"))
+        .children(offer.map(|server| line(format!("{} answers.", server.name), p().text_primary)))
+        .child(status.child(line(reaching.status(), p().text_secondary)))
+        .child(
+            col()
+                .w_full()
+                .gap(space::SM)
+                .child(enabled(
+                    button(
+                        "reach-again",
+                        "Try Again",
+                        Some(&ICON_REFRESH),
+                        Tone::Primary,
+                        DesktopState::try_again,
+                    )
+                    .w_full(),
+                    !trying,
+                ))
+                .children(offer.map(|server| {
+                    let id = server.machine_id.clone();
+                    button(
+                        "reach-other",
+                        format!("Open {}", server.name),
+                        Some(&ICON_MONITOR),
+                        Tone::Secondary,
+                        move |s| s.open_other_server(id.clone()),
+                    )
+                    .w_full()
+                }))
+                .child(
+                    button(
+                        "reach-servers",
+                        "Choose Server",
+                        Some(&ICON_MONITOR),
+                        Tone::Secondary,
+                        DesktopState::choose_server,
+                    )
+                    .w_full(),
+                )
+                .child(
+                    button(
+                        "reach-sign-out",
+                        "Sign Out",
+                        Some(&ICON_LOG_OUT),
+                        Tone::Quiet,
+                        |s| s.send(Command::SignOut),
+                    )
+                    .w_full(),
+                ),
+        );
+    page(s, card)
 }
 
 fn terms() -> El {

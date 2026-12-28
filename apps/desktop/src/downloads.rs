@@ -154,6 +154,17 @@ fn write_json(path: &Path, value: &impl Serialize) -> LocalResult<()> {
     Ok(())
 }
 
+/// What is remembered of a login. Files from before the names were kept have none.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Login {
+    #[serde(flatten)]
+    pub scope: Scope,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub user_name: Option<String>,
+}
+
 // The remembered scope is bound to the current login. Signing out or changing
 // tokens cannot open the previous profile's library on a disconnected launch.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -186,18 +197,24 @@ impl Scope {
     fn login_path(origin: &str, token: &str) -> LocalResult<PathBuf> {
         Ok(directory()?.join(format!("login-{}.json", identifier(&[origin, token]))))
     }
-    pub fn remember(&self, token: &str) -> LocalResult<()> {
-        write_json(&Self::login_path(&self.origin, token)?, self)
+    /// Keeps where this login opens, and the names to show until its server answers.
+    pub fn remember(&self, token: &str, server: &str, user: Option<&str>) -> LocalResult<()> {
+        let login = Login {
+            scope: self.clone(),
+            server_name: Some(server.to_owned()),
+            user_name: user.map(str::to_owned),
+        };
+        write_json(&Self::login_path(&self.origin, token)?, &login)
     }
-    pub fn cached(origin: &str, token: &str) -> LocalResult<Option<Self>> {
+    pub fn cached(origin: &str, token: &str) -> LocalResult<Option<Login>> {
         match File::open(Self::login_path(origin, token)?) {
             Ok(file) => {
-                let scope: Self =
+                let login: Login =
                     serde_json::from_reader(file).map_err(|_| DownloadError::Verification)?;
-                if scope.origin != origin {
+                if login.scope.origin != origin {
                     return Err(DownloadError::Verification);
                 }
-                Ok(Some(scope))
+                Ok(Some(login))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),

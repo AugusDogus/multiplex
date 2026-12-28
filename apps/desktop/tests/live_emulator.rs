@@ -769,7 +769,9 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     wait(&mut rt, |rt| rt.find("play-download-0").is_some())?;
     drop(rt);
     let mut rt = launch()?;
-    wait(&mut rt, |rt| rt.state.status.starts_with("Offline."))?;
+    wait(&mut rt, |rt| {
+        rt.state.reaching().is_some_and(|r| r.has_card())
+    })?;
     rt.click("downloads");
     rt.frame(0.);
     assert!(rt.find("play-download-0").is_some());
