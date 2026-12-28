@@ -115,14 +115,8 @@ enum {
    * Back calls it off sooner. */
   MPX_CONSOLE_OPEN_TIMEOUT_MS = 20000,
   /* A connection that says nothing for so long while the next segment is fetched
-   * is taken for dead, as long as there is still something to play. 0 is never.
-   * On the Dreamcast, giving two up in a row was seen to freeze its network
-   * stack for good, which is worse than the wait. */
-#ifdef __DREAMCAST__
-  MPX_CONSOLE_QUIET_MS = 0,
-#else
+   * is taken for dead, as long as there is still something to play. */
   MPX_CONSOLE_QUIET_MS = 3000,
-#endif
   /* One that keeps talking may take this long over it. */
   MPX_CONSOLE_AHEAD_TIMEOUT_MS = 15000,
   /* A segment that is late: how often to ask, and when to stop asking. */

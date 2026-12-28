@@ -248,6 +248,7 @@ jobs:
         if: steps.changes.outputs.build
         run: |
           if [ "${{ matrix.console }}" = dreamcast ]; then
+            sh apps/consoles/dreamcast/scripts/test-two-senders.sh
             sh apps/consoles/dreamcast/scripts/smoke-flycast-headless.sh
           else
             sh apps/consoles/gx-common/smoke-dolphin.sh gamecube

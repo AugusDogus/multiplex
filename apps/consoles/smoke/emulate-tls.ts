@@ -70,7 +70,30 @@ async function lengthened(
   return new Response(body, { status: response.status, headers: { "Content-Type": type } });
 }
 
+/** Every second piece of a video from now on, this often, stops half way the first time it is asked for. */
+let silences = 0;
+const silenced = new Set<string>();
+async function halfOf(response: Response) {
+  const whole = new Uint8Array(await response.arrayBuffer());
+  const half = whole.slice(0, whole.length / 2);
+  return new Response(new ReadableStream({ start: (stream) => stream.enqueue(half) }), {
+    headers: { "Content-Type": "video/mp2t" },
+  });
+}
+function fallsSilent(pathname: string) {
+  const piece = /^\/video\/segments\/(\d+)\.ts$/.exec(pathname)?.[1];
+  if (piece === undefined || silences === 0 || Number(piece) % 2 === 1 || silenced.has(piece))
+    return false;
+  silences -= 1;
+  silenced.add(piece);
+  return true;
+}
+
 async function replaced(url: URL) {
+  if (url.pathname === "/smoke/silence") {
+    silences = Number(url.searchParams.get("pieces"));
+    return new Response(null, { status: 204 });
+  }
   // It answers artwork with PNG, but a Plex server sends JPEG.
   if (url.pathname === "/photo/:/transcode") {
     const size = `${url.searchParams.get("width")}x${url.searchParams.get("height")}`;
@@ -92,16 +115,19 @@ Object.assign(Bun, {
     return serve({
       ...options,
       hostname,
+      // Longer than any console waits: a silent connection stays open.
+      idleTimeout: 60,
       tls: { cert: Bun.file(cert), key: Bun.file(key) },
       async fetch(request, server) {
         const answer = async (asked: Request) => fetch?.call(server, asked, server);
         const upgrade = request.headers.has("upgrade");
-        return logged(
-          request,
-          async () =>
+        const { pathname } = new URL(request.url);
+        return logged(request, async () => {
+          const response =
             (await replaced(new URL(request.url))) ??
-            (long && !upgrade ? lengthened(request, answer) : answer(request)),
-        );
+            (await (long && !upgrade ? lengthened(request, answer) : answer(request)));
+          return response?.ok && fallsSilent(pathname) ? halfOf(response) : response;
+        });
       },
     });
   },

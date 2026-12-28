@@ -1,0 +1,15 @@
+--- a/kernel/arch/dreamcast/hardware/network/broadband_adapter.c
++++ b/kernel/arch/dreamcast/hardware/network/broadband_adapter.c
+@@ -53,7 +53,11 @@
+    it might be a good idea to protect bba_tx with a semaphore from inside.
+    I'm not sure lwip needs that, but dcplaya does when using both lwip and its
+    own dcload syscalls emulation.*/
+-#define TX_SEMA
++/* __is_defined() only sees a macro defined as 1, so without a value there was no
++   semaphore. Two threads then sent from the same buffer, the next one was
++   skipped, and the chip, which sends them in order, waited for it: at first with
++   what came after, and in the end for good. Upstream has the same line now. */
++#define TX_SEMA 1
+ 
+ /* If this is defined, the dma buffer will be located in P2 area, and no call to
+    dcache_inval_range need to be done before receiving data.

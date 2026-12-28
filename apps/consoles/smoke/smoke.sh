@@ -287,6 +287,37 @@ journey_title() {
   screen 20 2 'the title page after Back'
 }
 
+# From Home. Four connections die without a word, each in the middle of a piece of
+# the film. The console gives them up, asks again, and plays on.
+journey_silence() {
+  press accept
+  screen 20 2 'the title page'
+  sleep 1
+  mark
+  press accept
+  screen 20 3 'the player'
+  plays 30 'the title'
+  mark
+  server POST '/smoke/silence?pieces=4'
+  tries=600
+  until [ "$(since_mark | grep -c 'MPX_MEDIA gave_up=')" -ge 4 ]; do
+    kill -0 "$guest" 2>/dev/null || fail 'the emulator exited while connections died'
+    ! grep -q MPX_STUCK "$LOG" || fail 'the console froze after a connection died'
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || fail 'four silent connections were not given up'
+    sleep 0.1
+  done
+  at=$(position)
+  goes on 'playback did not go on after four connections died'
+  leave_player
+  screen 20 2 'the title page after Back'
+  press back
+  screen 20 1 'Home'
+}
+
+# Milliseconds of sound that were dropped so far.
+sound_cut() { since_mark | grep -o ' cut=[0-9]* ' | tail -n 1 | tr -dc 0-9; }
+
 # From Home, with nothing over it.
 journey_music() {
   mark
@@ -331,12 +362,14 @@ journey_music() {
   shot home-music
   ! since_mark | grep -Eq 'MPX_PLAY .*(errors|dropped)=[1-9]' ||
     fail 'the song was damaged'
-  # It ends, and the next one follows by itself.
+  # It ends, and the next one follows by itself. Leaving a film cut its sound off
+  # before, and that counts too.
+  before=$(sound_cut)
   mark
   wait_log 40 'MPX_MEDIA open=0' 'the next song'
   mark
   wait_log 10 'MPX_PLAY .*heard=[1-9]' 'the next song to be heard'
-  cut=$(since_mark | grep -o ' cut=[0-9]* ' | tail -n 1 | tr -dc 0-9)
+  cut=$(($(sound_cut) - before))
   echo "$cut ms of the song were cut off"
   [ "$cut" = 0 ] || fail "the end of the song was cut off by $cut ms"
   # Back to the first title, which the next step plays in the song's place.
