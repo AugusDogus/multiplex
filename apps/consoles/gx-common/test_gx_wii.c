@@ -1,11 +1,13 @@
 /* The Wii's controllers and widescreen, as test-gx.sh runs them on the host. */
 #include "gx_hal.h"
 #include "gx_wii_pad.h"
+#include "../shared/mpx_wide.h"
 #include <assert.h>
 #include <stdio.h>
 
 static bool widens(MpxRect from, int x, int w) {
-  MpxRect to = mpx_gx_widen(from, 640, 107);
+  const MpxDrawCmd cmd = {.rect = from, .flags = MPX_DRAW_FLAG_FULL_BLEED};
+  MpxRect to = mpx_wide_rect(&cmd, 640);
   return to.x == x && to.w == w && to.y == from.y && to.h == from.h;
 }
 

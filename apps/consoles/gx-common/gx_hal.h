@@ -64,18 +64,6 @@ typedef struct MpxGxContext {
   bool isfs_mounted;
 } MpxGxContext;
 
-/* On a widescreen Wii the page keeps its 640 columns in the middle, and what
- * bleeds off one of its sides goes on for pad columns to the screen's edge. */
-static inline MpxRect mpx_gx_widen(MpxRect r, int16_t page_w, int16_t pad) {
-  if (r.x + r.w >= page_w)
-    r.w = (int16_t)(r.w + pad);
-  if (r.x <= 0) {
-    r.x = (int16_t)(r.x - pad);
-    r.w = (int16_t)(r.w + pad);
-  }
-  return r;
-}
-
 MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
                           MpxPlatformHal *out_hal);
 

@@ -24,7 +24,7 @@ Drawing the interface on the CPU cost 198 million instructions a frame, about 3 
 
 The sound hardware is up to 0.3 s behind what was decoded, so the picture is chosen for the sound being heard.
 
-On a console set to widescreen, a 16:9 film fills the screen in its right shape. The pages are drawn for 4:3 and come out wider.
+On a console set to widescreen, pages keep their right shape in the middle of the screen, and backdrops and films go on to its edges, as on the Wii (`../shared/mpx_wide.h`). Letters are then scaled, and a little softer.
 
 ## Leaving
 

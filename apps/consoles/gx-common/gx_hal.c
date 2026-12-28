@@ -6,6 +6,7 @@
  * MpxDrawList is emitted directly as GX_QUADS vertex streams into the GPU FIFO.
  */
 #include "gx_hal.h"
+#include "../shared/mpx_wide.h"
 #include "mpx_fb_render.h"
 #include "mpx_font_atlas.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
@@ -81,22 +82,19 @@ static uint8_t g_xfb_idx = 0u;
 static GXRModeObj g_rmode_storage;
 static GXRModeObj *g_rmode = NULL;
 static bool g_widescreen = false;
-enum { GX_WIDE_W = 854, GX_WIDE_PAD = 107 };
 
 static MpxRect gx_full_bleed_rect(const MpxGxContext *ctx,
                                   const MpxDrawCmd *cmd) {
-  return g_widescreen && (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u
-             ? mpx_gx_widen(cmd->rect, (int16_t)ctx->fb_width, GX_WIDE_PAD)
-             : cmd->rect;
+  return g_widescreen ? mpx_wide_rect(cmd, (int16_t)ctx->fb_width) : cmd->rect;
 }
 
 static void gx_set_scissor_logical(MpxRect r) {
   int32_t sx0 = r.x;
   int32_t sx1 = (int32_t)r.x + (int32_t)r.w;
   if (g_widescreen) {
-    sx0 = ((sx0 + GX_WIDE_PAD) * (int32_t)g_rmode->fbWidth) / GX_WIDE_W;
-    sx1 = ((sx1 + GX_WIDE_PAD) * (int32_t)g_rmode->fbWidth + GX_WIDE_W - 1) /
-          GX_WIDE_W;
+    sx0 = ((sx0 + MPX_WIDE_PAD) * (int32_t)g_rmode->fbWidth) / MPX_WIDE_W;
+    sx1 = ((sx1 + MPX_WIDE_PAD) * (int32_t)g_rmode->fbWidth + MPX_WIDE_W - 1) /
+          MPX_WIDE_W;
   }
   if (sx0 < 0) {
     sx0 = 0;
@@ -932,10 +930,10 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
 #if defined(__GAMECUBE__) || defined(__WII__)
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
   int clip_top = 0;
-  clip_stack[0].x = g_widescreen ? (int16_t)-GX_WIDE_PAD : 0;
+  clip_stack[0].x = g_widescreen ? (int16_t)-MPX_WIDE_PAD : 0;
   clip_stack[0].y = 0;
   clip_stack[0].w =
-      g_widescreen ? (int16_t)GX_WIDE_W : (int16_t)g_rmode->fbWidth;
+      g_widescreen ? (int16_t)MPX_WIDE_W : (int16_t)g_rmode->fbWidth;
   clip_stack[0].h = (int16_t)g_rmode->efbHeight;
 #endif
 
@@ -1156,7 +1154,7 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
    * goes on beside the page's 640 columns. */
   out_state->pointing = remote->ir.valid != 0;
   out_state->pointer_x =
-      (int16_t)(remote->ir.x - (g_widescreen ? GX_WIDE_PAD : 0));
+      (int16_t)(remote->ir.x - (g_widescreen ? MPX_WIDE_PAD : 0));
   out_state->pointer_y = (int16_t)remote->ir.y;
 #endif
   if (sy > STICK) mapped |= MPX_BTN_UP;
@@ -1551,7 +1549,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
     g_widescreen = true;
   }
   WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
-  WPAD_SetVRes(WPAD_CHAN_0, g_widescreen ? GX_WIDE_W : MPX_TIER4_LOGICAL_W,
+  WPAD_SetVRes(WPAD_CHAN_0, g_widescreen ? MPX_WIDE_W : MPX_TIER4_LOGICAL_W,
                MPX_TIER4_LOGICAL_H);
 #endif
   ctx->progressive_480p = (g_rmode->viTVMode & VI_PROGRESSIVE) != 0;
@@ -1615,8 +1613,8 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
 
   Mtx44 ortho;
   if (g_widescreen) {
-    guOrtho(ortho, 0.0f, (f32)ctx->fb_height, -(f32)GX_WIDE_PAD,
-            (f32)(ctx->fb_width + GX_WIDE_PAD), -1.0f, 1.0f);
+    guOrtho(ortho, 0.0f, (f32)ctx->fb_height, -(f32)MPX_WIDE_PAD,
+            (f32)(ctx->fb_width + MPX_WIDE_PAD), -1.0f, 1.0f);
   } else {
     guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f, (f32)ctx->fb_width, -1.0f,
             1.0f);
