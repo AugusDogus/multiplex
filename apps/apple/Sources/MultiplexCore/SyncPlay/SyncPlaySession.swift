@@ -387,8 +387,19 @@ public actor SyncPlaySession {
             // The room played on while a playing frame was on its way.
             let roomMs = state.positionMs + (state.playstate.paused ? 0 : UInt64(latency.forwardMs))
             let measured = await options.localPositionMs?()
+            let isOurs = state.clientAck > 0 && state.playstate.setBy == machine.localDeviceID
+            if machine.authority == .claimed, state.serverAck > 0, isOurs, state.clientAck < machine.commandID {
+                // The server ignores us until it is acknowledged, so it has dropped every claim since
+                // the one that comes back here. The acknowledgement carries the newest.
+                machine.sendAgain(at: now())
+                let answer = SyncPlayFrames.Acknowledging(server: state.serverAck, ping: latency.answer(state.ping))
+                await reply(
+                    try claimFrame(commandID: machine.commandID, paused: machine.paused, positionMs: machine.positionMs, doSeek: true, answer: answer),
+                    on: connection
+                )
+            }
             // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
-            if state.commandId == nil || state.serverAck > 0 {
+            else if state.commandId == nil || state.serverAck > 0 {
                 // A peer's change moves this player too, so its old position means nothing yet.
                 let reported = machine.reportedPositionMs(
                     roomMs: roomMs, paused: state.playstate.paused, measuredMs: state.serverAck > 0 ? nil : measured
@@ -399,6 +410,9 @@ public actor SyncPlaySession {
                 )
             }
             if state.commandId.map({ $0 > 0 }) ?? (!state.playstate.paused || state.positionMs > 0) { authoritative = true }
+            if state.serverAck == 0, state.clientAck != machine.commandID {
+                machine.giveUpUnansweredClaim(at: now(), commandID: state.commandId)
+            }
             guard let event = Self.remoteEvent(for: state, machine: machine, username: machine.localDeviceID, nowMs: now(), localPositionMs: measured, roomMs: roomMs) else {
                 return
             }
@@ -447,6 +461,18 @@ public actor SyncPlaySession {
         try await connection.send(text: frame)
     }
 
+    /// A claim in the dialect of this socket, which can acknowledge a server change too.
+    private func claimFrame(
+        commandID: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, answer: SyncPlayFrames.Acknowledging? = nil
+    ) throws(PlexError) -> String {
+        switch options.wire {
+        case .live:
+            try SyncPlayFrames.liveState(clientCounter: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: now(), answer: answer)
+        case .emulator:
+            try SyncPlayFrames.state(commandID: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: now(), answer: answer)
+        }
+    }
+
     private func command(_ event: SyncplayEvent, doSeek: Bool) async throws(PlexError) {
         guard case let .open(connection, activeID) = link else {
             throw .syncPlay(.notConnected(room: options.room))
@@ -455,13 +481,7 @@ public actor SyncPlaySession {
         continuation.yield(.playback(outcome, setBy: machine.localDeviceID))
         if case let .broadcast(commandID, paused, positionMs) = outcome.action {
             do throws(PlexError) {
-                let frame = switch options.wire {
-                case .live:
-                    try SyncPlayFrames.liveState(clientCounter: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: now())
-                case .emulator:
-                    try SyncPlayFrames.state(commandID: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: now())
-                }
-                try await connection.send(text: frame)
+                try await connection.send(text: claimFrame(commandID: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek))
             } catch {
                 if case let .open(_, currentID) = link, currentID == activeID {
                     _ = machine.rollbackUnacknowledgedClaim()

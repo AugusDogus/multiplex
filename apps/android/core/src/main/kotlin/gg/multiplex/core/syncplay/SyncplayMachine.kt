@@ -97,6 +97,15 @@ data class SyncplayMachine(
     fun reportedPositionMs(roomMs: Long, paused: Boolean, measuredMs: Long?): Long =
         if (paused || measuredMs == null || abs(measuredMs - roomMs) > drift.hardSeekThresholdMs) roomMs else measuredMs
 
+    /** The claim as it goes out once more: from where the timeline is by now, and waiting anew. */
+    fun sentAgain(nowMs: Long): SyncplayMachine = copy(positionMs = projectedPositionMs(nowMs), lastUpdateMs = nowMs)
+
+    /**
+     * Whether a claim has waited [CLAIM_WAIT_MS] for its receipt. The real server answers within its
+     * round trip; one that never will has dropped the claim, and the room is where the ticks say.
+     */
+    fun isUnanswered(nowMs: Long): Boolean = authority == Authority.Claimed && nowMs - lastUpdateMs >= CLAIM_WAIT_MS
+
     fun step(event: SyncplayEvent): SyncplayStep = when (event) {
         is SyncplayEvent.RemoteState -> remote(event)
         is SyncplayEvent.LocalSeek -> local(event.nowMs, paused, event.positionMs)
@@ -153,4 +162,9 @@ data class SyncplayMachine(
 
     private fun rejected(machine: SyncplayMachine, reason: RejectReason) =
         SyncplayStep(machine, accepted = false, rejectReason = reason, action = SyncplayAction.None)
+
+    companion object {
+        /** How long a claim waits for its receipt before a tick wins. */
+        const val CLAIM_WAIT_MS = 2_000L
+    }
 }

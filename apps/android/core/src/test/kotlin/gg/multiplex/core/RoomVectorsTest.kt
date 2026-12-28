@@ -7,6 +7,7 @@ import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import gg.multiplex.core.syncplay.SyncplayMachine
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -40,7 +41,8 @@ class RoomVectorsTest {
     private fun JsonObject.ms(key: String) = getValue(key).jsonPrimitive.double * 1_000
 
     @Test
-    fun `a silent link is probed when the shared rule says so`() {
+    fun `the shared waiting times are this client's`() {
+        assertEquals(spec.obj("unansweredClaim").long("giveUpAfterMs"), SyncplayMachine.CLAIM_WAIT_MS)
         val rule = spec.obj("silentLink")
         assertEquals(LivenessConfig(rule.long("probeAfterMs"), rule.long("giveUpAfterMs")), LivenessConfig())
     }
@@ -95,6 +97,8 @@ class RoomVectorsTest {
                         }
                     }
                     "local_seek" -> assertTrue(at, session.seek(step.long("positionMs")) is PlexResult.Ok)
+                    "local_pause", "local_play" ->
+                        assertTrue(at, session.setPaused(kind == "local_pause", step.long("positionMs")) is PlexResult.Ok)
                     "socket_lost" -> listener.onFailure("lost")
                     else -> error("$at: unknown kind $kind")
                 }
@@ -113,6 +117,9 @@ class RoomVectorsTest {
     private fun checkAnswer(at: String, expected: JsonObject, sent: JsonObject) {
         assertEquals("$at answered position", expected.long("positionMs").toDouble(), sent.obj("playstate").ms("position"), 1.0)
         assertEquals("$at answered paused", expected.bool("paused"), sent.obj("playstate").bool("paused"))
+        val claim = expected["claim"]?.jsonPrimitive?.long ?: 0
+        assertEquals("$at carried claim", claim, sent.obj("ignoringOnTheFly").long("client"))
+        assertEquals("$at doSeek", claim > 0, sent.obj("playstate").bool("doSeek"))
         assertEquals("$at answered server", expected.long("server"), sent.obj("ignoringOnTheFly").long("server"))
         val trip = expected["clientRttMs"]?.jsonPrimitive?.double
         if (trip == null) {

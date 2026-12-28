@@ -61,6 +61,14 @@ type Member = {
   isReady: boolean | null;
   /** The client's own stamp and when it came. Handed back once, as SyncPlay's server does. */
   stamp: { readonly sent: number; readonly arrivedMs: number } | undefined;
+  /**
+   * Changes announced to this client that it has not acknowledged (`serverIgnoringOnTheFly` in
+   * SyncPlay's `protocols.py`). Until it has, it hears of further changes but gets no ticks, and
+   * every State it sends is ignored.
+   */
+  announced: number;
+  /** The client's last counter, handed back once with the next State (`clientIgnoringOnTheFly`). */
+  receipt: number;
   /** Seconds from a State leaving here to the client's answer; 0 until one has come. */
   rtt: number;
 };
@@ -92,19 +100,23 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
   function position() {
     return playback.position + (playback.paused ? 0 : (performance.now() - changed) / 1000);
   }
-  function state(peer: Socket, author?: Socket, ack = 0, doSeek = false) {
-    const mine = author === peer;
+  /** `change`: somebody changed the room, so this must be acknowledged. Whoever did it hears it too. */
+  function state(peer: Socket, change?: { readonly doSeek: boolean }) {
     const member = peers.get(peer);
-    const stamp = member?.stamp;
-    if (member) member.stamp = undefined;
+    if (!member) return;
+    if (change) member.announced += 1;
+    else if (member.announced > 0) return;
+    const { stamp, receipt, announced } = member;
+    member.stamp = undefined;
+    member.receipt = 0;
     peer.send(
       JSON.stringify({
         State: {
           commandId,
-          playstate: { ...playback, position: position(), doSeek },
-          ignoringOnTheFly: { client: mine ? ack : 0, server: author && !mine ? commandId : 0 },
+          playstate: { ...playback, position: position(), doSeek: change?.doSeek ?? false },
+          ignoringOnTheFly: { client: receipt, server: announced },
           ping: {
-            serverRtt: member?.rtt ?? 0,
+            serverRtt: member.rtt,
             latencyCalculation: Date.now() / 1000,
             // The time the stamp waited here is not network delay.
             clientLatencyCalculation: stamp
@@ -134,7 +146,15 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
   function join(peer: Socket, username: string) {
     const { userId } = peer.data;
     if (!users.has(userId)) return peer.close(1008, "Join the room first");
-    peers.set(peer, { username, userId, isReady: null, stamp: undefined, rtt: 0 });
+    peers.set(peer, {
+      username,
+      userId,
+      isReady: null,
+      stamp: undefined,
+      announced: 0,
+      receipt: 0,
+      rtt: 0,
+    });
     peer.send(JSON.stringify({ Hello: { version: "1.6.4", room: { name: id }, username } }));
     presence(username, "joined");
     state(peer);
@@ -160,6 +180,9 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
         member.rtt = Math.max(0, Date.now() / 1000 - ping.latencyCalculation);
       if (ping?.clientLatencyCalculation)
         member.stamp = { sent: ping.clientLatencyCalculation, arrivedMs: performance.now() };
+      if (counters?.server === member.announced) member.announced = 0;
+      if (counters?.client !== undefined) member.receipt = counters.client;
+      if (member.announced > 0) return;
       // Legacy observers echo server ticks with client=0. Relays must not become new claims.
       const ack = counters?.client ?? 0;
       if (claim === undefined && counters && ack === 0) return;
@@ -170,7 +193,7 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
       commandId = claim ?? commandId + 1;
       changed = performance.now();
       playback = { position: playstate.position, paused: playstate.paused, setBy: member.username };
-      for (const other of peers.keys()) state(other, peer, ack, playstate.doSeek);
+      for (const other of peers.keys()) state(other, { doSeek: playstate.doSeek ?? false });
     }
   }
   return {

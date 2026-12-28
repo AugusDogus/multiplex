@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Schema as S } from "effect";
 import raw from "../../../../../spec/conformance/room.vectors.json";
+import { claimWaitMs } from "./arbiter";
 import { connectSyncPlay, Liveness } from "./session";
 
 const Room = S.Struct({
@@ -21,12 +22,15 @@ const ServerState = S.Struct({
       paused: S.Boolean,
       positionMs: S.Finite,
       clientRttMs: S.optionalKey(S.Finite),
+      /** The claim the answer carries, if any. */
+      claim: S.optionalKey(S.Int),
     }),
   ),
   room: Room,
 });
 const Vectors = S.Struct({
   silentLink: S.Struct({ probeAfterMs: S.Finite, giveUpAfterMs: S.Finite }),
+  unansweredClaim: S.Struct({ giveUpAfterMs: S.Finite }),
   roomVectors: S.NonEmptyArray(
     S.Struct({
       id: S.String,
@@ -35,7 +39,7 @@ const Vectors = S.Struct({
         S.Union([
           ServerState,
           S.Struct({
-            kind: S.Literal("local_seek"),
+            kind: S.Literals(["local_seek", "local_pause", "local_play"]),
             nowMs: S.Finite,
             positionMs: S.Finite,
             room: Room,
@@ -55,8 +59,8 @@ const spec = S.decodeUnknownSync(Vectors)(raw);
 
 const Answer = S.Struct({
   State: S.Struct({
-    playstate: S.Struct({ position: S.Finite, paused: S.Boolean }),
-    ignoringOnTheFly: S.Struct({ client: S.Literal(0), server: S.Int }),
+    playstate: S.Struct({ position: S.Finite, paused: S.Boolean, doSeek: S.Boolean }),
+    ignoringOnTheFly: S.Struct({ client: S.Int, server: S.Int }),
     ping: S.Struct({ clientRtt: S.optionalKey(S.Finite) }),
   }),
 });
@@ -110,9 +114,10 @@ function serve(first: unknown, joinedAs: string) {
   };
 }
 
-test("a silent link is probed when the shared rule says so", () => {
+test("the shared waiting times are this client's", () => {
   const { idlePingMs, pongTimeoutMs } = Liveness.live;
   expect(spec.silentLink).toEqual({ probeAfterMs: idlePingMs, giveUpAfterMs: pongTimeoutMs });
+  expect(spec.unansweredClaim).toEqual({ giveUpAfterMs: claimWaitMs });
 });
 
 for (const vector of spec.roomVectors)
@@ -145,12 +150,16 @@ for (const vector of spec.roomVectors)
         const { answer } = step;
         expect(answers, at).toHaveLength(answer === null ? 0 : 1);
         if (answer !== null) {
-          const { positionMs, clientRttMs, ...rest } = answer;
+          const { positionMs, clientRttMs, claim = 0, ...rest } = answer;
           for (const { State } of answers) {
             expect(
-              { server: State.ignoringOnTheFly.server, paused: State.playstate.paused },
+              {
+                ...State.ignoringOnTheFly,
+                paused: State.playstate.paused,
+                doSeek: State.playstate.doSeek,
+              },
               at,
-            ).toEqual(rest);
+            ).toEqual({ ...rest, client: claim, doSeek: claim > 0 });
             expect(Math.abs(State.playstate.position * 1000 - positionMs), at).toBeLessThanOrEqual(
               1,
             );
@@ -158,9 +167,14 @@ for (const vector of spec.roomVectors)
             else expect((State.ping.clientRtt ?? 0) * 1000, at).toBeCloseTo(clientRttMs, 0);
           }
         }
-      } else if (step.kind === "local_seek") {
+      } else if (step.kind !== "socket_lost") {
+        const { kind, positionMs } = step;
         // oxlint-disable-next-line no-await-in-loop
-        await Effect.runPromise(sync.seek(step.positionMs));
+        await Effect.runPromise(
+          kind === "local_seek"
+            ? sync.seek(positionMs)
+            : sync.setPaused(kind === "local_pause", positionMs),
+        );
       } else {
         const closed = Promise.withResolvers<void>();
         sync.subscribe((event) => event.kind === "Closed" && closed.resolve());

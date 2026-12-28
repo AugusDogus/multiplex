@@ -7,6 +7,7 @@ import type { VerifiedServer } from "./discovery";
 import { Friends } from "./home";
 import { createWebClient, type WebClient } from "./index";
 import type { MediaItem } from "./library";
+import { Arbiter } from "./syncplay/arbiter";
 import { Playlists } from "./playlists";
 import { Progress, type ProgressEvent, type ProgressState } from "./progress";
 import { Watchlist } from "./watchlist";
@@ -172,4 +173,51 @@ test("Watch Together friends merge plex.tv and Community without duplicates", as
   ]);
   // The emulator's avatars are server paths, so none is loaded as an account avatar.
   expect(friends.map(Friends.avatar)).toEqual([undefined, undefined, undefined]);
+});
+
+test("commands in quick succession leave both devices of one account where the last one says", async () => {
+  const room = await run(
+    client.rooms.create(session, {
+      title: "Quick",
+      sourceUri: "server://local/library/metadata/101",
+    }),
+  );
+  const join = () => run(client.syncplay(session, room));
+  const [first, second] = [await join(), await join()];
+  expect([first.username(), second.username()]).toEqual([
+    session.user.username,
+    `${session.user.username}_`,
+  ]);
+  const together = (positionMs: number, paused: boolean) =>
+    Promise.all(
+      [first, second].map((device) =>
+        run(
+          device.waitUntil(`${positionMs}, paused ${paused}`, () => {
+            const state = device.state();
+            const at = Arbiter.positionAt(state, Date.now());
+            return (
+              state.authority.kind === "Confirmed" &&
+              state.paused === paused &&
+              Math.abs(at - positionMs) < 1_000
+            );
+          }),
+        ),
+      ),
+    );
+  // The server ignores a device until it acknowledges what came before.
+  await run(first.seek(100_000));
+  await run(first.seek(200_000));
+  await together(200_000, true);
+  for (const positionMs of [300_000, 400_000, 500_000])
+    // oxlint-disable-next-line no-await-in-loop
+    await run(second.seek(positionMs));
+  await together(500_000, true);
+  await run(second.setPaused(false, 500_000));
+  await run(second.seek(600_000));
+  await together(600_000, false);
+  await run(first.seek(700_000));
+  await run(first.setPaused(true, 700_000));
+  await together(700_000, true);
+  first.close();
+  second.close();
 });

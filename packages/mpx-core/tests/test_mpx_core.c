@@ -1648,6 +1648,11 @@ static void check_room_answer(const char *sent, JsonCursor want,
   EXPECT(room_u64(counters, "server", id) == room_u64(want, "server", id),
          "%s: answered server counter", id);
   JsonCursor val;
+  bool carries = json_find_field(want, "claim", &val);
+  EXPECT(room_u64(counters, "client", id) ==
+             (carries ? room_u64(want, "claim", id) : 0u),
+         "%s: claim in %s", id, sent);
+  EXPECT(room_bool(play, "doSeek", id) == carries, "%s: doSeek", id);
   bool trip = json_find_field(want, "clientRttMs", &val);
   EXPECT(json_find_field(ping, "clientRtt", &val) == trip, "%s: clientRtt: %s",
          id, sent);
@@ -1682,6 +1687,10 @@ static void run_room_vectors(JsonCursor root) {
   EXPECT(json_find_field(root, "silentLink", &val), "missing silentLink");
   uint64_t probe_after = room_u64(val, "probeAfterMs", "silentLink");
   uint64_t give_up_after = room_u64(val, "giveUpAfterMs", "silentLink");
+  EXPECT(json_find_field(root, "unansweredClaim", &val) &&
+             room_u64(val, "giveUpAfterMs", "unansweredClaim") ==
+                 MPX_SYNC_CLAIM_WAIT_MS,
+         "unansweredClaim");
   bool first = true;
   size_t count = 0u;
   while (json_next_array_item(&arr, &first, &item)) {
@@ -1766,8 +1775,10 @@ static void run_room_vectors(JsonCursor root) {
         if (wire.count == 1u && *val.p != 'n') {
           check_room_answer(wire.frames[0], val, label);
         }
-      } else if (strcmp(kind, "local_seek") == 0) {
-        evt.kind = MPX_SYNC_EVT_LOCAL_SEEK;
+      } else if (strncmp(kind, "local_", 6u) == 0) {
+        evt.kind = strcmp(kind, "local_pause") == 0  ? MPX_SYNC_EVT_LOCAL_PAUSE
+                   : strcmp(kind, "local_play") == 0 ? MPX_SYNC_EVT_LOCAL_PLAY
+                                                     : MPX_SYNC_EVT_LOCAL_SEEK;
         evt.position_ms = room_u64(step, "positionMs", label);
         MpxSyncOutcome out = mpx_sync_apply(&app.sync, &evt);
         EXPECT(mpx_plex_ws_send_state_ex(&plex, out.command_id, out.position_ms,

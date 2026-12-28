@@ -80,20 +80,27 @@ export const Frames = {
   hello: (username: string, room: string) =>
     JSON.stringify({ Hello: { version: protocolVersion, username, room: { name: room } } }),
 
-  /** A local claim. The emulator also gets its `commandId`; live Plex counts with `client`. */
+  /**
+   * A local claim. The emulator also gets its `commandId`; live Plex counts with `client`. `answer`
+   * makes it the acknowledgement of a server change too, see {@link Frames.serverAck}.
+   */
   state: (
     wire: SyncPlayWire,
     commandId: number,
     paused: boolean,
     positionMs: number,
     doSeek: boolean,
+    answer?: {
+      readonly server: number;
+      readonly ping: Readonly<Record<string, typeof S.Json.Type>>;
+    },
   ) =>
     JSON.stringify({
       State: {
         ...(wire === "Emulator" ? { commandId } : {}),
         playstate: { paused, position: positionMs / 1000, doSeek },
-        ignoringOnTheFly: { client: commandId },
-        ping: { clientLatencyCalculation: Date.now() / 1000 },
+        ignoringOnTheFly: { client: commandId, ...(answer && { server: answer.server }) },
+        ping: { ...answer?.ping, clientLatencyCalculation: Date.now() / 1000 },
       },
     }),
 

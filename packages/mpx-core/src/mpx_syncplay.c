@@ -94,6 +94,23 @@ uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
   return state->position_ms + elapsed;
 }
 
+void mpx_sync_send_again(MpxSyncState *state, uint64_t now_ms) {
+  if (!state)
+    return;
+  state->position_ms = mpx_sync_projected_position_ms(state, now_ms);
+  state->last_update_ms = now_ms;
+}
+
+void mpx_sync_give_up_unanswered(MpxSyncState *state, uint64_t now_ms,
+                                 uint64_t command_id) {
+  if (!state || state->authority != MPX_AUTH_CLAIMED ||
+      command_id > state->command_id || now_ms < state->last_update_ms ||
+      now_ms - state->last_update_ms < MPX_SYNC_CLAIM_WAIT_MS)
+    return;
+  state->command_id = command_id;
+  state->authority = MPX_AUTH_CONFIRMED;
+}
+
 static double compute_nudge_rate(const MpxDriftConfig *drift, int64_t drift_ms,
                                  uint64_t abs_drift) {
   double span = drift->hard_seek_threshold_ms > 0u
