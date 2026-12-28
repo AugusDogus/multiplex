@@ -58,6 +58,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.Phase
+import gg.multiplex.android.Remote
+import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
@@ -81,6 +84,7 @@ import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.Skip
+import gg.multiplex.core.together.LobbyRoster
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -378,16 +382,22 @@ private fun Heading(item: MediaItem?, status: PlaybackStatus.Active, live: LiveV
 private fun RoomChip(room: TogetherState.InRoom, viewModel: AppViewModel) {
     val snapshot by room.session.state.collectAsStateWithLifecycle()
     val sync = roomSyncStatus(viewModel, room)
-    val people = snapshot.seats.size.coerceAtLeast(1)
+    val phase by viewModel.phase.collectAsStateWithLifecycle()
+    val friends by viewModel.friends.collectAsStateWithLifecycle()
+    // Once the room is gone, nobody is known to be here.
+    val you = (phase as? Phase.Ready)?.home?.session?.user?.takeIf { sync != SyncStatus.Offline }
+    val people = you?.let { LobbyRoster.countHere(room.room.users, snapshot.seats.keys, it, (friends as? Remote.Loaded)?.value.orEmpty()) }
     Row(
         Modifier.padding(top = Tv.safeY, end = Tv.safeX).background(Multiplex.palette.surface2, CircleShape).height(Tv.tab).padding(horizontal = Tv.half + Tv.quarter).semantics(mergeDescendants = true) {},
         Arrangement.spacedBy(Tv.half + Tv.quarter),
         Alignment.CenterVertically,
     ) {
         SyncStatusLabel(sync)
-        Row(Modifier.semantics { contentDescription = if (people == 1) "1 person here" else "$people people here" }, Arrangement.spacedBy(Tv.quarter), Alignment.CenterVertically) {
-            Icon(Icons.Default.Groups, null, Modifier.size(Tv.gap - Tv.quarter), tint = Multiplex.palette.textPrimary)
-            Text(people.toString(), style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary)
+        if (people != null) {
+            Row(Modifier.semantics { contentDescription = if (people == 1) "1 person here" else "$people people here" }, Arrangement.spacedBy(Tv.quarter), Alignment.CenterVertically) {
+                Icon(Icons.Default.Groups, null, Modifier.size(Tv.gap - Tv.quarter), tint = Multiplex.palette.textPrimary)
+                Text(people.toString(), style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary)
+            }
         }
     }
 }
