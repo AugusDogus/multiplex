@@ -76,8 +76,8 @@ enum {
   MPX_PS2_MAIN_PRIORITY = 0x40,
   MPX_PS2_AUDIO_PRIORITY = 0x30,
   /* The largest picture the decoder accepts (MPX_CODEC_MAX_W and _H). */
-  MPX_PS2_VIDEO_W = 320,
-  MPX_PS2_VIDEO_H = 240
+  MPX_PS2_VIDEO_W = 256,
+  MPX_PS2_VIDEO_H = 192
 };
 
 static GSGLOBAL *g_ps2_gs;

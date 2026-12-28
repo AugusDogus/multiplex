@@ -11,6 +11,7 @@
  * the compressed bytes and decodes just ahead of the playback position.
  */
 
+#include "mpx_app.h"
 #include "mpx_player.h"
 
 #ifdef __cplusplus
@@ -146,8 +147,12 @@ void mpx_dc_media_reset(MpxDcMedia *m);
 MpxStatus mpx_dc_media_pull(MpxDcMedia *m, uint64_t position_ms,
                             MpxDcVideoFrame *out);
 
-/* Rewrites a Plex transcode URL to this console's size and bitrate limits.
- * URLs without those parameters are copied unchanged. */
+/* What this console can play, best first: the limits above, then smaller ones
+ * for a slow network. Returns how many. Give them to MpxConsoleHooks. */
+size_t mpx_dc_media_qualities(MpxQuality out[MPX_APP_QUALITIES]);
+
+/* Copies a Plex transcode URL, with a size and bitrate above this console's
+ * limits lowered to them. */
 MpxStatus mpx_dc_media_cap_url(const char *url, char *out, size_t cap);
 
 #ifdef __cplusplus

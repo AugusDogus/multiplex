@@ -154,6 +154,10 @@ typedef struct MpxConsoleHooks {
   /* Before a title opens and after it closes. */
   void (*reset_decoder)(void *ctx);
   uint64_t (*now_us)(void *ctx);
+  /* What this console can play, best first, if its decoder sets the limit and
+   * not its tier: see mpx_dc_media_qualities(). */
+  MpxQuality qualities[MPX_APP_QUALITIES];
+  size_t quality_count;
 } MpxConsoleHooks;
 
 typedef struct MpxConsoleAppState {
@@ -1541,8 +1545,11 @@ mpx_console_start_on(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->player = player;
   s->hal = hal;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
+  if (hooks.quality_count > 0u) {
+    mpx_app_set_qualities(&s->app, hooks.qualities, hooks.quality_count);
+  }
 #ifdef MPX_CONSOLE_STEADY_HEIGHT
-  while (s->app.quality + 1u < mpx_app_quality_count(cfg->tier) &&
+  while (s->app.quality + 1u < s->app.quality_count &&
          mpx_app_quality(&s->app).h > MPX_CONSOLE_STEADY_HEIGHT) {
     s->app.quality++;
   }

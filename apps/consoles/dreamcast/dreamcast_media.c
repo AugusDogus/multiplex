@@ -4,6 +4,7 @@
 #include <libavutil/mem.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(MPX_DC_CODEC_PAD >= AV_INPUT_BUFFER_PADDING_SIZE,
@@ -655,32 +656,66 @@ void mpx_dc_media_reset(MpxDcMedia *m) {
   m->status = MPX_OK;
 }
 
-/* Replaces the value of one query parameter in place. */
-static MpxStatus set_param(char *url, size_t cap, const char *name,
-                           const char *value) {
-  char *at = strstr(url, name);
-  if (at == NULL)
-    return MPX_OK;
-  at += strlen(name);
-  size_t old = strcspn(at, "&"), len = strlen(value);
-  if (strlen(url) - old + len >= cap)
+size_t mpx_dc_media_qualities(MpxQuality out[MPX_APP_QUALITIES]) {
+  static const MpxQuality lower[] = {
+      {500u, 320u, 240u}, {300u, 256u, 192u}, {200u, 192u, 144u}};
+  const MpxQuality best = {MPX_DC_VIDEO_KBPS, MPX_DC_VIDEO_MAX_W,
+                           MPX_DC_VIDEO_MAX_H};
+  size_t n = 0u;
+  out[n++] = best;
+  for (size_t i = 0u; i < sizeof(lower) / sizeof(lower[0]) && n < 3u; ++i)
+    if (lower[i].kbps < best.kbps && lower[i].w <= best.w &&
+        lower[i].h <= best.h)
+      out[n++] = lower[i];
+  return n;
+}
+
+/* Puts value in place of the len characters at at. */
+static MpxStatus replace(char *url, size_t cap, char *at, size_t len,
+                         const char *value) {
+  const size_t with = strlen(value);
+  if (strlen(url) - len + with >= cap)
     return MPX_ERR_BUFFER_TOO_SMALL;
-  memmove(at + len, at + old, strlen(at + old) + 1u);
-  memcpy(at, value, len);
+  memmove(at + with, at + len, strlen(at + len) + 1u);
+  memcpy(at, value, with);
   return MPX_OK;
 }
 
+/* The number at text, or the limit if there is none or it is larger. */
+static unsigned at_most(unsigned limit, const char *text, char **end) {
+  const unsigned long n = strtoul(text, end, 10);
+  return n == 0u || n > limit ? limit : (unsigned)n;
+}
+
 MpxStatus mpx_dc_media_cap_url(const char *url, char *out, size_t cap) {
+  static const char size_name[] = "&videoResolution=";
+  static const char rate_name[] = "&maxVideoBitrate=";
   if (url == NULL || out == NULL)
     return MPX_ERR_INVALID_ARG;
   size_t len = strlen(url);
   if (len >= cap)
     return MPX_ERR_BUFFER_TOO_SMALL;
   memcpy(out, url, len + 1u);
-  char size[24], rate[12];
-  (void)snprintf(size, sizeof(size), "%dx%d", (int)MPX_DC_VIDEO_MAX_W,
-                 (int)MPX_DC_VIDEO_MAX_H);
-  (void)snprintf(rate, sizeof(rate), "%d", (int)MPX_DC_VIDEO_KBPS);
-  MpxStatus st = set_param(out, cap, "&videoResolution=", size);
-  return st == MPX_OK ? set_param(out, cap, "&maxVideoBitrate=", rate) : st;
+  char value[24];
+  char *at = strstr(out, size_name);
+  if (at != NULL) {
+    at += sizeof(size_name) - 1u;
+    char *end;
+    const unsigned w = at_most(MPX_DC_VIDEO_MAX_W, at, &end);
+    const unsigned h =
+        at_most(MPX_DC_VIDEO_MAX_H, *end == 'x' ? end + 1 : end, &end);
+    (void)snprintf(value, sizeof(value), "%ux%u", w, h);
+    MpxStatus st = replace(out, cap, at, strcspn(at, "&"), value);
+    if (st != MPX_OK)
+      return st;
+  }
+  at = strstr(out, rate_name);
+  if (at != NULL) {
+    at += sizeof(rate_name) - 1u;
+    char *end;
+    (void)snprintf(value, sizeof(value), "%u",
+                   at_most(MPX_DC_VIDEO_KBPS, at, &end));
+    return replace(out, cap, at, strcspn(at, "&"), value);
+  }
+  return MPX_OK;
 }

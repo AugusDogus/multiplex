@@ -240,10 +240,11 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
       }
     break;
   case MPX_PANEL_PLAYER:
-    add(rows, &n, (Row){.label = "Quality",
-                        .value = mpx_app_quality(app).label,
-                        .action = ROW_OPEN,
-                        .arg = MPX_PANEL_QUALITY});
+    if (app->quality_count > 1u)
+      add(rows, &n, (Row){.label = "Quality",
+                          .value = app->quality_labels[app->quality],
+                          .action = ROW_OPEN,
+                          .arg = MPX_PANEL_QUALITY});
     if (streams_of(app, MPX_STREAM_SUBTITLE) > 0u)
       add(rows, &n, (Row){.label = "Subtitles",
                           .value = stream_label(app, MPX_STREAM_SUBTITLE),
@@ -261,8 +262,8 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
     /* No Speed: nothing here can stretch sound to match. */
     break;
   case MPX_PANEL_QUALITY:
-    for (uint32_t i = 0u; i < mpx_app_quality_count(app->tier); ++i)
-      add(rows, &n, (Row){.label = mpx_app_quality_at(app->tier, i).label,
+    for (uint32_t i = 0u; i < app->quality_count; ++i)
+      add(rows, &n, (Row){.label = app->quality_labels[i],
                           .action = ROW_QUALITY,
                           .arg = i,
                           .checked = app->quality == i});

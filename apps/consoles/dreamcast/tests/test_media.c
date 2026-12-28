@@ -342,6 +342,28 @@ int main(void) {
   assert(strcmp(url, "https://s/start.m3u8?maxVideoBitrate=1&protocol=hls&"
                      "maxVideoBitrate=300&videoQuality=100&"
                      "videoResolution=256x160&session=a") == 0);
+  /* It only lowers. */
+  assert(mpx_dc_media_cap_url("https://s/a?x=1&maxVideoBitrate=200&"
+                              "videoResolution=192x900",
+                              url, sizeof(url)) == MPX_OK &&
+         strcmp(url, "https://s/a?x=1&maxVideoBitrate=200&"
+                     "videoResolution=192x160") == 0);
+  /* What the menu offers is what the server is asked for, as it is. */
+  MpxQuality offered[MPX_APP_QUALITIES];
+  const size_t choices = mpx_dc_media_qualities(offered);
+  assert(choices > 1u && offered[0].w == MPX_DC_VIDEO_MAX_W &&
+         offered[0].h == MPX_DC_VIDEO_MAX_H &&
+         offered[0].kbps == MPX_DC_VIDEO_KBPS);
+  for (size_t i = 0u; i < choices; ++i) {
+    char asked[512], sent[512];
+    assert(i == 0u || offered[i].kbps < offered[i - 1u].kbps);
+    assert(mpx_hls_build_plex_url(
+               "https://s", "/library/metadata/1", "a", "token",
+               offered[i].kbps, offered[i].w, offered[i].h, false, asked,
+               sizeof(asked)) == MPX_OK);
+    assert(mpx_dc_media_cap_url(asked, sent, sizeof(sent)) == MPX_OK &&
+           strcmp(asked, sent) == 0);
+  }
   assert(mpx_dc_media_cap_url("https://s/live.ts", url, sizeof(url)) == MPX_OK &&
          strcmp(url, "https://s/live.ts") == 0);
   assert(mpx_dc_media_cap_url("https://s/live.ts", url, 8) ==

@@ -61,8 +61,13 @@ endif
 # H.264, MPEG-2 and AAC. Without it a title plays as an empty screen.
 ENABLE_CODECS ?= 1
 ifeq ($(ENABLE_CODECS),1)
-CFLAGS += -DMPX_ENABLE_CODECS -DMPX_CODEC_MAX_W=320 -DMPX_CODEC_MAX_H=240 \
-	-DMPX_CODEC_KBPS=500 -DMPX_CODEC_FAST=1 -DMPX_CODEC_FIFO_UNITS=1024 \
+# The largest picture that leaves time for sound, the network and drawing. A film
+# of 24 pictures a second allows 41.7 ms for each. One that is mostly action, as
+# x264's veryfast preset makes it, takes 17 ms at 256x144 and 28 ms at 320x180 in
+# PCSX2, which has no cache misses, and by the estimate of ../host-sim/estimate
+# 22 and 37 ms with them. In 4:3, 256x192 takes 27 ms and 320x240 takes 44.
+CFLAGS += -DMPX_ENABLE_CODECS -DMPX_CODEC_MAX_W=256 -DMPX_CODEC_MAX_H=192 \
+	-DMPX_CODEC_KBPS=300 -DMPX_CODEC_FAST=1 -DMPX_CODEC_FIFO_UNITS=1024 \
 	'-DMPX_CODEC_VIDEO_FIFO_BYTES=(1536 * 1024)' \
 	'-DMPX_CODEC_AUDIO_FIFO_BYTES=(384 * 1024)' -isystem $(PS2_LIBS)/include
 SRCS += $(CURDIR)/../shared/mpx_console_codec.c $(CURDIR)/ps2_atomic.c
