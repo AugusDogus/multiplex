@@ -43,9 +43,9 @@ export function createWebClient(ctx: PlexContext) {
       }),
     signIn: (token: string) => Auth.signIn(ctx, token),
     discover: (session: Session) => Discovery.firstServer(ctx, session.token),
-    /** Connect to `preferred`, else the first server that answers; the others follow. */
-    openServer: (session: Pick<Session, "token">, preferred?: string) =>
-      Discovery.open(ctx, session.token, preferred),
+    /** Connect to the preferred server, else the first that answers; the others follow. */
+    openServer: (session: Pick<Session, "token">, options?: Parameters<typeof Discovery.open>[2]) =>
+      Discovery.open(ctx, session.token, options),
     libraries: (server: VerifiedServer) => Library.all(ctx, server),
     /** One light request: which libraries a server has, without their items. */
     sections: (server: VerifiedServer) => Library.sections(ctx, server),

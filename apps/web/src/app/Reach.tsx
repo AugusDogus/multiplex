@@ -1,0 +1,302 @@
+import { Command, LogOut, RotateCw, Server } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import type { ServerChoice } from "../client/errors";
+import { Button } from "../components/ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../components/ui/dialog";
+import { LoadingShell, Spinner } from "./Loading";
+import type { Unreached } from "./openAccount";
+import type { Reaching } from "./reconnect";
+
+/** Whose sign-in is waiting and for which server, as far as this browser remembers. */
+export type Waiting = { readonly user?: string | undefined; readonly server?: string | undefined };
+
+const reasons: Record<Unreached["why"], string> = {
+  Plex: "plex.tv, which says where your server is, does not answer. Check this browser's network connection.",
+  PlexError:
+    "plex.tv, which says where your server is, answers only with an error. It may work again soon.",
+  Server: "It does not answer. It may be off, or on a network this browser cannot get to.",
+  ServerError: "It answers, but only with an error. It may still be starting.",
+  NoServers: "This Plex account has no server yet. Add or share one at plex.tv.",
+};
+
+/** The words every Multiplex app uses while a server does not answer. */
+export const ReachWords = {
+  connecting: (waiting: Waiting) => `Connecting to ${waiting.server ?? "your Plex server"}`,
+  signedIn: (waiting: Waiting) =>
+    waiting.user === undefined ? "Signed in" : `Signed in as ${waiting.user}`,
+  title: (state: Reaching<Unreached>, waiting: Waiting) => {
+    const server = state.failure?.server?.name ?? waiting.server ?? "your Plex server";
+    if (state.failure === undefined) return `Waiting for ${server}`;
+    return state.failure.why === "NoServers" ? "No server to connect to" : `Cannot reach ${server}`;
+  },
+  reason: (state: Reaching<Unreached>) =>
+    state.failure === undefined
+      ? "It is taking a long time to answer."
+      : reasons[state.failure.why],
+  stillSignedIn: (waiting: Waiting) =>
+    waiting.user === undefined
+      ? "You are still signed in."
+      : `You are still signed in as ${waiting.user}.`,
+  next: (secondsLeft: number) => `Trying again in ${secondsLeft} s`,
+} as const;
+
+/** Another of the viewer's servers that answers, to offer in place of the one that does not. */
+export const otherServer = (state: Reaching<Unreached>): ServerChoice | undefined =>
+  state.failure?.servers.find(
+    (s) => s.reachable && s.machineIdentifier !== state.failure?.server?.machineIdentifier,
+  );
+
+function useSecondsLeft(atMs: number | undefined) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (atMs === undefined) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [atMs]);
+  return atMs === undefined ? 0 : Math.max(0, Math.ceil((atMs - now) / 1000));
+}
+
+function NextTry(props: { readonly state: Reaching<Unreached> }) {
+  const { failure, next } = props.state;
+  const left = useSecondsLeft(next.kind === "Waiting" ? next.atMs : undefined);
+  if (next.kind === "Waiting") return <span className="tabular-nums">{ReachWords.next(left)}</span>;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <Spinner />
+      {failure === undefined ? "Still trying" : "Trying again"}
+    </span>
+  );
+}
+
+export type ReachActions = {
+  readonly onTryAgain: () => void;
+  /** Opens another server; false when that one does not answer either. */
+  readonly onOpenServer: (server: ServerChoice) => Promise<boolean>;
+  /** While the viewer chooses, nothing may move away under them. */
+  readonly onChoosing: (choosing: boolean) => void;
+};
+
+type Choosing =
+  | { readonly kind: "Closed" }
+  | { readonly kind: "Open"; readonly failed?: string | undefined }
+  | { readonly kind: "Opening"; readonly server: ServerChoice };
+
+/** Choose Server and the offer of one that answers, shared by the page and the banner. */
+function useServerChoice(state: Reaching<Unreached>, actions: ReachActions) {
+  const [choosing, setChoosing] = useState<Choosing>({ kind: "Closed" });
+  const servers = state.failure?.servers ?? [];
+  function show(next: Choosing) {
+    setChoosing(next);
+    actions.onChoosing(next.kind !== "Closed");
+  }
+  async function open(server: ServerChoice) {
+    show({ kind: "Opening", server });
+    if (!(await actions.onOpenServer(server)))
+      show({ kind: "Open", failed: server.machineIdentifier });
+  }
+  const dialog = (
+    <Dialog
+      open={choosing.kind !== "Closed"}
+      onOpenChange={(isOpen) => {
+        if (!isOpen) show({ kind: "Closed" });
+      }}
+    >
+      <DialogPopup className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Choose Server</DialogTitle>
+          <DialogDescription>
+            {servers.length === 0
+              ? "plex.tv lists your servers, and it has not answered yet."
+              : "The next start opens the one you choose, too."}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <ul className="flex flex-col gap-2">
+            {servers.map((server) => {
+              const opening =
+                choosing.kind === "Opening" &&
+                choosing.server.machineIdentifier === server.machineIdentifier;
+              const failed =
+                choosing.kind === "Open" && choosing.failed === server.machineIdentifier;
+              return (
+                <li key={server.machineIdentifier}>
+                  <button
+                    type="button"
+                    disabled={choosing.kind === "Opening"}
+                    onClick={() => void open(server)}
+                    className="bg-card/60 hover:bg-accent/20 focus-visible:ring-ring flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm outline-none focus-visible:ring-2 disabled:pointer-events-none"
+                  >
+                    <Server aria-hidden="true" className="text-muted-foreground size-4 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{server.name}</span>
+                      <span className="text-muted-foreground block text-xs">
+                        {failed
+                          ? "That server is not reachable from here either."
+                          : server.reachable
+                            ? "Reachable"
+                            : "Not reachable"}
+                      </span>
+                    </span>
+                    {opening ? <Spinner label={`Connecting to ${server.name}`} /> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+  return { dialog, open, choose: () => show({ kind: "Open" }) };
+}
+
+/** What the viewer can do, in the same order on every platform. */
+function Ways(props: {
+  readonly state: Reaching<Unreached>;
+  readonly offer: ServerChoice | undefined;
+  readonly onOpen: (server: ServerChoice) => void;
+  readonly onChoose: () => void;
+  readonly onTryAgain: () => void;
+  readonly children?: ReactNode;
+}) {
+  const { offer } = props;
+  return (
+    <>
+      <Button
+        type="button"
+        disabled={props.state.next.kind === "Trying"}
+        onClick={props.onTryAgain}
+      >
+        <RotateCw aria-hidden="true" className="size-4" />
+        Try Again
+      </Button>
+      {offer === undefined ? null : (
+        <Button type="button" variant="outline" onClick={() => props.onOpen(offer)}>
+          <Server aria-hidden="true" className="size-4" />
+          <span className="truncate">Open {offer.name}</span>
+        </Button>
+      )}
+      <Button type="button" variant="outline" onClick={props.onChoose}>
+        <Server aria-hidden="true" className="size-4" />
+        Choose Server
+      </Button>
+      {props.children}
+    </>
+  );
+}
+
+/** Signed in, but nothing to show yet: a spinner that says what it waits for, then a card. */
+export function ReachPage(
+  props: ReachActions & {
+    readonly state: Reaching<Unreached>;
+    readonly waiting: Waiting;
+    readonly onSignOut: () => void;
+  },
+) {
+  const { state, waiting } = props;
+  const { dialog, open, choose } = useServerChoice(state, props);
+  if (state.failure === undefined && !state.slow)
+    return (
+      <LoadingShell>
+        <div
+          role="status"
+          className="frost shadow-glass flex max-w-full items-center gap-3 rounded-2xl border bg-(--glass-card) px-5 py-3.5 text-sm"
+        >
+          <Spinner />
+          <span className="min-w-0">
+            <span className="block truncate font-medium">{ReachWords.connecting(waiting)}</span>
+            <span className="text-muted-foreground block truncate text-xs">
+              {ReachWords.signedIn(waiting)}
+            </span>
+          </span>
+        </div>
+      </LoadingShell>
+    );
+  const offer = otherServer(state);
+  return (
+    <main
+      data-screen="reach"
+      className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10"
+    >
+      <section className="frost shadow-glass flex w-full max-w-md flex-col gap-6 rounded-2xl border bg-(--glass-card) p-6 sm:p-8">
+        <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-xl">
+          <Command aria-hidden="true" className="size-6" />
+        </div>
+        <div className="flex flex-col gap-2">
+          <h1 role="alert" className="text-xl font-bold tracking-tight text-balance">
+            {ReachWords.title(state, waiting)}
+          </h1>
+          <p className="text-muted-foreground text-sm text-pretty">
+            {ReachWords.reason(state)} {ReachWords.stillSignedIn(waiting)}
+          </p>
+          {offer === undefined ? null : (
+            <p className="text-muted-foreground text-sm text-pretty">{offer.name} answers.</p>
+          )}
+          <p className="text-muted-foreground flex min-h-5 items-center text-sm">
+            <NextTry state={state} />
+          </p>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Ways
+            state={state}
+            offer={offer}
+            onOpen={(server) => void open(server)}
+            onChoose={choose}
+            onTryAgain={props.onTryAgain}
+          >
+            <Button type="button" variant="ghost" onClick={props.onSignOut}>
+              <LogOut aria-hidden="true" className="size-4" />
+              Sign Out
+            </Button>
+          </Ways>
+        </div>
+      </section>
+      {dialog}
+    </main>
+  );
+}
+
+/** Over what was here last time, when that is what shows. Signing out is in the account menu. */
+export function ReachBanner(
+  props: ReachActions & { readonly state: Reaching<Unreached>; readonly waiting: Waiting },
+) {
+  const { state, waiting } = props;
+  const { dialog, open, choose } = useServerChoice(state, props);
+  if (state.failure === undefined && !state.slow) return null;
+  return (
+    <div
+      data-reach=""
+      className="bg-card/80 mx-4 mt-4 flex flex-col gap-3 rounded-xl border px-4 py-3 text-sm md:mx-8 lg:flex-row lg:items-center lg:justify-between"
+    >
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span role="alert" className="font-medium">
+          {ReachWords.title(state, waiting)}
+        </span>
+        <span className="text-muted-foreground text-pretty">
+          {ReachWords.reason(state)} You are seeing what was here last time.
+        </span>
+        <span className="text-muted-foreground">
+          <NextTry state={state} />
+        </span>
+      </div>
+      <div className="flex shrink-0 flex-wrap gap-2">
+        <Ways
+          state={state}
+          offer={otherServer(state)}
+          onOpen={(server) => void open(server)}
+          onChoose={choose}
+          onTryAgain={props.onTryAgain}
+        />
+      </div>
+      {dialog}
+    </div>
+  );
+}

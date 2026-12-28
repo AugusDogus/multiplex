@@ -1,4 +1,5 @@
 import { Command, Home as HomeIcon, Loader2 } from "lucide-react";
+import type { ReactNode } from "react";
 import { Skelly } from "use-skelly/react";
 import type { VerifiedServer } from "../client/discovery";
 import {
@@ -116,14 +117,14 @@ export function ListSkelly(props: {
 
 /**
  * Shape-matched v1 loading shell using `use-skelly` animated shimmers inside the exact inset
- * sidebar + sticky header + poster carousel layout. Never renders bare static loading text.
+ * sidebar + sticky header + poster carousel layout. `children` say what is being waited for.
  */
-export function LoadingShell(props: { readonly label: string }) {
+export function LoadingShell(props: { readonly children: ReactNode }) {
   return (
     <div className="h-svh max-w-screen overflow-hidden overscroll-none">
-      <span className="sr-only" role="status">
-        {props.label}
-      </span>
+      <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-6">
+        {props.children}
+      </div>
       <SidebarProvider className="h-full min-h-0 overflow-hidden">
         <Sidebar variant="inset" collapsible="icon">
           <SidebarHeader>

@@ -1,0 +1,201 @@
+import { Effect, Fiber, Option, Result } from "effect";
+import type { Session } from "../client/auth";
+import type { VerifiedServer } from "../client/discovery";
+import {
+  HttpStatusError,
+  NetworkError,
+  NoServerFound,
+  type ServerChoice,
+  ServerUnreachable,
+} from "../client/errors";
+import type { WebClient } from "../client/index";
+import type { PinnedSource } from "../client/pinnedSources";
+import type { Ready } from "./catalogCache";
+import type { Catalog } from "./Home";
+import { type Outcome, Reaching } from "./reconnect";
+import { describe, runCancellable } from "./run";
+
+/** Why the account could not be opened, though its sign-in is still good. */
+export type Unreached = {
+  readonly why:
+    /** plex.tv does not answer, or only with an error. It says where the servers are. */
+    | "Plex"
+    | "PlexError"
+    /** The server does not answer, or only with an error. */
+    | "Server"
+    | "ServerError"
+    | "NoServers";
+  /** The server that was wanted, once it is known. */
+  readonly server?: Pick<ServerChoice, "machineIdentifier" | "name"> | undefined;
+  /** Every server of the account, as far as plex.tv said. */
+  readonly servers: readonly ServerChoice[];
+};
+
+export type Opened = {
+  readonly ready: Ready;
+  readonly notice: string | null;
+  readonly everyServer: Promise<readonly VerifiedServer[]>;
+};
+
+/** Only a refused sign-in (401), by plex.tv or by the server, means it is no good any more. */
+type Failure =
+  | { readonly kind: "Rejected"; readonly message: string }
+  | { readonly kind: "Unreached"; readonly failure: Unreached };
+
+const unreached = (failure: Unreached): Failure => ({ kind: "Unreached", failure });
+const rejected = (error: unknown): error is HttpStatusError =>
+  error instanceof HttpStatusError && error.status === 401;
+
+/** What a failed request to plex.tv means. */
+function plexFailure(error: { readonly message: string }): Failure {
+  if (rejected(error)) return { kind: "Rejected", message: describe(error) };
+  return unreached({ why: error instanceof NetworkError ? "Plex" : "PlexError", servers: [] });
+}
+
+/** What the account keeps on plex.tv, whichever server it browses: its pins and watchlist. */
+export const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
+  Effect.all(
+    [
+      Effect.result(client.getPinnedSources(session)),
+      client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
+    ],
+    { concurrency: 2 },
+  );
+
+/**
+ * Libraries are required; Live TV, Continue Watching and the account's synced pins are
+ * optional, so a server or plex.tv hiccup there never blocks browsing.
+ */
+export function loadCatalog(
+  client: WebClient,
+  server: VerifiedServer,
+  /** {@link loadAccount}, perhaps already under way. */
+  account: ReturnType<typeof loadAccount>,
+  /** Pins are account-wide, so what is already shown outlives a failed re-read. */
+  knownPins: readonly PinnedSource[] = [],
+) {
+  return Effect.all(
+    [
+      client.libraries(server),
+      Effect.result(client.channels(server)),
+      Effect.result(client.continueWatching(server)),
+      Effect.result(client.homeHubs(server)),
+      account,
+    ],
+    { concurrency: 5 },
+  ).pipe(
+    Effect.map(([libraries, channels, resume, hubs, [pins, wl]]) => {
+      const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
+      const catalog: Catalog = {
+        server,
+        libraries,
+        channels: Result.getOrElse(channels, () => []),
+        continueWatching: Result.getOrElse(resume, () => []),
+        // Without them Home falls back to what each library added last.
+        hubs: Result.getOrElse(hubs, () => []),
+        pinned: Result.getOrElse(pins, () => knownPins),
+        ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
+      };
+      // Say what is missing instead of failing the whole sign-in.
+      const notices = [
+        ...(Result.isFailure(channels)
+          ? [`Live TV guide unavailable: ${describe(channels.failure)}`]
+          : []),
+        ...(Result.isFailure(resume)
+          ? [`Continue Watching unavailable: ${describe(resume.failure)}`]
+          : []),
+        ...(Result.isFailure(pins) && knownPins.length === 0
+          ? [
+              `Pinned libraries unavailable: ${describe(pins.failure)} Every library is still in Library.`,
+            ]
+          : []),
+      ];
+      return { catalog, notice: notices.length > 0 ? notices.join(" ") : null };
+    }),
+  );
+}
+
+/** One try at everything the first page needs. */
+function load(
+  client: WebClient,
+  token: string,
+  options: { readonly preferred: string | undefined; readonly identityTimeoutMs?: number },
+) {
+  const account = client.signIn(token).pipe(Effect.mapError(plexFailure));
+  const library = Effect.gen(function* () {
+    const saved = yield* Effect.forkChild(loadAccount(client, { token }));
+    const { server, servers, choices } = yield* client.openServer({ token }, options).pipe(
+      Effect.mapError((error) => {
+        if (error instanceof NoServerFound) return unreached({ why: "NoServers", servers: [] });
+        if (!(error instanceof ServerUnreachable)) return plexFailure(error);
+        return unreached({
+          why: error.answered === true ? "ServerError" : "Server",
+          server: { machineIdentifier: error.machineIdentifier, name: error.name },
+          servers: error.servers ?? [],
+        });
+      }),
+    );
+    const everyServer = Effect.runPromise(servers);
+    const { catalog, notice } = yield* loadCatalog(client, server, Fiber.join(saved)).pipe(
+      Effect.catch((error) =>
+        rejected(error)
+          ? Effect.fail<Failure>({ kind: "Rejected", message: describe(error) })
+          : choices.pipe(
+              Effect.flatMap((all) =>
+                Effect.fail(
+                  unreached({
+                    why: error instanceof NetworkError ? "Server" : "ServerError",
+                    server: { machineIdentifier: server.machineIdentifier, name: server.name },
+                    // It said who it is, but it cannot be opened.
+                    servers: all.map((choice) =>
+                      choice.machineIdentifier === server.machineIdentifier
+                        ? { ...choice, reachable: false }
+                        : choice,
+                    ),
+                  }),
+                ),
+              ),
+            ),
+      ),
+    );
+    // Usually all have answered by now; an offline one is not worth waiting for.
+    const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
+    return { catalog, notice, answered, everyServer };
+  });
+  // Both only need the token, so neither waits for the other. A failed library is held back until
+  // the account has answered, which says first whether the sign-in is dead.
+  return Effect.all([account, Effect.result(library)], { concurrency: 2 }).pipe(
+    Effect.flatMap(([session, opened]) =>
+      Effect.fromResult(opened).pipe(
+        Effect.map(({ catalog, notice, answered, everyServer }): Opened => {
+          const ready: Ready = { client, session, servers: answered, catalog };
+          return { ready, notice, everyServer };
+        }),
+      ),
+    ),
+  );
+}
+
+/** Opens the account on its preferred server, or says why that cannot be done now. */
+export async function openAccount(
+  client: WebClient,
+  token: string,
+  options: {
+    readonly preferred: string | undefined;
+    /** How many tries failed before this one: a slow server gets longer each time. */
+    readonly tries?: number;
+    readonly signal?: AbortSignal;
+  },
+): Promise<Outcome<Opened, Unreached>> {
+  const { preferred, tries = 0, signal = new AbortController().signal } = options;
+  const result = await runCancellable(
+    load(client, token, { preferred, identityTimeoutMs: Reaching.identityTimeoutMs(tries) }),
+    signal,
+  );
+  // Nobody listens to a try that was given up on.
+  if (result === undefined) return { kind: "Failed", failure: { why: "Plex", servers: [] } };
+  if (Result.isSuccess(result)) return { kind: "Opened", value: result.success };
+  return result.failure.kind === "Rejected"
+    ? result.failure
+    : { kind: "Failed", failure: result.failure.failure };
+}

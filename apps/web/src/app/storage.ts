@@ -93,12 +93,17 @@ const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
 const decodeCatalog = S.decodeUnknownResult(S.fromJsonString(CachedCatalog));
 const PendingAuth = S.Struct({ id: S.Int, code: S.String });
 export type PendingAuth = typeof PendingAuth.Type;
+/** Whose sign-in is saved and where it opens, to name both before Plex answers. */
+const Remembered = S.Struct({ user: S.String, server: S.String });
+type Remembered = typeof Remembered.Type;
+const decodeRemembered = S.decodeUnknownResult(S.fromJsonString(Remembered));
 const decodePendingAuth = S.decodeUnknownResult(S.fromJsonString(PendingAuth));
 
 const keys = {
   clientId: "mpx.clientId",
   session: "mpx.session",
   server: "mpx.server",
+  remembered: "mpx.remembered",
   library: "mpx.library",
   catalog: "mpx.catalog",
   autoPlay: "mpx.autoPlay",
@@ -149,9 +154,17 @@ export const Storage = {
   /** Whether the next episode plays on its own when one ends. */
   autoPlay: () => read(keys.autoPlay) !== "off",
   saveAutoPlay: (on: boolean) => write(keys.autoPlay, on ? null : "off"),
-  /** Machine identifier of the server last chosen in the switcher. */
+  /** Machine identifier of the server last browsed, which the next start opens. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
+  remembered: (): Remembered | undefined => {
+    const raw = read(keys.remembered);
+    if (raw === null) return undefined;
+    const decoded = decodeRemembered(raw);
+    return Result.isSuccess(decoded) ? decoded.success : undefined;
+  },
+  saveRemembered: (remembered: Remembered | null) =>
+    write(keys.remembered, remembered === null ? null : JSON.stringify(remembered)),
   /** The library last opened on a server, which its Library button returns to. */
   library: (machineIdentifier: string) => {
     const [server, section] = (read(keys.library) ?? "").split("/");
@@ -224,6 +237,7 @@ export const Storage = {
   forget: () => {
     write(keys.session, null);
     write(keys.server, null);
+    write(keys.remembered, null);
     write(keys.catalog, null);
   },
 } as const;

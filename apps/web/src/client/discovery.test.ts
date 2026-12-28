@@ -67,13 +67,20 @@ test("opening an account lists every verified server, owned first, skipping unre
   ]);
 });
 
-test("opening an account fails with every attempt when nothing verifies", async () => {
+test("opening an account names every server when nothing verifies", async () => {
   const spy = stubPlex([resource("A", "a", true), resource("B", "b", false)], {});
   const result = await run(allServers);
   spy.mockRestore();
   if (Result.isSuccess(result)) throw new Error("expected failure");
   expect(result.failure).toBeInstanceOf(ServerUnreachable);
-  if (result.failure instanceof ServerUnreachable) expect(result.failure.attempts).toHaveLength(2);
+  if (result.failure instanceof ServerUnreachable)
+    expect(result.failure).toMatchObject({
+      name: "A",
+      servers: [
+        { name: "A", reachable: false },
+        { name: "B", reachable: false },
+      ],
+    });
 });
 
 test("opening an account reports an account with no servers", async () => {
@@ -226,13 +233,32 @@ describe("opening an account", () => {
     spy.mockRestore();
   });
 
-  test("the preferred server opens first, and another one does when it is offline", async () => {
+  test("the preferred server opens, and one that has left the account gives way", async () => {
     const spy = stubServers([haus, cabin, offline], "offline");
-    const [preferred, fallback] = await Promise.all(
-      ["cabin", "offline"].map((id) => Effect.runPromise(Discovery.open(ctx, "account-token", id))),
+    const [preferred, gone] = await Promise.all(
+      ["cabin", "gone"].map((id) =>
+        Effect.runPromise(Discovery.open(ctx, "account-token", { preferred: id })),
+      ),
     );
     spy.mockRestore();
     expect(preferred?.server.name).toBe("Cabin");
-    expect(fallback?.server.name).toBe("Haus");
+    expect(gone?.server.name).toBe("Haus");
+  });
+
+  test("an offline preferred server is not swapped for another, which is only offered", async () => {
+    const spy = stubServers([haus, cabin, offline], "offline");
+    const result = await run(
+      Discovery.open(ctx, "account-token", { preferred: "offline", identityTimeoutMs: 100 }),
+    );
+    spy.mockRestore();
+    expect(Result.isFailure(result) && result.failure).toMatchObject({
+      name: "Offline",
+      answered: false,
+      servers: [
+        { machineIdentifier: "haus", name: "Haus", reachable: true },
+        { machineIdentifier: "cabin", name: "Cabin", reachable: true },
+        { machineIdentifier: "offline", name: "Offline", reachable: false },
+      ],
+    });
   });
 });

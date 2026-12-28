@@ -1,0 +1,78 @@
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Unreached } from "./openAccount";
+import { otherServer, ReachBanner, ReachPage, ReachWords } from "./Reach";
+import type { Reaching } from "./reconnect";
+
+const actions = {
+  onTryAgain: () => {},
+  onOpenServer: () => Promise.resolve(true),
+  onChoosing: () => {},
+};
+const waiting = { user: "Augie", server: "Haus" };
+const servers = [
+  { machineIdentifier: "haus", name: "Haus", reachable: false },
+  { machineIdentifier: "cabin", name: "Cabin", reachable: true },
+];
+const failed = (why: Unreached["why"], waitMs?: number): Reaching<Unreached> => ({
+  slow: false,
+  failure: { why, server: { machineIdentifier: "haus", name: "Haus" }, servers },
+  next: waitMs === undefined ? { kind: "Trying" } : { kind: "Waiting", atMs: Date.now() + waitMs },
+});
+const page = (state: Reaching<Unreached>, who: typeof waiting | object = waiting) =>
+  renderToStaticMarkup(<ReachPage state={state} waiting={who} {...actions} onSignOut={() => {}} />);
+
+describe("the page of a server that does not answer", () => {
+  test("at first a spinner says what it connects to, and who is signed in", () => {
+    const first = page({ slow: false, next: { kind: "Trying" } });
+    expect(first).toContain("Connecting to Haus");
+    expect(first).toContain("Signed in as Augie");
+    expect(first).toContain("animate-spin");
+    expect(first).not.toContain("Try Again");
+    expect(page({ slow: false, next: { kind: "Trying" } }, {})).toContain(
+      "Connecting to your Plex server",
+    );
+  });
+
+  test("after six seconds it says so, and goes on trying", () => {
+    const slow = page({ slow: true, next: { kind: "Trying" } });
+    expect(slow).toContain("Waiting for Haus");
+    expect(slow).toContain("It is taking a long time to answer. You are still signed in as Augie.");
+    expect(slow).toContain("Still trying");
+  });
+
+  test("a failed try says why, when it is tried again and what the viewer can do", () => {
+    const card = page(failed("Server", 3_000));
+    expect(card).toContain("Cannot reach Haus");
+    expect(card).toContain("It does not answer. It may be off");
+    expect(card).toContain("Trying again in 3 s");
+    for (const way of ["Try Again", "Choose Server", "Sign Out"]) expect(card).toContain(way);
+    expect(card).not.toMatch(/sign in with plex|welcome/i);
+    expect(page(failed("ServerError"))).toContain("Trying again");
+  });
+
+  test("another server that answers is offered, never the one that does not", () => {
+    expect(otherServer(failed("Server"))?.name).toBe("Cabin");
+    expect(page(failed("Server"))).toContain("Open Cabin");
+    const alone = { ...failed("Server"), failure: { why: "Server" as const, servers: [] } };
+    expect(otherServer(alone)).toBeUndefined();
+  });
+
+  test("every reason has words", () => {
+    for (const why of ["Plex", "PlexError", "Server", "ServerError", "NoServers"] as const)
+      expect(ReachWords.reason(failed(why))).toMatch(/\.$/);
+    expect(ReachWords.title(failed("NoServers"), waiting)).toBe("No server to connect to");
+  });
+});
+
+const banner = (state: Reaching<Unreached>) =>
+  renderToStaticMarkup(<ReachBanner state={state} waiting={waiting} {...actions} />);
+
+test("over what was here last time a banner says the same, once there is something to say", () => {
+  expect(banner({ slow: false, next: { kind: "Trying" } })).toBe("");
+  const shown = banner(failed("Server", 6_000));
+  expect(shown).toContain("Cannot reach Haus");
+  expect(shown).toContain("You are seeing what was here last time.");
+  expect(shown).toContain("Open Cabin");
+  expect(shown).not.toContain("Sign Out");
+});

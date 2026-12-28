@@ -1,6 +1,12 @@
 import { Effect, Fiber, Option, Queue, Result, Schema as S } from "effect";
 import { Endpoints, type PlexContext } from "./config";
-import { type ConnectionAttempt, NoServerFound, ServerUnreachable } from "./errors";
+import {
+  type ConnectionAttempt,
+  HttpStatusError,
+  NoServerFound,
+  type ServerChoice,
+  ServerUnreachable,
+} from "./errors";
 import { requestJson } from "./http";
 
 const Connection = S.Struct({
@@ -88,7 +94,10 @@ export function candidates(resource: Resource, endpoints: Endpoints): readonly C
 
 type ProbeOutcome =
   | { readonly ok: true; readonly server: VerifiedServer }
-  | { readonly ok: false; readonly attempt: ConnectionAttempt };
+  | { readonly ok: false; readonly attempt: ConnectionAttempt; readonly answered?: boolean };
+
+/** How long an address may take to say who it is. */
+const identityTimeoutMs = 2500;
 
 /** How long a verified direct HTTPS connection waits for a better-ranked one still to answer. */
 const graceMs = 300;
@@ -137,7 +146,13 @@ const probeUntilWon = (
     return outcomes.filter((outcome) => outcome !== undefined);
   }).pipe(Effect.scoped);
 
-function verify(ctx: PlexContext, resource: Resource, connection: Connection, token: string) {
+function verify(
+  ctx: PlexContext,
+  resource: Resource,
+  connection: Connection,
+  token: string,
+  timeoutMs: number,
+) {
   // Plex Media Server varies Access-Control-Allow-Origin on X-Plex-Token: unauthenticated
   // /identity returns "https://app.plex.tv" for non-localhost origins, while an authenticated
   // /identity reflects the calling origin (for example https://multiplex.gg).
@@ -146,7 +161,7 @@ function verify(ctx: PlexContext, resource: Resource, connection: Connection, to
     "Verify Plex Media Server identity",
     new URL("/identity", connection.uri),
     Identity,
-    { identity: ctx.identity, token: accessToken, timeoutMs: 2500 },
+    { identity: ctx.identity, token: accessToken, timeoutMs },
   ).pipe(
     Effect.map((identity) => identity.MediaContainer.machineIdentifier),
     Effect.result,
@@ -166,7 +181,12 @@ export const Discovery = {
   },
 
   /** Probe candidates concurrently and pick the winner, as {@link probeUntilWon} decides. */
-  connect: (ctx: PlexContext, resource: Resource, token: string) =>
+  connect: (
+    ctx: PlexContext,
+    resource: Resource,
+    token: string,
+    timeoutMs: number = identityTimeoutMs,
+  ) =>
     Effect.gen(function* () {
       const ordered = candidates(resource, ctx.endpoints);
       const probed = yield* probeUntilWon(ordered, (candidate): Effect.Effect<ProbeOutcome> => {
@@ -176,7 +196,7 @@ export const Discovery = {
             attempt: { uri: candidate.uri, outcome: candidate.outcome },
           });
         const { connection } = candidate;
-        return verify(ctx, resource, connection, token).pipe(
+        return verify(ctx, resource, connection, token, timeoutMs).pipe(
           Effect.map((result): ProbeOutcome => {
             if (Result.isFailure(result))
               return {
@@ -185,6 +205,7 @@ export const Discovery = {
                   uri: connection.uri,
                   outcome: `unreachable: ${result.failure.message}`,
                 },
+                answered: result.failure instanceof HttpStatusError,
               };
             if (result.success !== resource.clientIdentifier)
               return {
@@ -217,6 +238,7 @@ export const Discovery = {
         name: resource.name,
         machineIdentifier: resource.clientIdentifier,
         attempts,
+        answered: probed.some((entry) => !entry.ok && entry.answered === true),
         message: `Could not verify "${resource.name}" on any of ${attempts.length} advertised connections. Your account and libraries are unchanged; check the server is online, then retry.`,
       });
     }),
@@ -235,37 +257,61 @@ export const Discovery = {
     }),
 
   /**
-   * Probe every media server at once and open the first that verifies: `preferred` (a machine
-   * identifier), then owned ones, then shared ones, each group in plex.tv order. `servers` is all
-   * that verify, owned first, once each has answered or timed out; one that is offline only holds
-   * up that list. Fails only when none verify.
+   * Probe every media server at once and open `preferred` (a machine identifier). If that one does
+   * not answer this fails, and says which others do: moving to one is the viewer's choice. Without a
+   * preferred server on the account it opens the first that verifies: owned ones, then shared ones,
+   * each group in plex.tv order. `servers` is all that verify, owned first, once each has answered or
+   * timed out; one that is offline only holds up that list. `choices` is all there are.
    */
-  open: (ctx: PlexContext, token: string, preferred?: string) =>
+  open: (
+    ctx: PlexContext,
+    token: string,
+    options: { readonly preferred?: string | undefined; readonly identityTimeoutMs?: number } = {},
+  ) =>
     Effect.gen(function* () {
       const resources = yield* Discovery.resources(ctx, token);
       const ordered = resources.toSorted(
         (a, b) => Number(b.owned === true) - Number(a.owned === true),
       );
       const probes = yield* Effect.forEach(ordered, (resource) =>
-        Discovery.connect(ctx, resource, token).pipe(
+        Discovery.connect(ctx, resource, token, options.identityTimeoutMs).pipe(
           Effect.result,
           // Outlives this effect; each probe ends by its own timeout.
           Effect.forkDetach,
-          Effect.map((fiber) => ({ id: resource.clientIdentifier, result: Fiber.join(fiber) })),
+          Effect.map((fiber) => ({ resource, result: Fiber.join(fiber) })),
         ),
       );
-      const servers = Effect.all(probes.map((probe) => probe.result)).pipe(
-        Effect.map((results) => results.flatMap((r) => (Result.isSuccess(r) ? [r.success] : []))),
+      const results = Effect.all(probes.map((probe) => probe.result));
+      const servers = results.pipe(
+        Effect.map((all) => all.flatMap((r) => (Result.isSuccess(r) ? [r.success] : []))),
       );
+      const choices = results.pipe(
+        Effect.map((all) =>
+          ordered.map(({ clientIdentifier, name }, index): ServerChoice => {
+            const result = all[index];
+            const reachable = result !== undefined && Result.isSuccess(result);
+            return { machineIdentifier: clientIdentifier, name, reachable };
+          }),
+        ),
+      );
+      const preferred = probes.find((p) => p.resource.clientIdentifier === options.preferred);
       const failures: ServerUnreachable[] = [];
-      for (const probe of probes.toSorted(
-        (a, b) => Number(b.id === preferred) - Number(a.id === preferred),
-      )) {
+      for (const probe of preferred === undefined ? probes : [preferred]) {
         const result = yield* probe.result;
-        if (Result.isSuccess(result)) return { server: result.success, servers };
+        if (Result.isSuccess(result)) return { server: result.success, servers, choices };
         failures.push(result.failure);
       }
-      return yield* noneVerified(failures);
+      const [first] = failures;
+      if (first === undefined) return yield* noneVerified(failures);
+      const { name, machineIdentifier, attempts, answered = false, message } = first;
+      return yield* new ServerUnreachable({
+        name,
+        machineIdentifier,
+        attempts,
+        answered,
+        message,
+        servers: yield* choices,
+      });
     }),
 } as const;
 
