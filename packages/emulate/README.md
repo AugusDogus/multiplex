@@ -55,14 +55,16 @@ unreachable Local server.
   empty unless the request has `includeCollections=1`. Resume from `/hubs/continueWatching`.
   The initial position in First Light is 30 seconds.
 - Send GET or POST to `/:/timeline?ratingKey=101&state=paused&time=40000&duration=120000`.
-  Time and duration are milliseconds. At 90% or later, the item counts as
-  watched and its resume position clears. Use `/:/scrobble` or `/:/unscrobble`
-  with `identifier=com.plexapp.plugins.library&key=101` to set watched state.
-  Completion counts once per playback. Use a fresh `X-Plex-Session-Identifier`
-  or `session` for each replay. The optional emulator query parameter `sequence`
+  Time and duration are milliseconds. At 90% or later (99.1% for audio), the
+  report clears the resume position, and counts a view if the item was last
+  heard of past its start and before that point. Seeking back and reaching it
+  again counts again; a lone report from the end counts nothing. Use
+  `/:/scrobble` or `/:/unscrobble` with
+  `identifier=com.plexapp.plugins.library&key=101` to set watched state. As on a
+  real server, each scrobble is a view of its own, so scrobbling an item that
+  also plays to its end counts two. A stopped `X-Plex-Session-Identifier` or `session`
+  changes nothing any more, so use a fresh one for each replay. The optional emulator query parameter `sequence`
   orders updates within a session. Retries keep their original sequence.
-  Without a session ID, restart with `playing` at zero or a newer sequenced
-  `playing` report below 10%.
   Progress is shared within an emulator instance. Reset restores the seed.
 - Start a tracked HLS session with `GET /video/:/transcode/universal/start.m3u8?session=film`
   and release it with `GET /video/:/transcode/universal/stop?session=film`.

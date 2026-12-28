@@ -6,8 +6,15 @@ type PlaybackSession = {
   id: string | null;
   retired: Set<string>;
   sequences: Map<string | null, number>;
-  completed: boolean;
+  /** Whether the item was last heard of somewhere past its start and before the point that counts. */
+  underway: boolean;
 };
+
+/**
+ * How much of an item, in thousandths, a report must reach to count a view. Measured on a real PMS:
+ * a video counts from 90%, its default, while audio keeps its place at 97% and counts at 99.1%.
+ */
+const countsFrom = (type: string) => (type === "track" ? 991 : 900);
 
 export function unsigned(value: string | null) {
   if (value === null || !/^\d+$/.test(value)) return;
@@ -40,8 +47,8 @@ export function playbackHistory(fixture: EmulateFixture = "default") {
         { error: "Supply an item key and the Plex library identifier." },
         { status: 400 },
       );
-    if (!items.some((item) => item.ratingKey === key))
-      return Response.json({ error: "Unknown library item." }, { status: 404 });
+    const item = items.find((entry) => entry.ratingKey === key);
+    if (!item) return Response.json({ error: "Unknown library item." }, { status: 404 });
 
     const id =
       req.headers.get("X-Plex-Session-Identifier") ||
@@ -53,8 +60,7 @@ export function playbackHistory(fixture: EmulateFixture = "default") {
       return Response.json({ error: "Sequence must be a nonnegative integer." }, { status: 400 });
     let viewOffset = 0;
     let viewCount = history.get(key)?.viewCount ?? 0;
-    let completed = pathname === "/:/scrobble";
-    let restart = false;
+    let reached = false;
     const state = q.get("state");
     if (timeline) {
       const time = unsigned(q.get("time"));
@@ -74,18 +80,15 @@ export function playbackHistory(fixture: EmulateFixture = "default") {
       // Buffering says the player is alive, not that anything more was watched: Plex accepts it and
       // the resume point, watched state and session ordering stay as the last real report left them.
       if (state === "buffering") return Response.json({ MediaContainer: { size: 0 } });
-      completed = time * 10 >= duration * 9;
-      if (!completed) viewOffset = time;
-      // Without ordering information only an explicit play from zero signals a restart.
-      restart =
-        state === "playing" && time * 10 < duration && (time === 0 || sequence !== undefined);
+      reached = time * 1000 >= duration * countsFrom(item.type);
+      if (!reached) viewOffset = time;
     }
 
     const session = sessions.get(key) ?? {
       id: null,
       retired: new Set<string>(),
       sequences: new Map<string | null, number>(),
-      completed: false,
+      underway: (history.get(key)?.viewOffset ?? 0) > 0,
     };
     const ok = Response.json({ MediaContainer: { size: 0 } });
     if (id && session.retired.has(id)) return ok;
@@ -95,21 +98,22 @@ export function playbackHistory(fixture: EmulateFixture = "default") {
       if (sequence <= (session.sequences.get(source) ?? -1)) return ok;
       session.sequences.set(source, sequence);
     }
-    if (id && timeline && state === "stopped") session.retired.add(id);
-    if (id && id !== session.id) {
-      if (timeline && viewCount > 0 && (state === "stopped" || (state === "paused" && completed)))
-        return ok;
-      if (session.id) session.retired.add(session.id);
-      session.id = id;
-      if (timeline) session.completed = false;
-    }
-    if (pathname === "/:/unscrobble") {
-      viewCount = 0;
+    if (timeline) {
+      if (id && state === "stopped") session.retired.add(id);
+      if (id && id !== session.id) {
+        if (session.id) session.retired.add(session.id);
+        session.id = id;
+      }
+      // Crossing the point counts a view, each time. A lone report from past it counts nothing.
+      if (reached && session.underway) viewCount++;
+      session.underway = viewOffset > 0;
+    } else if (pathname === "/:/scrobble") {
+      // A mark is a view of its own: a viewing that also reaches the end counts another one.
+      viewCount++;
     } else {
-      if (session.completed && (session.id !== null || !restart)) return ok;
-      if (completed) viewCount++;
+      viewCount = 0;
+      session.underway = false;
     }
-    session.completed = completed;
     sessions.set(key, session);
     // Keep insertion order as a tie breaker for updates in the same Plex timestamp second.
     history.delete(key);
