@@ -96,9 +96,10 @@ pub(crate) enum Command {
     Dismiss,
     Profiles,
     Profile(String, Option<String>),
-    RetryPin,
-    /// Stop waiting for the current PIN. `RetryPin` asks for a new one.
-    CancelPin,
+    /// Open Plex's sign-in page as soon as there is one.
+    SignIn,
+    /// Stop waiting for the sign-in page that is open.
+    CancelSignIn,
     /// Try the server again now. `restart` also gives up on a try under way, such as one from before
     /// the network was back.
     TryAgain {
@@ -215,6 +216,10 @@ pub(crate) enum Update {
     Synced(Saved),
     RetrySync,
     SignIn(SignIn),
+    /// The address to sign in on, for the press that asked for it.
+    SignInPage(String),
+    /// Plex cannot start a sign-in right now, and why. It is asked again without a press.
+    SignInDelayed(String),
     /// Sign-in ended on an error that retrying the same request cannot fix.
     SignInFailed(Client, String),
     Rooms(Weak<()>, Result<Vec<Room>>),
@@ -308,51 +313,6 @@ impl Drop for Controller {
         let _ = self.commands.send(Command::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
-        }
-    }
-}
-
-fn link_pin(
-    client: &Client,
-    rx: &Receiver<Command>,
-    send: &dyn Fn(Update),
-) -> Result<Option<String>> {
-    send(Update::SignIn(SignIn::RequestingPin));
-    let pin = client.pin()?;
-    let issued = Instant::now();
-    if client.is_emulator() {
-        client.approve_local(&pin)?;
-    } else {
-        send(Update::SignIn(SignIn::Pin(pin.code.clone())));
-    }
-    loop {
-        if pin
-            .expires_in
-            .is_some_and(|seconds| issued.elapsed().as_secs() >= seconds)
-        {
-            return Err(Error::PinExpired);
-        }
-        match client.poll_token(&pin) {
-            Ok(Some(token)) => return Ok(Some(token)),
-            // The code on screen is still good when one check of it gets lost.
-            Ok(None) | Err(Error::Transport(_) | Error::Status(_, 500..=599)) => {}
-            Err(error) => return Err(error),
-        }
-        match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
-            Ok(Command::CancelPin) => return Err(Error::PinCanceled),
-            _ => continue,
-        }
-    }
-}
-
-/// Waits for the user to ask for another PIN. `false` means the app is closing.
-fn wait_for_retry(rx: &Receiver<Command>) -> bool {
-    loop {
-        match rx.recv() {
-            Ok(Command::RetryPin) => return true,
-            Ok(Command::Stop) | Err(_) => return false,
-            _ => {}
         }
     }
 }
@@ -570,40 +530,12 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             if !persist_profile {
                 return Err(Error::Credentials);
             }
-            match link_pin(&client, rx, send.as_ref()) {
-                Ok(Some(linked)) => {
-                    // Its PIN cannot be used again, so it is kept before anything else can fail.
-                    client.persist(&linked)?;
-                    token = Some(linked);
-                }
-                Ok(None) => return Ok(()),
-                Err(e @ (Error::PinExpired | Error::PinCanceled)) => {
-                    send(Update::SignIn(if matches!(e, Error::PinExpired) {
-                        SignIn::PinExpired
-                    } else {
-                        SignIn::Idle
-                    }));
-                    if !wait_for_retry(rx) {
-                        return Ok(());
-                    }
-                }
-                Err(e @ (Error::Transport(_) | Error::Status(_, 500..=599))) => {
-                    send(Update::Status(format!(
-                        "Offline. {e} Retrying automatically."
-                    )));
-                    match rx.recv_timeout(Duration::from_secs(10)) {
-                        Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                        Ok(Command::CancelPin) => {
-                            send(Update::SignIn(SignIn::Idle));
-                            if !wait_for_retry(rx) {
-                                return Ok(());
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Err(e) => return Err(e),
-            }
+            let Some(linked) = crate::sign_in::link(&client, rx, send.as_ref())? else {
+                return Ok(());
+            };
+            // Its PIN cannot be used again, so it is kept before anything else can fail.
+            client.persist(&linked)?;
+            token = Some(linked);
             continue;
         };
         match reach(&client, &login, remembered.take(), rx, send.as_ref()) {
@@ -2312,8 +2244,8 @@ impl Worker {
             }
             Command::Stop
             | Command::SignOut
-            | Command::RetryPin
-            | Command::CancelPin
+            | Command::SignIn
+            | Command::CancelSignIn
             | Command::TryAgain { .. }
             | Command::HoldReaching(_)
             | Command::OpenServer(_) => {}
@@ -2541,21 +2473,18 @@ mod tests {
             let _ = tx.send(update);
         });
         let worker = thread::spawn(move || run(client, None, &rx, send));
-        let next = |wanted: &SignIn| -> TestResult {
+        let delayed = || -> TestResult {
             loop {
-                if let Update::SignIn(step) = updates.recv_timeout(Duration::from_secs(5))?
-                    && step == *wanted
-                {
+                if let Update::SignInDelayed(_) = updates.recv_timeout(Duration::from_secs(5))? {
                     return Ok(());
                 }
             }
         };
-        next(&SignIn::RequestingPin)?;
-        commands.send(Command::CancelPin)?;
-        next(&SignIn::Idle)?;
+        delayed()?;
+        commands.send(Command::CancelSignIn)?;
         assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
-        commands.send(Command::RetryPin)?;
-        next(&SignIn::RequestingPin)?;
+        commands.send(Command::SignIn)?;
+        delayed()?;
         commands.send(Command::Stop)?;
         worker.join().map_err(|_| "worker")??;
         Ok(())
@@ -2628,8 +2557,13 @@ mod tests {
             *count += 1;
             *count
         };
+        let pins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let created = pins.clone();
         let origin = plex(move |method, path| match (method, path) {
-            ("POST", "/api/v2/pins") => Some((200, json!({"id":7,"code":"ABCD"}))),
+            ("POST", "/api/v2/pins") => {
+                created.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                Some((200, json!({"id":7,"code":"ABCD"})))
+            }
             ("GET", "/api/v2/pins/7") if nth(&mut checks) == 1 => Some((503, json!({}))),
             ("GET", "/api/v2/pins/7") => {
                 Some((200, json!({"id":7,"code":"ABCD","authToken":"account"})))
@@ -2645,14 +2579,9 @@ mod tests {
             let _ = tx.send(update);
         });
         let worker = thread::spawn(move || run(client, None, &rx, send));
-        let mut pins = 0;
         loop {
             match updates.recv_timeout(Duration::from_secs(8))? {
-                Update::SignIn(SignIn::RequestingPin) => pins += 1,
                 // No need to sit out the wait.
-                Update::Status(status) if status.starts_with("Offline") => {
-                    commands.send(Command::RetryPin)?
-                }
                 Update::SignIn(SignIn::Reaching(state)) if is_waiting(&state) => {
                     commands.send(Command::TryAgain { restart: false })?
                 }
@@ -2660,6 +2589,7 @@ mod tests {
                 _ => {}
             }
         }
+        let pins = pins.load(std::sync::atomic::Ordering::Acquire);
         assert_eq!(pins, 1, "asked for another PIN");
         commands.send(Command::Stop)?;
         worker.join().map_err(|_| "worker")??;

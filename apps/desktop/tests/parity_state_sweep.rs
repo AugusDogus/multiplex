@@ -4,9 +4,9 @@ mod support;
 use mpx_desktop::{
     build_app_spec,
     catalog::Catalog,
-    net::{Client, Pin, Profile, Room, User},
+    net::{Client, Profile, Room, User},
     playback::PlaybackBackend,
-    state::{DesktopState, LibraryPivot, RoomPhase, SignIn, WatchTogetherState},
+    state::{Browser, DesktopState, LibraryPivot, RoomPhase, SignIn, WatchTogetherState},
     syncplay_ws::Frames,
     view::{episode_code, format_minutes, item_count, remaining_time},
 };
@@ -261,10 +261,11 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
         let expected: &[&str] = match screen.as_str() {
             "pin-auth" => {
                 state = DesktopState::interactive(Client::new(None)?);
-                let pin: Pin =
-                    serde_json::from_value(json!({"code":"HJVP","id":10,"expiresIn":300}))?;
-                state.sign_in = Some(SignIn::Pin(pin.code));
-                &["HJVP", "plex.tv/link", "Sign in with Plex", "Cancel"]
+                state.sign_in = Some(SignIn::InBrowser {
+                    address: "https://app.plex.tv/auth".into(),
+                    browser: Browser::Opened,
+                });
+                &["Finish signing in on Plex", "Open Plex sign-in", "Cancel"]
             }
             "home" => {
                 state.show_invitations(vec![serde_json::from_value(
