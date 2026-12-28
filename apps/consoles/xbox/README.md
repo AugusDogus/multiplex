@@ -40,3 +40,20 @@ nxdk discards `printf`. The app sends its log to the kernel's debug port, which 
 
 - xemu: set `XEMU_MCPX_PATH`, `XEMU_BIOS_PATH` and `XEMU_HDD_PATH` to your own dumps and run `scripts/smoke-xemu-headless.sh`. Its NAT network reaches this computer at `10.0.2.2`.
 - A console that starts unsigned software: copy `bin/default.xbe` to a folder on the hard disk, or burn or mount `Multiplex.iso`. Not tried yet.
+
+## At a glance
+
+| What      | How                                                      |
+| --------- | -------------------------------------------------------- |
+| Picture   | 640x480, 480p or 480i, with 7.5% kept free at each edge  |
+| Memory    | 64 MiB for everything                                    |
+| Toolchain | nxdk, `pbkit` and lwIP, in the `multiplex-nxdk` image    |
+| Network   | `nxNetInit(NULL)`: the dashboard's settings or DHCP      |
+| Sign-in   | `E:\UDATA`. If it cannot be written, until power-off     |
+| Emulator  | xemu without a window (`scripts/smoke-xemu-headless.sh`) |
+
+- **Drawing**: the NV2A draws the interface from the Dreamcast's quad converter, over the decoded picture as a YUY2 texture.
+- **HTTPS**: Mbed TLS 3.6.3, with CTR_DRBG fed by the jitter of the ACPI timer.
+- **In xemu 0.8.141** it signs in over HTTPS, browses with the controller, draws Chinese, Japanese and Korean titles, plays films and Live TV at 60 frames a second with sound, seeks, switches audio language and subtitles, watches together with a second client, stays signed in after a restart, and asks again when the sign-in is revoked. It also gets a real code from plex.tv; nobody has approved one there.
+
+[ENGINEERING.md](../ENGINEERING.md) has what all consoles share.

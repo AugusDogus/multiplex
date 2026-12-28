@@ -88,3 +88,16 @@ apps/consoles/xbox-one/package.ps1 -Exe build/uwp/Release/multiplex.exe -Out bui
 `scripts/smoke-uwp.sh`, in Git Bash, builds the app for the local Plex emulator, installs it on the PC and uses it with a keyboard. The keys are the arrows, Enter (A), Escape (B), Space (X), M (Y), Q and E (the bumpers).
 
 The desktop version is for testing without a console. It has no decoder: the same `cmake` command without `-DMPX_XBOX_UWP=ON`, or `make -C apps/consoles/xbox-one run` on Linux with MinGW-w64 and Wine.
+
+## For engineers
+
+| What      | Xbox One and One S                                                                  | Xbox One X                                             |
+| --------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Picture   | 1920x1080 at 60 Hz, SDR, with 5% kept free at each edge                             | The same. 4K and HDR are not there                     |
+| Memory    | 8 GiB, of which Developer Mode gives 5                                              | 12 GiB, of which it gives 9                            |
+| Toolchain | A UWP app: C++/WinRT, Direct3D 11 and XAudio2, with FFmpeg 7.1.1 and Mbed TLS 3.6.3 | The same package, which finds out which model it is on |
+| Network   | Winsock (`WSAStartup`)                                                              | The same                                               |
+| Random    | `BCryptGenRandom`                                                                   | The same                                               |
+| Sign-in   | `LocalState`. If it cannot be written, until the app closes                         | The same                                               |
+
+[ENGINEERING.md](../ENGINEERING.md) has what all consoles share.

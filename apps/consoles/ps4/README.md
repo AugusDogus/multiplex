@@ -49,3 +49,22 @@ nc <PS4 address> 3232 | tee klog-ps4.log
 `MPX_HAL init=` with any number means that the display could not be opened. `MPX_NET ready=1` means that the network is up, and `MPX_PLEX pin_request=0` that the app reached plex.tv.
 
 To report a problem, send the logs, the console's system software version, and a photo of the television. The app's log holds no token. It does show your server's ID and the sign-in code, which stops working once used. Do not send the other files of that folder: they are your sign-in. Install the normal build again afterwards, since the log keeps growing.
+
+## For engineers
+
+| What      | How                                                                                     |
+| --------- | --------------------------------------------------------------------------------------- |
+| Picture   | 1920x1080 at 60 Hz, with 5% kept free at each edge                                      |
+| Memory    | 8 GiB, of which an app gets 2                                                           |
+| Toolchain | OpenOrbis (`clang` and `lld`), in the `multiplex-openorbis` image, pinned by `PINS.env` |
+| Network   | `sceNetInit`, and `sceNetResolver` for names                                            |
+| Sign-in   | `/data/multiplex`. If it cannot be written, until power-off                             |
+| Emulator  | shadPS4 (`scripts/smoke-shadps4.sh`)                                                    |
+| Not used  | Drawing on the graphics chip, `libSceVideodec`                                          |
+
+- Mbed TLS 3.6.3 and a minimal LGPL FFmpeg 7.1.1 (H.264, MPEG-2 and AAC) are on by default. Randomness comes from `sceRandomGetRandomNumber`.
+- The CPU draws and decodes, with four helper threads for drawing and one for sound.
+- **In shadPS4** it gets a sign-in code from the real `https://plex.tv`. Against the local Plex emulator it plays 720p H.264 at 24 fps with every picture shown, the screen at 60 frames a second, and unbroken sound (its output is muted).
+- **Films start at 720p** (`MPX_CONSOLE_STEADY_HEIGHT`), because one core decodes and 1080p leaves it little time. 1080p can be picked.
+
+[ENGINEERING.md](../ENGINEERING.md) has what all consoles share.

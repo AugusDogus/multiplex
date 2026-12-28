@@ -1,5 +1,7 @@
 # Xbox 360
 
+**This is an experiment. It cannot be used yet:** it cannot sign in at plex.tv, plays no video, and has never shown a picture.
+
 `make -C apps/consoles/xbox360 podman-build` makes `build/multiplex.elf32`, a bare-metal program for [libxenon](https://github.com/Free60Project/libxenon), the open toolchain. No Microsoft code is used. The first build also compiles GCC, which took 50 minutes with four jobs on a busy computer; podman keeps it. The libxenon commit and the compiler sources are pinned in `Containerfile`.
 
 ## Running it
@@ -17,3 +19,18 @@
 - The default build has no TLS, so it reaches servers over `http://` only and cannot sign in at plex.tv.
 - The interface is drawn on one CPU core, only where it changed. There is no video or audio decoder.
 - Sign-ins last until power-off.
+
+## For engineers
+
+| What      | How                                                                                                  |
+| --------- | ---------------------------------------------------------------------------------------------------- |
+| Picture   | 1280x720, with 5% kept free at each edge                                                             |
+| Memory    | 512 MiB for everything                                                                               |
+| Toolchain | libxenon with GCC 16.2, and its lwIP 1.4.1. `ENABLE_TLS=1` adds Mbed TLS                             |
+| Network   | `network_init` (DHCP), with sockets and DNS in `x360_sockets.c`                                      |
+| Sign-in   | Memory only                                                                                          |
+| Missing   | A run past the video setup, HTTPS in the default build, video decoding, drawing on the graphics chip |
+
+CI does not build it, because its compiler takes too long to build there. Its code is compiled for the host and tested there by `bun run test:c`.
+
+[ENGINEERING.md](../ENGINEERING.md) has what all consoles share.
