@@ -141,7 +141,7 @@ public struct DownloadsView: View {
             let sizeText = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
             if let offline = app.downloads.offlineProgress(for: entry.key), offline.durationMs > 0 {
                 let pct = min(100, Int((Double(offline.positionMs) / Double(offline.durationMs) * 100).rounded()))
-                Text(offline.shouldScrobble ? "Watched offline · \(sizeText)" : "Resume \(pct)% · \(sizeText)")
+                Text(offline.isAtEnd ? "Watched offline · \(sizeText)" : "Resume \(pct)% · \(sizeText)")
                     .font(theme.font(.caption).monospacedDigit())
                     .foregroundStyle(theme.palette.syncActive.color)
             } else {

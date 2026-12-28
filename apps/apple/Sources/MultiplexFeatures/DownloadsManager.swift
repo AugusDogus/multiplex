@@ -257,7 +257,7 @@ public final class DownloadsManager {
         saveManifest()
     }
 
-    // MARK: Offline Resume & Scrobble Persistence
+    // MARK: Offline Resume & Progress Persistence
 
     public func offlineProgress(for key: DownloadKey) -> OfflinePlaybackProgress? {
         guard key.belongsTo(profileUUID: activeProfileUUID) else { return nil }
@@ -280,7 +280,8 @@ public final class DownloadsManager {
     public func flushPendingOfflineProgress(
         profileUUID: String,
         servers: [VerifiedServer],
-        context: PlexContext
+        context: PlexContext,
+        playing: DownloadKey?
     ) async -> [OfflineProgressFlushFailure] {
         let pending = pendingProgress(forProfile: profileUUID)
         guard !pending.isEmpty else { return [] }
@@ -289,7 +290,8 @@ public final class DownloadsManager {
             pending,
             profileUUID: profileUUID,
             servers: servers,
-            context: context
+            context: context,
+            playing: playing
         )
         for key in result.flushedKeys {
             if let flushedAt = snapshotsByKey[key],
@@ -307,17 +309,18 @@ public final class DownloadsManager {
         title: String,
         positionMs: UInt64,
         durationMs: UInt64,
-        scrobbled: Bool
+        isAtEnd: Bool
     ) {
         guard durationMs > 0 else { return }
         let clampedPosition = min(positionMs, durationMs)
-        let existingScrobbled = pendingProgress.first(where: { $0.key == key })?.scrobbled ?? false
+        let wasFinished = pendingProgress.first(where: { $0.key == key })?.isFinished ?? false
         let updated = OfflinePlaybackProgress(
             key: key,
             title: title,
             positionMs: clampedPosition,
             durationMs: durationMs,
-            scrobbled: scrobbled || existingScrobbled,
+            isFinished: isAtEnd || wasFinished,
+            isAtEnd: isAtEnd,
             updatedAt: Date()
         )
         if let idx = pendingProgress.firstIndex(where: { $0.key == key }) {
@@ -326,6 +329,14 @@ public final class DownloadsManager {
             pendingProgress.append(updated)
         }
         savePendingProgress()
+    }
+
+    /// Settles what a delivered report covered: the place, and a finished viewing too when Plex
+    /// counted one for it.
+    func acknowledgeProgress(for key: DownloadKey, isWatched: Bool, positionMs: UInt64) {
+        guard let current = pendingProgress.first(where: { $0.key == key }) else { return }
+        guard current.isFinished, !isWatched else { return clearOfflineProgress(for: key) }
+        recordOfflineProgress(key: key, title: current.title, positionMs: positionMs, durationMs: current.durationMs, isAtEnd: false)
     }
 
     public func clearOfflineProgress(for key: DownloadKey) {
