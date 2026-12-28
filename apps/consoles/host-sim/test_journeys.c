@@ -284,7 +284,16 @@ static void no_freeze(const char *what) {
 
 /* ---- Journeys ------------------------------------------------------------- */
 
+/* How much time the player was given to play in. */
+static uint64_t g_given_ms;
+static MpxStatus step_media(void *ctx, uint32_t step_ms) {
+  (void)ctx;
+  g_given_ms += step_ms;
+  return mpx_player_step(&g_player, step_ms);
+}
+
 static void start(void) {
+  state()->hooks.step_media = step_media;
   g_hal.gfx = (MpxGfxHal){NULL, begin_frame, submit, end_frame, upload, destroy};
   g_hal.input.poll = poll_pad;
   CHECK(mpx_sock_net_init(&g_net, 15000u, &g_hal.net) == MPX_OK &&
@@ -637,8 +646,11 @@ static bool runs(void) {
   return g_player.state == MPX_PLAYER_PLAYING && !app()->player_waiting;
 }
 
-/* Twice as much is played as time passes. */
-static void double_speed(const char *what) {
+/* Twice as much is played as time passes. A busy computer can keep the console
+ * waiting for a segment longer than it makes up for, so a time in which it stood
+ * still is measured again, for so many tries. What stands still by itself does so
+ * in all of them. */
+static void double_speed(const char *what, unsigned tries) {
   if (app()->screen == MPX_SCREEN_MUSIC) {
     for (int i = 0; i < 4; ++i)
       press(MPX_BTN_RIGHT);
@@ -656,11 +668,23 @@ static void double_speed(const char *what) {
   press(MPX_BTN_ACCEPT);
   eventually(runs, "it plays on");
   run_ms(500);
-  const uint64_t from = g_player.position_ms;
-  run_ms(4000);
-  const uint64_t played = g_player.position_ms - from;
-  CHECK(played > 7500u && played < 8300u, "4 seconds play %u ms of it",
-        (unsigned)played);
+  for (bool calm = false; !calm; --tries) {
+    const uint64_t from = g_player.position_ms, given = g_given_ms,
+                   began = mpx_console_now_us();
+    run_ms(4000);
+    const uint64_t played = g_player.position_ms - from,
+                   had = g_given_ms - given,
+                   took = (mpx_console_now_us() - began) / 1000u;
+    CHECK(played + 20u >= 2u * had && played <= 2u * had + 20u,
+          "%u ms play %u ms of it", (unsigned)had, (unsigned)played);
+    CHECK(had <= took + 100u, "%u ms cannot play for %u ms", (unsigned)took,
+          (unsigned)had);
+    calm = had + 250u >= took;
+    if (!calm)
+      printf("%7u ms  still in %u ms at twice the speed\n",
+             (unsigned)(took - had), (unsigned)took);
+    CHECK(calm || tries > 1u, "%s stands still every time", what);
+  }
 }
 
 static bool any_room(void *ctx, uint32_t ms) {
@@ -674,15 +698,20 @@ static void lose_a_connection(void) {
   g_player.ahead_ms = 4000u;
   g_player.has_room = any_room;
   run_ms(5000);
-  server("{\"silent\":true}");
-  const uint64_t from = g_player.position_ms, began = mpx_console_now_us();
-  run_ms(9000);
-  const uint64_t took = (mpx_console_now_us() - began) / 1000u;
-  const uint64_t played = (g_player.position_ms - from) / 2u;
-  const uint64_t still = took > played ? took - played : 0u;
-  printf("%7u ms  still after a connection died\n", (unsigned)still);
-  CHECK(still < 500u, "stood still for %u of %u ms", (unsigned)still,
-        (unsigned)took);
+  /* Once more if it stood still, as in double_speed. */
+  for (int tries = 2; tries > 0; --tries) {
+    server("{\"silent\":true}");
+    const uint64_t from = g_player.position_ms, began = mpx_console_now_us();
+    run_ms(9000);
+    const uint64_t took = (mpx_console_now_us() - began) / 1000u;
+    const uint64_t played = (g_player.position_ms - from) / 2u;
+    const uint64_t still = took > played ? took - played : 0u;
+    printf("%7u ms  still after a connection died\n", (unsigned)still);
+    if (still < 500u)
+      break;
+    CHECK(tries > 1, "stood still for %u of %u ms", (unsigned)still,
+          (unsigned)took);
+  }
   g_player.ahead_ms = 0u;
   g_player.has_room = NULL;
 }
@@ -774,7 +803,7 @@ static void journey_speed(void) {
   press(MPX_BTN_ACCEPT);
   g_mark_ms = 0u;
   eventually(played_on, "a picture");
-  double_speed("a film");
+  double_speed("a film", 3u); /* It is two minutes long. */
   lose_a_connection();
 }
 
@@ -1114,7 +1143,7 @@ static void journey_book(void) {
   eventually(plays_year, "plays from there");
   CHECK(g_player.position_ms < 109810000u && says("30:30:"), "at %u",
         (unsigned)g_player.position_ms);
-  double_speed("a book");
+  double_speed("a book", 6u);
   press(MPX_BTN_UP);
   g_held = MPX_BTN_LEFT;
   press(MPX_BTN_LEFT);

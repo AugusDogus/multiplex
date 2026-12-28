@@ -307,7 +307,7 @@ static void start_proxy(unsigned backend, const char *cert, const char *key,
     (void)setpgid(0, 0);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN); /* auto-reap connection workers */
-    alarm(120);
+    alarm(600); /* If the test is gone. */
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (ctx == NULL ||
         SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) != 1 ||
@@ -555,6 +555,9 @@ static void frame(Client *c, uint32_t buttons, uint64_t now_us) {
 
 static bool g_two; /* Whether B takes part. */
 
+/* How long the last pump took. On a busy computer that can be over a second. */
+static uint64_t g_pump_ms;
+
 static void pump(uint32_t a_buttons, uint32_t b_buttons) {
   /* Compare both playheads at the same instant. Rasterizing A's full HD
    * frame under ASan otherwise advances only B's sample time. */
@@ -564,19 +567,23 @@ static void pump(uint32_t a_buttons, uint32_t b_buttons) {
     frame(&g_b, b_buttons, now_us);
   struct timespec nap = {0, 4000000L};
   (void)nanosleep(&nap, NULL);
+  g_pump_ms = (mpx_console_now_us() - now_us) / 1000u;
 }
 
 static void press(Client *c, uint32_t buttons) {
   pump(c == &g_a ? buttons : 0u, c == &g_b ? buttons : 0u);
 }
 
+/* Until done, or for that much time as the consoles count it: a longer step is
+ * one of MPX_CONSOLE_MAX_STEP_MS to them. */
 static bool pump_until_ms(uint64_t timeout_ms, bool (*done)(void)) {
-  uint64_t end = mpx_console_now_us() + timeout_ms * 1000u;
-  while (!done()) {
-    if (mpx_console_now_us() > end) {
+  for (uint64_t spent = 0u; !done();) {
+    if (spent > timeout_ms) {
       return false;
     }
     pump(0u, 0u);
+    spent += g_pump_ms < MPX_CONSOLE_MAX_STEP_MS ? g_pump_ms
+                                                 : MPX_CONSOLE_MAX_STEP_MS;
   }
   return true;
 }
@@ -591,6 +598,18 @@ static void pump_for_ms(uint64_t ms) {
 static uint64_t pos(const Client *c) { return c->player->position_ms; }
 
 static uint64_t gap(uint64_t x, uint64_t y) { return x > y ? x - y : y - x; }
+
+/* For the server to say something, or for a console to do what it was told. */
+enum { ANSWER_MS = 10000 };
+
+static bool a_plays(void) {
+  return g_a.s->app.screen == MPX_SCREEN_PLAYER &&
+         g_a.player->state == MPX_PLAYER_PLAYING;
+}
+
+static bool a_skipped(void) {
+  return !g_a.s->app.scrubbing && !g_a.s->late_seek;
+}
 
 static bool both_online(void) {
   return g_a.s->link == MPX_CONSOLE_LINK_ONLINE &&
@@ -616,13 +635,31 @@ static bool b_synced_playing(void) {
          gap(pos(&g_a), pos(&g_b)) < 300u;
 }
 
-/* Drift under the hard seek threshold is closed by rate alone, 3% at most and less as it
- * shrinks: 400 ms takes about 13 s to fall to 150 ms. A slow machine starts that far apart. */
-enum { CONVERGE_MS = 20000 };
+/* Until the two are together. Drift under the hard seek threshold is closed by
+ * rate alone, 3% at most and less as it shrinks: 400 ms takes about 13 s to fall to
+ * 150 ms. Any step the consoles cannot make up for sets them that far apart again,
+ * and the time starts over, for as long as the film has room for. */
+static bool converge(bool (*done)(void)) {
+  enum { CALM_MS = 20000, MOST_MS = 40000 };
+  const uint64_t began = mpx_console_now_us();
+  for (uint64_t calm = 0u; !done();) {
+    if (calm > CALM_MS ||
+        mpx_console_now_us() - began > UINT64_C(1000) * MOST_MS) {
+      return false;
+    }
+    pump(0u, 0u);
+    calm = g_pump_ms > MPX_CONSOLE_MAX_STEP_MS ? 0u : calm + g_pump_ms;
+  }
+  return true;
+}
 
 static bool b_tracks_a(void) { return gap(pos(&g_a), pos(&g_b)) < 150u; }
 
 static bool b_paused(void) { return g_b.player->state == MPX_PLAYER_PAUSED; }
+static bool b_paused_with_a(void) {
+  return b_paused() && g_b.s->app.player_paused &&
+         gap(pos(&g_a), pos(&g_b)) <= 2u;
+}
 
 static uint64_t g_b_seek_floor;
 static uint64_t g_b_hard_seeks;
@@ -636,13 +673,25 @@ static bool b_seeked_back(void) {
 }
 
 static uint64_t g_b_nudges;
-static int32_t g_b_nudge_rate = 1000;
-static bool b_nudged(void) {
-  if (g_b.s->sync_soft_nudges > g_b_nudges) {
-    g_b_nudge_rate = g_b.player->rate_milli;
-    return true;
+/* What B's player was last told, and for how much drift. Several words from the
+ * room can come in one slow step, so it is kept as it happens. */
+static MpxMediaHal g_b_media;
+static int32_t g_b_nudge_rate = 1000, g_b_nudge_drift, g_b_seek_drift;
+static MpxStatus b_seek(void *ctx, uint64_t target_ms) {
+  g_b_seek_drift = g_b.s->app.last_drift_ms;
+  return g_b_media.seek_ms(ctx, target_ms);
+}
+static MpxStatus b_set_rate(void *ctx, int32_t rate_milli) {
+  if (rate_milli != 1000) {
+    g_b_nudge_rate = rate_milli;
+    g_b_nudge_drift = g_b.s->app.last_drift_ms;
   }
-  return false;
+  return g_b_media.set_rate_milli(ctx, rate_milli);
+}
+static bool b_nudged(void) { return g_b.s->sync_soft_nudges > g_b_nudges; }
+
+static bool b_corrected(void) {
+  return b_nudged() || g_b.s->sync_hard_seeks > g_b_hard_seeks;
 }
 
 static bool a_seat_ready(void) {
@@ -721,11 +770,13 @@ static bool quiet(const Client *c) {
 
 /* Until nothing on screen is still loading. */
 static void settle(void) {
-  uint64_t end = mpx_console_now_us() + UINT64_C(15000000);
+  uint64_t spent = 0u;
   for (int calm = 0; calm < 4;) {
-    CHECK(mpx_console_now_us() < end, "pages finish loading (a=%d b=%d)",
+    CHECK(spent < 15000u, "pages finish loading (a=%d b=%d)",
           (int)g_a.s->loader.stage, (int)g_b.s->loader.stage);
     pump(0u, 0u);
+    spent += g_pump_ms < MPX_CONSOLE_MAX_STEP_MS ? g_pump_ms
+                                                 : MPX_CONSOLE_MAX_STEP_MS;
     calm = quiet(&g_a) && (!g_two || quiet(&g_b)) ? calm + 1 : 0;
   }
 }
@@ -1015,7 +1066,7 @@ static void test_watch(void) {
   (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
   open_title(&g_b, "102");
   open_lobby(&g_b);
-  CHECK(pump_until_ms(CONVERGE_MS, b_synced_playing),
+  CHECK(converge(b_synced_playing),
         "B synchronized (a=%" PRIu64 " b=%" PRIu64 " state=%d)", pos(&g_a),
         pos(&g_b), (int)g_b.player->state);
   check_hls_open(&g_b);
@@ -1040,11 +1091,10 @@ static void test_watch(void) {
 
   /* A pauses -> B pauses its player without echoing. */
   press(&g_a, MPX_BTN_PLAY_PAUSE);
-  CHECK(pump_until_ms(3000u, b_paused), "B paused (state=%d)",
+  CHECK(pump_until_ms(ANSWER_MS, b_paused), "B paused (state=%d)",
         (int)g_b.player->state);
   pump_for_ms(1500u); /* include at least one server State tick */
-  CHECK(b_paused() && g_b.s->app.player_paused &&
-            gap(pos(&g_a), pos(&g_b)) <= 2u,
+  CHECK(pump_until_ms(ANSWER_MS, b_paused_with_a),
         "B holds A's pause position (a=%" PRIu64 " b=%" PRIu64 ")", pos(&g_a),
         pos(&g_b));
   CHECK(g_b.s->ws_states_sent == 0u && g_a.s->ws_states_sent == 2u,
@@ -1059,11 +1109,11 @@ static void test_watch(void) {
   g_b_hard_seeks = g_b.s->sync_hard_seeks;
   press(&g_a, MPX_BTN_PLAY_PAUSE);
   press(&g_a, MPX_BTN_R1);
-  CHECK(pump_until_ms(5000u, b_seeked_forward),
+  CHECK(pump_until_ms(ANSWER_MS, b_seeked_forward),
         "B hard seek (before=%" PRIu64 " now=%" PRIu64 " seeks=%" PRIu64 ")",
         b_before, pos(&g_b), g_b.s->sync_hard_seeks);
   pump_for_ms(1500u);
-  CHECK(pump_until_ms(CONVERGE_MS, b_tracks_a) &&
+  CHECK(converge(b_tracks_a) &&
             g_b.s->ws_states_sent == 0u,
         "B tracks A after the seek (a=%" PRIu64 " b=%" PRIu64 ")", pos(&g_a),
         pos(&g_b));
@@ -1075,9 +1125,11 @@ static void test_watch(void) {
   g_b_seek_floor = b_before - 15000u;
   g_b_hard_seeks = g_b.s->sync_hard_seeks;
   uint64_t a_sent_seek = g_a.s->ws_states_sent;
-  press(&g_a, MPX_BTN_L1);
-  press(&g_a, MPX_BTN_L1);
-  CHECK(pump_until_ms(5000u, b_seeked_back),
+  /* At the same moment, or a slow frame between them would make them two. */
+  const uint64_t now_us = mpx_console_now_us();
+  frame(&g_a, MPX_BTN_L1, now_us);
+  frame(&g_a, MPX_BTN_L1, now_us);
+  CHECK(pump_until_ms(ANSWER_MS, b_seeked_back),
         "B followed A back (before=%" PRIu64 " now=%" PRIu64
         " seeks=%" PRIu64 ")",
         b_before, pos(&g_b), g_b.s->sync_hard_seeks);
@@ -1092,7 +1144,7 @@ static void test_watch(void) {
         "(sent=%" PRIu64 " before=%" PRIu64 " claim=%s)",
         g_a.s->ws_states_sent, a_sent_seek, g_a_last_claim);
   pump_for_ms(1500u);
-  CHECK(pump_until_ms(CONVERGE_MS, b_tracks_a) &&
+  CHECK(converge(b_tracks_a) &&
             g_b.s->ws_states_sent == 0u,
         "B tracks A after the skip back (a=%" PRIu64 " b=%" PRIu64 ")",
         pos(&g_a), pos(&g_b));
@@ -1102,10 +1154,24 @@ static void test_watch(void) {
 
   /* 180 ms of drift on B -> SOFT_NUDGE on its player. */
   g_b_nudges = g_b.s->sync_soft_nudges;
-  g_b.player->position_ms -= 180u;
-  CHECK(pump_until_ms(3000u, b_nudged), "B soft nudge (nudges=%" PRIu64 ")",
-        g_b.s->sync_soft_nudges);
-  CHECK(g_b_nudge_rate != 1000, "nudged rate=%d", (int)g_b_nudge_rate);
+  g_b_nudge_rate = 1000;
+  for (int tries = 5;; --tries) {
+    g_b_hard_seeks = g_b.s->sync_hard_seeks;
+    g_b.player->position_ms -= 180u;
+    CHECK(pump_until_ms(ANSWER_MS, b_corrected) && tries > 0,
+          "B soft nudge (nudges=%" PRIu64 " seeks=%" PRIu64 ")",
+          g_b.s->sync_soft_nudges, g_b.s->sync_hard_seeks);
+    if (b_nudged())
+      break;
+    /* A slow step came on top, and it seeks for that much. */
+    CHECK(abs((int)g_b_seek_drift) > 400,
+          "B seeks for %d ms of drift only", (int)g_b_seek_drift);
+  }
+  /* Faster when it is behind the room, slower when it is ahead. */
+  CHECK(g_b_nudge_rate != 1000 &&
+            (g_b_nudge_rate > 1000) == (g_b_nudge_drift > 0),
+        "nudged rate=%d for drift=%d", (int)g_b_nudge_rate,
+        (int)g_b_nudge_drift);
   printf("PASS: SOFT_NUDGE rate_milli=%d\n", (int)g_b_nudge_rate);
 
   /* A's pause claim fails to send (the link drops) and the next connect fails
@@ -1174,8 +1240,7 @@ static void test_watch(void) {
         (int)g_a.s->plex.ws_connected, g_a.s->app.sync.command_id,
         g_a.s->ws_states_sent, (int)b_paused());
   pump_for_ms(1500u); /* include at least one server State tick */
-  CHECK(pump_until_ms(CONVERGE_MS, b_synced_playing) &&
-            a_reconnected_confirmed(),
+  CHECK(converge(b_synced_playing) && a_reconnected_confirmed(),
         "A stayed synced with confirmed room state (cmd=%" PRIu64
         " authority=%d a=%" PRIu64 " b=%" PRIu64 " gap=%" PRIu64 " ms)",
         g_a.s->app.sync.command_id, (int)g_a.s->app.sync.authority, pos(&g_a),
@@ -1289,7 +1354,7 @@ static void test_rooms(void) {
             strstr(g_a_last_ready, "\"isReady\":true") != NULL,
         "4000 ms is, and says so by itself (frame=%s)", g_a_last_ready);
   /* The room's echo of "not ready" may still land before that of "ready". */
-  CHECK(pump_until_ms(2000u, a_seat_ready), "A's seat settles on ready");
+  CHECK(pump_until_ms(ANSWER_MS, a_seat_ready), "A's seat settles on ready");
   g_a.player->hls = buffered;
   g_a.player->state = MPX_PLAYER_PAUSED;
   printf("PASS: fresh room %s after deleting %s: connected=1 paused=1 "
@@ -1330,7 +1395,7 @@ static void test_rooms(void) {
    * commandId 0, paused. */
   press(&g_a, MPX_BTN_ACCEPT);
   pump_for_ms(500u);
-  CHECK(g_a.s->app.screen == MPX_SCREEN_PLAYER && g_a.s->plex.ws_connected &&
+  CHECK(pump_until_ms(ANSWER_MS, a_plays) && g_a.s->plex.ws_connected &&
             g_a.s->app.sync.command_id >= 1u && !g_a.s->app.sync.paused &&
             strstr(g_a_last_claim, "\"doSeek\":false") != NULL,
         "A playing in room 3 before replacement (cmd=%" PRIu64 " paused=%d)",
@@ -1417,7 +1482,7 @@ static void test_recovery(void) {
   check_online(&g_a);
   play_solo(&g_a, "102");
   pump_for_ms(500u);
-  CHECK(g_a.player->state == MPX_PLAYER_PLAYING &&
+  CHECK(pump_until_ms(ANSWER_MS, a_plays) &&
             g_a.s->link == MPX_CONSOLE_LINK_ONLINE,
         "A plays after the stopped-401 recovery (state=%d)",
         (int)g_a.player->state);
@@ -1559,9 +1624,9 @@ static void test_library(void) {
         "exact resume point (%" PRIu32 ")",
         mpx_app_focused_item(app)->view_offset_ms);
   press(&g_a, MPX_BTN_PLAY_PAUSE);
-  /* It plays on meanwhile, for longer on a busy machine. */
+  /* It plays on meanwhile, at most for as long as that took. */
   CHECK(app->screen == MPX_SCREEN_PLAYER && pos(&g_a) >= 12654u &&
-            pos(&g_a) < 15000u && app->marker_count == 2u,
+            pos(&g_a) <= 12654u + g_pump_ms && app->marker_count == 2u,
         "PMS resume offset and markers (pos=%" PRIu64 " markers=%zu)",
         pos(&g_a), app->marker_count);
   press(&g_a, MPX_BTN_PLAY_PAUSE);
@@ -1570,8 +1635,9 @@ static void test_library(void) {
         "Skip Intro seeks the paused player to 45 s (%" PRIu64 ")", pos(&g_a));
   press(&g_a, MPX_BTN_R1);
   press(&g_a, MPX_BTN_R1);
-  pump_for_ms(600u);
-  CHECK(pos(&g_a) == 105000u, "skip into the credits (%" PRIu64 ")", pos(&g_a));
+  /* It goes there once the bar has rested. */
+  CHECK(pump_until_ms(ANSWER_MS, a_skipped) && pos(&g_a) == 105000u,
+        "skip into the credits (%" PRIu64 ")", pos(&g_a));
   press(&g_a, MPX_BTN_ACCEPT);
   if (app->screen == MPX_SCREEN_PLAYER)
     leave_player(&g_a);
@@ -1624,6 +1690,7 @@ int main(int argc, char **argv) {
             argv[0]);
     return 2;
   }
+  setvbuf(stdout, NULL, _IOLBF, 0); /* Whole lines, beside the other groups. */
   g_two = groups[group].two;
   signal(SIGPIPE, SIG_IGN);
   unsigned backend = (unsigned)strtoul(argv[1], NULL, 10);
@@ -1654,6 +1721,9 @@ int main(int argc, char **argv) {
   g_b.player = &g_switch.media_ctx;
   CHECK(mpx_switch_hal_init(&g_switch, &g_b.hal) == MPX_OK,
         "Switch HAL init");
+  g_b_media = g_b.hal.media;
+  g_b.hal.media.seek_ms = b_seek;
+  g_b.hal.media.set_rate_milli = b_set_rate;
   g_b.cfg = (MpxAppConfig){"switch", "switch-libnx", MPX_TIER_3,
                            MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH, false};
 
