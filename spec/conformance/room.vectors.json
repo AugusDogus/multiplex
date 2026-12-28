@@ -1409,6 +1409,114 @@
           "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 10000 }
         }
       ]
+    },
+    {
+      "id": "room-24-pause-play-and-pause-at-once",
+      "rule": "claim-again",
+      "joinedAs": "alice",
+      "description": "Seen on the real server. The last pause does not change the room, which the first one paused already. It is announced and gets its receipt all the same, because the acknowledgement says doSeek",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": false, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": false, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": false, "positionMs": 60000 }
+        },
+        {
+          "kind": "local_pause",
+          "nowMs": 10100,
+          "positionMs": 60100,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 60100 }
+        },
+        {
+          "kind": "local_play",
+          "nowMs": 10100,
+          "positionMs": 60100,
+          "room": { "commandId": 2, "authority": "claimed", "paused": false, "positionMs": 60100 }
+        },
+        {
+          "kind": "local_pause",
+          "nowMs": 10100,
+          "positionMs": 60100,
+          "room": { "commandId": 3, "authority": "claimed", "paused": true, "positionMs": 60100 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10125,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 60.1, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 60100, "claim": 3 },
+          "room": { "commandId": 3, "authority": "claimed", "paused": true, "positionMs": 60100 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10150,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 60.1, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 3, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 60100 },
+          "room": { "commandId": 3, "authority": "confirmed", "paused": true, "positionMs": 60100 }
+        }
+      ]
+    },
+    {
+      "id": "room-25-pausing-a-paused-room",
+      "rule": "claim-counter",
+      "joinedAs": "alice",
+      "description": "Seen on the real server. A command that changes nothing gets a receipt like any other",
+      "steps": [
+        {
+          "kind": "server_state",
+          "nowMs": 10000,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 60, "setBy": "bob" },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 0, "paused": true, "positionMs": 60000 },
+          "room": { "commandId": 0, "authority": "confirmed", "paused": true, "positionMs": 60000 }
+        },
+        {
+          "kind": "local_pause",
+          "nowMs": 10100,
+          "positionMs": 60000,
+          "room": { "commandId": 1, "authority": "claimed", "paused": true, "positionMs": 60000 }
+        },
+        {
+          "kind": "server_state",
+          "nowMs": 10125,
+          "playerMs": null,
+          "frame": {
+            "State": {
+              "playstate": { "paused": true, "position": 60, "setBy": "alice" },
+              "ignoringOnTheFly": { "client": 1, "server": 1 },
+              "ping": { "latencyCalculation": 10, "serverRtt": 0 }
+            }
+          },
+          "answer": { "server": 1, "paused": true, "positionMs": 60000 },
+          "room": { "commandId": 1, "authority": "confirmed", "paused": true, "positionMs": 60000 }
+        }
+      ]
     }
   ]
 }

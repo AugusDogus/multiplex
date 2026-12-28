@@ -16,7 +16,13 @@ Multiplex keeps people in a Watch Together room in step. The rules for that are 
 
 `packages/tear` also runs `syncplay.vectors.json`, against a model of its own. `packages/emulate` plays the server and never imports client code.
 
-`real-room-2026-12-28.json` is a recording of Plex's real server with two connections of one account, made on 28 December 2026. `room-15` and `room-16` are taken from it, with counters that start at 1. `room-17` is the same exchange with the names the other way round, and the rest of `claim-again` and `claim-timeout` follows from what it shows. The emulator's tests replay the whole recording and must announce the same changes. The numbers of the other cases follow from the rules below, and, for the network delay and the counters, from SyncPlay's own source ([`protocols.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/protocols.py), [`server.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/server.py)).
+`real-room-2026-12-28.json` is a recording of Plex's real server with two connections of one account, made on 28 December 2026. `room-15` and `room-16` are taken from it, with counters that start at 1. `room-17` is the same exchange with the names the other way round, and the rest of `claim-again` and `claim-timeout` follows from what it shows. `room-24` and `room-25` were seen in later rooms on the same day, which are not recorded here. The emulator's tests replay the whole recording and must announce the same changes. The numbers of the other cases follow from the rules below, and, for the network delay and the counters, from SyncPlay's own source ([`protocols.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/protocols.py), [`server.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/server.py)).
+
+## Tried on the real server
+
+On 28 December 2026 eleven sequences of quick commands ran in real rooms, with two connections of one account: skips, pause and play at once, commands from both at the same moment, and a connection that dropped and came back. With the rules below both ended together, and where they should, in all eleven. The code before them left five of the eleven in the wrong place.
+
+Only the TypeScript core was used. The other four have not been in a real room with these rules, and stand on the shared cases alone.
 
 ## Adding a rule
 
