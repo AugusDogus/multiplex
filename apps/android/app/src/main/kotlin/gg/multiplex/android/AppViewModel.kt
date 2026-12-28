@@ -2033,14 +2033,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ),
             graph.syncPlayTransport,
             // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
-            localPositionMs = {
-                val active = engine.status.value as? PlaybackStatus.Active
-                if (item != null && active?.nowPlaying?.ratingKey == item.ratingKey) {
-                    active.positionAt(SystemClock.elapsedRealtime())
-                } else {
-                    null
-                }
-            },
+            localPositionMs = { WatchTogether.measuredPositionMs(engine.status.value, item?.ratingKey, SystemClock.elapsedRealtime()) },
         )
         val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hosting)
         if (media != null) _roomMedia.value += room.id to media
@@ -2052,12 +2045,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         inside.launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
         inside.launch { WatchTogether.rejoinOnline(session, graph.network.online) { rejoin(inRoom) } }
         inside.launch {
+            val lead = JumpLead()
             session.events.collect { event ->
                 when (event) {
                     // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
                     is SyncPlayEvent.Playback -> {
                         if (isPlayingRoomMedia(inRoom)) {
-                            engine.apply(event.step)
+                            val playerMs = WatchTogether.measuredPositionMs(engine.status.value, inRoom.itemRatingKey, SystemClock.elapsedRealtime())
+                            engine.apply(lead.aim(event.step, event.step.machine.projectedPositionMs(System.currentTimeMillis()), playerMs))
                             nudge.follow(event.step.action)
                         }
                     }

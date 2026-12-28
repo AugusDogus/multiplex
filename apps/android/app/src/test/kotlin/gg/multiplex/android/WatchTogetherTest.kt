@@ -13,6 +13,8 @@ import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import gg.multiplex.core.syncplay.SyncplayAction
+import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.together.Room as TogetherRoom
 import gg.multiplex.core.together.SourceUri
@@ -113,6 +115,54 @@ class WatchTogetherTest {
         assertEquals(SyncStatus.Connecting, status(link = LinkState.Connecting, joinedBefore = false))
         assertEquals(SyncStatus.Reconnecting, status(link = LinkState.Connecting))
         listOf(LinkState.Idle, LinkState.Closed).forEach { assertEquals(SyncStatus.Offline, status(link = it)) }
+    }
+
+    @Test
+    fun `a video that is still loading is not sent on again by every tick`() {
+        val room = SyncplayMachine("augie", commandId = 3, paused = false, positionMs = 60_000, lastUpdateMs = 0)
+        val loading = active(positionMs = 60_000, buffering = true).copy(paused = false)
+        fun tick(status: PlaybackStatus, second: Int): SyncplayAction {
+            val nowMs = second * 1_000L
+            val measured = WatchTogether.measuredPositionMs(status, roomItem.ratingKey, elapsedMs = nowMs)
+            return room.step(SyncplayEvent.RemoteState(nowMs, "host", 3, paused = false, positionMs = 60_000 + nowMs, localPositionMs = measured)).action
+        }
+
+        for (second in 1..5) assertEquals(SyncplayAction.None, tick(loading, second))
+        val ready = loading.copy(buffering = false, sampledAtMs = 5_000)
+        assertEquals("then it catches up once", SyncplayAction.HardSeek(65_000, paused = false), tick(ready, 5))
+        assertNull("other media", WatchTogether.measuredPositionMs(ready, "2", elapsedMs = 5_000))
+    }
+
+    /**
+     * Half a minute of ticks for a player that needs [resumeMs] to go on after each jump, the last of
+     * them for all that follow: how far behind the room it was at each landing.
+     */
+    private fun landings(vararg resumeMs: Long): List<Long> {
+        val lead = JumpLead()
+        var room = SyncplayMachine("augie", commandId = 3, paused = false, positionMs = 10_000, lastUpdateMs = 0)
+        var target = 0L
+        var goesOnAt = 0L
+        val behind = mutableListOf<Long>()
+        for (nowMs in 1_000L..30_000 step 1_000) {
+            val roomMs = 10_000 + nowMs
+            val playerMs = if (nowMs < goesOnAt) null else target + nowMs - goesOnAt
+            val step = lead.aim(room.step(SyncplayEvent.RemoteState(nowMs, "host", 3, paused = false, roomMs, playerMs)), roomMs, playerMs)
+            room = step.machine
+            val jump = step.action as? SyncplayAction.HardSeek ?: continue
+            val resume = resumeMs[minOf(behind.size, resumeMs.lastIndex)]
+            target = jump.targetPositionMs
+            goesOnAt = nowMs + resume
+            behind += 10_000 + goesOnAt - target
+        }
+        return behind
+    }
+
+    @Test
+    fun `a player that is slow to go on after a jump still catches up`() {
+        assertEquals("near enough at once", listOf(200L), landings(200))
+        assertEquals("the third jump knows what the second lost", listOf(1_300L, 1_300L, 0L), landings(1_300))
+        assertEquals(listOf(4_500L, 4_500L, 0L), landings(4_500))
+        assertEquals("a slow fetch says nothing about the jump after it", listOf(4_000L, 200L), landings(4_000, 200))
     }
 
     @Test
