@@ -1,0 +1,30 @@
+# Changelog
+
+What changed for the people who use Multiplex. Changes that only concern the code are in the commit history.
+
+## Unreleased
+
+Nothing has been released yet. This is Multiplex 2, written new after version 1, whose code is still in the history, at commit [`bc1438dd`](https://github.com/AugusDogus/multiplex/tree/bc1438dd38692d0d3501a6e2818e70d3743aea4c). How far each app is stands in the [readme](README.md#status).
+
+### New
+
+- **Apps of their own** for the desktop, Android, Android TV, iPhone, iPad and Apple TV, and for twelve consoles, next to the web app. They all talk to Plex directly, with no Multiplex server between.
+- **Watch Together in every app but the PlayStation 5's and Xbox 360's**: pick a title, invite friends, and start once everybody is ready.
+- **Live TV**: a guide by time, what is on now and how long it still runs. You can go back on a channel and return to live.
+- **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
+- **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
+- **Offline**: the desktop, Android, iPhone and iPad apps can download a title and catch up on progress later.
+- **Consoles**: pages in Chinese, Japanese, Korean, Cyrillic, Greek, Georgian, Armenian and Vietnamese, music that plays on while you browse, and films at 0.5 to 2 times the speed.
+
+### Better
+
+- **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
+- **After a long pause** a video goes on where it was, even if the server has dropped the stream.
+- **The desktop app** opens sooner, because it no longer loads every title first.
+- **The Android app** is much smaller to download: 3.7 MB instead of 19 MB.
+
+### Fixed
+
+- A finished title counts as watched once, not twice.
+- Search finds collections.
+- Desktop: 10-bit films show a picture on Linux. Holding an arrow key no longer freezes a film. Subtitles come on time and in the chosen language.
