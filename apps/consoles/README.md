@@ -69,7 +69,7 @@ A song comes from `/music/:/transcode/universal` as stereo AAC in MPEG-TS, up to
 
 `mpx_page_music.c` holds the queue, which is the list a song was chosen in, and its pages.
 
-A console that draws with its CPU has about 85 ms of sound ahead of a frame that takes long. On a GameCube in Dolphin browsing never interrupts the music. On real hardware that has not been tried.
+A console that draws with its CPU has about 128 ms of sound ahead of a frame that takes long. On a GameCube in Dolphin browsing never interrupts the music. On real hardware that has not been tried.
 
 ## Playing faster or slower
 

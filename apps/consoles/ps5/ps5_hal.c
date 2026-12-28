@@ -205,6 +205,7 @@ int32_t sceRandomGetRandomNumber(void *out, size_t len);
 enum {
   MPX_PS5_TEX_POOL_BYTES = MPX_ART_POOL_FHD,
   MPX_PS5_AUDIO_GRAIN_FRAMES = 256u,
+  MPX_PS5_AUDIO_QUEUED_MS = 8, /* a grain, and half of the one that plays */
   MPX_PS5_DMEM_ALIGN = 0x200000u
 };
 
@@ -484,11 +485,10 @@ static void ps5_user_pad_audio_shutdown(MpxPs5Context *ctx) {
 
 static void *ps5_audio_main(void *arg) {
   MpxPs5Context *ctx = arg;
-  bool started = false;
   while (atomic_load_explicit(&g_ps5_audio_running, memory_order_acquire)) {
     (void)pthread_mutex_lock(&g_ps5_audio_lock);
     mpx_audio_next_grain(&ctx->audio_ctx, g_ps5_audio_chunk,
-                         MPX_PS5_AUDIO_GRAIN_FRAMES, &started);
+                         MPX_PS5_AUDIO_GRAIN_FRAMES);
     (void)pthread_mutex_unlock(&g_ps5_audio_lock);
     /* Returns once the grain before this one has been played. */
     if (sceAudioOutOutput(ctx->audio_handle, g_ps5_audio_chunk) < 0) {
@@ -665,7 +665,10 @@ static MpxStatus ps5_submit_drawlist(void *vctx, const MpxDrawList *list) {
     mpx_fb_renderer_set_video_position_ms(
         &ctx->fb_renderer,
         mpx_player_heard_ms(&ctx->media_ctx,
-                            ctx->audio_out_ready ? MPX_AUDIO_LEAD_MS : 0u));
+                            ctx->audio_out_ready
+                                ? mpx_audio_lead_ms(&ctx->audio_ctx,
+                                                    MPX_PS5_AUDIO_QUEUED_MS)
+                                : 0u));
     return ps5_draw(&ctx->fb_renderer, &target, list);
   }
   return MPX_OK;
@@ -839,6 +842,7 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
 #endif
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* ps5_audio_main does. */
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 

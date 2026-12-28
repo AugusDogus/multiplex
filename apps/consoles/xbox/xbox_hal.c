@@ -3,6 +3,7 @@
  * storage. Clean-room MIT C11 implementation (zero malloc).
  */
 #include "xbox_hal.h"
+#include "../shared/mpx_console_audio.h"
 
 #include <string.h>
 
@@ -271,16 +272,14 @@ static uint32_t xbox_audio_lag(const MpxXboxContext *ctx) {
          (queued == 0u ? 0u : (queued - 1u) * XBOX_AUDIO_FRAMES + *left / 2u);
 }
 
-/* Refills every buffer that has played with ring PCM, padding with
- * silence so the DMA keeps a steady 48 kHz cadence through underruns. */
+/* Refills every buffer that has played, with silence where there is no sound,
+ * so that the DMA goes on. */
 static void xbox_audio_pump(MpxXboxContext *ctx) {
   while (xbox_audio_queued(ctx) < XBOX_AUDIO_BUFFERS) {
     int16_t *buf =
         g_xbox_audio_dma[ctx->audio_submitted % XBOX_AUDIO_BUFFERS];
-    size_t frames =
-        mpx_pcm_ring_pop(&ctx->audio_ctx, buf, (size_t)XBOX_AUDIO_FRAMES);
-    memset(buf + frames * 2u, 0,
-           ((size_t)XBOX_AUDIO_FRAMES - frames) * 2u * sizeof(*buf));
+    const size_t frames =
+        mpx_audio_next_grain(&ctx->audio_ctx, buf, (size_t)XBOX_AUDIO_FRAMES);
     if (ctx->media_ctx.state == MPX_PLAYER_PLAYING) {
       ctx->sound_padded += (uint32_t)(XBOX_AUDIO_FRAMES - frames);
     }
@@ -703,6 +702,7 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* xbox_audio_pump does. */
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 

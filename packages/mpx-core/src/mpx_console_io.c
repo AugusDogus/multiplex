@@ -11,6 +11,7 @@ static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
   r->channels = channels;
   r->frames_submitted = r->frames_dropped = 0;
   r->phase_q16 = r->chunk = 0;
+  r->dry_at_open = r->times_dry;
   r->flowing = false;
   atomic_store_explicit(&r->read_pos, 0, memory_order_relaxed);
   atomic_store_explicit(&r->write_pos, 0, memory_order_relaxed);
@@ -61,9 +62,10 @@ size_t mpx_pcm_ring_pop(MpxPcmRingAudio *r, int16_t *samples,
 
 /* What should be waiting when the hardware asks, 128 ms. Sound arrives with the
  * frames of the interface, and some of those take 100 ms. */
-enum { RING_LEVEL = MPX_PCM_RING_FRAMES * 3 / 4 };
-/* Of 65536: 3.5%, for Watch Together, which nudges a player by up to 3%. */
-enum { RING_BEND = 2294 };
+enum { RING_LEVEL = 6144 };
+/* Of 65536: 4%, for Watch Together, which nudges a player by up to 3%, on a
+ * chip that is a little fast or slow itself. */
+enum { RING_BEND = 2621 };
 
 uint32_t mpx_pcm_ring_delay_ms(const MpxPcmRingAudio *r) {
   if (!r || !r->sample_rate_hz)
@@ -79,11 +81,16 @@ size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
   if (r->open) {
     if (frames > r->chunk)
       r->chunk = (uint32_t)frames;
-    const unsigned pos =
-        atomic_load_explicit(&r->read_pos, memory_order_relaxed);
-    const unsigned avail =
+    unsigned pos = atomic_load_explicit(&r->read_pos, memory_order_relaxed);
+    unsigned avail =
         atomic_load_explicit(&r->write_pos, memory_order_acquire) - pos;
     if (!r->flowing && avail >= RING_LEVEL) {
+      /* After a gap, what has gathered beyond that is late. A frame or two of
+       * the interface more is only how sound comes in. */
+      if (r->times_dry != r->dry_at_open && avail > RING_LEVEL + 2048u) {
+        pos += avail - RING_LEVEL;
+        avail = RING_LEVEL;
+      }
       r->flowing = true;
       r->phase_q16 = 0;
       r->fill_q4 = RING_LEVEL * 16;
@@ -91,8 +98,12 @@ size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
     if (r->flowing) {
       const int32_t gain = (int32_t)atomic_load_explicit(&r->volume_milli,
                                                          memory_order_relaxed);
-      r->fill_q4 += ((int32_t)avail * 16 - r->fill_q4) / 16;
-      int32_t bend = r->fill_q4 / 16 - RING_LEVEL;
+      /* Over a third of a second, however little is asked for at once, or the
+       * pitch would be heard to dip after every pause of the interface. */
+      const int32_t weight = frames < 1024u ? (int32_t)frames : 1024;
+      r->fill_q4 += ((int32_t)avail * 16 - r->fill_q4) * weight / 16384;
+      /* 3% takes it 983 frames off its level, a third of a second to settle. */
+      int32_t bend = 2 * (r->fill_q4 / 16 - RING_LEVEL);
       bend = bend > RING_BEND ? RING_BEND : bend < -RING_BEND ? -RING_BEND : bend;
       const uint32_t step = (uint32_t)(65536 + bend);
       unsigned at = 0;

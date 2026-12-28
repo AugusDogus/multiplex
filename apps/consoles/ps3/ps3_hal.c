@@ -139,10 +139,10 @@ static sys_mutex_t g_ps3_audio_lock;
 static MpxAtomicUInt g_ps3_audio_running;
 static MpxAudioHal g_ps3_ring; /* the ring's own functions */
 
+/* Blocks of 5 ms written ahead, for a thread that wakes late. */
+enum { AHEAD_BLOCKS = 4, PS3_AUDIO_QUEUED_MS = 18 };
 static void ps3_audio_main(void *arg) {
-  enum { AHEAD_BLOCKS = 4 /* 21 ms, for a thread that wakes late */ };
   MpxPs3Context *ctx = arg;
-  bool started = false;
   uint32_t next = 0u;
   while (atomic_load_explicit(&g_ps3_audio_running, memory_order_acquire)) {
     const uint32_t playing = (uint32_t)*ctx->audio_read_index % AUDIO_BLOCK_8;
@@ -154,7 +154,7 @@ static void ps3_audio_main(void *arg) {
     for (; ahead < AHEAD_BLOCKS; ++ahead) {
       int16_t pcm[AUDIO_BLOCK_SAMPLES * 2];
       (void)sysMutexLock(g_ps3_audio_lock, 0);
-      mpx_audio_next_grain(&ctx->audio_ctx, pcm, AUDIO_BLOCK_SAMPLES, &started);
+      mpx_audio_next_grain(&ctx->audio_ctx, pcm, AUDIO_BLOCK_SAMPLES);
       (void)sysMutexUnlock(g_ps3_audio_lock);
       float *out = ctx->audio_samples + (size_t)next * AUDIO_BLOCK_SAMPLES * 2u;
       for (size_t i = 0u; i < AUDIO_BLOCK_SAMPLES * 2u; ++i) {
@@ -317,7 +317,7 @@ static MpxStatus ps3_submit_drawlist(void *vctx, const MpxDrawList *list) {
   uint32_t lead_ms = 0u;
 #if defined(MPX_PS3_SDK)
   if (ctx->audio_ready) {
-    lead_ms = MPX_AUDIO_LEAD_MS;
+    lead_ms = mpx_audio_lead_ms(&ctx->audio_ctx, PS3_AUDIO_QUEUED_MS);
   }
 #endif
   mpx_fb_renderer_set_video_position_ms(
@@ -500,6 +500,7 @@ MpxStatus mpx_ps3_hal_init(MpxPs3Context *ctx, MpxTier tier,
     ps3_audio_start(ctx, &out_hal->audio);
     /* The player took a copy before the lock was put around these. */
     ctx->media_ctx.audio = out_hal->audio;
+    ctx->media_ctx.stretches_sound = ctx->audio_ready; /* ps3_audio_main does. */
   }
 #else
   ctx->fb_stride_px = ctx->fb_width;

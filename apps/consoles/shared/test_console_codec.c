@@ -97,18 +97,15 @@ static void test_late_pictures(void) {
   static MpxPcmRingAudio ring;
   static int16_t late[7000 * 2], grain[256 * 2];
   MpxAudioHal audio;
-  bool started = false;
   assert(mpx_pcm_ring_init(&ring, &audio) == MPX_OK);
   assert(audio.open_pcm(audio.ctx, 48000u, 2u) == MPX_OK);
   assert(audio.submit_pcm16(audio.ctx, late, 7000u) == MPX_OK);
-  mpx_audio_next_grain(&ring, grain, 256u, &started);
-  assert(started);
+  assert(mpx_audio_next_grain(&ring, grain, 256u) == 256u);
   /* 80 ms at once, then the same time played: nothing is lost. */
   for (int i = 0; i < 20; ++i) {
-    assert(audio.submit_pcm16(audio.ctx, late, 3840u) == MPX_OK);
     for (int played = 0; played < 3840; played += 256)
-      mpx_audio_next_grain(&ring, grain, 256u, &started);
-    assert(started);
+      assert(mpx_audio_next_grain(&ring, grain, 256u) == 256u);
+    assert(audio.submit_pcm16(audio.ctx, late, 3840u) == MPX_OK);
   }
   assert(ring.frames_dropped == 0u);
 }

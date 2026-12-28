@@ -37,6 +37,7 @@
 enum {
   MPX_PS4_TEX_POOL_BYTES = MPX_ART_POOL_FHD,
   MPX_PS4_AUDIO_GRAIN_FRAMES = 256u,
+  MPX_PS4_AUDIO_QUEUED_MS = 8, /* a grain, and half of the one that plays */
   MPX_PS4_DMEM_ALIGN = 0x200000u,
   /* A title has six cores: this many help the main thread draw, and one is
    * left for sound and the network. */
@@ -309,11 +310,10 @@ static void ps4_user_pad_audio_shutdown(MpxPs4Context *ctx) {
 
 static void *ps4_audio_main(void *arg) {
   MpxPs4Context *ctx = arg;
-  bool started = false;
   while (atomic_load_explicit(&g_ps4_audio_running, memory_order_acquire)) {
     (void)scePthreadMutexLock(&g_ps4_audio_lock);
     mpx_audio_next_grain(&ctx->audio_ctx, g_ps4_audio_chunk,
-                         MPX_PS4_AUDIO_GRAIN_FRAMES, &started);
+                         MPX_PS4_AUDIO_GRAIN_FRAMES);
     (void)scePthreadMutexUnlock(&g_ps4_audio_lock);
     /* Returns once the grain before this one has been played. */
     if (sceAudioOutOutput(ctx->audio_handle, g_ps4_audio_chunk) < 0) {
@@ -520,7 +520,10 @@ static MpxStatus ps4_submit_drawlist(void *vctx, const MpxDrawList *list) {
     mpx_fb_renderer_set_video_position_ms(
         &ctx->fb_renderer,
         mpx_player_heard_ms(&ctx->media_ctx,
-                            ctx->audio_out_ready ? MPX_AUDIO_LEAD_MS : 0u));
+                            ctx->audio_out_ready
+                                ? mpx_audio_lead_ms(&ctx->audio_ctx,
+                                                    MPX_PS4_AUDIO_QUEUED_MS)
+                                : 0u));
 #if defined(MPX_PS4_TARGET)
     return ps4_draw(&ctx->fb_renderer, &target, list);
 #else
@@ -696,6 +699,7 @@ MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
 #endif
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* ps4_audio_main does. */
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 
