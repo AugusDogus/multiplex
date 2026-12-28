@@ -3,7 +3,6 @@ import { BuiltInThemes } from "./built-in-themes";
 import { importedThemeSchema, type ThemeResult, type VsCodeTheme } from "./vscode-theme";
 
 export const themeStorageKey = "multiplex-themes-v1";
-export const themeStyleId = "multiplex-custom-themes";
 const t3ChatSurfaceCss = "--surface-grain:var(--t3-chat-grain);--surface-grain-size:128px 128px;";
 
 const RawPreferencesSchema = S.Struct({

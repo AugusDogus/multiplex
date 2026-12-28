@@ -106,4 +106,19 @@ export const Xml = {
     }
     return Result.succeed(found);
   },
+
+  /** The same XML with one tag to a line, each two spaces deeper than the one it is in. */
+  indented: (text: string): string => {
+    let depth = 0;
+    return (text.match(/<!--[\s\S]*?-->|<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/g) ?? [])
+      .map((piece) => piece.trim())
+      .filter((piece) => piece !== "")
+      .map((piece) => {
+        if (piece.startsWith("</")) depth = Math.max(0, depth - 1);
+        const line = "  ".repeat(depth) + piece;
+        if (/^<[^/?!]/.test(piece) && !piece.endsWith("/>")) depth += 1;
+        return line;
+      })
+      .join("\n");
+  },
 } as const;

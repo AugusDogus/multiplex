@@ -6,6 +6,7 @@ import type { VerifiedServer } from "~/client/discovery";
 import { Format } from "~/client/format";
 import type { WebClient } from "~/client/index";
 import type { MediaItem, Stream } from "~/client/library";
+import { Xml } from "~/client/xml";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -264,7 +265,10 @@ function ViewXml(props: {
     setUrl(undefined);
     void runResult(client.xml(server, ratingKey)).then((result) => {
       if (!live || Result.isFailure(result)) return;
-      made = URL.createObjectURL(new Blob([result.success], { type: "application/xml" }));
+      // As text: the page's security policy reaches a browser's own XML view and leaves it bare.
+      made = URL.createObjectURL(
+        new Blob([Xml.indented(result.success)], { type: "text/plain;charset=utf-8" }),
+      );
       setUrl(made);
     });
     return () => {

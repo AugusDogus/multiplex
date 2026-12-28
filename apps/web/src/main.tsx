@@ -1,5 +1,6 @@
 import "use-skelly/style.css";
 import "./styles/globals.css";
+import { CSPProvider } from "@base-ui/react/csp-provider";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
@@ -10,10 +11,13 @@ const root = document.getElementById("root");
 if (!root) throw new Error('index.html is missing <div id="root">; the app cannot mount.');
 createRoot(root).render(
   <StrictMode>
-    <ThemeProvider>
-      <TooltipProvider>
-        <App />
-      </TooltipProvider>
-    </ThemeProvider>
+    {/* The page's security policy blocks them; `globals.css` has the rules instead. */}
+    <CSPProvider disableStyleElements>
+      <ThemeProvider>
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>
+      </ThemeProvider>
+    </CSPProvider>
   </StrictMode>,
 );

@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { browser } from "@anomaly/tear-browser";
 import type { BrowserContext, Page } from "@anomaly/tear-browser";
-import { bridgeImages, bridgeMedia } from "./web";
+import { bridgeEmulator, bridgeImages, bridgeMedia, localEmulator } from "./web";
 
 const webDist = new URL("../../../../apps/web/dist/", import.meta.url);
 const hlsChunk = (() => {
@@ -189,8 +189,9 @@ function createWebAuditHost(viewport: { readonly width: number; readonly height:
   return browser<void, WebAuditAction, WebAuditSnapshot>({
     dir: webDist,
     spa: true,
-    url: (ctx) => `/?emulator=${encodeURIComponent(ctx.urls["emulator"] ?? "")}`,
-    initScript: (ctx) => `${bridgeImages(Object.values(ctx.urls))}\n${bridgeMedia()}`,
+    url: `/?emulator=${encodeURIComponent(localEmulator)}`,
+    initScript: (ctx) =>
+      `${bridgeEmulator(ctx.urls["emulator"] ?? "")}\n${bridgeImages(Object.values(ctx.urls))}\n${bridgeMedia()}`,
     viewport,
     act: async (page, action, ctx) => {
       page.setDefaultTimeout(4000);
@@ -204,8 +205,7 @@ function createWebAuditHost(viewport: { readonly width: number; readonly height:
           return { done: true };
         case "connect": {
           if (hlsChunk) await page.evaluate((path) => import(path).then(() => undefined), hlsChunk);
-          const origin = ctx.urls["emulator"] ?? "";
-          await page.fill("form[data-emulator-form] input", origin);
+          await page.fill("form[data-emulator-form] input", localEmulator);
           await page.click("form[data-emulator-form] button[type=submit]");
           return { done: true };
         }

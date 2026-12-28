@@ -7,11 +7,14 @@ import {
   useMemo,
   useState,
 } from "react";
-import { ThemePreferences, themeStyleId } from "./theme-preferences";
+import { ThemePreferences } from "./theme-preferences";
 import { useThemePreferences } from "./theme-store";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+
+/** The chosen palettes. The page's security policy blocks a `<style>` element, but not this. */
+let paletteSheet: CSSStyleSheet | undefined;
 
 const MODE_KEY = "multiplex-theme-mode";
 
@@ -68,14 +71,11 @@ export function ThemeProvider({ children }: { readonly children: ReactNode }) {
 
   useEffect(() => {
     if (typeof document === "undefined" || customPrefs.status === "loading") return;
-    let style = document.getElementById(themeStyleId);
-    if (!style) {
-      style = document.createElement("style");
-      style.id = themeStyleId;
-      document.head.appendChild(style);
-    }
-    style.textContent =
-      customPrefs.status === "ready" ? ThemePreferences.css(customPrefs.value) : "";
+    const css = customPrefs.status === "ready" ? ThemePreferences.css(customPrefs.value) : "";
+    paletteSheet ??= new CSSStyleSheet();
+    paletteSheet.replaceSync(css);
+    if (!document.adoptedStyleSheets.includes(paletteSheet))
+      document.adoptedStyleSheets.push(paletteSheet);
   }, [customPrefs]);
 
   const setTheme = useCallback((next: ThemeMode) => {

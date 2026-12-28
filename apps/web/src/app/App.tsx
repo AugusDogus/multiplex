@@ -41,6 +41,7 @@ import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
+import { EmulatorSwitch } from "./emulatorSwitch";
 import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
 import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { GridSkelly, ListSkelly, Spinner } from "./Loading";
@@ -142,7 +143,6 @@ function runViewTransition(update: () => void) {
   }
 }
 
-const defaultEmulator = "http://127.0.0.1:32401";
 const home: View = { kind: "Home" };
 const idle: Stage = { kind: "None" };
 const closed: Modal = { kind: "None" };
@@ -155,6 +155,15 @@ function makeClient(endpoints: Endpoints) {
 
 const endpointsOf = (saved: SavedSession) =>
   saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
+
+/** The saved sign-in, unless it is for an emulator that this build does not talk to. */
+function savedSession(): SavedSession | undefined {
+  const saved = Storage.session();
+  const usable =
+    saved?.mode !== "Emulator" ||
+    (EmulatorSwitch.available && EmulatorSwitch.local(saved.origin) !== undefined);
+  return usable ? saved : undefined;
+}
 
 const rejectedSignIn = Problem.say(
   "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.",
@@ -197,7 +206,7 @@ function save(endpoints: Endpoints, token: string) {
  * Connect screen: the cached catalog when there is one, else what it connects to.
  */
 function boot(): Screen {
-  const saved = Storage.session();
+  const saved = savedSession();
   if (saved === undefined) return { kind: "Connect", error: null };
   const snapshot = Storage.cachedCatalog(
     CatalogScope.of(saved),
@@ -483,7 +492,7 @@ export function App() {
       prefetchedPin.current = null;
       return;
     }
-    if (new URLSearchParams(window.location.search).get("emulator") !== null) return;
+    if (EmulatorSwitch.offered(window.location.search) !== undefined) return;
     const existing = prefetchedPin.current;
     if (existing && Date.now() - existing.requestedAt < 5 * 60 * 1000) return;
     const client = makeClient(Endpoints.live());
@@ -642,7 +651,7 @@ export function App() {
     if (resumedAuth.current) return;
     resumedAuth.current = true;
     const pending = Storage.pendingAuth();
-    if (pending === undefined || Storage.session() !== undefined) return;
+    if (pending === undefined || savedSession() !== undefined) return;
     Storage.savePendingAuth(null);
     const client = makeClient(Endpoints.live());
     const pin: Pin = { id: pending.id, code: pending.code, authToken: null };
@@ -662,7 +671,7 @@ export function App() {
   }, [connect]);
 
   useEffect(() => {
-    const saved = Storage.session();
+    const saved = savedSession();
     if (!saved || booted.current) return;
     booted.current = true;
     const client =
@@ -898,13 +907,12 @@ export function App() {
 
   if (screen.kind === "Connect") {
     const wanted = currentRoute();
-    const emulatorParam = new URLSearchParams(window.location.search).get("emulator");
     return (
       <Connect
         error={screen.error}
         busy={signingIn}
         pendingRoom={wanted?.kind === "Room" ? wanted.roomId : undefined}
-        emulatorOrigin={emulatorParam !== null ? emulatorParam || defaultEmulator : undefined}
+        emulatorOrigin={EmulatorSwitch.offered(window.location.search)}
         onLive={() => link(Endpoints.live())}
         onEmulator={(o) => link(Endpoints.emulator(o))}
       />
@@ -2226,12 +2234,17 @@ export function Connect(props: {
 }) {
   const [invalid, setInvalid] = useState<Problem | null>(null);
   function handleEmulator(origin: string) {
-    if (!URL.canParse(origin)) {
-      setInvalid(Problem.say(`"${origin}" is not a URL. Use the form ${defaultEmulator}.`));
+    const local = EmulatorSwitch.local(origin);
+    if (local === undefined) {
+      setInvalid(
+        Problem.say(
+          `The emulator has to run on this computer. Use the form ${EmulatorSwitch.defaultOrigin}.`,
+        ),
+      );
       return;
     }
     setInvalid(null);
-    props.onEmulator(origin);
+    props.onEmulator(local);
   }
   const errorText = invalid ?? props.error ?? undefined;
   return (
@@ -2245,7 +2258,7 @@ export function Connect(props: {
         </div>
       ) : null}
       <LoginForm
-        defaultEmulatorOrigin={props.emulatorOrigin || defaultEmulator}
+        defaultEmulatorOrigin={props.emulatorOrigin ?? EmulatorSwitch.defaultOrigin}
         showEmulator={props.emulatorOrigin !== undefined}
         error={errorText}
         signingIn={props.busy === true}

@@ -2,7 +2,7 @@
   "$schema": "./node_modules/@hona/strobe/schema/strobe.v1.json",
   "unit": "ms",
   "build": {
-    "command": "bun --filter @multiplex/web build",
+    "command": "VITE_MPX_EMULATOR=1 bun --filter @multiplex/web build",
     "output": "apps/web/dist"
   },
   "serve": {
