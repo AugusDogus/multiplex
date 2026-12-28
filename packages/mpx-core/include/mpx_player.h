@@ -86,6 +86,10 @@ typedef struct MpxMediaPlayer {
   /* Set by a console whose sound follows a rate that is nudged a little, as with
    * mpx_pcm_ring_play. Live TV may then go slower to keep some in reserve. */
   bool stretches_sound;
+  /* May be NULL. Called before the sound is closed when the stream ended by
+   * itself, to wait until the last of it was heard. */
+  void (*hear_out)(void *ctx);
+  void *hear_out_ctx;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool restarting; /* The last new start did not get as far as a picture. */
   /* Music: a server lists a track a second at a time, however long it is, so the

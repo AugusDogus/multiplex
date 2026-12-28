@@ -44,6 +44,9 @@ typedef struct MpxAudioHal {
                             size_t frame_count);
   MpxStatus (*set_volume_milli)(void *ctx, int32_t volume_milli);
   MpxStatus (*close)(void *ctx);
+  /* May be NULL. For when nothing more comes: true while some of it is still to
+   * be heard, which close would cut off. */
+  bool (*drain)(void *ctx);
 } MpxAudioHal;
 
 /* 4. Network (HTTP/TLS + WebSocket) HAL */

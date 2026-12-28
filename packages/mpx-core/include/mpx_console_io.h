@@ -31,6 +31,9 @@ typedef struct MpxPcmRingAudio {
   uint32_t phase_q16, chunk, times_dry, dry_at_open;
   int32_t fill_q4;
   bool flowing;
+  MpxAtomicUInt ending;        /* drain was asked: nothing more comes. */
+  MpxAtomicUInt silent_chunks; /* In a row. */
+  uint64_t frames_cut;         /* Still waiting when it was closed, in all. */
   bool open;
   int16_t samples[MPX_PCM_RING_FRAMES * 2];
 } MpxPcmRingAudio;

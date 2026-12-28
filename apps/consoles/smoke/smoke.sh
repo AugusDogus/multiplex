@@ -331,6 +331,14 @@ journey_music() {
   shot home-music
   ! since_mark | grep -Eq 'MPX_PLAY .*(errors|dropped)=[1-9]' ||
     fail 'the song was damaged'
+  # It ends, and the next one follows by itself.
+  mark
+  wait_log 40 'MPX_MEDIA open=0' 'the next song'
+  mark
+  wait_log 10 'MPX_PLAY .*heard=[1-9]' 'the next song to be heard'
+  cut=$(since_mark | grep -o ' cut=[0-9]* ' | tail -n 1 | tr -dc 0-9)
+  echo "$cut ms of the song were cut off"
+  [ "$cut" = 0 ] || fail "the end of the song was cut off by $cut ms"
   # Back to the first title, which the next step plays in the song's place.
   press back
   sleep 1

@@ -627,6 +627,11 @@ static MpxStatus dc_audio_volume(void *vctx, int32_t volume_milli) {
                                                         volume_milli);
 }
 
+static bool dc_audio_drain(void *vctx) {
+  MpxDreamcastContext *ctx = (MpxDreamcastContext *)vctx;
+  return ctx != NULL && ctx->ring_audio.drain(ctx->ring_audio.ctx);
+}
+
 static MpxStatus dc_audio_close(void *vctx) {
   MpxDreamcastContext *ctx = (MpxDreamcastContext *)vctx;
   if (ctx == NULL) {
@@ -741,7 +746,8 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
     st = mpx_sock_net_init(&ctx->net_ctx, MPX_DC_NET_TIMEOUT_MS, &out_hal->net);
   }
   out_hal->audio = (MpxAudioHal){ctx, dc_audio_open, dc_audio_submit,
-                                 dc_audio_volume, dc_audio_close};
+                                 dc_audio_volume, dc_audio_close,
+                                 dc_audio_drain};
   if (st == MPX_OK) {
     st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
                          g_dc_media_buf.net_buf,

@@ -130,6 +130,8 @@ enum {
   MPX_CONSOLE_STALL_MAX_MS = 30000,
   MPX_CONSOLE_WS_RETRY_MS = 5000,
   MPX_CONSOLE_STOP_RETRY_MS = 5000,
+  /* The sound queue and the hardware's buffers, with room to spare. */
+  MPX_CONSOLE_HEAR_OUT_MS = 600,
   /* The offline demo looks for the server again this often, this long. */
   MPX_CONSOLE_OFFLINE_RETRY_MS = 10000,
   MPX_CONSOLE_OFFLINE_TIMEOUT_MS = 3000,
@@ -630,6 +632,10 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
   }
   if (s->playing_dur_ms != 0u && pos > s->playing_dur_ms) {
     pos = s->playing_dur_ms; /* The last part can run over. */
+  }
+  if (s->player->state == MPX_PLAYER_ENDED && s->hal->audio.drain != NULL) {
+    /* Nothing more comes, so the queue need not be kept level. */
+    (void)s->hal->audio.drain(s->hal->audio.ctx);
   }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_FINISH);
   /* Live sessions and titles that only waited in a lobby have no position to
@@ -1449,6 +1455,20 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
   return left ? MPX_ERR_CANCELLED : MPX_OK;
 }
 
+/* When a song or a film ends by itself, its last sound is still on its way to
+ * the speakers. The server has been told by now, so there may be little left to
+ * wait for. */
+static inline void mpx_console_hear_out(void *ctx) {
+  MpxConsoleAppState *s = ctx;
+  const MpxAudioHal *audio = &s->hal->audio;
+  const uint64_t until_us = mpx_console_time_us(s) +
+                            (uint64_t)MPX_CONSOLE_HEAR_OUT_MS * 1000u;
+  while (audio->drain != NULL && audio->drain(audio->ctx) &&
+         mpx_console_time_us(s) < until_us) {
+    (void)mpx_console_idle(s);
+  }
+}
+
 /* What may happen while the loader's next request waits. Reading a page can be
  * dropped at any time. A change to the account or the server cannot. */
 static inline MpxConsoleWait mpx_console_browse_wait(const MpxApp *app) {
@@ -1759,6 +1779,8 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   memset(s, 0, sizeof(*s));
   s->hooks = hooks; /* Set by the platform before starting. */
   s->player = player;
+  player->hear_out = mpx_console_hear_out;
+  player->hear_out_ctx = s;
   s->hal = hal;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
   s->app.system_dims = hooks.system_dims;
