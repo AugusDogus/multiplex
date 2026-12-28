@@ -16,8 +16,10 @@ public final class AppModel {
         case restoring
         case signedOut
         case linking(code: String, link: URL)
-        case connecting
+        /// Signed in, and waiting for the server.
+        case reaching(Reaching)
         case ready
+        /// Signing in failed. A server that does not answer is `reaching`.
         case failed(PlexError)
     }
 
@@ -71,6 +73,12 @@ public final class AppModel {
     public let connectivity = Connectivity()
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnect: Reconnect<OpenedAccount<HomeLoad>>?
+    /// The sign-in `reconnect` opens, and whether it is the saved one.
+    @ObservationIgnored private var reachingAccount: (token: String, persist: Bool)?
+    @ObservationIgnored private var pickTask: Task<Void, Never>?
+    /// The server picked from the list while the wanted one does not answer.
+    private(set) var serverPick: ServerPick?
     @ObservationIgnored private var watchlistTask: Task<Void, Never>?
     /// Counts reloads and Continue Watching refreshes, so one can tell a newer one has started.
     @ObservationIgnored private var homeLoads = 0
@@ -111,6 +119,10 @@ public final class AppModel {
     private var activeProfileDefaultsKey: String {
         "gg.multiplex.activeProfileUUID:\(context.endpoints.credentialScope)"
     }
+
+    /// The server and the viewer to name while Plex has not answered yet.
+    private var serverNameDefaultsKey: String { "gg.multiplex.serverName:\(context.endpoints.credentialScope)" }
+    private var userNameDefaultsKey: String { "gg.multiplex.userName:\(context.endpoints.credentialScope)" }
 
     /// True when the active (or last signed-in) Plex Home profile has local downloaded items
     /// playable without network connectivity.
@@ -186,7 +198,12 @@ public final class AppModel {
         room.onJoined = { [weak self] in self?.router.showLobby() }
         room.onLeft = { [weak self] in self?.router.closeLobby() }
         connectivity.onReconnect = { [weak self] in
-            guard let self, self.phase == .ready else { return }
+            guard let self else { return }
+            guard self.phase == .ready else {
+                // A network that is back also gives up on a try from before it was.
+                self.reconnect?.again(restart: true)
+                return
+            }
             Task { await self.refresh() }
         }
     }
@@ -224,7 +241,7 @@ public final class AppModel {
         }
         #if DEBUG
         if let debugToken {
-            await finishSignIn(token: debugToken, persist: false)
+            connect(token: debugToken, persist: false)
             return
         }
         #endif
@@ -232,7 +249,7 @@ public final class AppModel {
             phase = .signedOut
             return
         }
-        await finishSignIn(token: token, persist: true)
+        connect(token: token, persist: true)
     }
 
     public func beginSignIn() {
@@ -242,7 +259,7 @@ public final class AppModel {
                 let pin = try await PlexAuth.createPin(context)
                 phase = .linking(code: pin.code, link: context.endpoints.link)
                 let token = try await PlexAuth.waitForToken(context, pin: pin)
-                await finishSignIn(token: token, persist: true)
+                adopt(token: token, profileUUID: nil, userName: nil)
             } catch {
                 if case .cancelled = error { return }
                 phase = .failed(error)
@@ -257,7 +274,15 @@ public final class AppModel {
 
     public func signOut() {
         store.clear()
-        UserDefaults.standard.removeObject(forKey: activeProfileDefaultsKey)
+        for key in [activeProfileDefaultsKey, serverNameDefaultsKey, userNameDefaultsKey] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        leaveAccount()
+    }
+
+    private func leaveAccount() {
+        notice = nil
+        stopReaching()
         downloads.cancelAllActiveDownloads()
         downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
         player.stop()
@@ -305,8 +330,6 @@ public final class AppModel {
         case .success:
             return true
         case let .failure(error):
-            // A failed sign-in after switching already shows the failure screen.
-            if case .failed = phase { return false }
             presentNotice(error.userFacingMessage)
             return false
         }
@@ -328,63 +351,160 @@ public final class AppModel {
             player.stop()
             room.reset()
             clearAccountState()
-            await finishSignIn(token: switched.token, persist: true)
-            if case let .failed(error) = phase { return .failure(error) }
+            adopt(token: switched.token, profileUUID: user.uuid, userName: user.displayName)
             return .success(())
         } catch {
             return .failure(error)
         }
     }
 
-    private func finishSignIn(token: String, persist: Bool) async {
-        phase = .connecting
-        do throws(PlexError) {
-            let session = try await PlexAuth.signIn(context, token: token)
-            if persist {
-                let saved = store.save(token)
-                if saved != errSecSuccess {
-                    presentNotice("Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch.")
-                }
-            }
-            let discovered = try await Discovery.allServers(context, token: token)
-            let preferredID = UserDefaults.standard.string(forKey: Self.selectedServerDefaultsKey)
-            guard let selected = discovered.first(where: { $0.machineIdentifier == preferredID }) ?? discovered.first else {
-                throw .noServerFound
-            }
-            if accountScope != AccountScope(userUUID: session.user.uuid, token: session.token) {
-                clearAccountState()
-            } else if server?.machineIdentifier != selected.machineIdentifier {
-                clearServerState()
-            }
-            self.session = session
-            self.servers = discovered
-            self.server = selected
-            if persist {
+    /// Keeps a sign-in plex.tv just gave, before anything else has to answer, and connects with it.
+    private func adopt(token: String, profileUUID: String?, userName: String?) {
+        let saved = store.save(token)
+        if saved != errSecSuccess {
+            presentNotice("Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch.")
+        }
+        UserDefaults.standard.set(profileUUID, forKey: activeProfileDefaultsKey)
+        UserDefaults.standard.set(userName, forKey: userNameDefaultsKey)
+        downloads.setScope(profileUUID: profileUUID, serverMachineIdentifier: preferredServer)
+        connect(token: token, persist: true)
+    }
+
+    // MARK: Reaching the server
+
+    /// Machine identifier of the server browsed last.
+    private var preferredServer: String? { UserDefaults.standard.string(forKey: Self.selectedServerDefaultsKey) }
+
+    /// Opens the account, trying again until its server answers. Only plex.tv refusing the sign-in
+    /// asks for a new one.
+    private func connect(token: String, persist: Bool) {
+        stopReaching()
+        reachingAccount = (token, persist)
+        let remembered = Reaching(
+            server: UserDefaults.standard.string(forKey: serverNameDefaultsKey),
+            user: UserDefaults.standard.string(forKey: userNameDefaultsKey)
+        )
+        let link = Reconnect<OpenedAccount<HomeLoad>>(
+            remembered,
+            attempt: { [weak self] tries in
+                guard let self else { return .refused }
+                return await self.openAccount(token: token, persist: persist, on: self.preferredServer, tries: tries)
+            },
+            onChange: { [weak self] in self?.phase = .reaching($0) },
+            onOpened: { [weak self] opened in self?.show(opened, persist: persist) },
+            onRefused: { [weak self] in self?.signInRefused(persist: persist) }
+        )
+        reconnect = link
+        link.start()
+    }
+
+    private func openAccount(token: String, persist: Bool, on server: String?, tries: Int) async -> Attempt<OpenedAccount<HomeLoad>> {
+        await AccountOpener.open(
+            context,
+            token: token,
+            preferred: server,
+            tries: tries,
+            onSignedIn: { session in
+                guard persist else { return }
                 UserDefaults.standard.set(session.user.uuid, forKey: activeProfileDefaultsKey)
+                downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: server)
+            },
+            load: { session, server, servers async throws(PlexError) in
+                await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: servers)
+                let isShown = self.session?.token == token && self.server?.machineIdentifier == server.machineIdentifier
+                let home = try await Self.loadHome(context, server, token: session.token, keeping: isShown ? libraries : [])
+                // Home opens complete, and a server that goes quiet here still counts as slow.
+                await home.settle()
+                return home
             }
-            downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: selected.machineIdentifier)
-            player.server = selected
-            room.session = session
-            room.server = selected
-            room.servers = discovered
-            let scope = accountScope
-            await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: discovered)
-            try await reload()
+        )
+    }
+
+    private func show(_ opened: OpenedAccount<HomeLoad>, persist: Bool) {
+        stopReaching()
+        let (session, selected) = (opened.session, opened.server)
+        if accountScope != AccountScope(userUUID: session.user.uuid, token: session.token) {
+            clearAccountState()
+        } else if server?.machineIdentifier != selected.machineIdentifier {
+            clearServerState()
+        }
+        self.session = session
+        servers = opened.servers
+        server = selected
+        if persist {
+            UserDefaults.standard.set(session.user.uuid, forKey: activeProfileDefaultsKey)
+            UserDefaults.standard.set(session.user.title, forKey: userNameDefaultsKey)
+        }
+        remember(selected)
+        downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: selected.machineIdentifier)
+        player.server = selected
+        room.session = session
+        room.server = selected
+        room.servers = opened.servers
+        guard let scope = serverScope else { return }
+        homeLoads += 1
+        let load = homeLoads
+        Task {
+            await apply(opened.home, load: load, scope: scope)
             // A newer sign-in or profile switch owns the phase now.
-            guard accountScope == scope else { return }
+            guard accountScope == scope.account, reconnect == nil else { return }
             phase = .ready
             loadServerLibraries()
             refreshWatchlistInBackground()
+            await refreshGuide()
             await refreshAccountExtras()
             await consumePendingDeepLink()
-        } catch {
-            if persist, case .httpStatus(_, _, 401) = error {
-                store.clear()
-                UserDefaults.standard.removeObject(forKey: activeProfileDefaultsKey)
-                downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
-            }
-            phase = .failed(error)
         }
+    }
+
+    private func signInRefused(persist: Bool) {
+        if persist { signOut() } else { leaveAccount() }
+        presentNotice(ReachCopy.refused)
+    }
+
+    private func stopReaching() {
+        reconnect?.stop()
+        reconnect = nil
+        reachingAccount = nil
+        pickTask?.cancel()
+        serverPick = nil
+    }
+
+    /// Tries now, for a viewer who asks for it or is back in front.
+    func tryAgain() {
+        reconnect?.again()
+    }
+
+    /// Whether the viewer is choosing a server or using a download, and nothing may move away under them.
+    func holdReaching(_ on: Bool) {
+        if !on {
+            pickTask?.cancel()
+            serverPick = nil
+        }
+        reconnect?.hold(on)
+    }
+
+    /// Opens `choice` instead of the server that does not answer.
+    func pickServer(_ choice: ServerChoice) {
+        guard let account = reachingAccount else { return }
+        let (token, persist) = account
+        pickTask?.cancel()
+        serverPick = .opening(choice.id)
+        pickTask = Task {
+            let opened = await openAccount(token: token, persist: persist, on: choice.id, tries: 1)
+            guard !Task.isCancelled else { return }
+            switch opened {
+            case let .opened(account): show(account, persist: persist)
+            case .refused: signInRefused(persist: persist)
+            case .failed: serverPick = .failed(choice.id)
+            }
+        }
+    }
+
+    /// The next start opens `server` again.
+    private func remember(_ server: VerifiedServer) {
+        UserDefaults.standard.set(server.machineIdentifier, forKey: Self.selectedServerDefaultsKey)
+        UserDefaults.standard.set(server.name, forKey: serverNameDefaultsKey)
     }
 
     /// Flushes any locally recorded offline progress to their matching PMS.
@@ -439,7 +559,7 @@ public final class AppModel {
         room.server = next
         clearServerState()
         router.clearPages()
-        UserDefaults.standard.set(next.machineIdentifier, forKey: Self.selectedServerDefaultsKey)
+        remember(next)
         return true
     }
 
@@ -550,33 +670,83 @@ public final class AppModel {
 
     // MARK: Library
 
+    /// What Home shows of one server. Only its libraries are required; the rest arrives on its own.
+    private struct HomeLoad: Sendable {
+        let libraries: [Library]
+        let parts: HomeParts
+
+        /// Waits until every part has answered or failed.
+        func settle() async {
+            _ = await (parts.pins.value, parts.playlists.value, parts.hubs.value, parts.continueWatching.value, parts.liveTV.value)
+        }
+    }
+
+    private struct HomeParts: Sendable {
+        let pins: Task<Result<SidebarPins, PlexError>, Never>
+        let playlists: Task<Result<[PlexPlaylist], PlexError>, Never>
+        let hubs: Task<Result<[SearchHub], PlexError>, Never>
+        let continueWatching: Task<Result<[MediaItem], PlexError>, Never>
+        let liveTV: Task<Result<LiveTVLineup?, PlexError>, Never>
+
+        func cancel() {
+            pins.cancel()
+            playlists.cancel()
+            hubs.cancel()
+            continueWatching.cancel()
+            liveTV.cancel()
+        }
+    }
+
+    /// Asks `server` for each part of Home at once, and returns with its libraries.
+    nonisolated private static func loadHome(
+        _ context: PlexContext,
+        _ server: VerifiedServer,
+        token: String,
+        keeping known: [Library]
+    ) async throws(PlexError) -> HomeLoad {
+        let parts = HomeParts(
+            pins: Task { await loadSidebarPins(context, token: token) },
+            playlists: Task { await loadPlaylists(context, server) },
+            hubs: Task { await loadHomeHubs(context, server) },
+            continueWatching: Task { await loadContinueWatching(context, server) },
+            liveTV: Task { await loadLiveTV(context, server) }
+        )
+        do throws(PlexError) {
+            return HomeLoad(libraries: try await LibraryClient.libraries(context, server, keeping: known), parts: parts)
+        } catch {
+            parts.cancel()
+            throw error
+        }
+    }
+
     /// Reloads the current server, asking for each part at once. Results that arrive after the
     /// profile or server changed are dropped; the newer load fills them in.
     public func reload() async throws(PlexError) {
         guard let server, let session, let scope = serverScope else { return }
         homeLoads += 1
         let load = homeLoads
-        async let pins = Self.loadSidebarPins(context, token: session.token)
-        async let loadedPlaylists = Self.loadPlaylists(context, server)
-        async let loadedHubs = Self.loadHomeHubs(context, server)
-        async let loadedContinueWatching = Self.loadContinueWatching(context, server)
-        async let loadedLiveTV = Self.loadLiveTV(context, server)
-        let loadedLibraries = try await LibraryClient.libraries(context, server, keeping: libraries)
-        guard serverScope == scope else { return }
-        libraries = loadedLibraries
+        let home = try await Self.loadHome(context, server, token: session.token, keeping: libraries)
+        await apply(home, load: load, scope: scope)
+        await refreshGuide()
+    }
+
+    /// Shows `home` part by part. `load` is its number among `homeLoads`.
+    private func apply(_ home: HomeLoad, load: Int, scope: ServerScope) async {
+        guard let server, serverScope == scope else { return }
+        libraries = home.libraries
         Task { await findWatchlistTitles(for: watchlist) }
-        applyLoadedSidebarPins(await pins, scope: scope.account)
-        applyLoadedPlaylists(await loadedPlaylists, scope: scope)
-        applyLoadedHomeHubs(await loadedHubs, scope: scope)
+        applyLoadedSidebarPins(await home.parts.pins.value, scope: scope.account)
+        applyLoadedPlaylists(await home.parts.playlists.value, scope: scope)
+        applyLoadedHomeHubs(await home.parts.hubs.value, scope: scope)
         // Something newer asked since, perhaps after a watched change this answer may be missing.
-        let resuming = await loadedContinueWatching
+        let resuming = await home.parts.continueWatching.value
         guard serverScope == scope else { return }
         if homeLoads == load {
             applyLoadedContinueWatching(resuming, scope: scope)
         } else {
             await refreshContinueWatching()
         }
-        var liveTV = await loadedLiveTV
+        var liveTV = await home.parts.liveTV.value
         if homeLoads != load { liveTV = await Self.loadLiveTV(context, server) }
         guard serverScope == scope else { return }
         switch liveTV {
@@ -587,9 +757,7 @@ public final class AppModel {
             lineup = nil
         case let .failure(error):
             present(error)
-            return
         }
-        await refreshGuide()
     }
 
     /// Pull-to-refresh: flushes pending offline progress and reloads libraries, continue watching,

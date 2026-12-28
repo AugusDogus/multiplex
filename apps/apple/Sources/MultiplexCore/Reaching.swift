@@ -1,0 +1,173 @@
+import Foundation
+
+/// Why a signed-in account could not be opened. A sign-in that plex.tv refuses is none of these.
+public enum ReachWhy: CaseIterable, Sendable {
+    /// plex.tv does not answer, or only with an error. It says where the servers are.
+    case plex, plexError
+    /// The server does not answer, or only with an error.
+    case server, serverError
+    /// The server refuses the access token that plex.tv gives for it.
+    case refused
+    case noServers
+}
+
+/// One of the account's servers, and whether it answered just now.
+public struct ServerChoice: Sendable, Equatable, Identifiable {
+    public let machineIdentifier: String
+    public let name: String
+    public let reachable: Bool
+
+    public var id: String { machineIdentifier }
+
+    public init(machineIdentifier: String, name: String, reachable: Bool) {
+        self.machineIdentifier = machineIdentifier
+        self.name = name
+        self.reachable = reachable
+    }
+
+    /// What its row says, given the server picked from the list.
+    public func line(_ pick: ServerPick?) -> String {
+        switch pick {
+        case .opening(machineIdentifier): "Connecting to \(name)"
+        case .failed(machineIdentifier): "That server is not reachable from here either."
+        default: reachable ? "Reachable" : "Not reachable"
+        }
+    }
+}
+
+/// The server picked from the list, by machine identifier: while it opens, or once it did not.
+public enum ServerPick: Sendable, Equatable {
+    case opening(String)
+    case failed(String)
+}
+
+/// What kept a signed-in account from opening.
+public struct Unreached: Sendable, Equatable {
+    public let why: ReachWhy
+    /// The server that was wanted, once it is known.
+    public let server: ServerChoice?
+    /// Every server of the account, as far as plex.tv said.
+    public let servers: [ServerChoice]
+
+    public init(_ why: ReachWhy, server: ServerChoice? = nil, servers: [ServerChoice] = []) {
+        self.why = why
+        self.server = server
+        self.servers = servers
+    }
+
+    /// Another of the viewer's servers that answers, to offer in place of the one that does not.
+    public var other: ServerChoice? {
+        servers.first { $0.reachable && $0.id != server?.id }
+    }
+
+    /// What a failed request to plex.tv means; `nil` when it refused the sign-in itself.
+    static func ofPlex(_ error: PlexError) -> Unreached? {
+        switch error {
+        case .httpStatus(_, _, 401): nil
+        case .transport, .cancelled: Unreached(.plex)
+        case .noServerFound: Unreached(.noServers)
+        default: Unreached(.plexError)
+        }
+    }
+
+    /// What it means that `server` of `survey` said who it is but failed to open.
+    static func ofServer(_ server: VerifiedServer, _ survey: ServerSurvey, _ error: PlexError) -> Unreached {
+        let why: ReachWhy = switch error {
+        case .httpStatus(_, _, 401): .refused
+        case .transport, .cancelled: .server
+        default: .serverError
+        }
+        return of(why, server.machineIdentifier, survey)
+    }
+
+    /// What it means that `server` did not say who it is.
+    static func ofUnverified(_ server: UnreachableServer, _ survey: ServerSurvey) -> Unreached {
+        of(server.answered ? .serverError : .server, server.machineIdentifier, survey)
+    }
+
+    /// `id` cannot be opened, whatever it answered to its name.
+    private static func of(_ why: ReachWhy, _ id: String, _ survey: ServerSurvey) -> Unreached {
+        let servers = survey.verified.map {
+            ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: $0.machineIdentifier != id)
+        } + survey.unreachable.map {
+            ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: false)
+        }
+        return Unreached(why, server: servers.first { $0.id == id }, servers: servers)
+    }
+}
+
+/// Signed in, but the server has not answered yet: why, when it is tried again, and the words every
+/// Multiplex app uses for both.
+public struct Reaching: Sendable, Equatable {
+    public enum Next: Sendable, Equatable {
+        case trying
+        case waiting(until: Date)
+    }
+
+    /// The server and the viewer this device remembers.
+    public var server: String?
+    public var user: String?
+    /// Why the last try failed; none has yet without it.
+    public var failure: Unreached?
+    /// Whether the first try has taken long enough to say so.
+    public var slow = false
+    public var next = Next.trying
+
+    public init(server: String? = nil, user: String? = nil) {
+        self.server = server
+        self.user = user
+    }
+
+    /// Whether there is more to say than that it connects.
+    public var hasCard: Bool { failure != nil || slow }
+
+    private var serverName: String { failure?.server?.name ?? server ?? "your Plex server" }
+
+    public var connecting: String { "Connecting to \(serverName)" }
+
+    public var signedIn: String { user.map { "Signed in as \($0)" } ?? "Signed in" }
+
+    public var title: String {
+        switch failure?.why {
+        case nil: "Waiting for \(serverName)"
+        case .noServers: "No server to connect to"
+        default: "Cannot reach \(serverName)"
+        }
+    }
+
+    public var reason: String {
+        let why = switch failure?.why {
+        case nil: "It is taking a long time to answer."
+        case .plex: "plex.tv, which says where your server is, does not answer. Check this device's network connection."
+        case .plexError: "plex.tv, which says where your server is, answers only with an error. It may work again soon."
+        case .server: "It does not answer. It may be off, or on a network this device cannot get to."
+        case .serverError: "It answers, but only with an error. It may still be starting."
+        case .refused: "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
+        case .noServers: "This Plex account has no server yet. Add or share one at plex.tv."
+        }
+        return "\(why) \(user.map { "You are still signed in as \($0)." } ?? "You are still signed in.")"
+    }
+
+    public func status(at now: Date) -> String {
+        switch next {
+        case let .waiting(until): "Trying again in \(max(0, Int(until.timeIntervalSince(now).rounded(.up)))) s"
+        case .trying: failure == nil ? "Still trying" : "Trying again"
+        }
+    }
+}
+
+/// The fixed words around `Reaching`.
+public enum ReachCopy {
+    public static let tryAgain = "Try Again"
+    public static let chooseServer = "Choose Server"
+    public static let offlineDownloads = "Open Offline Downloads"
+    public static let signOut = "Sign Out"
+    public static let chooseDetail = "The next start opens the one you choose, too."
+    public static let noServersYet = "plex.tv lists your servers, and it has not answered yet."
+    public static let refused = "Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue."
+
+    public static func answers(_ server: ServerChoice) -> String { "\(server.name) answers." }
+    public static func open(_ server: ServerChoice) -> String { "Open \(server.name)" }
+
+    static let all = [tryAgain, chooseServer, offlineDownloads, signOut, chooseDetail, noServersYet, refused]
+}

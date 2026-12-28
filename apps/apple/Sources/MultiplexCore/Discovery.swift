@@ -230,7 +230,7 @@ public enum Discovery {
     /// Probes every eligible candidate at once and returns the best one that verifies, without
     /// waiting out dead addresses: see `settle` for when a probe wins. The probes that lose are
     /// cancelled.
-    public static func connect(_ ctx: PlexContext, resource: ServerResource, token: String) async throws(PlexError) -> VerifiedServer {
+    public static func connect(_ ctx: PlexContext, resource: ServerResource, token: String, timeout: Duration = .seconds(4)) async throws(PlexError) -> VerifiedServer {
         let policy = ctx.endpoints.connectionPolicy
         let ordered = candidates(for: resource, policy: policy)
 
@@ -253,7 +253,7 @@ public enum Discovery {
                             let op = "Verify Plex Media Server identity"
                             // Unauthenticated: no token goes anywhere until the machine ID is verified.
                             let url = try PlexURL.make(base, path: "/identity", operation: op)
-                            let identity = try await ctx.json(op, url: url, as: Identity.self, timeout: .seconds(4))
+                            let identity = try await ctx.json(op, url: url, as: Identity.self, timeout: timeout)
                             let verified = try verify(
                                 resource: resource,
                                 connection: connection,
@@ -267,7 +267,8 @@ public enum Discovery {
                         } catch let .machineIdentifierMismatch(expected, actual) {
                             return .settled(index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "machine ID mismatch: expected \(expected), got \(actual)")))
                         } catch {
-                            return .settled(index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "unreachable: \(error.description)")))
+                            let answered = if case .httpStatus = error { true } else { false }
+                            return .settled(index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "unreachable: \(error.description)", answered: answered)))
                         }
                     }
                 }
@@ -312,58 +313,56 @@ public enum Discovery {
         throw .serverUnreachable(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts)
     }
 
-    /// Discovers and verifies every reachable media server on the account, owned servers first.
-    public static func allServers(_ ctx: PlexContext, token: String) async throws(PlexError) -> [VerifiedServer] {
+    /// Asks every media server of the account who it is, owned servers first.
+    public static func survey(_ ctx: PlexContext, token: String, timeout: Duration = .seconds(4)) async throws(PlexError) -> ServerSurvey {
         let servers = try await resources(ctx, token: token)
         guard !servers.isEmpty else { throw .noServerFound }
         // Stable partition: owned servers first, preserving plex.tv order within each group.
         let ordered = servers.filter { $0.owned == true } + servers.filter { $0.owned != true }
 
-        enum ProbeOutcome: Sendable {
-            case verified(VerifiedServer)
-            case unreachable(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])
-            case failed(PlexError)
-        }
-
-        let results = await withTaskGroup(of: (Int, ProbeOutcome).self) { group in
+        let results = await withTaskGroup(of: (Int, Result<VerifiedServer, PlexError>).self) { group in
             for (offset, resource) in ordered.enumerated() {
                 group.addTask {
                     do throws(PlexError) {
-                        let server = try await connect(ctx, resource: resource, token: token)
-                        return (offset, .verified(server))
-                    } catch let .serverUnreachable(name, machineIdentifier, attempts) {
-                        return (offset, .unreachable(name: name, machineIdentifier: machineIdentifier, attempts: attempts))
+                        return (offset, .success(try await connect(ctx, resource: resource, token: token, timeout: timeout)))
                     } catch {
-                        return (offset, .failed(error))
+                        return (offset, .failure(error))
                     }
                 }
             }
-            var collected: [(Int, ProbeOutcome)] = []
+            var collected: [(Int, Result<VerifiedServer, PlexError>)] = []
             for await entry in group { collected.append(entry) }
             return collected.sorted { $0.0 < $1.0 }.map(\.1)
         }
 
-        var verified: [VerifiedServer] = []
-        var failures: [(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])] = []
-        for result in results {
+        var survey = ServerSurvey(verified: [], unreachable: [])
+        for (resource, result) in zip(ordered, results) {
             switch result {
-            case let .verified(server):
-                verified.append(server)
-            case let .unreachable(name, machineIdentifier, attempts):
-                failures.append((name, machineIdentifier, attempts))
-            case let .failed(error):
-                if case .cancelled = error { throw error }
+            case let .success(server):
+                survey.verified.append(server)
+            case let .failure(.cancelled(operation)):
+                throw .cancelled(operation: operation)
+            case let .failure(error):
+                let attempts = if case let .serverUnreachable(_, _, attempts) = error { attempts } else { [ConnectionAttempt]() }
+                survey.unreachable.append(UnreachableServer(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts))
             }
         }
-        if !verified.isEmpty { return verified }
-        guard let first = failures.first else { throw .noServerFound }
-        if failures.count == 1 {
-            throw .serverUnreachable(name: first.name, machineIdentifier: first.machineIdentifier, attempts: first.attempts)
-        }
-        throw .serverUnreachable(
-            name: failures.map(\.name).joined(separator: ", "),
-            machineIdentifier: first.machineIdentifier,
-            attempts: failures.flatMap(\.attempts)
-        )
+        return survey
     }
+}
+
+/// The account's servers, by whether each said who it is.
+public struct ServerSurvey: Sendable, Equatable {
+    public var verified: [VerifiedServer]
+    public var unreachable: [UnreachableServer]
+}
+
+/// A server that did not prove to be the one plex.tv advertised, on any of its connections.
+public struct UnreachableServer: Sendable, Equatable {
+    public let name: String
+    public let machineIdentifier: String
+    public let attempts: [ConnectionAttempt]
+
+    /// Whether something answered at one of its addresses, only not as it should.
+    public var answered: Bool { attempts.contains(where: \.answered) }
 }

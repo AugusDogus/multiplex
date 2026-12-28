@@ -4,10 +4,13 @@ import Foundation
 public struct ConnectionAttempt: Sendable, Equatable {
     public let uri: String
     public let outcome: String
+    /// Whether something answered there, only not as it should.
+    public let answered: Bool
 
-    public init(uri: String, outcome: String) {
+    public init(uri: String, outcome: String, answered: Bool = false) {
         self.uri = uri
         self.outcome = outcome
+        self.answered = answered
     }
 }
 
@@ -68,7 +71,7 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         case let .transport(operation, url, reason):
             "\(operation) could not reach \(redacted(url)): \(reason). Check your network connection, then retry."
         case let .httpStatus(operation, url, status) where status == 401:
-            "\(operation) was rejected by \(redacted(url)) (HTTP 401). Your Plex sign-in has expired or was revoked; sign in again."
+            "\(operation) was rejected by \(redacted(url)) (HTTP 401). It refuses this sign-in; close and reopen Multiplex to connect again."
         case let .httpStatus(operation, url, status):
             "\(operation) failed at \(redacted(url)) with HTTP \(status). Nothing was changed locally; retry, and check the server is online if it persists."
         case let .decoding(operation, url, reason):
@@ -126,7 +129,7 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         case let .transport(operation, url, reason):
             "\(operation) could not reach \(Self.friendlyHost(for: url)): \(Self.sanitizeUserMessage(reason)). Check your connection, then retry."
         case let .httpStatus(operation, url, status) where status == 401:
-            "\(operation) was rejected by \(Self.friendlyHost(for: url)). Your Plex sign-in may have expired; sign in again."
+            "\(operation) was rejected by \(Self.friendlyHost(for: url)). It refuses this sign-in. Close and reopen Multiplex to connect again."
         case let .httpStatus(operation, url, status):
             "\(operation) failed on \(Self.friendlyHost(for: url)) (HTTP \(status)). Retry in a moment."
         case let .decoding(operation, url, _):
