@@ -839,20 +839,24 @@ pub(crate) mod tests {
             "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: 9\r\n\r\n",
         ] {
             let (tx, hung_up) = mpsc::channel();
+            let (connected, connection) = mpsc::channel();
             let reader = Pipe::open(&serve(move |socket, _| {
                 socket.write_all(headers.as_bytes())?;
+                let _ = connected.send(());
                 // Returns once the other side closes the connection.
                 let _ = socket.read(&mut [0]);
                 let _ = tx.send(());
                 Ok(())
             })?)?;
             reader.pipeline.set_state(gst::State::Playing)?;
-            std::thread::sleep(Duration::from_millis(200));
+            connection.recv_timeout(Duration::from_secs(60))?;
             assert!(hung_up.try_recv().is_err());
+            // Well before the reader would give up on a silent server by itself.
+            let promptly = SILENCE / 3;
             let start = Instant::now();
             reader.pipeline.set_state(gst::State::Null)?;
-            assert!(start.elapsed() < Duration::from_secs(1));
-            hung_up.recv_timeout(Duration::from_secs(1))?;
+            assert!(start.elapsed() < promptly);
+            hung_up.recv_timeout(promptly)?;
         }
         Ok(())
     }
