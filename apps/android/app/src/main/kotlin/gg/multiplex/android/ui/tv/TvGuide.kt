@@ -29,20 +29,28 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import coil3.compose.AsyncImage
@@ -193,6 +201,8 @@ private fun GuideGrid(tv: LiveTv, server: VerifiedServer, now: Long, viewModel: 
                 }
             }
             Box(Modifier.fillMaxSize()) {
+                // Behind the programs: each draws its own piece around its title, which the line would strike through.
+                NowLine(slot * ((now - tv.windowStartMs).toFloat() / SLOT_MS), scroll, Modifier.padding(start = Tv.inset + channelWidth).heightIn(max = (rowHeight + Tv.quarter) * lines.size))
                 TvColumn(lines.map { it.key }, rest = rowHeight + Tv.quarter, gap = Tv.quarter) {
                     items(lines, key = { it.key }) { entry ->
                         Row(Modifier.padding(start = Tv.inset).height(rowHeight)) {
@@ -208,7 +218,6 @@ private fun GuideGrid(tv: LiveTv, server: VerifiedServer, now: Long, viewModel: 
                         }
                     }
                 }
-                NowLine(slot * ((now - tv.windowStartMs).toFloat() / SLOT_MS), scroll, Modifier.padding(start = Tv.inset + channelWidth).heightIn(max = (rowHeight + Tv.quarter) * lines.size))
             }
         }
     }
@@ -238,6 +247,9 @@ private fun Programs(line: GuideLine, tv: LiveTv, now: Long, slot: Dp, scroll: S
     val palette = Multiplex.palette
     val density = LocalDensity.current
     val margin = with(density) { Tv.gap.toPx() }
+    val pad = Tv.half
+    val lineWidth = Tv.px(MultiplexTokens.Primitive.EpgNowLineWidthPx)
+    val nowAt = slot * ((now - tv.windowStartMs).toFloat() / SLOT_MS)
     val total = slot * ((tv.windowEndMs - tv.windowStartMs) / SLOT_MS.toFloat())
     CompositionLocalProvider(LocalBringIntoViewSpec provides remember(margin) { ShowWhole(margin) }) {
         Box(Modifier.fillMaxSize().horizontalScroll(scroll)) {
@@ -255,16 +267,27 @@ private fun Programs(line: GuideLine, tv: LiveTv, now: Long, slot: Dp, scroll: S
                         container = if (live) palette.surface4 else palette.surface2,
                         content = if (live) palette.textPrimary else palette.textSecondary,
                     ) {
+                        var words by remember { mutableStateOf(Rect.Zero) }
+                        // A program that began off screen keeps its name in view.
+                        fun Density.shift() = (scroll.value - left.roundToPx()).coerceAtLeast(0)
                         Row(
-                            // A program that began off screen keeps its name in view.
                             Modifier.fillMaxSize().clipToBounds()
-                                .offset { IntOffset((scroll.value - left.roundToPx()).coerceAtLeast(0), 0) }
-                                .padding(horizontal = Tv.half),
+                                .drawBehind {
+                                    if (!live) return@drawBehind
+                                    val x = (nowAt - left).toPx()
+                                    val width = lineWidth.toPx()
+                                    val start = words.left + shift() + pad.toPx()
+                                    val gap = if (x + width >= start && x <= start + words.width) words.top..words.bottom else size.height..size.height
+                                    drawRect(palette.live, Offset(x, 0f), Size(width, gap.start))
+                                    drawRect(palette.live, Offset(x, gap.endInclusive), Size(width, size.height - gap.endInclusive))
+                                }
+                                .offset { IntOffset(shift(), 0) }
+                                .padding(horizontal = pad),
                             Arrangement.spacedBy(Tv.half),
                             Alignment.CenterVertically,
                         ) {
                             if (awaiting == airing.ratingKey && live) BusySpinner(Modifier.size(Tv.gap).semantics { contentDescription = "Tuning ${line.channel.title}" })
-                            Column {
+                            Column(Modifier.onPlaced { words = it.boundsInParent() }) {
                                 Text(airing.program?.let(MediaFacts::title) ?: airing.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val second = if (airing.program == null) null else airing.program?.let(MediaFacts::secondaryTitle) ?: timeLeftOn(airing, now).takeIf { live }
                                 second?.let { Text(it, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
