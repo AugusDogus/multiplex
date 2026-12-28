@@ -26,10 +26,10 @@ const endSlackSeconds = 0.5;
 /** The furthest a jump aims ahead. */
 const maxLeadMs = 10_000;
 
-/** The longest a picture is held. Landing further ahead than this, another jump is over sooner. */
+/** A picture is always held for this long. For longer only while another jump would take as long. */
 const maxHoldMs = 5_000;
 
-/** How much of a buffer after a place makes a jump there take no time. */
+/** How much of a buffer after a place makes it playable. */
 const bufferedSeconds = 0.5;
 
 type Player = Pick<
@@ -47,25 +47,55 @@ function bufferEnd({ buffered }: Player, seconds: number) {
 const isBuffered = (el: Player, seconds: number) =>
   (bufferEnd(el, seconds) ?? 0) >= seconds + bufferedSeconds;
 
+/** What to aim ahead by for a jump that takes `tookMs`. A player that is quick enough needs nothing. */
+const leadFor = (tookMs: number, marginMs: number) =>
+  tookMs <= Drift.hardSeekThresholdMs
+    ? 0
+    : Math.min(maxLeadMs, tookMs + Math.min(marginMs, tookMs / 2));
+
 /**
- * How far ahead of the room to aim a jump that has to load, when the last one took `tookMs`. The room
- * does not wait, so a jump to where it is now lands behind. How long loading takes varies, so this
- * aims a little further than that: landing ahead costs a moment of holding the picture, landing
- * behind costs more loading. A player that is quick enough needs none of it.
+ * How long jumps take on this page. The room does not wait, so a jump to where it is now lands behind
+ * by that much, and has to aim ahead instead. Too far costs a moment of holding the picture, too
+ * short costs another jump.
  */
-const leadFor = (tookMs: number) =>
-  tookMs <= Drift.hardSeekThresholdMs ? 0 : Math.min(maxLeadMs, tookMs + Math.min(500, tookMs / 2));
+function jumpCosts() {
+  /**
+   * What the last few jumps inside the buffer took. A browser decodes from the keyframe before the
+   * place it goes to, which can take seconds and differs from place to place, so the longest counts.
+   */
+  let insideMs: readonly number[] = [];
+  /** How long the last jump out of the buffer waited for data, and then until it could play. */
+  let outside = { waitedMs: 0, thenMs: 0 };
+  return {
+    wentInside(tookMs: number) {
+      insideMs = [...insideMs.slice(-2), tookMs];
+    },
+    wentOutside(waitedMs: number, thenMs: number) {
+      outside = { waitedMs, thenMs };
+    },
+    /** How far ahead of the room to aim now, and whether the player has to load for it. */
+    aim(el: Player, roomMs: number) {
+      // More data may still have been on its way after a load, so that is only a first guess.
+      const decodeMs = insideMs.length > 0 ? Math.max(...insideMs) : outside.thenMs;
+      const leadMs = leadFor(decodeMs, 500);
+      if (isBuffered(el, (roomMs + leadMs) / 1_000)) return { leadMs, loads: false };
+      const loadMs = outside.waitedMs + Math.max(decodeMs, outside.thenMs);
+      // Where decoding is quick, a jump that lands short is put right from the buffer for free.
+      return { leadMs: leadFor(loadMs, leadMs === 0 ? 0 : 500), loads: true };
+    },
+  };
+}
 
 /** What a player lands with, to tell how fast its buffer fills. */
 type Landing = { readonly atMs: number; readonly endSeconds: number };
 
-/** How long until the buffer reaches `roomMs`, which moves on too. Too early to tell counts as soon. */
-function fillsInMs(el: Player, landing: Landing, roomMs: number) {
+/** How long until the buffer reaches `aimMs`, which moves on too. Too early to tell counts as soon. */
+function fillsInMs(el: Player, landing: Landing, aimMs: number) {
   const sinceMs = Date.now() - landing.atMs;
   if (sinceMs < 1_000) return 0;
   const end = bufferEnd(el, el.currentTime) ?? el.currentTime;
   const speed = ((end - landing.endSeconds) * 1_000) / sinceMs;
-  return speed > 1 ? (roomMs - end * 1_000) / (speed - 1) : Number.POSITIVE_INFINITY;
+  return speed > 1 ? (aimMs - end * 1_000) / (speed - 1) : Number.POSITIVE_INFINITY;
 }
 
 export const Follower = {
@@ -78,17 +108,16 @@ export const Follower = {
     /** The newest command carried out. */
     let done: SyncCommand | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    /** Where the next seek was aimed, until the element says that it began. */
-    let aimed: number | undefined;
-    /** The seek under way. `isRooms` is false for one of the viewer's. */
+    /** Whether the next seek that begins is the room's, and not the viewer's. */
+    let isRoomsSeek = false;
+    /** The seek under way, and since when the element has had the data for it. */
     let jump:
-      | { readonly atMs: number; readonly isRooms: boolean; readonly isBuffered: boolean }
+      | { readonly atMs: number; readonly isRooms: boolean; readonly dataAtMs: number | undefined }
       | undefined;
     let landing: Landing | undefined;
     /** Plays on behind the room, because the buffer will reach the room sooner than a jump would. */
     let isCatchingUp = false;
-    /** How long the last jump that had to load took. */
-    let tookMs = 0;
+    const costs = jumpCosts();
 
     /** Plays at `rate` for a while, then normally. */
     function pace(el: Player, rate: number, forMs: number) {
@@ -104,8 +133,10 @@ export const Follower = {
      * nothing, unlike a seek back. At speed 0 the element still counts as playing, so neither the
      * room nor the viewer is told of a pause.
      */
-    function hold(el: Player, aheadMs: number) {
-      if (aheadMs <= Drift.softThresholdMs || aheadMs > maxHoldMs) return false;
+    function hold(el: Player, playerMs: number, roomMs: number) {
+      const aheadMs = playerMs - roomMs;
+      const longestMs = Math.max(maxHoldMs, costs.aim(el, roomMs).leadMs);
+      if (aheadMs <= Drift.softThresholdMs || aheadMs > longestMs) return false;
       pace(el, 0, aheadMs);
       return true;
     }
@@ -113,19 +144,20 @@ export const Follower = {
     function jumpTo(el: Player, roomMs: number, leadMs: number) {
       isCatchingUp = false;
       const end = Math.max(roomMs / 1_000, el.duration - endSlackSeconds);
-      aimed = Math.min((roomMs + leadMs) / 1_000, end);
-      el.currentTime = aimed;
+      isRoomsSeek = true;
+      el.currentTime = Math.min((roomMs + leadMs) / 1_000, end);
     }
 
-    /** Jumps to the room as soon as the buffer has it, which takes no time. */
+    /** Jumps to the room as soon as the buffer has it, aimed ahead by what that takes. */
     function catchUp() {
       const el = media();
       if (!isCatchingUp || !el || !command || command.paused || el.paused) return;
       const playerMs = BufferReadiness.measuredPositionMs(el);
       const roomMs = SyncCommand.roomMs(command);
       if (playerMs === undefined) return;
+      const { leadMs, loads } = costs.aim(el, roomMs);
       if (roomMs - playerMs <= Drift.hardSeekThresholdMs) isCatchingUp = false;
-      else if (isBuffered(el, roomMs / 1_000)) jumpTo(el, roomMs, 0);
+      else if (!loads) jumpTo(el, roomMs, leadMs);
     }
 
     function carryOut() {
@@ -146,15 +178,19 @@ export const Follower = {
       const follows = !paused && !el.paused;
       const playerMs = BufferReadiness.measuredPositionMs(el);
       if (isCorrection && follows && playerMs !== undefined)
-        if ((jumps || el.playbackRate === 0) && hold(el, playerMs - roomMs)) return;
+        if ((jumps || el.playbackRate === 0) && hold(el, playerMs, roomMs)) return;
       clearTimeout(timer);
       el.playbackRate = 1;
       isCatchingUp = false;
-      if (jumps && isNew) {
-        const loads = follows && !isBuffered(el, roomMs / 1_000);
+      // Going on after a pause, the player is there already or on its way. A seek would decode that
+      // place again.
+      const offMs = Math.abs(el.currentTime * 1_000 - roomMs);
+      const isThere = !paused && el.paused && offMs <= Drift.hardSeekThresholdMs;
+      if (jumps && isNew && !isThere) {
+        const { leadMs, loads } = follows ? costs.aim(el, roomMs) : { leadMs: 0, loads: false };
         isCatchingUp =
-          loads && isCorrection && landing !== undefined && fillsInMs(el, landing, roomMs) < tookMs;
-        if (!isCatchingUp) jumpTo(el, roomMs, loads ? leadFor(tookMs) : 0);
+          loads && isCorrection && landing !== undefined && fillsInMs(el, landing, roomMs) < leadMs;
+        if (!isCatchingUp) jumpTo(el, roomMs, leadMs);
       }
       // A nudge closes its drift in bounded time; then return to 1.0x rather than overshooting.
       if (action.kind === "soft_nudge") pace(el, action.rate, Arbiter.nudgeDurationMs(action));
@@ -176,29 +212,31 @@ export const Follower = {
       seeking() {
         const el = media();
         if (!el) return;
-        const seconds = el.currentTime;
-        const isRooms = aimed !== undefined;
-        aimed = undefined;
+        const atMs = Date.now();
+        const dataAtMs = isBuffered(el, el.currentTime) ? atMs : undefined;
+        jump = { atMs, isRooms: isRoomsSeek, dataAtMs };
+        isRoomsSeek = false;
         landing = undefined;
-        jump = { atMs: Date.now(), isRooms, isBuffered: isBuffered(el, seconds) };
       },
       /** The element has loaded more, or has what it needs to play: a seek may have landed. */
       loaded() {
         const el = media();
-        const playerMs = el ? BufferReadiness.measuredPositionMs(el) : undefined;
-        if (!el || playerMs === undefined) return;
+        if (!el) return;
+        const nowMs = Date.now();
+        const playerMs = BufferReadiness.measuredPositionMs(el);
+        if (jump && jump.dataAtMs === undefined && isBuffered(el, el.currentTime))
+          jump = { ...jump, dataAtMs: nowMs };
+        if (playerMs === undefined) return;
         if (!jump) return catchUp();
-        const { atMs, isRooms, isBuffered: wasBuffered } = jump;
+        const { atMs, isRooms, dataAtMs = nowMs } = jump;
         jump = undefined;
-        landing = {
-          atMs: Date.now(),
-          endSeconds: bufferEnd(el, el.currentTime) ?? el.currentTime,
-        };
-        if (!wasBuffered) tookMs = Date.now() - atMs;
+        landing = { atMs: nowMs, endSeconds: bufferEnd(el, el.currentTime) ?? el.currentTime };
+        if (dataAtMs === atMs) costs.wentInside(nowMs - atMs);
+        else costs.wentOutside(dataAtMs - atMs, nowMs - dataAtMs);
         if (!command || command.paused || el.paused) return;
         // Without the room's link a seek of the viewer's is no command, and nobody is to follow.
         if (!isRooms && command.atMs < atMs - 500) return;
-        if (isRooms && hold(el, playerMs - SyncCommand.roomMs(command))) return;
+        if (isRooms && hold(el, playerMs, SyncCommand.roomMs(command))) return;
         isCatchingUp = true;
         catchUp();
       },
