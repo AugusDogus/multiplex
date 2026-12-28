@@ -10,7 +10,7 @@ simulators, not from real devices.
 
 Every film is under a Creative Commons Attribution license. Whoever uses these pictures elsewhere has
 to credit the films in them. Posters were cropped to 2:3 without their bottom edge, and stills were
-scaled. The four `room-` pictures show only Caminandes: Llamigos. So does
+scaled. The four `room-` pictures and `.github/readme/hero.webp`, which is made of them and of the film, show only Caminandes: Llamigos. So does
 `apps/web/public/link-preview.jpg`, the picture that links to the site show, which is made of them.
 
 | Film                     | Credit                                                                               | License                                                   | Stated on                                                                                             |
