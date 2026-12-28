@@ -85,8 +85,10 @@ static inline bool mpx_console_log(uint32_t heard) {
   if (s->playing_key[0] == '\0' || s->now_ms < l->next_ms)
     return false;
   l->next_ms = s->now_ms + MPX_CONSOLE_LOG_MS;
-  uint32_t connections, whole;
+  uint32_t connections = 0u, whole = 0u;
+#if defined(MPX_ENABLE_TLS) || defined(MPX_DC_TLS)
   mpx_tls_mbedtls_counts(&connections, &whole);
+#endif
   const unsigned queued =
       atomic_load_explicit(&l->sound->write_pos, memory_order_relaxed) -
       atomic_load_explicit(&l->sound->read_pos, memory_order_relaxed);

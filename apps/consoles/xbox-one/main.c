@@ -163,7 +163,8 @@ int main(int argc, char **argv) {
   s->hooks = (MpxConsoleHooks){.ctx = &g_codec,
                                .decoder_status = mpx_console_codec_status,
                                .reset_decoder = mpx_console_codec_reset};
-  mpx_console_log_init(&g_hal, s, &g_codec.media, mpx_console_now_us);
+  mpx_console_log_init(&g_hal, s, &g_codec.media, &g_x1.audio_ctx,
+                       mpx_console_now_us);
 #endif
   st = mpx_console_app_start(s, &g_hal, &g_x1.media_ctx, &g_x1.net_ctx, &cfg,
                              args.server_url);
