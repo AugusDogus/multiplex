@@ -685,6 +685,8 @@ const screens: readonly Screen[] = [
     name: "settings",
     element: (
       <SettingsView
+        page="appearance"
+        onOpenPage={noop}
         session={session}
         server={server}
         servers={[server]}
@@ -694,6 +696,30 @@ const screens: readonly Screen[] = [
       />
     ),
     controls: ["Appearance", "Color scheme", "System", "Light", "Dark", "Themes", "Add theme"],
+  },
+  {
+    name: "settings-playback",
+    element: (
+      <SettingsView
+        page="playback"
+        onOpenPage={noop}
+        session={session}
+        server={server}
+        servers={[server]}
+        homeUsers={[]}
+        onSwitchServer={noop}
+        onSwitchProfile={async () => undefined}
+      />
+    ),
+    // Agreed for every app, in this order.
+    controls: [
+      "Quality at Home",
+      "Quality Away",
+      "Audio Language",
+      "Subtitle Language",
+      "Show Subtitles",
+      "Auto Play",
+    ],
   },
   {
     name: "people-invite",

@@ -26,6 +26,7 @@ export type SwitchRequest<A, E> = {
 /**
  * What the server holds for the current item's part:
  * - `null`: no write attempted yet; the part still holds what it loaded with (what plays).
+ *   {@link TrackSwitch.holds} says when that is not so.
  * - `Confirmed`: the server acknowledged a write of exactly `streams`.
  * - `Unknown`: a write failed without a reply that says whether it landed (a dropped connection
  *   may have saved it), so the server may hold any pair.
@@ -79,6 +80,11 @@ export type TrackSwitch = {
    * late write for the old item never triggers a restore on the new one.
    */
   readonly reset: () => void;
+  /**
+   * Say that the server holds another pair than the one that plays: the Playback settings chose
+   * tracks, and direct play did not need the server to know.
+   */
+  readonly holds: (streams: StreamPair) => void;
   /** What the server holds for this item, as the switcher knows it. */
   readonly server: () => ServerPersistence;
   /**
@@ -198,6 +204,9 @@ export const TrackSwitch = {
         session++;
         serverState = null;
         persisted = null;
+      },
+      holds: (streams) => {
+        serverState = { kind: "Confirmed", streams };
       },
       server: () => serverState,
       persisted: () => persisted,

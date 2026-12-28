@@ -4,13 +4,15 @@ import {
   Command,
   Home,
   LogOut,
+  type LucideIcon,
+  MonitorPlay,
   MoreHorizontal,
   Palette,
   Settings,
 } from "lucide-react";
 import { useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
-import { type Destination, Route } from "~/app/router";
+import { type Destination, Route, type SettingsPage, settingsPages } from "~/app/router";
 import type { LibraryRow } from "~/app/serverLibraries";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
@@ -45,13 +47,18 @@ import {
   SidebarLibraryItem,
 } from "./SidebarAll";
 
+const settingsIcons: Readonly<Record<SettingsPage, LucideIcon>> = {
+  appearance: Palette,
+  playback: MonitorPlay,
+};
+
 export interface AppSidebarProps extends SidebarAllProps {
   readonly session: Session;
   readonly server: VerifiedServer;
   /** Pinned libraries on any server, in Plex order. */
   readonly pins: readonly LibraryRow[];
   readonly onNavigate: (destination: Destination) => void;
-  readonly onSettings: () => void;
+  readonly onSettings: (page: SettingsPage) => void;
   readonly onSignOut: () => void;
 }
 
@@ -125,12 +132,30 @@ export function AppSidebar({
           <SidebarGroup>
             <SidebarGroupLabel>Settings</SidebarGroupLabel>
             <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive onClick={closeMobile}>
-                  <Palette />
-                  <span>Appearance</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              {settingsPages.map(({ page: name, title }) => {
+                const Icon = settingsIcons[name];
+                return (
+                  <SidebarMenuItem key={name}>
+                    <SidebarMenuButton
+                      isActive={current.page === name}
+                      render={
+                        <a
+                          href={Route.format({ kind: "Settings", page: name })}
+                          onClick={(event) =>
+                            InAppLink.follow(event, () => {
+                              closeMobile();
+                              onSettings(name);
+                            })
+                          }
+                        />
+                      }
+                    >
+                      <Icon />
+                      <span>{title}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                );
+              })}
               <SidebarMenuItem>
                 <SidebarMenuButton
                   render={
@@ -276,7 +301,7 @@ export function AppSidebar({
                 <MenuItem
                   onClick={() => {
                     closeMobile();
-                    onSettings();
+                    onSettings("appearance");
                   }}
                 >
                   <Settings />

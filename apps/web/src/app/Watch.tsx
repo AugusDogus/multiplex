@@ -16,6 +16,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { type Channel, Library, type LiveStream, type MediaItem } from "../client/library";
 import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/playback";
+import { Preferences } from "../client/playbackPreferences";
 import { type Described, Problem } from "../client/problem";
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
 import { Markers, resolveUpNext, Streams } from "../client/streams";
@@ -59,20 +60,27 @@ import { runCancellable, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
 import { StreamRecovery } from "./streamRecovery";
-import type { TrackSelection } from "./trackSelection";
+import { StreamPair, type TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
 import { type Notices, useNotice } from "./useNotice";
 import { useRoom } from "./useRoom";
 
 /** The viewer's quality ceiling and track delivery; changing either re-plans playback. */
-type Prefs = { readonly quality: Quality; readonly tracks: TrackDelivery };
+type Prefs = {
+  readonly quality: Quality;
+  /** The viewer picked the quality in the player, so it also holds for what follows by itself. */
+  readonly qualityPicked?: true;
+  readonly tracks: TrackDelivery;
+};
 
 export type Planned = {
   readonly item: MediaItem;
   readonly intent: PlaybackIntent;
   /** What the intent was planned with, so a later choice changes only what it must. */
   readonly prefs: Prefs;
+  /** The tracks the server has selected, when it was not told of the ones that play. */
+  readonly onServer?: StreamPair;
   /** Set when a channel plays rather than something from a library. */
   readonly live?: LiveChannel;
 };
@@ -93,8 +101,8 @@ const resumeFrom = (handle: RefObject<TransportHandle | null>): Resume => ({
  * Start how Plex says: a selected embedded subtitle is burned in over HLS. External SRT/ASS/VTT
  * subtitles need nothing here (rendered client-side).
  */
-const initialPrefs = (item: MediaItem): Prefs => ({
-  quality: Quality.original,
+const initialPrefs = (item: MediaItem, quality: Quality = Quality.original): Prefs => ({
+  quality,
   tracks: Subtitles.delivery(Subtitles.plan(Streams.selectedSubtitle(item)), false),
 });
 
@@ -109,22 +117,79 @@ function planFor(
   item: MediaItem,
   prefs: Prefs,
   tunedId?: string,
+  beforeStream: ReturnType<WebClient["selectStreams"]> | Effect.Effect<void> = Effect.void,
 ) {
   // Timelines start at zero; Transport seeks to the resume point so room positions stay absolute.
-  return client.plan(server, item, browserMediaEnvironment(), {
-    offsetSeconds: 0,
-    viewport: viewport(),
-    quality: prefs.quality,
-    tracks: prefs.tracks,
-    ...(tunedId === undefined ? {} : { tunedId }),
+  return client.plan(
+    server,
+    item,
+    browserMediaEnvironment(),
+    {
+      offsetSeconds: 0,
+      viewport: viewport(),
+      quality: prefs.quality,
+      tracks: prefs.tracks,
+      ...(tunedId === undefined ? {} : { tunedId }),
+    },
+    beforeStream,
+  );
+}
+
+/**
+ * Plans a video with the quality and tracks from the Playback settings, or as Plex has it when the
+ * server cannot do that. The settings themselves never leave this browser. The server hears of the
+ * tracks only when it makes the stream, as it does of a pick in the player.
+ */
+function planPreferred(
+  client: WebClient,
+  server: VerifiedServer,
+  loaded: MediaItem,
+  picked: Quality | undefined,
+) {
+  const settings = Storage.playback();
+  const quality = picked ?? Preferences.quality(settings, server);
+  const partId = Streams.partId(loaded);
+  const item =
+    partId !== undefined && Storage.hasChosenTracks(server.machineIdentifier, partId)
+      ? loaded
+      : Preferences.select(loaded, settings, Preferences.tagOfCode(navigator.language));
+  const prefs: Prefs = {
+    ...initialPrefs(item, quality),
+    ...(picked === undefined ? {} : { qualityPicked: true }),
+  };
+  const asPlexHasIt = Effect.suspend(() => {
+    const plain = initialPrefs(loaded);
+    return planFor(client, server, loaded, plain).pipe(
+      Effect.map((intent): Planned => ({ item: loaded, intent, prefs: plain })),
+    );
   });
+  if (item === loaded && quality.kind === "Original") return asPlexHasIt;
+  const save =
+    item === loaded || partId === undefined
+      ? Effect.void
+      : client.selectStreams(server, partId, StreamPair.of(item));
+  return planFor(client, server, item, prefs, undefined, save).pipe(
+    Effect.map((intent): Planned => ({
+      item,
+      intent,
+      prefs,
+      ...(item === loaded || intent.kind === "Hls" ? {} : { onServer: StreamPair.of(loaded) }),
+    })),
+    Effect.catch(() => asPlexHasIt),
+  );
 }
 
 /**
  * Load full metadata for library items (every audio/subtitle stream, intro/credits markers)
  * and plan playback from it. Channels and photos are planned as they are.
  */
-export function prepare(client: WebClient, server: VerifiedServer, item: MediaItem) {
+export function prepare(
+  client: WebClient,
+  server: VerifiedServer,
+  item: MediaItem,
+  /** Picked in the player for the episode this one follows by itself. */
+  quality?: Quality,
+) {
   const full = Library.tracksProgress(item)
     ? client.details(server, item.ratingKey)
     : Effect.succeed(item);
@@ -132,6 +197,8 @@ export function prepare(client: WebClient, server: VerifiedServer, item: MediaIt
   return Effect.sync(() => preloadEngine(item.type)).pipe(
     Effect.andThen(full),
     Effect.flatMap((loaded) => {
+      if (loaded.type === "movie" || loaded.type === "episode")
+        return planPreferred(client, server, loaded, quality);
       const prefs = initialPrefs(loaded);
       return planFor(client, server, loaded, prefs).pipe(
         Effect.map((intent): Planned => ({ item: loaded, intent, prefs })),
@@ -478,7 +545,12 @@ function useTrackSettings(args: {
 
   // Leaving the item or the player makes any switch still in flight stale, and the next item's
   // part starts from what it loaded with.
-  useEffect(() => () => switcher.reset(), [switcher, loadedKey]);
+  const onServer = useRef(planned?.onServer);
+  onServer.current = planned?.onServer;
+  useEffect(() => {
+    if (onServer.current !== undefined) switcher.holds(onServer.current);
+    return () => switcher.reset();
+  }, [switcher, loadedKey]);
 
   if (!planned) return noSettings;
   const { item, intent, prefs } = planned;
@@ -490,6 +562,9 @@ function useTrackSettings(args: {
   const subtitleSelected = chosen.subtitle ?? String(Streams.selectedSubtitle(item)?.id ?? "off");
   const subtitleStream = (id: string) =>
     id === "off" ? undefined : subtitles.find((c) => String(c.stream.id) === id);
+  const keepTracks = () => {
+    if (partId !== undefined) Storage.rememberChosenTracks(server.machineIdentifier, partId);
+  };
   const playing: TrackSelection = {
     delivery: prefs.tracks,
     audioId: audioSelected,
@@ -582,8 +657,14 @@ function useTrackSettings(args: {
       onSelect: (id) => {
         const subtitle = Subtitles.plan(subtitleStream(subtitleSelected)?.stream);
         const tracks = Subtitles.delivery(subtitle, true);
-        switchTo({ ...playing, delivery: tracks, audioId: id }, { ...prefs, tracks }, "Track", () =>
-          setChosen((c) => ({ ...c, audio: id })),
+        switchTo(
+          { ...playing, delivery: tracks, audioId: id },
+          { ...prefs, tracks },
+          "Track",
+          () => {
+            keepTracks();
+            setChosen((c) => ({ ...c, audio: id }));
+          },
         );
       },
     });
@@ -607,6 +688,7 @@ function useTrackSettings(args: {
           { ...prefs, tracks },
           "Track",
           () => {
+            keepTracks();
             setChosen((c) => ({ ...c, subtitle: id }));
             if (plan.kind === "Client" && choice) void showClient(plan, choice.label);
             else {
@@ -624,7 +706,8 @@ function useTrackSettings(args: {
     selected: Quality.id(prefs.quality),
     onSelect: (id) => {
       const quality = Quality.presets.find((q) => Quality.id(q) === id);
-      if (quality) switchTo(playing, { ...prefs, quality }, "Quality", () => {});
+      if (quality)
+        switchTo(playing, { ...prefs, quality, qualityPicked: true }, "Quality", () => {});
     },
   });
   return { groups, textTrack, restore, reopen };
@@ -660,8 +743,15 @@ export function SoloPlayer(props: {
   readonly server: VerifiedServer;
   readonly planned: Planned;
   readonly onClose: () => void;
-  /** Resolves to why the item could not start; `leaving` runs right before it replaces this one. */
-  readonly onPlayNext: (item: MediaItem, leaving: () => void) => Promise<Problem | undefined>;
+  /**
+   * Resolves to why the item could not start; `leaving` runs right before it replaces this one.
+   * `quality` is what the viewer picked here, if they did.
+   */
+  readonly onPlayNext: (
+    item: MediaItem,
+    leaving: () => void,
+    quality: Quality | undefined,
+  ) => Promise<Problem | undefined>;
   /** After the final `stopped` report lands, so Continue Watching reflects this session. */
   readonly onProgressSaved: () => void;
 }) {
@@ -736,7 +826,11 @@ export function SoloPlayer(props: {
   const finish = () => void progress.stop().then(props.onProgressSaved);
 
   async function playNext(following: MediaItem) {
-    const failure = await props.onPlayNext(following, finish);
+    const failure = await props.onPlayNext(
+      following,
+      finish,
+      planned.prefs.qualityPicked ? planned.prefs.quality : undefined,
+    );
     if (failure !== undefined) say("Play", failure);
   }
 

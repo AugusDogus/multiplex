@@ -414,6 +414,16 @@ describe("track switch ordering and rollback", () => {
     expect(retry.counts).toEqual({ persist: 1, plan: 1, restore: 0 });
   });
 
+  test("tracks the server was not told of are saved before it makes a stream", async () => {
+    const switcher = TrackSwitch.make();
+    // The Playback settings chose what plays; the server still has its own pair.
+    switcher.holds(TrackSelection.streams(burn23));
+    const quality = scripted(playing, {});
+    const changed = await switcher.run({ ...quality.request, replan: "Always" });
+    expect(changed).toMatchObject({ kind: "Replanned", selection: playing });
+    expect(quality.counts).toEqual({ persist: 1, plan: 1, restore: 0 });
+  });
+
   test("a failed re-plan keeps the playing selection and the same pick re-plans again", async () => {
     const switcher = TrackSwitch.make();
     let attempts = 0;
