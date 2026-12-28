@@ -390,6 +390,19 @@ impl Metadata {
         }
     }
 
+    /// One line that also tells an episode or season apart from its show.
+    pub fn full_title(&self) -> String {
+        let show = match self.kind() {
+            Kind::Episode => &self.grandparent_title,
+            Kind::Season => &self.parent_title,
+            _ => &None,
+        };
+        match show {
+            Some(show) => format!("{show}: {}", self.title),
+            None => self.title.clone(),
+        }
+    }
+
     /// Lines under a tile's title.
     pub fn captions(&self) -> Vec<String> {
         let kind = self.kind();
