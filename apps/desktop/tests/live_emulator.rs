@@ -807,8 +807,9 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
         s.seek_relative_ms(6000);
         s.handle_key(&rune::Key::Escape);
     });
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3))?, "6000");
+    // Watched to the end: one mark, and no report that would count a second view.
     assert_eq!(rx.recv_timeout(Duration::from_secs(3))?, "/:/scrobble");
+    assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
     rt.frame(0.);
     rt.click("delete-download-0");
     rt.frame(0.);

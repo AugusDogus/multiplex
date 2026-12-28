@@ -13,7 +13,10 @@ use crate::{
         Account, Client, Error, LateServers, PinnedSource, PlexTracks, Result, Room, Session,
         TrackPlayback, Tuned, VerifiedServerCandidate, room_rating_key,
     },
-    playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
+    playback::{
+        MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState,
+        counts_as_watched, reached,
+    },
     quality::{Quality, Subtitles},
     servers::{Server, ServerLibrary},
     state::{SignIn, WatchTogetherState, media_item_duration_ms, media_item_title},
@@ -627,20 +630,23 @@ fn correct(player: &mut dyn PlaybackBackend, action: &SyncplayAction) -> Result<
     Ok(None)
 }
 
+/// How far into a title the first report from past its start is due.
+const BEGINS_MS: u64 = 5_000;
+
+/// Whether the title playing has been shown as watched yet.
 #[derive(Default)]
-struct Scrobble {
-    sent: bool,
+struct Finish {
+    shown: bool,
 }
-impl Scrobble {
+impl Finish {
     fn due(&mut self, t: &PlaybackTelemetry) -> bool {
-        if self.sent
+        if self.shown
             || !matches!(t.media_kind, MediaKind::Movie | MediaKind::Tv)
-            || t.duration_ms == 0
-            || t.position_ms < t.duration_ms - t.duration_ms / 10
+            || !counts_as_watched(t.media_kind, t.position_ms, t.duration_ms)
         {
             return false;
         }
-        self.sent = true;
+        self.shown = true;
         true
     }
 }
@@ -707,7 +713,10 @@ struct Worker {
     server_tracks: ServerTracks,
     quality: Quality,
     apply_tracks: bool,
-    scrobble: Scrobble,
+    finish: Finish,
+    /// Whether Plex has heard of the title playing from past its start and short of its end. Only
+    /// then does a report from the end count a view.
+    underway: bool,
     persist_profile: bool,
     syncing: Option<thread::JoinHandle<()>>,
     download: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -769,7 +778,8 @@ impl Worker {
             },
             quality: Quality::Original,
             apply_tracks: false,
-            scrobble: Scrobble::default(),
+            finish: Finish::default(),
+            underway: false,
             download: None,
             syncing: None,
             queue: VecDeque::new(),
@@ -875,11 +885,10 @@ impl Worker {
             let ready = self.local_playback_ready(&tel, Instant::now());
             self.report_readiness(ready);
         }
-        if self.scrobble.due(&tel) {
-            match self.session.scrobble(&self.playing_key) {
-                Ok(()) => (self.send)(Update::Watched(self.playing_key.clone(), true)),
-                Err(e) => (self.send)(Update::Status(e.to_string())),
-            }
+        if self.finish.due(&tel) {
+            // The report is what counts the view. Marking it watched too would count another.
+            self.report(false);
+            (self.send)(Update::Watched(self.playing_key.clone(), true));
         }
         if self.room.is_none()
             && (!self.queue.is_empty() || (self.auto_play && self.details.next.is_some()))
@@ -896,9 +905,13 @@ impl Worker {
             let started = !self.played && tel.state == TransportState::Playing;
             self.played |= started;
             tel.media_key.clone_from(&self.playing_key);
+            // The first report from past the start goes out early, for titles that end soon.
+            let begins = !self.underway
+                && tel.position_ms > 0
+                && tel.position_ms >= BEGINS_MS.min(tel.duration_ms / 2);
             let caption = self.player.as_ref().and_then(|p| p.caption());
             (self.send)(Update::Player(self.playing.clone(), tel, caption));
-            if started || self.reported.elapsed() >= Duration::from_secs(10) {
+            if started || begins || self.reported.elapsed() >= Duration::from_secs(10) {
                 self.report(false);
             }
         }
@@ -1342,12 +1355,12 @@ impl Worker {
         } else {
             "playing"
         };
-        if let Err(error) = self.session.timeline(
-            &self.playing_key,
-            state,
-            t.position_ms.min(t.duration_ms),
-            t.duration_ms,
-        ) {
+        let position = reached(&t);
+        self.underway |= position > 0 && !counts_as_watched(t.media_kind, position, t.duration_ms);
+        if let Err(error) = self
+            .session
+            .timeline(&self.playing_key, state, position, t.duration_ms)
+        {
             (self.send)(Update::Status(error.to_string()));
         }
     }
@@ -1492,7 +1505,8 @@ impl Worker {
             self.stop_transcode();
             return Err(error);
         }
-        self.scrobble = Scrobble::default();
+        self.finish = Finish::default();
+        self.underway = false;
         (self.send)(Update::Details(details, surface));
         self.show_queue();
         self.reset_rate = None;
@@ -2101,6 +2115,10 @@ impl Worker {
                 let tel = self.sample_player()?;
                 if matches!(cmd, Command::Seek(_)) {
                     self.report_readiness(false);
+                }
+                // A jump to the end counts only once Plex has heard of somewhere before it.
+                if matches!(cmd, Command::Seek(_)) && !self.underway && tel.position_ms > 0 {
+                    self.report(false);
                 }
                 let player = self.player.as_mut().ok_or(Error::Media)?;
                 if self.room.is_some() {
@@ -3961,9 +3979,9 @@ mod tests {
     }
 
     #[test]
-    fn scrobble_is_once_per_video_across_seeks() -> Result<()> {
+    fn a_video_is_shown_as_watched_once_across_seeks() -> Result<()> {
         let mut t = crate::playback::MockVideoSurface::new(16, 16)?.telemetry();
-        let mut mark = Scrobble::default();
+        let mut mark = Finish::default();
         t.duration_ms = 0;
         assert!(!mark.due(&t));
         t.duration_ms = 1001;
@@ -3978,7 +3996,77 @@ mod tests {
         assert!(!mark.due(&t));
         t.position_ms = 1001;
         assert!(!mark.due(&t));
-        assert!(Scrobble::default().due(&t));
+        assert!(Finish::default().due(&t));
+        Ok(())
+    }
+    #[test]
+    fn a_title_played_to_its_end_counts_one_view() -> TestResult {
+        // The second is over before a report on the usual clock is due.
+        for (duration, positions) in [
+            (120_000, vec![0, 6_000, 60_000, 109_000, 119_500]),
+            (4_000, vec![0, 1_000, 2_100, 3_900]),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            let (tx, reports) = mpsc::channel();
+            let server = thread::spawn(move || {
+                support::serve_all(listener, None, None, None, Some(tx), false)
+            });
+            let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+            let catalog = session.catalog()?;
+            let (notify, updates) = mpsc::channel();
+            let send: Notify = Arc::new(move |update| {
+                let _ = notify.send(update);
+            });
+            let mut worker = Worker::new(session, catalog, send, false);
+            worker.playing_key = "101".into();
+            let mut player = MockVideoSurface::new(16, 16)?;
+            player.load("mock", MediaKind::Movie, duration)?;
+            worker.player = Some(Box::new(player));
+            for position in positions {
+                worker.player.as_mut().ok_or("player")?.seek_ms(position)?;
+                worker.tick()?;
+            }
+            worker.stop();
+            worker.session.delete("room-1")?;
+            server
+                .join()
+                .map_err(|_| "fixture thread")?
+                .map_err(|e| e.to_string())?;
+
+            let shown = |u: &Update| matches!(u, Update::Watched(key, true) if key == "101");
+            assert_eq!(updates.try_iter().filter(shown).count(), 1);
+            // As Plex counts: a mark, or a report past 90% after one from before it.
+            let (mut views, mut underway, mut last) = (0, false, String::new());
+            for sent in reports.try_iter() {
+                let url = url::Url::parse(&format!("http://pms{sent}"))?;
+                if url.path() == "/:/scrobble" {
+                    views += 1;
+                    continue;
+                }
+                let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+                let time = query["time"].parse::<u64>()?;
+                let end = time >= duration - duration / 10;
+                views += u32::from(end && underway);
+                underway = !end && time > 0;
+                last.clone_from(&query["state"]);
+            }
+            assert_eq!((views, last.as_str()), (1, "stopped"));
+        }
+        Ok(())
+    }
+    #[test]
+    fn a_stream_that_ends_short_of_the_length_plex_lists_has_ended() -> Result<()> {
+        let mut t = crate::playback::MockVideoSurface::new(16, 16)?.telemetry();
+        t.duration_ms = 100_000;
+        t.position_ms = 98_700;
+        t.state = TransportState::Playing;
+        assert_eq!(reached(&t), 98_700);
+        t.state = TransportState::Idle;
+        assert_eq!(reached(&t), 100_000);
+        // One that broke off halfway was not watched to the end.
+        t.position_ms = 50_000;
+        assert_eq!(reached(&t), 50_000);
         Ok(())
     }
     #[test]
