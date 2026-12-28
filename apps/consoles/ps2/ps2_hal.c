@@ -386,8 +386,11 @@ static void ps2_audio_main(void *arg) {
     }
     /* Returns when the driver has room, which paces this thread. */
     (void)audsrv_wait_audio(sizeof(g_ps2_pcm_chunk));
-    (void)audsrv_play_audio((const char *)g_ps2_pcm_chunk,
-                            sizeof(g_ps2_pcm_chunk));
+    if (audsrv_play_audio((const char *)g_ps2_pcm_chunk,
+                          sizeof(g_ps2_pcm_chunk)) <= 0) {
+      /* Refused at once: without a pause this thread would starve the app. */
+      (void)DelayThread(20 * 1000);
+    }
   }
 }
 
