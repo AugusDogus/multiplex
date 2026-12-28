@@ -86,6 +86,31 @@ for console in gamecube wii; do
     fail "$console keeps the old gx_hal.o when the design tokens change"
 done
 
+# ---- Licenses ----
+
+for console in xbox-one gamecube wii; do
+  sh "$CONSOLES/scripts/licenses.sh" "$console" "$TMP/licenses" ||
+    fail "the licenses of $console cannot be written"
+  for text in README.txt Multiplex-MIT.txt FFmpeg-LGPL-2.1.txt Inter-OFL.txt \
+    MbedTLS-Apache-2.0-or-GPL-2.0.txt Lucide-ISC-and-MIT.txt; do
+    [ -s "$TMP/licenses/$text" ] || fail "$console goes without $text"
+  done
+  grep -q 'releases/ffmpeg-7\.[0-9.]*[0-9]\.tar' "$TMP/licenses/README.txt" ||
+    fail "$console does not say which FFmpeg it has"
+  grep -qr -- '--disable-everything' "$TMP/licenses/build" ||
+    fail "$console does not say how FFmpeg was built"
+  # Every text that it names is there.
+  for text in $(grep -oE '[A-Za-z0-9.-]+\.txt' "$TMP/licenses/README.txt" | sort -u); do
+    [ -s "$TMP/licenses/$text" ] || fail "$console names $text, which is not there"
+  done
+done
+mkdir "$TMP/sources"
+echo 'something else' > "$TMP/sources/ffmpeg-7.1.1.tar.xz"
+! sh "$CONSOLES/scripts/licenses.sh" xbox-one "$TMP/licenses" "$TMP/sources" 2>/dev/null ||
+  fail 'an archive that is not the one we build from goes out as the source'
+! sh "$CONSOLES/scripts/licenses.sh" ps5 "$TMP/licenses-ps5" 2>/dev/null ||
+  fail 'a console without a list of its libraries gets one'
+
 # ---- Emulator smoke tests ----
 
 # An emulator that starts, says nothing and exits.

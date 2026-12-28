@@ -247,10 +247,30 @@ CI also installs the Xbox One app on Windows and uses it ([how](xbox-one/README.
 ## Licensing and third-party code
 
 - `packages/mpx-core` and every console HAL are our own C11 code under the MIT license.
-- Every console build contains data made from Inter and Noto Sans (CJK, Armenian and Georgian), under the SIL Open Font License 1.1. Ship the license texts in `packages/mpx-core/fonts` with it.
-- **Every console app except the Xbox 360's links FFmpeg 7.1.1**: `libavcodec` and `libavutil` with only the H.264, MPEG-2 and AAC decoders, under the LGPL and built without its GPL parts. Dreamcast, GameCube, Wii, PS2, PS3, PS4, PS5, Xbox and Switch link it statically.
+- Every console build contains data made from Inter and Noto Sans (CJK, Armenian and Georgian), under the SIL Open Font License 1.1, and the outline of Lucide's Command icon, under the ISC and MIT licenses.
+- **Every console app except the Xbox 360's links FFmpeg 7.1.1**: `libavcodec` and `libavutil` with only the H.264, MPEG-2 and AAC decoders, under the LGPL and built without its GPL parts. All of them link it statically.
 - **They also link Mbed TLS**: 3.6.3 (Apache-2.0 or GPL-2.0-or-later), or 2.28.10 on the Switch (Apache-2.0). The default Xbox 360 build has neither library.
-- The LGPL requires that people can link a distributed program again with a changed FFmpeg. This repository and the container builds make that possible. Whoever ships a build has to ship or offer the sources of FFmpeg and Mbed TLS, their build flags and the license texts with it.
+- **Whoever passes a build on has to pass these on with it**: the license texts, and the sources of FFmpeg and Mbed TLS with their build flags, in the same place as the program. `scripts/licenses.sh xbox-one|gamecube|wii <directory> <directory for the sources>` writes all of that. It takes the versions and flags from the files that do the building. The LGPL also requires that people can link the program again with a changed FFmpeg, which this repository and the container builds make possible.
+- CI publishes one console program, `xbox-one-developer-mode`, and `package.ps1` does not make that package without the licenses. The sources are beside the package in the same download.
+
+Each console's own libraries come on top. `licenses.sh` refuses the consoles whose texts nobody has collected yet:
+
+| Console       | Also in the program                                                                                            | `licenses.sh` |
+| ------------- | -------------------------------------------------------------------------------------------------------------- | ------------- |
+| Xbox One      | Microsoft's C and C++ runtime                                                                                  | Yes           |
+| GameCube      | libogc (zlib license, parts BSD) with lwIP (BSD), newlib (mostly BSD)                                          | Yes           |
+| Wii           | libogc with lwBT (BSD) and wiiuse (GPL-3.0 with an exception for programs that link it), newlib                | Yes           |
+| Dreamcast     | KallistiOS (its own BSD-like license), newlib                                                                  | Not yet       |
+| PlayStation 2 | ps2sdk and gsKit (Academic Free License 2.0), newlib                                                           | Not yet       |
+| PlayStation 3 | PSL1GHT (MIT), newlib                                                                                          | Not yet       |
+| Switch        | libnx (ISC), newlib                                                                                            | Not yet       |
+| Xbox          | nxdk: OpenXDK and pbkit (MIT), lwIP (BSD), PDCLib (CC0), parts of LLVM (Apache-2.0 with its exception, or MIT) | Not yet       |
+| PlayStation 4 | OpenOrbis startup code and libraries, **GPL-3.0**                                                              | Not yet       |
+| PlayStation 5 | ps5-payload-sdk startup code, **GPL-3.0 or later**                                                             | Not yet       |
+| Xbox 360      | libxenon (BSD), newlib                                                                                         | Not yet       |
+
+So a PlayStation 4 or 5 build can only be passed on as a whole under the GPL-3.0, with all of its source. Our own code and the libraries above allow that, and all of ours is in this repository. The source itself stays under the MIT license.
+
 - `switch/Containerfile` removes devkitPro's own FFmpeg, which is built with `--enable-gpl`, so that nothing links it by accident.
 - Both libraries allocate memory, so the rule that nothing calls `malloc` holds for the core and the HALs, not for a finished app.
 - `host-sim` links the computer's own FFmpeg and Mbed TLS. It is a test tool and is not shipped.
