@@ -26,6 +26,7 @@ import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -104,6 +105,16 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
     (together as? TogetherState.InRoom).let { room ->
         EnterRoom(room, nav)
         if (room != null) FollowRoom(room, viewModel, nav)
+    }
+
+    val linked by viewModel.linkedTitle.collectAsStateWithLifecycle()
+    LaunchedEffect(linked) {
+        val (server, item, play) = linked ?: return@LaunchedEffect
+        viewModel.linkOpened()
+        viewModel.closeLightbox()
+        nav.closeSheets()
+        nav.playerOpen = false
+        if (play) nav.play(server, item) else nav.open(server, item)
     }
 
     // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.

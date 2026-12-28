@@ -104,6 +104,13 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
         pages = pages.dropLast(1)
     }
 
+    fun closeSheets() {
+        sheet = null
+        youOpen = false
+        switcherOpen = false
+        queueOpen = false
+    }
+
     override fun openLobby() {
         sheet = null
         youOpen = false

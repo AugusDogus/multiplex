@@ -27,10 +27,13 @@ object RoomDeepLink {
         val id = when (parsed.scheme?.lowercase()) {
             "multiplex" -> segments.singleOrNull().takeIf { parsed.host?.lowercase() == "room" }
             "https" -> segments.getOrNull(1).takeIf {
-                parsed.host?.lowercase() == WEB_HOST && parsed.port == -1 && segments.size == 2 && segments[0] in setOf("room", "r", "watch")
+                parsed.host?.lowercase() == WEB_HOST && parsed.port == -1 && segments.size == 2 && (segments[0] in setOf("room", "r") || (segments[0] == "watch" && !namesServer(parsed)))
             }
             else -> null
         }
         return id?.takeIf(ROOM_ID::matches)
     }
+
+    /** A room lives on no server, so a `/watch/` address that names one is a title's, even with a damaged name. */
+    private fun namesServer(uri: URI): Boolean = uri.rawQuery.orEmpty().split('&').any { it.substringBefore('=') == "server" }
 }

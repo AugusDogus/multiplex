@@ -178,6 +178,19 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
         }
     }
 
+    val linked by viewModel.linkedTitle.collectAsStateWithLifecycle()
+    LaunchedEffect(linked) {
+        val (server, item, play) = linked ?: return@LaunchedEffect
+        viewModel.linkOpened()
+        viewModel.closeLightbox()
+        if (nav.playerOpen && room == null) viewModel.stopPlayback()
+        nav.playerOpen = false
+        nav.musicOpen = false
+        nav.closeMenu()
+        nav.clearPanels()
+        if (play) nav.play(server, item) else nav.open(server, item)
+    }
+
     val people = (profiles as? Remote.Loaded)?.value
     val choosing = askWho && (profiles is Remote.Loading || profiles is Remote.Idle || (people != null && people.size > 1))
     LaunchedEffect(choosing) { if (askWho && !choosing) onAnswered() }

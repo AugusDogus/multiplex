@@ -35,6 +35,7 @@ import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
@@ -438,6 +439,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** A room link that arrived before sign-in, or while another room was opening; joined next. */
     private var pendingRoomId: String? = null
 
+    /** A link to a title that arrived before the account was open. */
+    private var pendingLink: TitleLink? = null
+    private val _linkedTitle = MutableStateFlow<LinkedTitle?>(null)
+
+    /** The title a link led to, until a screen has opened it. */
+    val linkedTitle: StateFlow<LinkedTitle?> = _linkedTitle.asStateFlow()
+
     private var progress: ProgressTracker = ProgressTracker.Idle
     private val viewings = ViewingReporter(graph.library)
     private var playbackServer: VerifiedServer? = null
@@ -605,6 +613,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resetAccountLists() {
         accountLoads.cancel()
+        _linkedTitle.value = null
         _notice.value = null
         _friendPicker.value = null
         _profiles.value = Remote.Idle
@@ -746,6 +755,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         roomsJob?.cancel()
         refreshRooms()
         joinPendingRoom()
+        openPendingLink()
     }
 
     // Discover Watchlist
@@ -911,13 +921,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     unreachable = unreachable.map { if (it.resource.clientIdentifier == id) UnreachableServer(resource, connected.error) else it }
                     setShelf(ServerShelf.failed(id, shelf.name, connected.error))
                 }
-                is PlexResult.Ok -> {
-                    val current = home ?: return@launch
-                    if (current.session.user.uuid != h.session.user.uuid || current.servers.any { it.machineIdentifier == id }) return@launch
-                    unreachable = unreachable.filterNot { it.resource.clientIdentifier == id }
-                    _phase.value = Phase.Ready(current.copy(servers = current.servers + connected.value))
-                    loadShelf(connected.value)
-                }
+                is PlexResult.Ok -> if (home?.session?.user?.uuid == h.session.user.uuid) join(connected.value)
             }
         }
     }
@@ -939,6 +943,74 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             if (_phase.value is Phase.SignIn) notify("Sign in with Plex to join the Watch Together room you opened.")
         }
+    }
+
+    /** Opens the title [link] names on its own server: now, or once signed in. */
+    fun openTitleLink(link: TitleLink) {
+        pendingLink = link
+        // What the last link came to would read as if it were about this one.
+        dismissNotice()
+        if (home != null) openPendingLink() else if (_phase.value is Phase.SignIn) notify("Sign in with Plex to open the link.")
+    }
+
+    fun linkOpened() {
+        _linkedTitle.value = null
+    }
+
+    private fun openPendingLink() {
+        val link = pendingLink ?: return
+        pendingLink = null
+        accountLoads.launch {
+            val server = serverOf(link) ?: return@launch
+            if (link is TitleLink.Collection) {
+                val collection = MediaCollection(link.ratingKey, "/library/collections/${link.ratingKey}/children", link.title)
+                _linkedTitle.value = LinkedTitle(server, collection.asItem(), play = false)
+                return@launch
+            }
+            when (val item = graph.library.metadata(server, link.ratingKey)) {
+                is PlexResult.Ok -> _linkedTitle.value = LinkedTitle(server, item.value, play = link is TitleLink.Watch)
+                is PlexResult.Err -> notify("The title from the link was not opened.", item.error)
+            }
+        }
+    }
+
+    /** The server [link] names, and never another: the same key is a different title there. */
+    private suspend fun serverOf(link: TitleLink): VerifiedServer? {
+        val h = home ?: return null
+        val id = link.server ?: return h.server
+        h.servers.firstOrNull { it.machineIdentifier == id }?.let { return it }
+        // It may have been off when the app started, or be shared only since.
+        val found = when (val asked = graph.discovery.survey(h.session.token)) {
+            is PlexResult.Ok -> asked.value
+            is PlexResult.Err -> {
+                notify("The title from the link was not opened.", asked.error)
+                return null
+            }
+        }
+        found.verified.firstOrNull { it.machineIdentifier == id }?.let { server ->
+            join(server)
+            return server
+        }
+        val name = found.unreachable.firstOrNull { it.resource.clientIdentifier == id }?.resource?.name
+        notify(
+            if (name != null) {
+                "The title from the link is on $name, which does not answer right now. Nothing was opened. Follow the link again once that server is on."
+            } else {
+                "The title from the link is on a Plex server this account cannot use. Nothing was opened. Ask whoever sent it to share that server with you."
+            },
+        )
+        return null
+    }
+
+    /** Adds a server that answers only now to the others. */
+    private fun join(server: VerifiedServer) {
+        val current = home ?: return
+        val id = server.machineIdentifier
+        if (current.servers.any { it.machineIdentifier == id }) return
+        unreachable = unreachable.filterNot { it.resource.clientIdentifier == id }
+        _phase.value = Phase.Ready(current.copy(servers = current.servers + server))
+        if (_shelves.value.none { it.id == id }) _shelves.value += ServerShelf(id, server.name, Remote.Loading)
+        accountLoads.launch { loadShelf(server) }
     }
 
     // Plex Home profiles

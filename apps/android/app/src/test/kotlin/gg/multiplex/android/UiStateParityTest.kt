@@ -13,7 +13,6 @@ import gg.multiplex.android.ui.screens.createRoomLabel
 import gg.multiplex.android.ui.screens.homeRows
 import gg.multiplex.android.ui.screens.invitable
 import gg.multiplex.android.ui.screens.libraryOf
-import gg.multiplex.android.ui.screens.shareLink
 import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.screens.FINISH_SIGN_IN
 import gg.multiplex.android.ui.screens.OPEN_SIGN_IN
@@ -204,7 +203,7 @@ class UiStateParityTest {
 
     @Test
     fun `Share points at the item on its own server`() {
-        assertEquals("https://app.plex.tv/desktop/#!/server/machine-cabin/details?key=%2Flibrary%2Fmetadata%2F1", shareLink(cabin, movie))
+        assertEquals("https://multiplex.gg/item/1?server=machine-cabin", TitleLink.of(cabin, movie))
     }
 
     @Test
