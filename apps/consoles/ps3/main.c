@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ps3_hal.h"
 
+/* The PPU decodes and draws. By the estimate in ../README.md a 720p film takes
+ * it longer than its pictures last. */
+#define MPX_CONSOLE_STEADY_HEIGHT 480
 #include "../console_app.h"
 #ifdef MPX_ENABLE_CODECS
 #include "../shared/mpx_console_codec.h"
