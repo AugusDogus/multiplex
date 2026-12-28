@@ -852,6 +852,16 @@ static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t start, uint64_t end) {
   return MPX_OK;
 }
 
+/* No clock runs exactly like the broadcaster's. One that is faster would use up
+ * what is in reserve, and from then on every small delay would be heard. */
+static uint64_t step_rate(const MpxMediaPlayer *p) {
+  enum { SHORT_MS = 1000, SLOWER_MILLI = 10 };
+  const bool runs_short = p->stretches_sound && p->kind == MPX_MEDIA_LIVE_TV &&
+                          p->position_ms + p->ahead_ms >
+                              p->segment_end_ms + SHORT_MS;
+  return (uint64_t)(p->rate_milli - (runs_short ? SLOWER_MILLI : 0));
+}
+
 MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
   if (!p)
     return MPX_ERR_INVALID_ARG;
@@ -864,7 +874,7 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     if (st != MPX_OK)
       return st;
   }
-  uint64_t scaled = (uint64_t)delta * (unsigned)p->rate_milli + p->fraction;
+  uint64_t scaled = (uint64_t)delta * step_rate(p) + p->fraction;
   if (UINT64_MAX - p->position_ms < scaled / 1000)
     return MPX_ERR_CAPACITY;
   uint64_t target = p->position_ms + scaled / 1000;

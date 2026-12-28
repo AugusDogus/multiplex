@@ -72,6 +72,9 @@ typedef struct MpxMediaPlayer {
   /* Set by a decoder that queues compressed data: how long before the end of
    * what is there mpx_player_fetch_ahead gets more. 0 for the others. */
   uint32_t ahead_ms;
+  /* Set by a console whose sound follows a rate that is nudged a little, as with
+   * mpx_pcm_ring_play. Live TV may then go slower to keep some in reserve. */
+  bool stretches_sound;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool restarting; /* The last new start did not get as far as a picture. */
   /* Music: a server lists a track a second at a time, however long it is, so the

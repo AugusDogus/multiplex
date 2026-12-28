@@ -830,13 +830,20 @@ static void gx_upload_i8_plane(GXTexObj *tex, uint8_t *tiled,
   gx_init_image(tex, tiled, width, height, GX_TF_I8);
 }
 
+/* What is being heard: sound waits in the queue, and then for the buffer of
+ * 21 ms that is playing. Pictures keep to it. */
+static uint64_t gx_heard_ms(const MpxGxContext *ctx) {
+  const uint64_t delay = mpx_pcm_ring_delay_ms(&ctx->audio_ctx) + 21u;
+  const uint64_t at = ctx->media_ctx.position_ms;
+  return at > delay ? at - delay : 0u;
+}
+
 /* The decoded picture at its own shape, on the plane's letterbox color. */
 static void gx_emit_video_quad(MpxGxContext *ctx, const MpxDrawCmd *cmd) {
   MpxRect r = gx_full_bleed_rect(ctx, cmd);
   MpxDcVideoFrame frame;
   if (ctx->decoder == NULL || ctx->media_ctx.state == MPX_PLAYER_IDLE ||
-      mpx_dc_media_pull(ctx->decoder, ctx->media_ctx.position_ms, &frame) !=
-          MPX_OK) {
+      mpx_dc_media_pull(ctx->decoder, gx_heard_ms(ctx), &frame) != MPX_OK) {
     GxPaint paint = {.tl = UINT32_C(0x10141DFF),
                      .tr = UINT32_C(0x283244FF),
                      .bl = UINT32_C(0x0A0A0AFF),
@@ -1188,12 +1195,11 @@ _Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
 static void gx_ai_dma_cb(void) {
   g_ai_index ^= 1u;
   int16_t *buf = g_ai_dma_buf[g_ai_index];
-  size_t frames = mpx_pcm_ring_pop(g_active_audio_ctx, buf, 1024u);
+  (void)mpx_pcm_ring_play(g_active_audio_ctx, buf, 1024u);
   uint32_t heard = 0u;
-  for (size_t i = 0u; i < frames * 2u; ++i)
+  for (size_t i = 0u; i < 1024u * 2u; ++i)
     heard += buf[i] != 0;
   *g_heard += heard;
-  memset(buf + frames * 2u, 0, (1024u - frames) * 2u * sizeof(*buf));
   DCFlushRange(buf, sizeof(g_ai_dma_buf[0]));
   AUDIO_InitDMA((u32)buf, sizeof(g_ai_dma_buf[0]));
 }
@@ -1659,6 +1665,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* gx_ai_dma_cb does. */
   ctx->media = out_hal->media;
 #if defined(__GAMECUBE__)
   if (gx_card_mount()) {
