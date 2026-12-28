@@ -133,6 +133,8 @@ class PlexHttp(
         if (response.isSuccessful) return PlexResult.ok(text)
         val who = asked(url)
         val message = when (response.code) {
+            // Plex forgets a room once it ends, and says the same to whoever was not invited.
+            in 403..404 if url.encodedPath.startsWith("/rooms/") -> "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link."
             401 -> "$who refuses this sign-in. Close and reopen Multiplex to connect again."
             403 -> "$who does not allow this account to do that. The server's owner can change what it may do."
             404 -> "$who no longer has this. It may have been moved or removed."

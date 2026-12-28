@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,6 +46,15 @@ class ErrorWordsTest {
             if (status != null && status != 200) assertTrue(details, details.contains("HTTP $status"))
             assertFalse("the token stays out of the details", details.contains("secret"))
         }
+    }
+
+    @Test
+    fun `a room that is gone reads as ended, not as something missing from the server`() = runTest {
+        val room = "https://together.plex.tv/rooms/abc".toHttpUrl()
+        for (status in listOf(403, 404)) {
+            assertEquals("This Watch Together room has ended, or you are not invited to it. Ask the host for a new link.", failure(room, status).message)
+        }
+        assertTrue(failure(room, 500).message.startsWith("Plex ran into a problem"))
     }
 
     @Test
