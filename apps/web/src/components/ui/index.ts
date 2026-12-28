@@ -1,3 +1,5 @@
+export type { LiveProgress } from "./LiveBar";
+export { UpNext, type UpNextPrompt } from "./UpNextCard";
 export { type ImageSource, ImageSourceContext } from "./Img";
 export { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
 export {
@@ -13,13 +15,10 @@ export {
 export {
   DriftStatus,
   Transport,
-  type LiveProgress,
   type PlaybackSample,
   type SkipPrompt,
   type TextTrackSource,
   type SyncCommand,
-  UpNext,
-  type UpNextPrompt,
   type TransportHandle,
   type TransportProps,
 } from "./Transport";

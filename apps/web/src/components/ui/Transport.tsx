@@ -1,6 +1,4 @@
 import {
-  type CSSProperties,
-  type FocusEvent,
   type ReactNode,
   type Ref,
   type SyntheticEvent,
@@ -14,6 +12,11 @@ import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
+import { useFullscreen } from "./fullscreen";
+import { LiveBar, type LiveProgress } from "./LiveBar";
+import { usePlayerChrome } from "./playerChrome";
+import { usePlayerKeys, usePlayerWheel } from "./playerKeys";
+import { type UpNextPrompt, UpNextCard, useUpNext } from "./UpNextCard";
 import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./PlayerSettings";
@@ -76,53 +79,12 @@ export type PlaybackSample = {
   readonly newest: boolean;
 };
 
-/** How far along the program on a channel is. Without a guide only `label` is known. */
-export type LiveProgress = {
-  /** `Live`, or how far behind a paused channel is. */
-  readonly label: string;
-  readonly fraction?: number;
-  readonly left?: string;
-};
-
 /** A floating "Skip Intro" style button shown while the playhead is inside a span. */
 export type SkipPrompt = {
   readonly label: string;
   readonly startMs: number;
   readonly endMs: number;
 };
-
-/** The next item card, shown in the last stretch of playback or once credits begin. */
-export type UpNextPrompt = {
-  readonly title: string;
-  readonly detail?: string;
-  /** Show the card from here (for example the credits marker) instead of only near the end. */
-  readonly fromMs?: number;
-  /**
-   * Solo playback only: count down this many seconds once credits begin (or the media ends),
-   * then play. Dismiss cancels; Watch Together never autoplays.
-   */
-  readonly autoplaySeconds?: number;
-  readonly onPlay: () => void;
-};
-
-export const UpNext = {
-  leadSeconds: 30,
-  autoplaySeconds: 10,
-  /** In the last `leadSeconds` of a known duration, or once `fromMs` (credits) is reached. */
-  visible: (prompt: UpNextPrompt, currentSeconds: number, durationSeconds: number) =>
-    Number.isFinite(durationSeconds) &&
-    durationSeconds > 0 &&
-    (durationSeconds - currentSeconds <= UpNext.leadSeconds ||
-      (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
-  /**
-   * Whether the autoplay countdown runs: only for prompts that autoplay, and only once the
-   * credits marker is reached or the media has ended, so no episode is cut short. Pausing the
-   * credits holds it.
-   */
-  countdownDue: (prompt: UpNextPrompt, currentSeconds: number, ended: boolean, paused = false) =>
-    prompt.autoplaySeconds !== undefined &&
-    (ended || (!paused && prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
-} as const;
 
 /** A client-rendered WebVTT subtitle (zero transcode), shown as the video's native `<track>`. */
 export type TextTrackSource = {
@@ -246,13 +208,8 @@ type Clock = {
 };
 /** The one popover open above the bottom bar, if any. */
 type Popover = "None" | "Settings" | "Room";
-/** Fraction of the Up Next countdown still to run, for its draining meter. */
-type MeterVars = CSSProperties & Record<"--left", number>;
-const meter = (fraction: number): MeterVars => ({ "--left": fraction });
-
-/** Player behaviour, not styling: how long chrome lingers while playing, and the skip size. */
+/** Player behaviour, not styling. */
 const Player = {
-  chromeIdleMs: 3000,
   /** How close to its end a video counts as finished. */
   endSlackSeconds: 0.5,
   skipSeconds: 10,
@@ -263,8 +220,6 @@ const Player = {
   holdRate: 2,
   /** How long the "+ 10" of a skip stays; skips within it add up. */
   skipShownMs: 700,
-  /** Up Next countdown refresh; well under a second so the shown number never lags. */
-  countdownTickMs: 250,
 } as const;
 
 /**
@@ -309,16 +264,11 @@ export function Transport(props: TransportProps) {
     setPopover((open) => (open === target ? "None" : target));
   const lastSubtitle = useRef<string | undefined>(undefined);
   const [rate, setRate] = useState(1);
-  const [upNextDismissed, setUpNextDismissed] = useState(false);
   const [ended, setEnded] = useState(false);
-  const [countdown, setCountdown] = useState<number | null>(null);
-  const [fullscreen, setFullscreen] = useState(false);
+  const fullscreen = useFullscreen(root);
   /** The skip just made, shown over the picture for a moment. */
   const [skipped, setSkipped] = useState<number | null>(null);
-  /** Recent pointer or key activity; lapses after `Player.chromeIdleMs`. */
-  const [awake, setAwake] = useState(true);
-  /** Keyboard focus is inside the chrome, so it must stay on screen. */
-  const [chromeFocus, setChromeFocus] = useState(false);
+  const chrome = usePlayerChrome();
 
   const lost = useRef(props.onStreamLost);
   lost.current = props.onStreamLost;
@@ -473,23 +423,6 @@ export function Transport(props: TransportProps) {
   };
   useEffect(() => apply(command), [command]);
 
-  const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  function wake() {
-    setAwake(true);
-    clearTimeout(idle.current);
-    idle.current = setTimeout(() => setAwake(false), Player.chromeIdleMs);
-  }
-  useEffect(() => {
-    idle.current = setTimeout(() => setAwake(false), Player.chromeIdleMs);
-    return () => clearTimeout(idle.current);
-  }, []);
-
-  useEffect(() => {
-    const update = () => setFullscreen(document.fullscreenElement !== null);
-    document.addEventListener("fullscreenchange", update);
-    return () => document.removeEventListener("fullscreenchange", update);
-  }, []);
-
   const onSample = useRef(props.onSample);
   onSample.current = props.onSample;
   const sample = (kind: PlaybackSample["kind"]) => {
@@ -586,37 +519,7 @@ export function Transport(props: TransportProps) {
   const skipPrompt = live
     ? undefined
     : props.skips?.find((s) => s.startMs <= positionMs && positionMs < s.endMs);
-  const { upNext } = props;
-  const upNextShown =
-    upNext !== undefined &&
-    !upNextDismissed &&
-    !live &&
-    (UpNext.visible(upNext, time.current, time.duration) || ended);
-  const autoplaySeconds = upNext?.autoplaySeconds;
-  const countingDown =
-    upNext !== undefined &&
-    upNextShown &&
-    autoplaySeconds !== undefined &&
-    UpNext.countdownDue(upNext, time.current, ended, time.paused);
-  const playNext = useRef(upNext?.onPlay);
-  playNext.current = upNext?.onPlay;
-  useEffect(() => {
-    if (!countingDown || autoplaySeconds === undefined) {
-      setCountdown(null);
-      return;
-    }
-    const startedAt = Date.now();
-    setCountdown(autoplaySeconds);
-    const timer = setInterval(() => {
-      const left = autoplaySeconds - Math.floor((Date.now() - startedAt) / 1000);
-      if (left > 0) return setCountdown(left);
-      clearInterval(timer);
-      // The card stays up without a count while the next item loads, or if it cannot start.
-      setCountdown(null);
-      playNext.current?.();
-    }, Player.countdownTickMs);
-    return () => clearInterval(timer);
-  }, [countingDown, autoplaySeconds]);
+  const upNext = useUpNext(live ? undefined : props.upNext, time, ended);
 
   function togglePlay() {
     const el = media.current;
@@ -671,101 +574,36 @@ export function Transport(props: TransportProps) {
     el.muted = level === 0;
   }
 
-  const onWheel = useRef<(event: WheelEvent) => void>(() => {});
-  onWheel.current = (event) => {
-    const el = media.current;
-    const target = event.target instanceof Element ? event.target : null;
-    // Zooming belongs to the browser, and an open panel scrolls itself.
-    if (!el || event.ctrlKey || target?.closest("[data-player-panel]")) return;
-    event.preventDefault();
-    wake();
-    changeVolume(Volume.scrolled({ level: el.volume, muted: el.muted }, event));
-  };
-  useEffect(() => {
-    const el = root.current;
-    // React listens passively, which cannot keep the page from scrolling.
-    const listener = (event: WheelEvent) => onWheel.current(event);
-    el?.addEventListener("wheel", listener, { passive: false });
-    return () => el?.removeEventListener("wheel", listener);
-  }, []);
-
-  function toggleFullscreen() {
-    const el = root.current;
-    // Headless and embedded contexts may not offer fullscreen; the button is then a no-op.
-    if (!el || !document.fullscreenEnabled) return;
-    const request = document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen();
-    // A refused request leaves the page as it was; resync the icon with reality.
-    request.catch(() => setFullscreen(document.fullscreenElement !== null));
+  function toggleCaptions() {
+    const subtitles = settingsGroups.find((g) => g.id === "subtitles");
+    const next = Captions.toggle(subtitles, lastSubtitle.current);
+    if (subtitles === undefined || next === undefined) return false;
+    if (subtitles.selected !== "off") lastSubtitle.current = subtitles.selected;
+    subtitles.onSelect(next);
+    return true;
   }
-
-  const onKey = useRef<(event: KeyboardEvent) => void>(() => {});
-  onKey.current = (event) => {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable]")) return;
-    if (props.hidden) return;
-    // A modal over the player owns the keyboard.
-    if (target?.closest("dialog[open]")) return;
-    wake();
-    const onSlider = Boolean(target?.closest('[role="slider"]'));
-    const onButton = Boolean(target?.closest("button"));
-    switch (event.key) {
-      case " ":
-        // Space on a focused button activates that button instead.
-        if (onButton || onSlider) return;
-        togglePlay();
-        break;
-      case "k":
-      case "K":
-        togglePlay();
-        break;
-      case "ArrowLeft":
-        if (onSlider) return;
-        skip(-Player.skipSeconds);
-        break;
-      case "ArrowRight":
-        if (onSlider) return;
-        skip(Player.skipSeconds);
-        break;
-      case "j":
-      case "J":
-        skip(-Player.skipSeconds);
-        break;
-      case "l":
-      case "L":
-        skip(Player.skipSeconds);
-        break;
-      case "m":
-      case "M":
-        toggleMute();
-        break;
-      case "f":
-      case "F":
-        toggleFullscreen();
-        break;
-      case "c":
-      case "C": {
-        const subtitles = settingsGroups.find((g) => g.id === "subtitles");
-        const next = Captions.toggle(subtitles, lastSubtitle.current);
-        if (subtitles === undefined || next === undefined) return;
-        if (subtitles.selected !== "off") lastSubtitle.current = subtitles.selected;
-        subtitles.onSelect(next);
-        break;
-      }
-      case "Escape":
-        if (popover !== "None") setPopover("None");
-        else props.onClose();
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-  };
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => onKey.current(event);
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
+  const skipWay = (way: "Back" | "Forward") =>
+    skip(way === "Back" ? -Player.skipSeconds : Player.skipSeconds);
+  usePlayerKeys({
+    hidden: props.hidden === true,
+    onUse: chrome.wake,
+    onPlayPause: togglePlay,
+    onSkip: skipWay,
+    onMute: toggleMute,
+    onFullscreen: fullscreen.toggle,
+    onCaptions: toggleCaptions,
+    onEscape: () => {
+      if (popover !== "None") setPopover("None");
+      else props.onClose();
+    },
+  });
+  usePlayerWheel(root, (event) => {
+    const el = media.current;
+    if (!el) return false;
+    chrome.wake();
+    changeVolume(Volume.scrolled({ level: el.volume, muted: el.muted }, event));
+    return true;
+  });
 
   const video = intent.kind !== "Image" && intent.media === "video";
   // Only video hides its chrome: photos and music have nothing behind it to reveal.
@@ -774,8 +612,7 @@ export function Transport(props: TransportProps) {
     time.paused ||
     scrub !== null ||
     popover !== "None" ||
-    awake ||
-    chromeFocus ||
+    chrome.isInUse ||
     blocked ||
     failure !== null;
 
@@ -793,23 +630,15 @@ export function Transport(props: TransportProps) {
       if (el) el.playbackRate = holding ? Player.holdRate : rate;
     },
     onClick: togglePlay,
-    onDoubleClick: toggleFullscreen,
+    onDoubleClick: fullscreen.toggle,
     onTap: () => {
-      if (!chromeShown) return wake();
+      if (!chromeShown) return chrome.wake();
       setPopover("None");
-      setAwake(false);
+      chrome.hide();
     },
-    onDoubleTap: (side) => skip(side === "Back" ? -Player.skipSeconds : Player.skipSeconds),
+    onDoubleTap: skipWay,
     onDismiss: props.onClose,
   });
-  const chromeFocusEvents = {
-    onFocus: (event: FocusEvent<HTMLElement>) =>
-      setChromeFocus(event.target.matches(":focus-visible")),
-    onBlur: (event: FocusEvent<HTMLElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setChromeFocus(false);
-    },
-  };
-
   const facts = [...(props.meta ?? []), ...(props.subtitle ? [props.subtitle] : [])];
   const mediaEvents = {
     onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
@@ -958,10 +787,10 @@ export function Transport(props: TransportProps) {
       aria-label={`Now playing: ${props.title}`}
       onPointerDown={(event) => {
         // Touching the picture is a gesture of its own (`usePlayerSurface`), which decides.
-        if (event.pointerType === "mouse" || event.target !== media.current) wake();
+        if (event.pointerType === "mouse" || event.target !== media.current) chrome.wake();
       }}
       onPointerMove={(event) => {
-        if (event.pointerType !== "touch") wake();
+        if (event.pointerType !== "touch") chrome.wake();
       }}
     >
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
@@ -1028,7 +857,7 @@ export function Transport(props: TransportProps) {
           <PlayerIcon name="play" className="size-10" />
         </button>
       ) : null}
-      {skipPrompt || upNextShown ? (
+      {skipPrompt || upNext.shown ? (
         <div className="pointer-events-none absolute right-4 bottom-28 z-20 flex flex-col items-end gap-3 md:right-6 md:bottom-32">
           {skipPrompt ? (
             <button
@@ -1039,63 +868,19 @@ export function Transport(props: TransportProps) {
               {skipPrompt.label}
             </button>
           ) : null}
-          {upNextShown ? (
-            <section
-              className="pointer-events-auto flex w-72 flex-col gap-2.5 rounded-2xl border border-white/15 bg-black/85 p-4 text-white shadow-2xl backdrop-blur-xl sm:w-80"
-              aria-label="Up next"
-            >
-              <p className="text-[11px] font-semibold tracking-wider text-white/60 uppercase">
-                Up Next
-              </p>
-              <p className="text-base leading-tight font-semibold">{upNext.title}</p>
-              {upNext.detail ? <p className="text-xs text-white/70">{upNext.detail}</p> : null}
-              {countdown !== null && autoplaySeconds !== undefined ? (
-                <p
-                  className="flex flex-col gap-1.5 text-xs text-white/80 tabular-nums"
-                  role="timer"
-                  aria-live="polite"
-                >
-                  <span>Playing in {countdown}s</span>
-                  <span
-                    className="relative block h-1 w-full overflow-hidden rounded-full bg-white/20"
-                    aria-hidden="true"
-                    style={meter(countdown / autoplaySeconds)}
-                  >
-                    <span
-                      className="block h-full rounded-full bg-white transition-[width] duration-300"
-                      style={{
-                        width: `${Math.max(0, Math.min(1, countdown / autoplaySeconds)) * 100}%`,
-                      }}
-                    />
-                  </span>
-                </p>
-              ) : null}
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  className="flex-1 cursor-pointer rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black transition-colors hover:bg-white/90"
-                  data-variant="primary"
-                  onClick={upNext.onPlay}
-                >
-                  Play Now
-                </button>
-                <button
-                  type="button"
-                  className="cursor-pointer rounded-lg px-3 py-2 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-                  data-variant="ghost"
-                  onClick={() => setUpNextDismissed(true)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </section>
+          {upNext.shown ? (
+            <UpNextCard
+              prompt={upNext.shown}
+              countdown={upNext.countdown}
+              onDismiss={upNext.dismiss}
+            />
           ) : null}
         </div>
       ) : null}
       {phone ? (
         <div
           className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-6 bg-black/30 transition-opacity duration-200 group-data-[chrome=hidden]/transport:invisible group-data-[chrome=hidden]/transport:opacity-0"
-          {...chromeFocusEvents}
+          {...chrome.focusEvents}
         >
           <button
             type="button"
@@ -1147,7 +932,7 @@ export function Transport(props: TransportProps) {
       <header
         className="pointer-events-none absolute inset-x-0 top-0 z-20 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-[max(1.5rem,var(--edge-x))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-12 transition-opacity duration-200 group-data-[chrome=hidden]/transport:opacity-0"
         data-edge="top"
-        {...chromeFocusEvents}
+        {...chrome.focusEvents}
       >
         <div className="min-w-0 max-w-4xl">
           <h1 className="line-clamp-2 text-2xl font-bold md:text-3xl">{props.title}</h1>
@@ -1195,7 +980,7 @@ export function Transport(props: TransportProps) {
         <div
           className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-[max(1.5rem,var(--edge-x))] pt-10 pb-[max(0.875rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0"
           data-edge="bottom"
-          {...chromeFocusEvents}
+          {...chrome.focusEvents}
         >
           {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
           {hasSettings && popover === "Settings" ? (
@@ -1209,30 +994,7 @@ export function Transport(props: TransportProps) {
             />
           ) : null}
           {live ? (
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white uppercase">
-                <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-                {props.live?.label ?? "Live"}
-              </span>
-              {props.live?.fraction === undefined ? null : (
-                <div
-                  className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-white/25"
-                  role="progressbar"
-                  aria-label="Program progress"
-                  aria-valuenow={Math.round(props.live.fraction * 100)}
-                >
-                  <div
-                    className="h-full rounded-full bg-red-600"
-                    style={{ width: `${props.live.fraction * 100}%` }}
-                  />
-                </div>
-              )}
-              {props.live?.left === undefined ? null : (
-                <span className="font-mono text-xs text-white/80 tabular-nums">
-                  −{props.live.left}
-                </span>
-              )}
-            </div>
+            <LiveBar program={props.live} />
           ) : (
             <SeekBar
               current={scrub ?? time.current}
@@ -1297,10 +1059,10 @@ export function Transport(props: TransportProps) {
                 <button
                   type="button"
                   className={iconButtonClass}
-                  aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
-                  onClick={toggleFullscreen}
+                  aria-label={fullscreen.on ? "Exit fullscreen" : "Fullscreen"}
+                  onClick={fullscreen.toggle}
                 >
-                  <PlayerIcon name={fullscreen ? "minimize" : "maximize"} small />
+                  <PlayerIcon name={fullscreen.on ? "minimize" : "maximize"} small />
                 </button>
               </div>
             </div>
