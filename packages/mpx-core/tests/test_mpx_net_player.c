@@ -792,6 +792,73 @@ static void test_kept_connection(void) {
          WEXITSTATUS(status) == 0);
 }
 
+/* A connection can die without a word. A piece of a film is asked for again on
+ * another after a while, and one that breaks off is given up as soon. */
+static void test_silent_connection(void) {
+  unsigned port;
+  int listener = listen_local(&port), status;
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    alarm(15);
+    static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    int fd = accept(listener, NULL, NULL);
+    expect_ask(fd, "GET /1 ", "");
+    send_text(fd, ok);
+    expect_ask(fd, "GET /2 ", ""); /* Never answered. */
+    int next = accept(listener, NULL, NULL);
+    expect_ask(next, "GET /2 ", "");
+    send_text(next, ok);
+    /* One that is only slow gets its time, on one connection more at most. */
+    expect_ask(next, "GET /3 ", "");
+    int last = accept(listener, NULL, NULL);
+    expect_ask(last, "GET /3 ", "");
+    nanosleep(&(struct timespec){0, 350000000L}, NULL);
+    send_text(last, ok);
+    expect_ask(last, "GET /4 ", "");
+    send_text(last, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok");
+    /* Without the limit there is one long wait. */
+    int own = accept(listener, NULL, NULL);
+    expect_ask(own, "GET /5 ", "");
+    nanosleep(&(struct timespec){0, 500000000L}, NULL);
+    send_text(own, ok);
+    _exit(0);
+  }
+  close(listener);
+  static MpxSockNetContext ctx;
+  MpxNetHal net;
+  OK(mpx_sock_net_init(&ctx, 5000, &net));
+  mpx_sock_set_quiet(200);
+  static const struct {
+    MpxStatus st;
+    uint64_t least_ms, most_ms;
+  } want[] = {{MPX_OK, 0, 150},
+              {MPX_OK, 200, 500},
+              {MPX_OK, 550, 900},
+              {MPX_ERR_TIMEOUT, 200, 500},
+              {MPX_OK, 500, 900}};
+  for (unsigned i = 1; i <= 5; ++i) {
+    char url[64];
+    uint8_t buf[16];
+    MpxHttpResponse resp;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/%u", port, i);
+    if (i == 5)
+      mpx_sock_set_quiet(0);
+    const uint64_t began = mpx_sock_now_ms();
+    const MpxStatus st = net.http_request(net.ctx, "GET", url, NULL, NULL, 0, buf,
+                                          sizeof(buf), &resp);
+    const uint64_t took = mpx_sock_now_ms() - began;
+    printf("  silent connection, request %u: status %d after %llu ms\n", i,
+           (int)st, (unsigned long long)took);
+    fflush(stdout);
+    assert(st == want[i - 1].st && took >= want[i - 1].least_ms &&
+           took <= want[i - 1].most_ms);
+  }
+  mpx_sock_net_shutdown(&ctx);
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
+}
+
 /* Some servers say that they have waited long enough before they hang up. That
  * is not the answer to the next request. */
 static void test_idle_goodbye(void) {
@@ -3126,6 +3193,7 @@ int main(int argc, char **argv) {
   test_pending_stop_and_catchup();
   test_kept_connection();
   test_idle_goodbye();
+  test_silent_connection();
   test_detached_tls();
   test_one_scrobble();
   test_music_transcode();

@@ -22,6 +22,16 @@ static MpxStatus fetch(void *ctx, const char *method, const char *url,
                        uint8_t *out, size_t cap, MpxHttpResponse *response) {
   (void)ctx, (void)method, (void)headers, (void)body, (void)len;
   response->status_code = 200;
+  if (strstr(url, "long.m3u8") != NULL) {
+    int at = snprintf((char *)out, cap, "#EXTM3U\n");
+    for (int i = 0; i < 60; ++i)
+      at += snprintf((char *)out + at, cap - (size_t)at,
+                     "%s#EXTINF:2.000,\nclip%d.ts\n",
+                     i > 0 && i % 4 == 0 ? "#EXT-X-DISCONTINUITY\n" : "", i % 4);
+    at += snprintf((char *)out + at, cap - (size_t)at, "#EXT-X-ENDLIST\n");
+    response->body_len = (size_t)at;
+    return MPX_OK;
+  }
   if (strstr(url, ".m3u8") != NULL) {
     const char *playlist = "#EXTM3U\n"
                            "#EXTINF:2.000,\nclip0.ts\n#EXTINF:2.000,\nclip1.ts\n"
@@ -212,6 +222,99 @@ static void ahead_of_a_slow_server(void) {
   player.net.http_stream = NULL;
 }
 
+/* Two minutes from a server that has most pieces of 2 s ready in 0.3 s, and
+ * needs longer for every fourth. Counts how often and how long playback stands
+ * still for them, on a console that plays at `speed`. */
+static struct {
+  uint32_t slow_ms, still_ms, waits;
+  unsigned asked;
+  bool still, breaks; /* Breaks off half way through a slow one, once. */
+  size_t fullest;
+} pace;
+
+static void pass_16ms(void) {
+  const uint32_t ahead = 16u * (uint32_t)player.speed_milli / 1000u + 1u;
+  const bool still = player.position_ms + ahead >= player.segment_end_ms;
+  if (!still)
+    assert(mpx_player_step(&player, 16) == MPX_OK);
+  clock_us += 16000;
+  if (player.position_ms > 10000) { /* It has to gather some first. */
+    pace.still_ms += still ? 16u : 0u;
+    pace.waits += still && !pace.still;
+  }
+  pace.still = still;
+  if (media.video_fifo.used > pace.fullest)
+    pace.fullest = media.video_fifo.used;
+  MpxDcVideoFrame f;
+  assert(mpx_dc_media_pull(&media, player.position_ms, &f) == MPX_OK);
+}
+
+static MpxStatus paced(void *ctx, const char *method, const char *url,
+                       const char *headers, const uint8_t *body, size_t len,
+                       MpxHttpBodySink sink, void *sink_ctx,
+                       MpxHttpResponse *response) {
+  static uint8_t file[65536];
+  assert(fetch(ctx, method, url, headers, body, len, file, sizeof(file),
+               response) == MPX_OK);
+  const bool slow = ++pace.asked % 4u == 0u;
+  if (player.state == MPX_PLAYER_PLAYING)
+    for (uint32_t ms = 0; ms < (slow ? pace.slow_ms : 300u); ms += 16u)
+      pass_16ms();
+  if (slow && pace.breaks) {
+    pace.breaks = false;
+    assert(sink(sink_ctx, file, response->body_len / 376u * 188u) == MPX_OK);
+    return MPX_ERR_TIMEOUT;
+  }
+  return sink(sink_ctx, file, response->body_len);
+}
+
+static void play_paced(int32_t speed, uint32_t slow_ms, bool breaks,
+                       size_t queue) {
+  mpx_dc_media_reset(&media);
+  memset(&pace, 0, sizeof(pace));
+  pace.slow_ms = slow_ms;
+  pace.breaks = breaks;
+  player.net.http_stream = paced;
+  assert(hal.open_stream(&player, MPX_MEDIA_MOVIE, "https://test/long.m3u8",
+                         0) == MPX_OK);
+  assert(hal.play(&player) == MPX_OK);
+  mpx_player_set_speed(&player, speed);
+  if (queue > 0)
+    media.video_fifo.capacity = queue;
+  const uint32_t dry = media.stats.pcm_underruns;
+  const uint32_t errors = media.stats.video_errors + media.stats.audio_errors;
+  while (player.position_ms < 110000) {
+    pass_16ms();
+    const MpxStatus st = mpx_player_fetch_ahead(&player);
+    assert(st == MPX_OK || st == MPX_ERR_TIMEOUT);
+  }
+  printf("%.1fx, every fourth piece takes %.1f s%s: stood still %u times for "
+         "%u ms, %u without sound, %zu KB at most\n",
+         speed / 1000.0, slow_ms / 1000.0, breaks ? ", one breaks off" : "",
+         pace.waits, pace.still_ms, media.stats.pcm_underruns - dry,
+         pace.fullest / 1024u);
+  assert(media.video_fifo.dropped_units == 0 &&
+         media.audio_fifo.dropped_units == 0);
+  assert(media.stats.video_errors + media.stats.audio_errors == errors);
+  pace.asked = media.stats.pcm_underruns - dry;
+  mpx_player_set_speed(&player, 1000);
+  player.net.http_stream = NULL;
+}
+
+static void in_reserve(void) {
+  for (int32_t speed = 1000; speed <= 2000; speed += 500)
+    for (uint32_t slow_ms = 1000; slow_ms <= 2800; slow_ms += 900) {
+      play_paced(speed, slow_ms, false, 0);
+      assert(pace.still_ms == 0);
+    }
+  /* What came before a piece that breaks off is still played. */
+  play_paced(1000, 2000, true, 0);
+  assert(pace.still_ms == 0 && pace.asked == 0);
+  /* A queue that has no room for more in reserve than at normal speed. */
+  play_paced(2000, 300, false, 14 * 1024);
+  assert(pace.still_ms == 0);
+}
+
 /* Silent AAC frames are so small that one unit holds more of them than fit in
  * the PCM ring. What follows them is still heard. */
 static void silence_then_tone(void) {
@@ -354,6 +457,7 @@ int main(void) {
   assert(media.video_fifo.dropped_units > 0 && total == media.video_fifo.used &&
          total > used && total <= MPX_DC_VIDEO_FIFO_BYTES);
 
+  in_reserve();
   silence_then_tone();
   ahead_of_a_slow_server();
 

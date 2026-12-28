@@ -114,6 +114,11 @@ enum {
   /* A server that starts by converting 4K takes a while to its first segment.
    * Back calls it off sooner. */
   MPX_CONSOLE_OPEN_TIMEOUT_MS = 20000,
+  /* A connection that says nothing for so long while the next segment is fetched
+   * is taken for dead, as long as there is still something to play. */
+  MPX_CONSOLE_QUIET_MS = 3000,
+  /* One that keeps talking may take this long over it. */
+  MPX_CONSOLE_AHEAD_TIMEOUT_MS = 15000,
   /* A segment that is late: how often to ask, and when to stop asking. */
   MPX_CONSOLE_STALL_RETRY_MS = 1000,
   MPX_CONSOLE_STALL_MAX_MS = 30000,
@@ -879,9 +884,15 @@ static inline MpxStatus mpx_console_fetch_ahead(MpxConsoleAppState *s,
   }
   mpx_console_wait_media(s, key);
   s->wait_plays = true;
+  mpx_console_timeout(s, MPX_CONSOLE_AHEAD_TIMEOUT_MS);
+  mpx_sock_set_quiet(MPX_CONSOLE_QUIET_MS);
   MpxStatus st = mpx_player_fetch_ahead(s->player);
+  mpx_sock_set_quiet(0u);
+  mpx_console_timeout(s, 0u);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
-  if (st != MPX_OK) {
+  if (st == MPX_ERR_TIMEOUT) {
+    printf("MPX_MEDIA gave_up=%d\n", (int)st); /* And asks again at once. */
+  } else if (st != MPX_OK) {
     s->next_ahead_ms = s->now_ms + MPX_CONSOLE_STALL_RETRY_MS;
   }
   return st == MPX_ERR_UNAUTHORIZED ? st : MPX_OK;

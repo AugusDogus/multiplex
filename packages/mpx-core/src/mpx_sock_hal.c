@@ -295,6 +295,10 @@ void mpx_sock_set_idle(MpxStatus (*hook)(void *ctx), void *ctx) {
   idle_ctx = ctx;
 }
 
+static uint32_t quiet_ms;
+
+void mpx_sock_set_quiet(uint32_t ms) { quiet_ms = ms; }
+
 /* MPX_ERR_INCOMPLETE when nothing happened within ms. */
 static MpxStatus wait_once(Socket fd, bool writing, uint32_t ms) {
 #if defined(__PS3__) || defined(__DREAMCAST__)
@@ -698,10 +702,11 @@ typedef struct HttpAsk {
   void *sink_ctx;
 } HttpAsk;
 
-/* Sends a request and reads its answer. answered: some of it came. whole: all of
- * it and nothing more, and the server leaves the connection open. */
+/* Sends a request and reads its answer, giving up when nothing comes for `quiet`
+ * ms, unless that is 0. answered: some of it came. whole: all of it and nothing
+ * more, and the server leaves the connection open. */
 static MpxStatus exchange(MpxSockConnection *conn, const HttpAsk *ask,
-                          uint64_t deadline, MpxHttpResponse *resp,
+                          uint64_t deadline, uint32_t quiet, MpxHttpResponse *resp,
                           bool *answered, bool *whole) {
   size_t sent, total = 0;
   *answered = *whole = false;
@@ -715,7 +720,9 @@ static MpxStatus exchange(MpxSockConnection *conn, const HttpAsk *ask,
   while (st == MPX_OK && !mpx_http_parser_is_complete(&parser)) {
     uint8_t chunk[4096];
     size_t got, used = 0, written = 0;
-    st = receive(conn, chunk, sizeof(chunk), deadline, &got);
+    const uint64_t silent = mpx_sock_now_ms() + quiet;
+    st = receive(conn, chunk, sizeof(chunk),
+                 quiet && silent < deadline ? silent : deadline, &got);
     if (st != MPX_OK)
       break;
     if (!got) {
@@ -813,7 +820,7 @@ static MpxStatus http_transfer(void *v, const char *method, const char *url,
                        .cap = cap,
                        .sink = sink,
                        .sink_ctx = sink_ctx};
-  for (;;) {
+  for (uint32_t quiet = again ? quiet_ms : 0u;;) {
     MpxSockConnection conn;
     const bool reused = again && take_kept(ctx, &parts, &conn);
     drop_kept(ctx);
@@ -823,12 +830,17 @@ static MpxStatus http_transfer(void *v, const char *method, const char *url,
         return st;
     }
     bool answered, whole;
-    st = exchange(&conn, &ask, deadline, resp, &answered, &whole);
+    st = exchange(&conn, &ask, deadline, quiet, resp, &answered, &whole);
     if (st == MPX_OK && whole && again) {
       keep(ctx, &parts, &conn);
       return st;
     }
     hangup(&conn);
+    if (st == MPX_ERR_TIMEOUT && quiet && !answered &&
+        mpx_sock_now_ms() < deadline) {
+      quiet *= 2u;
+      continue;
+    }
     /* The server closed it just before. Nothing of this request was done. */
     if (reused && !answered && st != MPX_ERR_CANCELLED && st != MPX_ERR_TIMEOUT)
       continue;

@@ -660,6 +660,43 @@ static void double_speed(const char *what) {
         (unsigned)played);
 }
 
+static bool any_room(void *ctx, uint32_t ms) {
+  (void)ctx, (void)ms;
+  return true;
+}
+
+/* At twice the speed, with the reserve a console with a decoder keeps, one
+ * segment's connection dies without a word. The film plays on. */
+static void lose_a_connection(void) {
+  g_player.ahead_ms = 4000u;
+  g_player.has_room = any_room;
+  run_ms(5000);
+  server("{\"silent\":true}");
+  const uint64_t from = g_player.position_ms, began = mpx_console_now_us();
+  run_ms(9000);
+  const uint64_t took = (mpx_console_now_us() - began) / 1000u;
+  const uint64_t played = (g_player.position_ms - from) / 2u;
+  const uint64_t still = took > played ? took - played : 0u;
+  printf("%7u ms  still after a connection died\n", (unsigned)still);
+  CHECK(still < 500u, "stood still for %u of %u ms", (unsigned)still,
+        (unsigned)took);
+  g_player.ahead_ms = 0u;
+  g_player.has_room = NULL;
+}
+
+static void journey_speed(void) {
+  puts("A film at twice the speed");
+  sign_in();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(on_detail, "a title opens");
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 0u;
+  eventually(played_on, "a picture");
+  double_speed("a film");
+  lose_a_connection();
+}
+
 static void journey_play(void) {
   puts("Playing, slow server");
   /* As on a console whose decoder takes a small picture only. */
@@ -718,9 +755,6 @@ static void journey_play(void) {
     eventually(played_on, "it plays on");
   }
   no_freeze("while playing");
-  server("{\"delayMs\":0}");
-  double_speed("a film");
-  press(MPX_BTN_BACK);
   const uint64_t left = g_player.position_ms;
   if (app()->hud != MPX_HUD_HIDDEN)
     press(MPX_BTN_BACK);
@@ -1708,6 +1742,7 @@ int main(int argc, char **argv) {
                   {"filters", journey_filters},
                   {"playlists", journey_playlists},
                   {"play", journey_play},
+                  {"speed", journey_speed},
                   {"episodes", journey_episodes},
                   {"trouble", journey_trouble},
                   {"music", journey_music},

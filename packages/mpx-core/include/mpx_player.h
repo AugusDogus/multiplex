@@ -46,6 +46,11 @@ typedef struct MpxMediaPlayer {
   MpxTsDemuxer ts;
   /* Flush decoder queues before new PES data arrives on an HLS seek. */
   void (*on_seek)(void *ctx, uint64_t target_ms);
+  /* A piece broke off while it came: forget that part of it, and nothing else.
+   * Without this hook on_seek is called. */
+  void (*on_cut)(void *ctx);
+  /* Whether the queue still has room for so much more of the title. */
+  bool (*has_room)(void *ctx, uint32_t ms);
   void *on_seek_ctx;
   MpxPcmReader read_pcm;
   MpxPlayerState state;
@@ -75,7 +80,8 @@ typedef struct MpxMediaPlayer {
   uint32_t fraction;
   MpxStretch stretch;
   /* Set by a decoder that queues compressed data: how long before the end of
-   * what is there mpx_player_fetch_ahead gets more. 0 for the others. */
+   * what is there mpx_player_fetch_ahead gets more. 0 for the others. Faster than
+   * normal it is as long in real time, as far as has_room allows. */
   uint32_t ahead_ms;
   /* Set by a console whose sound follows a rate that is nudged a little, as with
    * mpx_pcm_ring_play. Live TV may then go slower to keep some in reserve. */

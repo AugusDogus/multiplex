@@ -373,7 +373,9 @@ static MpxStatus fetch_media(MpxMediaPlayer *p, const char *url, BodyKind kind,
     bool delivered = p->ts.video_bytes != before.video_bytes ||
                      p->ts.audio_bytes != before.audio_bytes;
     p->ts = before;
-    if (delivered && p->on_seek)
+    if (delivered && p->on_cut)
+      p->on_cut(p->on_seek_ctx);
+    else if (delivered && p->on_seek)
       p->on_seek(p->on_seek_ctx, p->segment_end_ms);
   }
   return st;
@@ -415,6 +417,18 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
   }
 }
 
+/* Whether what is left should be more by now. */
+static bool wants_more(const MpxMediaPlayer *p, uint64_t left) {
+  if (left < p->ahead_ms)
+    return true;
+  if (left >= (uint64_t)p->ahead_ms * (uint64_t)p->speed_milli / 1000u ||
+      !p->has_room)
+    return false;
+  const MpxHlsSegment *next = mpx_hls_ring_peek(&p->hls, 0);
+  return p->has_room(p->on_seek_ctx,
+                     next ? next->duration_ms : p->hls.target_duration_ms);
+}
+
 MpxStatus mpx_player_fetch_ahead(MpxMediaPlayer *p) {
   if (!p)
     return MPX_ERR_INVALID_ARG;
@@ -424,7 +438,7 @@ MpxStatus mpx_player_fetch_ahead(MpxMediaPlayer *p) {
   /* The end of the title is for mpx_player_step to notice, when it is due. */
   const bool last = !p->hls.count && p->hls.endlist && !p->full_window;
   if (p->state != MPX_PLAYER_PLAYING || !p->playlist_url[0] || p->restarting ||
-      last || left >= p->ahead_ms)
+      last || !wants_more(p, left))
     return MPX_OK;
   MpxStatus st = next_segment(p, p->segment_end_ms);
   if (p->state == MPX_PLAYER_ENDED) /* A newer playlist had nothing more. */
