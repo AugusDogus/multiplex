@@ -33,26 +33,35 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Stores the client identifier and plex.tv token in app-private preferences. Tokens are scoped
- * to the environment they were issued by, so switching to the emulator never sends a live Plex
- * token (and vice versa).
- * TODO(security): move the token to an Android Keystore-wrapped store before release.
+ * Stores the client identifier and plex.tv token in app-private preferences, the token sealed by
+ * [TokenSeal]. Tokens are scoped to the environment they were issued by, so switching to the
+ * emulator never sends a live Plex token (and vice versa).
  */
 class CredentialStore(context: Context, endpoints: Endpoints) {
     private val prefs = context.getSharedPreferences("multiplex", Context.MODE_PRIVATE)
     private val tokenKey = tokenKey(endpoints)
+    private val sealedKey = "sealed:$tokenKey"
     private val serverKey = "$KEY_SERVER:$tokenKey"
+
+    /** Null when signed out, and when the saved sign-in can no longer be read. */
+    var token: String?
+        private set
+
+    /** Whether a sign-in is saved that this device can no longer read. */
+    val isUnreadable: Boolean get() = token == null && prefs.contains(sealedKey)
 
     init {
         // Pre-scoping builds stored one token whose environment is unknown; never reuse it.
         if (prefs.contains(LEGACY_TOKEN)) prefs.edit().remove(LEGACY_TOKEN).apply()
+        // Older builds kept the token as it is. It stays only on a device that cannot seal it.
+        val plain = prefs.getString(tokenKey, null)
+        token = plain ?: prefs.getString(sealedKey, null)?.let { TokenSeal.open(sealedKey, it) }
+        val sealed = plain?.let { TokenSeal.seal(sealedKey, it) }
+        if (sealed != null) prefs.edit().putString(sealedKey, sealed).remove(tokenKey).apply()
     }
 
     val clientIdentifier: String =
         prefs.getString(KEY_CLIENT, null) ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_CLIENT, it).apply() }
-
-    val token: String?
-        get() = prefs.getString(tokenKey, null)
 
     val profileUuid: String?
         get() = prefs.getString("profile:$tokenKey", null)
@@ -74,11 +83,18 @@ class CredentialStore(context: Context, endpoints: Endpoints) {
     val serverName: String? get() = prefs.getString("serverName:$tokenKey", null)
     val userName: String? get() = prefs.getString("userName:$tokenKey", null)
 
-    /** Replace the identity atomically. An unverified token must never inherit the last profile. */
+    /**
+     * Replace the identity atomically. An unverified token must never inherit the last profile. On a
+     * device that cannot seal a token it is not saved, and lasts until the app closes.
+     */
     fun saveIdentity(token: String?, profileUuid: String? = null) {
         val another = token != this.token
-        prefs.edit().putString(tokenKey, token).putString("profile:$tokenKey", profileUuid)
-            .apply { if (another) remove("serverName:$tokenKey").remove("userName:$tokenKey") }.apply()
+        this.token = token
+        prefs.edit().putString("profile:$tokenKey", profileUuid).apply {
+            if (!another && token != null) return@apply
+            putString(sealedKey, token?.let { TokenSeal.seal(sealedKey, it) }).remove(tokenKey)
+            remove("serverName:$tokenKey").remove("userName:$tokenKey")
+        }.apply()
     }
 
     /** What opened, which the next start opens again. */

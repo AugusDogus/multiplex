@@ -489,7 +489,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A sign-in the app was stopped in the middle of replaces whatever was saved before it.
         if (browserSignIn?.resume() != true) {
             val token = graph.credentials.token
-            if (token == null) askForSignIn() else connect(token)
+            if (token == null) {
+                askForSignIn()
+                if (graph.credentials.isUnreadable) _notice.value = "This device can no longer read its saved sign-in. Nothing on your server changed. Sign in again to continue."
+            } else {
+                connect(token)
+            }
         }
         // Each newly failed download is announced once; the details sheet keeps showing the reason.
         viewModelScope.launch {
