@@ -2,6 +2,7 @@ import { Effect, Schema as S } from "effect";
 import type { ClientIdentity, EmulatorEndpoints, PlexContext } from "./config";
 import { PinExpired } from "./errors";
 import { requestJson } from "./http";
+import { SidebarPins } from "./pinnedSources";
 
 export const Pin = S.Struct({
   id: S.Int,
@@ -37,7 +38,12 @@ const isExpired = (pin: Pin, nowMs: number) =>
 export const Auth = {
   /** `POST /api/v2/pins`. Strong PINs authorize via 1-click Plex OAuth; non-strong yield a 4-char code. */
   createPin: (ctx: PlexContext, options?: { readonly strong?: boolean }) => {
-    const url = new URL("/api/v2/pins", ctx.endpoints.plexTv);
+    // Plex's sign-in page looks a strong PIN up at clients.plex.tv. plex.tv has no IPv6 address, so
+    // a PIN made there can seem to come from another device, and the page then warns of an attack.
+    const url = new URL(
+      "/api/v2/pins",
+      options?.strong ? SidebarPins.origin(ctx.endpoints) : ctx.endpoints.plexTv,
+    );
     url.searchParams.set("strong", options?.strong ? "true" : "false");
     return requestJson("Create Plex PIN", url, Pin, { identity: ctx.identity, method: "POST" });
   },

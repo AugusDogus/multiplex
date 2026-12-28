@@ -190,6 +190,22 @@ describe("Watch Together wire format", () => {
 });
 
 describe("Plex Web OAuth URL", () => {
+  test.each([
+    [true, "https://clients.plex.tv/api/v2/pins?strong=true"],
+    [false, "https://plex.tv/api/v2/pins?strong=false"],
+  ])("makes a PIN (strong: %p) where it is looked up later", async (strong, expected) => {
+    const fetched = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ id: 1, code: "code", authToken: null }, { status: 201 }),
+    );
+    try {
+      const pin = await Effect.runPromise(Auth.createPin(ctx, { strong }));
+      expect(pin.code).toBe("code");
+      expect(String(fetched.mock.calls[0]?.[0])).toBe(expected);
+    } finally {
+      fetched.mockRestore();
+    }
+  });
+
   test("builds the official app.plex.tv/auth#? URL with clientID, strong code, and optional forwardUrl", () => {
     const url = Auth.oauthUrl(ctx, { code: "strong-secret-code" }, "https://multiplex.gg/");
     expect(url.startsWith("https://app.plex.tv/auth#?")).toBe(true);
