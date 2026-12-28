@@ -256,7 +256,7 @@ public final class PlayerTrackSession: Sendable {
                 reason: "audio track \"\(streamLabel)\" is not available natively"
             ),
             key: "audio-unavailable-\(item.ratingKey)-\(audioID)-\(coordinator.generation)",
-            userMessage: "Selected audio track \"\(streamLabel)\" is not available natively on this device and cannot be remuxed right now. Playback continues with the available audio track."
+            userMessage: "This device cannot play the audio track \"\(streamLabel)\", and your server cannot convert it right now. Another audio track plays instead."
         ))
     }
 
@@ -349,7 +349,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-quality-\(ratingKey)-\(self.coordinator.generation)",
-                        userMessage: "Could not sync track selection with \(serverName). Quality stayed at \(self.quality.shortLabel); try again."
+                        userMessage: "\(serverName) does not know which tracks are playing, so the quality stayed at \(self.quality.shortLabel). Try again."
                     ))
                 case .superseded:
                     self.notifyVisibleStateChanged()
@@ -396,7 +396,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-retry-\(ratingKey)-\(self.coordinator.generation)",
-                        userMessage: "Could not sync track selection with \(serverLabel). Existing playback was kept; try again."
+                        userMessage: "\(serverLabel) does not know which tracks are playing. What was playing goes on. Try again."
                     ))
                 case .superseded:
                     break
@@ -443,7 +443,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-burn-\(ratingKey)-\(self.coordinator.generation)",
-                        userMessage: "Could not sync track selection with \(serverName) before enabling burned subtitles. Existing playback was kept; retry track selection or playback."
+                        userMessage: "The subtitles were not turned on, because \(serverName) does not know which tracks are playing. What was playing goes on. Pick them again."
                     ))
                 case .superseded:
                     break
@@ -501,7 +501,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-audio-remux-\(ratingKey)-\(barrierGeneration)",
-                        userMessage: "Selected audio track \"\(streamLabel)\" is not available natively and could not be synced with \(serverName) for remux. Existing playback was kept; retry track selection or playback."
+                        userMessage: "This device cannot play the audio track \"\(streamLabel)\", and \(serverName) could not be asked to convert it. What was playing goes on. Pick the track again."
                     ))
                     guard self.coordinator.generation == barrierGeneration else { return }
                     onReconciliationFailed(barrierGeneration)
@@ -521,7 +521,6 @@ public final class PlayerTrackSession: Sendable {
         in item: MediaItem,
         nativeAudioTracks: [MediaTrackDescriptor],
         nativeSubtitleTracks: [MediaTrackDescriptor],
-        serverName: String?,
         partID: Int?,
         decoder: DecoderProfile = .avFoundation,
         isTranscoding: @escaping @MainActor () -> Bool = { false },
@@ -564,7 +563,7 @@ public final class PlayerTrackSession: Sendable {
         proposed.selectedAudioID = streamID
         proposed.forceHLSAudioRemux = requiresAudioRemux
 
-        guard let serverName, let partID, let persist else {
+        guard let partID, let persist else {
             if let matchedAVTrack, codecSupported {
                 proposed.forceHLSAudioRemux = false
                 coordinator.commitLocal(proposed)
@@ -605,7 +604,7 @@ public final class PlayerTrackSession: Sendable {
             selection: proposed.streamSelection,
             proposedState: proposed,
             noticeKeyPrefix: "streams-audio",
-            failureMessage: "Could not switch audio track on \(serverName). Current audio keeps playing; try again.",
+            failureMessage: "The audio track was not switched. The current track keeps playing. Try again.",
             isTranscoding: isTranscoding,
             isContextValid: isContextValid,
             persist: persist,
@@ -622,7 +621,6 @@ public final class PlayerTrackSession: Sendable {
         _ streamID: Int?,
         in item: MediaItem,
         nativeSubtitleTracks: [MediaTrackDescriptor],
-        serverName: String?,
         partID: Int?,
         isTranscoding: @escaping @MainActor () -> Bool = { false },
         isContextValid: @escaping @MainActor () -> Bool = { true },
@@ -639,7 +637,7 @@ public final class PlayerTrackSession: Sendable {
             proposed.isBurningSubtitles = false
             proposed.subtitleDeliveryMode = nil
 
-            guard let serverName, let partID, let persist else {
+            guard let partID, let persist else {
                 coordinator.commitLocal(proposed)
                 notifyVisibleStateChanged(applying: proposed)
                 onLocalSubtitleSelect?(nil)
@@ -651,7 +649,7 @@ public final class PlayerTrackSession: Sendable {
                 selection: proposed.streamSelection,
                 proposedState: proposed,
                 noticeKeyPrefix: "streams-sub",
-                failureMessage: "Could not turn off subtitles on \(serverName). Current subtitles keep playing; try again.",
+                failureMessage: "The subtitles were not turned off. Try again.",
                 isTranscoding: isTranscoding,
                 isContextValid: isContextValid,
                 persist: persist,
@@ -662,7 +660,7 @@ public final class PlayerTrackSession: Sendable {
         }
 
         if stream.isSidecarTextSubtitle, stream.key != nil {
-            guard let serverName, let partID, let persist else { return nil }
+            guard let partID, let persist else { return nil }
             proposed.selectedSubtitleID = streamID
             proposed.isBurningSubtitles = false
             proposed.subtitleDeliveryMode = nil
@@ -672,7 +670,7 @@ public final class PlayerTrackSession: Sendable {
                 selection: proposed.streamSelection,
                 proposedState: proposed,
                 noticeKeyPrefix: "streams-sub",
-                failureMessage: "Could not switch subtitles on \(serverName). Current subtitles keep playing; try again.",
+                failureMessage: "The subtitles were not switched. The current ones stay. Try again.",
                 isTranscoding: isTranscoding,
                 isContextValid: isContextValid,
                 persist: persist,
@@ -683,7 +681,7 @@ public final class PlayerTrackSession: Sendable {
         }
 
         if stream.isImageSubtitle {
-            guard let serverName, let partID, let persist else { return nil }
+            guard let partID, let persist else { return nil }
             proposed.selectedSubtitleID = streamID
             proposed.isBurningSubtitles = true
             proposed.subtitleDeliveryMode = .burn
@@ -693,7 +691,7 @@ public final class PlayerTrackSession: Sendable {
                 selection: proposed.streamSelection,
                 proposedState: proposed,
                 noticeKeyPrefix: "streams-sub",
-                failureMessage: "Could not switch subtitles on \(serverName). Current subtitles keep playing; try again.",
+                failureMessage: "The subtitles were not switched. The current ones stay. Try again.",
                 isTranscoding: isTranscoding,
                 isContextValid: isContextValid,
                 persist: persist,
@@ -715,7 +713,7 @@ public final class PlayerTrackSession: Sendable {
             isDirectPlayOriginal: isDirectPlayOriginal,
             isBurningSubtitles: isBurningSubtitles
         )
-        guard let serverName, let partID, let persist else {
+        guard let partID, let persist else {
             if let matchedAV {
                 proposed.selectedSubtitleID = streamID
                 proposed.isBurningSubtitles = false
@@ -742,7 +740,7 @@ public final class PlayerTrackSession: Sendable {
             selection: proposed.streamSelection,
             proposedState: proposed,
             noticeKeyPrefix: "streams-sub",
-            failureMessage: "Could not switch subtitles on \(serverName). Current subtitles keep playing; try again.",
+            failureMessage: "The subtitles were not switched. The current ones stay. Try again.",
             isTranscoding: isTranscoding,
             isContextValid: isContextValid,
             persist: persist,
@@ -792,7 +790,7 @@ public final class PlayerTrackSession: Sendable {
                         self.emitNotice(PlayerTrackNotice(
                             error: primaryError,
                             key: "\(noticeKeyPrefix)-\(partID)-\(self.coordinator.generation)",
-                            userMessage: "\(failureMessage) Server track selection also needs to resync; retry your track selection or reload playback.",
+                            userMessage: "\(failureMessage) Your server may still have the other track. Pick your track again.",
                             restoreError: restoreError,
                             partID: partID
                         ))

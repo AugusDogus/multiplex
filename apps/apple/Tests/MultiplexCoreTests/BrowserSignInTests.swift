@@ -212,7 +212,7 @@ struct BrowserSignInTests {
         if !plexSaysSo { desk.now += 30 * 60 }
         try await until("ended") { desk.events.last == .failed(.signInExpired) }
         #expect(desk.saved == nil)
-        #expect(PlexError.signInExpired.userFacingMessage == "Plex sign-in expired before it was completed. Nothing was saved; try signing in again.")
+        #expect(PlexError.signInExpired.userFacingMessage == "The Plex sign-in ran out before it was finished. Nothing was saved. Try signing in again.")
     }
 
     @Test func savedPINSurvivesARestart() throws {

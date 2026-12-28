@@ -9,7 +9,7 @@ import Observation
 final class LibrarySlots {
     /// `nil` until the first page answers.
     private(set) var total: Int?
-    private(set) var failure: String?
+    private(set) var failure: Problem?
     private var pages: [Int: [MediaItem]] = [:]
     @ObservationIgnored private var inFlight: Set<Int> = []
     @ObservationIgnored private var generation = 0
@@ -53,7 +53,7 @@ final class LibrarySlots {
         case .failure(.cancelled):
             break
         case let .failure(error):
-            failure = error.userFacingMessage
+            failure = Problem(error)
         }
     }
 }

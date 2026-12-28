@@ -61,8 +61,8 @@ public final class AppModel {
     public private(set) var playlists: [PlexPlaylist] = []
     public private(set) var pendingDeepLink: MultiplexDeepLink?
     public var requestedTab: AppTab?
-    /// Non-fatal problem worth showing once (the app keeps working). Always sanitized.
-    public private(set) var notice: String?
+    /// Non-fatal problem worth showing once (the app keeps working).
+    public private(set) var notice: Problem?
     /// Something the viewer asked for that is done, shown for a moment.
     var confirmation: String?
 
@@ -200,8 +200,8 @@ public final class AppModel {
             return (UInt64(max(0, time) * 1000), UInt64(duration * 1000))
         }
         player.onRetune = { [weak self] in self?.retune() ?? false }
-        player.onNotice = { [weak self] message in
-            self?.presentNotice(message)
+        player.onNotice = { [weak self] problem in
+            self?.presentNotice(problem)
         }
         room.onRoomServer = { [weak self] server in
             await self?.switchServer(server)
@@ -345,6 +345,8 @@ public final class AppModel {
 
     /// Opens Plex's own sign-in page on iPhone and iPad; elsewhere shows the code to enter at plex.tv/link.
     public func beginSignIn() {
+        // What it says about the last sign-in is no longer true of this one.
+        notice = nil
         #if os(iOS)
         if let browserSignIn { return browserSignIn.start() }
         #endif
@@ -459,7 +461,7 @@ public final class AppModel {
         case .success:
             return true
         case let .failure(error):
-            presentNotice(error.userFacingMessage)
+            presentNotice(Problem(error, after: "The profile was not switched."))
             return false
         }
     }
@@ -491,7 +493,7 @@ public final class AppModel {
     private func adopt(token: String, profileUUID: String?, userName: String?) {
         let saved = store.save(token)
         if saved != errSecSuccess {
-            presentNotice("Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch.")
+            presentNotice(Problem("You are signed in, but this device could not save it. You will need to sign in again next time.", details: "Keychain status \(saved)"))
         }
         UserDefaults.standard.set(profileUUID, forKey: activeProfileDefaultsKey)
         UserDefaults.standard.set(userName, forKey: userNameDefaultsKey)
@@ -974,7 +976,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice("\"\(item.title)\" is still in Continue Watching. \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: "\"\(item.title)\" is still in Continue Watching."))
             return false
         }
     }
@@ -1045,7 +1047,7 @@ public final class AppModel {
             let outcome = pin
                 ? "Could not pin \"\(section.title)\" in Plex, so it is still unpinned."
                 : "Could not unpin \"\(section.title)\" in Plex, so it is still pinned."
-            presentNotice("\(outcome) \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: outcome))
         }
     }
 
@@ -1164,7 +1166,7 @@ public final class AppModel {
             let outcome = add
                 ? "Could not add \"\(entry.title)\" to your Watchlist."
                 : "Could not remove \"\(entry.title)\" from your Watchlist, so it is still there."
-            presentNotice("\(outcome) \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: outcome))
         }
     }
 
@@ -1204,7 +1206,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice("No playlist was created. \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: "No playlist was created."))
             return false
         }
     }
@@ -1219,7 +1221,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice("\"\(item.title)\" was not added to \"\(playlist.title)\". \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: "\"\(item.title)\" was not added to \"\(playlist.title)\"."))
             return false
         }
     }
@@ -1234,7 +1236,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice("\"\(playlist.title)\" was not deleted. \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: "\"\(playlist.title)\" was not deleted."))
             return false
         }
     }
@@ -1311,7 +1313,7 @@ public final class AppModel {
 
     /// Tunes a Live TV channel on the server's DVR and plays the tuned session.
     public func tune(_ channel: LiveChannel) async {
-        if let failure = await openChannel(channel) { presentNotice(failure.userFacingMessage) }
+        if let failure = await openChannel(channel) { presentNotice(Problem(failure)) }
     }
 
     /// Returns why nothing plays, if nothing does.
@@ -1384,7 +1386,7 @@ public final class AppModel {
             guard serverScope == scope else { return false }
             updateCached(item.ratingKey) { _ in item }
             let state = watched ? "watched" : "unwatched"
-            presentNotice("\"\(item.title)\" was not marked \(state). \(error.userFacingMessage)")
+            presentNotice(Problem(error, after: "\"\(item.title)\" was not marked \(state)."))
             return false
         }
         guard serverScope == scope else { return true }
@@ -1435,16 +1437,17 @@ public final class AppModel {
         return try? LibraryClient.imageURL(server, path: path, width: w, height: h)
     }
 
+    public func presentNotice(_ problem: Problem) {
+        notice = problem
+    }
+
     public func presentNotice(_ message: String) {
-        let sanitized = PlexError.sanitizeUserMessage(message)
-        if !sanitized.isEmpty {
-            notice = sanitized
-        }
+        presentNotice(Problem(message))
     }
 
     /// Shows a failed load, but not one that only stopped because the viewer left its page.
     private func present(_ error: PlexError, after context: String? = nil) {
-        if let message = error.notice(after: context) { presentNotice(message) }
+        if let problem = error.notice(after: context) { presentNotice(problem) }
     }
 
     public func dismissNotice() {

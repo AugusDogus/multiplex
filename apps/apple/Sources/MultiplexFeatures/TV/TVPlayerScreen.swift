@@ -66,9 +66,9 @@ public struct PlayerScreen: View {
     private var durationMs: UInt64? { app.player.durationMs }
     private var hasPrompt: Bool { app.player.activeMarker != nil || showsUpNext }
     private var showsUpNext: Bool { app.player.shouldShowUpNext && app.player.upNextItem != nil }
-    private var failure: String? {
-        if case let .failed(message) = state.status { return PlexError.sanitizeUserMessage(message) }
-        return app.player.error?.userFacingMessage
+    private var failure: Problem? {
+        if case let .failed(problem) = state.status { return problem }
+        return app.player.error.map { Problem($0) }
     }
 
     public var body: some View {
@@ -80,7 +80,7 @@ public struct PlayerScreen: View {
                 SubtitleOverlay(text: text, clearance: chrome == .hidden ? 0 : TVFrame.inset * 2)
             }
             if let failure {
-                PlaybackErrorCard(message: failure)
+                PlaybackErrorCard(problem: failure)
             } else {
                 if state.status == .loading, scrubMs == nil {
                     ProgressView().accessibilityLabel("Buffering")

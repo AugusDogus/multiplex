@@ -124,7 +124,7 @@ public final class DownloadsManager {
             ratingKey: item.ratingKey
         )
         guard let found = item.firstPart else {
-            upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "No downloadable media file was found.")))
+            upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "\"\(item.title)\" has no file to download. Pick a movie, an episode or a song.")))
             return
         }
         let taskID = key.storageID
@@ -182,11 +182,10 @@ public final class DownloadsManager {
                 Self.removeFileIfPresent(tempDestination)
                 // A cancelled request fails with its own error; the entry is already gone.
                 guard !Task.isCancelled, let self else { return }
-                let reason = (error as? PlexError)?.userFacingMessage ?? error.localizedDescription
-                Self.log.error("Download failed for \(taskID, privacy: .public): \(reason, privacy: .public)")
+                let known = error as? PlexError
+                Self.log.error("Download failed for \(taskID, privacy: .public): \(known?.description ?? error.localizedDescription, privacy: .public)")
                 self.activeTasks[taskID] = nil
-                let message = PlexError.sanitizeUserMessage(reason)
-                self.upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "Download failed: \(message)")))
+                self.upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "\"\(item.title)\" was not downloaded. \(known?.userFacingMessage ?? "The connection was lost, or this device has no space left. Check both, then try again.")")))
                 self.saveManifest()
             }
         }

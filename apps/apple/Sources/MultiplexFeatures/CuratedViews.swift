@@ -20,8 +20,8 @@ struct CuratedListView: View {
             switch items {
             case .loading:
                 SkeletonGrid()
-            case let .failed(message):
-                LoadFailure(message: message) { Task { await load() } }
+            case let .failed(problem):
+                LoadFailure(problem: problem) { Task { await load() } }
             case let .loaded(items):
                 content(items)
             }

@@ -1714,7 +1714,6 @@ private actor PersistGate {
             10,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 6001,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) },
@@ -1763,7 +1762,7 @@ private actor PersistGate {
         #expect(picker.reloads.isEmpty)
         #expect(picker.notices.count == 1)
         #expect(session.lastNotice == picker.notices.first)
-        #expect(session.lastNotice?.userMessage.contains("Quality stayed at Original") == true)
+        #expect(session.lastNotice?.userMessage.contains("the quality stayed at Original") == true)
         #expect(session.serverPersistence == .unknown)
         #expect(session.persistedSelection == nil)
 
@@ -1847,7 +1846,6 @@ private actor PersistGate {
             10,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 6002,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_000, autoplay: true) }
@@ -1934,7 +1932,6 @@ private actor PersistGate {
             10,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 6003,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) }
@@ -1958,7 +1955,7 @@ private actor PersistGate {
         #expect(await subTask1.value == .superseded)
         #expect(await retryBarrier.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
         #expect(latestVisible == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
-        #expect(session.lastNotice?.userMessage.contains("Existing playback was kept") == true)
+        #expect(session.lastNotice?.userMessage.contains("What was playing goes on") == true)
         #expect(reloadCount == 0)
 
         // 2. triggerOneShotBurnFallback supersedes optimistic subtitle 10 and fails reconciliation -> rolls visible picker back to 20.
@@ -1966,7 +1963,6 @@ private actor PersistGate {
             10,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 6003,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 7_000, autoplay: true) }
@@ -1990,7 +1986,7 @@ private actor PersistGate {
         #expect(await subTask2.value == .superseded)
         #expect(await burnBarrierFailed.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
         #expect(latestVisible == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
-        #expect(session.lastNotice?.userMessage.contains("before enabling burned subtitles") == true)
+        #expect(session.lastNotice?.userMessage.contains("The subtitles were not turned on") == true)
         #expect(reloadCount == 0)
 
         // 3. Re-running burn fallback reconciles (1, 20) and succeeds with burned subtitle 20 visible.
@@ -2069,7 +2065,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: nativeAudio,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 7001,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
@@ -2198,7 +2193,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: nativeAudio,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 7002,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
@@ -2290,13 +2284,12 @@ private actor PersistGate {
         var localSelectedTrackID: String?
         var reloadCount = 0
 
-        // 1. Offline local audio change (serverName: nil, persist: nil) commits locally via commitLocal.
+        // 1. Offline local audio change (persist: nil) commits locally via commitLocal.
         let offlineTask = session.selectAudioStream(
             12,
             in: item,
             nativeAudioTracks: nativeAudio,
             nativeSubtitleTracks: [],
-            serverName: nil,
             partID: 7003,
             persist: nil,
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) },
@@ -2394,7 +2387,6 @@ private actor PersistGate {
             10,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 7004,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) },
@@ -2580,7 +2572,6 @@ private actor PersistGate {
             bitmapSubtitleID,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 8002,
             persist: { selection throws(PlexError) in try await resetGate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 15_000, autoplay: true) },
@@ -2634,7 +2625,6 @@ private actor PersistGate {
             bitmapSubtitleID,
             in: item,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 8002,
             persist: { selection throws(PlexError) in try await syncGate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 18_000, autoplay: true) },
@@ -2712,7 +2702,6 @@ private actor PersistGate {
                 in: item,
                 nativeAudioTracks: nativeAudioTracks,
                 nativeSubtitleTracks: [],
-                serverName: "Home PMS",
                 partID: 8003,
                 persist: { selection throws(PlexError) in try await gate.call(selection) },
                 readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 20_000, autoplay: true) }
@@ -2803,7 +2792,6 @@ private actor PersistGate {
                 MediaTrackDescriptor(id: "hls-audio-0", index: 0, displayName: "French", languageCode: "fr"),
             ],
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 9101,
             decoder: .avFoundation,
             isTranscoding: { true },
@@ -3069,7 +3057,7 @@ private actor PersistGate {
         #expect(offlineSession.attemptedAudioFallbackIDs.isEmpty)
 
         offlineSession.reportUnavailableNativeAudio(for: item, audioID: unavailableID, streamLabel: unavailableLabel)
-        #expect(capturedNotice?.userMessage.contains("not available natively") == true)
+        #expect(capturedNotice?.userMessage.contains("This device cannot play the audio track") == true)
 
         let localAction2 = offlineSession.evaluateAudioTracks(
             plexAudioStreams: item.audioStreams,
@@ -3126,7 +3114,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: onlyEnglishAV,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 9104,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) },
@@ -3177,8 +3164,8 @@ private actor PersistGate {
         #expect(session.committedState == baseline)
         #expect(latestVisible == PlayerVisibleTrackState(trackState: baseline, quality: .original, pendingQuality: nil))
         #expect(notices.last?.error == reconcileError)
-        #expect(notices.last?.userMessage.contains("not available natively") == true)
-        #expect(notices.last?.userMessage.contains("Existing playback was kept") == true)
+        #expect(notices.last?.userMessage.contains("This device cannot play the audio track") == true)
+        #expect(notices.last?.userMessage.contains("What was playing goes on") == true)
 
         // 4. Subsequent onTracksLoaded evaluation for audio 7 must NOT loop.
         let afterFailureAction = session.evaluateAudioTracks(
@@ -3473,7 +3460,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: onlyEnglishAV,
             nativeSubtitleTracks: nativeSubtitles,
-            serverName: "Home PMS",
             partID: 9108,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
@@ -3546,7 +3532,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: onlyEnglishAV,
             nativeSubtitleTracks: nativeSubtitles,
-            serverName: "Home PMS",
             partID: 9108,
             persist: { selection throws(PlexError) in try await gate2.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
@@ -3578,7 +3563,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: onlyEnglishAV,
             nativeSubtitleTracks: nativeSubtitles,
-            serverName: "Home PMS",
             partID: 9108,
             persist: { selection throws(PlexError) in try await gate2.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) }
@@ -3807,7 +3791,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: fallback,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 9111,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 14_000, autoplay: true) },
@@ -3975,7 +3958,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: fallback,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 9113,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) },
@@ -3996,7 +3978,6 @@ private actor PersistGate {
             in: item,
             nativeAudioTracks: fallback,
             nativeSubtitleTracks: [],
-            serverName: "Home PMS",
             partID: 9113,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) },

@@ -38,7 +38,7 @@ struct TVLibraryView: View {
             TVShelfPage(resting: model.hubs.value?.first?.items.first.map { app.spotlight(for: $0) }, isLoading: model.hubs.isLoading) {
                 switch model.hubs {
                 case .loading: TVSkeletonShelf()
-                case let .failed(message): LoadFailure(message: message) { Task { await model.load(.recommended) } }.padding(.leading, TVFrame.inset)
+                case let .failed(problem): LoadFailure(problem: problem) { Task { await model.load(.recommended) } }.padding(.leading, TVFrame.inset)
                 case let .loaded(hubs): ForEach(hubs) { TVHubShelf(hub: $0) }
                 }
             }
@@ -105,7 +105,7 @@ private struct TVLibraryTabs: View {
 /// Why a grid has nothing in it.
 enum TVGridNotice {
     case message(String)
-    case failure(String, retry: () -> Void)
+    case failure(Problem, retry: () -> Void)
 }
 
 /// A row of controls and a grid filling the rest of the screen, with room for something on its right.
@@ -157,8 +157,8 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
                         .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
                         .focusable()
                         .focusEffectDisabled()
-                case let .failure(text, retry):
-                    LoadFailure(message: text, retry: retry).frame(maxWidth: TVFrame.copyWidth)
+                case let .failure(problem, retry):
+                    LoadFailure(problem: problem, retry: retry).frame(maxWidth: TVFrame.copyWidth)
                 }
             }
             .padding(.leading, TVFrame.inset)
@@ -505,7 +505,7 @@ struct TVItemGrid<Controls: View>: View {
     let title: String
     let items: [MediaItem]
     let isLoading: Bool
-    let failure: String?
+    let failure: Problem?
     let loadMore: () async -> Void
     @ViewBuilder let controls: () -> Controls
     @FocusState private var focused: String?
@@ -549,7 +549,7 @@ struct TVItemGrid<Controls: View>: View {
 }
 
 extension TVItemGrid where Controls == EmptyView {
-    init(title: String, items: [MediaItem], isLoading: Bool, failure: String?, loadMore: @escaping () async -> Void) {
+    init(title: String, items: [MediaItem], isLoading: Bool, failure: Problem?, loadMore: @escaping () async -> Void) {
         self.init(title: title, items: items, isLoading: isLoading, failure: failure, loadMore: loadMore) { EmptyView() }
     }
 }
@@ -565,7 +565,7 @@ struct TVLibrariesView: View {
                 Section {
                     switch libraries.load {
                     case .loading: TVSkeletonCells(columns: 4)
-                    case .failed: LoadFailure(message: "This server did not answer.") { app.reloadLibraries(on: libraries.server) }
+                    case .failed: LoadFailure(problem: "This server did not answer.") { app.reloadLibraries(on: libraries.server) }
                     case .loaded: tiles(libraries)
                     }
                 } header: {

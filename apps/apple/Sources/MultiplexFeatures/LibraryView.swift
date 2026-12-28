@@ -197,8 +197,8 @@ private struct SectionView: View {
         switch state {
         case .loading:
             skeleton()
-        case let .failed(message):
-            LoadFailure(message: message) { Task { await model?.load(tab) } }
+        case let .failed(problem):
+            LoadFailure(problem: problem) { Task { await model?.load(tab) } }
         case let .loaded(value) where isEmpty(value):
             Text(tab.emptyMessage)
                 .font(theme.font(.overline))

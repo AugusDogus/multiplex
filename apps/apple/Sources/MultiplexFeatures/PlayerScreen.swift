@@ -79,9 +79,9 @@ private struct PlayerContent: View {
 
     private var panelVisible: Bool { settingsVisible || queueVisible || roomVisible }
 
-    private var failure: String? {
-        if case let .failed(message) = state.status { return PlexError.sanitizeUserMessage(message) }
-        return app.player.error?.userFacingMessage
+    private var failure: Problem? {
+        if case let .failed(problem) = state.status { return problem }
+        return app.player.error.map { Problem($0) }
     }
 
     var body: some View {
@@ -98,7 +98,7 @@ private struct PlayerContent: View {
             if let skipIndicator { indicator(skipIndicator) }
             if app.player.isHoldingFastForward { speedBadge }
             if let failure {
-                PlaybackErrorCard(message: failure)
+                PlaybackErrorCard(problem: failure)
             } else if chromeVisible {
                 centerControls.transition(.opacity)
             } else if isWaiting {

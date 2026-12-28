@@ -7,7 +7,7 @@ public final class PagedItems {
     public private(set) var items: [MediaItem] = []
     /// `nil` until the first page answers.
     public private(set) var total: Int?
-    public private(set) var failure: String?
+    public private(set) var failure: Problem?
     public private(set) var isLoading = false
     @ObservationIgnored private var generation = 0
     /// Only the newest refresh lands.
@@ -39,7 +39,7 @@ public final class PagedItems {
         case .failure(.cancelled):
             break
         case let .failure(error):
-            failure = error.userFacingMessage
+            failure = Problem(error)
         }
     }
 
