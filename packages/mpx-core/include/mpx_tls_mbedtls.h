@@ -63,6 +63,8 @@ MpxStatus mpx_tls_mbedtls_init_gx(MpxMbedTlsContext *ctx, const uint8_t *ca_pem,
                                   void *data);
 #endif
 void mpx_tls_mbedtls_free(MpxMbedTlsContext *ctx);
+/* Connections made since the start, and how many needed a whole handshake. */
+void mpx_tls_mbedtls_counts(uint32_t *connections, uint32_t *whole);
 
 #ifdef __cplusplus
 }

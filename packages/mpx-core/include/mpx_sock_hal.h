@@ -67,6 +67,9 @@ MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t timeout_ms,
  * with MPX_ERR_CANCELLED. NULL removes it. */
 void mpx_sock_set_idle(MpxStatus (*hook)(void *ctx), void *ctx);
 void mpx_sock_net_shutdown(MpxSockNetContext *ctx);
+/* Takes the TLS backend away, and closes the connection that was kept with it.
+ * Call before freeing a backend while the context goes on. */
+void mpx_sock_net_detach_tls(MpxSockNetContext *ctx);
 #if defined(__GAMECUBE__) || defined(__WII__)
 /* Call after mpx_sock_net_init. IP strings require 16 bytes each. */
 MpxStatus mpx_sock_net_init_libogc(MpxSockNetContext *ctx, bool use_dhcp,

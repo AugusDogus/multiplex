@@ -656,11 +656,16 @@ static void drop_kept(MpxSockNetContext *ctx) {
 static bool take_kept(MpxSockNetContext *ctx, const MpxUrlParts *url,
                       MpxSockConnection *out) {
   MpxSockKept *kept = &ctx->kept;
+  uint8_t byte;
+  size_t got;
   if (!kept->open)
     return false;
   if (kept->port != url->port || strcmp(kept->host, url->host) ||
       kept->conn.tls != (url->tls ? ctx->tls_ops : NULL) ||
-      mpx_sock_now_ms() >= kept->until_ms) {
+      mpx_sock_now_ms() >= kept->until_ms ||
+      /* Anything it says now is a goodbye, not the next answer. A TLS ticket is
+       * not: the backend keeps those to itself. */
+      receive(&kept->conn, &byte, 1, 0, &got) != MPX_ERR_INCOMPLETE) {
     drop_kept(ctx);
     return false;
   }
@@ -1070,6 +1075,11 @@ MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t ms,
   *out = (MpxNetHal){ctx,     http_request, ws_connect,  ws_send,
                      ws_poll, ws_close,     http_stream, set_timeout};
   return MPX_OK;
+}
+
+void mpx_sock_net_detach_tls(MpxSockNetContext *ctx) {
+  drop_kept(ctx);
+  ctx->tls_ops = NULL;
 }
 
 void mpx_sock_net_shutdown(MpxSockNetContext *ctx) {
