@@ -11,7 +11,7 @@ CORE_DIR := $(ROOT_DIR)/packages/mpx-core
 include $(CORE_DIR)/sources.mk
 GX_DIR := $(ROOT_DIR)/apps/consoles/gx-common
 # Its decoder needs no KallistiOS. These consoles keep up with a larger picture.
-DECODER_DIR := $(ROOT_DIR)/apps/consoles/dreamcast
+DECODER_DIR := $(ROOT_DIR)/apps/consoles/shared
 BUILD_DIR ?= $(CURDIR)/build
 
 MACHINE_FLAGS := -DGEKKO $(MACHINE) -mcpu=750 -meabi -mhard-float
@@ -39,7 +39,7 @@ SRCS := \
 	$(GX_DIR)/gx_hal.c \
 	$(GX_DIR)/gx_tls.c \
 	$(CORE_DIR)/src/mpx_tls_mbedtls.c \
-	$(DECODER_DIR)/dreamcast_media.c \
+	$(DECODER_DIR)/mpx_media_decoder.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
 	$(CORE_DIR)/src/mpx_http.c \

@@ -3,7 +3,7 @@
 Both apps are built from this folder by `gx.mk`, in the `multiplex-devkitppc` image from `Containerfile` (devkitPPC and libogc2). `gamecube/` and `wii/` only add their machine flags.
 
 - **Drawing**: the graphics chip draws the interface as GX quads.
-- **Video**: the Dreamcast's queued decoder (`dreamcast/dreamcast_media.c`) on FFmpeg 7.1.1. The server is asked for at most 320x240 at 500 kbps. Eight TEV stages turn a picture into BT.601 colors on the graphics chip.
+- **Video**: the queued decoder all consoles share (`shared/mpx_media_decoder.c`) on FFmpeg 7.1.1. The server is asked for at most 320x240 at 500 kbps. Eight TEV stages turn a picture into BT.601 colors on the graphics chip.
 - **Sound**: the 48 kHz DMA ring of the audio interface.
 - **HTTPS**: Mbed TLS 3.6.3 for `https://` and for Watch Together over `wss://`. `mbedtls_gx_config.h` is a small client profile: TLS 1.2, X.509 with the roots found through a callback, no file system and no server code. The roots are the shared ones in `packages/mpx-core/include/mpx_ca_bundle.h`; `gx_ca_bundle.h` only adds a test CA.
 - **Randomness**: CTR_DRBG, fed by the jitter between the processor's clock and the picture's scanlines. If the jitter looks stuck, HTTPS does not start.

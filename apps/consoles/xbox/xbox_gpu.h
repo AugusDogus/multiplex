@@ -6,7 +6,7 @@
  * pbkit. Target builds only. Texture and vertex memory is one allocation of
  * contiguous pages at start, never the C heap.
  */
-#include "../dreamcast/dreamcast_media.h"
+#include "../shared/mpx_media_decoder.h"
 #include "../dreamcast/dreamcast_pvr.h"
 
 /* Call after XVideoSetMode(640, 480, 32). pbkit owns the screen from here. */

@@ -285,7 +285,6 @@ jobs:
             git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml `
               apps/consoles/xbox-one apps/consoles/shared apps/consoles/smoke `
               apps/consoles/licenses apps/consoles/scripts/licenses.sh packages/mpx-core/fonts LICENSE.md `
-              apps/consoles/dreamcast/dreamcast_media.c apps/consoles/dreamcast/dreamcast_media.h `
               apps/consoles/console_app.h apps/consoles/console_artwork.h `
               packages/mpx-core packages/tokens/generated
             if ($LASTEXITCODE -eq 0) {

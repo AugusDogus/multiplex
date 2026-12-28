@@ -1,6 +1,6 @@
 /* Decodes the emulator's HLS fixtures through the real player with host FFmpeg.
  * Run scripts/test-host.sh. */
-#include "dreamcast_media.h"
+#include "mpx_media_decoder.h"
 
 #include <assert.h>
 #include <inttypes.h>

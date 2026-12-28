@@ -1,4 +1,4 @@
-#include "dreamcast_media.h"
+#include "mpx_media_decoder.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/mem.h>

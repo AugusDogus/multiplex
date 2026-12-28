@@ -179,6 +179,7 @@ HAL_INCLUDES="
   -I$CONSOLES_DIR/ps5
   -I$CONSOLES_DIR/xbox-one
   -I$CONSOLES_DIR/dreamcast
+  -I$CONSOLES_DIR/shared
 "
 HAL_OBJS=""
 for hsrc in $HAL_SRCS; do

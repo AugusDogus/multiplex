@@ -1,7 +1,7 @@
 #ifndef MPX_XBOX_HAL_H
 #define MPX_XBOX_HAL_H
 
-#include "../dreamcast/dreamcast_media.h"
+#include "../shared/mpx_media_decoder.h"
 #include "../dreamcast/dreamcast_pvr.h"
 #include "mpx_console_io.h"
 #include "mpx_core.h"
@@ -20,7 +20,7 @@ extern "C" {
  *    NV2A blends (xbox_gpu.c). Video is a YUY2 texture under the interface.
  *  - XID gamepads over nxdk usbh, AC97 48 kHz stereo PCM via XAudio
  *  - 64 MiB unified RAM, nxdk lwIP, Mbed TLS 3.6
- *  - MPX_XBOX_CODECS: FFmpeg decoding through ../dreamcast/dreamcast_media.c
+ *  - MPX_XBOX_CODECS: FFmpeg decoding through ../shared/mpx_media_decoder.c
  * ============================================================================ */
 
 enum { MPX_XBOX_RAM_BUDGET_BYTES = 64 * 1024 * 1024 };

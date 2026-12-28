@@ -3,7 +3,7 @@
 
 /*
  * What a viewer sees and hears, for the serial log and the smoke tests, on the
- * consoles that share the Dreamcast's decoder. Include after console_app.h.
+ * consoles that play video. Include after console_app.h.
  *
  *   MPX_SCREEN id=<MpxScreen> link=<MpxConsoleLink>   when the page changes
  *   MPX_START ms=<n>       from opening the player to its first picture
@@ -18,7 +18,7 @@
  * counts connections to the server, and whole_tls those that could not pick up
  * an earlier session.
  */
-#include "../dreamcast/dreamcast_media.h"
+#include "../shared/mpx_media_decoder.h"
 
 /* mpx_tls_mbedtls.h, whose build options main.c need not know. */
 void mpx_tls_mbedtls_counts(uint32_t *connections, uint32_t *whole);

@@ -151,7 +151,6 @@ if(MPX_XBOX_UWP)
     message(FATAL_ERROR "No FFmpeg in ${MPX_FFMPEG}. Build it with apps/consoles/xbox-one/ffmpeg.sh.")
   endif()
   target_sources(multiplex PRIVATE ../shared/mpx_console_codec.c)
-  target_include_directories(multiplex PRIVATE ../dreamcast)
   target_include_directories(multiplex SYSTEM PRIVATE "${MPX_FFMPEG}/include")
   # A segment of 12 Mbps and the end of the last one fit in 32 MB.
   target_compile_definitions(multiplex PRIVATE MPX_ENABLE_CODECS=1

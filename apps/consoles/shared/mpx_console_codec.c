@@ -3,7 +3,7 @@
 #include "../../../packages/mpx-core/src/mpx_sock_internal.h"
 
 /* Compiled here, so that it sees the limits above. */
-#include "../dreamcast/dreamcast_media.c"
+#include "mpx_media_decoder.c"
 
 static uint64_t codec_now_us(void) { return mpx_sock_now_ms() * 1000u; }
 
