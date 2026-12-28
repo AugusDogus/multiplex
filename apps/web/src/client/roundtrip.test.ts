@@ -8,6 +8,7 @@ import { Friends } from "./home";
 import { createWebClient, type WebClient } from "./index";
 import type { MediaItem } from "./library";
 import { Playlists } from "./playlists";
+import { Progress, type ProgressEvent, type ProgressState } from "./progress";
 import { Watchlist } from "./watchlist";
 
 let emulator: ReturnType<typeof startEmulator>;
@@ -51,6 +52,48 @@ test("remove from Continue Watching drops a resumed item from the server's row",
   await run(client.removeFromContinueWatching(server, "101"));
   const after = await run(client.continueWatching(server));
   expect(after.map((i) => i.ratingKey)).not.toContain("101");
+});
+
+/** Plays an item through the player's own reporting, and waits for every report. */
+async function play(item: MediaItem, events: readonly ProgressEvent[]) {
+  let state: ProgressState = Progress.initial;
+  for (const event of events) {
+    const step = Progress.step(state, event);
+    state = step.next;
+    for (const report of step.reports)
+      // oxlint-disable-next-line no-await-in-loop
+      await run(client.timeline(server, { ratingKey: item.ratingKey, key: item.key, ...report }));
+  }
+}
+
+test("playing an item to its end counts one view, and leaving a song early keeps its place", async () => {
+  const film = await movie("101");
+  const durationMs = film.duration ?? 0;
+  const tick = (fraction: number, nowMs: number, paused = false): ProgressEvent => ({
+    kind: "Tick",
+    state: paused ? "paused" : "playing",
+    timeMs: durationMs * fraction,
+    durationMs,
+    nowMs,
+  });
+  const toTheEnd = [0, 0.5, 0.9, 0.95].map((at, i) => tick(at, i * 10_000));
+  await play(film, [...toTheEnd, tick(1, 40_000, true), { kind: "Stopped", nowMs: 41_000 }]);
+  expect(await movie("101")).toMatchObject({ viewCount: 1, viewOffset: 0 });
+  expect((await run(client.continueWatching(server))).map((i) => i.ratingKey)).not.toContain("101");
+
+  // A jump straight to the end was still a viewing.
+  const short = await movie("102");
+  await play(short, [
+    tick(0, 0),
+    tick(0.01, 1200),
+    tick(0.97, 2000),
+    { kind: "Stopped", nowMs: 3000 },
+  ]);
+  expect(await movie("102")).toMatchObject({ viewCount: 1, viewOffset: 0 });
+
+  const song = await movie("403");
+  await play(song, [tick(0, 0), tick(0.95, 10_000), { kind: "Stopped", nowMs: 11_000 }]);
+  expect(await movie("403")).toMatchObject({ viewCount: 0, viewOffset: durationMs * 0.95 });
 });
 
 test("section hubs, collections and their items decode from the emulator", async () => {
