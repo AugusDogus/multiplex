@@ -1,4 +1,5 @@
 #include "mpx_loader.h"
+#include "mpx_settings.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -680,6 +681,8 @@ static MpxStatus do_play(MpxPlexClient *c, MpxApp *app) {
   app->request.kind = MPX_REQUEST_NONE;
   if (room)
     mpx_app_open_room(app, &next, NULL);
+  else if (season > 0u)
+    mpx_app_play_on(app, &next);
   else
     mpx_app_play(app, &next, UINT32_MAX);
   return MPX_OK;
@@ -789,20 +792,16 @@ static MpxStatus do_room_item(MpxPlexClient *c, MpxApp *app) {
 static MpxStatus do_stream(MpxPlexClient *c, MpxApp *app) {
   const uint32_t index = app->request.index;
   const bool subtitles = app->request.on;
-  MpxDetail *detail = &app->detail;
-  const uint32_t id =
-      index < detail->stream_count ? detail->streams[index].id : 0u;
-  MpxStatus st = mpx_plex_select_stream(c, detail->part_id, subtitles, id);
+  const MpxDetail *detail = &app->detail;
+  const MpxStream *track =
+      index < detail->stream_count ? &detail->streams[index] : NULL;
+  MpxStatus st = mpx_plex_choose_track(c, app, subtitles, track);
   if (st != MPX_OK) {
     mpx_app_say(app, "The server did not switch tracks. Playback continues as "
                      "it was.");
     return st;
   }
-  for (size_t i = 0u; i < detail->stream_count; ++i)
-    if ((detail->streams[i].type == MPX_STREAM_SUBTITLE) == subtitles)
-      detail->streams[i].selected = i == index;
-  if (subtitles)
-    app->burn_subtitles = id != 0u;
+  mpx_settings_picked(app);
   app->player_reopen = true;
   return MPX_OK;
 }

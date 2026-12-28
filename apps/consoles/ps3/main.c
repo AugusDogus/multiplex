@@ -6,6 +6,7 @@
  * it longer than its pictures last. */
 #define MPX_CONSOLE_STEADY_HEIGHT 480
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #ifdef MPX_ENABLE_CODECS
 #include "../shared/mpx_console_codec.h"
 static MpxConsoleCodec g_codec;
@@ -14,6 +15,7 @@ static MpxConsoleCodec g_codec;
 #include <stdio.h>
 #ifdef MPX_PS3_SDK
 #include <sys/process.h>
+#include <sysutil/sysutil.h>
 /* Decoding and a TLS handshake need more stack than the default. */
 SYS_PROCESS_PARAM(1001, 0x100000)
 #endif
@@ -56,6 +58,10 @@ int main(void) {
                       MPX_PS3_XDR_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START, false};
 #ifdef MPX_PS3_SDK
   mpx_console_state.hooks.now_us = mpx_ps3_now_us;
+  s32 language = -1;
+  if (sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_LANG, &language) == 0)
+    mpx_console_state.hooks.language =
+        mpx_console_language(MPX_LANGUAGES_PLAYSTATION, language);
 #endif
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);

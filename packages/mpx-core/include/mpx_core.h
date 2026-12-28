@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define MPX_VERSION "2.0.0"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

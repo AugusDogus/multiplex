@@ -1,3 +1,4 @@
+#include "mpx_settings.h"
 #include "mpx_ui.h"
 
 #include <inttypes.h>
@@ -27,6 +28,7 @@ typedef enum RowAction {
   ROW_QUALITY,
   ROW_SPEED,
   ROW_AUTO_PLAY,
+  ROW_SETTING,
   ROW_STREAM,
   ROW_PERSON,
   ROW_DIGIT,
@@ -41,7 +43,7 @@ typedef struct Row {
   bool checked, locked;
 } Row;
 
-enum { ROWS_MAX = MPX_APP_FILTERS + 1 };
+enum { ROWS_MAX = MPX_LANGUAGES + 1 }; /* The filters are fewer. */
 
 static const char *const sort_labels[] = {"Title", "Date Added", "Year",
                                           "Rating"};
@@ -154,6 +156,59 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
                        .arg = MPX_PANEL_INFO});
 }
 
+/* What a panel of choices sets. NULL for any other panel. */
+static uint8_t *setting_of(MpxSettings *s, MpxPanelKind kind) {
+  switch (kind) {
+  case MPX_PANEL_QUALITY_HOME:
+    return &s->quality_home;
+  case MPX_PANEL_QUALITY_AWAY:
+    return &s->quality_away;
+  case MPX_PANEL_AUDIO_LANGUAGE:
+    return &s->audio;
+  case MPX_PANEL_SUBTITLE_LANGUAGE:
+    return &s->subtitles;
+  case MPX_PANEL_SHOW_SUBTITLES:
+    return &s->show;
+  default:
+    return NULL;
+  }
+}
+
+static const char *choice_label(const MpxApp *app, MpxPanelKind kind, size_t i) {
+  return kind == MPX_PANEL_SHOW_SUBTITLES ? mpx_show_subtitles_name(i)
+         : kind == MPX_PANEL_QUALITY_HOME || kind == MPX_PANEL_QUALITY_AWAY
+             ? app->quality_labels[i]
+             : mpx_language_name(i);
+}
+
+static size_t choice_count(const MpxApp *app, MpxPanelKind kind) {
+  return kind == MPX_PANEL_SHOW_SUBTITLES ? (size_t)MPX_SUBTITLES_MODES
+         : kind == MPX_PANEL_QUALITY_HOME || kind == MPX_PANEL_QUALITY_AWAY
+             ? app->quality_count
+             : (size_t)MPX_LANGUAGES + 1u;
+}
+
+static Row auto_play_row(const MpxApp *app) {
+  return (Row){.label = "Auto Play",
+               .value = app->settings.play_one ? "Off" : "On",
+               .action = ROW_AUTO_PLAY};
+}
+
+static const char *panel_title(const MpxApp *app, MpxPanelKind kind);
+
+/* The settings under the names, and in the order, every Multiplex app has. */
+static void playback_rows(const MpxApp *app, Row *rows, size_t *n) {
+  MpxSettings now = app->settings;
+  for (MpxPanelKind kind = app->quality_count > 1u ? MPX_PANEL_QUALITY_HOME
+                                                   : MPX_PANEL_AUDIO_LANGUAGE;
+       kind <= MPX_PANEL_SHOW_SUBTITLES; kind = (MpxPanelKind)(kind + 1))
+    add(rows, n, (Row){.label = panel_title(app, kind),
+                       .value = choice_label(app, kind, *setting_of(&now, kind)),
+                       .action = ROW_OPEN,
+                       .arg = kind});
+  add(rows, n, auto_play_row(app));
+}
+
 static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
   size_t n = 0u;
   const MpxStream *streams = app->detail.streams;
@@ -169,6 +224,14 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                         .value = app->server_name,
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_SERVERS});
+    add(rows, &n, (Row){.label = "Playback",
+                        .icon = MPX_ICON_PLAY,
+                        .action = ROW_OPEN,
+                        .arg = MPX_PANEL_PLAYBACK});
+    add(rows, &n, (Row){.label = "About Multiplex",
+                        .icon = MPX_ICON_INFO,
+                        .action = ROW_OPEN,
+                        .arg = MPX_PANEL_ABOUT});
     add(rows, &n, (Row){.label = "Sign Out",
                         .icon = MPX_ICON_LEAVE,
                         .action = ROW_SIGN_OUT});
@@ -257,9 +320,7 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                           .action = ROW_OPEN,
                           .arg = MPX_PANEL_AUDIO});
     if (mpx_player_next(app) != NULL)
-      add(rows, &n, (Row){.label = "Auto Play",
-                          .value = app->play_one ? "Off" : "On",
-                          .action = ROW_AUTO_PLAY});
+      add(rows, &n, auto_play_row(app));
     if (mpx_app_has_speeds(app))
       add(rows, &n, (Row){.label = "Speed",
                           .value = mpx_app_speed_at(mpx_app_speed(app)).label,
@@ -301,8 +362,26 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
     }
     break;
   }
+  case MPX_PANEL_PLAYBACK:
+    playback_rows(app, rows, &n);
+    break;
+  case MPX_PANEL_QUALITY_HOME:
+  case MPX_PANEL_QUALITY_AWAY:
+  case MPX_PANEL_AUDIO_LANGUAGE:
+  case MPX_PANEL_SUBTITLE_LANGUAGE:
+  case MPX_PANEL_SHOW_SUBTITLES: {
+    MpxSettings now = app->settings;
+    const uint8_t set = *setting_of(&now, kind);
+    for (uint32_t i = 0u; i < choice_count(app, kind); ++i)
+      add(rows, &n, (Row){.label = choice_label(app, kind, i),
+                          .action = ROW_SETTING,
+                          .arg = i,
+                          .checked = i == set});
+    break;
+  }
   case MPX_PANEL_SUMMARY:
   case MPX_PANEL_INFO:
+  case MPX_PANEL_ABOUT:
   case MPX_PANEL_NONE:
     break;
   }
@@ -350,11 +429,40 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
     return "Subtitles";
   case MPX_PANEL_AUDIO:
     return "Audio";
+  case MPX_PANEL_PLAYBACK:
+    return "Playback";
+  case MPX_PANEL_QUALITY_HOME:
+    return "Quality at Home";
+  case MPX_PANEL_QUALITY_AWAY:
+    return "Quality Away";
+  case MPX_PANEL_AUDIO_LANGUAGE:
+    return "Audio Language";
+  case MPX_PANEL_SUBTITLE_LANGUAGE:
+    return "Subtitle Language";
+  case MPX_PANEL_SHOW_SUBTITLES:
+    return "Show Subtitles";
+  case MPX_PANEL_ABOUT:
+    return "About Multiplex";
   case MPX_PANEL_INVITE:
     return "Invite Friends";
   case MPX_PANEL_NONE:
   default:
     return "";
+  }
+}
+
+/* A line or two between the title and the rows. */
+static const char *panel_note(MpxPanelKind kind) {
+  switch (kind) {
+  case MPX_PANEL_PLAYBACK:
+    return "For this device only. What you pick in the player is used for that "
+           "video instead.";
+  case MPX_PANEL_QUALITY_HOME:
+    return "On the same network as your server";
+  case MPX_PANEL_QUALITY_AWAY:
+    return "Everywhere else";
+  default:
+    return NULL;
   }
 }
 
@@ -550,8 +658,16 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     mpx_panel_open(app, MPX_PANEL_VALUES);
     return;
   case ROW_AUTO_PLAY:
-    app->play_one = !app->play_one;
+    app->settings.play_one = !app->settings.play_one;
+    app->settings_changed = true;
     return;
+  case ROW_SETTING: {
+    uint8_t *set = setting_of(&app->settings, kind);
+    app->settings_changed = app->settings_changed || *set != row->arg;
+    *set = (uint8_t)row->arg;
+    --app->panel_depth;
+    return;
+  }
   case ROW_QUALITY:
     if (app->quality != row->arg) {
       app->quality = (uint8_t)row->arg;
@@ -974,6 +1090,21 @@ static void render_info(MpxUi *ui, MpxRect area, size_t first) {
                 MPX_COLOR_TEXT_SECONDARY_RGBA8);
 }
 
+static void render_about(MpxUi *ui, MpxRect area) {
+  static const char *const words[] = {
+      ("Version " MPX_VERSION), MPX_NOT_AFFILIATED,
+      "The source code is at github.com/AugusDogus/multiplex."};
+  for (size_t i = 0u; i < sizeof(words) / sizeof(words[0]); ++i) {
+    mpx_ui_paragraph(ui, area, words[i],
+                     i == 0u ? MPX_COLOR_TEXT_SECONDARY_RGBA8
+                             : MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                     ui->font.body, 4);
+    area.y = (int16_t)((area.y +
+                        mpx_ui_paragraph_h(ui, area.w, words[i], ui->font.body, 4) +
+                        mpx_ui_line(ui->font.body) / 2) & ~1);
+  }
+}
+
 void mpx_ui_panel(MpxUi *ui) {
   const MpxApp *app = ui->app;
   if (app->panel_depth == 0u)
@@ -1037,6 +1168,10 @@ void mpx_ui_panel(MpxUi *ui) {
     render_info(ui, (MpxRect){x, y, w, 0}, level->scroll);
     return;
   }
+  if (level->kind == MPX_PANEL_ABOUT) {
+    render_about(ui, (MpxRect){x, y, w, 0});
+    return;
+  }
   if (level->kind == MPX_PANEL_SUMMARY) {
     const int lines = (ui->hint_y - y) / mpx_ui_line(ui->font.body);
     mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, app->panel_item.summary,
@@ -1060,6 +1195,13 @@ void mpx_ui_panel(MpxUi *ui) {
                            : "Nothing to choose from on this account.",
                        MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
     return;
+  }
+  const char *note = panel_note(level->kind);
+  if (note != NULL) {
+    mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, note,
+                     MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, 4);
+    y = (int16_t)((y + mpx_ui_paragraph_h(ui, w, note, ui->font.caption, 4) +
+                   pad / 2) & ~1);
   }
   const size_t fit = (size_t)((ui->hint_y - y) / (row_h + gap));
   size_t first = level->focus + 2u > fit ? level->focus + 2u - fit : 0u;

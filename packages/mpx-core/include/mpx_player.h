@@ -11,7 +11,7 @@ extern "C" {
 
 /* How every request to Plex describes this client. */
 #define MPX_PLEX_PLAYER_HEADERS                                                \
-  "X-Plex-Product: Multiplex\r\nX-Plex-Version: 2.0.0\r\n"                    \
+  "X-Plex-Product: Multiplex\r\nX-Plex-Version: " MPX_VERSION "\r\n"      \
   "X-Plex-Platform: Web\r\nX-Plex-Device: Console\r\n"                        \
   "X-Plex-Device-Name: Multiplex Console\r\n"
 

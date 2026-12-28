@@ -10,6 +10,7 @@
  *   revoke       true refuses every token seen so far
  *   movies       how many movies library 1 holds
  *   broken       true refuses every segment of a video or a song
+ *   fixed        true refuses to change the tracks of a title
  *   holdMs       how long the next segment takes, and only that one
  *   silent       true never answers the next segment, on that connection
  *   place        where in the long track the viewer stopped listening earlier, in ms
@@ -27,6 +28,7 @@ type Settings = {
   revoke?: boolean;
   broken?: boolean;
   silent?: boolean;
+  fixed?: boolean;
   holdMs?: number;
   title?: string;
   place?: number;
@@ -50,7 +52,8 @@ function settings(ask: unknown): Settings {
         name === "failing" ||
         name === "revoke" ||
         name === "broken" ||
-        name === "silent") &&
+        name === "silent" ||
+        name === "fixed") &&
       typeof value === "boolean"
     )
       parsed[name] = value;
@@ -74,6 +77,7 @@ const state = {
   broken: false,
   failing: false,
   silent: false,
+  fixed: false,
   holdMs: 0,
 };
 const seen = new Set<string>();
@@ -168,6 +172,8 @@ async function answer(req: Request) {
   }
   if (state.broken && url.pathname.endsWith(".ts"))
     return Response.json({ error: "Broken" }, { status: 500 });
+  if (state.fixed && url.pathname.startsWith("/library/parts/"))
+    return Response.json({ error: "Fixed" }, { status: 500 });
   if (state.movies > 0 && url.pathname === "/library/sections/1/all") return movies(url);
   if (url.pathname === "/livetv/epg/channels" && url.searchParams.get("lineup") === "cable")
     return Response.json({ MediaContainer: { size: cable.length, Channel: cable } });
@@ -226,6 +232,7 @@ const control = Bun.serve({
       state.title = ask.title ?? state.title;
       state.broken = ask.broken ?? state.broken;
       state.silent = ask.silent ?? state.silent;
+      state.fixed = ask.fixed ?? state.fixed;
       state.holdMs = ask.holdMs ?? state.holdMs;
       if (ask.place !== undefined) {
         const q = `ratingKey=409&state=stopped&time=${ask.place}&duration=5400000`;

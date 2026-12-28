@@ -7,6 +7,8 @@
 #include "../../tokens/generated/mpx_tokens.h"
 #include "mpx_app.h"
 
+#define MPX_NOT_AFFILIATED "Multiplex is not affiliated with or endorsed by Plex."
+
 /* ---- Drawing ------------------------------------------------------------ */
 
 typedef struct MpxFont {

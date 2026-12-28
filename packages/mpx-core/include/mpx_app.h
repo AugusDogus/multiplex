@@ -50,6 +50,8 @@ enum {
   MPX_APP_STACK_DEPTH = 8,
   MPX_APP_LETTERS = 96, /* Kana and first characters go past the alphabet. */
   MPX_APP_STREAMS = 24,
+  /* As many as fit with the settings in what a console stores under one name. */
+  MPX_APP_PICKS = 100,
   MPX_APP_CHANNELS = 192,
   MPX_APP_DVRS = 4,
   MPX_APP_GUIDE_ROWS = 12,
@@ -276,7 +278,29 @@ typedef struct MpxStream {
   uint32_t id;
   bool selected;
   char label[MPX_APP_NAME_MAX];
+  uint8_t language; /* See mpx_settings.h. 0 is unknown. */
+  bool usual;       /* What the file itself starts with. */
+  bool forced, hearing_impaired, commentary;
 } MpxStream;
+
+typedef enum MpxShowSubtitles {
+  MPX_SUBTITLES_PLEX = 0, /* Whatever the server has set for the title. */
+  MPX_SUBTITLES_ALWAYS,
+  MPX_SUBTITLES_FOREIGN, /* Over a language that is not the viewer's. */
+  MPX_SUBTITLES_NEVER,
+  MPX_SUBTITLES_MODES
+} MpxShowSubtitles;
+
+/* What titles start with. It stays on this console and is never sent to Plex. */
+typedef struct MpxSettings {
+  uint8_t quality_home, quality_away; /* Of MpxApp.qualities. */
+  uint8_t audio, subtitles; /* Languages of mpx_settings.h. 0 leaves it to Plex. */
+  uint8_t show;             /* MpxShowSubtitles */
+  bool play_one;            /* The next episode waits to be asked for. */
+  /* Titles whose tracks were chosen in the player, newest last. */
+  uint8_t pick_count;
+  uint32_t picks[MPX_APP_PICKS];
+} MpxSettings;
 
 /* What only an item's own metadata carries. */
 typedef struct MpxDetail {
@@ -382,6 +406,13 @@ typedef enum MpxPanelKind {
   MPX_PANEL_SPEED,
   MPX_PANEL_SUBTITLES,
   MPX_PANEL_AUDIO,
+  MPX_PANEL_PLAYBACK, /* The settings, and the choices of each. */
+  MPX_PANEL_QUALITY_HOME,
+  MPX_PANEL_QUALITY_AWAY,
+  MPX_PANEL_AUDIO_LANGUAGE,
+  MPX_PANEL_SUBTITLE_LANGUAGE,
+  MPX_PANEL_SHOW_SUBTITLES,
+  MPX_PANEL_ABOUT,
   MPX_PANEL_INVITE
 } MpxPanelKind;
 
@@ -595,6 +626,12 @@ typedef struct MpxApp {
   bool authenticated;
   MpxReach reach;
   char profile_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
+  bool server_local;    /* It is on this console's own network. */
+  uint32_t server_hash; /* Of its machine identifier. */
+
+  MpxSettings settings;
+  bool settings_changed; /* The runner stores them and clears this. */
+  uint8_t language;      /* The console's own, or 0 when it does not say. */
 
   /* True only after mpx_app_seed_demo: no server could be reached. */
   bool is_demo_mode;
@@ -654,7 +691,6 @@ typedef struct MpxApp {
   MpxFilterValue values[MPX_APP_VALUES]; /* From value_first on. */
   uint32_t value_first, value_count, value_total;
   bool sort_back; /* The other way round than each sort usually goes. */
-  bool play_one;  /* The next episode waits to be asked for. */
   MpxLetter letters[MPX_APP_LETTERS];
   size_t letter_count;
   MpxShelf shelves[MPX_APP_PAGE_SHELVES];
@@ -795,6 +831,8 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item);
 void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item);
 /* Plays a library item now. from_ms UINT32_MAX resumes. */
 void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms);
+/* Plays what follows by itself, in the quality of what was playing. */
+void mpx_app_play_on(MpxApp *app, const MpxCatalogItem *item);
 /* Plays the songs of a list from this one on. */
 void mpx_app_play_songs(MpxApp *app, const MpxList *list,
                         const MpxCatalogItem *items, uint32_t index);

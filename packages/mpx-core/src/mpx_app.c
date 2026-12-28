@@ -1,3 +1,4 @@
+#include "mpx_settings.h"
 #include "mpx_ui.h"
 
 #include <inttypes.h>
@@ -27,6 +28,7 @@ static const MpxQuality tier_qualities[][MPX_APP_QUALITIES] = {
 void mpx_app_set_qualities(MpxApp *app, const MpxQuality *qualities,
                            size_t count) {
   app->quality = app->quality_count = 0u;
+  app->settings.quality_home = app->settings.quality_away = 0u;
   for (size_t i = 0u; i < count && i < MPX_APP_QUALITIES; ++i) {
     const MpxQuality *q = &qualities[i];
     char size[16], rate[16];
@@ -213,7 +215,14 @@ void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms) {
     app->playing = *item;
   app->stream_path[0] = '\0';
   app->live_channel = 0u;
+  mpx_settings_use_quality(app);
   start_player(app, from);
+}
+
+void mpx_app_play_on(MpxApp *app, const MpxCatalogItem *item) {
+  const uint8_t quality = app->quality;
+  mpx_app_play(app, item, UINT32_MAX);
+  app->quality = quality;
 }
 
 void mpx_app_stop_player(MpxApp *app) {
@@ -288,14 +297,14 @@ void mpx_app_finish_player(MpxApp *app) {
     mpx_app_step_song(app, 1);
     return;
   }
-  if ((app->play_one || app->stay) && !app->in_room) {
+  if ((app->settings.play_one || app->stay) && !app->in_room) {
     mpx_app_stop_player(app);
     return;
   }
   const MpxCatalogItem *next = app->in_room ? NULL : mpx_player_next(app);
   if (next != NULL) {
     const MpxCatalogItem item = *next;
-    mpx_app_play(app, &item, UINT32_MAX);
+    mpx_app_play_on(app, &item);
     return;
   }
   const MpxCatalogItem last = app->playing;
@@ -356,6 +365,7 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->seat_count = app->local_seat_index = 0u;
   memset(&app->room, 0, sizeof(app->room));
   app->playing = picked;
+  mpx_settings_use_quality(app);
   app->player_kind = picked.kind;
   app->player_dur_ms = picked.duration_ms;
   app->player_pos_ms = 0u;

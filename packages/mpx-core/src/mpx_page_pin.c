@@ -81,5 +81,12 @@ void mpx_page_pin_render(MpxUi *ui) {
                                     .col = -1});
   (void)mpx_ui_button(ui, button.x, y, ui->action, NULL, "New Code", true,
                       false);
+  /* Halfway to the hints. A message about the sign-in takes the place. */
+  const int16_t end = (int16_t)(y + ui->action);
+  if (app->now_ms >= app->message_ms)
+    mpx_ui_text(ui, (MpxRect){x, (int16_t)(((end + ui->hint_y - line) / 2) & ~1), w,
+                              line},
+                MPX_NOT_AFFILIATED, MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                ui->font.caption, MPX_ALIGN_CENTER);
   mpx_ui_hints(ui, hints, 1u);
 }

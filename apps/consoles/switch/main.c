@@ -99,6 +99,12 @@ int main(void) {
 #endif
   mpx_console_state.hooks.system_dims = true;
 #ifdef MPX_SWITCH_LIBNX
+  u64 language = 0u; /* Its letters, as "en-US". */
+  if (R_SUCCEEDED(setInitialize())) {
+    if (R_SUCCEEDED(setGetSystemLanguage(&language)))
+      mpx_console_state.hooks.language = (const char *)&language;
+    setExit();
+  }
   int rc = sw_run(&cfg);
 #else
   int rc =

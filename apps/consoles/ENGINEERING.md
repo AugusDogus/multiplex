@@ -5,7 +5,7 @@ What the console apps share. What only concerns one console is on its page: [Dre
 How far each console is stands in one place, the [status table](../../README.md#status). Do not repeat it here: change it there. Speeds on the console pages come from emulators or estimates, never from a console.
 
 - [How the code fits together](#how-the-code-fits-together)
-- [The interface](#the-interface), [photos](#photos), [music](#music) and [other speeds](#playing-faster-or-slower)
+- [The interface](#the-interface), [photos](#photos), [music](#music), [other speeds](#playing-faster-or-slower) and [settings](#playback-settings)
 - [Drawing speed](#drawing-speed)
 - [Network and HTTPS](#network-and-https), [Plex](#plex) and [Watch Together](#watch-together)
 - [The shared runner](#the-shared-runner-console_apph) and [building](#building)
@@ -34,6 +34,7 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 | `mpx_app.h`, `mpx_app.c`                                                                           | State, input, playback and room state, the offline catalog              |
 | `mpx_nav.c`                                                                                        | Lists, page stack and focus restore, menu, item actions                 |
 | `mpx_panel.c`                                                                                      | Side panel: options, pickers, player settings                           |
+| `mpx_settings.c`                                                                                   | What titles start with, and how it is stored                            |
 | `mpx_touch.c`                                                                                      | Taps, holds and swipes on a touch screen, turned into focus and buttons |
 | `mpx_draw_ui.c`, `mpx_ui.h`                                                                        | Frame, tiles, shelves, ambient artwork, button hints                    |
 | `mpx_page_*.c`                                                                                     | One file per page                                                       |
@@ -88,6 +89,17 @@ At a higher speed there are more pictures to decode. When a quarter of them go b
 | Dreamcast (Flycast)   | 5% of the CPU    | 10, 8, 9, 10                                      |
 
 These emulators do not model cache misses, so a console will be slower. The Dreamcast row is of a clip that is hard for it at 1x as well.
+
+## Playback settings
+
+The account panel has a Playback page with the settings of every Multiplex app: quality at home and away, audio and subtitle language, when subtitles show, and Auto Play. `mpx_settings.c` holds them and decides which tracks a title starts with. `test_mpx_settings.c` runs the 29 cases all apps share (`spec/conformance/playback-preferences.vectors.json`).
+
+- **Tracks**: the server makes every stream a console plays, so it is told of the tracks before the title opens, as after a pick in the player. The settings themselves are never sent.
+- **Picks**: tracks chosen in the player count for that title from then on. A console keeps the last 100, not 500 as other apps do, because one stored value holds 1 KB.
+- **Quality**: a console offers the qualities its player has. One picked in the player lasts through the episodes that follow by themselves.
+- **Home** is a server that plex.tv lists as local. A server set at build time is at home if its address is a private one.
+- **The console's language** decides which audio is foreign when no audio language is set. GameCube, Wii, Dreamcast, Xbox, PS3, PS4, Switch and Xbox One say theirs (`MpxConsoleHooks.language`). PS2, PS5 and Xbox 360 do not yet, so With Foreign Audio needs an audio language there.
+- **Storage**: they are kept beside the sign-in under the name `playback`, and signing out keeps them. A memory card is slow to write, so a change made during a film is stored at the next pause or stream.
 
 ## Drawing speed
 
@@ -196,7 +208,7 @@ They need `bun`, `openssl`, FFmpeg (`libavcodec`, `libavutil`), Mbed TLS and the
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing). It decodes H.264 and AAC with FFmpeg, paints the picture into `MPX_DRAW_VIDEO_PLANE`, takes the sound through the same `MpxMediaPlayer` path as a console, and empties both decoders on a jump.
 
-Without a server `host-sim` draws 109 fixed scenes at each tier, and at Tier 4 for a 16:9 TV too (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws over 100 fixed scenes at each tier, and at Tier 4 for a 16:9 TV too (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 
@@ -205,7 +217,7 @@ Without a server `host-sim` draws 109 fixed scenes at each tier, and at Tier 4 f
 - `recovery`: a token refused during playback, or on the final `stopped` report, leads to a new PIN, rediscovery and clean playback. A saved sign-in finds a server that has moved without a PIN.
 - `library`: unpin and re-pin a library, resume from Continue Watching, skip intro and credits, Mark Unwatched and Remove from Continue Watching.
 
-It also runs `test_journeys.c`: 30 journeys, with the controller, a finger or both, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, title logos, filters, playlists and collections, playing, episodes, chapters and a video that breaks off, Back from everywhere, search, Live TV with two DVRs, a room, a Russian and a Korean title typed in their own letters, a server that goes away, and a revoked sign-in. The eight `reach-` ones start with a saved sign-in and a server that is off, slow, moved, failing or without a network, or that refuses it.
+It also runs `test_journeys.c`: 32 journeys, with the controller, a finger or both, through the same runner, each against its own `journey-server.ts`, which wraps the emulator and can answer 700 ms late, hold 2,000 movies, go away and come back, or refuse a token. Presses land while requests are running, and every press must show something, and no frame may be late, within 500 ms: sooner than any answer. `make journey-live` runs one; `MEASURE=1` prints the times without failing on slow ones. They cover first start, browsing, title logos, filters, playlists and collections, playing, episodes, chapters and a video that breaks off, Back from everywhere, search, Live TV with two DVRs, a room, a Russian and a Korean title typed in their own letters, a server that goes away, a revoked sign-in, and the playback settings. The eight `reach-` ones start with a saved sign-in and a server that is off, slow, moved, failing or without a network, or that refuses it.
 
 ### What a drawn page has to pass
 

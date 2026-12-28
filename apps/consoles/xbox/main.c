@@ -42,6 +42,7 @@ void _xbox_assert(const char *const expression, const char *const file_name,
 /* The largest picture a 480i page asks for. */
 #define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #include "../smoke/console_log.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
@@ -190,6 +191,11 @@ int main(void) {
                       g_xbox.quads.wide};
   mpx_console_state.hooks.decoder_status = decoder_status;
   mpx_console_state.hooks.now_us = now_us;
+  ULONG type, language = 0u;
+  if (NT_SUCCESS(ExQueryNonVolatileSetting(XC_LANGUAGE, &type, &language,
+                                           sizeof(language), NULL)))
+    mpx_console_state.hooks.language =
+        mpx_console_language(MPX_LANGUAGES_XBOX, (int)language);
 #ifdef MPX_XBOX_CODECS
   mpx_console_state.hooks.quality_count =
       mpx_dc_media_qualities(mpx_console_state.hooks.qualities);

@@ -83,6 +83,16 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 
 "$BUILD_DIR/test_mpx_app"
 
+echo "Building ASan+UBSan playback settings test with $CC..."
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
+  $SRCS "$PKG_DIR/tests/test_mpx_settings.c" -lm \
+  -o "$BUILD_DIR/test_mpx_settings"
+
+"$BUILD_DIR/test_mpx_settings" \
+  "$ROOT_DIR/spec/conformance/playback-preferences.vectors.json" \
+  "$ROOT_DIR/apps/web/src/client/languages.json"
+
 echo "Building ASan+UBSan sound stretching test with $CC..."
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=address,undefined $INCLUDES "$PKG_DIR/src/mpx_stretch.c" \

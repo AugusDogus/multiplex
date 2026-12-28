@@ -1,6 +1,7 @@
 /* Every page at every tier from fixed data: the visual oracle, and what the
  * 480i gate checks on each run. Needs no server. */
 #include "../../../packages/mpx-core/src/mpx_ui.h"
+#include "mpx_settings.h"
 #include "scenes.h"
 
 #include <stdio.h>
@@ -109,6 +110,39 @@ static void profile_pin(MpxApp *app) {
   press(app, MPX_BTN_ACCEPT);
 }
 
+static void pin_refused(MpxApp *app) {
+  (void)mpx_app_set_screen(app, MPX_SCREEN_PIN_AUTH);
+  mpx_app_say(app, "Plex no longer accepts this console's sign-in. Sign in "
+                   "again to go on; your places are saved.");
+}
+
+/* The third row of the profile's panel, and what is under it. */
+static void playback(MpxApp *app) {
+  profile(app);
+  app->settings.audio = mpx_language_of("pt");
+  app->settings.show = MPX_SUBTITLES_FOREIGN;
+  press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_ACCEPT);
+}
+
+static void playback_choice(MpxApp *app, unsigned row) {
+  playback(app);
+  while (row-- > 0u)
+    press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_ACCEPT);
+}
+static void playback_quality(MpxApp *app) { playback_choice(app, 0u); }
+static void playback_language(MpxApp *app) { playback_choice(app, 2u); }
+static void playback_show(MpxApp *app) { playback_choice(app, 4u); }
+
+static void about(MpxApp *app) {
+  profile(app);
+  for (int i = 0; i < 3; ++i)
+    press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_ACCEPT);
+}
+
 static void library_grid(MpxApp *app) {
   static const char letters[] = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   press(app, MPX_BTN_LEFT);
@@ -176,10 +210,10 @@ static void detail_fixture(MpxApp *app) {
   strcpy(d->picture, "1080p");
   d->part_id = 1u;
   static const MpxStream streams[] = {
-      {MPX_STREAM_AUDIO, 1u, true, "English (AAC 5.1)"},
-      {MPX_STREAM_AUDIO, 2u, false, "Japanese (AAC Stereo)"},
-      {MPX_STREAM_SUBTITLE, 3u, true, "English (SRT)"},
-      {MPX_STREAM_SUBTITLE, 4u, false, "Spanish (SRT)"}};
+      {.type = MPX_STREAM_AUDIO, .id = 1u, .selected = true, .label = "English (AAC 5.1)"},
+      {.type = MPX_STREAM_AUDIO, .id = 2u, .selected = false, .label = "Japanese (AAC Stereo)"},
+      {.type = MPX_STREAM_SUBTITLE, .id = 3u, .selected = true, .label = "English (SRT)"},
+      {.type = MPX_STREAM_SUBTITLE, .id = 4u, .selected = false, .label = "Spanish (SRT)"}};
   memcpy(d->streams, streams, sizeof(streams));
   d->stream_count = sizeof(streams) / sizeof(streams[0]);
   fill_shelf(&app->shelves[0], "Cast", MPX_SHAPE_AVATAR, 8u);
@@ -1393,6 +1427,12 @@ const Scene scenes[] = {
     {"options", item_options},
     {"profile", profile},
     {"profile-pin", profile_pin},
+    {"playback", playback},
+    {"playback-quality", playback_quality},
+    {"playback-language", playback_language},
+    {"playback-show", playback_show},
+    {"about", about},
+    {"pin-refused", pin_refused},
     {"library", library_grid},
     {"library-letters", library_letters},
     {"categories", library_categories},

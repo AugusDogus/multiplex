@@ -5,6 +5,7 @@
 /* The largest picture a 480i page asks for. */
 #define MPX_ART_RGBA_BYTES (240 * 136 * 4)
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #include "../smoke/console_log.h"
 #ifdef MPX_GALLERY
 #include "../smoke/gallery.h"
@@ -12,6 +13,7 @@
 
 #include <arch/arch.h>
 #include <arch/timer.h>
+#include <dc/flashrom.h>
 #include <dc/fs_dcload.h>
 #include <dc/pvr.h>
 #include <kos/dbgio.h>
@@ -96,6 +98,10 @@ static int run(void) {
   app->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
                                  .now_us = now_us};
   app->hooks.quality_count = mpx_dc_media_qualities(app->hooks.qualities);
+  flashrom_syscfg_t set;
+  if (flashrom_get_syscfg(&set) == FLASHROM_ERR_NONE)
+    app->hooks.language =
+        mpx_console_language(MPX_LANGUAGES_DREAMCAST, set.language);
   if (mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, &cfg,
                             NULL) != MPX_OK) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);
