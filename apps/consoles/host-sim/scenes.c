@@ -478,6 +478,31 @@ static void music_long(MpxApp *app) {
   app->player_pos_ms = 8052000u;
 }
 
+static void book(MpxApp *app) {
+  static const char *const names[] = {"Prologue", "The Harbor", "Slack Water",
+                                      "What the Pilot Said", "Neap", "Spring",
+                                      "Ebb", "The Second Boat", "Low Water",
+                                      "Fog", "The Bell", "High Water"};
+  music(app);
+  strcpy(app->playing.title, "The Whole Year Aloud");
+  strcpy(app->playing.show_title, "Wren Aldous");
+  strcpy(app->playing.subtitle, "The Tide Tables");
+  app->player_dur_ms = 111600000u;
+  app->player_pos_ms = 38052000u;
+  app->chapter_count = 12u;
+  for (uint32_t i = 0u; i < 12u; ++i) {
+    app->chapters[i] = (MpxChapter){.start_ms = i * 9300000u};
+    strcpy(app->chapters[i].title, names[i]);
+  }
+  app->row = 0u;
+}
+
+static void book_chapters(MpxApp *app) {
+  book(app);
+  mpx_panel_open(app, MPX_PANEL_CHAPTERS);
+  rest(app);
+}
+
 static void music_failed(MpxApp *app) {
   music(app);
   app->player_failed = MPX_FAILURE_SERVER;
@@ -1247,6 +1272,8 @@ const Scene scenes[] = {
     {"song-list", song_list},
     {"music", music},
     {"music-long", music_long},
+    {"book", book},
+    {"book-chapters", book_chapters},
     {"music-failed", music_failed},
     {"music-bar", music_bar},
     {"music-bar-focus", music_bar_focus},

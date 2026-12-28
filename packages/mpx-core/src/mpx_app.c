@@ -731,6 +731,8 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
     app->player_failed = MPX_FAILURE_NONE;
   pressed = tick_song(app, pressed);
   const uint32_t place = place_of(app);
+  if (app->screen == MPX_SCREEN_MUSIC && app->player_failed == MPX_FAILURE_NONE)
+    mpx_player_scrubs(app, delta_ms);
   if (app->screen == MPX_SCREEN_PLAYER)
     mpx_page_player_tick(app, pressed, delta_ms);
   else if (pressed != 0u || app->screen == MPX_SCREEN_SEARCH)

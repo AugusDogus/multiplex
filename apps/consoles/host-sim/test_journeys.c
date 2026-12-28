@@ -881,10 +881,10 @@ static void journey_music(void) {
 }
 
 static bool plays_book(void) { return plays_it("Low Water"); }
-static bool too_long(void) {
-  return app()->player_failed == MPX_FAILURE_LENGTH && says("This track is longer");
+static bool plays_year(void) { return plays_it("The Whole Year Aloud"); }
+static bool lists_chapters(void) {
+  return mpx_panel_top(app()) == MPX_PANEL_CHAPTERS && says("Tide 1");
 }
-
 static void journey_book(void) {
   puts("A spoken book, in tracks of 90 minutes and of 31 hours");
   sign_in();
@@ -918,9 +918,36 @@ static void journey_book(void) {
     press(MPX_BTN_UP);
   press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
-  eventually(too_long, "one that is too long says so");
-  run_ms(300);
-  CHECK(closed() && app()->screen == MPX_SCREEN_ALBUM, "and nothing is asked for");
+  g_mark_ms = 500u;
+  eventually(plays_year, "the next one, of 31 hours, plays too");
+  while (!in_large()) {
+    press(MPX_BTN_DOWN);
+    if (app()->on_song)
+      press(MPX_BTN_ACCEPT);
+  }
+  press(MPX_BTN_RIGHT);
+  prompt(MPX_BTN_ACCEPT, lists_chapters, "its chapters");
+  for (int i = 0; i < 122; ++i)
+    press(MPX_BTN_DOWN);
+  CHECK(says("Tide 123"), "one more than a day in");
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 109800500u;
+  eventually(plays_year, "plays from there");
+  CHECK(g_player.position_ms < 109810000u && says("30:30:"), "at %u",
+        (unsigned)g_player.position_ms);
+  press(MPX_BTN_UP);
+  g_held = MPX_BTN_LEFT;
+  press(MPX_BTN_LEFT);
+  run_ms(4000);
+  g_held = 0u;
+  const uint64_t to = app()->scrub_ms;
+  CHECK(app()->scrubbing && to + 3600000u < 109800000u,
+        "Left held on the bar runs back by hours: to %u s", (unsigned)(to / 1000u));
+  run_ms(800); /* It goes there once the bar has rested. */
+  g_mark_ms = to + 500u;
+  eventually(plays_year, "and plays from where it is let go");
+  CHECK(g_player.position_ms < to + 10000u, "not further on");
+  prompt(MPX_BTN_BACK, album_ready, "back to the book");
   press(MPX_BTN_UP);
   press(MPX_BTN_ACCEPT);
   g_mark_ms = left;

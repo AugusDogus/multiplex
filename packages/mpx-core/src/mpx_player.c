@@ -178,7 +178,126 @@ static MpxStatus ask_decision(MpxMediaPlayer *p, const char *url) {
   return st == MPX_ERR_BUFFER_TOO_SMALL ? MPX_OK : st;
 }
 
+/* Reads the list on from a byte. */
+static MpxStatus list_part(MpxMediaPlayer *p, uint64_t from, MpxHlsPart *part) {
+  /* More than the ring takes, and little enough to ask for every minute. */
+  enum { PART_BYTES = 4096 };
+  char headers[384];
+  MpxStatus st = plex_headers(p->url, p->playlist_url, headers, sizeof(headers));
+  if (st != MPX_OK)
+    return st;
+  const size_t used = strlen(headers);
+  snprintf(headers + used, sizeof(headers) - used,
+           "Range: bytes=%llu-%llu\r\n", (unsigned long long)from,
+           (unsigned long long)from + PART_BYTES - 1u);
+  MpxHttpResponse response = {0};
+  st = p->net.http_request(p->net.ctx, "GET", p->playlist_url, headers, NULL, 0,
+                           p->net_buf, p->net_buf_cap, &response);
+  if (response.status_code == 401)
+    return MPX_ERR_UNAUTHORIZED;
+  if (st != MPX_OK)
+    return st;
+  if (response.status_code == 404 || response.status_code == 410)
+    return MPX_ERR_NOT_FOUND;
+  *part = (MpxHlsPart){0};
+  if (response.status_code == 416) {
+    p->hls.endlist = true;
+    return MPX_OK;
+  }
+  const char *text = (const char *)p->net_buf;
+  size_t len = response.body_len;
+  if (response.status_code == 200) {
+    /* It sent all of it regardless. */
+    const size_t skip = from < len ? (size_t)from : len;
+    text += skip;
+    len -= skip;
+  } else if (response.status_code != 206) {
+    return MPX_ERR_PROTOCOL;
+  }
+  st = mpx_hls_parse_part(&p->hls, text, len, p->playlist_url, part);
+  if (st != MPX_OK)
+    return st;
+  p->bytes_downloaded += len;
+  p->list.next = from + part->used;
+  return part->used || p->hls.endlist ? MPX_OK : MPX_ERR_PROTOCOL;
+}
+
+static void list_restart(MpxMediaPlayer *p) {
+  const uint32_t offset_ms = p->hls.start_offset_ms;
+  mpx_hls_ring_init(&p->hls);
+  p->hls.start_offset_ms = offset_ms;
+  p->segment_end_ms = p->origin_ms;
+  p->list.next = p->list.first;
+}
+
+/* Goes on from the entry that covers at, counted from the list's own zero, or
+ * one a little before it. */
+static MpxStatus list_go(MpxMediaPlayer *p, uint64_t at) {
+  /* Names get longer at 100000, a little over a day in, so the first guess can be
+   * off. Each correction is by a tenth of the last. */
+  enum { GUESSES = 6, NEAR = 32 };
+  list_restart(p);
+  const uint64_t len = p->list.entry_len;
+  if (!len || !at)
+    return MPX_OK; /* next_segment reads on from there. */
+  const uint64_t want = at / p->list.entry_ms;
+  uint64_t from = p->list.first + want * len;
+  for (int i = 0; i < GUESSES && from > p->list.first; ++i) {
+    MpxHlsPart part;
+    list_restart(p);
+    MpxStatus st = list_part(p, from, &part);
+    if (st != MPX_OK)
+      return st;
+    uint64_t back;
+    if (!part.entry_len) {
+      back = NEAR; /* Past the end. */
+    } else if (part.number < p->list.number || part.number == UINT64_MAX) {
+      break;
+    } else {
+      const uint64_t found = part.number - p->list.number;
+      if (found <= want && want - found <= NEAR) {
+        p->segment_end_ms += found * p->list.entry_ms;
+        return MPX_OK;
+      }
+      if (found < want) {
+        from += (want - found - 1) * len;
+        continue;
+      }
+      back = found - want + 1;
+    }
+    from = from > p->list.first + back * len ? from - back * len : p->list.first;
+  }
+  list_restart(p);
+  return MPX_OK;
+}
+
+static MpxStatus list_start(MpxMediaPlayer *p) {
+  MpxHlsPart part;
+  p->hls.start_offset_ms = 0;
+  MpxStatus st = list_part(p, 0, &part);
+  if (st != MPX_OK)
+    return st;
+  p->list.on = true;
+  p->full_window = false;
+  p->list.first = part.entry_at;
+  p->list.entry_len = part.even ? part.entry_len : 0;
+  p->list.entry_ms = part.entry_ms;
+  p->list.number = part.number;
+  /* As with a film: listed from its beginning, or from the offset on. */
+  const uint64_t inside = p->hls.resume_ms < p->hls.start_offset_ms
+                              ? p->hls.resume_ms
+                              : p->hls.start_offset_ms;
+  p->origin_ms = p->segment_end_ms = p->hls.resume_ms - inside;
+  p->hls.resume_ms = 0;
+  return inside ? list_go(p, inside) : MPX_OK;
+}
+
 static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
+  MpxHlsPart part;
+  if (first)
+    p->list.on = false;
+  else if (p->list.on)
+    return list_part(p, p->list.next, &part);
   MpxStatus st = first ? ask_decision(p, p->playlist_url) : MPX_OK;
   if (st != MPX_OK)
     return st;
@@ -194,6 +313,8 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
     const MpxHlsVariant *choice = mpx_hls_select_variant(&master, 0, 0);
     if (choice) {
       memcpy(p->playlist_url, choice->uri, sizeof(p->playlist_url));
+      if (p->kind == MPX_MEDIA_MUSIC)
+        return list_start(p);
       st = fetch(p, p->playlist_url, PLAYLIST);
       if (st != MPX_OK)
         return st;
@@ -607,7 +728,12 @@ static MpxStatus reopen_dropped(MpxMediaPlayer *p) {
 
 /* Plays on within what this transcode has made or is about to. */
 static MpxStatus seek_within(MpxMediaPlayer *p, uint64_t target) {
-  if (target < p->segment_end_ms) {
+  if (p->list.on && target < p->segment_end_ms) {
+    MpxStatus st =
+        list_go(p, target > p->origin_ms ? target - p->origin_ms : 0);
+    if (st != MPX_OK)
+      return st;
+  } else if (target < p->segment_end_ms) {
     mpx_hls_ring_init(&p->hls);
     p->segment_end_ms = p->origin_ms;
     p->hls.skip_ms = target > p->origin_ms ? target - p->origin_ms : 0;

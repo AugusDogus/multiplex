@@ -97,6 +97,13 @@ static void fill_chapters(MpxApp *app) {
   }
 }
 
+uint32_t mpx_player_chapter(const MpxApp *app, uint64_t at_ms) {
+  uint32_t i = 0u;
+  while (i + 1u < app->chapter_count && app->chapters[i + 1u].start_ms <= at_ms)
+    ++i;
+  return i;
+}
+
 static void open_chapters(MpxApp *app) {
   MpxShelf *row = &app->chapter_row;
   const uint64_t now = app->scrubbing ? app->scrub_ms : app->player_pos_ms;
@@ -104,9 +111,7 @@ static void open_chapters(MpxApp *app) {
                 MPX_SHAPE_STILL, "Chapters");
   row->list.total = (uint32_t)app->chapter_count;
   row->list.load = MPX_LOAD_READY;
-  while (row->list.focus + 1u < row->list.total &&
-         app->chapters[row->list.focus + 1u].start_ms <= now)
-    ++row->list.focus;
+  row->list.focus = mpx_player_chapter(app, now);
   mpx_nav_scroll_shelf(app, &row->list);
   row->list.scroll_from = row->list.scroll_to;
   fill_chapters(app);
@@ -235,9 +240,19 @@ static bool one_pair_of_shoulders(MpxPad pad) {
 static uint32_t held_triggers(MpxApp *app, uint64_t delta_ms) {
   enum { HOLD_MS = 400 };
   const uint32_t shoulders = app->held & (MPX_BTN_L1 | MPX_BTN_R1);
+  /* In music the shoulders change the track. Its bar has the arrows. */
+  const uint32_t arrows = app->held & (MPX_BTN_LEFT | MPX_BTN_RIGHT);
+  if (app->screen == MPX_SCREEN_MUSIC && app->row == 0u && arrows != 0u) {
+    app->shoulder_ms += delta_ms;
+    return app->shoulder_ms < HOLD_MS               ? 0u
+           : arrows == MPX_BTN_LEFT                 ? MPX_BTN_L2
+           : arrows == MPX_BTN_RIGHT                ? MPX_BTN_R2
+                                                    : 0u;
+  }
   app->shoulder_ms = shoulders != 0u ? app->shoulder_ms + delta_ms : 0u;
   uint32_t held = app->held & (MPX_BTN_L2 | MPX_BTN_R2);
-  if (one_pair_of_shoulders(app->pad) && app->shoulder_ms >= HOLD_MS)
+  if (app->screen != MPX_SCREEN_MUSIC && one_pair_of_shoulders(app->pad) &&
+      app->shoulder_ms >= HOLD_MS)
     held |= ((shoulders & MPX_BTN_L1) != 0u ? MPX_BTN_L2 : 0u) |
             ((shoulders & MPX_BTN_R1) != 0u ? MPX_BTN_R2 : 0u);
   return held;
@@ -264,6 +279,18 @@ static void tick_triggers(MpxApp *app, uint64_t delta_ms) {
   app->hud_until_ms = app->now_ms + HUD_MS;
   const int64_t by = (int64_t)(step * speed);
   skip(app, held == MPX_BTN_L2 ? -by : by);
+}
+
+void mpx_player_seek(MpxApp *app, uint64_t to_ms) { seek_to(app, to_ms); }
+
+void mpx_player_skip(MpxApp *app, bool ahead) {
+  skip(app, ahead ? STEP_MS : -STEP_MS);
+}
+
+void mpx_player_scrubs(MpxApp *app, uint64_t delta_ms) {
+  tick_triggers(app, delta_ms);
+  if (app->scrubbing && app->now_ms >= app->scrub_due_ms)
+    seek_to(app, app->scrub_ms);
 }
 
 static bool has_settings(const MpxApp *app) {
@@ -304,9 +331,7 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
     if (app->player_dur_ms > 0u && app->player_pos_ms > app->player_dur_ms)
       app->player_pos_ms = app->player_dur_ms;
   }
-  tick_triggers(app, delta_ms);
-  if (app->scrubbing && app->now_ms >= app->scrub_due_ms)
-    seek_to(app, app->scrub_ms);
+  mpx_player_scrubs(app, delta_ms);
   const bool visible = app->hud != MPX_HUD_HIDDEN;
   if (up_next_in(app) == 0u)
     app->prompt_col = 0u;

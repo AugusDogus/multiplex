@@ -69,6 +69,14 @@ export const chaptersOf = (id: string) =>
     endTimeOffset: (i + 1) * 30_000,
     thumb: `/library/media/${id}/chapterImages/${i + 1}`,
   }));
+/** A book has one every few minutes. They have no pictures. */
+export const bookChapters = (length: number) =>
+  Array.from({ length: Math.floor(length / 900_000) }, (_, i) => ({
+    index: i + 1,
+    tag: `Tide ${i + 1}`,
+    startTimeOffset: i * 900_000,
+    endTimeOffset: (i + 1) * 900_000,
+  }));
 export const channel = {
   ...playable("301", "channel", "Multiplex TV", "/livetv/301/live.m3u8", "m3u8", 0),
   stream: "/livetv/301/live.ts",

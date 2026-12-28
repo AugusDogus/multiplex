@@ -974,6 +974,122 @@ static void test_music_transcode(void) {
   assert(server.stops == 1);
 }
 
+typedef struct BookServer {
+  unsigned seconds, lists, parts, last, offset;
+  bool ranges, numbered;
+} BookServer;
+
+/* A track listed by the second, as a real server does it, for a day and more. */
+static size_t book_list(const BookServer *b, char *out, size_t cap,
+                        uint64_t from) {
+  char line[80];
+  uint64_t at = 0;
+  size_t n = 0;
+  for (unsigned i = 0; i <= b->seconds + 1 && n < cap; ++i) {
+    int len;
+    if (!i)
+      len = b->offset ? snprintf(line, sizeof(line),
+                                 "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n"
+                                 "#EXT-X-START:TIME-OFFSET=%u.000000\n",
+                                 b->offset)
+                      : snprintf(line, sizeof(line),
+                                 "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n");
+    else if (i > b->seconds)
+      len = snprintf(line, sizeof(line), "#EXT-X-ENDLIST\n");
+    else
+      len = snprintf(line, sizeof(line), "#EXTINF:1.000000,\n%s%05u.ts\n",
+                     b->numbered ? "" : "part-", i - 1);
+    for (int k = 0; k < len && n < cap; ++k, ++at)
+      if (at >= from)
+        out[n++] = line[k];
+  }
+  return n;
+}
+
+static MpxStatus book_request(void *ctx, const char *method, const char *url,
+                              const char *headers, const uint8_t *body,
+                              size_t len, uint8_t *buf, size_t cap,
+                              MpxHttpResponse *resp) {
+  BookServer *b = ctx;
+  (void)method, (void)body, (void)len;
+  resp->status_code = 200;
+  const char *offset = strstr(url, "&offset=");
+  if (strstr(url, "/start.m3u8?")) {
+    b->offset = offset ? (unsigned)strtoul(offset + 8, NULL, 10) : 0;
+    const char master[] =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=256000\nbase/index.m3u8\n";
+    memcpy(buf, master, strlen(master));
+    resp->body_len = strlen(master);
+  } else if (strstr(url, "/index.m3u8")) {
+    const char *range = strstr(headers, "Range: bytes=");
+    assert(range);
+    const uint64_t from = strtoull(range + 13, NULL, 10);
+    b->lists++;
+    if (b->ranges) {
+      resp->body_len = book_list(b, (char *)buf, 4096, from);
+      resp->status_code = resp->body_len ? 206 : 416;
+    } else {
+      resp->body_len = book_list(b, (char *)buf, cap, 0);
+    }
+  } else if (strstr(url, ".ts")) {
+    const char *name = strrchr(url, '/') + 1;
+    b->last = (unsigned)strtoul(b->numbered ? name : name + 5, NULL, 10);
+    b->parts++;
+    memcpy(buf, clip, clip_len);
+    resp->body_len = clip_len;
+  }
+  return MPX_OK;
+}
+
+static void test_book(void) {
+  static MpxMediaPlayer player;
+  static MpxPlayerBuffer work;
+  char url[MPX_HLS_URI_MAX];
+  OK(mpx_hls_build_music_url("https://pms", "/library/metadata/410", "console",
+                             "token", 256u, url, sizeof(url)));
+  /* 31 hours by the byte; and lists that cannot be read like that, which are
+   * read in order. */
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    BookServer b = {.seconds = kind ? 3000 : 111600,
+                    .ranges = kind != 1,
+                    .numbered = kind != 2};
+    MpxNetHal net = {.ctx = &b, .http_request = book_request};
+    MpxMediaHal media;
+    OK(mpx_player_init(&player, net, NULL, work.net_buf, sizeof(work.net_buf),
+                       &media));
+    OK(media.open_stream(&player, MPX_MEDIA_MUSIC, url, 0));
+    OK(media.play(&player));
+    for (unsigned i = 0; i < 200; ++i)
+      OK(mpx_player_step(&player, 1000));
+    assert(player.position_ms == 200000 && b.last == 200 && b.parts == 201);
+    assert(b.lists == 4); /* One for each 64 parts, however long it is. */
+    const unsigned places[] = {225, 5, 100, 0, 220};
+    for (unsigned i = 0; i < 5; ++i) {
+      OK(media.seek_ms(&player, places[i] * 1000u + 400u));
+      assert(b.last == places[i] && player.position_ms == places[i] * 1000u + 400u);
+      OK(mpx_player_step(&player, 1000));
+      assert(b.last == places[i] + 1);
+    }
+    /* Further on it is started there, and lists all of it all the same. */
+    const unsigned far[] = {2000, 99990, 100010, 111598, 1500};
+    for (unsigned i = 0; i < 5; ++i) {
+      if (far[i] >= b.seconds)
+        continue;
+      b.lists = 0;
+      OK(media.seek_ms(&player, far[i] * 1000u));
+      assert(b.last == far[i] && player.position_ms == far[i] * 1000u);
+      assert(kind || b.lists <= 6);
+      OK(mpx_player_step(&player, 1000));
+      assert(b.last == far[i] + 1);
+    }
+    OK(media.seek_ms(&player, (b.seconds - 2) * 1000u));
+    for (unsigned i = 0; i < 3 && player.state == MPX_PLAYER_PLAYING; ++i)
+      OK(mpx_player_step(&player, 1000));
+    assert(player.state == MPX_PLAYER_ENDED && b.last == b.seconds - 1);
+    OK(media.close(&player));
+  }
+}
+
 static void test_two_pending_stops(void) {
   StopOrigins origins = {
       .status = {503, 503},
@@ -2752,6 +2868,7 @@ int main(int argc, char **argv) {
   test_kept_connection();
   test_one_scrobble();
   test_music_transcode();
+  test_book();
   test_two_pending_stops();
   test_real_resume();
   test_dropped_transcode();

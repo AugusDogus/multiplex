@@ -1,6 +1,7 @@
 import { artworkPng, logoPng } from "./artwork";
 import {
   artworkOf,
+  bookChapters,
   catalogFor,
   channel,
   type EmulateFixture,
@@ -14,7 +15,7 @@ import {
 } from "./catalog";
 import { browseMeta, browseValues, credit, describe, rowFilter } from "./details";
 import { playbackHistory, unsigned } from "./history";
-import { tunerStream } from "./transport";
+import { retime, tunerStream } from "./transport";
 
 export const machineIdentifier = "multiplex-local-pms";
 const epg = "tv.plex.providers.epg.xmltv:73";
@@ -488,6 +489,9 @@ export function library(fixture: EmulateFixture = "default") {
       ...(q.get("includeChapters") === "1" && entry.type === "movie"
         ? { Chapter: chaptersOf(entry.ratingKey) }
         : {}),
+      ...(q.get("includeChapters") === "1" && entry.type === "track" && "parentTitle" in entry
+        ? { Chapter: bookChapters("duration" in entry ? entry.duration : 0) }
+        : {}),
     });
     // Songs are played too, but this row is for what was not watched to its end.
     const continued = () =>
@@ -767,7 +771,25 @@ function photo(q: URLSearchParams, format: "png" | "svg") {
  * A song's stream has no picture in it. As on a real server, start.m3u8 leads to a playlist that
  * lists the whole track from the beginning, a second at a time.
  */
-const tone = (i: number) => fixture(`song${i % 4}.mpegts`);
+async function tone(second: number) {
+  const bytes = await fixture(`song${second % 4}.mpegts`).bytes();
+  // The clock says where in the track it is, ten seconds on, whatever was asked for before.
+  retime(bytes, (10 + second - (1.4 + (second % 4))) * 90_000, new Map());
+  return bytes;
+}
+/** `Range: bytes=a-b` of a text, or all of it. */
+function ranged(text: string, range: string | null) {
+  const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(range ?? "") ?? [];
+  const headers = { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store" };
+  if (from === undefined) return new Response(text, { headers });
+  if (Number(from) >= text.length) return new Response(null, { status: 416 });
+  const part = text.slice(Number(from), to ? Number(to) + 1 : undefined);
+  const end = Number(from) + part.length - 1;
+  return new Response(part, {
+    status: 206,
+    headers: { ...headers, "Content-Range": `bytes ${from}-${end}/${text.length}` },
+  });
+}
 const m3u8 = (lines: readonly string[]) =>
   new Response(lines.join("\n") + "\n", {
     headers: { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store" },
@@ -785,16 +807,15 @@ function songStart(q: URLSearchParams, transcodes?: Set<string>) {
     `session/${session ?? "none"}/${offset}/index.m3u8?length=${length}`,
   ]);
 }
-function songList(length: number, from: number) {
+function songList(length: number, from: number, range: string | null) {
   const lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1"];
   lines.push("#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD");
   if (from > 0) lines.push(`#EXT-X-START:TIME-OFFSET=${from}`);
   for (let i = 0; i * 1000 < length; i++) {
-    if (i > 0 && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
-    lines.push(`#EXTINF:${(Math.min(1000, length - i * 1000) / 1000).toFixed(3)},`);
+    lines.push(`#EXTINF:${(Math.min(1000, length - i * 1000) / 1000).toFixed(6)},`);
     lines.push(`${String(i).padStart(5, "0")}.ts`);
   }
-  return m3u8([...lines, "#EXT-X-ENDLIST"]);
+  return ranged([...lines, "#EXT-X-ENDLIST", ""].join("\n"), range);
 }
 const tsHeaders = { "Content-Type": "video/mp2t" };
 /** A live playlist keeps its last minute, so a viewer can go back a little. */
@@ -832,7 +853,7 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
 const knownPlatforms = new Set(["web", "chrome", "safari", "firefox", "ios", "tvos", "android"]);
 /** Sessions streaming now, and sessions the transcoder has decided how to play. */
 type Transcoder = { readonly transcodes: Set<string>; readonly decided: Set<string> };
-export async function streams(url: URL, transcoder?: Transcoder) {
+export async function streams(url: URL, transcoder?: Transcoder, range: string | null = null) {
   const path = url.pathname;
   const session = url.searchParams.get("session");
   if (
@@ -882,13 +903,14 @@ export async function streams(url: URL, transcoder?: Transcoder) {
     /^\/music\/:\/transcode\/universal\/session\/[^/]+\/([\d.]+)\/(index\.m3u8|\d+\.ts)$/.exec(
       path,
     ) ?? [];
-  if (song === "index.m3u8") return songList(Number(url.searchParams.get("length")), Number(from));
+  if (song === "index.m3u8")
+    return songList(Number(url.searchParams.get("length")), Number(from), range);
   if (song) {
     const second = Number.parseInt(song, 10);
     // What lies before the place it was started from was never made: one empty packet.
     const made = second >= Math.floor(Number(from));
     return new Response(
-      made ? tone(second) : new Uint8Array(188).fill(0xff).with(0, 0x47).with(1, 0x1f),
+      made ? await tone(second) : new Uint8Array(188).fill(0xff).with(0, 0x47).with(1, 0x1f),
       {
         headers: tsHeaders,
       },

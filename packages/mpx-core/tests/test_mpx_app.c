@@ -50,6 +50,15 @@ static void wait_ms(uint32_t ms) {
   EXPECT(mpx_app_tick(&app, NULL, app.now_ms + ms) == MPX_OK, "tick");
 }
 
+/* A button kept down, over frames of 20 ms. */
+static void hold(uint32_t button, uint32_t ms) {
+  MpxInputState input = {.buttons_pressed = button, .buttons_held = button};
+  for (uint32_t at = 0u; at < ms; at += 20u) {
+    EXPECT(mpx_app_tick(&app, &input, app.now_ms + 20u) == MPX_OK, "tick");
+    input.buttons_pressed = 0u;
+  }
+}
+
 static const char *run_text(const MpxDrawCmd *cmd) {
   return cmd->type == MPX_DRAW_GLYPH_RUN
              ? &list.text_arena[cmd->data.glyph_run.text_offset]
@@ -1372,6 +1381,7 @@ static void test_up_next(void) {
 
 /* Down shows the chapters from the one that plays, however many there are. */
 static void test_chapters(void) {
+  enum { COUNT = 60 };
   for (size_t t = 0u; t < TIERS; ++t) {
     start_demo(tiers[t]);
     app.is_demo_mode = false;
@@ -1382,8 +1392,8 @@ static void test_chapters(void) {
     EXPECT(!says("Chapters"), "says nothing of chapters");
     press(MPX_BTN_DOWN);
     EXPECT(app.hud == MPX_HUD_BAR, "Down has nowhere to go");
-    app.chapter_count = MPX_APP_CHAPTERS;
-    for (uint32_t i = 0u; i < MPX_APP_CHAPTERS; ++i) {
+    app.chapter_count = COUNT;
+    for (uint32_t i = 0u; i < COUNT; ++i) {
       app.chapters[i].start_ms = i * 100000u;
       snprintf(app.chapters[i].title, sizeof(app.chapters[i].title), "Part %u",
                (unsigned)i + 1u);
@@ -1396,7 +1406,7 @@ static void test_chapters(void) {
     EXPECT(app.hud == MPX_HUD_CHAPTERS && app.chapter_row.list.focus == 30u,
            "opens on the one that plays, not %u",
            (unsigned)app.chapter_row.list.focus);
-    for (uint32_t i = 31u; i < MPX_APP_CHAPTERS + 2u; ++i) {
+    for (uint32_t i = 31u; i < COUNT + 2u; ++i) {
       press(MPX_BTN_RIGHT);
       wait_ms(500u);
       render("further chapters");
@@ -1411,11 +1421,11 @@ static void test_chapters(void) {
       }
       EXPECT(says(name), "'%s' is there, tier %u", name, (unsigned)tiers[t]);
     }
-    EXPECT(app.chapter_row.list.focus == MPX_APP_CHAPTERS - 1u, "to the last");
+    EXPECT(app.chapter_row.list.focus == COUNT - 1u, "to the last");
     press(MPX_BTN_LEFT);
     press(MPX_BTN_ACCEPT);
     EXPECT(app.hud == MPX_HUD_BAR && app.player_seek &&
-               app.player_pos_ms == (MPX_APP_CHAPTERS - 2u) * 100000u,
+               app.player_pos_ms == (COUNT - 2u) * 100000u,
            "confirm plays from there: %u", (unsigned)app.player_pos_ms);
     press(MPX_BTN_DOWN);
     press(MPX_BTN_BACK);
@@ -3265,6 +3275,82 @@ static void test_song_playlist(void) {
   EXPECT(app.screen == MPX_SCREEN_HOME, "which leaves its page");
 }
 
+/* A book of 31 hours, with as many chapters as one was seen to have. */
+static void test_long_song(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    open_songs(tiers[t], 2u);
+    MpxCatalogItem *book = &app.grid.items[0];
+    book->duration_ms = 111600000u;
+    press(MPX_BTN_PLAY_PAUSE);
+    app.player_waiting = false;
+    app.player_pos_ms = 36000000u;
+    while (!app.on_song)
+      press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("a long song");
+    EXPECT(says("10:00:00") && says("31:00:00") && !says("Chapters"),
+           "its time in hours, tier %u", (unsigned)tiers[t]);
+
+    /* The bar: a press is ten seconds, and holding runs through it. */
+    press(MPX_BTN_UP);
+    press(MPX_BTN_RIGHT);
+    render("a skip");
+    EXPECT(app.scrubbing && says("10:00:10"), "shows where it leads");
+    wait_ms(500u);
+    EXPECT(!app.scrubbing && app.player_pos_ms == 36010000u, "and goes there");
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_BACK);
+    EXPECT(!app.scrubbing && app.screen == MPX_SCREEN_MUSIC &&
+               app.player_pos_ms == 36010000u,
+           "Back calls a skip off");
+    const uint64_t from = app.player_pos_ms;
+    hold(MPX_BTN_RIGHT, 6000u);
+    EXPECT(app.scrubbing && app.scrub_ms > from + 7200000u,
+           "held for six seconds it passes hours: %u s",
+           (unsigned)((app.scrub_ms - from) / 1000u));
+    press(MPX_BTN_BACK);
+    hold(MPX_BTN_L2, 6000u);
+    EXPECT(app.scrub_ms + 7200000u < from, "as the trigger does, back");
+    press(MPX_BTN_BACK);
+
+    app.chapter_count = MPX_APP_CHAPTERS;
+    for (uint32_t i = 0u; i < MPX_APP_CHAPTERS; ++i) {
+      app.chapters[i] = (MpxChapter){.start_ms = i * 270000u};
+      snprintf(app.chapters[i].title, sizeof(app.chapters[i].title), "Part %u",
+               (unsigned)i + 1u);
+    }
+    app.player_pos_ms = 370u * 270000u + 5000u;
+    press(MPX_BTN_DOWN);
+    render("with chapters");
+    EXPECT(says("Chapters") && says("Part 371"), "it names the one that plays");
+    while (!(app.panel_depth > 0u)) {
+      press(MPX_BTN_RIGHT);
+      if (app.col == 3u)
+        press(MPX_BTN_ACCEPT);
+    }
+    render("chapters");
+    EXPECT(app.panel[0].at == 370u && says("Part 371") && says("27:45:00"),
+           "the list opens at it");
+    for (uint32_t i = 0u; i < MPX_APP_CHAPTERS; ++i) {
+      press(MPX_BTN_DOWN);
+      render("further");
+      char name[24];
+      snprintf(name, sizeof(name), "Part %u", (unsigned)app.panel[0].at + 1u);
+      EXPECT(says(name), "'%s' is in view", name);
+    }
+    EXPECT(app.panel[0].at == MPX_APP_CHAPTERS - 1u, "down to the last");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.panel_depth == 0u && app.player_seek &&
+               app.player_pos_ms == (MPX_APP_CHAPTERS - 1u) * 270000u,
+           "confirm goes there");
+    mpx_panel_open(&app, MPX_PANEL_CHAPTERS);
+    mpx_app_step_song(&app, 1);
+    press(MPX_BTN_DOWN);
+    EXPECT(app.panel_depth == 0u && app.chapter_count == 0u,
+           "the next song has none, and the list closes");
+  }
+}
+
 /* A row of a search holds artists and albums as well. */
 static void test_songs_in_a_mix(void) {
   start_live(MPX_TIER_2);
@@ -3295,17 +3381,6 @@ static void test_songs_in_a_mix(void) {
   fill(&app.home[0], "Music", "", mix, 1u);
   press(MPX_BTN_ACCEPT);
   EXPECT(app.player_pos_ms == 0u, "or, near its end, from the beginning");
-
-  /* A day long: said in words, and never opened. */
-  mix[0].duration_ms = 111600000u;
-  mix[0].view_offset_ms = 0u;
-  fill(&app.home[0], "Music", "", mix, 1u);
-  press(MPX_BTN_ACCEPT);
-  EXPECT(app.player_failed == MPX_FAILURE_LENGTH && !app.player_waiting &&
-             app.message[0] != '\0',
-         "a track nothing here can play yet");
-  press(MPX_BTN_PLAY_PAUSE);
-  EXPECT(app.player_failed == MPX_FAILURE_LENGTH, "Play does not change that");
 }
 
 static void test_loader_guide(void) {
@@ -3802,6 +3877,7 @@ int main(void) {
   test_songs();
   test_back_past_the_music();
   test_song_playlist();
+  test_long_song();
   test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();
