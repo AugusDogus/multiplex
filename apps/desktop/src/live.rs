@@ -490,8 +490,8 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         let tick = Duration::from_millis(match &worker.player {
             // A loading player starts on the tick that finds it ready.
             Some(player) if !player.ready() => 20,
-            // A subtitle line shows on the tick after its time comes.
-            Some(player) if player.captioned() => 50,
+            // A subtitle line shows on the tick after its time comes, a waiting seek goes out on one.
+            Some(player) if player.hurried() => 50,
             _ => 250,
         });
         let delay = if worker.room.is_some() {

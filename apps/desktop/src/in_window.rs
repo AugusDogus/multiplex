@@ -12,7 +12,10 @@ use rune::{
     NativeSurface,
     native_surface::{ByteFrame, ColorInfo, Format, PlaneRecycler},
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 type Result<T> = std::result::Result<T, PlaybackError>;
 
@@ -204,18 +207,32 @@ enum Subtitle {
     Sidecar(Captions),
 }
 
+/// A server that converts a film starts over for every seek it is sent, one after another, even for
+/// those nobody waits for any more. A held arrow key would keep it busy for most of a minute.
+/// So while one seek is under way only the newest wish is kept. It is sent when that seek lands, or
+/// once the wishes have stopped changing for `QUIET` and the seek under way has had `PATIENCE`.
+const QUIET: Duration = Duration::from_millis(250);
+const PATIENCE: Duration = Duration::from_secs(1);
+
+struct Wish {
+    ms: u64,
+    at: Instant,
+}
+
 pub struct InWindowPlayer {
     pipeline: gst::Element,
     embedded: Embedded,
     subtitle: Subtitle,
     surface: NativeSurface,
     info: PlaybackTelemetry,
-    pending_seek: Option<u64>,
+    /// Where to seek next, once the first preroll or the seek under way allows it.
+    pending_seek: Option<Wish>,
     /// The first preroll after a load, which always targets PAUSED. Given a PLAYING target, a
     /// playbin that finishes it queues its own step to PLAYING. A pause that lands before that
     /// step cancels it and leaves the playbin changing state for ever, so no later play works.
     preroll: bool,
-    seeking: bool,
+    /// When the seek under way was sent.
+    seeking: Option<Instant>,
     buffering: bool,
 }
 
@@ -275,7 +292,7 @@ impl InWindowPlayer {
             surface,
             pending_seek: None,
             preroll: false,
-            seeking: false,
+            seeking: None,
             buffering: false,
             info: PlaybackTelemetry {
                 backend_name: "GStreamer",
@@ -362,7 +379,9 @@ impl InWindowPlayer {
     fn position(&self) -> Option<u64> {
         // Until a seek lands the pipeline still answers with where it was.
         self.pending_seek
-            .or_else(|| self.seeking.then_some(self.info.position_ms))
+            .as_ref()
+            .map(|wish| wish.ms)
+            .or_else(|| self.seeking.map(|_| self.info.position_ms))
             .or_else(|| {
                 self.pipeline
                     .query_position::<ClockTime>()
@@ -383,24 +402,47 @@ impl InWindowPlayer {
             _ => None,
         }
     }
+    fn send_seek(&mut self, ms: u64, rate: f64) -> Result<()> {
+        self.pipeline
+            .seek(
+                rate,
+                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::SeekType::Set,
+                ClockTime::from_mseconds(ms),
+                gst::SeekType::None,
+                ClockTime::NONE,
+            )
+            .map_err(|_| PlaybackError::Pipeline("seek"))?;
+        self.seeking = Some(Instant::now());
+        Ok(())
+    }
+    /// Sends the newest wish if its turn has come.
+    fn send_wish(&mut self) {
+        let due = self.seeking.is_none_or(|sent| {
+            sent.elapsed() >= PATIENCE
+                && self
+                    .pending_seek
+                    .as_ref()
+                    .is_some_and(|wish| wish.at.elapsed() >= QUIET)
+        });
+        if !self.preroll
+            && due
+            && let Some(wish) = self.pending_seek.take()
+        {
+            // A stream that refuses plays on where it is, and the playhead shows that. Failing the
+            // tick instead would give up on the stream.
+            let _ = self.send_seek(wish.ms, self.info.playback_rate);
+        }
+    }
     fn seek(&mut self, ms: u64, rate: f64) -> Result<()> {
         if ms > ClockTime::MAX.mseconds() {
             return Err(PlaybackError::Pipeline("seek beyond the clock range"));
         }
-        if self.preroll {
-            self.pending_seek = Some(ms);
+        if self.preroll || self.seeking.is_some() {
+            let at = Instant::now();
+            self.pending_seek = Some(Wish { ms, at });
         } else {
-            self.pipeline
-                .seek(
-                    rate,
-                    gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                    gst::SeekType::Set,
-                    ClockTime::from_mseconds(ms),
-                    gst::SeekType::None,
-                    ClockTime::NONE,
-                )
-                .map_err(|_| PlaybackError::Pipeline("seek"))?;
-            self.seeking = true;
+            self.send_seek(ms, rate)?;
         }
         self.info.position_ms = ms;
         self.info.playback_rate = rate;
@@ -424,7 +466,7 @@ impl PlaybackBackend for InWindowPlayer {
         self.info.position_ms = 0;
         self.info.playback_rate = 1.;
         self.preroll = true;
-        self.seeking = false;
+        self.seeking = None;
         self.buffering = false;
         self.pending_seek = None;
         self.info.presented_frames = 0;
@@ -474,11 +516,17 @@ impl PlaybackBackend for InWindowPlayer {
                 gst::MessageView::Error(_) => {
                     return Err(PlaybackError::Pipeline("decode this item"));
                 }
-                gst::MessageView::Eos(_) if self.info.media_kind != MediaKind::Photo => {
+                // The end of what played before a seek is not the end of what plays after it.
+                gst::MessageView::Eos(_)
+                    if self.info.media_kind != MediaKind::Photo && self.seeking.is_none() =>
+                {
                     self.info.state = TransportState::Idle
                 }
                 gst::MessageView::Buffering(progress) => self.buffering = progress.percent() < 100,
-                gst::MessageView::AsyncDone(_) if !self.preroll => self.seeking = false,
+                gst::MessageView::AsyncDone(_) if !self.preroll => {
+                    self.seeking = None;
+                    self.send_wish();
+                }
                 gst::MessageView::AsyncDone(_) => {
                     self.preroll = false;
                     if matches!(self.info.media_kind, MediaKind::Movie | MediaKind::Tv)
@@ -486,8 +534,8 @@ impl PlaybackBackend for InWindowPlayer {
                     {
                         return Err(PlaybackError::Pipeline("decode the video track"));
                     }
-                    if let Some(pos) = self.pending_seek.take() {
-                        self.seek_ms(pos)?;
+                    if let Some(wish) = self.pending_seek.take() {
+                        self.send_seek(wish.ms, self.info.playback_rate)?;
                     }
                     if self.info.state == TransportState::Playing {
                         self.play()?;
@@ -496,6 +544,7 @@ impl PlaybackBackend for InWindowPlayer {
                 _ => {}
             }
         }
+        self.send_wish();
         if let Some(pos) = self.position() {
             self.info.position_ms = pos;
         }
@@ -544,8 +593,8 @@ pub(crate) trait LivePlayer: PlaybackBackend {
     fn caption(&self) -> Option<String> {
         None
     }
-    /// Whether subtitles are on that `caption` has to be asked for.
-    fn captioned(&self) -> bool {
+    /// Whether a subtitle line or a seek waits for the next tick.
+    fn hurried(&self) -> bool {
         false
     }
     fn ready(&self) -> bool {
@@ -568,7 +617,7 @@ impl LivePlayer for InWindowPlayer {
         !self.preroll
     }
     fn playback_ready(&self) -> bool {
-        self.ready() && !self.seeking && !self.buffering && self.info.presented_frames > 0
+        self.ready() && self.seeking.is_none() && !self.buffering && self.info.presented_frames > 0
     }
     fn caption(&self) -> Option<String> {
         let position = self.info.position_ms;
@@ -578,8 +627,8 @@ impl LivePlayer for InWindowPlayer {
             Subtitle::Sidecar(captions) => captions.at(position),
         }
     }
-    fn captioned(&self) -> bool {
-        !matches!(self.subtitle, Subtitle::Off)
+    fn hurried(&self) -> bool {
+        self.pending_seek.is_some() || !matches!(self.subtitle, Subtitle::Off)
     }
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
         let captions = Captions::default();
@@ -623,7 +672,6 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn negotiated_hdr_and_sdr_keep_their_transfer()
@@ -1001,6 +1049,78 @@ mod tests {
         player.seek_ms(2300)?;
         assert_eq!(player.caption().as_deref(), Some("fr2"));
         assert_eq!(text(lines_until(&mut player, 3300)?), ["fr2", "fr3"]);
+        Ok(())
+    }
+
+    /// A held arrow key repeats about 30 times a second.
+    #[test]
+    fn many_quick_seeks_become_a_few_and_end_at_the_last() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("long.mkv");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64"])
+                .args(["-c:v", "libx264", "-t", "60"])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        let video = player
+            .pipeline
+            .property::<Option<gst::Element>>("video-sink")
+            .and_then(|sink| sink.static_pad("sink"))
+            .ok_or("video sink pad")?;
+        let settle = |player: &mut InWindowPlayer| -> TestResult {
+            let start = Instant::now();
+            while !player.playback_ready() {
+                assert!(start.elapsed().as_secs() < 20, "never settled");
+                run_for(player, Duration::from_millis(5))?;
+            }
+            Ok(())
+        };
+        player.load(url.as_str(), MediaKind::Movie, 60_000)?;
+        settle(&mut player)?;
+        // Every seek takes 200 ms to land, and flushes the pipeline once.
+        let flushes = Arc::new(Mutex::new(0));
+        let count = flushes.clone();
+        let kinds = gst::PadProbeType::EVENT_FLUSH | gst::PadProbeType::BUFFER;
+        let slow = Mutex::new(false);
+        video.add_probe(kinds, move |_, info| {
+            let lock = |e: std::sync::PoisonError<_>| e.into_inner();
+            if info
+                .event()
+                .is_some_and(|e| e.type_() == gst::EventType::FlushStart)
+            {
+                *count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                *slow.lock().unwrap_or_else(lock) = true;
+            } else if info.buffer().is_some()
+                && std::mem::take(&mut *slow.lock().unwrap_or_else(lock))
+            {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            gst::PadProbeReturn::Ok
+        });
+        for step in 1..=40 {
+            player.seek_ms(step * 1000)?;
+            // The playhead follows every press, whatever has been sent.
+            assert_eq!(player.telemetry().position_ms, step * 1000);
+            run_for(&mut player, Duration::from_millis(15))?;
+        }
+        settle(&mut player)?;
+        let landed = player.telemetry().position_ms;
+        assert!((40_000..41_000).contains(&landed), "landed at {landed}");
+        let sent = *flushes.lock().unwrap_or_else(|e| e.into_inner());
+        assert!((2..=6).contains(&sent), "sent {sent} seeks");
+        // The end still counts after a seek to it.
+        player.seek_ms(59_500)?;
+        let start = Instant::now();
+        while player.telemetry().state != TransportState::Idle {
+            assert!(start.elapsed().as_secs() < 20, "never ended");
+            run_for(&mut player, Duration::from_millis(5))?;
+        }
         Ok(())
     }
 
