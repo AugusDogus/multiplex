@@ -9,6 +9,12 @@ RUN git clone --recursive https://github.com/XboxDev/nxdk.git /opt/nxdk && \
     cd /opt/nxdk && git checkout 29638d0b001f179b73c3513489af10ddc2986216 && \
     git submodule update --init --recursive
 
+# lwIP spends 8 seconds of every start asking whether anybody else has the
+# address that the router just handed out. Routers keep track of that.
+RUN cd /opt/nxdk/lib/net/nforceif/include && \
+    sed -i 's/^#define LWIP_DHCP  .*/&\n#define LWIP_DHCP_DOES_ACD_CHECK        0/' lwipopts.h && \
+    grep -q LWIP_DHCP_DOES_ACD_CHECK lwipopts.h
+
 # nxdk's libraries and image tools, so that only Multiplex is left to compile.
 RUN PATH="/opt/nxdk/bin:${PATH}" make -C /opt/nxdk/samples/hello NXDK_DIR=/opt/nxdk NXDK_NET=y -j4
 

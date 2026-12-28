@@ -144,6 +144,14 @@ static const MpxDcVideoFrame *xbox_pull_video(MpxXboxContext *ctx) {
   t->height = t->tex_h = g_xbox_picture.height;
   ctx->quads.video_aspect_w = g_xbox_picture.aspect_w;
   ctx->quads.video_aspect_h = g_xbox_picture.aspect_h;
+  if (ctx->widescreen) {
+    /* 16:9 is then the shape of all 640x480. */
+    const uint32_t w = g_xbox_picture.aspect_w * 3u;
+    const uint32_t h = g_xbox_picture.aspect_h * 4u;
+    const uint32_t fits = (w > h ? w : h) / UINT16_MAX + 1u;
+    ctx->quads.video_aspect_w = (uint16_t)(w / fits);
+    ctx->quads.video_aspect_h = (uint16_t)(h / fits);
+  }
   return &g_xbox_picture;
 }
 
@@ -635,6 +643,7 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   if (!XVideoSetMode(MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT, 32, REFRESH_DEFAULT)) {
     return MPX_ERR_UNSUPPORTED;
   }
+  ctx->widescreen = (XVideoGetEncoderSettings() & VIDEO_WIDESCREEN) != 0u;
   st = mpx_xbox_gpu_start(g_xbox_sheet);
   if (st != MPX_OK) {
     return st;
