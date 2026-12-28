@@ -1,5 +1,8 @@
 # Cross-compile environment for PlayStation 4: OpenOrbis PS4 Toolchain, Mbed TLS
 # (Apache-2.0) and FFmpeg (LGPL-2.1+, decoders only).
+FROM docker.io/library/ubuntu:20.04 AS openssl1
+RUN apt-get update && apt-get install -y --no-install-recommends libssl1.1
+
 FROM docker.io/library/ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -56,6 +59,9 @@ RUN set -eu; . /tmp/ps4/PINS.env; mkdir -p /tmp/src; cd /tmp/src; \
     sed -i 's/^#define HAVE_SYSCTL 1/#define HAVE_SYSCTL 0/' config.h; \
     grep -E '^#define (HAVE_X86ASM|CONFIG_GPL|ARCH_X86_64|HAVE_AVX_EXTERNAL|HAVE_SYSCTL) ' config.h; \
     make -j4; make install-libs install-headers; rm -rf /tmp/src
+
+# The packaging tool is a .NET Core program that loads this OpenSSL to hash.
+COPY --from=openssl1 /usr/lib/x86_64-linux-gnu/libssl.so.1.1 /usr/lib/x86_64-linux-gnu/libcrypto.so.1.1 /usr/lib/x86_64-linux-gnu/
 
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/ps4"]

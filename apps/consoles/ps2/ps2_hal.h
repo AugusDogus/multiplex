@@ -64,6 +64,9 @@ MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx);
 #if defined(_EE)
 /* Microseconds since boot, for MpxConsoleHooks.now_us. */
 uint64_t mpx_ps2_now_us(void *ctx);
+/* Sends what is printed to UDP port 18194 of every computer on the local
+ * network, since the console has nowhere to show it. */
+void mpx_ps2_log_to_network(void);
 #endif
 
 #ifdef __cplusplus

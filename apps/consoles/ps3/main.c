@@ -43,6 +43,11 @@ int main(void) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
+#ifdef MPX_LOG
+  if (freopen("/dev_hdd0/data/multiplex/log.txt", "w", stdout) != NULL) {
+    (void)setvbuf(stdout, NULL, _IOLBF, 0);
+  }
+#endif
   printf("MPX_NET ready=%d\n", (int)g_ps3.network_ready);
   MpxAppConfig cfg = {"ps3", "ps3-rsx-gcm", g_ps3.tier,
                       MPX_PS3_XDR_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START};

@@ -27,6 +27,7 @@
 #include <netman.h>
 #include <ps2ip.h>
 #include <timer.h>
+#include <unistd.h>
 #endif
 
 #if MPX_PS2_HW
@@ -88,6 +89,25 @@ uint64_t mpx_ps2_now_us(void *ctx) {
   const uint64_t now = GetTimerSystemTime();
   return now / kBUSCLK * UINT64_C(1000000) +
          now % kBUSCLK * UINT64_C(1000000) / kBUSCLK;
+}
+
+void mpx_ps2_log_to_network(void) {
+  static char line[512];
+  const int on = 1;
+  struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(18194)};
+  to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    return;
+  }
+  if (setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on)) == 0 &&
+      connect(fd, (const struct sockaddr *)&to, sizeof(to)) == 0) {
+    (void)fflush(stdout);
+    (void)dup2(fd, STDOUT_FILENO);
+    (void)setvbuf(stdout, line, _IOLBF, sizeof(line));
+    return; /* fd stays: closing it would close the socket of both. */
+  }
+  (void)close(fd);
 }
 
 static uint32_t ps2_cycles(void) {
