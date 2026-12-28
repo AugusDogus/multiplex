@@ -2,7 +2,7 @@
 
 Multiplex has an app for old and new consoles, from the Dreamcast to the Xbox One. It shows your Plex library on the television, plays films, shows, Live TV, music and photos, and joins Watch Together rooms. It signs in with a code, like Plex on a TV, and talks to Plex directly.
 
-**None of these apps has run on a real console yet.** They were made and tried in emulators. The [status table](../../README.md#status) says how far each one is, and what video it plays. PlayStation 5 and Xbox 360 are experiments that cannot be used yet.
+**None of these apps has run on a real console yet.** They were made and tried in emulators. The [status table](../../docs/status.md#apps) says how far each one is, and what video it plays. PlayStation 5 and Xbox 360 are experiments that cannot be used yet.
 
 So if you have one of these consoles, trying it tells us more than anything else can.
 
