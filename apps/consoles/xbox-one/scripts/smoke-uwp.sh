@@ -62,6 +62,13 @@ boot() {
   guest=$!
   LOG=$app_log
   until [ -e "$LOG" ]; do sleep 0.1; done
+  # The pictures are of the whole screen. The log says how often it took asking.
+  wait_log 20 'MPX_X1 full_screen=1' 'the app to fill the screen'
+}
+
+# What fail() leaves with the pictures.
+trace() {
+  [ ! -e "$app_log" ] || cp "$app_log" "$OUT/app.log"
 }
 
 shutdown() {
