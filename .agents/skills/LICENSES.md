@@ -9,7 +9,6 @@ Some of the instructions for AI agents in this folder were copied from other pro
 | `improve`                                                                 | [shadcn/improve](https://github.com/shadcn/improve)                           | MIT, Copyright (c) 2026 shadcn          |
 | `install-anti-slop`                                                       | [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop)                   | MIT, Copyright (c) 2026 Dillon Mulroy   |
 | `effect-bun-tests`, `effect-schema-boundaries`, `effect-typed-errors`     | Adapted from [executor](https://github.com/UsefulSoftwareCo/executor)         | MIT, Copyright (c) 2026 Rhys Sullivan   |
-| `no-ui-flash`                                                             | [RhysSullivan/skills](https://github.com/RhysSullivan/skills)                 | That repository states no license        |
 | `repair-friction`                                                         | Written for Multiplex                                                         | [MIT](../../LICENSE.md), as Multiplex   |
 
 The MIT license, which goes with each copyright line above:
