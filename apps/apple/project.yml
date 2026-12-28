@@ -51,6 +51,7 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: Sources/MultiplexTV
+      - path: Apps/MultiplexTV
     settings:
       base:
         INFOPLIST_FILE: Resources/TV-Info.plist
