@@ -16,6 +16,8 @@ public final class AppModel {
         case restoring
         case signedOut
         case linking(code: String, link: URL)
+        /// Plex's own sign-in page is open in the browser sheet, or was when the app was stopped.
+        case signingIn(page: URL?)
         /// Signed in, and waiting for the server.
         case reaching(Reaching)
         case ready
@@ -73,6 +75,15 @@ public final class AppModel {
     public let connectivity = Connectivity()
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
+    #if os(iOS)
+    @ObservationIgnored private let signInSheet = SignInSheet()
+    /// `nil` against the emulator, which has no sign-in page: a code is entered instead.
+    @ObservationIgnored private lazy var browserSignIn: BrowserSignIn? = context.endpoints.signInPage == nil ? nil : BrowserSignIn(
+        context,
+        saved: .defaults(.standard, key: "gg.multiplex.pendingPin:\(context.endpoints.credentialScope)"),
+        onEvent: { [weak self] in self?.follow($0) }
+    )
+    #endif
     @ObservationIgnored private var reconnect: Reconnect<OpenedAccount<HomeLoad>>?
     /// The sign-in `reconnect` opens, and whether it is the saved one.
     @ObservationIgnored private var reachingAccount: (token: String, persist: Bool)?
@@ -245,14 +256,29 @@ public final class AppModel {
             return
         }
         #endif
+        #if os(iOS)
+        // A sign-in the app was stopped in the middle of replaces whatever was saved before it.
+        if browserSignIn?.resume() == true { return }
+        #endif
         guard let token = store.load() else {
-            phase = .signedOut
+            askForSignIn()
             return
         }
         connect(token: token, persist: true)
     }
 
+    private func askForSignIn() {
+        phase = .signedOut
+        #if os(iOS)
+        browserSignIn?.prepare()
+        #endif
+    }
+
+    /// Opens Plex's own sign-in page on iPhone and iPad; elsewhere shows the code to enter at plex.tv/link.
     public func beginSignIn() {
+        #if os(iOS)
+        if let browserSignIn { return browserSignIn.start() }
+        #endif
         linkTask?.cancel()
         linkTask = Task {
             do throws(PlexError) {
@@ -269,8 +295,42 @@ public final class AppModel {
 
     public func cancelSignIn() {
         linkTask?.cancel()
-        phase = .signedOut
+        #if os(iOS)
+        browserSignIn?.stop()
+        #endif
+        askForSignIn()
     }
+
+    /// The app is in front again. Only a sign-in under way takes notice.
+    func signInReturned() {
+        #if os(iOS)
+        browserSignIn?.check()
+        #endif
+    }
+
+    #if os(iOS)
+    func openSignInPage(_ page: URL) {
+        signInSheet.open(page, onReturn: { [weak self] in self?.signInReturned() }, onClosed: { [weak self] in self?.browserSignIn?.pageClosed() })
+    }
+
+    private func follow(_ event: BrowserSignIn.Event) {
+        switch event {
+        case .requesting:
+            phase = .signingIn(page: nil)
+        case let .waiting(page, opens):
+            phase = .signingIn(page: page)
+            if opens { openSignInPage(page) }
+        case .closed:
+            askForSignIn()
+        case let .signedIn(token):
+            signInSheet.close()
+            adopt(token: token, profileUUID: nil, userName: nil)
+        case let .failed(error):
+            signInSheet.close()
+            phase = .failed(error)
+        }
+    }
+    #endif
 
     public func signOut() {
         store.clear()
@@ -295,7 +355,7 @@ public final class AppModel {
         servers = []
         server = nil
         clearAccountState()
-        phase = .signedOut
+        askForSignIn()
     }
 
     /// Drops everything shown for the current profile, so nothing from it stays visible while

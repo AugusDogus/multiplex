@@ -1,6 +1,7 @@
 import Foundation
 
-/// `plex.tv/api/v2/pins` link session. The short `code` is what users type at plex.tv/link.
+/// `/api/v2/pins` link session. The short `code` is what users type at plex.tv/link; a strong
+/// PIN's is long, and only Plex's own sign-in page takes it.
 public struct Pin: Codable, Sendable, Equatable {
     public let id: Int
     public let code: String
@@ -116,6 +117,37 @@ public enum PlexAuth {
         let op = "Create Plex PIN"
         let url = try PlexURL.make(ctx.endpoints.plexTV, path: "/api/v2/pins", query: ["strong": "false"], operation: op)
         return try await ctx.json(op, .post, url: url, as: Pin.self)
+    }
+
+    /// `POST /api/v2/pins?strong=true`, for `signInPage`. Made at `clients.plex.tv`, where the page
+    /// looks it up: plex.tv has no IPv6 address, so a PIN made there can seem to come from another
+    /// device, and the page then warns of an attack.
+    public static func createStrongPin(_ ctx: PlexContext) async throws(PlexError) -> Pin {
+        let op = "Create Plex PIN"
+        let url = try PlexURL.make(PlexSidebarPins.clientsOrigin(ctx.endpoints), path: "/api/v2/pins", query: ["strong": "true"], operation: op)
+        return try await ctx.json(op, .post, url: url, as: Pin.self)
+    }
+
+    /// The strong PIN as it is now. Plex wants its code along with its id.
+    public static func checkStrongPin(_ ctx: PlexContext, _ pin: Pin) async throws(PlexError) -> Pin {
+        let op = "Check Plex PIN"
+        let url = try PlexURL.make(PlexSidebarPins.clientsOrigin(ctx.endpoints), path: "/api/v2/pins/\(pin.id)", query: ["code": pin.code], operation: op)
+        return try await ctx.json(op, url: url, as: Pin.self)
+    }
+
+    /// Plex's own sign-in page for a strong PIN, or `nil` where there is none. It carries no
+    /// `forwardUrl`: besides web addresses the page takes only the schemes of a few apps it knows,
+    /// and with any other, such as `multiplex://`, it does not start at all.
+    public static func signInPage(_ ctx: PlexContext, _ pin: Pin) -> URL? {
+        guard let page = ctx.endpoints.signInPage else { return nil }
+        var components = URLComponents(url: page, resolvingAgainstBaseURL: true)
+        let items = [
+            ("clientID", ctx.identity.clientIdentifier),
+            ("code", pin.code),
+            ("context[device][product]", ctx.identity.product),
+        ]
+        components?.percentEncodedFragment = "?" + items.map { "\(PlexURL.encode($0))=\(PlexURL.encode($1))" }.joined(separator: "&")
+        return components?.url
     }
 
     /// `GET /api/v2/pins/:id`.
