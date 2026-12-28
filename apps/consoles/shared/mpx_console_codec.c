@@ -102,6 +102,8 @@ void mpx_console_codec_free(MpxConsoleCodec *dec) {
     player->ts.ctx = NULL;
     player->read_pcm = NULL;
     player->on_seek = NULL;
+    player->on_cut = NULL;
+    player->has_room = NULL;
     player->on_seek_ctx = NULL;
   }
   if (dec->fb != NULL && dec->fb->video_hook.ctx == dec) {

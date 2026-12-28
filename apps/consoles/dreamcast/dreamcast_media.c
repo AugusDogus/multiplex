@@ -56,6 +56,7 @@ static void fifo_push(MpxDcFifo *f, uint64_t pes_count, uint64_t segment_ms,
       return;
     }
     *fifo_unit(f, f->unit_count++) = (MpxDcUnit){time_ms, segment_ms, 0u};
+    f->new_units++;
   }
   if (!f->open)
     return;
@@ -63,6 +64,8 @@ static void fifo_push(MpxDcFifo *f, uint64_t pes_count, uint64_t segment_ms,
   if (len > f->capacity - f->used) {
     f->used -= unit->bytes;
     f->unit_count--;
+    f->new_bytes -= f->new_units > 0u ? unit->bytes : f->new_bytes;
+    f->new_units -= f->new_units > 0u;
     f->open = false;
     f->dropped_units++;
     return;
@@ -73,6 +76,44 @@ static void fifo_push(MpxDcFifo *f, uint64_t pes_count, uint64_t segment_ms,
   memcpy(f->bytes, data + first, len - first);
   f->used += len;
   unit->bytes += len;
+  f->new_bytes += len;
+}
+
+static void fifo_mark(MpxDcFifo *f) {
+  f->new_bytes = f->new_units = 0u;
+  f->old_pes_count = f->pes_count;
+  f->old_open = f->open;
+}
+
+/* Takes back what came since the mark. None of its own units were read yet, but
+ * some of what it added to the one before may have been. */
+static void fifo_cut(MpxDcFifo *f) {
+  for (; f->new_units > 0u; f->new_units--) {
+    const size_t bytes = fifo_unit(f, --f->unit_count)->bytes;
+    f->used -= bytes;
+    f->new_bytes -= bytes;
+  }
+  if (f->unit_count > 0u) {
+    MpxDcUnit *unit = fifo_unit(f, f->unit_count - 1u);
+    const size_t bytes = f->new_bytes < unit->bytes ? f->new_bytes : unit->bytes;
+    f->used -= bytes;
+    unit->bytes -= bytes;
+  }
+  f->pes_count = f->old_pes_count;
+  f->open = f->old_open && f->unit_count > 0u;
+  fifo_mark(f);
+}
+
+/* Whether so much more fits, and half as much again, if it is like the rest. */
+static bool fifo_has_room(const MpxDcFifo *f, int64_t end_ms, uint32_t ms) {
+  if (f->unit_count == 0u)
+    return true;
+  const int64_t held = end_ms - f->units[f->unit_head].time_ms;
+  if (held <= 0)
+    return true;
+  const uint64_t then = (uint64_t)held + ms + ms / 2u;
+  return f->used * then / (uint64_t)held <= f->capacity &&
+         f->unit_count * then / (uint64_t)held <= MPX_DC_FIFO_UNITS;
 }
 
 static void fifo_skip(MpxDcFifo *f, size_t len) {
@@ -132,6 +173,10 @@ static void on_pes(void *ctx, uint16_t pid, bool video, uint64_t pts_ms,
   const MpxMediaPlayer *p = m->player;
   if (!video && p->ts.audio_stream_type != TS_AAC_ADTS)
     return;
+  if (m->segment_ms != p->segment_end_ms) {
+    fifo_mark(&m->video_fifo);
+    fifo_mark(&m->audio_fifo);
+  }
   /* While a segment downloads, segment_end_ms is still its start time. */
   int64_t start = (int64_t)p->segment_end_ms;
   int64_t drift = (int64_t)pts_ms + m->base_ms - start;
@@ -153,6 +198,19 @@ static void on_pes(void *ctx, uint16_t pid, bool video, uint64_t pts_ms,
   fifo_push(video ? &m->video_fifo : &m->audio_fifo,
             video ? p->ts.video_pes_count : p->ts.audio_pes_count,
             p->segment_end_ms, (int64_t)pts_ms + m->base_ms, data, len);
+}
+
+static void on_cut(void *ctx) {
+  MpxDcMedia *m = ctx;
+  fifo_cut(&m->video_fifo);
+  fifo_cut(&m->audio_fifo);
+}
+
+static bool has_room(void *ctx, uint32_t ms) {
+  const MpxDcMedia *m = ctx;
+  const int64_t end = (int64_t)m->player->segment_end_ms;
+  return fifo_has_room(&m->video_fifo, end, ms) &&
+         fifo_has_room(&m->audio_fifo, end, ms);
 }
 
 /* ---- Video ---- */
@@ -683,6 +741,8 @@ MpxStatus mpx_dc_media_attach(MpxDcMedia *m, MpxMediaPlayer *player,
   player->ts.on_pes = on_pes;
   player->read_pcm = read_pcm;
   player->on_seek = on_seek;
+  player->on_cut = on_cut;
+  player->has_room = has_room;
   player->on_seek_ctx = m;
   player->ahead_ms = MPX_DC_AHEAD_MS;
   av_log_set_level(AV_LOG_QUIET);

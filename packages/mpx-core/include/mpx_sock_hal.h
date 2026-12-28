@@ -66,6 +66,11 @@ MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t timeout_ms,
  * moving. It must not use the network. Anything but MPX_OK ends the request
  * with MPX_ERR_CANCELLED. NULL removes it. */
 void mpx_sock_set_idle(MpxStatus (*hook)(void *ctx), void *ctx);
+/* How long the server may say nothing before a GET is given up. One that was not
+ * answered at all is asked again on a new connection, with twice the patience
+ * each time, until the time for the request is over. Only for what may be asked
+ * twice. 0 waits for all of that time. */
+void mpx_sock_set_quiet(uint32_t ms);
 void mpx_sock_net_shutdown(MpxSockNetContext *ctx);
 /* Takes the TLS backend away, and closes the connection that was kept with it.
  * Call before freeing a backend while the context goes on. */

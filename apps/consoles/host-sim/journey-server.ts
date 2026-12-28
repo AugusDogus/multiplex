@@ -10,6 +10,7 @@
  *   revoke       true refuses every token seen so far
  *   movies       how many movies library 1 holds
  *   broken       true refuses every segment of a video or a song
+ *   silent       true never answers the next segment, on that connection
  *   place        where in the long track the viewer stopped listening earlier, in ms
  *   title        what its first movie is called, in place of "First Light"
  */
@@ -24,6 +25,7 @@ type Settings = {
   failing?: boolean;
   revoke?: boolean;
   broken?: boolean;
+  silent?: boolean;
   title?: string;
   place?: number;
 };
@@ -42,7 +44,8 @@ function settings(ask: unknown): Settings {
         name === "offline" ||
         name === "failing" ||
         name === "revoke" ||
-        name === "broken") &&
+        name === "broken" ||
+        name === "silent") &&
       typeof value === "boolean"
     )
       parsed[name] = value;
@@ -59,7 +62,7 @@ function dvrs(reply: unknown): readonly unknown[] {
 }
 
 const emulator = startEmulator(0);
-const state = { delayMs: 0, movies: 0, title: "", broken: false, failing: false };
+const state = { delayMs: 0, movies: 0, title: "", broken: false, failing: false, silent: false };
 const seen = new Set<string>();
 const revoked = new Set<string>();
 let requests = 0;
@@ -141,6 +144,10 @@ async function answer(req: Request) {
   if (state.delayMs > 0) await Bun.sleep(state.delayMs);
   if (token !== "") seen.add(token);
   if (revoked.has(token)) return Response.json({ error: "Revoked" }, { status: 401 });
+  if (state.silent && url.pathname.endsWith(".ts")) {
+    state.silent = false;
+    await Bun.sleep(60_000);
+  }
   if (state.broken && url.pathname.endsWith(".ts"))
     return Response.json({ error: "Broken" }, { status: 500 });
   if (state.movies > 0 && url.pathname === "/library/sections/1/all") return movies(url);
@@ -166,7 +173,7 @@ async function answer(req: Request) {
 }
 
 const listen = (port: number, fetch: (req: Request) => Promise<Response>) =>
-  Bun.serve({ hostname: "127.0.0.1", port, fetch });
+  Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 120, fetch });
 const open = (port: number) =>
   listen(port, async (req) =>
     state.failing ? Response.json({ error: "Starting" }, { status: 500 }) : answer(req),
@@ -200,6 +207,7 @@ const control = Bun.serve({
       state.movies = ask.movies ?? state.movies;
       state.title = ask.title ?? state.title;
       state.broken = ask.broken ?? state.broken;
+      state.silent = ask.silent ?? state.silent;
       if (ask.place !== undefined) {
         const q = `ratingKey=409&state=stopped&time=${ask.place}&duration=5400000`;
         for (const token of seen)

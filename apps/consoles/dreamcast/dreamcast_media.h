@@ -67,6 +67,10 @@ typedef struct MpxDcFifo {
   size_t unit_head, unit_count;
   uint64_t pes_count; /* demuxer count when the newest unit started */
   bool open;          /* the newest unit still accepts slices */
+  /* What the segment that is coming added, and the two above before it. */
+  size_t new_bytes, new_units;
+  uint64_t old_pes_count;
+  bool old_open;
   uint32_t dropped_units;
 } MpxDcFifo;
 
