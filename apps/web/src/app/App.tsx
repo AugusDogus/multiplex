@@ -1,8 +1,8 @@
 import { Effect, Result } from "effect";
 import { Command, Copy } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Auth, type Pin, type Session } from "../client/auth";
+import { Auth, type Session } from "../client/auth";
 import { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import { HomePinRejected } from "../client/errors";
@@ -34,17 +34,15 @@ import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
-import { ReachBanner, type ReachActions, ReachPage } from "./Reach";
-import { Reaching, reconnect, type Reconnect } from "./reconnect";
+import { ReachBanner, ReachPage } from "./Reach";
 import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
-import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details, isListed } from "./Details";
 import { EmulatorSwitch } from "./emulatorSwitch";
 import type { WatchlistState } from "./Home";
 import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { Spinner } from "./Loading";
-import { loadAccount, loadCatalog, openAccount, type Opened, type Unreached } from "./openAccount";
+import { loadAccount, loadCatalog } from "./openAccount";
 import { type Found, Palette, type PaletteAction } from "./palette";
 import { PageActions } from "./pageActions";
 import { PagedGrid } from "./PagedGrid";
@@ -53,7 +51,7 @@ import { PosterActionsProvider } from "./posterActions";
 import { release } from "./liveChannel";
 import { preloadEngine } from "./preloadEngine";
 import { type Destination, Route, type SettingsPage, settingsPages } from "./router";
-import { runCancellable, runResult } from "./run";
+import { runResult } from "./run";
 import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
@@ -63,20 +61,12 @@ import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { WatchlistGrid } from "./WatchlistGrid";
+import { useAccount } from "./account";
 import { currentRoute, write } from "./addressBar";
-import {
-  boot,
-  endpointsOf,
-  makeClient,
-  rejectedSignIn,
-  save,
-  savedSession,
-  type Screen,
-  waitingFor,
-} from "./firstScreen";
+import { waitingFor } from "./firstScreen";
 import { closedRoom, deadLink, linkUnreachable, onHome, unknownPage } from "./linkProblems";
-import { type Owner, ownerOf, owns, reinsert, withCatalog } from "./owner";
-import { freshEnough, openPlexAuthPopup } from "./plexPin";
+import { type Owner, ownerOf, owns, reinsert } from "./owner";
+import { openPlexAuthPopup } from "./plexPin";
 import {
   closed,
   home,
@@ -108,7 +98,6 @@ const typing = (event: KeyboardEvent) =>
   event.target.closest("input, textarea, select, [contenteditable]") !== null;
 
 export function App() {
-  const [screen, setScreen] = useState<Screen>(boot);
   const page = usePage();
   const { view, stage, modal, status, setView, setModal, setStatus } = page;
   /** The open item in full, which names its library and parents for the breadcrumbs. */
@@ -117,24 +106,13 @@ export function App() {
   const [unknownAddress] = useState(() => currentRoute() === undefined);
   const notices = useNotice(unknownAddress ? { topic: "Address", problem: unknownPage } : null);
   const { say, settle: settled } = notices;
-  /** What the server or Plex left out of the pages, apart from anything the viewer did. */
-  const [missing, setMissing] = useState<Problem | null>(null);
-  const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
-  const prefetchedPin = useRef<{
-    readonly client: WebClient;
-    readonly promise: Promise<Result.Result<Pin, Effect.Error<ReturnType<WebClient["createPin"]>>>>;
-    pin: Pin | undefined;
-    readonly requestedAt: number;
-  } | null>(null);
+  const account = useAccount(page, notices);
+  const { screen } = account;
   const [watchlist, setWatchlist] = useState<WatchlistState>(() =>
     screen.kind === "Ready" && screen.ready.catalog.watchlist !== undefined
       ? { kind: "Known", entries: screen.ready.catalog.watchlist }
       : unknownWatchlist,
   );
-  /** The signed-in account and server as last rendered, to drop answers for ones since left. */
-  const readyRef = useRef<Ready | undefined>(undefined);
-  readyRef.current = screen.kind === "Ready" ? screen.ready : undefined;
   /** The room whose player was closed without leaving it, still seated over SyncPlay. */
   const [roomLinks] = useState(() => RoomLinks.make<Joined>());
   /** Bumped when this account's rooms may have changed, so room lists read them again. */
@@ -159,7 +137,6 @@ export function App() {
     [pageActions, watchlist, progressRevision],
   );
   const routed = useRef(false);
-  const booted = useRef(false);
   onRoute.current = () => {};
 
   // An unknown address falls back to Home instead of rendering a page that does not exist.
@@ -177,6 +154,7 @@ export function App() {
   // Restore the address once per sign-in, on the first frame the app can draw it. A room waits
   // for the live server list, since it may play from a server the snapshot does not know.
   useEffect(() => {
+    if (screen.kind !== "Ready") routed.current = false;
     if (screen.kind !== "Ready" || routed.current) return;
     const route = currentRoute();
     if (route?.kind === "Room" && screen.freshness === "Cached") return;
@@ -209,12 +187,6 @@ export function App() {
     };
   }, [watchlistClient, watchlistSession?.token, catalogWatchlist]);
 
-  // Counts pin changes, so a catalog read before the latest one never restores older pins.
-  const pinEdits = useRef(0);
-  /** Likewise for watchlist changes and a reload still under way. */
-  const watchlistEdits = useRef(0);
-  /** Rating keys removed from Continue Watching, for the same reason. */
-  const removedKeys = useRef(new Set<string>());
   /** Numbers each refresh, and the newest one shown, so a slow older answer never replaces it. */
   const refreshes = useRef({ started: 0, shown: 0 });
   const serverLibraries = useServerLibraries(
@@ -233,209 +205,6 @@ export function App() {
 
   const appearance = useTheme();
   const homeUsers = useHomeUsers(signedIn?.client, signedIn?.session);
-
-  // Every catalog Plex confirms becomes the next reload's first frame.
-  useEffect(() => {
-    if (screen.kind !== "Ready" || screen.freshness !== "Live") return;
-    const { ready } = screen;
-    // The next start opens this server again, and names it and the viewer while it waits.
-    if (CatalogCache.save(ready) === "NotSignedIn") return;
-    const { server } = ready.catalog;
-    Storage.saveServer(server.machineIdentifier);
-    Storage.saveRemembered({ user: ready.session.user.title, server: server.name });
-  }, [screen]);
-
-  // Eagerly prefetch a live Plex PIN while signed out so clicking "Sign in with Plex"
-  // shows the code immediately without a loading screen.
-  const isConnect = screen.kind === "Connect";
-  useEffect(() => {
-    if (!isConnect) {
-      prefetchedPin.current = null;
-      return;
-    }
-    if (EmulatorSwitch.offered(window.location.search) !== undefined) return;
-    const existing = prefetchedPin.current;
-    if (existing && Date.now() - existing.requestedAt < 5 * 60 * 1000) return;
-    const client = makeClient(Endpoints.live());
-    const promise = runResult(client.createPin({ strong: true }));
-    const entry: {
-      readonly client: WebClient;
-      readonly promise: Promise<
-        Result.Result<Pin, Effect.Error<ReturnType<WebClient["createPin"]>>>
-      >;
-      pin: Pin | undefined;
-      readonly requestedAt: number;
-    } = { client, promise, pin: undefined, requestedAt: Date.now() };
-    prefetchedPin.current = entry;
-    void promise.then((result) => {
-      if (prefetchedPin.current === entry && Result.isSuccess(result)) entry.pin = result.success;
-    });
-  }, [isConnect]);
-
-  /** Every server of the account, once the slowest has answered or timed out. */
-  const everyServer = useRef<Promise<readonly VerifiedServer[]>>(Promise.resolve([]));
-  /** Browse now on one server; the account's others join the list when they have answered. */
-  const addServers = useCallback((token: string, servers: Promise<readonly VerifiedServer[]>) => {
-    everyServer.current = servers;
-    void servers.then((all) =>
-      setScreen((now) =>
-        now.kind === "Ready" && now.ready.session.token === token && now.ready.servers !== all
-          ? { ...now, ready: { ...now.ready, servers: all } }
-          : now,
-      ),
-    );
-  }, []);
-
-  /** The tries to open the account, until one does or the sign-in is refused. */
-  const reach = useRef<Reconnect | null>(null);
-  /** How they go, while what was here last time shows. */
-  const [reaching, setReaching] = useState<Reaching<Unreached> | null>(null);
-
-  const reject = useCallback(() => {
-    page.abandon();
-    Storage.forget();
-    routed.current = false;
-    page.uncover();
-    setReaching(null);
-    setScreen({ kind: "Connect", error: rejectedSignIn });
-  }, []);
-
-  /** Everything Plex said, in place of whatever was on screen. */
-  const show = useCallback(
-    (token: string, { ready, notice, everyServer: servers }: Opened) => {
-      const shown = readyRef.current?.catalog.server.machineIdentifier;
-      // The numbers in a link to another server mean nothing on this one.
-      const linked = Route.server(currentRoute());
-      if (linked !== undefined && linked !== ready.catalog.server.machineIdentifier) setView(home);
-      // Another server than the one on screen: its pages and items mean nothing here.
-      if (shown !== undefined && shown !== ready.catalog.server.machineIdentifier) {
-        page.seen.clear();
-        page.uncover();
-        setView(home);
-        write(Route.home, "replace");
-      }
-      setMissing(notice);
-      if (ready.catalog.watchlist !== undefined)
-        setWatchlist({ kind: "Known", entries: ready.catalog.watchlist });
-      setScreen({ kind: "Ready", ready, freshness: "Live" });
-      addServers(token, servers);
-    },
-    [addServers],
-  );
-
-  /**
-   * Opens the account, trying again until it does. `Cached` keeps what was here last time on
-   * screen meanwhile and swaps the live catalog in silently; `Fresh` has nothing to show yet.
-   */
-  const connect = useCallback(
-    (client: WebClient, token: string, over: "Fresh" | "Cached") => {
-      reach.current?.stop();
-      setReaching(null);
-      if (over === "Fresh") {
-        // Kept before anything answers: the sign-in is good, whatever the server does.
-        save(client.ctx.endpoints, token);
-        setScreen({ kind: "Reaching", client, token, state: Reaching.first });
-      }
-      let since = { pins: pinEdits.current, watchlist: watchlistEdits.current };
-      reach.current = reconnect<Opened, Unreached>({
-        attempt: (tries, signal) => {
-          since = { pins: pinEdits.current, watchlist: watchlistEdits.current };
-          const last = Storage.server();
-          // What is on screen already is on the last server, so only a fresh start follows a link.
-          const linked = over === "Fresh" ? Route.server(currentRoute()) : undefined;
-          const preferred = linked ?? last;
-          return openAccount(client, token, { preferred, otherwise: last, tries, signal });
-        },
-        onChange: (state) => {
-          if (over === "Cached") setReaching(state);
-          else setScreen((now) => (now.kind === "Reaching" ? { ...now, state } : now));
-        },
-        onRejected: reject,
-        onOpened: (opened) => {
-          setReaching(null);
-          const shown = readyRef.current;
-          const { ready } = opened;
-          if (
-            over === "Fresh" ||
-            shown?.catalog.server.machineIdentifier !== ready.catalog.server.machineIdentifier
-          ) {
-            const linked = Route.server(currentRoute());
-            show(token, opened);
-            // `show` leaves what was open on the server that is gone, so say why.
-            if (linked !== undefined && linked === shown?.catalog.server.machineIdentifier)
-              say("Address", linkUnreachable);
-            return;
-          }
-          setMissing(opened.notice);
-          setScreen((current) => {
-            if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
-            // What was read before the viewer's latest change must not undo it.
-            const catalog = CatalogCache.refreshed(current.ready.catalog, ready.catalog, {
-              pinsChanged: pinEdits.current !== since.pins,
-              watchlistChanged: watchlistEdits.current !== since.watchlist,
-              removed: removedKeys.current,
-            });
-            return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
-          });
-          addServers(token, opened.everyServer);
-        },
-      });
-    },
-    [addServers, reject, show],
-  );
-
-  // A network that is back, or a viewer who is, need not sit out the wait.
-  useEffect(() => {
-    const online = () => reach.current?.again({ restart: true });
-    const visible = () => {
-      if (document.visibilityState === "visible") reach.current?.again();
-    };
-    window.addEventListener("online", online);
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      window.removeEventListener("online", online);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, []);
-
-  // Finish a same-tab Plex OAuth redirect if popup sign-in was blocked.
-  const resumedAuth = useRef(false);
-  useEffect(() => {
-    if (resumedAuth.current) return;
-    resumedAuth.current = true;
-    const pending = Storage.pendingAuth();
-    if (pending === undefined || savedSession() !== undefined) return;
-    Storage.savePendingAuth(null);
-    const client = makeClient(Endpoints.live());
-    const pin: Pin = { id: pending.id, code: pending.code, authToken: null };
-    const authUrl = Auth.oauthUrl(client.ctx, pin, window.location.href);
-    const abort = new AbortController();
-    setLinkAbort(abort);
-    setScreen({ kind: "Linking", client, pin, authUrl });
-    void runCancellable(client.waitForToken(pin.id, { code: pin.code }), abort.signal).then(
-      async (token) => {
-        setLinkAbort(null);
-        if (token === undefined) return;
-        if (Result.isFailure(token))
-          setScreen({ kind: "Connect", error: Problem.of(token.failure) });
-        else connect(client, token.success, "Fresh");
-      },
-    );
-  }, [connect]);
-
-  useEffect(() => {
-    const saved = savedSession();
-    if (!saved || booted.current) return;
-    booted.current = true;
-    const client =
-      screen.kind === "Ready"
-        ? screen.ready.client
-        : screen.kind === "Reaching"
-          ? screen.client
-          : makeClient(endpointsOf(saved));
-    connect(client, saved.token, screen.kind === "Ready" ? "Cached" : "Fresh");
-    // Boot only: later screens never re-read the saved session.
-  }, []);
 
   // A kind the live catalog does not have (removed, or another server's) falls back to the
   // Library's first tab, so the address never names a tab that is not shown.
@@ -482,9 +251,9 @@ export function App() {
   }, [missingSection]);
 
   // ⌘K / Ctrl K toggles the palette anywhere; `/` opens it and `?` lists shortcuts when not typing.
-  const ready = screen.kind === "Ready";
+  const isReady = screen.kind === "Ready";
   useEffect(() => {
-    if (!ready) return;
+    if (!isReady) return;
     const listener = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -503,94 +272,7 @@ export function App() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [ready]);
-
-  async function link(endpoints: Endpoints) {
-    if (signingIn) return;
-    let client = makeClient(endpoints);
-    let readyPin: Pin | undefined;
-
-    if (endpoints.kind === "Live" && prefetchedPin.current !== null) {
-      const cached = prefetchedPin.current;
-      prefetchedPin.current = null;
-      if (cached.pin !== undefined && freshEnough(cached.pin, cached.requestedAt)) {
-        client = cached.client;
-        readyPin = cached.pin;
-      } else if (Date.now() - cached.requestedAt < 5 * 60 * 1000) {
-        setSigningIn(true);
-        const awaited = await cached.promise;
-        setSigningIn(false);
-        if (Result.isSuccess(awaited) && freshEnough(awaited.success, cached.requestedAt)) {
-          client = cached.client;
-          readyPin = awaited.success;
-        }
-      }
-    }
-
-    const isLive = endpoints.kind === "Live";
-    if (readyPin === undefined) {
-      setSigningIn(true);
-      const pin = await runResult(client.createPin({ strong: isLive }));
-      setSigningIn(false);
-      if (Result.isFailure(pin)) {
-        setScreen({ kind: "Connect", error: Problem.of(pin.failure) });
-        return;
-      }
-      readyPin = pin.success;
-    }
-
-    let authUrl: string | undefined;
-    let popup: Window | null = null;
-    if (isLive) {
-      authUrl = Auth.oauthUrl(client.ctx, readyPin);
-      popup = openPlexAuthPopup(authUrl);
-      if (popup === null) {
-        Storage.savePendingAuth({ id: readyPin.id, code: readyPin.code });
-        window.location.assign(Auth.oauthUrl(client.ctx, readyPin, window.location.href));
-        return;
-      }
-    }
-
-    const abort = new AbortController();
-    setLinkAbort(abort);
-    setScreen({ kind: "Linking", client, pin: readyPin, authUrl });
-    const token = await runCancellable(
-      client.waitForToken(readyPin.id, isLive ? { code: readyPin.code } : undefined),
-      abort.signal,
-    );
-    setLinkAbort(null);
-    if (popup && !popup.closed) popup.close();
-    if (token === undefined) return;
-    if (Result.isFailure(token)) setScreen({ kind: "Connect", error: Problem.of(token.failure) });
-    else connect(client, token.success, "Fresh");
-  }
-
-  /** What the viewer can do while a server does not answer. */
-  function reachActions(client: WebClient, token: string): ReachActions {
-    return {
-      onTryAgain: () => reach.current?.again(),
-      onChoosing: (choosing) => {
-        // Whoever closes the list no longer waits for the server they picked from it.
-        if (!choosing) page.begin();
-        reach.current?.hold(choosing);
-      },
-      onOpenServer: async ({ machineIdentifier }) => {
-        const turn = page.begin();
-        const outcome = await openAccount(client, token, {
-          preferred: machineIdentifier,
-          tries: 1,
-        });
-        // The viewer has left the list, or signed out.
-        if (turn.isOver() || Storage.session()?.token !== token) return true;
-        if (outcome.kind === "Failed") return false;
-        reach.current?.stop();
-        setReaching(null);
-        if (outcome.kind === "Rejected") reject();
-        else show(token, outcome.value);
-        return true;
-      },
-    };
-  }
+  }, [isReady]);
 
   /** Plex or SyncPlay answered a room change: say so if it failed, and read the rooms again. */
   function roomChanged(result: Result.Result<void, Described>) {
@@ -621,39 +303,8 @@ export function App() {
   }
 
   function signOut() {
-    page.abandon();
-    reach.current?.stop();
-    setReaching(null);
-    const current = page.latestStage();
-    if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
-    Storage.forget();
-    write(Route.home, "replace");
-    routed.current = false;
-    page.seen.clear();
-    page.uncover();
-    setView(home);
-    notices.clear();
-    setMissing(null);
-    setScreen({ kind: "Connect", error: null });
-  }
-
-  /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
-  function switchProfile(client: WebClient, token: string) {
-    page.abandon();
-    const current = page.latestStage();
-    if (current.kind === "Together") current.joined.sync.close();
-    roomLinks.drop();
-    Storage.saveServer(null);
-    Storage.saveRemembered(null);
-    Storage.clearCachedCatalog();
-    write(Route.home, "replace");
-    page.seen.clear();
-    page.uncover();
-    setView(home);
-    notices.clear();
-    setMissing(null);
-    connect(client, token, "Fresh");
+    account.signOut();
   }
 
   if (screen.kind === "Connect") {
@@ -661,11 +312,11 @@ export function App() {
     return (
       <Connect
         error={screen.error}
-        busy={signingIn}
+        busy={account.signingIn}
         pendingRoom={wanted?.kind === "Room" ? wanted.roomId : undefined}
         emulatorOrigin={EmulatorSwitch.offered(window.location.search)}
-        onLive={() => link(Endpoints.live())}
-        onEmulator={(o) => link(Endpoints.emulator(o))}
+        onLive={() => account.signIn(Endpoints.live())}
+        onEmulator={(o) => account.signIn(Endpoints.emulator(o))}
       />
     );
   }
@@ -676,7 +327,7 @@ export function App() {
       <ReachPage
         state={screen.state}
         waiting={waitingFor(Storage.remembered())}
-        {...reachActions(client, token)}
+        {...account.reachActions(client, token)}
         onSignOut={signOut}
       />
     );
@@ -720,12 +371,7 @@ export function App() {
                   type="button"
                   variant="ghost"
                   className="w-full"
-                  onClick={() => {
-                    linkAbort?.abort();
-                    Storage.savePendingAuth(null);
-                    notices.clear();
-                    setScreen({ kind: "Connect", error: null });
-                  }}
+                  onClick={account.cancelSignIn}
                 >
                   Cancel
                 </Button>
@@ -770,11 +416,7 @@ export function App() {
                   type="button"
                   variant="ghost"
                   className="w-full"
-                  onClick={() => {
-                    linkAbort?.abort();
-                    notices.clear();
-                    setScreen({ kind: "Connect", error: null });
-                  }}
+                  onClick={account.cancelSignIn}
                 >
                   Cancel
                 </Button>
@@ -970,7 +612,7 @@ export function App() {
     if (key === undefined || watchlist.kind !== "Known") return false;
     const token = session.token;
     const before = watchlist.entries;
-    watchlistEdits.current += 1;
+    account.edits.watchlist += 1;
     setWatchlist({ kind: "Known", entries: Watchlist.toggled(before, item, key, on) });
     const result = await runResult(
       on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
@@ -979,7 +621,7 @@ export function App() {
       settled("Watchlist");
       return true;
     }
-    if (readyRef.current?.session.token !== token) return false;
+    if (account.current()?.session.token !== token) return false;
     setWatchlist((now) =>
       now.kind === "Known"
         ? { kind: "Known", entries: Watchlist.reverted(now.entries, before, key) }
@@ -999,19 +641,9 @@ export function App() {
     owner: Owner,
     update: (row: readonly MediaItem[]) => readonly MediaItem[],
   ) {
-    setScreen((now) =>
-      now.kind === "Ready" && owns(now.ready, owner)
-        ? {
-            ...now,
-            ready: {
-              ...now.ready,
-              catalog: {
-                ...now.ready.catalog,
-                continueWatching: update(now.ready.catalog.continueWatching),
-              },
-            },
-          }
-        : now,
+    account.changeCatalog(
+      (ready) => owns(ready, owner),
+      (now) => ({ ...now, continueWatching: update(now.continueWatching) }),
     );
   }
 
@@ -1022,7 +654,7 @@ export function App() {
   async function removeFromContinueWatching(item: MediaItem) {
     const owner = ownerOf(current);
     const index = catalog.continueWatching.findIndex((i) => i.ratingKey === item.ratingKey);
-    removedKeys.current.add(item.ratingKey);
+    account.edits.removed.add(item.ratingKey);
     updateContinueWatching(owner, (row) => row.filter((i) => i.ratingKey !== item.ratingKey));
     const result = await runResult(
       client.removeFromContinueWatching(catalog.server, item.ratingKey),
@@ -1031,8 +663,8 @@ export function App() {
       settled("ContinueWatching");
       return true;
     }
-    removedKeys.current.delete(item.ratingKey);
-    if (!owns(readyRef.current, owner)) return false;
+    account.edits.removed.delete(item.ratingKey);
+    if (!owns(account.current(), owner)) return false;
     if (index !== -1) updateContinueWatching(owner, (row) => reinsert(row, item, index));
     say(
       "ContinueWatching",
@@ -1105,7 +737,7 @@ export function App() {
       : undefined;
     const isSource = (s: VerifiedServer) => s.machineIdentifier === source?.machineIdentifier;
     // Not connected (yet): it may be one that is still answering.
-    const server = servers.find(isSource) ?? (await everyServer.current).find(isSource);
+    const server = servers.find(isSource) ?? (await account.everyServer()).find(isSource);
     if (!source || !server)
       return fail(
         Problem.say(
@@ -1211,17 +843,17 @@ export function App() {
     setStatus("Opening the server this link is on");
     const isLinked = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
     // Not connected (yet): it may be one that is still answering.
-    const server = servers.find(isLinked) ?? (await everyServer.current).find(isLinked);
+    const server = servers.find(isLinked) ?? (await account.everyServer()).find(isLinked);
     if (turn.isOver()) return;
     if (server === undefined) return stay(linkUnreachable);
-    const pinEdit = pinEdits.current;
+    const pinEdit = account.edits.pins;
     const [opened, item] = await Promise.all([
       runResult(loadCatalog(client, server, loadAccount(client, session), catalog.pinned)),
       route.kind === "Item" || route.kind === "Watch"
         ? runResult(client.details(server, route.ratingKey))
         : undefined,
     ]);
-    if (turn.isOver() || readyRef.current?.session.token !== session.token) return;
+    if (turn.isOver() || account.current()?.session.token !== session.token) return;
     const failed = (error: { readonly message: string }) =>
       stay(deadLink(error, server.name, `You are still browsing ${catalog.server.name}.`));
     if (Result.isFailure(opened)) return failed(opened.failure);
@@ -1229,10 +861,9 @@ export function App() {
     Storage.saveServer(machineIdentifier);
     page.seen.clear();
     if (item !== undefined) remember(item.success);
-    setMissing(opened.success.notice);
     flushSync(() => {
       settle(viewOf(route), idle);
-      setScreen(withCatalog(session.token, opened.success.catalog, pinEdits.current === pinEdit));
+      account.openCatalog(session.token, opened.success, pinEdit);
     });
     onRoute.current(route, mode);
   }
@@ -1253,7 +884,7 @@ export function App() {
         { concurrency: 3 },
       ),
     );
-    if (!owns(readyRef.current, owner) || id < refreshes.current.shown) return;
+    if (!owns(account.current(), owner) || id < refreshes.current.shown) return;
     if (Result.isFailure(result))
       return notices.remind(
         "Refresh",
@@ -1262,22 +893,14 @@ export function App() {
     settled("Refresh");
     refreshes.current.shown = id;
     const [libraries, continueWatching, hubs] = result.success;
-    setScreen((now) =>
-      now.kind === "Ready" && owns(now.ready, owner)
-        ? {
-            kind: "Ready",
-            ready: {
-              ...now.ready,
-              catalog: {
-                ...now.ready.catalog,
-                libraries,
-                continueWatching,
-                hubs: Result.getOrElse(hubs, () => now.ready.catalog.hubs),
-              },
-            },
-            freshness: now.freshness,
-          }
-        : now,
+    account.changeCatalog(
+      (ready) => owns(ready, owner),
+      (now) => ({
+        ...now,
+        libraries,
+        continueWatching,
+        hubs: Result.getOrElse(hubs, () => now.hubs),
+      }),
     );
   }
 
@@ -1290,13 +913,13 @@ export function App() {
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     const token = session.token;
     const turn = page.begin();
-    const pinEdit = pinEdits.current;
+    const pinEdit = account.edits.pins;
     const label = `Opening ${server.name}`;
     setStatus(label);
     const result = await runResult(
       loadCatalog(client, server, loadAccount(client, session), catalog.pinned),
     );
-    if (readyRef.current?.session.token !== token) return;
+    if (account.current()?.session.token !== token) return;
     setStatus((now) => (now === label ? null : now));
     // Opening anything else meanwhile, such as a library on a third server, wins.
     if (turn.isOver()) return;
@@ -1311,15 +934,13 @@ export function App() {
     settled("Server");
     Storage.saveServer(server.machineIdentifier);
     page.seen.clear();
-    setMissing(result.success.notice);
     // The page and its server change together: a section key means nothing on the old server.
     if (next.kind === "Details") remember(next.item);
     // Back returns to a page of the old server, whose address names it. Home names none.
     const isHome = next.kind === "None" && nextView.kind === "Home";
     go(nextView, next, isHome ? "replace" : "push", {
       server: machineIdentifier,
-      show: () =>
-        setScreen(withCatalog(token, result.success.catalog, pinEdits.current === pinEdit)),
+      show: () => account.openCatalog(token, result.success, pinEdit),
     });
   }
 
@@ -1343,11 +964,10 @@ export function App() {
 
   /** Swap in a pin list. Pins are account-wide, so they apply whichever server is shown. */
   function setPinned(token: string, pinned: readonly PinnedSource[]) {
-    pinEdits.current += 1;
-    setScreen((now) =>
-      now.kind === "Ready" && now.ready.session.token === token
-        ? { ...now, ready: { ...now.ready, catalog: { ...now.ready.catalog, pinned } } }
-        : now,
+    account.edits.pins += 1;
+    account.changeCatalog(
+      (ready) => ready.session.token === token,
+      (now) => ({ ...now, pinned }),
     );
   }
 
@@ -1367,7 +987,7 @@ export function App() {
       settled("Pins");
       return setPinned(token, result.success);
     }
-    if (readyRef.current?.session.token !== token) return;
+    if (account.current()?.session.token !== token) return;
     setPinned(token, before);
     say(
       "Pins",
@@ -1565,7 +1185,8 @@ export function App() {
       return result.failure instanceof HomePinRejected
         ? Problem.of(result.failure)
         : Problem.of(result.failure, { before: "The profile did not change." });
-    switchProfile(client, result.success);
+    roomLinks.drop();
+    account.openProfile(client, result.success);
     return undefined;
   }
 
@@ -1655,16 +1276,16 @@ export function App() {
                 onHome={() => navigate("Home")}
               />
 
-              {reaching === null ? null : (
+              {account.reaching === null ? null : (
                 <ReachBanner
-                  state={reaching}
+                  state={account.reaching}
                   waiting={{ server: catalog.server.name }}
-                  {...reachActions(client, session.token)}
+                  {...account.reachActions(client, session.token)}
                 />
               )}
 
               <PageNotice problem={notices.problem} onDismiss={notices.dismiss} />
-              <PageNotice problem={missing} onDismiss={() => setMissing(null)} />
+              <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
 
               {stage.kind === "Together" ? (
                 <ServerImages client={client} server={stage.joined.server}>

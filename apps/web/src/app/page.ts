@@ -119,3 +119,4 @@ export function usePage() {
     },
   };
 }
+export type Page = ReturnType<typeof usePage>;
