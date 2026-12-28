@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -286,44 +285,65 @@ internal fun Badges(content: @Composable () -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.quarter), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) { content() }
 }
 
-/** One row: Play or Resume, the watched check, Share, and everything else in a menu. */
+/** Text this much larger than usual leaves no room for every button on a phone's one row. */
+private const val LARGE_TEXT = 1.3f
+
+/** One row: Play or Resume, the watched check, Share, and everything else in a menu. With large text on a phone, Play has a row of its own. */
 @Composable
 private fun Actions(details: ItemDetails, viewModel: AppViewModel) {
-    val nav = LocalNavigator.current
-    val server = LocalServer.current
-    val context = LocalContext.current
     val spacing = Multiplex.spacing
-    val item = details.item
-    var menu by remember(item.ratingKey) { mutableStateOf(false) }
-    val siblings = details.children?.takeIf { it.isNotEmpty() }
+    val expanded = Multiplex.viewport.isExpanded
+    val stacked = !expanded && LocalDensity.current.fontScale > LARGE_TEXT
+    val play = @Composable { modifier: Modifier -> Play(details, modifier) }
     Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+        if (stacked) play(Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            if (details.target != PlayState.Nothing) {
-                PlayButton(details.target, if (Multiplex.viewport.isExpanded) Modifier else Modifier.weight(1f)) { target ->
-                    nav.play(server, target, siblings?.takeIf { target.type == "track" } ?: listOf(target))
-                }
-            }
-            if (canMark(item)) WatchedToggle(item, viewModel)
-            if (kindOf(item) != null || item.type == MediaCollection.TYPE) {
-                OutlinedButton(onClick = {
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, MediaFacts.title(item)).putExtra(Intent.EXTRA_TEXT, TitleLink.of(server, item))
-                    context.startActivity(Intent.createChooser(send, null))
-                }, contentPadding = PaddingValues(horizontal = spacing.half + spacing.quarter)) { ButtonLabel("Share", Icons.Outlined.Share) }
-            }
-            if (canMark(item)) {
-                Box {
-                    OutlinedIconButton(onClick = { menu = true }, border = ButtonDefaults.outlinedButtonBorder(enabled = true)) { Icon(Icons.Default.MoreHoriz, "More actions for ${item.title}") }
-                    ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, onPage = true)
-                }
-            }
-            if (item.type == Playlist.TYPE) DeletePlaylistButton(item, viewModel)
+            if (!stacked) play(if (expanded) Modifier else Modifier.weight(1f))
+            OtherActions(details.item, viewModel)
         }
-        DownloadLine(LocalDownloads.current[item.ratingKey])
+        DownloadLine(LocalDownloads.current[details.item.ratingKey])
     }
 }
 
 @Composable
-private fun RowScope.PlayButton(target: PlayState, modifier: Modifier, onPlay: (MediaItem) -> Unit) {
+private fun Play(details: ItemDetails, modifier: Modifier) {
+    if (details.target == PlayState.Nothing) return
+    val nav = LocalNavigator.current
+    val server = LocalServer.current
+    val siblings = details.children?.takeIf { it.isNotEmpty() }
+    PlayButton(details.target, modifier) { target ->
+        nav.play(server, target, siblings?.takeIf { target.type == "track" } ?: listOf(target))
+    }
+}
+
+/** What is beside Play, all as tall as it is. */
+@Composable
+private fun OtherActions(item: MediaItem, viewModel: AppViewModel) {
+    val server = LocalServer.current
+    val context = LocalContext.current
+    var menu by remember(item.ratingKey) { mutableStateOf(false) }
+    if (canMark(item)) WatchedToggle(item, viewModel)
+    if (kindOf(item) != null || item.type == MediaCollection.TYPE) {
+        OutlinedButton(
+            onClick = {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, MediaFacts.title(item)).putExtra(Intent.EXTRA_TEXT, TitleLink.of(server, item))
+                context.startActivity(Intent.createChooser(send, null))
+            },
+            modifier = Modifier.heightIn(min = PlayHeight),
+            contentPadding = PaddingValues(horizontal = Multiplex.spacing.gutter),
+        ) { ButtonLabel("Share", Icons.Outlined.Share) }
+    }
+    if (canMark(item)) {
+        Box {
+            OutlinedIconButton(onClick = { menu = true }, modifier = Modifier.size(PlayHeight), border = ButtonDefaults.outlinedButtonBorder(enabled = true)) { Icon(Icons.Default.MoreHoriz, "More actions for ${item.title}") }
+            ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, onPage = true)
+        }
+    }
+    if (item.type == Playlist.TYPE) DeletePlaylistButton(item, viewModel)
+}
+
+@Composable
+private fun PlayButton(target: PlayState, modifier: Modifier, onPlay: (MediaItem) -> Unit) {
     val ready = (target as? PlayState.Ready)?.item
     val label = if (ready != null && timeLeft(ready) != null) "Resume" else "Play"
     val described = ready?.takeIf { it.type == "episode" }?.let { listOfNotNull(label, episodeNumber(it), it.title).joinToString(" ") }
@@ -353,7 +373,7 @@ private fun WatchedToggle(item: MediaItem, viewModel: AppViewModel) {
         },
         enabled = !saving,
         border = ButtonDefaults.outlinedButtonBorder(enabled = !saving),
-        modifier = Modifier.semantics { contentDescription = if (item.isWatched) MARK_UNWATCHED else MARK_WATCHED },
+        modifier = Modifier.size(PlayHeight).semantics { contentDescription = if (item.isWatched) MARK_UNWATCHED else MARK_WATCHED },
     ) { if (saving) BusySpinner(Modifier.size(ButtonDefaults.IconSize)) else Icon(Icons.Default.Check, null) }
 }
 

@@ -282,8 +282,8 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         Fade(controls, Modifier.align(Alignment.TopStart)) { Heading(playing?.item, status, liveView) }
         if (room != null) Fade(controls || status.paused, Modifier.align(Alignment.TopEnd)) { RoomChip(room, viewModel) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
-            SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (controls) Tv.half else Tv.safeY * 2))
-            Prompt(prompt, countdown, prompts, viewModel, Modifier.padding(end = Tv.safeX, bottom = if (controls) Tv.half else Tv.safeY * 2))
+            SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (controls) Tv.half else Tv.safeX))
+            Prompt(prompt, countdown, prompts, viewModel, Modifier.padding(end = Tv.safeX, bottom = if (controls) Tv.half else Tv.safeX))
             Fade(controls) {
                 Column(
                     Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Multiplex.palette.canvas.copy(alpha = 0f), Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity)))).padding(top = Tv.gap, bottom = Tv.safeY),

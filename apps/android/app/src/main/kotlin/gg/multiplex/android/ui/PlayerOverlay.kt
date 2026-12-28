@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -351,10 +352,12 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomChrome.playerPx = it.height }, horizontalAlignment = Alignment.End) {
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = spacing.half))
+            // As far from the bottom as from the side.
+            val corner = Modifier.displayCutoutPadding().padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter)
             when (val next = autoPlay) {
-                is AutoPlay.Countdown -> if (!synced) UpNextCard(next, onCancel = viewModel::cancelAutoPlay, onPlay = { viewModel.playNext(next.next) }, Modifier.displayCutoutPadding().padding(horizontal = spacing.gutter, vertical = spacing.half))
+                is AutoPlay.Countdown -> if (!synced) UpNextCard(next, onCancel = viewModel::cancelAutoPlay, onPlay = { viewModel.playNext(next.next) }, corner)
                 else -> if (controls || prompt !is PlayerPrompt.UpNext) {
-                    PromptPill(prompt, onSkipTo = viewModel::seek, onPlayNext = viewModel::playNext, modifier = Modifier.displayCutoutPadding().padding(horizontal = spacing.gutter, vertical = spacing.quarter))
+                    PromptPill(prompt, onSkipTo = viewModel::seek, onPlayNext = viewModel::playNext, modifier = corner.height(PromptHeight))
                 }
             }
             Fading(controls) {
@@ -407,6 +410,9 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
 }
 
 private val IconTarget = 48.dp
+
+/** A full touch target, so no invisible margin is added below it and the gaps stay even. */
+private val PromptHeight = 48.dp
 
 @Composable
 private fun Fading(visible: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) =

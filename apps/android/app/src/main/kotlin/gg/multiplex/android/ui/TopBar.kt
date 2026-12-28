@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,7 +38,7 @@ import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.theme.Multiplex
 
-/** Height of the top bar's row, under the status bar. */
+/** Height of the top bar's row, under the status bar. Large text makes it taller. */
 private val BarHeight: Dp = 60.dp
 private val LogoSize: Dp = 22.dp
 private val HairlineHeight = 1.dp
@@ -55,7 +56,7 @@ internal fun TopBar(clear: Boolean, modifier: Modifier = Modifier, content: @Com
     val palette = Multiplex.palette
     val shown by animateFloatAsState(if (clear) 0f else 1f, Multiplex.liftSpec(), label = "topBar")
     Column(modifier.fillMaxWidth().drawBehind { drawRect(palette.canvas, alpha = shown.coerceIn(0f, 1f)) }.statusBarsPadding()) {
-        Box(Modifier.fillMaxWidth().height(BarHeight), contentAlignment = Alignment.CenterStart) { content() }
+        Box(Modifier.fillMaxWidth().heightIn(min = BarHeight), contentAlignment = Alignment.CenterStart) { content() }
         Box(Modifier.fillMaxWidth().height(HairlineHeight).drawBehind { drawRect(palette.textPrimary, alpha = HAIRLINE_ALPHA * shown.coerceIn(0f, 1f)) })
     }
 }
