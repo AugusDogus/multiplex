@@ -62,6 +62,7 @@ static MpxStatus x360_random_bytes(uint8_t *out, size_t len) {
 enum {
   X360_SOUND_LOW_WATER_BYTES = 16384,
   X360_SOUND_CHUNK_FRAMES = 2048,
+  X360_SOUND_CHUNK_BYTES = X360_SOUND_CHUNK_FRAMES * 2 * (int)sizeof(int16_t),
   X360_TRIGGER_PRESSED = 128,
   X360_STICK_NAV = 16384
 };
@@ -127,7 +128,10 @@ static void x360_target_drain_audio(MpxXbox360Context *ctx) {
       ctx->audio_ctx.channels != 2u) {
     return;
   }
-  while (xenon_sound_get_unplayed() < X360_SOUND_LOW_WATER_BYTES) {
+  /* Counted: a device that takes nothing never reaches the low-water mark. */
+  for (int given = 0; given < X360_SOUND_LOW_WATER_BYTES &&
+                      xenon_sound_get_unplayed() < X360_SOUND_LOW_WATER_BYTES;
+       given += X360_SOUND_CHUNK_BYTES) {
     const size_t frames = X360_SOUND_CHUNK_FRAMES;
     if (mpx_audio_next_grain(&ctx->audio_ctx, g_x360_pcm, frames) == 0u &&
         xenon_sound_get_unplayed() == 0) {
@@ -136,7 +140,7 @@ static void x360_target_drain_audio(MpxXbox360Context *ctx) {
     for (size_t i = 0u; i < frames * 2u; ++i) {
       g_x360_pcm[i] = (int16_t)__builtin_bswap16((uint16_t)g_x360_pcm[i]);
     }
-    xenon_sound_submit(g_x360_pcm, (int)(frames * 2u * sizeof(int16_t)));
+    xenon_sound_submit(g_x360_pcm, X360_SOUND_CHUNK_BYTES);
   }
 }
 

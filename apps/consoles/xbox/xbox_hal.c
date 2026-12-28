@@ -275,7 +275,10 @@ static uint32_t xbox_audio_lag(const MpxXboxContext *ctx) {
 /* Refills every buffer that has played, with silence where there is no sound,
  * so that the DMA goes on. */
 static void xbox_audio_pump(MpxXboxContext *ctx) {
-  while (xbox_audio_queued(ctx) < XBOX_AUDIO_BUFFERS) {
+  /* Counted: a halted device reports an empty queue however much it is given. */
+  for (uint32_t fill = 0u; fill < XBOX_AUDIO_BUFFERS &&
+                           xbox_audio_queued(ctx) < XBOX_AUDIO_BUFFERS;
+       ++fill) {
     int16_t *buf =
         g_xbox_audio_dma[ctx->audio_submitted % XBOX_AUDIO_BUFFERS];
     const size_t frames =
