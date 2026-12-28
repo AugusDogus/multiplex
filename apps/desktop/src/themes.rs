@@ -176,6 +176,8 @@ impl ThemePair {
     }
 }
 
+/// Preferences save a choice by its id, so ids stay as they are when a palette gets another name:
+/// Berry is still `t3-chat`.
 static BUILT_IN: LazyLock<Vec<ThemePair>> = LazyLock::new(|| {
     #[derive(Deserialize)]
     struct Entry {
@@ -289,7 +291,7 @@ mod tests {
     #[test]
     fn five_themes_ship_with_a_light_and_dark_side() {
         let names: Vec<_> = built_in().iter().map(|pair| pair.name.as_str()).collect();
-        assert_eq!(names, ["T3 Chat", "Grove", "Ocean", "Ember", "Iris"]);
+        assert_eq!(names, ["Berry", "Grove", "Ocean", "Ember", "Iris"]);
         for pair in built_in() {
             for appearance in Appearance::ALL {
                 let theme = pair.theme(appearance);
@@ -325,6 +327,16 @@ mod tests {
         // A light theme cannot be used for dark mode.
         themes.choose(Appearance::Dark, Some(ocean.light.id.clone()));
         assert!(themes.resolve(Appearance::Dark).is_none());
+    }
+
+    #[test]
+    fn a_choice_saved_under_a_palettes_old_name_still_works() {
+        let saved = r#"{"light":"builtin:t3-chat:light","dark":"builtin:t3-chat:dark"}"#;
+        let themes: Themes = serde_json::from_str(saved).unwrap_or_default();
+        for appearance in Appearance::ALL {
+            let name = themes.resolve(appearance).map(|theme| theme.name.as_str());
+            assert_eq!(name, Some("Berry"));
+        }
     }
 
     #[test]

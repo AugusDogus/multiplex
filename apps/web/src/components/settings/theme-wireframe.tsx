@@ -1,10 +1,59 @@
-// Adapted from T3 Code, MIT. See public/licenses/t3-code/NOTICE.
+// The frame and its split panes are adapted from T3 Code, MIT. See public/licenses/t3-code/NOTICE.
 import { cn } from "~/lib/utils";
 import type { ThemeCardPreviewColors } from "./theme-preview-colors";
 
-// A simple miniature of the app: sidebar, a short conversation, the
-// composer, and the orchestrator panel floating over the interface as an
-// island with horizontal agent rows.
+/** How strongly each poster of a shelf takes the theme's accent, so a row looks like films. */
+const posterTints = [30, 62, 18, 44, 26] as const;
+/** The poster in focus: one the System card's split does not hide on either side. */
+const focused = 1;
+
+/** One shelf of posters: its title, then a row that runs off the right edge. */
+function Shelf(props: {
+  readonly colors: ThemeCardPreviewColors;
+  readonly line: string;
+  readonly top: string;
+  /** Tints start here, so no two shelves show the same row. */
+  readonly from: number;
+  readonly focus?: boolean;
+}) {
+  const { colors, line } = props;
+  return (
+    <span className="absolute right-0 left-[27%]" style={{ top: props.top }}>
+      <span
+        className="block h-1 w-1/3 rounded-full sm:h-1.5"
+        style={{ backgroundColor: colors.text, opacity: 0.55 }}
+      />
+      <span className="mt-1.5 flex gap-[4%] sm:mt-2.5">
+        {posterTints.map((_, index) => {
+          const tint = posterTints[(index + props.from) % posterTints.length] ?? 0;
+          const inFocus = props.focus === true && index === focused;
+          return (
+            <span key={index} className="block w-[19%] shrink-0">
+              <span
+                className="block aspect-2/3 w-full rounded-[3px] sm:rounded-[5px]"
+                style={{
+                  backgroundImage: `linear-gradient(to bottom, color-mix(in oklab, ${colors.accent} ${tint}%, ${colors.surface}), color-mix(in oklab, ${colors.accent} ${tint / 3}%, ${colors.surface}))`,
+                  boxShadow: inFocus
+                    ? `0 0 0 1px ${colors.canvas}, 0 0 0 2.5px ${colors.accent}`
+                    : `inset 0 0 0 1px ${line}`,
+                }}
+              />
+              <span
+                className="mt-1 block h-0.5 rounded-full sm:mt-1.5 sm:h-1"
+                style={{
+                  width: inFocus ? "90%" : "65%",
+                  backgroundColor: inFocus ? colors.text : line,
+                }}
+              />
+            </span>
+          );
+        })}
+      </span>
+    </span>
+  );
+}
+
+/** A miniature of Home: the sidebar, then shelves of posters with one title in focus. */
 function ThemeWireframePane({
   colors,
   clip,
@@ -12,7 +61,7 @@ function ThemeWireframePane({
   colors: ThemeCardPreviewColors;
   clip?: "left" | "right" | undefined;
 }) {
-  const line = "rgb(127 127 127 / 0.25)";
+  const line = `color-mix(in oklab, ${colors.text} 16%, transparent)`;
   return (
     <span
       className="absolute inset-0"
@@ -28,96 +77,44 @@ function ThemeWireframePane({
       }
     >
       <span className="absolute inset-0" style={{ backgroundColor: colors.canvas }} />
-      <span
-        className="absolute inset-y-0 left-0 w-[22%]"
-        style={{
-          backgroundColor: colors.sidebar,
-          boxShadow: `inset -1px 0 0 ${line}`,
-        }}
-      />
 
-      {/* Sidebar: search, then thread rows */}
+      {/* Sidebar: the page that is open, two libraries, then the account */}
       <span
-        className="absolute top-[8%] left-[3%] h-[8%] w-[16%] rounded-[8px]"
-        style={{
-          backgroundColor: colors.surface,
-          boxShadow: `inset 0 0 0 1px ${line}`,
-        }}
-      />
-      <span
-        className="absolute top-[22%] left-[3%] h-[7%] w-[16%] rounded-[8px]"
-        style={{ backgroundColor: colors.accentSurface }}
-      />
-      <span
-        className="absolute top-[32%] left-[3%] h-[7%] w-[16%] rounded-[8px]"
-        style={{ backgroundColor: colors.messageSurface, opacity: 0.7 }}
-      />
-      <span
-        className="absolute top-[42%] left-[3%] h-[7%] w-[16%] rounded-[8px]"
-        style={{ backgroundColor: colors.messageSurface, opacity: 0.5 }}
-      />
-
-      {/* Conversation */}
-      <span
-        className="absolute top-[11%] right-[28%] h-[9%] w-[24%] rounded-[10px]"
-        style={{ backgroundColor: colors.messageSurface }}
-      />
-      <span
-        className="absolute top-[28%] left-[27%] h-[5%] w-[34%] rounded-[6px]"
-        style={{ backgroundColor: line }}
-      />
-      <span
-        className="absolute top-[38%] left-[27%] h-[5%] w-[26%] rounded-[6px]"
-        style={{ backgroundColor: line }}
-      />
-
-      {/* Composer */}
-      <span
-        className="absolute right-[6%] bottom-[8%] left-[26%] flex h-[15%] items-center justify-between rounded-[8px] px-[2.5%]"
-        style={{
-          backgroundColor: colors.surface,
-          boxShadow: `inset 0 0 0 1px ${line}`,
-        }}
+        className="absolute inset-y-0 left-0 flex w-[22%] flex-col gap-[4%] p-[3%]"
+        style={{ backgroundColor: colors.sidebar, boxShadow: `inset -1px 0 0 ${line}` }}
       >
-        <span
-          className="block h-[26%] w-[34%] rounded-full"
-          style={{ backgroundColor: line, opacity: 0.7 }}
-        />
-        <span
-          className="block aspect-square h-[58%] rounded-full"
-          style={{ backgroundColor: colors.messageAction }}
-        />
-      </span>
-
-      {/* Orchestrator island floating over the composer */}
-      <span
-        className="absolute top-[8%] right-[5%] h-[46%] w-[20%] rounded-[10px]"
-        style={{
-          backgroundColor: colors.surface,
-          boxShadow: `inset 0 0 0 1px ${line}, 0 2px 5px rgb(0 0 0 / 0.14)`,
-        }}
-      >
-        {[0, 1, 2].map((row) => (
+        {["75%", "60%", "85%"].map((width, index) => (
           <span
-            className="absolute right-[11%] left-[11%] flex items-center gap-[5%]"
-            key={row}
-            style={{ top: `${10 + row * 30}%`, height: "20%" }}
+            key={width}
+            className="flex h-[11%] w-full items-center gap-[12%] rounded-[3px] px-[10%] sm:rounded-[5px]"
+            style={index === 0 ? { backgroundColor: colors.accentSurface } : undefined}
           >
             <span
-              className="block aspect-square h-[26%] rounded-full"
-              style={{
-                backgroundColor:
-                  row === 0 ? "#34d399" : row === 1 ? colors.messageAction : "#fbbf24",
-                opacity: 0.55,
-              }}
+              className="block aspect-square w-[14%] shrink-0 rounded-[1px] sm:rounded-[2px]"
+              style={{ backgroundColor: colors.text, opacity: index === 0 ? 0.8 : 0.35 }}
             />
-            <span
-              className="block h-[30%] w-[52%] rounded-[6px]"
-              style={{ backgroundColor: line }}
-            />
+            <span className="block min-w-0 flex-1">
+              <span
+                className="block h-0.5 rounded-full sm:h-1"
+                style={{ width, backgroundColor: colors.text, opacity: index === 0 ? 0.8 : 0.35 }}
+              />
+            </span>
           </span>
         ))}
+        <span className="mt-auto flex w-full items-center gap-[12%] px-[10%]">
+          <span
+            className="block aspect-square w-[22%] shrink-0 rounded-full"
+            style={{ backgroundColor: colors.accent }}
+          />
+          <span
+            className="block h-0.5 w-1/2 rounded-full sm:h-1"
+            style={{ backgroundColor: line }}
+          />
+        </span>
       </span>
+
+      <Shelf colors={colors} line={line} top="9%" from={0} focus />
+      <Shelf colors={colors} line={line} top="72%" from={2} />
     </span>
   );
 }

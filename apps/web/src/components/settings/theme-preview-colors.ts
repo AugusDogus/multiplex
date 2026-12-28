@@ -6,8 +6,8 @@ export type ThemeCardPreviewColors = {
   surface: string;
   accentSurface: string;
   accent: string;
-  messageSurface: string;
   messageAction: string;
+  text: string;
 };
 
 export const defaultPreviews = {
@@ -17,8 +17,8 @@ export const defaultPreviews = {
     surface: "#ffffff",
     accentSurface: "#f5f5f5",
     accent: "#171717",
-    messageSurface: "#f5f5f5",
     messageAction: "#171717",
+    text: "#0a0a0a",
   },
   dark: {
     sidebar: "#171717",
@@ -26,8 +26,8 @@ export const defaultPreviews = {
     surface: "#171717",
     accentSurface: "#262626",
     accent: "#e5e5e5",
-    messageSurface: "#262626",
     messageAction: "#e5e5e5",
+    text: "#fafafa",
   },
 } satisfies Record<ThemeAppearance, ThemeCardPreviewColors>;
 
@@ -38,7 +38,7 @@ export function previewColors(colors: VsCodeTheme["colors"]): ThemeCardPreviewCo
     surface: colors.card,
     accentSurface: colors.accent,
     accent: colors.primary,
-    messageSurface: colors.secondary,
     messageAction: colors.primary,
+    text: colors.foreground,
   };
 }
