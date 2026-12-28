@@ -19,6 +19,7 @@ struct DetailView: View {
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var isScrolled = false
 
     /// Longer summaries start folded.
     private static let foldedSummaryLength = 280
@@ -49,7 +50,9 @@ struct DetailView: View {
             .background(alignment: .top) { backdrop }
         }
         // On an iPad the breadcrumb sits on the page under the tab bar, so content must not show through.
-        .scrollEdgeEffectStyle(isCompact ? .automatic : .hard, for: .top)
+        // At the top there is only artwork behind it, which the hard edge would cut in two.
+        .scrollEdgeEffectStyle(isCompact || !isScrolled ? .automatic : .hard, for: .top)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0 } action: { isScrolled = $1 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .navigationTitle(shown.title)
         .navigationBarTitleDisplayMode(.inline)

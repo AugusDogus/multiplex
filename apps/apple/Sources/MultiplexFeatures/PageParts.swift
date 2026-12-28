@@ -53,7 +53,10 @@ struct LoadFailure: View {
             .multiplexButton()
             if showsDetails, let details = problem.details { DetailsText(details) }
         }
+        #if os(iOS)
+        // On Apple TV the page around it sets the margin.
         .padding(.horizontal, theme.edgeInset)
+        #endif
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

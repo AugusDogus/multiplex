@@ -38,6 +38,7 @@ struct TVSearchView: View {
                     TVSkeletonShelf().focusable(false)
                 case let .failed(problem):
                     LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
+                        .padding(.leading, TVFrame.inset)
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
                     ForEach(results.sections) { section in
