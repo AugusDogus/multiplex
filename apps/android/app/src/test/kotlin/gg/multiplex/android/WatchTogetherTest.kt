@@ -75,6 +75,14 @@ class WatchTogetherTest {
     }
 
     @Test
+    fun `a player that has all it wants is ready, whatever it said last about its buffer`() {
+        val early = active(bufferedPositionMs = 4_000)
+        assertFalse(WatchTogether.seatReady(LinkState.Open, early, roomItem.ratingKey))
+        assertTrue(WatchTogether.seatReady(LinkState.Open, early.copy(loading = false), roomItem.ratingKey))
+        assertFalse("nothing to play yet", WatchTogether.seatReady(LinkState.Open, early.copy(loading = false, buffering = true), roomItem.ratingKey))
+    }
+
+    @Test
     fun `media buffered to its end is ready, and live needs any prepared buffer`() {
         assertTrue(WatchTogether.seatReady(LinkState.Open, active(positionMs = 5_000, bufferedPositionMs = 8_000, durationMs = 8_000), roomItem.ratingKey))
         assertFalse(WatchTogether.seatReady(LinkState.Open, active(positionMs = 5_000, bufferedPositionMs = 7_999, durationMs = 8_000), roomItem.ratingKey))

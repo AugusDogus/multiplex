@@ -159,6 +159,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
                 else -> player.currentPosition
             },
+            loading = player.isLoading,
             behindLiveMs = behindLive,
             // Until it plays it has nowhere to go but back.
             nearestLiveMs = if (nearestLiveMs == Long.MAX_VALUE) behindLive else nearestLiveMs,
