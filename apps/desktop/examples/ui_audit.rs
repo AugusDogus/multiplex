@@ -726,6 +726,21 @@ fn search_and_settings(audit: &mut Audit) -> AuditResult {
         "settings-full",
         "Appearance settings, whole page",
     )?;
+    audit.click("settings-playback")?;
+    audit.capture(
+        "d-settings-playback",
+        "settings-playback",
+        "Playback settings",
+    )?;
+    audit.click("playback-audio")?;
+    audit.wait_for("menu")?;
+    audit.capture(
+        "settings-languages",
+        "settings-languages",
+        "Languages to prefer",
+    )?;
+    audit.close_menu();
+    audit.click("settings-appearance")?;
     audit.click("add-theme")?;
     audit.wait_for("dialog")?;
     audit.capture("settings-add-theme", "settings-add-theme", "Add theme")?;

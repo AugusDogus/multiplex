@@ -422,7 +422,10 @@ fn trail(s: &DesktopState) -> Vec<Crumb> {
             })]
         }
         (None, Screen::Rooms) => vec![Crumb::here("Watch Together")],
-        (None, Screen::Settings) => vec![Crumb::here("Settings"), Crumb::here("Appearance")],
+        (None, Screen::Settings) => vec![
+            Crumb::here("Settings"),
+            Crumb::here(s.settings_page.label()),
+        ],
     }
 }
 

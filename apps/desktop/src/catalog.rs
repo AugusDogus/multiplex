@@ -110,7 +110,10 @@ pub struct Stream {
     sdh: bool,
     pub extended_display_title: Option<String>,
     pub display_title: Option<String>,
+    pub title: Option<String>,
     pub language: Option<String>,
+    #[serde(default)]
+    pub language_code: Option<String>,
     pub codec: Option<String>,
     pub key: Option<String>,
     #[serde(default, deserialize_with = "number")]
@@ -148,6 +151,8 @@ impl Stream {
             default: false,
             display_title: Some(label),
             extended_display_title: None,
+            title: None,
+            language_code: None,
             language: None,
             codec: None,
             key: None,

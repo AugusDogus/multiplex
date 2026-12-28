@@ -5,6 +5,7 @@ use rune::TextEdit;
 
 use super::{DesktopState, Panel};
 use crate::{
+    playback_defaults::PlaybackDefaults,
     prefs::{CaptionSize, Prefs},
     themes::{
         Appearance, Scheme, Skin, Theme,
@@ -67,6 +68,21 @@ impl DesktopState {
 
     pub(super) fn send_auto_play(&mut self) {
         self.send_online(crate::live::Command::AutoPlay(self.prefs.auto_play));
+    }
+
+    pub(super) fn send_playback_defaults(&mut self) {
+        let (defaults, picks) = (self.prefs.playback.clone(), self.prefs.picks.clone());
+        self.send_online(crate::live::Command::Defaults(
+            Box::new(defaults),
+            Box::new(picks),
+        ));
+    }
+
+    /// Changes what titles start with. One that is playing goes on as it is.
+    pub(crate) fn change_playback(&mut self, change: impl FnOnce(&mut PlaybackDefaults)) {
+        self.panel = Panel::Closed;
+        self.change_prefs(|prefs| change(&mut prefs.playback));
+        self.send_playback_defaults();
     }
 
     pub(crate) fn set_caption_size(&mut self, size: CaptionSize) {

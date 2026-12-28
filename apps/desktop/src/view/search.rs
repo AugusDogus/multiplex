@@ -140,7 +140,7 @@ fn action_row(s: &DesktopState, action: Action) -> El {
     let glyph: &'static Icon = match action {
         Action::Home => &ICON_HOME,
         Action::Watchlist => &ICON_BOOKMARK,
-        Action::Appearance => &ICON_SETTINGS,
+        Action::Appearance | Action::Playback => &ICON_SETTINGS,
         Action::Scheme(Scheme::Light) => &ICON_SUN,
         Action::Scheme(Scheme::Dark) => &ICON_MOON,
         Action::Scheme(Scheme::System) => &ICON_MONITOR,

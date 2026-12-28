@@ -1,4 +1,4 @@
-//! Appearance settings: color scheme and themes. The previews are adapted from T3 Code, MIT. See
+//! The pages of Settings. Appearance has the color scheme and themes. The previews are adapted from T3 Code, MIT. See
 //! assets/NOTICE.
 use mpx_tokens::{Palette, TypeRole};
 use rune::{El, col, el, icon, row, text};
@@ -7,13 +7,14 @@ use super::{
     PILL, a,
     browse::scroller,
     c,
-    controls::{Tone, button, icon_button},
+    controls::{Tone, button, icon_button, switch},
     font,
     icons::*,
     shade,
 };
 use crate::{
-    state::{AddTheme, DesktopState, Panel},
+    playback_defaults::PlaybackSetting,
+    state::{AddTheme, DesktopState, Menu, Panel, SettingsPage},
     themes::{Appearance, Scheme, Skin, Theme, built_in, color},
     tokens::{palette as p, space, veil},
 };
@@ -26,17 +27,124 @@ const ORB: f32 = space::XL * 2.0 + space::XS;
 const THEMES_ACROSS: usize = 3;
 
 pub(super) fn page(s: &DesktopState, width: f32) -> El {
-    let w = width.min(WIDTH);
+    match s.settings_page {
+        SettingsPage::Appearance => appearance(s, width.min(WIDTH)),
+        SettingsPage::Playback => playback(s, width.min(WIDTH)),
+    }
+}
+
+/// What titles start with on this computer.
+fn playback(s: &DesktopState, w: f32) -> El {
+    let auto_play = s.prefs.auto_play;
+    let settings = PlaybackSetting::ALL.map(|setting| {
+        let choose = button(
+            setting.key(),
+            setting.value(&s.prefs.playback),
+            None,
+            Tone::Secondary,
+            move |s| s.panel = Panel::Menu(Menu::Playback(setting)),
+        )
+        .label(format!(
+            "{}: {}",
+            setting.label(),
+            setting.value(&s.prefs.playback)
+        ))
+        .h(space::XL + space::XS)
+        .child(icon(&ICON_CHEVRON_DOWN, space::LG).color(c(p().text_secondary)));
+        setting_row(setting.label(), setting.detail()).child(choose)
+    });
+    let auto = setting_row("Auto Play", Some("Play the next episode when one ends"))
+        .key("playback-auto-play")
+        .role("switch")
+        .label("Auto Play")
+        .checked(auto_play)
+        .focusable(true)
+        .on_press(move |s: &mut DesktopState| s.set_auto_play(!auto_play))
+        .child(switch(auto_play));
+    let line = || {
+        el().w_full()
+            .h(space::LINE)
+            .fill(a(p().text_primary, veil::FAINT))
+    };
+    let rows = settings
+        .into_iter()
+        .chain([auto])
+        .enumerate()
+        .flat_map(|(i, row)| (i > 0).then(line).into_iter().chain([row]));
+    settings_page(
+        w,
+        SettingsPage::Playback,
+        vec![
+            col()
+                .w_full()
+                .radius(space::MD + space::LINE * 2.0)
+                .fill(a(p().surface1, veil::GLASS))
+                .border(space::LINE, a(p().text_primary, veil::SOFT))
+                .children(rows),
+            footnote(
+                "For this device only. What you pick in the player is used for that video instead.",
+            ),
+        ],
+    )
+}
+
+fn setting_row(name: &'static str, detail: Option<&'static str>) -> El {
+    let words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(space::XS / 2.0)
+        .child(
+            text(name)
+                .font(font(TypeRole::Caption, 100.0))
+                .color(c(p().text_primary)),
+        )
+        .children(detail.map(footnote));
+    row()
+        .w_full()
+        .min_h(space::XL * 2.0 + space::SM)
+        .items_center()
+        .gap(space::LG)
+        .px(space::LG)
+        .py(space::SM)
+        .child(words)
+}
+
+fn footnote(line: &'static str) -> El {
+    text(line)
+        .font(font(TypeRole::Overline, 0.0))
+        .color(c(p().text_secondary))
+}
+
+/// A page of Settings: its title over `sections`, in a column of width `w`.
+fn settings_page(w: f32, page: SettingsPage, sections: Vec<El>) -> El {
+    let name = page.label();
+    scroller(
+        el().w_full().center().child(
+            col()
+                .key(format!("settings-{}-page", name.to_lowercase()))
+                .role("region")
+                .label(name)
+                .w(w)
+                .pt(space::LG)
+                .gap(space::XL)
+                .child(
+                    text(name)
+                        .role("heading")
+                        .font(font(TypeRole::Title, 200.0))
+                        .color(c(p().text_primary)),
+                )
+                .children(sections),
+        ),
+    )
+}
+
+fn appearance(s: &DesktopState, w: f32) -> El {
     let label = |line: &'static str| {
         text(line)
             .role("heading")
             .font(font(TypeRole::Caption, 100.0))
             .color(c(p().text_secondary))
     };
-    let title = text("Appearance")
-        .role("heading")
-        .font(font(TypeRole::Title, 200.0))
-        .color(c(p().text_primary));
     let mut cards = vec![card(
         s,
         "multiplex",
@@ -58,66 +166,45 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     let across = THEMES_ACROSS as f32;
     let card_w = ((w - space::SM * (across - 1.0)) / across).floor();
     let scheme_w = ((w - GAP * 2.0) / 3.0).floor();
-    scroller(
-        el().w_full().center().child(
-            col()
-                .key("settings-appearance-page")
-                .role("region")
-                .label("Appearance")
-                .w(w)
-                .pt(space::LG)
-                .gap(space::XL)
-                .child(title)
-                .child(
-                    col().w_full().gap(GAP).child(label("Color scheme")).child(
-                        row()
-                            .key("color-scheme")
-                            .role("radiogroup")
-                            .label("Color scheme")
-                            .gap(GAP)
-                            .children(Scheme::ALL.map(|scheme| scheme_card(s, scheme, scheme_w))),
-                    ),
-                )
-                .child(
-                    col()
-                        .w_full()
-                        .gap(GAP)
-                        .child(
-                            row()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .child(label("Themes"))
-                                .child(
-                                    button(
-                                        "add-theme",
-                                        "Add theme",
-                                        Some(&ICON_PLUS),
-                                        Tone::Secondary,
-                                        |s| {
-                                            s.panel =
-                                                Panel::AddTheme(Box::<AddTheme>::default())
-                                        },
-                                    )
-                                    .h(space::XL + space::XS),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .key("theme-cards")
-                                .w_full()
-                                .flex_wrap()
-                                .gap(space::SM)
-                                .children(cards.into_iter().map(|card| card.w(card_w))),
-                        )
-                        .child(
-                            text("Choose a light and dark palette independently. System follows your device.")
-                                .font(font(TypeRole::Overline, 0.0))
-                                .color(c(p().text_secondary)),
-                        ),
-                ),
-        ),
+    let scheme = col().w_full().gap(GAP).child(label("Color scheme")).child(
+        row()
+            .key("color-scheme")
+            .role("radiogroup")
+            .label("Color scheme")
+            .gap(GAP)
+            .children(Scheme::ALL.map(|scheme| scheme_card(s, scheme, scheme_w))),
+    );
+    let add = button(
+        "add-theme",
+        "Add theme",
+        Some(&ICON_PLUS),
+        Tone::Secondary,
+        |s| s.panel = Panel::AddTheme(Box::<AddTheme>::default()),
     )
+    .h(space::XL + space::XS);
+    let themes = col()
+        .w_full()
+        .gap(GAP)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(label("Themes"))
+                .child(add),
+        )
+        .child(
+            row()
+                .key("theme-cards")
+                .w_full()
+                .flex_wrap()
+                .gap(space::SM)
+                .children(cards.into_iter().map(|card| card.w(card_w))),
+        )
+        .child(footnote(
+            "Choose a light and dark palette independently. System follows your device.",
+        ));
+    settings_page(w, SettingsPage::Appearance, vec![scheme, themes])
 }
 
 type Choice = (Appearance, Option<String>, Skin);

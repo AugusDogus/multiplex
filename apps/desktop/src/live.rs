@@ -17,6 +17,7 @@ use crate::{
         MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState,
         counts_as_watched, reached,
     },
+    playback_defaults::{Language, Pick, Picks, PlaybackDefaults},
     quality::{Quality, Subtitles},
     reach::{Choice, Next, PATIENCE, Picked, Reaching, Unreached, Why, delay, identity_limit},
     servers::{Server, ServerLibrary},
@@ -148,6 +149,8 @@ pub(crate) enum Command {
     /// Takes the title this many places into the queue out of it, if it is still there.
     Unqueue(usize, String),
     AutoPlay(bool),
+    /// What titles start with, and the videos whose tracks were picked in the player.
+    Defaults(Box<PlaybackDefaults>, Box<Picks>),
     /// Plays at double speed while the video is pressed.
     Hold(bool),
     Library(uuid::Uuid, LibraryCommand),
@@ -210,6 +213,8 @@ impl Installed {
 
 pub(crate) enum Update {
     Status(String),
+    /// Tracks the viewer picked now play.
+    Picked(Pick),
     Downloads(Scope, Vec<Saved>),
     Progress(Scope, String, u8, Arc<std::sync::atomic::AtomicBool>),
     Downloaded(Scope, Result<Saved>),
@@ -830,6 +835,13 @@ struct Worker {
     /// Titles the viewer lined up, ahead of the following episode.
     queue: VecDeque<MediaItem>,
     auto_play: bool,
+    defaults: PlaybackDefaults,
+    picks: Picks,
+    /// Whether the switch under way is a pick of the viewer's, to remember once it plays.
+    picking: bool,
+    /// The quality picked in the player. It holds for what follows by itself, and ends when the
+    /// viewer opens something else.
+    picked_quality: Option<Quality>,
     /// The viewer's level. Every title gets a new player, which starts at full volume.
     volume: u8,
     muted: bool,
@@ -878,6 +890,10 @@ impl Worker {
             syncing: None,
             queue: VecDeque::new(),
             auto_play: true,
+            defaults: PlaybackDefaults::default(),
+            picks: Picks::default(),
+            picking: false,
+            picked_quality: None,
             volume: 100,
             muted: false,
             held_rate: None,
@@ -1242,6 +1258,7 @@ impl Worker {
             {
                 result = self.local_track(Setting::External(stream.id));
                 if result.is_err() {
+                    self.picking = false;
                     select(&mut candidate, 3, 0);
                 }
             }
@@ -1267,6 +1284,54 @@ impl Worker {
             };
             (self.send)(Update::Setting(setting));
         }
+        if std::mem::take(&mut self.picking)
+            && let Some(video) = self.video()
+        {
+            let pick = Pick {
+                video,
+                audio: self.details.effective_audio().map(|s| s.id),
+                subtitle: self.details.selected(3).map(|s| s.id),
+            };
+            self.picks.remember(pick.clone());
+            (self.send)(Update::Picked(pick));
+        }
+    }
+
+    /// The video playing, by the name picks go under.
+    fn video(&self) -> Option<String> {
+        let part = self.details.part_id?;
+        let machine = &self.session.endpoint.machine_identifier;
+        Some(format!("{machine}/{part}"))
+    }
+
+    /// Selects what the video in `self.details` starts with: the tracks picked for it before, else
+    /// the viewer's defaults. Returns whether they differ from what Plex has selected.
+    fn select_starting_tracks(&mut self) -> bool {
+        let chosen = |details: &PlaybackDetails| {
+            let audio = details.effective_audio().map(|s| s.id);
+            (audio, details.selected(3).map(|s| s.id))
+        };
+        let plex = chosen(&self.details);
+        let picked = self.video().and_then(|video| {
+            let pick = self.picks.get(&video)?;
+            // The file may have been replaced since.
+            let known = |id: Option<u64>| {
+                id.is_none_or(|id| self.details.streams.iter().any(|s| s.id == id))
+            };
+            (known(pick.audio) && known(pick.subtitle)).then_some((pick.audio, pick.subtitle))
+        });
+        let (audio, subtitle) = picked.unwrap_or_else(|| {
+            let device = Language::of_device().map(|language| language.tag.as_str());
+            self.defaults.tracks(&self.details, device)
+        });
+        if (audio, subtitle) == plex {
+            return false;
+        }
+        if let Some(audio) = audio {
+            select(&mut self.details, 2, audio);
+        }
+        select(&mut self.details, 3, subtitle.unwrap_or(0));
+        true
     }
 
     fn restore_tracks(&mut self) -> Result<()> {
@@ -1385,6 +1450,7 @@ impl Worker {
     // Restore the tracks of the surviving pipeline, even if still prerolling. A refusal leaves
     // the affected tracks unknown, so the next HLS plan reasserts them before it loads.
     fn abandon_switch(&mut self, cause: Error) -> Error {
+        self.picking = false;
         let (audio, subtitle) = plex_selection(self.active_details());
         let plex = match self.persist_streams(audio, subtitle) {
             Ok(()) => PlexTracks::Committed,
@@ -1566,12 +1632,27 @@ impl Worker {
         player.volume(self.volume, self.muted)?;
         let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
         self.missing_audio = None;
+        self.picking = false;
         self.server_tracks = ServerTracks::from_details(&details);
         self.details = details.clone();
         self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
         let url = if video {
-            self.plan(&details, Quality::Original, false)?
+            let local = self.session.endpoint.connection.local;
+            let quality = self
+                .picked_quality
+                .unwrap_or_else(|| self.defaults.quality(local));
+            let changed = self.select_starting_tracks();
+            let wanted = self.details.clone();
+            match self.plan(&wanted, quality, false) {
+                Err(_) if changed || quality != Quality::Original => {
+                    // The server cannot make it that way, so it plays as Plex has it.
+                    self.details = details;
+                    let plex = self.details.clone();
+                    self.plan(&plex, Quality::Original, false)?
+                }
+                planned => planned?,
+            }
         } else {
             self.fallback = false;
             self.apply_tracks = false;
@@ -1579,13 +1660,15 @@ impl Worker {
             self.transcode = crate::quality::transcode_session(&url);
             url
         };
+        let details = self.details.clone();
+        let quality = self.quality;
         let duration = media_item_duration_ms(item);
         let mut start = || -> Result<()> {
             if let Err(error) = player.load(url.as_str(), item.media_kind(), duration) {
                 if !self.fallback {
                     return Err(error.into());
                 }
-                let hls = self.plan(&details, Quality::Original, true)?;
+                let hls = self.plan(&details, quality, true)?;
                 player.load(hls.as_str(), item.media_kind(), duration)?;
             }
             if paused {
@@ -1602,6 +1685,9 @@ impl Worker {
         self.finish = Finish::default();
         self.underway = false;
         (self.send)(Update::Details(details, surface));
+        if video {
+            (self.send)(Update::Setting(Setting::Quality(self.quality)));
+        }
         self.show_queue();
         self.reset_rate = None;
         self.player = Some(player);
@@ -1635,6 +1721,7 @@ impl Worker {
             return Err(Error::Media);
         }
         let room = Syncplay::connect(&self.session, room)?;
+        self.picked_quality = None;
         self.load(&item, true)?;
         self.room = Some(room);
         Ok(())
@@ -2006,6 +2093,9 @@ impl Worker {
                 self.show_queue();
             }
             Command::AutoPlay(on) => self.auto_play = on,
+            Command::Defaults(defaults, picks) => {
+                (self.defaults, self.picks) = (*defaults, *picks);
+            }
             Command::Hold(on) => self.hold(on)?,
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
             Command::Invite(id, users) => {
@@ -2147,6 +2237,7 @@ impl Worker {
                     }
                     return self.handle(Command::Pause(false));
                 }
+                self.picked_quality = None;
                 self.load_from(&item, VecDeque::new())?
             }
             Command::Create(item, users) => {
@@ -2186,9 +2277,16 @@ impl Worker {
             Command::Configure(setting) => {
                 match setting {
                     Setting::Speed(_) if self.room.is_some() => return Err(Error::RoomSpeed),
-                    Setting::Quality(q) => self.change_quality(q, false)?,
+                    Setting::Quality(q) => {
+                        self.change_quality(q, false)?;
+                        self.picked_quality = Some(q);
+                    }
                     Setting::External(_) | Setting::Audio(_) | Setting::Subtitle(_) => {
-                        return self.switch_track(setting);
+                        self.picking = true;
+                        let switched = self.switch_track(setting);
+                        // One that failed is not a pick.
+                        self.picking &= switched.is_ok();
+                        return switched;
                     }
                     _ => self
                         .player
@@ -2364,6 +2462,71 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn titles_start_with_the_viewers_defaults_until_they_pick_tracks() -> TestResult {
+        with_fixture(|worker, fx| {
+            for (id, code) in [(5, "eng"), (6, "jpn"), (10, "eng")] {
+                let stream = worker.details.streams.iter_mut().find(|s| s.id == id);
+                stream.ok_or("missing stream")?.language_code = Some(code.into());
+            }
+            let plex = worker.details.clone();
+            let playing = |worker: &Worker| {
+                let subtitle = worker.details.selected(3).map(|s| s.id);
+                (worker.details.effective_audio().map(|s| s.id), subtitle)
+            };
+            assert!(!worker.select_starting_tracks());
+            worker.handle(Command::Defaults(
+                Box::new(PlaybackDefaults {
+                    audio: Some("en".into()),
+                    ..Default::default()
+                }),
+                Box::default(),
+            ))?;
+            assert!(worker.select_starting_tracks());
+            assert_eq!(playing(worker), (Some(5), None));
+            // Direct play picks them out of the file, so Plex is not told.
+            assert!(fx.requests.try_recv().is_err());
+
+            // A pick is remembered, and wins from then on.
+            while fx.updates.try_recv().is_ok() {}
+            worker.handle(Command::Configure(Setting::Audio(2)))?;
+            let picked = fx.updates.try_iter().find_map(|update| match update {
+                Update::Picked(pick) => Some(pick),
+                _ => None,
+            });
+            let picked = picked.ok_or("the pick was not remembered")?;
+            assert!(picked.video.ends_with("/42"));
+            assert_eq!((picked.audio, picked.subtitle), (Some(7), None));
+            worker.details = plex.clone();
+            assert!(worker.select_starting_tracks());
+            assert_eq!(playing(worker), (Some(7), None));
+
+            // Unless the file was replaced by one without that track.
+            worker.details = plex;
+            worker.details.streams.retain(|s| s.id != 7);
+            assert!(worker.select_starting_tracks());
+            assert_eq!(playing(worker), (Some(5), None));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_pick_that_fails_is_not_remembered_and_a_picked_quality_is_kept() -> TestResult {
+        with_fixture(|worker, fx| {
+            assert!(
+                worker
+                    .handle(Command::Configure(Setting::Audio(9)))
+                    .is_err()
+            );
+            assert!(!worker.picking);
+            let mut updates = fx.updates.try_iter();
+            assert!(!updates.any(|update| matches!(update, Update::Picked(_))));
+            worker.handle(Command::Configure(Setting::Quality(Quality::P720)))?;
+            assert_eq!(worker.picked_quality, Some(Quality::P720));
+            Ok(())
+        })
     }
 
     #[test]

@@ -15,6 +15,7 @@ use mpx_desktop::playback::{
     MockVideoSurface, PlaybackBackend, PlaybackError, TransportState, VideoSurface,
     ZeroCopyInteropHandle,
 };
+use mpx_desktop::quality::Quality;
 use mpx_desktop::state::{FocusTarget, LibraryPivot, LibraryTab, Screen, TransportControl};
 use mpx_desktop::themes::{Appearance, Scheme, built_in};
 use mpx_desktop::{DEFAULT_WINDOW_SIZE, headless_runtime};
@@ -474,6 +475,34 @@ fn the_theme_restyles_the_library_and_leaves_the_player_dark() {
     let themed = fill(&rt, "multiplex-content");
     assert!(light != dark && dark != themed && light != themed);
     assert_eq!(rect_of(&rt, "tile-0-0"), at_rest);
+}
+
+#[test]
+fn settings_choose_what_titles_start_with() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    let mut press = |key: &str| {
+        rt.frame(0.);
+        rt.click(key);
+    };
+    for key in [
+        "user-menu",
+        "menu-settings",
+        "settings-playback",
+        "playback-quality-away",
+        // Original, 1080p, 720p
+        "playback-quality-away-2",
+        "playback-audio",
+        // Set by Plex, then Arabic
+        "playback-audio-1",
+        "playback-auto-play",
+    ] {
+        press(key);
+    }
+    let prefs = &rt.state.prefs;
+    assert_eq!(prefs.playback.quality_away, Quality::P720);
+    assert_eq!(prefs.playback.quality_at_home, Quality::Original);
+    assert_eq!(prefs.playback.audio.as_deref(), Some("ar"));
+    assert!(!prefs.auto_play);
 }
 
 #[test]

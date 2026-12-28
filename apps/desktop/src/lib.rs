@@ -17,6 +17,7 @@ pub mod net;
 mod network;
 mod overlays;
 pub mod playback;
+pub mod playback_defaults;
 pub mod prefs;
 pub mod quality;
 pub mod reach;
