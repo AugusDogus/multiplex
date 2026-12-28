@@ -2120,6 +2120,28 @@ static void test_sync_endpoints(void) {
   }
 }
 
+static void test_own_network(void) {
+  static const struct {
+    const char *server;
+    bool local;
+  } cases[] = {{"https://192.168.1.5:32400", true},
+               {"https://192-168-1-5.0123456789abcdef.plex.direct:32400", true},
+               {"https://10.0.2.2:32401", true},
+               {"https://172.16.0.9", true},
+               {"https://localhost:32401", true},
+               {"https://172.32.0.9", false},
+               {"https://203-0-113-7.0123456789abcdef.plex.direct:32400", false},
+               {"https://10x0x0x1.example", false},
+               {"https://10.example", false},
+               {"https://plex.example", false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    MpxPlexClient c = {0};
+    OK(mpx_plex_set_endpoints(&c, "https://plex.tv", cases[i].server,
+                              "https://syncplay.plex.tv"));
+    assert(c.server_local == cases[i].local);
+  }
+}
+
 static void test_live_claim(void) {
   LiveSync live = {0};
   uint8_t buf[512];
@@ -3257,6 +3279,7 @@ int main(int argc, char **argv) {
   test_liveness();
   test_live_claim();
   test_sync_endpoints();
+  test_own_network();
   test_rooms();
   test_live_pms_quirks();
   test_pms_history();
