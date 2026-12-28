@@ -2367,21 +2367,22 @@ static void test_offline_label(void) {
 static void test_hints(void) {
   static const struct {
     MpxPad pad;
-    const char *confirm, *menu;
-  } pads[] = {{MPX_PAD_XBOX, "A", "Menu"},
-              {MPX_PAD_PLAYSTATION, MPX_ICON_CROSS, "Options"},
-              {MPX_PAD_PLAYSTATION_START, MPX_ICON_CROSS, "START"},
-              {MPX_PAD_SWITCH, "A", "+"},
-              {MPX_PAD_GAMECUBE, "A", "Y"},
-              {MPX_PAD_WII, "A", "HOME"},
-              {MPX_PAD_DREAMCAST, "A", "Y"}};
+    const char *confirm, *menu, *does;
+  } pads[] = {{MPX_PAD_XBOX, "A", "Menu", "Options"},
+              /* The button is called Options, so what it does is not. */
+              {MPX_PAD_PLAYSTATION, MPX_ICON_CROSS, "Options", "More"},
+              {MPX_PAD_PLAYSTATION_START, MPX_ICON_CROSS, "START", "Options"},
+              {MPX_PAD_SWITCH, "A", "+", "Options"},
+              {MPX_PAD_GAMECUBE, "A", "Y", "Options"},
+              {MPX_PAD_WII, "A", "HOME", "Options"},
+              {MPX_PAD_DREAMCAST, "A", "Y", "Options"}};
   for (size_t t = 0u; t < TIERS; ++t)
     for (size_t p = 0u; p < sizeof(pads) / sizeof(pads[0]); ++p) {
       start_demo(tiers[t]);
       app.pad = pads[p].pad;
       render("home hints");
       const MpxDrawCmd *confirm = NULL, *menu = find_text(pads[p].menu),
-                       *label = find_text("Options");
+                       *label = find_text(pads[p].does);
       /* The last A on the page: the profile's initial is one too. */
       for (size_t i = 0u; i < list.cmd_count; ++i)
         if (!strcmp(run_text(&list.cmds[i]), pads[p].confirm))
