@@ -49,7 +49,7 @@ TLS_CFLAGS := -DMPX_ENABLE_TLS '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_dreamcast_co
 # Emulator tests only: trust one more CA, given as a header with a PEM string.
 TLS_CFLAGS += $(if $(MPX_DC_EXTRA_CA_HEADER),'-DMPX_DC_EXTRA_CA_HEADER="$(MPX_DC_EXTRA_CA_HEADER)"')
 $(BUILD_DIR)/dreamcast_tls.o $(BUILD_DIR)/mpx_tls_mbedtls.o: CFLAGS += $(TLS_CFLAGS)
-$(BUILD_DIR)/dreamcast_hal.o: CFLAGS += -DMPX_DC_TLS
+$(BUILD_DIR)/dreamcast_hal.o $(BUILD_DIR)/main.o: CFLAGS += -DMPX_DC_TLS
 endif
 
 # The reference scenes instead of the app: see ../smoke/gallery.h.

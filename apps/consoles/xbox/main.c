@@ -127,7 +127,7 @@ static int run(const MpxAppConfig *cfg) {
     return mpx_console_app_run(&g_hal, &g_xbox.media_ctx, &g_xbox.net_ctx, cfg,
                                NULL);
   }
-  mpx_console_log_init(&g_hal, s, media, log_now_us);
+  mpx_console_log_init(&g_hal, s, media, &g_xbox.audio_ctx, log_now_us);
   if (mpx_console_app_start(s, &g_hal, &g_xbox.media_ctx, &g_xbox.net_ctx, cfg,
                             NULL) != MPX_OK) {
     return 1;
