@@ -19,6 +19,10 @@ mod overlays;
 pub mod playback;
 pub mod prefs;
 pub mod quality;
+#[cfg(target_os = "linux")]
+mod recording;
+#[cfg(target_os = "linux")]
+mod recording_source;
 pub mod servers;
 pub mod state;
 mod subtitles;

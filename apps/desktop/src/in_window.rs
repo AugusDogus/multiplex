@@ -247,6 +247,9 @@ impl InWindowPlayer {
         #[cfg(target_os = "linux")]
         crate::http_source::register()
             .map_err(|_| PlaybackError::Pipeline("register the HTTP source"))?;
+        #[cfg(target_os = "linux")]
+        crate::recording_source::register()
+            .map_err(|_| PlaybackError::Pipeline("register the source for recordings"))?;
         let first = surface.clone();
         let next = surface.clone();
         let pool = Arc::new(FramePool::default());
@@ -470,6 +473,8 @@ impl PlaybackBackend for InWindowPlayer {
         self.buffering = false;
         self.pending_seek = None;
         self.info.presented_frames = 0;
+        #[cfg(target_os = "linux")]
+        let key = &crate::recording_source::address(key, kind);
         self.pipeline.set_property("uri", key);
         self.subtitle(None)?;
         self.state(gst::State::Paused)?;
