@@ -28,7 +28,7 @@ public final class Reconnect<Value: Sendable> {
     private var held = false
     /// What waits for the hold to end.
     private var pending: (() -> Void)?
-    private var running: Task<Void, Never>?
+    private(set) var running: Task<Void, Never>?
     /// The try whose answer counts.
     private var current = 0
     private var cancelWait: (() -> Void)?
