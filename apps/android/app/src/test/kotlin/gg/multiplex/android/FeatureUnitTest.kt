@@ -28,7 +28,7 @@ import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.playback.PlaybackQuality
-import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.playback.ProgressReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -332,14 +332,14 @@ class FeatureUnitTest {
         try {
             val file = File(dir, "progress.json")
             val store = ProgressQueueStore(file)
-            val report = ProgressAction.Timeline("42", TimelineState.Stopped, 91_000, 100_000)
-            assertTrue(store.update { it.record(key, report, true).record(key, ProgressAction.Scrobble("42"), true) } is PlexResult.Ok)
+            val report = ProgressReport("42", TimelineState.Stopped, 91_000, 100_000, watched = true)
+            assertTrue(store.update { it.record(key, report, true) } is PlexResult.Ok)
             val cold = ProgressQueueStore(file)
             assertTrue(cold.load() is PlexResult.Ok)
             val queue = cold.queue.value
             assertEquals(91_000L, queue.of(key)?.positionMs)
             assertEquals(100_000L, queue.of(key)?.durationMs)
-            assertEquals(true, queue.of(key)?.scrobbled)
+            assertEquals(true, queue.of(key)?.finished)
             assertNull(queue.resume(key.copy(profileUuid = "kid")))
             assertTrue(cold.update { it.without(queue.entries) } is PlexResult.Ok)
             val synced = ProgressQueueStore(file)

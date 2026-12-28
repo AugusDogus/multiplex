@@ -55,9 +55,10 @@ import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
-import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.playback.ProgressReport
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
+import gg.multiplex.core.playback.ViewingReporter
 import gg.multiplex.core.playback.QueueKind
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.syncplay.LinkState
@@ -404,6 +405,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingRoomId: String? = null
 
     private var progress: ProgressTracker = ProgressTracker.Idle
+    private val viewings = ViewingReporter(graph.library)
     private var playbackServer: VerifiedServer? = null
 
     /** The last guide read of each server, by machine identifier. */
@@ -1267,25 +1269,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (active.nowPlaying.live) return null
         val state = if (active.paused || active.error != null) TimelineState.Paused else TimelineState.Playing
         val now = SystemClock.elapsedRealtime()
-        return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now)
+        return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now, active.nowPlaying.track, active.rate)
     }
 
     private fun stepProgress(sample: ProgressSample?) {
         val scope = playbackScope ?: return
         val step = progress.step(sample)
         progress = step.tracker
-        if (step.actions.isEmpty()) return
+        if (step.reports.isEmpty()) return
         val server = playbackServer
         // Reports outlive the activity. Preserve order across seeks, stops and profile changes.
         graph.appScope.launch(Dispatchers.Main.immediate) {
             reporting.withLock {
-                for (action in step.actions) {
-                    val ratingKey = when (action) {
-                        is ProgressAction.Timeline -> action.ratingKey
-                        is ProgressAction.Scrobble -> action.ratingKey
-                    }
-                    send(scope.key(ratingKey), server, action)
-                }
+                for (report in step.reports) send(scope.key(report.ratingKey), server, report)
             }
         }
     }
@@ -1327,26 +1323,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         playbackServer = null
     }
 
-    private suspend fun send(key: DownloadKey, server: VerifiedServer?, action: ProgressAction) {
+    private suspend fun send(key: DownloadKey, server: VerifiedServer?, report: ProgressReport) {
         val downloaded = graph.downloads.local(key) != null
         val offline = server == null || !graph.network.online.value
-        if (downloaded || offline) saveProgress { it.record(key, action, downloaded) }
-        if (server == null || offline) return
-        val result = when (action) {
-            is ProgressAction.Timeline -> graph.library.timeline(server, key.ratingKey, action.state, action.timeMs, action.durationMs)
-            is ProgressAction.Scrobble -> graph.library.scrobble(server, key.ratingKey)
-        }
-        when (result) {
+        val owed = viewings.owes(key, report)
+        if (downloaded || offline) saveProgress { it.record(key, report, downloaded, owed) }
+        if (server == null) return
+        if (report.finishes) showWatched(key, server)
+        if (offline) return
+        when (viewings.send(server, key, report)) {
             // The report stays queued and [monitorProgressSync] retries it, so there is nothing for the viewer to do.
-            is PlexResult.Err -> if (!downloaded) saveProgress { it.record(key, action) }
+            is PlexResult.Err -> if (!downloaded) saveProgress { it.record(key, report, owed = owed) }
             is PlexResult.Ok -> {
-                saveProgress { it.acknowledge(key, action) }
-                val settled = action is ProgressAction.Scrobble || (action is ProgressAction.Timeline && action.state == TimelineState.Stopped)
+                saveProgress { it.acknowledge(key, report) }
+                val settled = report.finishes || report.state == TimelineState.Stopped
                 if (settled) watchChanges++
                 if (settled && home?.scope == key.scope) refreshContinueWatching()
             }
         }
     }
+
+    /** Shows what is playing as watched on every open screen; the server's own answer follows. */
+    private fun showWatched(key: DownloadKey, server: VerifiedServer) {
+        val item = _playing.value?.item?.takeIf { it.ratingKey == key.ratingKey } ?: return
+        home?.takeIf { it.scope == key.scope }?.let { _phase.value = Phase.Ready(it.withWatched(item, watched = true)) }
+        catalog.change(server) { it.after(item, watched = true) }
+    }
+
+    /** What the player has loaded, whose reports go on. */
+    private fun nowPlayingKey(): DownloadKey? =
+        (engine.status.value as? PlaybackStatus.Active)?.let { playbackScope?.key(it.nowPlaying.ratingKey) }
 
     private suspend fun saveProgress(transform: (ProgressQueue) -> ProgressQueue) {
         val saved = graph.progress.update(transform)
@@ -1372,7 +1378,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (missing) servers = recoverServers(profile)
                 if (servers.isNotEmpty()) {
                     reporting.withLock {
-                        val result = OfflineSync.flush(graph.library, offlineProgress.value, profile, servers)
+                        val result = OfflineSync.flush(graph.library, offlineProgress.value, profile, servers, nowPlayingKey())
                         if (result.synced.isNotEmpty()) {
                             saveProgress { it.without(result.synced) }
                             refreshContinueWatching()

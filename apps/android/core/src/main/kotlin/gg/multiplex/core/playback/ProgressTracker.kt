@@ -10,74 +10,111 @@ data class ProgressSample(
     val positionMs: Long,
     val durationMs: Long?,
     val nowMs: Long,
+    val track: MediaTrack = MediaTrack.Video,
+    /** How fast the playhead moves while playing. */
+    val rate: Float = 1f,
 )
 
-/** What the client should send to PMS after a sample. */
-sealed interface ProgressAction {
-    data class Timeline(val ratingKey: String, val state: TimelineState, val timeMs: Long, val durationMs: Long?) : ProgressAction
-    data class Scrobble(val ratingKey: String) : ProgressAction
+/** One `/:/timeline` report to send to PMS. */
+data class ProgressReport(
+    val ratingKey: String,
+    val state: TimelineState,
+    val timeMs: Long,
+    val durationMs: Long,
+    /** Whether PMS counts this viewing by now. */
+    val watched: Boolean = false,
+    /** Whether this is the report that made it [watched]. */
+    val finishes: Boolean = false,
+    /** For a [watched] one, the last place before the end and past the start; null when there was none. */
+    val placeMs: Long? = null,
+)
+
+data class ProgressStep(val tracker: ProgressTracker, val reports: List<ProgressReport>)
+
+/** Where PMS counts a view and drops the place, unless the server's owner moved the point. */
+object WatchRule {
+    private const val VIDEO = 0.9
+
+    /** Audio keeps its place almost to the end. */
+    private const val AUDIO = 0.991
+
+    fun isWatched(track: MediaTrack, positionMs: Long, durationMs: Long?): Boolean =
+        durationMs != null && durationMs > 0 && positionMs >= durationMs * (if (track == MediaTrack.Audio) AUDIO else VIDEO)
 }
 
-data class ProgressStep(val tracker: ProgressTracker, val actions: List<ProgressAction>)
-
 /**
- * Pure `/:/timeline` + auto-scrobble policy. Reports on load, on every state change (pause,
- * resume), on seeks, every [ProgressTracker.REPORT_INTERVAL_MS] while loaded, and a final `stopped`
+ * Pure `/:/timeline` policy. Reports on load, on every state change (pause, resume), on seeks, as the
+ * item becomes watched, every [ProgressTracker.REPORT_INTERVAL_MS] while loaded, and a final `stopped`
  * when the item is replaced or unloaded. PMS refuses a report without a positive duration, so the
- * load report waits until the player knows it. Scrobbles once at [SCROBBLE_FRACTION].
+ * load report waits until the player knows it.
+ *
+ * PMS counts the view from these reports, so marking the item watched as well would count a second
+ * one. It counts a report from the end only after one from somewhere past the start, so the first of
+ * those goes out early.
  */
 sealed interface ProgressTracker {
     data object Idle : ProgressTracker
 
     data class Tracking(
-        val ratingKey: String,
-        val state: TimelineState,
-        val positionMs: Long,
+        /** What the player last said. */
+        val sample: ProgressSample,
         /** Always positive; null until the player knows it, and nothing is reported before then. */
         val durationMs: Long?,
-        val sampledAtMs: Long,
         val reportedAtMs: Long,
-        val scrobbled: Boolean,
+        /** Whether it has been reported from past its start and short of its end. */
+        val underway: Boolean = false,
+        /** The last place it was at past its start and short of its end. */
+        val placeMs: Long? = null,
+        /** Whether it has been reported as watched. */
+        val watched: Boolean = false,
     ) : ProgressTracker
 
     fun step(sample: ProgressSample?): ProgressStep {
         val current = this as? Tracking
         val duration = sample?.durationMs?.takeIf { it > 0 }
         if (sample == null) {
-            return ProgressStep(Idle, listOfNotNull(current?.stopped()))
+            return ProgressStep(Idle, listOfNotNull(current?.report(TimelineState.Stopped)))
         }
-        if (current == null || current.ratingKey != sample.ratingKey) {
-            val started = Tracking(sample.ratingKey, sample.state, sample.positionMs, duration, sample.nowMs, sample.nowMs, scrobbled = false)
-            val scrobble = started.scrobbleIfDue()
-            return ProgressStep(started.copy(scrobbled = scrobble.isNotEmpty()), listOfNotNull(current?.stopped(), started.report()) + scrobble)
+        if (current == null || current.sample.ratingKey != sample.ratingKey) {
+            val started = Tracking(sample, duration, sample.nowMs).placed()
+            return ProgressStep(started.noted(), listOfNotNull(current?.ran(sample.nowMs)?.report(TimelineState.Stopped), started.report()))
         }
-        val expected = if (current.state == TimelineState.Playing) current.positionMs + (sample.nowMs - current.sampledAtMs) else current.positionMs
-        val seeked = abs(sample.positionMs - expected) > SEEK_TOLERANCE_MS
+        val next = current.copy(sample = sample, durationMs = duration ?: current.durationMs).placed()
+        val seeked = abs(sample.positionMs - current.playheadAt(sample.nowMs)) > SEEK_TOLERANCE_MS
         val due = sample.nowMs - current.reportedAtMs >= REPORT_INTERVAL_MS
-        val next = current.copy(state = sample.state, positionMs = sample.positionMs, durationMs = duration ?: current.durationMs, sampledAtMs = sample.nowMs)
-        val shouldReport = current.durationMs == null || sample.state != current.state || seeked || due
-        val reported = if (shouldReport) next.copy(reportedAtMs = sample.nowMs) else next
-        val scrobble = reported.scrobbleIfDue()
-        return ProgressStep(
-            reported.copy(scrobbled = reported.scrobbled || scrobble.isNotEmpty()),
-            listOfNotNull(if (shouldReport) reported.report() else null) + scrobble,
-        )
+        val finishes = !current.watched && next.isWatched
+        val begins = !current.underway && next.isUnderway && sample.positionMs >= next.beginsMs
+        val reports = current.durationMs == null || sample.state != current.sample.state || seeked || due || finishes || begins
+        return if (reports) ProgressStep(next.copy(reportedAtMs = sample.nowMs).noted(), listOfNotNull(next.report())) else ProgressStep(next, emptyList())
     }
 
     companion object {
         const val REPORT_INTERVAL_MS = 10_000L
         const val SEEK_TOLERANCE_MS = 3_000L
-        const val SCROBBLE_FRACTION = 0.9
+
+        /** How far in the first report from past the start is due; half of anything shorter than twice this. */
+        const val BEGINS_MS = 5_000L
     }
 }
 
-private fun ProgressTracker.Tracking.report(state: TimelineState = this.state): ProgressAction? =
-    durationMs?.let { ProgressAction.Timeline(ratingKey, state, positionMs, it) }
+private val ProgressTracker.Tracking.isWatched: Boolean get() = WatchRule.isWatched(sample.track, sample.positionMs, durationMs)
 
-private fun ProgressTracker.Tracking.stopped() = report(TimelineState.Stopped)
+private val ProgressTracker.Tracking.isUnderway: Boolean get() = durationMs != null && sample.positionMs > 0 && !isWatched
 
-private fun ProgressTracker.Tracking.scrobbleIfDue(): List<ProgressAction> {
-    val duration = durationMs ?: return emptyList()
-    val due = !scrobbled && duration > 0 && positionMs >= duration * ProgressTracker.SCROBBLE_FRACTION
-    return if (due) listOf(ProgressAction.Scrobble(ratingKey)) else emptyList()
+private val ProgressTracker.Tracking.beginsMs: Long get() = minOf(ProgressTracker.BEGINS_MS, (durationMs ?: 0) / 2)
+
+private fun ProgressTracker.Tracking.placed() = if (isUnderway) copy(placeMs = sample.positionMs) else this
+
+private fun ProgressTracker.Tracking.noted() = copy(underway = underway || isUnderway, watched = watched || isWatched)
+
+private fun ProgressTracker.Tracking.playheadAt(nowMs: Long): Long =
+    if (sample.state == TimelineState.Playing) sample.positionMs + ((nowMs - sample.nowMs) * sample.rate).toLong() else sample.positionMs
+
+/** As the item was when the next one took its place at [nowMs]: at its end, if it had time to get there. */
+private fun ProgressTracker.Tracking.ran(nowMs: Long): ProgressTracker.Tracking {
+    val end = durationMs ?: return this
+    return if (playheadAt(nowMs) >= end) copy(sample = sample.copy(positionMs = end)) else this
 }
+
+private fun ProgressTracker.Tracking.report(state: TimelineState = sample.state): ProgressReport? =
+    durationMs?.let { ProgressReport(sample.ratingKey, state, sample.positionMs.coerceIn(0, it), it, isWatched, finishes = isWatched && !watched, placeMs = placeMs.takeIf { isWatched }) }
