@@ -470,6 +470,51 @@ void mpx_ui_shade(MpxUi *ui, MpxRect r, uint8_t tl, uint8_t tr, uint8_t bl,
               mpx_ui_alpha(mpx_ui_backdrop_at(ui, right, low), br));
 }
 
+/* How much of the canvas covers the picture `x` columns into it, of `w`. The copy
+ * ends after `copy` of them, and up to there the shade never drops below what keeps
+ * secondary text at 4.5:1 over a pure white picture. A line shows wherever the
+ * shade changes its pace at once, so it never does: it eases away from the canvas,
+ * and is gone at the edge of the screen. */
+static uint8_t copy_shade(float x, float w, float copy) {
+  const float least = 0.74f, given = 1.0f - least;
+  const float free_at = 0.85f * w, u = x < free_at ? x / free_at : 1.0f;
+  const float early = copy < free_at ? copy / free_at : 1.0f;
+  float shade;
+  if (early * early * (3.0f - 2.0f * early) <= given) {
+    /* The copy hardly reaches the picture, which opens up before the edge. */
+    shade = 1.0f - u * u * (3.0f - 2.0f * u);
+  } else if (x <= copy) {
+    shade = 1.0f - given * (x / copy) * (x / copy);
+  } else {
+    const float v = (x - copy) / (w - copy);
+    const float pace = 2.0f * given / copy * (w - copy) / least;
+    const float k = pace < 1.0f ? pace : 1.0f;
+    shade = least * (1.0f - k * v - (1.0f - k) * v * v);
+  }
+  return (uint8_t)(shade * 255.0f + 0.5f);
+}
+
+static void shade_copy(MpxUi *ui, MpxRect art) {
+  enum { UNDER = 4, BESIDE = 8 }; /* Straight pieces that make the curve. */
+  const int32_t copy = ui->x + ui->copy_w - art.x;
+  int32_t from = 0;
+  uint8_t left = 255u;
+  for (int32_t i = 1; i <= UNDER + BESIDE; ++i) {
+    const int32_t to = i <= UNDER
+                           ? copy * i / UNDER
+                           : copy + (art.w - copy) * (i - UNDER) / BESIDE;
+    const uint8_t right = copy_shade((float)to, (float)art.w, (float)copy);
+    /* The first one covers what rounding leaves of the picture's edge. */
+    const int32_t before = i == 1 ? 2 : 0;
+    mpx_ui_shade(ui,
+                 (MpxRect){(int16_t)(art.x + from - before), art.y,
+                           (int16_t)(to - from + before), art.h},
+                 left, right, left, right);
+    from = to;
+    left = right;
+  }
+}
+
 void mpx_ui_ambient(MpxUi *ui, bool picture) {
   MpxApp *app = ui->app;
   const uint8_t layer = ui->layer;
@@ -517,16 +562,8 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
   mpx_ui_shade(ui, (MpxRect){(int16_t)(art.x - 2), half, (int16_t)(w + 2),
                       (int16_t)(h - half + 2)},
         0u, 0u, 255u, 255u);
-  /* and on the left. Last, so that its edge there is exactly the canvas beside it.
-   * Behind the copy the shade never drops below what keeps secondary text at
-   * 4.5:1 over a pure white picture. Past that it opens up soon, and most of the
-   * picture is as bright as it was made. */
-  enum { COPY_SHADE = 0xBC };
-  const int16_t copy_end = (int16_t)(ui->x + ui->copy_w);
-  mpx_ui_shade(ui, (MpxRect){(int16_t)(art.x - 2), 0, (int16_t)(copy_end - art.x + 2), h},
-        255u, COPY_SHADE, 255u, COPY_SHADE);
-  mpx_ui_shade(ui, (MpxRect){copy_end, 0, even((ui->vp.w - copy_end) * 3 / 5), h},
-        COPY_SHADE, 0u, COPY_SHADE, 0u);
+  /* and on the left. Last, so that its edge there is exactly the canvas beside it. */
+  shade_copy(ui, art);
   ui->layer = layer;
 }
 
