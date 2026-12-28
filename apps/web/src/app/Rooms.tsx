@@ -11,6 +11,7 @@ import { Button } from "../components/ui/button";
 import { LoadFailed } from "../components/ui/problem";
 import { Home, type HomeProps } from "./Home";
 import { ListSkelly } from "./Loading";
+import { HiddenHeading } from "./PageTitle";
 import { runResult } from "./run";
 
 /** Memoized, so a dialog or notice over Home does not redraw it. */
@@ -33,7 +34,12 @@ export const HomeWithRooms = memo(function HomeWithRooms({
       }),
     [client, session, revision],
   );
-  return <Home {...props} rooms={rooms} />;
+  return (
+    <>
+      <HiddenHeading>Home</HiddenHeading>
+      <Home {...props} rooms={rooms} />
+    </>
+  );
 });
 
 /** How often a room list on screen is read again. */

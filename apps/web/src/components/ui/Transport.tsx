@@ -1150,7 +1150,7 @@ export function Transport(props: TransportProps) {
         {...chromeFocusEvents}
       >
         <div className="min-w-0 max-w-4xl">
-          <h2 className="line-clamp-2 text-2xl font-bold md:text-3xl">{props.title}</h2>
+          <h1 className="line-clamp-2 text-2xl font-bold md:text-3xl">{props.title}</h1>
           {props.detail ? (
             <div className="mt-2 flex items-center gap-2 text-white/90">
               {props.detail.code ? (

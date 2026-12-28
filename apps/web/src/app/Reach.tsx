@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { LoadingShell, Spinner } from "./Loading";
+import { PageTitle } from "./PageTitle";
 import type { Unreached } from "./openAccount";
 import type { Reaching } from "./reconnect";
 
@@ -208,17 +209,18 @@ export function ReachPage(
   if (state.failure === undefined && !state.slow)
     return (
       <LoadingShell>
+        <PageTitle name={ReachWords.connecting(waiting)} />
         <div
           role="status"
           className="frost shadow-glass flex max-w-full items-center gap-3 rounded-2xl border bg-(--glass-card) px-5 py-3.5 text-sm"
         >
           <Spinner />
-          <span className="min-w-0">
-            <span className="block truncate font-medium">{ReachWords.connecting(waiting)}</span>
+          <div className="min-w-0">
+            <h1 className="truncate font-medium">{ReachWords.connecting(waiting)}</h1>
             <span className="text-muted-foreground block truncate text-xs">
               {ReachWords.signedIn(waiting)}
             </span>
-          </span>
+          </div>
         </div>
       </LoadingShell>
     );
@@ -228,6 +230,7 @@ export function ReachPage(
       data-screen="reach"
       className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10"
     >
+      <PageTitle name={ReachWords.title(state, waiting)} />
       <section className="frost shadow-glass flex w-full max-w-md flex-col gap-6 rounded-2xl border bg-(--glass-card) p-6 sm:p-8">
         <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-xl">
           <Command aria-hidden="true" className="size-6" />
