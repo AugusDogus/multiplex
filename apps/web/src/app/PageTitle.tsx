@@ -1,0 +1,54 @@
+import { useEffect } from "react";
+import { Facts } from "../client/facts";
+import type { MediaItem } from "../client/library";
+import type { Route } from "./router";
+
+const site = "Multiplex";
+
+/** What a page is called, in its tab, in the history and to a screen reader. */
+export const PageName = {
+  search: "Search",
+  item: (item: MediaItem) => Facts.name(item),
+  playing: (title: string) => `Playing ${title}`,
+  room: (item: MediaItem) => `Watch Together: ${Facts.name(item)}`,
+
+  /** A page under any item, player or room. `library` is the one that a library page shows. */
+  of: (
+    view: Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>,
+    library: string | undefined,
+  ): string => {
+    switch (view.kind) {
+      case "Home":
+        return "Home";
+      case "Watchlist":
+        return "Watchlist";
+      case "Library":
+      case "Section":
+        return library ?? "Library";
+      case "Hub":
+      case "Collection":
+        return view.title;
+      case "Rooms":
+        return "Watch Together";
+      case "Settings":
+        return view.page === "playback" ? "Playback settings" : "Appearance settings";
+    }
+  },
+} as const;
+
+/** Names the browser tab after the page while it is on screen. */
+export function PageTitle(props: { readonly name: string }) {
+  const { name } = props;
+  useEffect(() => {
+    document.title = `${name} | ${site}`;
+    return () => {
+      document.title = site;
+    };
+  }, [name]);
+  return null;
+}
+
+/** The main heading of a page whose design shows none. */
+export const HiddenHeading = (props: { readonly children: string }) => (
+  <h1 className="sr-only">{props.children}</h1>
+);

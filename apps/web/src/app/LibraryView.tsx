@@ -29,6 +29,7 @@ import { type Catalog, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { GridSkelly } from "./Loading";
 import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
+import { HiddenHeading } from "./PageTitle";
 import { useProgressRevision } from "./posterActions";
 import type { Route } from "./router";
 import { runResult } from "./run";
@@ -150,6 +151,9 @@ export function LibraryView(
   );
   return (
     <main className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8 md:pb-10">
+      <HiddenHeading>
+        {current === undefined ? "Library" : LibraryTabs.label(current)}
+      </HiddenHeading>
       {current === undefined ? (
         <p className="text-muted-foreground text-sm">
           {catalog.server.name} has no movie, TV, music, Live TV or photo libraries yet. Add one in
@@ -574,6 +578,8 @@ export function ListView(
     readonly server: VerifiedServer;
     readonly list: OpenList;
     readonly shape: GridShape;
+    /** `h1` when the list is a page of its own. */
+    readonly heading?: "h1" | "h2";
     readonly backLabel?: string;
     readonly onBack: () => void;
     readonly onDeleted: (playlist: Playlist) => void;
@@ -609,6 +615,7 @@ export function ListView(
       shape={props.shape}
       items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
+      {...(props.heading === undefined ? {} : { heading: props.heading })}
       {...(props.backLabel === undefined ? {} : { backLabel: props.backLabel })}
       onBack={props.onBack}
       onRetry={retry}
@@ -629,6 +636,7 @@ export function ListBody(
     readonly shape: GridShape;
     readonly items: ListItems;
     readonly deleting: Deleting;
+    readonly heading?: "h1" | "h2";
     /** Where the way back leads: all of the library's lists, unless the page was opened elsewhere. */
     readonly backLabel?: string;
     readonly onBack: () => void;
@@ -637,7 +645,7 @@ export function ListBody(
     readonly onCancelDelete: () => void;
   },
 ) {
-  const { list, items, deleting } = props;
+  const { list, items, deleting, heading: Heading = "h2" } = props;
   const title = listTitle(list);
   return (
     <section className="flex flex-col gap-5" aria-label={title}>
@@ -653,7 +661,7 @@ export function ListBody(
             <ArrowLeft className="size-4" />
             {props.backLabel ?? "All items"}
           </Button>
-          <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
+          <Heading className="text-xl font-semibold tracking-tight">{title}</Heading>
           {items.kind === "Loaded" ? (
             <Badge variant="secondary">{Format.itemCount(items.items.length)}</Badge>
           ) : null}

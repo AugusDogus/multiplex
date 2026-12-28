@@ -61,6 +61,7 @@ import { ServerImages } from "./serverImages";
 import { Storage } from "./storage";
 import { useNotice } from "./useNotice";
 import { PageNotice } from "./PageNotice";
+import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { WatchlistGrid } from "./WatchlistGrid";
 import { currentRoute, write } from "./addressBar";
@@ -757,6 +758,7 @@ export function App() {
         data-screen="linking"
         className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10"
       >
+        <PageTitle name="Sign in" />
         <section className="frost shadow-glass flex w-full max-w-sm flex-col items-center gap-6 rounded-2xl border bg-(--glass-card) p-6 text-center sm:p-8">
           <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-xl">
             <Command className="size-6" />
@@ -1618,6 +1620,20 @@ export function App() {
     }
   })();
 
+  const viewName = PageName.of(view, activeLibraryTitle);
+  const stageName = ((): string => {
+    switch (stage.kind) {
+      case "None":
+        return viewName;
+      case "Details":
+        return PageName.item(detailed?.ratingKey === stage.item.ratingKey ? detailed : stage.item);
+      case "Playing":
+        return PageName.playing(PageName.item(stage.planned.item));
+      case "Together":
+        return PageName.room(stage.joined.item);
+    }
+  })();
+
   /** Resolves to why Plex refused the switch, if it did. */
   async function switchToProfile(user: HomeUser, pin?: string) {
     const result = await runResult(client.home.switchUser(session, user, pin));
@@ -1668,9 +1684,14 @@ export function App() {
   return (
     <ServerImages client={client} server={catalog.server}>
       <PosterActionsProvider value={posterActions}>
+        <PageTitle name={modal.kind === "Palette" ? PageName.search : stageName} />
         <OfflineBanner />
         <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
-          <SidebarProvider className="h-full min-h-0 overflow-hidden">
+          {/* The player covers the page, which nobody can use until it closes. */}
+          <SidebarProvider
+            className="h-full min-h-0 overflow-hidden"
+            inert={stage.kind === "Playing"}
+          >
             <AppSidebar
               session={session}
               server={catalog.server}
@@ -1779,6 +1800,7 @@ export function App() {
                 />
               ) : view.kind === "Hub" ? (
                 <GridPage>
+                  <HiddenHeading>{viewName}</HiddenHeading>
                   <PagedGrid
                     listKey={`${catalog.server.machineIdentifier}:${view.key}`}
                     load={(options) => client.hubPage(catalog.server, view.key, options)}
@@ -1797,6 +1819,7 @@ export function App() {
                     client={client}
                     server={catalog.server}
                     list={{ kind: "Collection", collection: view }}
+                    heading="h1"
                     shape="poster"
                     backLabel="Back"
                     onBack={() => back(home)}
@@ -1808,6 +1831,7 @@ export function App() {
                 </GridPage>
               ) : view.kind === "Watchlist" ? (
                 <GridPage>
+                  <HiddenHeading>{viewName}</HiddenHeading>
                   <WatchlistGrid
                     watchlist={watchlist}
                     onSelect={(entry) => void openWatchlisted(entry)}

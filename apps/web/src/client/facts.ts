@@ -37,6 +37,12 @@ export const Facts = {
       : { title: show, subtitle: item.title };
   },
 
+  /** One line that also tells an episode or season apart from its show. */
+  name: (item: MediaItem): string => {
+    const { title, subtitle } = Facts.titles(item);
+    return title === item.title || subtitle === undefined ? title : `${title}: ${subtitle}`;
+  },
+
   summary: (item: MediaItem): readonly string[] => {
     const year = item.year === undefined ? undefined : String(item.year);
     const episodes = item.leafCount ? Format.episodeCount(item.leafCount) : undefined;
