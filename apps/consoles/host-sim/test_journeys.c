@@ -1402,6 +1402,59 @@ static bool on_guide(void) {
 static bool behind_live(void) { return says(" behind live"); }
 static bool says_live(void) { return says("Live") && !behind_live(); }
 
+static bool on_photos(void) {
+  return app()->screen == MPX_SCREEN_LIST && app()->grid.list.load == MPX_LOAD_READY;
+}
+static bool photo_ready(void) {
+  return app()->screen == MPX_SCREEN_PHOTO &&
+         app()->photo.load == MPX_LOAD_READY && app()->photo.tiles > 0u;
+}
+
+static void journey_photos(void) {
+  puts("An album of photos");
+  sign_in();
+  uint16_t library = 0u;
+  while (app()->libraries[library].type != MPX_ITEM_PHOTO)
+    ++library;
+  mpx_nav_open_library(app(), library);
+  eventually(on_photos, "its albums");
+  CHECK(app()->grid.list.total == 3u, "an album lies between two photos");
+  press(MPX_BTN_ACCEPT);
+  eventually(photo_ready, "the first of them");
+  CHECK(says("1 of 2"), "which are counted without the album");
+  press(MPX_BTN_RIGHT);
+  eventually(photo_ready, "past the album to the other");
+  CHECK(app()->grid.list.focus == 2u && says("2 of 2"), "the last one");
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_LEFT);
+  CHECK(app()->grid.items[1].type == MPX_ITEM_PHOTO_ALBUM && says("Test Images"),
+        "the album between them");
+  press(MPX_BTN_ACCEPT);
+  eventually(on_photos, "what is in it");
+  const uint32_t photos = app()->grid.list.total;
+  CHECK(photos == 2u, "%u photos", (unsigned)photos);
+  press(MPX_BTN_ACCEPT);
+  eventually(photo_ready, "a photo fills the screen");
+  CHECK(says("1 of 2"), "with its number");
+  char first[MPX_APP_PATH_MAX];
+  memcpy(first, app()->photo.path, sizeof(first));
+  const uint8_t tiles = app()->photo.tiles;
+  printf("        %ux%u in %u tiles\n", app()->photo.w, app()->photo.h, tiles);
+  press(MPX_BTN_RIGHT);
+  eventually(photo_ready, "the next one");
+  CHECK(strcmp(first, app()->photo.path) != 0 && says("2 of 2") &&
+            app()->photo.tiles == tiles,
+        "is another, and the first was dropped");
+  press(MPX_BTN_RIGHT);
+  run_ms(3500);
+  CHECK(photo_ready() && !says("2 of 2"), "it is the last, and the caption goes");
+  press(MPX_BTN_BACK);
+  run_ms(500);
+  CHECK(on_photos() && app()->grid.list.focus == 1u && app()->photo.tiles == 0u,
+        "Back leads to the one that was last shown");
+  no_freeze("among photos");
+}
+
 static void journey_live(void) {
   puts("Live TV");
   sign_in();
@@ -1833,6 +1886,7 @@ int main(int argc, char **argv) {
                   {"search", journey_search},
                   {"letters", journey_letters},
                   {"korean", journey_korean},
+                  {"photos", journey_photos},
                   {"live", journey_live},
                   {"room", journey_room},
                   {"touch", journey_touch},

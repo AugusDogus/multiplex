@@ -1061,12 +1061,13 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     return false;
   case MPX_SCREEN_ALBUM:
   case MPX_SCREEN_LIST:
+  case MPX_SCREEN_PHOTO:
     if (wants_grid(app, &start)) {
       if (c != NULL)
         *st = load_rows(ld, c, app, &app->grid.list, app->grid.items, start);
       return true;
     }
-    if (app->screen == MPX_SCREEN_LIST || app->detail.load != MPX_LOAD_WANTED)
+    if (app->screen != MPX_SCREEN_ALBUM || app->detail.load != MPX_LOAD_WANTED)
       return false;
     /* A tile, or a song's own options, say less about the album. */
     if (c != NULL)

@@ -205,6 +205,10 @@ MpxStatus mpx_plex_toggle_pinned_source(MpxPlexClient *client,
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *client, const char *path,
                                  bool logo, uint32_t width, uint32_t height,
                                  uint8_t *out_buf, size_t cap, size_t *out_len);
+/* A JPEG of all of a photo, within that size and in its own shape. */
+MpxStatus mpx_plex_fetch_photo(MpxPlexClient *client, const char *path,
+                               uint32_t width, uint32_t height,
+                               uint8_t *out_buf, size_t cap, size_t *out_len);
 MpxStatus mpx_plex_open_stream(MpxPlexClient *client, MpxMediaHal *media,
                                const MpxPlexStream *stream);
 /* A library item at 720p and 4 Mbps. */

@@ -741,6 +741,59 @@ static void home_empty(MpxApp *app) {
   rest(app);
 }
 
+/* The offline catalog has no photos, so its backdrops stand in for them. */
+static void photos(MpxApp *app) {
+  static const char *const names[] = {
+      "Lake, Evening", "Boats", "The Long Way Down", "Summer 2019", "Ana",
+      "Rain on the Harbor", "First Snow", "Kitchen", "Fjord"};
+  app->libraries[0].type = MPX_ITEM_PHOTO;
+  app->libraries[0].kind = MPX_MEDIA_PHOTO;
+  strcpy(app->libraries[0].title, "Photos");
+  mpx_nav_open_library(app, 0u);
+  app->is_demo_mode = false;
+  MpxList *list = &app->grid.list;
+  list->total = 9u;
+  list->load = MPX_LOAD_READY;
+  for (uint32_t i = 0u; i < 9u; ++i) {
+    MpxCatalogItem item = {.type = i == 3u ? MPX_ITEM_PHOTO_ALBUM : MPX_ITEM_PHOTO,
+                           .kind = MPX_MEDIA_PHOTO};
+    snprintf(item.rating_key, sizeof(item.rating_key), "%u", 900u + (unsigned)i);
+    strcpy(item.title, names[i]);
+    strcpy(item.thumb, movie(app, i)->art);
+    snprintf(item.poster, sizeof(item.poster), "/library/parts/%u/photo.jpg",
+             (unsigned)i);
+    mpx_list_put(list, app->grid.items, i, &item);
+  }
+  press(app, MPX_BTN_RIGHT);
+  rest(app);
+}
+
+/* The last of a row, whose frame must fit the screen as well. */
+static void photos_last(MpxApp *app) {
+  photos(app);
+  press(app, MPX_BTN_RIGHT);
+  press(app, MPX_BTN_RIGHT);
+  rest(app);
+}
+
+static void list_last(MpxApp *app) {
+  mpx_nav_open_list(app, "/library/collections/1/children", "Harbor Films",
+                    MPX_ITEM_MOVIE);
+  app->is_demo_mode = false;
+  app->grid.list.total = 6u;
+  app->grid.list.load = MPX_LOAD_READY;
+  for (uint32_t i = 0u; i < 6u; ++i)
+    mpx_list_put(&app->grid.list, app->grid.items, i, movie(app, i));
+  for (int i = 0; i < 5; ++i)
+    press(app, MPX_BTN_RIGHT);
+  rest(app);
+}
+
+static void photo(MpxApp *app) {
+  photos(app);
+  press(app, MPX_BTN_ACCEPT);
+}
+
 /* One long title alone on a shelf, with no artwork at all. */
 static void home_single(MpxApp *app) {
   app->home_count = 1u;
@@ -1393,6 +1446,10 @@ const Scene scenes[] = {
     {"library-empty", library_empty},
     {"library-loading", library_loading},
     {"movie-bare", movie_bare},
+    {"photos", photos},
+    {"photo", photo},
+    {"photos-last", photos_last},
+    {"list-last", list_last},
     {"season-long", season_long},
     {"search-start", search_start},
     {"search-nothing", search_nothing},

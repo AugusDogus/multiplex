@@ -629,7 +629,8 @@ static uint32_t with_repeat(MpxApp *app, const MpxInputState *input) {
 
 uint32_t mpx_app_page_key(const MpxApp *app) {
   const char *const names[] = {app->item.rating_key, app->grid.list.path,
-                               app->query, app->playing.rating_key,
+                               app->query, app->photo.path,
+                               app->playing.rating_key,
                                app->stream_path};
   const uint32_t numbers[] = {
       (uint32_t)app->screen, app->stack_depth, app->library, app->tab,
@@ -705,6 +706,8 @@ static Page page_of(MpxScreen screen) {
     return (Page){mpx_page_album_tick, mpx_page_album_render};
   case MPX_SCREEN_MUSIC:
     return (Page){mpx_page_music_tick, mpx_page_music_render};
+  case MPX_SCREEN_PHOTO:
+    return (Page){mpx_page_photo_tick, mpx_page_photo_render};
   case MPX_SCREEN_PIN_AUTH:
     return (Page){mpx_page_pin_tick, mpx_page_pin_render};
   case MPX_SCREEN_REACH:

@@ -16,9 +16,23 @@
 #define MPX_ART_RGBA_BYTES (960 * 540 * 4)
 #endif
 
+/* A photo is asked for at the size of an HD screen. SD consoles hold textures of
+ * up to 256 pixels and 128 KB, and all of them together 1 MB on a PS2: they get
+ * one of 504x378, cut into tiles of 252x64. */
+#define MPX_ART_CUTS_PHOTOS (MPX_ART_RGBA_BYTES < 1280 * 720)
+enum {
+  MPX_ART_PHOTO_W = 504,
+  MPX_ART_PHOTO_H = 378,
+  MPX_ART_TILE_W = MPX_ART_PHOTO_W / 2,
+  MPX_ART_TILE_H = 64
+};
+
 typedef struct MpxConsoleArtwork {
   MpxJpegWorkspace jpeg;
   uint8_t rgba[MPX_ART_RGBA_BYTES];
+#if MPX_ART_CUTS_PHOTOS
+  uint8_t tile[MPX_ART_TILE_W * MPX_ART_TILE_H * 4];
+#endif
   unsigned loaded, failed;
 } MpxConsoleArtwork;
 
@@ -76,10 +90,141 @@ static inline MpxArtSlot *mpx_artwork_slot(MpxApp *app, const MpxGfxHal *gfx) {
   return best;
 }
 
+/* Uploads a picture. A full texture pool gives way one unseen one at a time. */
+static inline MpxStatus mpx_artwork_upload(MpxApp *app, const MpxGfxHal *gfx,
+                                           const MpxArtSlot *slot, uint32_t id,
+                                           uint32_t w, uint32_t h,
+                                           const uint8_t *rgba) {
+  for (;;) {
+    const MpxStatus st = gfx->upload_texture(
+        gfx->ctx, id, (uint16_t)w, (uint16_t)h, rgba, (size_t)w * h * 4u);
+    if (st != MPX_ERR_CAPACITY && st != MPX_ERR_BUFFER_TOO_SMALL)
+      return st;
+    MpxArtSlot *freed = NULL;
+    for (size_t i = 0; i < mpx_app_art_slots(app->tier); ++i) {
+      MpxArtSlot *other = &app->art[i];
+      if (other != slot && other->ready &&
+          other->used_frame + 2u < app->perf.frame_index &&
+          (freed == NULL || other->used_frame < freed->used_frame))
+        freed = other;
+    }
+    if (freed == NULL)
+      return st;
+    if (gfx->destroy_texture != NULL)
+      (void)gfx->destroy_texture(gfx->ctx, MPX_APP_ART_FIRST_ID +
+                                               (uint32_t)(freed - app->art));
+    memset(freed, 0, sizeof(*freed));
+  }
+}
+
+/* A photo needs most of the memory there is, and a renderer that has little left
+ * keeps a picture at half its size instead of refusing it. */
+static inline void mpx_artwork_make_room(MpxApp *app, const MpxGfxHal *gfx) {
+  for (size_t i = 0; i < mpx_app_art_slots(app->tier); ++i) {
+    MpxArtSlot *slot = &app->art[i];
+    if (slot->used_frame + 2u >= app->perf.frame_index)
+      continue;
+    if (slot->ready && gfx->destroy_texture != NULL)
+      (void)gfx->destroy_texture(gfx->ctx, MPX_APP_ART_FIRST_ID + (uint32_t)i);
+    memset(slot, 0, sizeof(*slot));
+  }
+}
+
+typedef struct MpxPhotoUpload {
+  MpxConsoleArtwork *art;
+  MpxApp *app;
+  const MpxGfxHal *gfx;
+} MpxPhotoUpload;
+
+static inline MpxStatus mpx_artwork_photo_strip(void *ctx, uint32_t w, uint32_t h,
+                                                uint32_t y, uint32_t rows,
+                                                const uint8_t *rgba) {
+  const MpxPhotoUpload *up = (const MpxPhotoUpload *)ctx;
+  MpxPhoto *p = &up->app->photo;
+  if (y == 0u) {
+    p->w = (uint16_t)w;
+    p->h = (uint16_t)h;
+    p->tile_h = (uint16_t)rows;
+    p->tile_w = (uint16_t)w;
+#if MPX_ART_CUTS_PHOTOS
+    p->tile_w = (uint16_t)(w < MPX_ART_TILE_W ? w : MPX_ART_TILE_W);
+#endif
+  }
+  for (uint32_t x = 0u; x < w; x += p->tile_w) {
+    const uint32_t wide = w - x < p->tile_w ? w - x : p->tile_w;
+    const uint8_t *tile = rgba;
+#if MPX_ART_CUTS_PHOTOS
+    if (wide < w) {
+      for (uint32_t row = 0u; row < rows; ++row)
+        memcpy(up->art->tile + (size_t)row * wide * 4u,
+               rgba + ((size_t)row * w + x) * 4u, (size_t)wide * 4u);
+      tile = up->art->tile;
+    }
+#endif
+    if (p->tiles == MPX_APP_PHOTO_TILES)
+      return MPX_ERR_CAPACITY;
+    const MpxStatus st = mpx_artwork_upload(
+        up->app, up->gfx, NULL, MPX_APP_PHOTO_FIRST_ID + p->tiles, wide, rows, tile);
+    if (st != MPX_OK)
+      return st;
+    ++p->tiles;
+  }
+  return MPX_OK;
+}
+
+/* Brings the photo on screen, and drops the one before. False when there is
+ * nothing to do for either. */
+static inline bool mpx_artwork_photo(MpxConsoleArtwork *art, MpxApp *app,
+                                     MpxPlexClient *plex, const MpxGfxHal *gfx) {
+  MpxPhoto *p = &app->photo;
+  const bool shown = app->screen == MPX_SCREEN_PHOTO;
+  if (!shown && p->path[0] != '\0') {
+    p->path[0] = '\0';
+    p->load = MPX_LOAD_IDLE;
+    p->asked_frame = app->perf.frame_index;
+  }
+  /* The screen may still be reading the last frame that drew it. */
+  if ((p->tiles == 0u && (!shown || p->load != MPX_LOAD_WANTED)) ||
+      p->load == MPX_LOAD_READY || p->asked_frame + 2u >= app->perf.frame_index)
+    return shown && p->load == MPX_LOAD_WANTED;
+  while (p->tiles > 0u) {
+    --p->tiles;
+    if (gfx->destroy_texture != NULL)
+      (void)gfx->destroy_texture(gfx->ctx, MPX_APP_PHOTO_FIRST_ID + p->tiles);
+  }
+  if (!shown || p->load != MPX_LOAD_WANTED || p->path[0] == '\0')
+    return false;
+  const bool cut = MPX_ART_CUTS_PHOTOS;
+  const MpxLayoutMetrics m = mpx_layout_for_tier(app->tier);
+  const uint32_t w = cut ? MPX_ART_PHOTO_W : (uint32_t)m.viewport.w;
+  const uint32_t h = cut ? MPX_ART_PHOTO_H : (uint32_t)m.viewport.h;
+  char path[MPX_APP_PATH_MAX];
+  memcpy(path, p->path, sizeof(path));
+  size_t len = 0u;
+  MpxStatus st = mpx_plex_fetch_photo(plex, path, w, h, plex->io_buf,
+                                      plex->io_cap, &len);
+  /* Drawing meanwhile may have gone on to another. */
+  if (st == MPX_ERR_CANCELLED || strcmp(path, p->path) != 0)
+    return true;
+  MpxPhotoUpload up = {art, app, gfx};
+  if (st == MPX_OK)
+    mpx_artwork_make_room(app, gfx);
+  if (st == MPX_OK)
+    st = mpx_jpeg_decode_strips(&art->jpeg, plex->io_buf, len, w, h, art->rgba,
+                                sizeof(art->rgba), cut ? MPX_ART_TILE_H : 0u,
+                                mpx_artwork_photo_strip, &up);
+  p->load = st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+  printf("MPX_PHOTO st=%d size=%ux%u tiles=%u bytes=%lu\n", (int)st, p->w, p->h,
+         p->tiles, (unsigned long)len);
+  return true;
+}
+
 /* Playback takes priority: only a paused picture or the row under the controls
  * waits for artwork. Reuses the client's response buffer between its requests. */
 static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
                                     MpxPlexClient *plex, const MpxGfxHal *gfx) {
+  if (gfx->upload_texture != NULL && mpx_artwork_photo(art, app, plex, gfx))
+    return;
   if (app->want_count == 0u || gfx->upload_texture == NULL ||
       (app->screen == MPX_SCREEN_PLAYER && app->hud < MPX_HUD_EPISODES))
     return;
@@ -106,30 +251,10 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   MpxArtSlot *slot = mpx_artwork_slot(app, gfx);
   if (slot == NULL)
     return;
-  /* A full texture pool gives way one unseen picture at a time. */
-  while (st == MPX_OK) {
-    uint32_t id = MPX_APP_ART_FIRST_ID + (uint32_t)(slot - app->art);
-    st = gfx->upload_texture(gfx->ctx, id, (uint16_t)w, (uint16_t)h, art->rgba,
-                             (size_t)w * h * 4u);
-    if (st != MPX_ERR_CAPACITY && st != MPX_ERR_BUFFER_TOO_SMALL)
-      break;
-    slot->hash = UINT32_MAX;
-    slot->used_frame = app->perf.frame_index;
-    MpxArtSlot *freed = NULL;
-    for (size_t i = 0; i < mpx_app_art_slots(app->tier); ++i) {
-      MpxArtSlot *other = &app->art[i];
-      if (other != slot && other->ready &&
-          other->used_frame + 2u < app->perf.frame_index &&
-          (freed == NULL || other->used_frame < freed->used_frame))
-        freed = other;
-    }
-    if (freed == NULL)
-      break;
-    if (gfx->destroy_texture != NULL)
-      (void)gfx->destroy_texture(gfx->ctx, MPX_APP_ART_FIRST_ID +
-                                               (uint32_t)(freed - app->art));
-    memset(freed, 0, sizeof(*freed));
-    st = MPX_OK;
+  if (st == MPX_OK) {
+    st = mpx_artwork_upload(app, gfx, slot,
+                            MPX_APP_ART_FIRST_ID + (uint32_t)(slot - app->art), w,
+                            h, art->rgba);
   }
   /* A picture that failed is remembered, so it is not asked for every frame. */
   slot->hash = want.hash;

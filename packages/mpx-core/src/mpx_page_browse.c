@@ -214,6 +214,7 @@ static bool tick_grid(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
     if (item != NULL && list->shape != MPX_SHAPE_CARD &&
+        item->kind != MPX_MEDIA_PHOTO &&
         item->type != MPX_ITEM_COLLECTION &&
         (item->type != MPX_ITEM_PLAYLIST || item->kind == MPX_MEDIA_MUSIC))
       mpx_nav_act(app, item, MPX_ACTION_PLAY);
@@ -450,7 +451,7 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
   MpxList *list = &app->grid.list;
   const int16_t letters =
       has_letters(app) ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift) : 0;
-  const int16_t room = (int16_t)(ui->w - letters);
+  const int16_t room = (int16_t)(ui->w - (letters > 0 ? letters : mpx_ui_frame(ui)));
   const bool poster = list->shape != MPX_SHAPE_CARD;
   Grid grid = {.size = mpx_ui_tile_size(ui, list->shape),
                .columns = (int16_t)mpx_nav_grid_columns(app),
@@ -488,6 +489,7 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
     grid.size.h =
         list->shape == MPX_SHAPE_ALBUM
             ? (int16_t)(grid.size.w & ~1)
+        : list->shape == MPX_SHAPE_PHOTO ? mpx_ui_tile_size(ui, list->shape).h
             : (int16_t)((grid.size.w * (int32_t)MPX_TILE_POSTER_ASPECT_H /
                          (int32_t)MPX_TILE_POSTER_ASPECT_W) &
                         ~1);

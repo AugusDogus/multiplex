@@ -93,8 +93,10 @@ int mpx_nav_grid_columns(const MpxApp *app) {
     return app->tier != MPX_TIER_4 && app->grid.list.assume == MPX_ITEM_CATEGORY
                ? 4
                : 3;
-  return app->wide                 ? (int)MPX_FRAME_GRID_COLUMNS_SD + 1
-         : app->tier == MPX_TIER_4 ? (int)MPX_FRAME_GRID_COLUMNS_SD
+  const int sd = (int)MPX_FRAME_GRID_COLUMNS_SD + (app->wide ? 1 : 0);
+  if (app->grid.list.shape == MPX_SHAPE_PHOTO)
+    return app->tier == MPX_TIER_4 ? sd - 1 : (int)MPX_FRAME_GRID_COLUMNS - 2;
+  return app->tier == MPX_TIER_4 ? sd
                                  : (int)MPX_FRAME_GRID_COLUMNS;
 }
 
@@ -204,7 +206,8 @@ static MpxTileShape shape_of(MpxItemType type) {
   return type == MPX_ITEM_ARTIST || type == MPX_ITEM_ALBUM ||
                  type == MPX_ITEM_TRACK
              ? MPX_SHAPE_ALBUM
-             : MPX_SHAPE_POSTER;
+         : type == MPX_ITEM_PHOTO ? MPX_SHAPE_PHOTO
+                                  : MPX_SHAPE_POSTER;
 }
 
 static void grid_open(MpxApp *app, const char *path, const char *heading,
@@ -382,6 +385,7 @@ static MpxList *focused_list(MpxApp *app) {
                : NULL;
   case MPX_SCREEN_LIST:
   case MPX_SCREEN_LIBRARIES:
+  case MPX_SCREEN_PHOTO:
     return &app->grid.list;
   case MPX_SCREEN_ALBUM:
     return app->row >= 1u ? &app->grid.list : NULL;
@@ -417,6 +421,7 @@ const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
     return mpx_list_at(&shelf->list, shelf->items, shelf->list.focus);
   }
   bool grid = app->screen == MPX_SCREEN_LIST ||
+              app->screen == MPX_SCREEN_PHOTO ||
               app->screen == MPX_SCREEN_LIBRARIES ||
               (app->screen == MPX_SCREEN_LIBRARY &&
                app->tab != MPX_TAB_RECOMMENDED);
@@ -502,6 +507,7 @@ bool mpx_nav_back(MpxApp *app) {
   bool keep = (app->screen == MPX_SCREEN_PLAYER ||
                app->screen == MPX_SCREEN_ROOM ||
                app->screen == MPX_SCREEN_MUSIC ||
+               app->screen == MPX_SCREEN_PHOTO ||
                ref.screen == MPX_SCREEN_HOME ||
                ref.screen == MPX_SCREEN_LIBRARY ||
                ref.screen == MPX_SCREEN_LIST) &&
@@ -558,6 +564,14 @@ void mpx_nav_open_library(MpxApp *app, uint16_t library) {
     return;
   app->stack_depth = 0u;
   app->library = library;
+  if (app->libraries[library].type == MPX_ITEM_PHOTO) {
+    /* Albums and photos side by side, as they lie in its folders. */
+    char path[224];
+    snprintf(path, sizeof(path), "/library/sections/%s/all?sort=titleSort",
+             app->libraries[library].key);
+    mpx_nav_open_list(app, path, app->libraries[library].title, MPX_ITEM_PHOTO);
+    return;
+  }
   app->sort = 0u;
   plain_filters(app);
   app->sort_back = false;
@@ -704,6 +718,15 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
                       picked.kind == MPX_MEDIA_MUSIC ? MPX_ITEM_ALBUM
                                                      : MPX_ITEM_MOVIE);
     return;
+  case MPX_ITEM_PHOTO:
+    mpx_photo_open(app);
+    return;
+  case MPX_ITEM_PHOTO_ALBUM:
+    mpx_nav_push(app);
+    snprintf(path, sizeof(path), "/library/metadata/%s/children",
+             picked.rating_key);
+    mpx_nav_open_list(app, path, picked.title, MPX_ITEM_PHOTO);
+    return;
   case MPX_ITEM_PLAYLIST:
     if (picked.kind == MPX_MEDIA_MUSIC)
       break;
@@ -846,6 +869,8 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
                                    ? MPX_ICON_MUSIC
                                : app->libraries[i].type == MPX_ITEM_SHOW
                                    ? MPX_ICON_SCREEN
+                               : app->libraries[i].type == MPX_ITEM_PHOTO
+                                   ? MPX_ICON_LIBRARY
                                    : MPX_ICON_FILM};
   if (app->has_live_tv)
     rows[n++] = (MpxMenuRow){MPX_MENU_LIVE, 0u, "Live TV", MPX_ICON_TV};
@@ -867,6 +892,10 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
     screen = app->stack[0].screen;
     library = app->stack[0].library;
   }
+  /* The one page of a photo library is a list. */
+  if (screen == MPX_SCREEN_LIST && library < app->library_count &&
+      app->libraries[library].type == MPX_ITEM_PHOTO)
+    screen = MPX_SCREEN_LIBRARY;
   for (size_t i = 0u; i < n; ++i) {
     if (rows[i].kind == MPX_MENU_HOME)
       home = i;

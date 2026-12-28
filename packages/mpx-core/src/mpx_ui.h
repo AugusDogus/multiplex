@@ -47,6 +47,9 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);
 int16_t mpx_ui_px(const MpxUi *ui, int32_t reference);
 int16_t mpx_ui_line(uint8_t font_px);
 MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape);
+/* What a grid leaves free at its right edge for the frame of the last tile. SD
+ * cuts everything off where not every television shows it. */
+int16_t mpx_ui_frame(const MpxUi *ui);
 
 void mpx_ui_fill(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius);
 void mpx_ui_fade(MpxUi *ui, MpxRect r, MpxColor tl, MpxColor tr, MpxColor bl,
@@ -206,6 +209,8 @@ uint32_t mpx_ui_capital(uint32_t cp);
 
 /* Side panel */
 void mpx_panel_open(MpxApp *app, MpxPanelKind kind);
+/* From a grid with its focus on a photo. */
+void mpx_photo_open(MpxApp *app);
 /* The options of item. on_page: from its own page, which has buttons too. */
 void mpx_panel_options(MpxApp *app, const MpxCatalogItem *item, bool on_page);
 MpxPanelKind mpx_panel_top(const MpxApp *app);
@@ -283,6 +288,7 @@ void mpx_page_home_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_album_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_album_render(MpxUi *ui);
 void mpx_page_music_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_photo_tick(MpxApp *app, uint32_t pressed);
 /* The buttons that scrub, and going there once they have rested. */
 void mpx_player_scrubs(MpxApp *app, uint64_t delta_ms);
 void mpx_player_skip(MpxApp *app, bool ahead);
@@ -290,6 +296,7 @@ void mpx_player_seek(MpxApp *app, uint64_t to_ms);
 /* The one that plays now, or an earlier time. */
 uint32_t mpx_player_chapter(const MpxApp *app, uint64_t at_ms);
 void mpx_page_music_render(MpxUi *ui);
+void mpx_page_photo_render(MpxUi *ui);
 void mpx_page_home_render(MpxUi *ui);
 void mpx_page_library_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_library_render(MpxUi *ui);

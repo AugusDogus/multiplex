@@ -385,10 +385,9 @@ MpxStatus mpx_px_request_at(MpxPlexClient *c, PlexRoute route, const char *base,
                       body);
 }
 
-MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
-                                 bool logo, uint32_t width, uint32_t height,
-                                 uint8_t *out_buf, size_t cap,
-                                 size_t *out_len) {
+static MpxStatus fetch_picture(MpxPlexClient *c, const char *path,
+                               const char *how, uint32_t width, uint32_t height,
+                               uint8_t *out_buf, size_t cap, size_t *out_len) {
   if (!out_len)
     return MPX_ERR_INVALID_ARG;
   *out_len = 0;
@@ -400,9 +399,7 @@ MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
   int n = snprintf(query, sizeof(query),
                    "/photo/:/transcode?width=%" PRIu32 "&height=%" PRIu32
                    "%s&url=",
-                   width, height,
-                   logo ? "&upscale=1&format=png"
-                        : "&minSize=1&upscale=1&format=jpg");
+                   width, height, how);
   if (n < 0 || (size_t)n >= sizeof(query))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxStatus st = mpx_px_percent_encode(path, query + n, sizeof(query) - (size_t)n);
@@ -414,6 +411,28 @@ MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
   if (st == MPX_OK)
     *out_len = body.len;
   return st;
+}
+
+MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
+                                 bool logo, uint32_t width, uint32_t height,
+                                 uint8_t *out_buf, size_t cap,
+                                 size_t *out_len) {
+  return fetch_picture(c, path,
+                       logo ? "&upscale=1&format=png"
+                            : "&minSize=1&upscale=1&format=jpg",
+                       width, height, out_buf, cap, out_len);
+}
+
+MpxStatus mpx_plex_fetch_photo(MpxPlexClient *c, const char *path,
+                               uint32_t width, uint32_t height, uint8_t *out_buf,
+                               size_t cap, size_t *out_len) {
+  MpxStatus st = fetch_picture(c, path, "&upscale=0&format=jpg", width, height,
+                               out_buf, cap, out_len);
+  /* One full of detail is up to 1.5 times as long as the buffer. */
+  return st == MPX_ERR_BUFFER_TOO_SMALL
+             ? fetch_picture(c, path, "&upscale=0&format=jpg&quality=50", width,
+                             height, out_buf, cap, out_len)
+             : st;
 }
 
 MpxStatus mpx_px_request(MpxPlexClient *c, PlexRoute route, const char *method,

@@ -271,8 +271,16 @@ static void pixel(const MpxJpegWorkspace *ws, const Frame *f, unsigned x,
   dst[3] = 255;
 }
 
+/* Where to hand over what is decoded, instead of keeping all of it. */
+typedef struct Strips {
+  uint32_t rows;
+  MpxJpegStrip take;
+  void *ctx;
+} Strips;
+
 static MpxStatus scan(Reader *r, MpxJpegWorkspace *ws, Frame *f, uint8_t *dst,
-                      uint32_t w, uint32_t h) {
+                      uint32_t w, uint32_t h, const Strips *strips) {
+  uint32_t kept = 0; /* The row at the start of dst. */
   unsigned interval = 0, rst = 0;
   uint32_t dx = 8 * f->nx, dy = 8 * f->ny;
   uint32_t oy = 0;
@@ -305,19 +313,25 @@ static MpxStatus scan(Reader *r, MpxJpegWorkspace *ws, Frame *f, uint8_t *dst,
       for (uint32_t v = oy; v < bottom; ++v) {
         unsigned sy = v * f->height / h - y;
         for (uint32_t u = ox; u < right; ++u)
-          pixel(ws, f, u * f->width / w - x, sy, dst + ((size_t)v * w + u) * 4);
+          pixel(ws, f, u * f->width / w - x, sy, dst + ((size_t)(v - kept) * w + u) * 4);
       }
       ox = right;
     }
     oy = bottom;
+    if (strips && (oy - kept == strips->rows || oy == h)) {
+      MpxStatus st = strips->take(strips->ctx, w, h, kept, oy - kept, dst);
+      if (st != MPX_OK)
+        return st;
+      kept = oy;
+    }
   }
   return marker(r) == 0xd9 ? MPX_OK : MPX_ERR_PARSE;
 }
 
-MpxStatus mpx_jpeg_decode_rgba(MpxJpegWorkspace *ws, const uint8_t *jpg,
-                               size_t jpg_len, uint8_t *out_rgba,
-                               uint32_t out_w, uint32_t out_h,
-                               uint32_t *actual_w, uint32_t *actual_h) {
+static MpxStatus decode(MpxJpegWorkspace *ws, const uint8_t *jpg, size_t jpg_len,
+                        uint8_t *out_rgba, uint32_t out_w, uint32_t out_h,
+                        size_t strip_bytes, Strips *strips, uint32_t *actual_w,
+                        uint32_t *actual_h) {
   if (!ws || !jpg || !out_rgba || !out_w || !out_h || !actual_w || !actual_h)
     return MPX_ERR_INVALID_ARG;
   *actual_w = *actual_h = 0;
@@ -367,7 +381,15 @@ MpxStatus mpx_jpeg_decode_rgba(MpxJpegWorkspace *ws, const uint8_t *jpg,
         h = 1;
       if (w > SIZE_MAX / 4 / h)
         return MPX_ERR_BUFFER_TOO_SMALL;
-      st = scan(&r, ws, &f, out_rgba, w, h);
+      if (strips) {
+        /* Whole blocks, which are 16 rows high at most, and nothing resized. */
+        const size_t rows = strip_bytes / 4 / w & ~(size_t)15;
+        if (w != f.width || h != f.height || !rows)
+          return MPX_ERR_BUFFER_TOO_SMALL;
+        if (!strips->rows || strips->rows > rows)
+          strips->rows = (uint32_t)rows;
+      }
+      st = scan(&r, ws, &f, out_rgba, w, h, strips);
       if (st == MPX_OK) {
         *actual_w = w;
         *actual_h = h;
@@ -382,4 +404,25 @@ MpxStatus mpx_jpeg_decode_rgba(MpxJpegWorkspace *ws, const uint8_t *jpg,
     if (st != MPX_OK)
       return st;
   }
+}
+
+MpxStatus mpx_jpeg_decode_rgba(MpxJpegWorkspace *ws, const uint8_t *jpg,
+                               size_t jpg_len, uint8_t *out_rgba,
+                               uint32_t out_w, uint32_t out_h,
+                               uint32_t *actual_w, uint32_t *actual_h) {
+  return decode(ws, jpg, jpg_len, out_rgba, out_w, out_h, 0, NULL, actual_w,
+                actual_h);
+}
+
+MpxStatus mpx_jpeg_decode_strips(MpxJpegWorkspace *ws, const uint8_t *jpg,
+                                 size_t jpg_len, uint32_t max_w, uint32_t max_h,
+                                 uint8_t *strip, size_t strip_bytes,
+                                 uint32_t max_rows, MpxJpegStrip take,
+                                 void *ctx) {
+  uint32_t w, h;
+  if (!take || max_rows % 16)
+    return MPX_ERR_INVALID_ARG;
+  Strips strips = {max_rows, take, ctx};
+  return decode(ws, jpg, jpg_len, strip, max_w, max_h, strip_bytes, &strips, &w,
+                &h);
 }
