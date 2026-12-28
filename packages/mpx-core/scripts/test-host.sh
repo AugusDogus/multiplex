@@ -146,6 +146,7 @@ HAL_SRCS="
   $CONSOLES_DIR/gx-common/gx_hal.c
   $CONSOLES_DIR/ps2/ps2_hal.c
   $CONSOLES_DIR/ps2/ps2_card.c
+  $CONSOLES_DIR/ps2/ps2_gs.c
   $CONSOLES_DIR/xbox/xbox_hal.c
   $CONSOLES_DIR/ps3/ps3_hal.c
   $CONSOLES_DIR/xbox360/xbox360_hal.c

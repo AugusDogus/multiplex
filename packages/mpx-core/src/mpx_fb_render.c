@@ -355,6 +355,9 @@ MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
     dst_h = (uint16_t)((dst_h + 1u) >> 1);
   }
   size_t bytes = (size_t)dst_w * dst_h * 4u;
+  const size_t pixel_bytes = bytes;
+  if (r->tex_pool_align != 0u)
+    bytes += (r->tex_pool_align - bytes % r->tex_pool_align) % r->tex_pool_align;
   if (bytes > available || bytes > UINT32_MAX ||
       r->tex_pool_used - slot->byte_len > UINT32_MAX - bytes)
     return MPX_ERR_CAPACITY;
@@ -365,7 +368,7 @@ MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
   uint8_t *dst = r->tex_pool + slot->pool_offset;
   r->tex_pool_used += bytes;
   if (dst_w == width && dst_h == height) {
-    memcpy(dst, rgba_pixels, bytes);
+    memcpy(dst, rgba_pixels, pixel_bytes);
   } else {
     for (uint16_t y = 0u; y < dst_h; ++y) {
       uint32_t sy = ((uint32_t)y * height) / dst_h;
@@ -383,7 +386,7 @@ MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
   slot->width = dst_w;
   slot->height = dst_h;
   slot->opaque = true;
-  for (size_t i = 3u; i < bytes && slot->opaque; i += 4u) {
+  for (size_t i = 3u; i < pixel_bytes && slot->opaque; i += 4u) {
     slot->opaque = dst[i] == 255u;
   }
   slot->avg_rgba = ((uint32_t)rgba_pixels[0] << 24) |

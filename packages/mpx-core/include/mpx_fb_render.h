@@ -108,6 +108,9 @@ typedef struct MpxFbRenderer {
   MpxFbTexSlot textures[MPX_FB_MAX_TEXTURES];
   uint8_t *tex_pool;
   size_t tex_pool_cap, tex_pool_used;
+  /* Every picture takes a multiple of this in the pool. 0 is no more than it
+   * needs. */
+  uint32_t tex_pool_align;
   MpxFbVideoHook video_hook;
   uint64_t video_position_ms;
   /* Draws only these rows, so several cores can share a frame, each with a
