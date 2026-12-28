@@ -853,6 +853,7 @@ version = "0.1.0"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
+ "gstreamer-base",
  "gstreamer-video",
  "image",
  "mpx-core-rs",

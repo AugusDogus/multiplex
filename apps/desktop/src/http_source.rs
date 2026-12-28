@@ -1,0 +1,610 @@
+//! Reads media over HTTP for playbin, in place of GStreamer's own `souphttpsrc`.
+//!
+//! libsoup before 3.6.6, which Ubuntu 24.04 ships, reads a null pointer when a request is cancelled
+//! just as its headers arrive. Every seek and every close cancels one, and nothing outside libsoup
+//! can choose the moment, so the player does not use it.
+use gstreamer::{self as gst, glib, prelude::*, subclass::prelude::*};
+use gstreamer_base::{self as gst_base, prelude::*, subclass::prelude::*};
+use std::{
+    io::Read,
+    sync::{
+        LazyLock, Mutex, MutexGuard, Once,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::Duration,
+};
+use ureq::{Agent, ResponseExt, config::AutoHeaderValue, http::header};
+
+/// How long a server may stay silent before the request counts as failed.
+const SILENCE: Duration = Duration::from_secs(15);
+/// Failures in a row, without a byte in between, before playback gives up.
+const RETRIES: u32 = 3;
+const BLOCK: usize = 64 * 1024;
+
+static AGENT: LazyLock<Agent> = LazyLock::new(|| {
+    Agent::config_builder()
+        .http_status_as_error(false)
+        // A compressed body would not match the byte range that was asked for.
+        .accept_encoding(AutoHeaderValue::None)
+        .timeout_resolve(Some(SILENCE))
+        .timeout_connect(Some(SILENCE))
+        .timeout_per_read(Some(SILENCE))
+        .build()
+        .into()
+});
+
+/// Makes playbin, and the HLS demuxer inside it, read `http` and `https` through this source.
+pub(crate) fn register() -> Result<(), glib::BoolError> {
+    static ONCE: Once = Once::new();
+    let mut result = Ok(());
+    ONCE.call_once(|| {
+        result = gst::Element::register(
+            None,
+            "mpxhttpsrc",
+            gst::Rank::PRIMARY + 100,
+            HttpSource::static_type(),
+        );
+    });
+    result
+}
+
+glib::wrapper! {
+    pub struct HttpSource(ObjectSubclass<imp::HttpSource>)
+        @extends gst_base::PushSrc, gst_base::BaseSrc, gst::Element, gst::Object,
+        @implements gst::URIHandler;
+}
+
+/// What the headers said about the whole file.
+#[derive(Clone, Default)]
+struct Head {
+    size: Option<u64>,
+    ranges: bool,
+    /// Where redirects led, for the relative addresses in a playlist.
+    address: String,
+}
+
+enum Failure {
+    /// The server answered, and asking again would not change the answer.
+    Status(u16),
+    /// The range starts after the last byte.
+    PastEnd,
+    /// The server did not honour the range.
+    NoRanges,
+    /// The connection failed or fell silent.
+    Connection,
+}
+
+enum Message {
+    Head(Head),
+    Block(Vec<u8>),
+    End,
+    Failed(Failure),
+    /// Ends a wait early. Only looked at together with `Cancel::flushing`.
+    Wake,
+}
+
+/// One request, read on its own thread so that a silent server never holds up a close or a seek.
+/// Dropping the receiver ends the thread, at the latest once `SILENCE` has passed.
+fn fetch(uri: String, start: u64, stop: Option<u64>) -> (SyncSender<Message>, Receiver<Message>) {
+    let (tx, rx) = mpsc::sync_channel(2);
+    let messages = tx.clone();
+    std::thread::spawn(move || {
+        if let Err(failure) = read(&uri, start, stop, &messages) {
+            // Nobody listens any more after a close or a seek.
+            let _ = messages.send(Message::Failed(failure));
+        }
+    });
+    (tx, rx)
+}
+
+fn read(
+    uri: &str,
+    start: u64,
+    stop: Option<u64>,
+    messages: &SyncSender<Message>,
+) -> Result<(), Failure> {
+    let mut request = AGENT.get(uri);
+    if start > 0 || stop.is_some() {
+        // `stop` is the first byte not wanted. A range names the last one that is.
+        let last = stop.map(|stop| stop.saturating_sub(1).to_string());
+        let range = format!("bytes={start}-{}", last.unwrap_or_default());
+        request = request.header(header::RANGE, range);
+    }
+    let response = request.call().map_err(|_| Failure::Connection)?;
+    let status = response.status().as_u16();
+    let text = |name| response.headers().get(name)?.to_str().ok();
+    let size = match status {
+        416 => return Err(Failure::PastEnd),
+        206 => text(header::CONTENT_RANGE)
+            .and_then(|range| range.rsplit_once('/'))
+            .and_then(|(_, size)| size.parse().ok()),
+        200..=299 if start > 0 => return Err(Failure::NoRanges),
+        200..=299 => response.body().content_length(),
+        status => return Err(Failure::Status(status)),
+    };
+    let head = Head {
+        size,
+        ranges: status == 206 || text(header::ACCEPT_RANGES) == Some("bytes"),
+        address: response.get_uri().to_string(),
+    };
+    if messages.send(Message::Head(head)).is_err() {
+        return Ok(());
+    }
+    let mut body = response.into_body().into_reader();
+    let mut block = vec![0; BLOCK];
+    loop {
+        let len = body.read(&mut block).map_err(|_| Failure::Connection)?;
+        let message = if len == 0 {
+            Message::End
+        } else {
+            // Exactly as large as what arrived. Queues count that, not what is allocated.
+            Message::Block(block[..len].to_vec())
+        };
+        if messages.send(message).is_err() || len == 0 {
+            return Ok(());
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+mod imp {
+    use super::*;
+
+    /// Where the reading stands. Held for as long as `create` waits.
+    #[derive(Default)]
+    struct Reading {
+        position: u64,
+        stop: Option<u64>,
+        messages: Option<Receiver<Message>>,
+        failures: u32,
+    }
+
+    /// Lets another thread end the wait in `create`.
+    #[derive(Default)]
+    struct Cancel {
+        flushing: bool,
+        wake: Option<SyncSender<Message>>,
+    }
+
+    #[derive(Default)]
+    pub struct HttpSource {
+        uri: Mutex<Option<String>>,
+        /// Known once the headers of the first request are in.
+        head: Mutex<Option<Head>>,
+        reading: Mutex<Reading>,
+        cancel: Mutex<Cancel>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HttpSource {
+        const NAME: &'static str = "MpxHttpSource";
+        type Type = super::HttpSource;
+        type ParentType = gst_base::PushSrc;
+        type Interfaces = (gst::URIHandler,);
+    }
+
+    impl ObjectImpl for HttpSource {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_automatic_eos(false);
+            self.obj().set_format(gst::Format::Bytes);
+        }
+    }
+
+    impl GstObjectImpl for HttpSource {}
+
+    impl ElementImpl for HttpSource {
+        fn metadata() -> Option<&'static gst::subclass::ElementMetadata> {
+            static METADATA: LazyLock<gst::subclass::ElementMetadata> = LazyLock::new(|| {
+                gst::subclass::ElementMetadata::new(
+                    "HTTP source",
+                    "Source/Network",
+                    "Reads media over HTTP and HTTPS",
+                    "Multiplex",
+                )
+            });
+            Some(&METADATA)
+        }
+
+        fn pad_templates() -> &'static [gst::PadTemplate] {
+            static TEMPLATES: LazyLock<Vec<gst::PadTemplate>> = LazyLock::new(|| {
+                gst::PadTemplate::new(
+                    "src",
+                    gst::PadDirection::Src,
+                    gst::PadPresence::Always,
+                    &gst::Caps::new_any(),
+                )
+                .into_iter()
+                .collect()
+            });
+            &TEMPLATES
+        }
+    }
+
+    impl URIHandlerImpl for HttpSource {
+        const URI_TYPE: gst::URIType = gst::URIType::Src;
+
+        fn protocols() -> &'static [&'static str] {
+            &["http", "https"]
+        }
+
+        fn uri(&self) -> Option<String> {
+            lock(&self.uri).clone()
+        }
+
+        fn set_uri(&self, uri: &str) -> Result<(), glib::Error> {
+            if self.obj().current_state() > gst::State::Ready {
+                let message = "The address cannot change while it is being read";
+                return Err(glib::Error::new(gst::URIError::BadState, message));
+            }
+            *lock(&self.uri) = Some(uri.to_owned());
+            Ok(())
+        }
+    }
+
+    impl BaseSrcImpl for HttpSource {
+        // The first request waits for `create`, so starting never waits for the network.
+        fn start(&self) -> Result<(), gst::ErrorMessage> {
+            *lock(&self.head) = None;
+            *lock(&self.reading) = Reading::default();
+            Ok(())
+        }
+
+        fn stop(&self) -> Result<(), gst::ErrorMessage> {
+            lock(&self.cancel).wake = None;
+            *lock(&self.reading) = Reading::default();
+            Ok(())
+        }
+
+        fn is_seekable(&self) -> bool {
+            let head = lock(&self.head);
+            head.as_ref().is_some_and(|h| h.ranges && h.size.is_some())
+        }
+
+        fn size(&self) -> Option<u64> {
+            lock(&self.head).as_ref()?.size
+        }
+
+        fn unlock(&self) -> Result<(), gst::ErrorMessage> {
+            let mut cancel = lock(&self.cancel);
+            cancel.flushing = true;
+            if let Some(wake) = &cancel.wake {
+                // When the channel is full there is something to read, so nobody waits.
+                let _ = wake.try_send(Message::Wake);
+            }
+            Ok(())
+        }
+
+        fn unlock_stop(&self) -> Result<(), gst::ErrorMessage> {
+            lock(&self.cancel).flushing = false;
+            Ok(())
+        }
+
+        fn query(&self, query: &mut gst::QueryRef) -> bool {
+            match query.view_mut() {
+                gst::QueryViewMut::Scheduling(query) => {
+                    let flags =
+                        gst::SchedulingFlags::SEQUENTIAL | gst::SchedulingFlags::BANDWIDTH_LIMITED;
+                    query.set(flags, 1, -1, 0);
+                    query.add_scheduling_modes([gst::PadMode::Push]);
+                    true
+                }
+                gst::QueryViewMut::Uri(query) => {
+                    let uri = lock(&self.uri).clone();
+                    let head = lock(&self.head);
+                    if let Some(head) = head.as_ref()
+                        && uri.as_ref() != Some(&head.address)
+                    {
+                        query.set_redirection(Some(&head.address), false);
+                    }
+                    query.set_uri(uri.as_ref());
+                    true
+                }
+                _ => BaseSrcImplExt::parent_query(self, query),
+            }
+        }
+
+        fn do_seek(&self, segment: &mut gst::Segment) -> bool {
+            let Some(segment) = segment.downcast_ref::<gst::format::Bytes>() else {
+                return false;
+            };
+            let start = segment.start().map_or(0, |start| *start);
+            let stop = segment.stop().map(|stop| *stop);
+            let mut reading = lock(&self.reading);
+            if (reading.position, reading.stop) != (start, stop) {
+                *reading = Reading {
+                    position: start,
+                    stop,
+                    ..Reading::default()
+                };
+            }
+            true
+        }
+    }
+
+    impl PushSrcImpl for HttpSource {
+        fn create(
+            &self,
+            _: Option<&mut gst::BufferRef>,
+        ) -> Result<gst_base::subclass::base_src::CreateSuccess, gst::FlowError> {
+            let mut reading = lock(&self.reading);
+            loop {
+                if reading.stop.is_some_and(|stop| reading.position >= stop) {
+                    reading.messages = None;
+                    return Err(gst::FlowError::Eos);
+                }
+                if reading.messages.is_none() {
+                    let uri = lock(&self.uri).clone().ok_or(gst::FlowError::Error)?;
+                    let (wake, messages) = fetch(uri, reading.position, reading.stop);
+                    lock(&self.cancel).wake = Some(wake);
+                    reading.messages = Some(messages);
+                }
+                if lock(&self.cancel).flushing {
+                    return Err(gst::FlowError::Flushing);
+                }
+                let message = reading.messages.as_ref().and_then(|m| m.recv().ok());
+                let failure = match message {
+                    Some(Message::Wake) => continue,
+                    Some(Message::Head(head)) => {
+                        // A later range answers for the same file, or for a live stream none.
+                        lock(&self.head).get_or_insert(head);
+                        continue;
+                    }
+                    Some(Message::Block(mut block)) => {
+                        if let Some(stop) = reading.stop {
+                            let left = usize::try_from(stop - reading.position);
+                            block.truncate(left.unwrap_or(usize::MAX));
+                        }
+                        let offset = reading.position;
+                        reading.position += block.len() as u64;
+                        reading.failures = 0;
+                        let mut buffer = gst::Buffer::from_mut_slice(block);
+                        if let Some(buffer) = buffer.get_mut() {
+                            buffer.set_offset(offset);
+                        }
+                        return Ok(gst_base::subclass::base_src::CreateSuccess::NewBuffer(
+                            buffer,
+                        ));
+                    }
+                    Some(Message::End) if self.size().is_none_or(|s| reading.position >= s) => {
+                        reading.messages = None;
+                        return Err(gst::FlowError::Eos);
+                    }
+                    Some(Message::Failed(failure)) => failure,
+                    // The server hung up early.
+                    Some(Message::End) | None => Failure::Connection,
+                };
+                reading.messages = None;
+                match failure {
+                    Failure::PastEnd => return Err(gst::FlowError::Eos),
+                    Failure::Connection if reading.failures < RETRIES => reading.failures += 1,
+                    failure => {
+                        self.report(&failure);
+                        return Err(gst::FlowError::Error);
+                    }
+                }
+            }
+        }
+    }
+
+    impl HttpSource {
+        /// Never names the address, which may be signed.
+        fn report(&self, failure: &Failure) {
+            match failure {
+                Failure::Status(status) => {
+                    let kind = match status {
+                        404 => gst::ResourceError::NotFound,
+                        401..=403 | 407 => gst::ResourceError::NotAuthorized,
+                        _ => gst::ResourceError::OpenRead,
+                    };
+                    // The HLS demuxer reads the status to tell a late segment from a lost one.
+                    gst::element_imp_error!(
+                        self,
+                        kind,
+                        ["The server answered with status {status}"],
+                        details: gst::Structure::builder("details")
+                            .field("http-status-code", u32::from(*status))
+                            .build()
+                    );
+                }
+                Failure::NoRanges | Failure::PastEnd => gst::element_imp_error!(
+                    self,
+                    gst::ResourceError::Seek,
+                    ["The server cannot continue from the middle of this stream"]
+                ),
+                Failure::Connection => gst::element_imp_error!(
+                    self,
+                    gst::ResourceError::Read,
+                    ["The connection failed {} times in a row", RETRIES + 1]
+                ),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gstreamer_app::AppSink;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{TcpListener, TcpStream},
+        time::Instant,
+    };
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    /// Answers every request with `answer`, given the first byte asked for, until the test ends.
+    fn serve(
+        answer: impl Fn(&mut TcpStream, u64) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> std::io::Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = format!("http://{}/clip?secret=token", listener.local_addr()?);
+        let answer = std::sync::Arc::new(answer);
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let answer = answer.clone();
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    let mut start = 0;
+                    for line in BufReader::new(socket.try_clone()?).lines() {
+                        let line = line?.to_lowercase();
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some(range) = line.strip_prefix("range: bytes=") {
+                            start = range
+                                .split('-')
+                                .next()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                    answer(&mut socket, start)
+                });
+            }
+        });
+        Ok(address)
+    }
+
+    /// A file that is served from any byte, by a server that hangs up after `limit` bytes.
+    fn file(data: Vec<u8>, limit: usize) -> std::io::Result<String> {
+        serve(move |socket, start| {
+            let rest = data.get(start as usize..).unwrap_or_default();
+            let size = data.len();
+            write!(
+                socket,
+                "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{size}\r\n\r\n",
+                rest.len(),
+                size - 1,
+            )?;
+            socket.write_all(&rest[..rest.len().min(limit)])
+        })
+    }
+
+    fn bytes() -> Vec<u8> {
+        (0..1_000_000_u32).map(|i| (i / 7) as u8).collect()
+    }
+
+    struct Reader {
+        pipeline: gst::Pipeline,
+        sink: AppSink,
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            let _ = self.pipeline.set_state(gst::State::Null);
+        }
+    }
+
+    impl Reader {
+        /// Lets GStreamer choose the source for `uri`, as playbin does.
+        fn open(uri: &str) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+            gst::init()?;
+            register()?;
+            let source = gst::Element::make_from_uri(gst::URIType::Src, uri, None)?;
+            assert!(source.is::<HttpSource>());
+            let sink = AppSink::builder().sync(false).build();
+            let pipeline = gst::Pipeline::new();
+            pipeline.add_many([&source, sink.upcast_ref()])?;
+            source.link(&sink)?;
+            Ok(Self { pipeline, sink })
+        }
+        fn read_to_end(&self) -> Vec<u8> {
+            let mut data = Vec::new();
+            while let Ok(sample) = self.sink.pull_sample() {
+                if let Some(map) = sample.buffer().and_then(|b| b.map_readable().ok()) {
+                    data.extend_from_slice(&map);
+                }
+            }
+            data
+        }
+    }
+
+    #[test]
+    fn a_dropped_connection_continues_where_it_stopped() -> TestResult {
+        let reader = Reader::open(&file(bytes(), 90_000)?)?;
+        reader.pipeline.set_state(gst::State::Playing)?;
+        assert!(reader.read_to_end() == bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn a_seek_reads_only_the_range_it_names() -> TestResult {
+        let reader = Reader::open(&file(bytes(), usize::MAX)?)?;
+        reader.pipeline.set_state(gst::State::Paused)?;
+        reader.pipeline.state(gst::ClockTime::from_seconds(5)).0?;
+        reader.pipeline.seek(
+            1.,
+            gst::SeekFlags::FLUSH,
+            gst::SeekType::Set,
+            gst::format::Bytes::from_u64(400_001),
+            gst::SeekType::Set,
+            gst::format::Bytes::from_u64(700_003),
+        )?;
+        reader.pipeline.set_state(gst::State::Playing)?;
+        assert!(reader.read_to_end() == bytes()[400_001..700_003]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_redirect_is_followed_and_reported() -> TestResult {
+        let target = file(bytes(), usize::MAX)?;
+        let to = target.clone();
+        let reader = Reader::open(&serve(move |socket, _| {
+            write!(
+                socket,
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n"
+            )
+        })?)?;
+        reader.pipeline.set_state(gst::State::Paused)?;
+        reader.pipeline.state(gst::ClockTime::from_seconds(5)).0?;
+        let mut query = gst::query::Uri::new();
+        assert!(reader.sink.query(&mut query));
+        assert_eq!(query.uri_redirection().as_deref(), Some(target.as_str()));
+        reader.pipeline.set_state(gst::State::Playing)?;
+        assert!(reader.read_to_end() == bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn a_silent_server_never_holds_up_closing() -> TestResult {
+        for headers in ["", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"] {
+            let reader = Reader::open(&serve(move |socket, _| {
+                socket.write_all(headers.as_bytes())?;
+                std::thread::sleep(Duration::from_secs(5));
+                Ok(())
+            })?)?;
+            reader.pipeline.set_state(gst::State::Playing)?;
+            std::thread::sleep(Duration::from_millis(200));
+            let start = Instant::now();
+            reader.pipeline.set_state(gst::State::Null)?;
+            assert!(start.elapsed() < Duration::from_secs(1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_names_its_status_and_not_the_address() -> TestResult {
+        let reader = Reader::open(&serve(|socket, _| {
+            socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        })?)?;
+        reader.pipeline.set_state(gst::State::Playing)?;
+        let bus = reader.pipeline.bus().ok_or("bus")?;
+        let message = bus
+            .timed_pop_filtered(gst::ClockTime::from_seconds(5), &[gst::MessageType::Error])
+            .ok_or("no error")?;
+        let gst::MessageView::Error(error) = message.view() else {
+            return Err("not an error".into());
+        };
+        assert!(error.error().matches(gst::ResourceError::NotFound));
+        let status = error
+            .details()
+            .and_then(|d| d.get::<u32>("http-status-code").ok());
+        assert_eq!(status, Some(404));
+        assert!(!format!("{error:?}").contains("secret"));
+        Ok(())
+    }
+}

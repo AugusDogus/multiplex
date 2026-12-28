@@ -7,6 +7,8 @@ pub mod catalog;
 mod credentials;
 pub mod downloads;
 pub mod headless;
+#[cfg(target_os = "linux")]
+mod http_source;
 pub mod in_window;
 mod live;
 mod mcp;
