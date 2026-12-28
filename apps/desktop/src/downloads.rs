@@ -2,7 +2,7 @@
 //! remote playlists or PMS URLs are saved with the file.
 use crate::{
     net::{Result, Session},
-    playback::{PlaybackTelemetry, TransportState},
+    playback::{PlaybackTelemetry, counts_as_watched, reached},
     state::{media_item_duration_ms, media_item_title},
 };
 use mpx_protocol::{MediaItem, MediaKind};
@@ -287,12 +287,8 @@ impl Saved {
     pub fn checkpoint(&mut self, t: &PlaybackTelemetry) -> LocalResult<()> {
         let dir = self.scope.dir()?;
         self.duration = t.duration_ms;
-        self.offset = if t.state == TransportState::Idle {
-            t.duration_ms
-        } else {
-            t.position_ms.min(t.duration_ms)
-        };
-        self.watched = self.duration > 0 && self.offset >= self.duration - self.duration / 10;
+        self.offset = reached(t);
+        self.watched = counts_as_watched(self.kind, self.offset, self.duration);
         self.pending = true;
         write_json(&self.manifest(&dir), self)
     }
@@ -300,11 +296,12 @@ impl Saved {
         if !self.pending || self.duration == 0 || self.scope != Scope::new(session) {
             return Err(crate::net::Error::Media);
         }
-        session.timeline(&self.key, "stopped", self.offset, self.duration)?;
+        // One request: a mark is one view, and a report from the end could count another.
         if self.watched {
-            session.scrobble(&self.key)?;
+            session.scrobble(&self.key)
+        } else {
+            session.timeline(&self.key, "stopped", self.offset, self.duration)
         }
-        Ok(())
     }
     pub fn synced(&mut self) -> LocalResult<()> {
         let mut saved = self.clone();

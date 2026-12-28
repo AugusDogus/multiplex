@@ -52,6 +52,26 @@ pub enum PlaybackError {
     SurfacePushFailed { reason: String },
 }
 
+/// Where playback got to: the very end once the stream has played out, which can be a little short
+/// of the length Plex lists. One that broke off earlier than that stays where it was.
+pub(crate) fn reached(t: &PlaybackTelemetry) -> u64 {
+    if t.state == TransportState::Idle && t.position_ms >= t.duration_ms - t.duration_ms / 20 {
+        t.duration_ms
+    } else {
+        t.position_ms.min(t.duration_ms)
+    }
+}
+
+/// Whether Plex counts a view for progress this far, unless the server's owner moved the point: from
+/// 90% of a video, and only at the very end of music.
+pub(crate) fn counts_as_watched(kind: MediaKind, position_ms: u64, duration_ms: u64) -> bool {
+    let left = match kind {
+        MediaKind::Music => duration_ms * 9 / 1000,
+        _ => duration_ms / 10,
+    };
+    duration_ms > 0 && position_ms >= duration_ms - left
+}
+
 /// Current playback transport state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportState {

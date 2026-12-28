@@ -109,6 +109,18 @@ pub fn serve_catalog(
     puts: Option<std::sync::mpsc::Receiver<PutReply>>,
     extended_library: bool,
 ) -> Result {
+    serve_all(listener, clip, requests, puts, None, extended_library)
+}
+
+/// With `reports`, sends every timeline report and watched mark there.
+pub fn serve_all(
+    listener: TcpListener,
+    clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
+    requests: Option<std::sync::mpsc::Sender<String>>,
+    puts: Option<std::sync::mpsc::Receiver<PutReply>>,
+    reports: Option<std::sync::mpsc::Sender<String>>,
+    extended_library: bool,
+) -> Result {
     let mut logins = 0;
     let addr = listener.local_addr()?;
     let mut current = 0;
@@ -449,6 +461,8 @@ pub fn serve_catalog(
                     assert_eq!(query["state"], "stopped");
                     assert_eq!(query["duration"], "6000");
                     tx.send(query["time"].to_string())?;
+                } else if let Some(tx) = &reports {
+                    tx.send(target.to_owned())?;
                 } else if requests.is_none() {
                     // Worker tests that watch requests stop playback at any position.
                     if !selections.is_empty() {
@@ -466,6 +480,8 @@ pub fn serve_catalog(
                 assert_eq!(query, "key=101&identifier=com.plexapp.plugins.library");
                 if let Some((_, tx)) = &clip {
                     tx.send(path.to_string())?;
+                } else if let Some(tx) = &reports {
+                    tx.send(target.to_owned())?;
                 }
                 offset = 0;
                 json!({})
