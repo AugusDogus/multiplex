@@ -43,6 +43,9 @@ struct TVActionStyle: ButtonStyle {
                 if showsTitle { configuration.title.lineLimit(1).fixedSize() }
             }
             .padding(.horizontal, showsTitle ? theme.gap * 0.75 : 0)
+            // Named by its title, shown or not, and never by its symbol: a checkmark says "Selected".
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel { _ in configuration.title }
         }
     }
 }
@@ -133,6 +136,7 @@ struct TVItemActions: View {
             Menu { MediaItemMenu(app: app, item: item, onOwnPage: true) } label: {
                 Label("More", systemImage: "ellipsis")
             }
+            .accessibilityLabel("More actions")
         }
         .buttonStyle(TVActionStyle())
         .focusSection()

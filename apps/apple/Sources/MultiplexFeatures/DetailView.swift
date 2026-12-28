@@ -231,7 +231,7 @@ struct DetailView: View {
                 if isSavingWatched {
                     ProgressView()
                 } else {
-                    Image(systemName: shown.isWatched ? "checkmark.circle.fill" : "checkmark")
+                    Image(systemName: shown.isWatched ? "checkmark.circle.fill" : "checkmark").accessibilityHidden(true)
                 }
             }
             .multiplexButton(shape: .circle)
@@ -528,7 +528,7 @@ private struct EpisodeRow: View {
                     HStack(spacing: theme.gap / 4) {
                         Text(episode.episodeListLabel)
                         if episode.isWatched {
-                            Image(systemName: "checkmark.circle.fill").accessibilityLabel("Watched")
+                            Image(systemName: "checkmark.circle.fill").accessibilityLabel("Watched").accessibilityRemoveTraits(.isSelected)
                         }
                     }
                     if let summary = episode.summary, !summary.isEmpty {
