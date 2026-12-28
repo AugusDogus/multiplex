@@ -60,6 +60,9 @@ public struct Endpoints: Sendable, Equatable {
         return false
     }
 
+    /// Plex's own sign-in page. The emulator has none: its PIN is approved by code.
+    public var signInPage: URL? { isEmulator ? nil : builtIn("https://app.plex.tv/auth") }
+
     public var allowsPlainHTTPServers: Bool { isEmulator }
 
     public var connectionPolicy: ConnectionPolicy {

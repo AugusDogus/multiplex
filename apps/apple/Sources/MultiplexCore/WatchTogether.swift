@@ -145,6 +145,10 @@ public enum AppleScreenCopy {
     public static let welcomeDetail = "Sign in with your Plex account to continue"
     public static let signInButton = "Sign in with Plex"
     public static let linkWaiting = "Waiting for plex.tv"
+    public static let finishSignIn = "Finish signing in on Plex"
+    public static let openSignIn = "Open Plex sign-in"
+    public static let signInWaiting = "Waiting for Plex sign-in"
+    public static let signInRequesting = "Connecting to Plex"
     public static let searchPrompt = "Movies, shows, music"
     public static let offline = "Offline, waiting to reconnect"
     public static let homePinPrompt = "4-digit PIN"
@@ -163,7 +167,7 @@ public enum AppleScreenCopy {
     public static func strings(for screen: AppleScreen) -> [String] {
         switch screen {
         case .signIn:
-            ["Multiplex", welcome, welcomeDetail, signInButton, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")] + ReachCopy.all
+            ["Multiplex", welcome, welcomeDetail, signInButton, finishSignIn, openSignIn, signInWaiting, signInRequesting, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")] + ReachCopy.all
         case .home:
             [
                 "Home", WatchTogetherCopy.title, WatchTogetherCopy.badge, WatchTogetherCopy.joining, "Continue Watching", "Watchlist",

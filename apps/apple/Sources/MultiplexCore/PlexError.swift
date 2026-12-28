@@ -34,6 +34,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
     case encoding(operation: String, reason: String)
     case cancelled(operation: String)
     case pinExpired(pinID: Int, code: String)
+    /// The PIN behind Plex's own sign-in page ran out while the page was open.
+    case signInExpired
     case noServerFound
     case serverUnreachable(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])
     case machineIdentifierMismatch(expected: String, actual: String)
@@ -82,6 +84,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             "\(operation) was cancelled before it finished. Nothing was saved."
         case let .pinExpired(_, code):
             "PIN \(code) was not linked before it expired. Nothing was saved; request a new PIN and enter it at plex.tv/link."
+        case .signInExpired:
+            "Plex sign-in expired before it was completed. Nothing was saved; try signing in again."
         case .noServerFound:
             "This Plex account has no media servers. Add or share a server at plex.tv, then sign in again."
         case let .serverUnreachable(name, _, attempts):

@@ -3,8 +3,8 @@
 Native Swift 6 clients for iPhone, iPad (iOS/iPadOS 26) and Apple TV (tvOS 26). Native system
 chrome (Liquid Glass tab bar, sidebar, sheets, the tvOS sidebar and focus engine) wraps the
 shared Multiplex primitives, styled only from the compiled Multiplex tokens. Every Plex call is
-client-direct: `plex.tv` PIN sign-in, verified Plex Media Server endpoints, `together.plex.tv`
-rooms and SyncPlay 1.6.4.
+client-direct: `plex.tv` PIN sign-in (on Plex's own page on iPhone and iPad, with a code on Apple
+TV), verified Plex Media Server endpoints, `together.plex.tv` rooms and SyncPlay 1.6.4.
 
 ## Module graph (`Package.swift`)
 

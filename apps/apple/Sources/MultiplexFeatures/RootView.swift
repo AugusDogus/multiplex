@@ -20,9 +20,11 @@ public struct MultiplexRootView<Ready: View>: View {
             case .restoring:
                 ProgressView()
                     .accessibilityLabel("Starting")
-            case .signedOut:
-                SignInView()
+            case .signedOut, .signingIn(page: nil):
+                SignInView(isBusy: app.phase != .signedOut)
                     .overlay(alignment: .bottom) { NoticeBanner() }
+            case let .signingIn(page?):
+                FinishSignInView(page: page)
             case let .reaching(state):
                 ReachView(state: state)
             case let .linking(code, link):
@@ -46,6 +48,8 @@ public struct MultiplexRootView<Ready: View>: View {
 }
 
 struct SignInView: View {
+    /// The press waits for Plex to answer.
+    var isBusy = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -69,8 +73,12 @@ struct SignInView: View {
                     // A focused label can measure narrower than it draws, which cuts it short.
                     .fixedSize()
                     #endif
+                    // The hidden label keeps the button's size while the spinner stands in for it.
+                    .opacity(isBusy ? 0 : 1)
+                    .overlay { if isBusy { ProgressView().accessibilityLabel(AppleScreenCopy.signInRequesting) } }
             }
             .multiplexButton(prominent: true)
+            .disabled(isBusy)
             #if os(iOS)
             Text("By continuing, you agree to the [Terms of Service](https://www.plex.tv/about/privacy-legal/plex-terms-of-service/) and [Privacy Policy](https://www.plex.tv/about/privacy-legal/).")
                 .font(theme.fineFont)
@@ -101,6 +109,38 @@ struct SignInCard<Content: View>: View {
         .background(theme.palette.surface1.color, in: shape)
         .overlay { shape.strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
         .padding(theme.edgeInset)
+    }
+}
+
+/// Under Plex's sign-in page, and what an app that was stopped with the page open comes back to.
+struct FinishSignInView: View {
+    let page: URL
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        SignInCard {
+            Text(AppleScreenCopy.finishSignIn)
+                .font(theme.font(.title))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            ProgressView()
+                .accessibilityLabel(AppleScreenCopy.signInWaiting)
+            #if os(iOS)
+            Button { app.openSignInPage(page) } label: {
+                Text(AppleScreenCopy.openSignIn)
+                    .frame(maxWidth: .infinity)
+            }
+            .multiplexButton(prominent: true)
+            #endif
+            Button("Cancel", role: .cancel) { app.cancelSignIn() }
+                .multiplexButton()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { app.signInReturned() }
+        }
     }
 }
 
