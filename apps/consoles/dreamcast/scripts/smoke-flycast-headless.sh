@@ -11,7 +11,8 @@
 #
 # Usage: smoke-flycast-headless.sh [build|run|gallery]
 # MPX_LEAVE_TIMES=20 opens and leaves a title and a channel that often instead.
-# gallery draws host-sim's reference scenes to build/gallery/scene-*.png.
+# MPX_LONG_MINUTES=20 plays a film that long instead, or with MPX_LONG_OF=channel
+# a channel. gallery draws host-sim's reference scenes to build/gallery/scene-*.png.
 # MPX_DC_CABLE picks the emulated video cable: 3 composite 480i (default), 0
 # VGA 480p.
 set -eu
@@ -23,7 +24,9 @@ OUT="$APP_DIR/build/smoke"
 . "$SMOKE_DIR/smoke.sh"
 STEP=${1:-all}
 
-if [ "$STEP" = gallery ]; then
+if [ -n "${MPX_LONG_MINUTES:-}" ]; then
+  OUT="$APP_DIR/build/long"
+elif [ "$STEP" = gallery ]; then
   OUT="$APP_DIR/build/gallery"
 elif [ "$STEP" = --in-container ] && [ "$2" = gallery ]; then
   OUT="$APP_DIR/build/gallery"
@@ -51,20 +54,22 @@ if [ "$STEP" != --in-container ]; then
     certificates "$OUT"
     "$PODMAN" run --rm -v "$ROOT_DIR:/workspace" "$IMAGE" sh -ec '
       dc=$PWD/apps/consoles/dreamcast
+      out=/workspace$2
       make -j4 -C "$dc" MPX_DC_LOG=1 PLEX_AUTH_URL="$1" \
-        BUILD_DIR="$dc/build/smoke" \
-        MPX_DC_EXTRA_CA_HEADER="$dc/build/smoke/tls/ca.h" all cdi
+        BUILD_DIR="$out" \
+        MPX_DC_EXTRA_CA_HEADER="$out/tls/ca.h" all cdi
       # Only the trust roots differ.
-      cp -p "$dc"/build/smoke/*.o "$dc"/build/smoke/*.d "$dc/build/smoke/untrusted/"
-      rm -f "$dc/build/smoke/untrusted/dreamcast_tls.o"
+      cp -p "$out"/*.o "$out"/*.d "$out/untrusted/"
+      rm -f "$out/untrusted/dreamcast_tls.o"
       make -j4 -C "$dc" MPX_DC_LOG=1 PLEX_AUTH_URL="$1" \
-        BUILD_DIR="$dc/build/smoke/untrusted" all
-    ' sh "$URL" >"$OUT/build.log" 2>&1 || {
+        BUILD_DIR="$out/untrusted" all
+    ' sh "$URL" "${OUT#"$ROOT_DIR"}" >"$OUT/build.log" 2>&1 || {
       tail -n 40 "$OUT/build.log" >&2
       exit 1
     }
     [ "$STEP" != build ] || exit 0
   fi
+  [ -z "${MPX_LONG_MINUTES:-}" ] || film "$OUT" 256x144 300
   serve "$OUT"
   emulated -e MPX_DC_CABLE "$IMAGE" sh -ec '
       smoke=$PWD/apps/consoles/dreamcast/scripts/smoke-flycast-headless.sh
@@ -73,7 +78,7 @@ if [ "$STEP" != --in-container ]; then
         xvfb-run -n "$2" -s "-screen 0 1280x1024x24" sh "$smoke" \
           --in-container "$1"
       }
-      run untrusted 98 &
+      [ -n "$MPX_LONG_MINUTES" ] || run untrusted 98 &
       untrusted=$!
       run trusted 99
       wait "$untrusted"
@@ -180,6 +185,11 @@ rm -f "$OUT"/*.png
 artwork "$OUT"
 if [ -n "${MPX_LEAVE_TIMES:-}" ]; then
   journey_leave
+  exit
+fi
+if [ -n "${MPX_LONG_MINUTES:-}" ]; then
+  journey_long
+  echo "$NAME long playback PASS"
   exit
 fi
 journey_sign_in

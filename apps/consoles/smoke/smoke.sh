@@ -38,10 +38,11 @@ certificates() {
 }
 
 # emulated [options] <image> <command...>: runs a console emulator in a container of its
-# own, without a display, for at most four minutes, or as long as leaving takes. It sees the host at
-# HOST_ALIAS, or at HOST_SEEN_AT when it needs that address itself.
+# own, without a display, for at most four minutes more than a long playback or
+# leaving many times asks for. It sees the host at HOST_ALIAS, or at
+# HOST_SEEN_AT when it needs that address itself.
 emulated() {
-  seconds=$((240 + ${MPX_LEAVE_TIMES:-0} * 30))
+  seconds=$((240 + ${MPX_LEAVE_TIMES:-0} * 30 + ${MPX_LONG_MINUTES:-0} * 60))
   case $PODMAN in
     *docker) set -- --network host "$@" ;;
     *) set -- --timeout "$seconds" \
@@ -51,7 +52,7 @@ emulated() {
   # --shm-size: the emulators map the console's memory there.
   env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 $((seconds + 10)) "$PODMAN" run --rm --init \
     --shm-size 512m -v "$ROOT_DIR:/workspace" -e MPX_SMOKE_PORT="$PORT" \
-    -e TZ=UTC -e MPX_LEAVE_TIMES "$@"
+    -e TZ=UTC -e MPX_LEAVE_TIMES -e MPX_LONG_MINUTES -e MPX_LONG_OF "$@"
 }
 
 # serve <out>: starts the emulator and stops it when the script ends.
@@ -179,9 +180,10 @@ plays() {
     "$2 with pictures and sound"
 }
 
-# position: where the player last said it was, in milliseconds.
+# position: where the player last said it was, in milliseconds. The space after it
+# shows that the number has been written in full.
 position() {
-  grep -o 'MPX_PLAY pos=[0-9]*' "$LOG" | tail -n 1 | cut -d= -f2
+  grep -o 'MPX_PLAY pos=[0-9]* ' "$LOG" | tail -n 1 | tr -dc 0-9
 }
 
 # goes <back|on> <what>: the position jumps by more than playing explains.
@@ -442,4 +444,77 @@ gallery() {
     press accept
   done
   shutdown
+}
+
+# ---- Long playback ---------------------------------------------------------
+# MPX_LONG_MINUTES of a film or a channel (MPX_LONG_OF=channel), to see what
+# grows or drifts. The video is one continuous 24 fps encode, as from a real
+# server, at the size and rate the console asks for.
+
+# film <directory> <width>x<height> <kbps>: on the host, needs ffmpeg.
+film() {
+  film_seconds=$((MPX_LONG_MINUTES * 60 + 120))
+  [ "$(ls "$1"/clip*.ts 2>/dev/null | wc -l)" -ne $((film_seconds / 2)) ] || return 0
+  rm -f "$1"/clip*.ts
+  ffmpeg -nostdin -v error \
+    -f lavfi -i "testsrc2=s=${2}:r=24,noise=alls=12:allf=t,format=yuv420p" \
+    -f lavfi -i "aevalsrc='0.3*sin(2*PI*220*t)*(0.6+0.4*sin(PI*t))':s=48000" \
+    -t "$film_seconds" -c:v libx264 -preset veryfast -profile:v high \
+    -b:v "$3k" -maxrate "$(($3 * 6 / 5))k" -bufsize "$(($3 * 2))k" \
+    -g 48 -keyint_min 48 -sc_threshold 0 -bf 2 \
+    -c:a aac -b:a 128k -ac 2 -muxdelay 0 -f hls -hls_time 2 -hls_list_size 0 \
+    -hls_segment_filename "$1/clip%05d.ts" "$1/film.m3u8"
+}
+
+journey_long() {
+  journey_sign_in
+  if [ "${MPX_LONG_OF:-film}" = channel ]; then
+    open_channel
+  else
+    press accept
+    screen 20 2 'the title page'
+    sleep 2
+    mark
+    press accept
+    screen 20 3 'the player'
+    plays 60 'the film'
+  fi
+  long_until=$(($(date +%s) + MPX_LONG_MINUTES * 60))
+  while [ "$(date +%s)" -lt "$long_until" ]; do
+    at=$(position)
+    sleep 20
+    now=$(position)
+    [ "$now" -gt "$at" ] || {
+      long_report "$LOG"
+      fail "playback stands still at $now ms"
+    }
+  done
+  shot long
+  shutdown
+  long_report "$LOG"
+}
+
+# long_report <log>: a line for every two minutes of playback.
+long_report() {
+  awk '
+    function v(name,  at, rest) {
+      at = index($0, " " name "=")
+      if (!at) return ""
+      rest = substr($0, at + length(name) + 2)
+      sub(/ .*/, "", rest)
+      return rest + 0
+    }
+    / heap_used=/ { heap = v("heap_used"); free = v("ram_free"); if (free == "") free = v("mem1_free") }
+    /MPX_PLAY / {
+      pos = v("pos")
+      if (!started++) { from = first = pos; shown = v("shown")
+        print "minute pictures/s frames/s gap_ms late_ms queued_ms dry overrun_ms lost underruns errors tls whole heap free" }
+      frames += v("frames"); if (v("gap_ms") > gap) gap = v("gap_ms")
+      late += v("late_ms"); queued += v("queued_ms"); seen++
+      if (pos - from >= 120000) {
+        s = (pos - from) / 1000
+        printf "%6d %10.1f %8.1f %6d %7d %9d %3d %10d %4d %9d %6d %3d %5d %d %d\n", (pos - first) / 60000, (v("shown") - shown) / s, frames / s, gap, late / seen, queued / seen, v("dry"), v("overrun"), v("dropped"), v("underruns"), v("errors"), v("tls"), v("whole_tls"), heap, free
+        from = pos; shown = v("shown"); frames = gap = late = queued = seen = 0
+      }
+    }' "$1"
 }

@@ -81,6 +81,7 @@ typedef struct MpxDcVideoFrame {
 
 typedef struct MpxDcMediaStats {
   uint32_t video_decoded, video_shown, video_errors;
+  int32_t late_ms; /* The last picture came on screen this long after its time. */
   uint64_t video_us; /* spent decoding video */
   uint32_t audio_units, audio_errors;
   uint32_t pcm_underruns;           /* reads padded for lack of data */

@@ -1,0 +1,67 @@
+# A film and a channel for a long time on each console whose emulator needs no
+# firmware, to see what grows or drifts. Too long for every pull request.
+name: Long console playback
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long each one plays
+        default: "25"
+
+permissions:
+  contents: read
+
+jobs:
+  play:
+    name: ${{ matrix.console }}, ${{ matrix.of }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        console: [gamecube, wii, dreamcast]
+        of: [film, channel]
+    env:
+      PODMAN: docker
+      MPX_LONG_MINUTES: ${{ inputs.minutes || '25' }}
+      MPX_LONG_OF: ${{ matrix.of }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Prepare the SDK and emulator images
+        run: |
+          bun install --frozen-lockfile
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          # smoke.sh has the emulated consoles dial this address.
+          sudo ip addr add 192.0.2.2/32 dev lo
+          cd apps/consoles
+          if [ "${{ matrix.console }}" = dreamcast ]; then
+            docker build -t multiplex-kos -f dreamcast/Containerfile dreamcast
+          else
+            docker build -t multiplex-devkitppc -f gx-common/Containerfile gx-common
+            docker build -t multiplex-dolphin -f gx-common/dolphin.Containerfile gx-common
+          fi
+
+      - name: Play
+        run: |
+          if [ "${{ matrix.console }}" = dreamcast ]; then
+            sh apps/consoles/dreamcast/scripts/smoke-flycast-headless.sh
+          else
+            sh apps/consoles/gx-common/smoke-dolphin.sh "${{ matrix.console }}"
+          fi
+
+      - name: Keep the pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.console }}-${{ matrix.of }}
+          path: |
+            apps/consoles/*/build/long/*.png
+            apps/consoles/*/build/long/*.log
+          if-no-files-found: ignore

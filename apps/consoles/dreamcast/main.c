@@ -45,9 +45,10 @@ static void log_memory(void) {
   extern char start, end; /* linker script: program image with .bss */
   unsigned long image = (unsigned long)(&end - &start);
   unsigned long heap = (unsigned long)mallinfo().arena;
-  printf("MPX_DC_MEM image=%lu heap_peak=%lu stack_peak=%u ram_free=%lu "
+  printf("MPX_DC_MEM image=%lu heap_used=%lu heap_peak=%lu stack_peak=%u "
+         "ram_free=%lu "
          "vram_free=%lu\n",
-         image, heap, stack_used(),
+         image, (unsigned long)mallinfo().uordblks, heap, stack_used(),
          (unsigned long)(_arch_mem_top - THD_KERNEL_STACK_SIZE) -
              (unsigned long)&end - heap,
          (unsigned long)pvr_mem_available());
@@ -83,7 +84,7 @@ static int run(void) {
          g_dc.progressive_480p ? "480p" : "480i", (int)g_dc.audio_ready,
          (int)mpx_dreamcast_hal_open_video_decoder(&g_dc));
   log_memory();
-  mpx_console_log_init(&g_hal, &mpx_console_state, g_dc.media,
+  mpx_console_log_init(&g_hal, &mpx_console_state, g_dc.media, &g_dc.audio_ctx,
                        timer_us_gettime64);
 
   const MpxAppConfig cfg = {"dreamcast", "dreamcast-pvr2", MPX_TIER_4,
