@@ -89,6 +89,13 @@ public struct SyncplayOutcome: Sendable, Equatable {
     public let positionMs: UInt64
     public let playbackRate: Double
     public let action: SyncplayAction
+    /// When the room was at `positionMs`.
+    public let atMs: UInt64
+
+    /// Where the room is by `nowMs`, however long this has waited.
+    public func projectedPositionMs(at nowMs: UInt64) -> UInt64 {
+        paused ? positionMs : positionMs + (nowMs - min(nowMs, atMs))
+    }
 }
 
 /// Deterministic SyncPlay command arbiter and drift reconciler (conformance v2.1.0).
@@ -327,7 +334,13 @@ public struct SyncplayMachine: Sendable, Equatable {
             paused: paused,
             positionMs: positionMs,
             playbackRate: playbackRate,
-            action: action
+            action: action,
+            atMs: lastUpdateMs
         )
+    }
+
+    /// The state as it is, to be reached by `action`.
+    func told(_ action: SyncplayAction) -> SyncplayOutcome {
+        outcome(accepted: true, reject: nil, action: action)
     }
 }
