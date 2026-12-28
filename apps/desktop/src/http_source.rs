@@ -21,7 +21,7 @@ const SILENCE: Duration = Duration::from_secs(15);
 const RETRIES: u32 = 3;
 const BLOCK: usize = 64 * 1024;
 
-static AGENT: LazyLock<Agent> = LazyLock::new(|| {
+fn agent() -> Agent {
     Agent::config_builder()
         .http_status_as_error(false)
         // A compressed body would not match the byte range that was asked for.
@@ -31,7 +31,7 @@ static AGENT: LazyLock<Agent> = LazyLock::new(|| {
         .timeout_per_read(Some(SILENCE))
         .build()
         .into()
-});
+}
 
 /// Makes playbin, and the HLS demuxer inside it, read `http` and `https` through this source.
 pub(crate) fn register() -> Result<(), glib::BoolError> {
@@ -84,26 +84,57 @@ enum Message {
 }
 
 /// One request, read on its own thread so that a silent server never holds up a close or a seek.
-/// Dropping the receiver ends the thread, at the latest once `SILENCE` has passed.
-fn fetch(uri: String, start: u64, stop: Option<u64>) -> (SyncSender<Message>, Receiver<Message>) {
-    let (tx, rx) = mpsc::sync_channel(2);
-    let messages = tx.clone();
-    std::thread::spawn(move || {
-        if let Err(failure) = read(&uri, start, stop, &messages) {
-            // Nobody listens any more after a close or a seek.
-            let _ = messages.send(Message::Failed(failure));
+struct Fetch {
+    /// Makes no other request at the same time, so shutting it down ends only this one.
+    agent: Agent,
+    messages: Receiver<Message>,
+    over: bool,
+}
+
+impl Fetch {
+    fn start(
+        agent: Agent,
+        uri: String,
+        start: u64,
+        stop: Option<u64>,
+    ) -> (SyncSender<Message>, Self) {
+        let (tx, messages) = mpsc::sync_channel(2);
+        let (wake, reader) = (tx.clone(), agent.clone());
+        std::thread::spawn(move || {
+            if let Err(failure) = read(&reader, &uri, start, stop, &tx) {
+                // Nobody listens any more after a close or a seek.
+                let _ = tx.send(Message::Failed(failure));
+            }
+        });
+        let over = false;
+        (
+            wake,
+            Self {
+                agent,
+                messages,
+                over,
+            },
+        )
+    }
+}
+
+impl Drop for Fetch {
+    /// Hangs up, so that a server still working on an answer nobody wants can stop.
+    fn drop(&mut self) {
+        if !self.over {
+            self.agent.clone().shutdown();
         }
-    });
-    (tx, rx)
+    }
 }
 
 fn read(
+    agent: &Agent,
     uri: &str,
     start: u64,
     stop: Option<u64>,
     messages: &SyncSender<Message>,
 ) -> Result<(), Failure> {
-    let mut request = AGENT.get(uri);
+    let mut request = agent.get(uri);
     if start > 0 || stop.is_some() {
         // `stop` is the first byte not wanted. A range names the last one that is.
         let last = stop.map(|stop| stop.saturating_sub(1).to_string());
@@ -159,7 +190,7 @@ mod imp {
     struct Reading {
         position: u64,
         stop: Option<u64>,
-        messages: Option<Receiver<Message>>,
+        fetch: Option<Fetch>,
         failures: u32,
     }
 
@@ -177,6 +208,8 @@ mod imp {
         head: Mutex<Option<Head>>,
         reading: Mutex<Reading>,
         cancel: Mutex<Cancel>,
+        /// Holds the connection of a request that is over, for the next segment of a stream.
+        idle: Mutex<Option<Agent>>,
     }
 
     #[glib::object_subclass]
@@ -334,19 +367,20 @@ mod imp {
             let mut reading = lock(&self.reading);
             loop {
                 if reading.stop.is_some_and(|stop| reading.position >= stop) {
-                    reading.messages = None;
+                    self.finish(&mut reading);
                     return Err(gst::FlowError::Eos);
                 }
-                if reading.messages.is_none() {
+                if reading.fetch.is_none() {
                     let uri = lock(&self.uri).clone().ok_or(gst::FlowError::Error)?;
-                    let (wake, messages) = fetch(uri, reading.position, reading.stop);
+                    let agent = lock(&self.idle).take().unwrap_or_else(agent);
+                    let (wake, fetch) = Fetch::start(agent, uri, reading.position, reading.stop);
                     lock(&self.cancel).wake = Some(wake);
-                    reading.messages = Some(messages);
+                    reading.fetch = Some(fetch);
                 }
                 if lock(&self.cancel).flushing {
                     return Err(gst::FlowError::Flushing);
                 }
-                let message = reading.messages.as_ref().and_then(|m| m.recv().ok());
+                let message = reading.fetch.as_ref().and_then(|f| f.messages.recv().ok());
                 let failure = match message {
                     Some(Message::Wake) => continue,
                     Some(Message::Head(head)) => {
@@ -370,14 +404,14 @@ mod imp {
                         ));
                     }
                     Some(Message::End) if self.size().is_none_or(|s| reading.position >= s) => {
-                        reading.messages = None;
+                        self.finish(&mut reading);
                         return Err(gst::FlowError::Eos);
                     }
                     Some(Message::Failed(failure)) => failure,
                     // The server hung up early.
                     Some(Message::End) | None => Failure::Connection,
                 };
-                reading.messages = None;
+                self.finish(&mut reading);
                 match failure {
                     Failure::PastEnd => return Err(gst::FlowError::Eos),
                     Failure::Connection if reading.failures < RETRIES => reading.failures += 1,
@@ -391,6 +425,14 @@ mod imp {
     }
 
     impl HttpSource {
+        /// Lets go of a request that has nothing more to send, and keeps its connection.
+        fn finish(&self, reading: &mut Reading) {
+            if let Some(mut fetch) = reading.fetch.take() {
+                fetch.over = true;
+                *lock(&self.idle) = Some(fetch.agent.clone());
+            }
+        }
+
         /// Demuxers and parsers ask once, on the first bytes, how long the file is and whether it
         /// can seek. `BaseSrc` answers from its segment, and has looked at `size` for the last time
         /// before the request was made, so the segment has to learn the length before any byte.
@@ -645,7 +687,7 @@ mod tests {
         assert!(playbin.query(&mut query), "{name}");
         let (seekable, _, _) = query.result();
         assert!(seekable, "{name}");
-        // GStreamer's TS demuxer loses its place on some later seeks, whatever source it reads.
+        // GStreamer's TS demuxer loses its place on many seeks over HTTP, whatever the source.
         let once = if name.ends_with(".ts") { 1 } else { usize::MAX };
         for target in [3000, 15_000, 500, 18_000, 9000].into_iter().take(once) {
             player
@@ -682,21 +724,26 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_server_never_holds_up_closing() -> TestResult {
+    fn closing_never_waits_for_a_silent_server_and_hangs_up_on_it() -> TestResult {
         for headers in [
             "",
             "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: 9\r\n\r\n",
         ] {
+            let (tx, hung_up) = mpsc::channel();
             let reader = Reader::open(&serve(move |socket, _| {
                 socket.write_all(headers.as_bytes())?;
-                std::thread::sleep(Duration::from_secs(5));
+                // Returns once the other side closes the connection.
+                let _ = socket.read(&mut [0]);
+                let _ = tx.send(());
                 Ok(())
             })?)?;
             reader.pipeline.set_state(gst::State::Playing)?;
             std::thread::sleep(Duration::from_millis(200));
+            assert!(hung_up.try_recv().is_err());
             let start = Instant::now();
             reader.pipeline.set_state(gst::State::Null)?;
             assert!(start.elapsed() < Duration::from_secs(1));
+            hung_up.recv_timeout(Duration::from_secs(1))?;
         }
         Ok(())
     }
