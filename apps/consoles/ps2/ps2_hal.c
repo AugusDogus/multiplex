@@ -413,18 +413,22 @@ static bool ps2_audio_start(MpxPs2Context *ctx, MpxAudioHal *hal) {
   return true;
 }
 
-/* BT.601 to the GS's 32-bit format, at the picture's own size. */
+/* To the GS's 32-bit format, at the picture's own size. */
 static void ps2_convert_video(const MpxFbVideoFrame *f) {
   static int32_t luma[256];
-  static uint8_t clamped[1024]; /* clamped[256 + v] for v in -256..767 */
-  if (clamped[1023] == 0u) {
+  /* The strongest blue reaches 19 + 271 below 0. */
+  enum { BELOW = 320 };
+  static uint8_t clamped[BELOW + 768]; /* clamped[BELOW + v] */
+  if (clamped[BELOW + 767] == 0u) {
     for (int i = 0; i < 256; ++i) {
       luma[i] = ((i - 16) * 298 + 128) >> 8;
     }
-    for (int i = 0; i < 1024; ++i) {
-      clamped[i] = (uint8_t)(i < 256 ? 0 : i > 511 ? 255 : i - 256);
+    for (int i = 0; i < BELOW + 768; ++i) {
+      const int v = i - BELOW;
+      clamped[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
     }
   }
+  const MpxYuvGains k = mpx_yuv_gains(f->bt709, false);
   for (uint32_t y = 0u; y < f->height; ++y) {
     const uint8_t *row = f->y_or_rgba + (size_t)y * f->y_stride;
     const uint8_t *u = f->u_plane + (size_t)(y >> 1) * f->uv_stride;
@@ -432,9 +436,9 @@ static void ps2_convert_video(const MpxFbVideoFrame *f) {
     uint32_t *out = g_ps2_video_pixels + (size_t)y * MPX_PS2_VIDEO_W;
     for (uint32_t x = 0u; x < f->width; x += 2u) {
       const int32_t d = u[x >> 1] - 128, e = v[x >> 1] - 128;
-      const uint8_t *r = clamped + 256 + ((409 * e) >> 8);
-      const uint8_t *g = clamped + 256 - ((100 * d + 208 * e) >> 8);
-      const uint8_t *b = clamped + 256 + ((516 * d) >> 8);
+      const uint8_t *r = clamped + BELOW + ((k.rv * e) >> 8);
+      const uint8_t *g = clamped + BELOW - ((k.gu * d + k.gv * e) >> 8);
+      const uint8_t *b = clamped + BELOW + ((k.bu * d) >> 8);
       for (uint32_t i = x; i < x + 2u && i < f->width; ++i) {
         const int32_t c = luma[row[i]];
         out[i] = UINT32_C(0x80000000) | (uint32_t)b[c] << 16 |

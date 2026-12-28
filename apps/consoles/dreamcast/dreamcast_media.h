@@ -76,6 +76,7 @@ typedef struct MpxDcVideoFrame {
   uint16_t width, height;
   uint16_t aspect_w, aspect_h; /* display aspect, including sample aspect */
   bool full_range;
+  bool bt709; /* else BT.601, by what the stream says or else its height */
   int64_t time_ms;
   uint32_t serial; /* changes with every new picture */
 } MpxDcVideoFrame;

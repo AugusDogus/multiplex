@@ -102,7 +102,8 @@ static inline MpxBandHash mpx_band_hash_command(const MpxBands *bands,
     const MpxFbVideoFrame *v = &bands->video;
     const uint32_t shape[] = {(uint32_t)v->width << 16 | v->height,
                               (uint32_t)v->aspect_w << 16 | v->aspect_h,
-                              (uint32_t)v->format << 1 | v->full_range};
+                              (uint32_t)v->format << 2 |
+                                  (uint32_t)v->bt709 << 1 | v->full_range};
     mpx_band_mix(&h, shape, sizeof(shape));
   }
   mpx_band_mix(&h, &copy, sizeof(copy));

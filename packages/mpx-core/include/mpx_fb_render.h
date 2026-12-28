@@ -5,7 +5,7 @@
  * Multiplex Zero-Malloc Pure-C11 Software Framebuffer DrawList Renderer
  *
  * Renders every MpxDrawCmdType (FILL_RECT, ROUND_RECT_9SLICE, TEXTURE_QUAD,
- * GLYPH_RUN via Inter mpx_font_atlas.h, VIDEO_PLANE via BT.601 YUV420p/RGBA8,
+ * GLYPH_RUN via Inter mpx_font_atlas.h, VIDEO_PLANE via YUV420p/RGBA8,
  * CLIP_PUSH/POP, GRADIENT_QUAD with 4x4 Bayer dithering, SHADOW_RECT) directly
  * into any console's linear framebuffer (GS CT32, NV2A XVideo, RSX XRGB8,
  * Xenos, Switch NWindow RGBA8, PS4/PS5 VideoOut BGRA8, Win32/GDK DIB).
@@ -57,8 +57,25 @@ typedef struct MpxFbVideoFrame {
   uint16_t aspect_w; /* Display shape. 0 means square pixels. */
   uint16_t aspect_h;
   bool full_range;
+  bool bt709; /* HD colors, else BT.601 */
   uint64_t pts_ms;
 } MpxFbVideoFrame;
+
+/* What to multiply by, in 1/256:
+ *   R = y * (Y - 16) + rv * (V - 128)
+ *   G = y * (Y - 16) - gu * (U - 128) - gv * (V - 128)
+ *   B = y * (Y - 16) + bu * (U - 128)
+ * Full range has 0 instead of 16. */
+typedef struct MpxYuvGains {
+  int16_t y, rv, gu, gv, bu;
+} MpxYuvGains;
+
+static inline MpxYuvGains mpx_yuv_gains(bool bt709, bool full_range) {
+  static const MpxYuvGains gains[2][2] = {
+      {{298, 409, 100, 208, 516}, {256, 359, 88, 183, 454}},
+      {{298, 459, 55, 136, 541}, {256, 403, 48, 120, 475}}};
+  return gains[bt709][full_range];
+}
 
 typedef struct MpxFbVideoHook {
   void *ctx;

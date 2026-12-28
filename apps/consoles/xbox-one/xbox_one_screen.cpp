@@ -38,7 +38,7 @@ struct Screen {
   /* What planes holds. */
   const uint8_t *shown_pixels = nullptr;
   uint64_t shown_pts = 0;
-  bool shown_full_range = false;
+  bool shown_full_range = false, shown_bt709 = false;
 };
 
 Screen g_screen;
@@ -158,9 +158,8 @@ HRESULT open_pipeline() {
                        : hr;
 }
 
-/* HD video has BT.709 colors, and smaller video BT.601. */
-void set_colors(bool hd, bool full_range) {
-  const float kr = hd ? 0.2126f : 0.299f, kb = hd ? 0.0722f : 0.114f;
+void set_colors(bool bt709, bool full_range) {
+  const float kr = bt709 ? 0.2126f : 0.299f, kb = bt709 ? 0.0722f : 0.114f;
   const float kg = 1.0f - kr - kb;
   const float y = full_range ? 1.0f : 255.0f / 219.0f;
   const float c = full_range ? 1.0f : 255.0f / 224.0f;
@@ -186,7 +185,7 @@ bool take_picture(const MpxFbVideoFrame &v) {
   }
   const uint8_t *from[3] = {v.y_or_rgba, v.u_plane, v.v_plane};
   bool same = s.shown_pixels == v.y_or_rgba && s.shown_pts == v.pts_ms &&
-              s.shown_full_range == v.full_range;
+              s.shown_full_range == v.full_range && s.shown_bt709 == v.bt709;
   for (int i = 0; i < 3; ++i) {
     const UINT w = i == 0 ? v.width : (v.width + 1u) / 2u;
     const UINT h = i == 0 ? v.height : (v.height + 1u) / 2u;
@@ -205,10 +204,11 @@ bool take_picture(const MpxFbVideoFrame &v) {
     s.context->UpdateSubresource(s.planes[i].pixels.Get(), 0, nullptr, from[i],
                                  i == 0 ? v.y_stride : v.uv_stride, 0);
   }
-  set_colors(v.height > 576u, v.full_range);
+  set_colors(v.bt709, v.full_range);
   s.shown_pixels = v.y_or_rgba;
   s.shown_pts = v.pts_ms;
   s.shown_full_range = v.full_range;
+  s.shown_bt709 = v.bt709;
   return true;
 }
 

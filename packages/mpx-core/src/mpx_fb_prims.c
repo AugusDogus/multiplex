@@ -1025,19 +1025,21 @@ FbRectI32 mpx_fb_fit_video(FbRectI32 rc, const MpxFbVideoFrame *frame) {
   return (FbRectI32){x0, y0, x0 + fit_w, y0 + fit_h};
 }
 
-/* BT.601. The luma gain is 1 + 42/256 for limited range; each chroma gain is
- * split into a whole part and one that keeps its products within 16 bits. */
+/* Each gain is split into a whole part and one that keeps its products, and the
+ * sums of them, within 16 bits. */
 static void yuv_words(uint32_t *out, int32_t n, const uint8_t *luma,
                       const uint8_t *cb, const uint8_t *cr, bool full,
-                      FbWords f) {
+                      bool bt709, FbWords f) {
   int32_t i = 0;
   const int32_t black = full ? 0 : 16;
+  const MpxYuvGains k = mpx_yuv_gains(bt709, full);
 #ifdef MPX_FB_SIMD
   const Fb16 k128 = fb16_set(128u), kblack = fb16_set((uint16_t)black);
-  const Fb16 ky = fb16_set(full ? 0u : 42u), krv = fb16_set(full ? 103u : 153u);
-  const Fb16 kgu = fb16_set((uint16_t)(full ? -88 : -100));
-  const Fb16 kgv = fb16_set(full ? 73u : 48u);
-  const Fb16 kbu = fb16_set((uint16_t)(full ? -58 : 4));
+  const Fb16 ky = fb16_set((uint16_t)(k.y - 256));
+  const Fb16 krv = fb16_set((uint16_t)(k.rv - 512));
+  const Fb16 kgu = fb16_set((uint16_t)-k.gu);
+  const Fb16 kgv = fb16_set((uint16_t)(256 - k.gv));
+  const Fb16 kbu = fb16_set((uint16_t)(k.bu - 512));
   Fb8 mem[4];
   mem[BIG_ENDIAN_CPU ? 3 - f.a / 8 : f.a / 8] =
       fb8_words((f.opaque >> f.a) * UINT32_C(0x01010101));
@@ -1045,17 +1047,17 @@ static void yuv_words(uint32_t *out, int32_t n, const uint8_t *luma,
     const Fb8 y8 = fb8_load(luma + i), u8 = fb8_load(cb + i);
     const Fb8 v8 = fb8_load(cr + i);
     Fb16 r[2], g[2], b[2];
-    for (int k = 0; k < 2; ++k) {
-      const Fb16 y = fb16_sub(k == 0 ? fb16_lo(y8) : fb16_hi(y8), kblack);
-      const Fb16 u = fb16_sub(k == 0 ? fb16_lo(u8) : fb16_hi(u8), k128);
-      const Fb16 v = fb16_sub(k == 0 ? fb16_lo(v8) : fb16_hi(v8), k128);
+    for (int h = 0; h < 2; ++h) {
+      const Fb16 y = fb16_sub(h == 0 ? fb16_lo(y8) : fb16_hi(y8), kblack);
+      const Fb16 u = fb16_sub(h == 0 ? fb16_lo(u8) : fb16_hi(u8), k128);
+      const Fb16 v = fb16_sub(h == 0 ? fb16_lo(v8) : fb16_hi(v8), k128);
       const Fb16 rounded = fb16_add(fb16_mul(y, ky), k128);
-      r[k] = fb16_add(fb16_add(y, v),
+      r[h] = fb16_add(fb16_add(y, fb16_add(v, v)),
                       fb16_sar8(fb16_add(rounded, fb16_mul(v, krv))));
-      g[k] = fb16_add(fb16_sub(y, v),
+      g[h] = fb16_add(fb16_sub(y, v),
                       fb16_sar8(fb16_add(rounded, fb16_add(fb16_mul(u, kgu),
                                                            fb16_mul(v, kgv)))));
-      b[k] = fb16_add(fb16_add(y, fb16_add(u, u)),
+      b[h] = fb16_add(fb16_add(y, fb16_add(u, u)),
                       fb16_sar8(fb16_add(rounded, fb16_mul(u, kbu))));
     }
     mem[BIG_ENDIAN_CPU ? 3 - f.r / 8 : f.r / 8] = fb8_pack(r[0], r[1]);
@@ -1071,9 +1073,6 @@ static void yuv_words(uint32_t *out, int32_t n, const uint8_t *luma,
     fb8_store(out + i + 12, fb8_of(fb16_zip_hi(hi01, hi23)));
   }
 #endif
-  const int32_t gain = full ? 256 : 298, rv = full ? 359 : 409;
-  const int32_t gu = full ? 88 : 100, gv = full ? 183 : 208;
-  const int32_t bu = full ? 454 : 516;
   int32_t was_u = -1, was_v = -1, red = 0, green = 0, blue = 0;
   for (; i < n; ++i) {
     if (cb[i] != was_u || cr[i] != was_v) {
@@ -1081,11 +1080,11 @@ static void yuv_words(uint32_t *out, int32_t n, const uint8_t *luma,
       was_u = cb[i];
       was_v = cr[i];
       const int32_t u = was_u - 128, v = was_v - 128;
-      red = rv * v + 128;
-      green = 128 - gu * u - gv * v;
-      blue = bu * u + 128;
+      red = k.rv * v + 128;
+      green = 128 - k.gu * u - k.gv * v;
+      blue = k.bu * u + 128;
     }
-    const int32_t y = ((int32_t)luma[i] - black) * gain;
+    const int32_t y = ((int32_t)luma[i] - black) * k.y;
     out[i] = word(f, clamp_u8((y + red) >> 8), clamp_u8((y + green) >> 8),
                   clamp_u8((y + blue) >> 8), 0u) |
              f.opaque;
@@ -1132,7 +1131,8 @@ static void video_words(uint32_t *out, int32_t n, const MpxFbVideoFrame *v,
       luma[i] = row[sx[i]];
     }
   }
-  yuv_words(out, n, same_size ? row + sx[0] : luma, cb, cr, v->full_range, f);
+  yuv_words(out, n, same_size ? row + sx[0] : luma, cb, cr, v->full_range,
+            v->bt709, f);
 }
 
 /* Takes away what is there, for the video under the picture to show. */

@@ -2,6 +2,7 @@
  * NV2A quad renderer for the original Xbox. Clean-room MIT C11 implementation.
  */
 #include "xbox_gpu.h"
+#include "../shared/mpx_video_bt601.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <pbkit/pbkit.h>
@@ -284,6 +285,10 @@ void mpx_xbox_gpu_store_cell(void *ctx, uint32_t cell, const uint8_t *texels) {
   }
 }
 
+static inline uint32_t gpu_yuy2(uint8_t y0, uint8_t u, uint8_t y1, uint8_t v) {
+  return y0 | (uint32_t)u << 8 | (uint32_t)y1 << 16 | (uint32_t)v << 24;
+}
+
 /* Interleaves 4:2:0 planes as Y0 U Y1 V, which the NV2A samples itself. */
 static void gpu_copy_video(const MpxDcVideoFrame *f) {
   GpuTexture *t = &g_gpu.textures[MPX_DC_TEX_VIDEO];
@@ -293,9 +298,16 @@ static void gpu_copy_video(const MpxDcVideoFrame *f) {
     const uint8_t *u = f->planes[1] + (ptrdiff_t)(line / 2u) * f->strides[1];
     const uint8_t *v = f->planes[2] + (ptrdiff_t)(line / 2u) * f->strides[2];
     uint32_t *out = (uint32_t *)(void *)(t->pixels + line * t->pitch);
+    if (!f->bt709) {
+      for (uint32_t i = 0u; i < pairs; ++i) {
+        out[i] = gpu_yuy2(y[i * 2u], u[i], y[i * 2u + 1u], v[i]);
+      }
+      continue;
+    }
     for (uint32_t i = 0u; i < pairs; ++i) {
-      out[i] = y[i * 2u] | (uint32_t)u[i] << 8 | (uint32_t)y[i * 2u + 1u] << 16 |
-               (uint32_t)v[i] << 24;
+      const MpxBt601Block b = mpx_bt601_from_bt709(u[i], v[i]);
+      out[i] = gpu_yuy2(mpx_bt601_clamp(y[i * 2u] + b.y_add), b.u,
+                        mpx_bt601_clamp(y[i * 2u + 1u] + b.y_add), b.v);
     }
   }
   t->width = (uint16_t)(pairs * 2u);

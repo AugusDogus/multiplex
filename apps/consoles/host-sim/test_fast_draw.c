@@ -4,6 +4,7 @@
  * pixel format, and then frames drawn over the last one while buttons are
  * pressed at random. A stale rectangle is worse than a slow frame.
  */
+#include "../../../packages/mpx-core/src/mpx_fb_prims.h"
 #include "../shared/mpx_console_bands.h"
 #include "fake_art.h"
 #include "scenes.h"
@@ -49,7 +50,9 @@ static MpxStatus pull(void *ctx, uint64_t position_ms, MpxFbVideoFrame *out) {
                            .y_stride = VIDEO_W, .uv_stride = VIDEO_W / 2,
                            .aspect_w = video_kind == 3 ? 4u : 0u,
                            .aspect_h = video_kind == 3 ? 3u : 0u,
-                           .full_range = video_kind == 2, .pts_ms = video_ms};
+                           .full_range = video_kind == 2,
+                           .bt709 = video_ms / 40u % 2u != 0u,
+                           .pts_ms = video_ms};
   if (video_kind == 1)
     out->width = w;
   return MPX_OK;
@@ -114,6 +117,45 @@ static void open_scene(MpxTier tier, const Scene *scene, bool artwork) {
     render(0u, 0u, 16u);
 }
 
+/* Every brightness with the strongest colors, in both kinds and ranges. */
+static void every_color(void) {
+  static uint8_t y[512 * 2], u[2][256], v[2][256];
+  static const uint8_t strong[] = {0u, 1u, 16u, 127u, 128u, 240u, 254u, 255u};
+  const MpxRect vp = {0, 0, 512, 2};
+  (void)mpx_drawlist_reset(&list, MPX_TIER_2);
+  list.layout.viewport = vp;
+  for (int i = 0; i < 1024; ++i)
+    y[i] = (uint8_t)i;
+  const FbRectI32 all = {0, 0, 512, 2};
+  const MpxDrawCmd cmd = {.type = MPX_DRAW_VIDEO_PLANE, .rect = vp};
+  for (int kind = 0; kind < 4; ++kind)
+    for (size_t c = 0u; c < 64u; ++c) {
+      memset(u, strong[c % 8u], sizeof(u));
+      memset(v, strong[c / 8u], sizeof(v));
+      const MpxFbVideoFrame frame = {
+          .y_or_rgba = y, .u_plane = u[0], .v_plane = v[0], .width = 512u,
+          .height = 2u, .y_stride = 512u, .uv_stride = 256u,
+          .full_range = kind % 2 != 0, .bt709 = kind / 2 != 0};
+      const MpxFbTarget target = {got, 512u, 2u, 512u, MPX_FB_PIX_ARGB8888,
+                                  false};
+      mpx_fb_video(&target, all, all, &cmd, &frame, 0);
+      const MpxYuvGains k = mpx_yuv_gains(frame.bt709, frame.full_range);
+      for (int i = 0; i < 1024; ++i) {
+        const int32_t l = (y[i] - (frame.full_range ? 0 : 16)) * k.y + 128;
+        const int32_t cb = u[0][0] - 128, cr = v[0][0] - 128;
+        const int32_t rgb[3] = {(l + k.rv * cr) >> 8,
+                                (l - k.gu * cb - k.gv * cr) >> 8,
+                                (l + k.bu * cb) >> 8};
+        uint32_t word = 0xFFu;
+        for (int j = 0; j < 3; ++j)
+          word = word << 8 |
+                 (uint32_t)(rgb[j] < 0 ? 0 : rgb[j] > 255 ? 255 : rgb[j]);
+        want[i] = word;
+      }
+      compare("a color", frame.bt709 ? "BT.709" : "BT.601");
+    }
+}
+
 static void every_scene(MpxTier tier) {
   static const MpxFbPixelFormat formats[] = {
       MPX_FB_PIX_ARGB8888, MPX_FB_PIX_ABGR8888, MPX_FB_PIX_PS2_ABGR8888,
@@ -169,6 +211,7 @@ int main(int argc, char **argv) {
     chroma[0][i] = (uint8_t)(i * 5u);
     chroma[1][i] = (uint8_t)(i * 11u + 40u);
   }
+  every_color();
   every_scene((MpxTier)tier);
   for (size_t i = 0u; i < scene_count; ++i)
     walk((MpxTier)tier, &scenes[i], frames);

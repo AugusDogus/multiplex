@@ -749,7 +749,17 @@ void mpx_fb_video(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
         int32_t u = (int32_t)pu[sx >> 1] - 128;
         int32_t v = (int32_t)pv[sx >> 1] - 128;
         int32_t ir, ig, ib;
-        if (vf.full_range) {
+        if (vf.bt709 && vf.full_range) {
+          int32_t c = (int32_t)py[sx] * 256;
+          ir = (c + 403 * v + 128) >> 8;
+          ig = (c - 48 * u - 120 * v + 128) >> 8;
+          ib = (c + 475 * u + 128) >> 8;
+        } else if (vf.bt709) {
+          int32_t c = ((int32_t)py[sx] - 16) * 298;
+          ir = (c + 459 * v + 128) >> 8;
+          ig = (c - 55 * u - 136 * v + 128) >> 8;
+          ib = (c + 541 * u + 128) >> 8;
+        } else if (vf.full_range) {
           int32_t c = (int32_t)py[sx] * 256;
           ir = (c + 359 * v + 128) >> 8;
           ig = (c - 88 * u - 183 * v + 128) >> 8;

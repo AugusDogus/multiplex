@@ -2,10 +2,13 @@
  * framebuffer, as a console does. Run test-console-codec.sh. */
 #include "mpx_console_audio.h"
 #include "mpx_console_codec.h"
+#include "mpx_video_bt601.h"
 
 #include <assert.h>
+#include <libavcodec/avcodec.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { FB_W = 320, FB_H = 240 };
@@ -110,7 +113,32 @@ static void test_late_pictures(void) {
   assert(ring.frames_dropped == 0u);
 }
 
+static int to_rgb(MpxYuvGains k, int y, int u, int v, int c) {
+  const int add = c == 0   ? k.rv * (v - 128)
+                  : c == 1 ? -k.gu * (u - 128) - k.gv * (v - 128)
+                           : k.bu * (u - 128);
+  return ((y - 16) * k.y + add + 128) >> 8;
+}
+
+/* A chip that only knows BT.601 shows a restated BT.709 picture as it is. */
+static void test_restated_colors(void) {
+  const MpxYuvGains sd = mpx_yuv_gains(false, false);
+  const MpxYuvGains hd = mpx_yuv_gains(true, false);
+  for (int u = 16; u <= 240; ++u)
+    for (int v = 16; v <= 240; ++v) {
+      const MpxBt601Block b = mpx_bt601_from_bt709((uint8_t)u, (uint8_t)v);
+      for (int y = 16; y <= 235; y += 3)
+        for (int c = 0; c < 3; ++c) {
+          const int want = to_rgb(hd, y, u, v, c);
+          const int got = to_rgb(sd, y + b.y_add, b.u, b.v, c);
+          /* What the screen cannot show does not matter. */
+          assert(want < 0 || want > 255 || abs(want - got) <= 4);
+        }
+    }
+}
+
 int main(void) {
+  test_restated_colors();
   test_late_pictures();
   MpxNetHal net = {.http_request = fetch};
   MpxAudioHal audio = {.open_pcm = pcm_open,
@@ -138,8 +166,22 @@ int main(void) {
   assert(audible > 5900u * 48u);
   assert(mpx_console_codec_status(&codec) == MPX_OK);
 
-  /* A new title starts from its own first picture. */
+  /* A small picture that says it has HD colors gets them. The clips say
+   * nothing, so this one says it for them. */
+  MpxFbVideoFrame frame;
+  assert(renderer.video_hook.pull_frame(renderer.video_hook.ctx,
+                                        player.position_ms, &frame) == MPX_OK);
+  assert(!frame.bt709);
   assert(media.close(&player) == MPX_OK);
+  open_title();
+  assert(draw() != 0u);
+  codec.media.frames[0]->colorspace = AVCOL_SPC_BT709;
+  assert(renderer.video_hook.pull_frame(renderer.video_hook.ctx,
+                                        player.position_ms, &frame) == MPX_OK);
+  assert(frame.height < 576u && frame.bt709);
+  assert(media.close(&player) == MPX_OK);
+
+  /* A new title starts from its own first picture. */
   open_title();
   (void)draw();
   assert(codec.media.stats.video_shown == 1u);
