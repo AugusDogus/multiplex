@@ -54,7 +54,9 @@ endif
 ENABLE_CODECS ?= 1
 ifeq ($(ENABLE_CODECS),1)
 SWITCH_LIBS ?= /opt/switch-libs
-CFLAGS += -DMPX_ENABLE_CODECS -isystem $(SWITCH_LIBS)/include
+CFLAGS += -DMPX_ENABLE_CODECS -DMPX_CODEC_THREADS=3 -isystem $(SWITCH_LIBS)/include
+# FFmpeg's threads all start on the main thread's core. switch_hal.c moves them.
+LDFLAGS += -Wl,--wrap=threadCreate
 SRCS += $(CURDIR)/../shared/mpx_console_codec.c
 LIBS += -L$(SWITCH_LIBS)/lib -lavcodec -lavutil
 endif

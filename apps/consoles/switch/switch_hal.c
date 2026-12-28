@@ -196,6 +196,36 @@ static void sw_draw_main(void *arg) {
   }
 }
 
+#ifdef MPX_ENABLE_CODECS
+/* A thread that names no core comes from FFmpeg, through pthread_create(). They
+ * get a core each, and the priority that yields to everything else, so a slow
+ * picture delays neither the interface nor its drawing. */
+Result __real_threadCreate(Thread *thread, ThreadFunc entry, void *arg,
+                           void *stack, size_t stack_size, int priority,
+                           int core);
+Result __wrap_threadCreate(Thread *thread, ThreadFunc entry, void *arg,
+                           void *stack, size_t stack_size, int priority,
+                           int core);
+Result __wrap_threadCreate(Thread *thread, ThreadFunc entry, void *arg,
+                           void *stack, size_t stack_size, int priority,
+                           int core) {
+  enum { ANY_CORE = -2, CORES = 3, LAST_PRIORITY = 0x3B };
+  static MpxAtomicUInt next;
+  if (core == ANY_CORE) {
+    /* From core 1 on: the main thread is on 0. */
+    const int own = (int)((atomic_fetch_add(&next, 1u) + 1u) % CORES);
+    const Result made = __real_threadCreate(thread, entry, arg, stack,
+                                            stack_size, LAST_PRIORITY, own);
+    if (R_SUCCEEDED(made)) {
+      return made;
+    }
+    /* The album applet, where the Homebrew Menu may run, can have fewer. */
+  }
+  return __real_threadCreate(thread, entry, arg, stack, stack_size, priority,
+                             core);
+}
+#endif
+
 /* With no helpers the main thread draws every band itself. */
 static void sw_draw_start(void) {
   semaphoreInit(&g_draw_go, 0u);
