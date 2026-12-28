@@ -206,6 +206,9 @@ private struct ReachLabel: View {
         }
         #if os(iOS)
         .frame(maxWidth: .infinity)
+        #else
+        // Focus makes the words bolder, and so wider than the button was measured for.
+        .fixedSize()
         #endif
     }
 }
