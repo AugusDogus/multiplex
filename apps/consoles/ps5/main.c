@@ -42,6 +42,7 @@ int main(void) {
                         .decoder_status = mpx_console_codec_status,
                         .reset_decoder = mpx_console_codec_reset};
 #endif
+  mpx_console_state.hooks.system_dims = true;
   int rc =
       mpx_console_app_run(&g_hal, &g_ps5.media_ctx, &g_ps5.net_ctx, &cfg, NULL);
   (void)mpx_ps5_hal_shutdown(&g_ps5);

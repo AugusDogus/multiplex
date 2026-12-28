@@ -264,6 +264,15 @@ bool mpx_music_has_button(const MpxApp *app);
 /* Whether the page has the bar, which is drawn at the end of the hint line. */
 bool mpx_music_barred(const MpxApp *app);
 void mpx_ui_song(MpxUi *ui);
+void mpx_ui_cover(MpxUi *ui, MpxRect r, const char *path);
+/* "The Oscillators · Signals" */
+void mpx_ui_song_by(const MpxCatalogItem *song, char *out, size_t cap);
+
+/* Notices when nobody uses the app, and takes away the press that wakes it. */
+void mpx_idle_input(MpxApp *app, MpxInputState *input);
+/* Whether only the song that plays is drawn, and no page. */
+bool mpx_idle_replaces(const MpxApp *app);
+void mpx_ui_idle(MpxUi *ui);
 
 /* ---- Pages -------------------------------------------------------------- */
 

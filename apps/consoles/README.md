@@ -36,6 +36,7 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 | `mpx_touch.c`                                                                                      | Taps, holds and swipes on a touch screen, turned into focus and buttons |
 | `mpx_draw_ui.c`, `mpx_ui.h`                                                                        | Frame, tiles, shelves, ambient artwork, button hints                    |
 | `mpx_page_*.c`                                                                                     | One file per page                                                       |
+| `mpx_page_idle.c`                                                                                  | Dims what is left alone, unless `MpxConsoleHooks.system_dims`           |
 | `mpx_hangul.c`                                                                                     | Puts Korean letters together as they are typed                          |
 | `mpx_cjk.c`                                                                                        | Letters of other scripts, line breaking                                 |
 | `mpx_loader.c`                                                                                     | Fills the state from Plex                                               |

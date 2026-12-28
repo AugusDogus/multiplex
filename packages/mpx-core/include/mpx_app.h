@@ -551,6 +551,11 @@ typedef struct MpxApp {
   char platform_name[MPX_PLATFORM_NAME_MAX];
   MpxTier tier;
   MpxPad pad;
+  bool system_dims; /* The console does it for pages that stand still. */
+  /* When the viewer last did anything, or a film last played. */
+  uint64_t used_ms;
+  bool waking;            /* The press that woke the page has not ended. */
+  int16_t idle_x, idle_y; /* Where the remote pointed then. */
   MpxScreen screen, prev_screen;
   uint64_t now_ms;
   /* Unix time at now_ms == 0, from the server's Date header; 0 is unknown. */

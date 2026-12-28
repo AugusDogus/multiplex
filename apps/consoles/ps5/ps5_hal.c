@@ -151,6 +151,7 @@ int32_t sceKernelWaitSema(void *sema, int32_t count, uint32_t *timeout);
 
 /* libSceSystemService */
 int32_t sceSystemServiceHideSplashScreen(void);
+int32_t sceSystemServicePowerTick(void);
 
 /* libSceVideoOut */
 int32_t sceVideoOutOpen(int32_t user_id, int32_t bus_type, int32_t index,
@@ -680,6 +681,11 @@ static MpxStatus ps5_end_frame(void *vctx) {
     return MPX_ERR_INVALID_ARG;
   }
 #if defined(MPX_PS5_TARGET)
+  if (ctx->flip_arg % 64 == 0 && mpx_player_shows_film(&ctx->media_ctx)) {
+    /* As a press would, once a second. The system darkens the picture without
+     * one. */
+    (void)sceSystemServicePowerTick();
+  }
   if (ctx->video_handle >= 0 && ctx->buffers_registered) {
     if (g_ps5_copies_due > 0) {
       mpx_ps5_tile_picture(ctx->video_buffers[ctx->active_fb], g_ps5_pixels,

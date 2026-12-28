@@ -8,4 +8,4 @@ MPX_APP_SRCS := $(addprefix $(CORE_DIR)/src/, \
 	mpx_touch.c mpx_png.c \
 	mpx_page_browse.c mpx_page_item.c mpx_page_search.c mpx_hangul.c mpx_page_guide.c \
 	mpx_page_room.c mpx_page_player.c mpx_page_pin.c mpx_page_reach.c \
-	mpx_page_music.c)
+	mpx_page_music.c mpx_page_idle.c)

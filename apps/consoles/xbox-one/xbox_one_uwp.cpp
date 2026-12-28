@@ -15,6 +15,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.Display.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.ViewManagement.h>
@@ -259,6 +260,25 @@ void x1_uwp_audio_write(const int16_t *stereo, size_t frames) {
 void x1_uwp_close(void) {
   close_sound();
   x1_screen_close();
+}
+
+void x1_uwp_keep_bright(bool on) {
+  static bool is_on;
+  if (on == is_on) {
+    return;
+  }
+  is_on = on; /* Once is enough, whatever Windows answers. */
+  try {
+    static winrt::Windows::System::Display::DisplayRequest request;
+    if (on) {
+      request.RequestActive();
+    } else {
+      request.RequestRelease();
+    }
+    std::printf("MPX_X1 keeps_bright=%d\n", static_cast<int>(on));
+  } catch (const winrt::hresult_error &e) {
+    log_failure("keeps_bright", e);
+  }
 }
 
 bool x1_uwp_pump(void) {

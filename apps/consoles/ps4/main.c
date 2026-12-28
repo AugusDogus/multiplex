@@ -102,6 +102,7 @@ int main(void) {
   mpx_console_log_init(&g_hal, &mpx_console_state, &g_codec.media,
                        &g_ps4.audio_ctx, log_now_us);
 #endif
+  mpx_console_state.hooks.system_dims = true;
   int rc =
       mpx_console_app_run(&g_hal, &g_ps4.media_ctx, &g_ps4.net_ctx, &cfg, NULL);
   (void)mpx_ps4_hal_shutdown(&g_ps4);

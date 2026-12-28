@@ -26,6 +26,7 @@
 #include <orbis/AudioOut.h>
 #include <orbis/Net.h>
 #include <orbis/Pad.h>
+#include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/VideoOut.h>
 #include <orbis/libkernel.h>
@@ -539,6 +540,11 @@ static MpxStatus ps4_end_frame(void *vctx) {
     return MPX_ERR_INVALID_ARG;
   }
 #if defined(MPX_PS4_TARGET)
+  if (ctx->flip_arg % 64 == 0 && mpx_player_shows_film(&ctx->media_ctx)) {
+    /* As a press would, once a second. The system darkens the picture without
+     * one. */
+    sceSystemServicePowerTick();
+  }
   if (ctx->video_handle >= 0 && ctx->buffers_registered) {
     if (g_ps4_copies_due > 0) {
       memcpy(ctx->video_buffers[ctx->active_fb], g_ps4_pixels,

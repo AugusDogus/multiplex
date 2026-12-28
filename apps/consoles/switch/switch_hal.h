@@ -55,7 +55,7 @@ typedef struct MpxSwitchContext {
   bool audout_ready;
   uint64_t sound_sent;  /* frames handed to audout since it started */
   int32_t sound_lag_q4; /* sixteenths of a millisecond, smoothed */
-  bool keeps_awake;
+  bool keeps_bright, keeps_awake; /* what the system was told */
 #endif
   uint32_t submitted_quads;
   uint32_t submitted_nv12_planes;

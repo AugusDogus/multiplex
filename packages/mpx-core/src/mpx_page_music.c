@@ -183,7 +183,7 @@ void mpx_app_song_window(const MpxApp *app, uint32_t *from, uint32_t *count) {
 
 /* ---- Pieces --------------------------------------------------------------- */
 
-static void cover(MpxUi *ui, MpxRect r, const char *path) {
+void mpx_ui_cover(MpxUi *ui, MpxRect r, const char *path) {
   if (mpx_ui_picture(ui, r, path, ui->radius, r))
     return;
   mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xD0u),
@@ -192,7 +192,7 @@ static void cover(MpxUi *ui, MpxRect r, const char *path) {
 }
 
 /* "The Oscillators · Signals" */
-static void who(const MpxCatalogItem *song, char *out, size_t cap) {
+void mpx_ui_song_by(const MpxCatalogItem *song, char *out, size_t cap) {
   out[0] = '\0';
   mpx_join_text(out, cap, song->show_title);
   if (strcmp(song->subtitle, song->show_title) != 0)
@@ -295,7 +295,7 @@ void mpx_page_album_render(MpxUi *ui) {
   /* As large as the memory for one picture allows on SD. */
   const int16_t size = ui->sd ? 180 : mpx_ui_px(ui, 560);
   const MpxRect art = {(int16_t)(ui->x + ui->w - size), ui->top, size, size};
-  cover(ui, art, item->thumb);
+  mpx_ui_cover(ui, art, item->thumb);
   const int16_t w = (int16_t)(art.x - ui->x - (ui->sd ? 14 : mpx_ui_px(ui, 60)));
   if (ui->copy_w > w)
     ui->copy_w = w;
@@ -456,7 +456,7 @@ void mpx_page_music_render(MpxUi *ui) {
   const MpxRect art = {ui->x,
                        (int16_t)((ui->top + (ui->floor - ui->top - size) / 2) & ~1),
                        size, size};
-  cover(ui, art, song->thumb);
+  mpx_ui_cover(ui, art, song->thumb);
   const int16_t x = (int16_t)(art.x + size + (ui->sd ? 20 : mpx_ui_px(ui, 72)));
   const int16_t w = (int16_t)(ui->x + ui->w - x);
   const int16_t line = mpx_ui_line(ui->font.body), gap = ui->sd ? 14 : mpx_ui_px(ui, 40);
@@ -474,7 +474,7 @@ void mpx_page_music_render(MpxUi *ui) {
                                       MPX_COLOR_TEXT_PRIMARY_RGBA8, face, 2)) &
                 ~1);
   char by[2 * MPX_APP_SUBTITLE_MAX];
-  who(song, by, sizeof(by));
+  mpx_ui_song_by(song, by, sizeof(by));
   mpx_ui_text(ui, (MpxRect){x, y, w, line}, by, MPX_COLOR_TEXT_SECONDARY_RGBA8,
               ui->font.body, MPX_ALIGN_LEFT);
   y = (int16_t)((y + line + gap) & ~1);
