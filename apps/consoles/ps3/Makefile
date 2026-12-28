@@ -56,13 +56,20 @@ SRCS += $(CURDIR)/../shared/mpx_console_codec.c
 LIBS := -L$(PS3_LIBS)/lib -lavcodec -lavutil $(LIBS)
 endif
 
+# For a console of your own. MPX_LOG=1 adds decoder numbers and keeps the log in
+# a file (README.md).
+ifeq ($(MPX_LOG),1)
+MPX_LOG_MEDIA := 1
+CFLAGS += -DMPX_LOG
+endif
+
 # Unattended emulator runs: log what is decoded once a second.
 ifeq ($(MPX_LOG_MEDIA),1)
 CFLAGS += -DMPX_LOG_MEDIA
 endif
 
 # Always built: a change of endpoints, options or headers has no newer source.
-.PHONY: all clean podman-build $(BUILD_DIR)/multiplex.elf
+.PHONY: all package clean podman-build $(BUILD_DIR)/multiplex.elf
 
 all: $(BUILD_DIR)/multiplex.elf
 
@@ -71,10 +78,22 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 	$(PS3DEV)/bin/sprxlinker $@
 
-PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS ENABLE_CODECS MPX_LOG_MEDIA
+# What a console installs. Emulators run the ELF.
+package: $(BUILD_DIR)/multiplex.pkg
+CONTENT_ID := UP0001-MPLX00001_00-MULTIPLEX0000000
+$(BUILD_DIR)/multiplex.pkg: $(BUILD_DIR)/multiplex.elf $(CURDIR)/ICON0.PNG
+	@mkdir -p $(BUILD_DIR)/pkg/USRDIR
+	cp $(CURDIR)/ICON0.PNG $(BUILD_DIR)/pkg/
+	$(PS3DEV)/ppu/bin/powerpc64-ps3-elf-strip $< -o $(BUILD_DIR)/stripped.elf
+	$(PS3DEV)/bin/make_self_npdrm $(BUILD_DIR)/stripped.elf $(BUILD_DIR)/pkg/USRDIR/EBOOT.BIN $(CONTENT_ID) >/dev/null
+	$(PS3DEV)/bin/sfo.py --title Multiplex --appid MPLX00001 -f $(PS3DEV)/bin/sfo.xml $(BUILD_DIR)/pkg/PARAM.SFO
+	$(PS3DEV)/bin/pkg.py --contentid $(CONTENT_ID) $(BUILD_DIR)/pkg/ $@ >/dev/null
+	$(PS3DEV)/bin/package_finalize $@ >/dev/null
+
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS ENABLE_CODECS MPX_LOG_MEDIA MPX_LOG
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-ps3dev $(CURDIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps3dev make -C apps/consoles/ps3 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps3dev make -C apps/consoles/ps3 package $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

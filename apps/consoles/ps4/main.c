@@ -41,12 +41,41 @@ static uint64_t log_now_us(void) {
 }
 #endif
 
+#ifdef MPX_LOG
+/* The linker brings everything that is printed here (--wrap in the Makefile), as
+ * the toolchain cannot reopen stdout. It goes to the system's log as well. */
+#include <stdarg.h>
+static FILE *g_log;
+int __real_printf(const char *format, ...);
+int __wrap_printf(const char *format, ...);
+int __wrap_puts(const char *line);
+int __wrap_putchar(int c);
+int __wrap_printf(const char *format, ...) {
+  char text[1024];
+  va_list args;
+  va_start(args, format);
+  const int n = vsnprintf(text, sizeof(text), format, args);
+  va_end(args);
+  if (g_log != NULL) {
+    (void)fputs(text, g_log);
+    (void)fflush(g_log);
+  }
+  (void)__real_printf("%s", text);
+  return n;
+}
+int __wrap_puts(const char *line) { return __wrap_printf("%s\n", line); }
+int __wrap_putchar(int c) { return __wrap_printf("%c", c); }
+#endif
+
 int main(void) {
   MpxStatus st = mpx_ps4_hal_init(&g_ps4, &g_hal);
   if (st != MPX_OK) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
+#ifdef MPX_LOG
+  g_log = fopen("/data/multiplex/log.txt", "w");
+#endif
   printf("MPX_NET ready=%d\n", (int)g_ps4.network_ready);
   MpxAppConfig cfg = {"ps4", "ps4-orbis-videoout", MPX_TIER_2,
                       MPX_PS4_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};

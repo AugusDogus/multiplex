@@ -77,6 +77,13 @@ SRCS += $(CURDIR)/../shared/mpx_console_codec.c $(CURDIR)/ps2_atomic.c
 LIBS := -L$(PS2_LIBS)/lib -lavcodec -lavutil $(LIBS)
 endif
 
+# For a console of your own. MPX_LOG=1 adds decoder numbers and sends the log to
+# the local network (README.md).
+ifeq ($(MPX_LOG),1)
+MPX_LOG_MEDIA := 1
+CFLAGS += -DMPX_LOG
+endif
+
 # Unattended emulator runs: log what is decoded once a second.
 ifeq ($(MPX_LOG_MEDIA),1)
 CFLAGS += -DMPX_LOG_MEDIA
@@ -95,7 +102,7 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS) $(CURDIR)/ps2_hal.h
 	@mkdir -p $(BUILD_DIR)
 	$(EE_CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
-PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS ENABLE_CODECS MPX_LOG_MEDIA
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS ENABLE_CODECS MPX_LOG_MEDIA MPX_LOG
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-ps2dev $(CURDIR)
 	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps2dev make -C apps/consoles/ps2 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))

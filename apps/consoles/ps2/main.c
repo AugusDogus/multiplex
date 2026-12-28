@@ -53,6 +53,9 @@ int main(void) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
+#ifdef MPX_LOG
+  mpx_ps2_log_to_network();
+#endif
   printf("MPX_NET ready=%d\n", (int)g_ps2.network_ready);
   MpxAppConfig cfg = {"ps2", "ps2-ee-gs", MPX_TIER_4,
                       MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START};
