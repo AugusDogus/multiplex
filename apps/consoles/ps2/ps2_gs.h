@@ -71,6 +71,7 @@ typedef struct MpxPs2Gs {
   MpxPs2GsSpan head[2], spans[MPX_PS2_GS_SPANS];
   size_t head_count, span_count;
   bool full; /* Something did not fit. */
+  bool wide; /* MpxDcQuadList.wide, while its quads are drawn. */
   bool once; /* A picture made room for another after it was used, so the page
               * cannot be sent again as it is. */
   /* What video memory holds of each texture. Version 0 is nothing. */

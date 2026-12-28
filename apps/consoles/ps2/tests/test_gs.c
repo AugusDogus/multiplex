@@ -500,6 +500,48 @@ static void check_artwork(void) {
          "sent\n", shown, worst, (unsigned)(packets.sent - sent));
 }
 
+static uint32_t shown_at(int32_t x, int32_t y) {
+  return peek(0u, 10u, 0u, (uint32_t)x, (uint32_t)y) & 0xFFFFFFu;
+}
+
+/* For a 16:9 TV the page is drawn narrower, with room beside it. */
+static void check_wide(void) {
+  const MpxColor back = 0x102030FFu, box = 0xC08040FFu;
+  quads.wide = true;
+  open_scene(0u);
+  list.cmd_count = 0u;
+  list.clip_depth = 0u;
+  assert(mpx_draw_gradient_quad(&list, (MpxRect){0, 0, W, H}, back, back, back,
+                                back, 0u, MPX_CORNER_ALL,
+                                MPX_DRAW_FLAG_FULL_BLEED, 0u) == MPX_OK);
+  assert(mpx_draw_fill_rect(&list, (MpxRect){107, 100, 427, 100}, box, box, 0u,
+                            1u) == MPX_OK);
+  draw(&list, 0u);
+  /* 107 columns beside the page and 107 on it are 160 of the frame's, and the
+   * box's 427 are 320. */
+  assert(shown_at(0, 150) == 0x302010u && shown_at(W - 1, 150) == 0x302010u);
+  assert(shown_at(159, 150) == 0x302010u && shown_at(161, 150) == 0x4080C0u);
+  assert(shown_at(479, 150) == 0x4080C0u && shown_at(481, 150) == 0x302010u);
+  for (size_t i = 0u; i < scene_count; ++i) {
+    open_scene(i);
+    draw(&list, 0u);
+    const char *into = getenv("MPX_WIDE_OUT");
+    char path[512];
+    if (into == NULL)
+      continue;
+    snprintf(path, sizeof(path), "%s/%s.ppm", into, scenes[i].name);
+    FILE *f = fopen(path, "wb");
+    assert(f != NULL && fprintf(f, "P6 %d %d 255\n", W, H) > 0);
+    for (int32_t p = 0; p < W * H; ++p) {
+      const uint32_t c = shown_at(p % W, p / W);
+      const uint8_t rgb[3] = {(uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16)};
+      assert(fwrite(rgb, 3u, 1u, f) == 1u);
+    }
+    fclose(f);
+  }
+  quads.wide = false;
+}
+
 /* More than fits is left out from the end on, and what is sent stays whole. */
 static void check_overfull(void) {
   open_scene(0u);
@@ -582,6 +624,7 @@ int main(void) {
   check_pages();
   check_artwork();
   check_film();
+  check_wide();
   check_overfull();
   printf("ps2 gs: PASS (%zu words and %u pixels in the busiest frame)\n",
          most_words, (unsigned)most_pixels);

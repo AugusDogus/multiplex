@@ -25,6 +25,7 @@
 #include <iopheap.h>
 #include <kernel.h>
 #include <netman.h>
+#include <osd_config.h>
 #include <ps2ip.h>
 #include <timer.h>
 #include <unistd.h>
@@ -767,6 +768,7 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->audio_hal = out_hal->audio;
 
 #if MPX_PS2_HW
+  ctx->quads.wide = configGetTvScreenType() == TV_SCREEN_169;
   ctx->gs_ready = ps2_gs_init(&ctx->packets);
   ctx->pad_ready = ps2_pad_init();
   const MpxPs2CardIo *card = mpx_ps2_card_io();
