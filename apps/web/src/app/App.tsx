@@ -12,7 +12,6 @@ import { type Channel, Library, MediaKind, type MediaItem } from "../client/libr
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { Quality } from "../client/playback";
 import { type Described, Problem } from "../client/problem";
-import type { SyncPlaySession } from "../client/syncplay/session";
 import { hostId, type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import { Button } from "../components/ui/button";
@@ -78,80 +77,31 @@ import {
 import { closedRoom, deadLink, linkUnreachable, onHome, unknownPage } from "./linkProblems";
 import { type Owner, ownerOf, owns, reinsert, withCatalog } from "./owner";
 import { freshEnough, openPlexAuthPopup } from "./plexPin";
+import {
+  closed,
+  home,
+  idle,
+  type Joined,
+  routeOf,
+  type Stage,
+  type Turn,
+  usePage,
+  type View,
+  viewOf,
+} from "./page";
 import { useHomeUsers } from "./useHomeUsers";
 import { pageDrawn, runViewTransition } from "./viewTransition";
-import {
-  type Planned,
-  type PositionProbe,
-  prepare,
-  prepareLive,
-  SoloPlayer,
-  TogetherSession,
-} from "./Watch";
-
-type Joined = {
-  readonly room: RoomData;
-  readonly sync: SyncPlaySession;
-  readonly item: MediaItem;
-  readonly probe: PositionProbe;
-  /** The server the room's item plays from; may differ from the one being browsed. */
-  readonly server: VerifiedServer;
-};
-
-/** The page under any item, player or room. */
-type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;
-
-/** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
-type Stage =
-  | { readonly kind: "None" }
-  | { readonly kind: "Details"; readonly item: MediaItem }
-  | { readonly kind: "Playing"; readonly planned: Planned }
-  | { readonly kind: "Together"; readonly joined: Joined };
-
-/** Panels without an address: they open over whatever page is showing. */
-type Modal =
-  | { readonly kind: "None" }
-  | { readonly kind: "Palette" }
-  | { readonly kind: "Shortcuts" }
-  | { readonly kind: "Invite"; readonly item: MediaItem }
-  | { readonly kind: "Info"; readonly item: MediaItem }
-  | { readonly kind: "Playlist"; readonly item: MediaItem }
-  | { readonly kind: "Settings" };
+import { type PositionProbe, prepare, prepareLive, SoloPlayer, TogetherSession } from "./Watch";
 
 type PinSaving =
   | { readonly kind: "Idle" }
   /** Section keys repeat across servers, so the whole pin says which library is saving. */
   | { readonly kind: "Saving"; readonly source: PinnedSource };
 
-const home: View = { kind: "Home" };
-const idle: Stage = { kind: "None" };
-const closed: Modal = { kind: "None" };
 const unknownWatchlist: WatchlistState = { kind: "Unknown" };
 
-/** The view a route is drawn over: its own destination, else Home. */
-function viewOf(route: Route | undefined): View {
-  if (
-    route === undefined ||
-    route.kind === "Item" ||
-    route.kind === "Watch" ||
-    route.kind === "Room"
-  )
-    return home;
-  return route;
-}
-
-function routeOf(view: View, stage: Stage): Route {
-  switch (stage.kind) {
-    case "Details":
-      return { kind: "Item", ratingKey: stage.item.ratingKey };
-    case "Playing":
-      return { kind: "Watch", ratingKey: stage.planned.item.ratingKey };
-    case "Together":
-      return { kind: "Room", roomId: stage.joined.room.id };
-    case "None":
-      return view;
-  }
-}
+const isInRoom = (stage: Stage, roomId: string) =>
+  stage.kind === "Together" && stage.joined.room.id === roomId;
 
 const typing = (event: KeyboardEvent) =>
   event.target instanceof Element &&
@@ -159,12 +109,10 @@ const typing = (event: KeyboardEvent) =>
 
 export function App() {
   const [screen, setScreen] = useState<Screen>(boot);
-  const [view, setView] = useState<View>(() => viewOf(currentRoute()));
+  const page = usePage();
+  const { view, stage, modal, status, setView, setModal, setStatus } = page;
   /** The open item in full, which names its library and parents for the breadcrumbs. */
   const [detailed, setDetailed] = useState<MediaItem>();
-  const [stage, setStage] = useState<Stage>(idle);
-  const [modal, setModal] = useState<Modal>(closed);
-  const [status, setStatus] = useState<string | null>(null);
   const [pinSaving, setPinSaving] = useState<PinSaving>({ kind: "Idle" });
   const [unknownAddress] = useState(() => currentRoute() === undefined);
   const notices = useNotice(unknownAddress ? { topic: "Address", problem: unknownPage } : null);
@@ -184,20 +132,14 @@ export function App() {
       ? { kind: "Known", entries: screen.ready.catalog.watchlist }
       : unknownWatchlist,
   );
-  /** Latest stage for teardown during navigation, and a counter that drops stale resolutions. */
-  const stageRef = useRef(stage);
-  stageRef.current = stage;
   /** The signed-in account and server as last rendered, to drop answers for ones since left. */
   const readyRef = useRef<Ready | undefined>(undefined);
   readyRef.current = screen.kind === "Ready" ? screen.ready : undefined;
-  const navSeq = useRef(0);
   /** The room whose player was closed without leaving it, still seated over SyncPlay. */
   const [roomLinks] = useState(() => RoomLinks.make<Joined>());
   /** Bumped when this account's rooms may have changed, so room lists read them again. */
   const [roomsRevision, setRoomsRevision] = useState(0);
   const [progressRevision, setProgressRevision] = useState(0);
-  /** Items seen this session by rating key, so Back/Forward reopen them without a fetch. */
-  const known = useRef(new Map<string, MediaItem>());
   /** Applies an address to the Ready app; set during render so it always sees the latest state. */
   const onRoute = useRef<(route: Route | undefined, mode: "replace" | "none") => void>(() => {});
   /** What the page can do, as of the latest render, behind functions that never change. */
@@ -349,21 +291,14 @@ export function App() {
   /** How they go, while what was here last time shows. */
   const [reaching, setReaching] = useState<Reaching<Unreached> | null>(null);
 
-  /** Whatever this account was still opening must not land in the next one. */
-  const dropPending = useCallback(() => {
-    navSeq.current += 1;
-    setStatus(null);
-  }, []);
-
   const reject = useCallback(() => {
-    dropPending();
+    page.abandon();
     Storage.forget();
     routed.current = false;
-    setStage(idle);
-    setModal(closed);
+    page.uncover();
     setReaching(null);
     setScreen({ kind: "Connect", error: rejectedSignIn });
-  }, [dropPending]);
+  }, []);
 
   /** Everything Plex said, in place of whatever was on screen. */
   const show = useCallback(
@@ -374,9 +309,8 @@ export function App() {
       if (linked !== undefined && linked !== ready.catalog.server.machineIdentifier) setView(home);
       // Another server than the one on screen: its pages and items mean nothing here.
       if (shown !== undefined && shown !== ready.catalog.server.machineIdentifier) {
-        known.current.clear();
-        setStage(idle);
-        setModal(closed);
+        page.seen.clear();
+        page.uncover();
         setView(home);
         write(Route.home, "replace");
       }
@@ -523,7 +457,7 @@ export function App() {
     );
     const fallback: View = { kind: "Library", media: null };
     setView(fallback);
-    if (stageRef.current.kind === "None") write(fallback, "replace");
+    if (page.latestStage().kind === "None") write(fallback, "replace");
   }, [missingKind]);
 
   // Likewise a section key the live server has no drawable library for.
@@ -544,7 +478,7 @@ export function App() {
     );
     const fallback: View = { kind: "Library", media: null };
     setView(fallback);
-    if (stageRef.current.kind === "None") write(fallback, "replace");
+    if (page.latestStage().kind === "None") write(fallback, "replace");
   }, [missingSection]);
 
   // ⌘K / Ctrl K toggles the palette anywhere; `/` opens it and `?` lists shortcuts when not typing.
@@ -637,17 +571,17 @@ export function App() {
       onTryAgain: () => reach.current?.again(),
       onChoosing: (choosing) => {
         // Whoever closes the list no longer waits for the server they picked from it.
-        if (!choosing) navSeq.current += 1;
+        if (!choosing) page.begin();
         reach.current?.hold(choosing);
       },
       onOpenServer: async ({ machineIdentifier }) => {
-        const seq = ++navSeq.current;
+        const turn = page.begin();
         const outcome = await openAccount(client, token, {
           preferred: machineIdentifier,
           tries: 1,
         });
         // The viewer has left the list, or signed out.
-        if (seq !== navSeq.current || Storage.session()?.token !== token) return true;
+        if (turn.isOver() || Storage.session()?.token !== token) return true;
         if (outcome.kind === "Failed") return false;
         reach.current?.stop();
         setReaching(null);
@@ -687,18 +621,17 @@ export function App() {
   }
 
   function signOut() {
-    dropPending();
+    page.abandon();
     reach.current?.stop();
     setReaching(null);
-    const current = stageRef.current;
+    const current = page.latestStage();
     if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
     Storage.forget();
     write(Route.home, "replace");
     routed.current = false;
-    known.current.clear();
-    setStage(idle);
-    setModal(closed);
+    page.seen.clear();
+    page.uncover();
     setView(home);
     notices.clear();
     setMissing(null);
@@ -707,17 +640,16 @@ export function App() {
 
   /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
   function switchProfile(client: WebClient, token: string) {
-    dropPending();
-    const current = stageRef.current;
+    page.abandon();
+    const current = page.latestStage();
     if (current.kind === "Together") current.joined.sync.close();
     roomLinks.drop();
     Storage.saveServer(null);
     Storage.saveRemembered(null);
     Storage.clearCachedCatalog();
     write(Route.home, "replace");
-    known.current.clear();
-    setStage(idle);
-    setModal(closed);
+    page.seen.clear();
+    page.uncover();
     setView(home);
     notices.clear();
     setMissing(null);
@@ -860,14 +792,10 @@ export function App() {
 
   /** Move to a view and stage together, ending whatever the old stage held open. */
   function settle(nextView: View, next: Stage) {
-    teardown(stageRef.current, next, session, client);
+    teardown(page.latestStage(), next, session, client);
     // One room at a time: opening another closes the kept link, but its room stays on Home.
     if (next.kind === "Together") roomLinks.drop();
-    stageRef.current = next;
-    setView(nextView);
-    setStage(next);
-    setModal(closed);
-    setStatus(null);
+    page.place(nextView, next);
   }
 
   /** In-app navigation: one Back step per page. */
@@ -882,7 +810,7 @@ export function App() {
       elsewhere?.show();
       settle(nextView, next);
     };
-    navSeq.current += 1;
+    page.begin();
     const transitionable =
       stage.kind !== "Playing" &&
       stage.kind !== "Together" &&
@@ -903,13 +831,13 @@ export function App() {
   }
 
   const lookup = (ratingKey: string) =>
-    known.current.get(ratingKey) ??
+    page.seen.get(ratingKey) ??
     [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)].find(
       (i) => i.ratingKey === ratingKey,
     );
 
   function remember(item: MediaItem) {
-    known.current.set(item.ratingKey, item);
+    page.seen.set(item.ratingKey, item);
   }
 
   /** An item for an address: from what this tab has seen, else from the server. */
@@ -933,10 +861,10 @@ export function App() {
     quality?: Quality,
   ) {
     remember(item);
-    const seq = ++navSeq.current;
+    const turn = page.begin();
     setStatus(`Starting ${item.title}`);
     const result = await runResult(prepare(client, catalog.server, item, quality));
-    if (seq !== navSeq.current) return undefined;
+    if (turn.isOver()) return undefined;
     setStatus(null);
     if (Result.isFailure(result))
       return Problem.of(result.failure, { before: `${item.title} could not start.` });
@@ -952,7 +880,7 @@ export function App() {
   }
 
   async function tune(channel: Channel) {
-    const seq = ++navSeq.current;
+    const turn = page.begin();
     // A tuner can take over ten seconds to deliver.
     setStatus(`Tuning ${channel.title}`);
     preloadEngine("channel");
@@ -961,7 +889,7 @@ export function App() {
         .liveStream(catalog.server, channel)
         .pipe(Effect.flatMap((stream) => prepareLive(client, catalog.server, channel, stream))),
     );
-    if (seq !== navSeq.current) {
+    if (turn.isOver()) {
       // Something else was opened meanwhile, so nobody is left to watch this.
       const tuned = Result.isSuccess(result) ? result.success.live?.tuned : undefined;
       if (tuned !== undefined) release(client, catalog.server, tuned);
@@ -979,9 +907,9 @@ export function App() {
 
   /** Open an item known only by key, such as an episode's show. */
   async function openItem(ratingKey: string) {
-    const seq = ++navSeq.current;
+    const turn = page.begin();
     const result = await resolveItem(ratingKey);
-    if (seq !== navSeq.current) return;
+    if (turn.isOver()) return;
     setStatus(null);
     if (Result.isFailure(result))
       return say("Open", Problem.of(result.failure, { before: "That page did not open." }));
@@ -1001,15 +929,15 @@ export function App() {
   async function openWatchlisted(entry: WatchlistEntry) {
     const { server } = catalog;
     const seen = Watchlist.match(entry, [
-      ...known.current.values(),
+      ...page.seen.values(),
       ...catalog.continueWatching,
       ...catalog.libraries.flatMap((l) => l.items),
     ]);
     if (seen) return openDetails(seen);
-    const seq = ++navSeq.current;
+    const turn = page.begin();
     setStatus(`Looking for ${entry.title} on ${server.name}`);
     const result = await runResult(client.search(server, entry.title));
-    if (seq !== navSeq.current) return;
+    if (turn.isOver()) return;
     setStatus(null);
     if (Result.isFailure(result))
       return say(
@@ -1122,7 +1050,7 @@ export function App() {
     window.scrollTo({ top: 0 });
   }
 
-  const openSettings = (page: SettingsPage) => open({ kind: "Settings", page });
+  const openSettings = (to: SettingsPage) => open({ kind: "Settings", page: to });
   const openLibrary = (media: MediaKind | null) => open({ kind: "Library", media });
 
   function navigate(destination: Destination) {
@@ -1136,7 +1064,7 @@ export function App() {
     item: MediaItem,
     server: VerifiedServer,
     mode: "push" | "replace",
-    seq: number,
+    turn: Turn,
   ) {
     const kept = roomLinks.resume(room.id);
     if (kept) {
@@ -1147,7 +1075,7 @@ export function App() {
     const sync = await runResult(
       client.syncplay(session, room, { localPositionMs: () => probe.current() }),
     );
-    if (seq !== navSeq.current) {
+    if (turn.isOver()) {
       if (Result.isSuccess(sync)) sync.success.close();
       return false;
     }
@@ -1162,10 +1090,10 @@ export function App() {
   }
 
   /** Open a room this account is in; any failure says why and leaves the page as it was. */
-  async function openRoom(id: string, mode: "push" | "replace", seq = ++navSeq.current) {
+  async function openRoom(id: string, mode: "push" | "replace", turn = page.begin()) {
     setStatus("Opening Watch Together room");
     const fail = (problem: Problem) => {
-      if (seq !== navSeq.current) return false;
+      if (turn.isOver()) return false;
       setStatus(null);
       say("Room", problem);
       return false;
@@ -1191,8 +1119,8 @@ export function App() {
           before: `The room's title could not be opened on ${server.name}.`,
         }),
       );
-    if (seq !== navSeq.current) return false;
-    return enterRoom(room.success, item.success, server, mode, seq);
+    if (turn.isOver()) return false;
+    return enterRoom(room.success, item.success, server, mode, turn);
   }
 
   /**
@@ -1201,7 +1129,7 @@ export function App() {
    * back to the view with a notice, never to a broken page.
    */
   onRoute.current = (route, mode) => {
-    const seq = ++navSeq.current;
+    const turn = page.begin();
     // Pages draw over the current view; Home, a library or an unknown address replace it.
     const backdrop =
       route === undefined ||
@@ -1209,7 +1137,7 @@ export function App() {
         ? viewOf(route)
         : view;
     const fallBack = (problem: Problem) => {
-      if (seq !== navSeq.current) return;
+      if (turn.isOver()) return;
       say("Address", problem);
       settle(backdrop, idle);
       write(Route.on(routeOf(backdrop, idle), here), "replace");
@@ -1219,7 +1147,7 @@ export function App() {
     if (linked !== undefined && linked !== here) {
       // The other servers are not known yet. The address is read again once they are.
       if (screen.freshness === "Cached") routed.current = false;
-      else void followLink(route, linked, mode, seq);
+      else void followLink(route, linked, mode, turn);
       return;
     }
     if (mode === "replace") write(Route.on(route, here), "replace");
@@ -1235,19 +1163,19 @@ export function App() {
         return settle(backdrop, idle);
       case "Item":
         return void resolveItem(route.ratingKey).then((result) => {
-          if (seq !== navSeq.current) return;
+          if (turn.isOver()) return;
           if (Result.isFailure(result))
             return fallBack(deadLink(result.failure, catalog.server.name, onHome));
           settle(backdrop, { kind: "Details", item: result.success });
         });
       case "Watch":
         return void resolveItem(route.ratingKey).then(async (result) => {
-          if (seq !== navSeq.current) return;
+          if (turn.isOver()) return;
           if (Result.isFailure(result))
             return fallBack(deadLink(result.failure, catalog.server.name, onHome));
           setStatus(`Starting ${result.success.title}`);
           const planned = await runResult(prepare(client, catalog.server, result.success));
-          if (seq !== navSeq.current) return;
+          if (turn.isOver()) return;
           if (Result.isFailure(planned))
             return fallBack(
               Problem.of(planned.failure, { before: `${result.success.title} could not start.` }),
@@ -1255,14 +1183,10 @@ export function App() {
           settle(backdrop, { kind: "Playing", planned: planned.success });
         });
       case "Room":
-        if (
-          stageRef.current.kind === "Together" &&
-          stageRef.current.joined.room.id === route.roomId
-        )
-          return;
-        return void openRoom(route.roomId, "replace", seq).then((opened) => {
-          if (!opened && seq === navSeq.current)
-            write(Route.on(routeOf(view, stageRef.current), here), "replace");
+        if (isInRoom(page.latestStage(), route.roomId)) return;
+        return void openRoom(route.roomId, "replace", turn).then((opened) => {
+          if (!opened && !turn.isOver())
+            write(Route.on(routeOf(view, page.latestStage()), here), "replace");
         });
     }
   };
@@ -1282,13 +1206,13 @@ export function App() {
     route: Route,
     machineIdentifier: string,
     mode: "replace" | "none",
-    seq: number,
+    turn: Turn,
   ) {
     setStatus("Opening the server this link is on");
     const isLinked = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
     // Not connected (yet): it may be one that is still answering.
     const server = servers.find(isLinked) ?? (await everyServer.current).find(isLinked);
-    if (seq !== navSeq.current) return;
+    if (turn.isOver()) return;
     if (server === undefined) return stay(linkUnreachable);
     const pinEdit = pinEdits.current;
     const [opened, item] = await Promise.all([
@@ -1297,13 +1221,13 @@ export function App() {
         ? runResult(client.details(server, route.ratingKey))
         : undefined,
     ]);
-    if (seq !== navSeq.current || readyRef.current?.session.token !== session.token) return;
+    if (turn.isOver() || readyRef.current?.session.token !== session.token) return;
     const failed = (error: { readonly message: string }) =>
       stay(deadLink(error, server.name, `You are still browsing ${catalog.server.name}.`));
     if (Result.isFailure(opened)) return failed(opened.failure);
     if (item !== undefined && Result.isFailure(item)) return failed(item.failure);
     Storage.saveServer(machineIdentifier);
-    known.current.clear();
+    page.seen.clear();
     if (item !== undefined) remember(item.success);
     setMissing(opened.success.notice);
     flushSync(() => {
@@ -1365,7 +1289,7 @@ export function App() {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     const token = session.token;
-    const seq = ++navSeq.current;
+    const turn = page.begin();
     const pinEdit = pinEdits.current;
     const label = `Opening ${server.name}`;
     setStatus(label);
@@ -1375,7 +1299,7 @@ export function App() {
     if (readyRef.current?.session.token !== token) return;
     setStatus((now) => (now === label ? null : now));
     // Opening anything else meanwhile, such as a library on a third server, wins.
-    if (seq !== navSeq.current) return;
+    if (turn.isOver()) return;
     if (Result.isFailure(result))
       return say(
         "Server",
@@ -1386,7 +1310,7 @@ export function App() {
       );
     settled("Server");
     Storage.saveServer(server.machineIdentifier);
-    known.current.clear();
+    page.seen.clear();
     setMissing(result.success.notice);
     // The page and its server change together: a section key means nothing on the old server.
     if (next.kind === "Details") remember(next.item);
@@ -1408,13 +1332,13 @@ export function App() {
 
   /** Open a search result, on whichever server has it. */
   function openFound({ server, item }: Found) {
-    const page = Palette.collectionPage(item);
+    const list = Palette.collectionPage(item);
     if (server.machineIdentifier === catalog.server.machineIdentifier)
-      return page === undefined ? openDetails(item) : open(page);
+      return list === undefined ? openDetails(item) : open(list);
     setModal(closed);
-    if (page === undefined)
+    if (list === undefined)
       void switchServer(server.machineIdentifier, home, { kind: "Details", item });
-    else void switchServer(server.machineIdentifier, page);
+    else void switchServer(server.machineIdentifier, list);
   }
 
   /** Swap in a pin list. Pins are account-wide, so they apply whichever server is shown. */
@@ -1463,8 +1387,8 @@ export function App() {
     );
     if (Result.isFailure(room))
       return say("Room", Problem.of(room.failure, { before: "The room was not created." }));
-    const seq = ++navSeq.current;
-    await enterRoom(room.success, item, catalog.server, "push", seq);
+    const turn = page.begin();
+    await enterRoom(room.success, item, catalog.server, "push", turn);
   }
 
   const themeAction = (theme: ThemeMode, label: string): PaletteAction => ({
@@ -1612,7 +1536,7 @@ export function App() {
         return [
           { label: "Settings" },
           ...settingsPages
-            .filter(({ page }) => page === view.page)
+            .filter((settings) => settings.page === view.page)
             .map(({ title }) => ({ label: title })),
         ];
       case "Home":

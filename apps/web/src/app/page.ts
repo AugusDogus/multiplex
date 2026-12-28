@@ -1,0 +1,121 @@
+/** What is on screen: the page, what is open over it, and what is under way. */
+import { useRef, useState } from "react";
+import type { VerifiedServer } from "../client/discovery";
+import type { MediaItem } from "../client/library";
+import type { SyncPlaySession } from "../client/syncplay/session";
+import type { Room as RoomData } from "../client/together";
+import { currentRoute } from "./addressBar";
+import type { Route } from "./router";
+import type { Planned, PositionProbe } from "./Watch";
+
+export type Joined = {
+  readonly room: RoomData;
+  readonly sync: SyncPlaySession;
+  readonly item: MediaItem;
+  readonly probe: PositionProbe;
+  /** The server the room's item plays from; may differ from the one being browsed. */
+  readonly server: VerifiedServer;
+};
+
+/** The page under any item, player or room. */
+export type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;
+
+/** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
+export type Stage =
+  | { readonly kind: "None" }
+  | { readonly kind: "Details"; readonly item: MediaItem }
+  | { readonly kind: "Playing"; readonly planned: Planned }
+  | { readonly kind: "Together"; readonly joined: Joined };
+
+/** Panels without an address: they open over whatever page is showing. */
+type Modal =
+  | { readonly kind: "None" }
+  | { readonly kind: "Palette" }
+  | { readonly kind: "Shortcuts" }
+  | { readonly kind: "Invite"; readonly item: MediaItem }
+  | { readonly kind: "Info"; readonly item: MediaItem }
+  | { readonly kind: "Playlist"; readonly item: MediaItem };
+
+export const home: View = { kind: "Home" };
+export const idle: Stage = { kind: "None" };
+export const closed: Modal = { kind: "None" };
+
+/** The view a route is drawn over: its own destination, else Home. */
+export function viewOf(route: Route | undefined): View {
+  if (
+    route === undefined ||
+    route.kind === "Item" ||
+    route.kind === "Watch" ||
+    route.kind === "Room"
+  )
+    return home;
+  return route;
+}
+
+export function routeOf(view: View, stage: Stage): Route {
+  switch (stage.kind) {
+    case "Details":
+      return { kind: "Item", ratingKey: stage.item.ratingKey };
+    case "Playing":
+      return { kind: "Watch", ratingKey: stage.planned.item.ratingKey };
+    case "Together":
+      return { kind: "Room", roomId: stage.joined.room.id };
+    case "None":
+      return view;
+  }
+}
+
+/** Something the viewer asked for. It is over once they ask for anything else. */
+export type Turn = { readonly isOver: () => boolean };
+
+export function usePage() {
+  const [view, setView] = useState<View>(() => viewOf(currentRoute()));
+  const [stage, setStage] = useState<Stage>(idle);
+  const [modal, setModal] = useState<Modal>(closed);
+  const [status, setStatus] = useState<string | null>(null);
+  const latestStage = useRef(stage);
+  latestStage.current = stage;
+  const turns = useRef(0);
+  const [seen] = useState(() => new Map<string, MediaItem>());
+
+  function begin(): Turn {
+    const turn = ++turns.current;
+    return { isOver: () => turn !== turns.current };
+  }
+
+  function cover(next: Stage) {
+    latestStage.current = next;
+    setStage(next);
+    setModal(closed);
+  }
+
+  return {
+    view,
+    stage,
+    modal,
+    /** What is under way, for the spinner in the header. */
+    status,
+    /** The stage right now, for an answer that arrives after the page may have changed. */
+    latestStage: () => latestStage.current,
+    /** Items seen in this tab by rating key, so Back and Forward reopen them without a fetch. */
+    seen,
+    setView,
+    setModal,
+    setStatus,
+    /** The viewer asks for something new: whatever they asked for before is over. */
+    begin,
+    /** Shows a view and a stage together. Nothing is under way any more. */
+    place: (to: View, over: Stage) => {
+      cover(over);
+      setView(to);
+      setStatus(null);
+    },
+    /** Closes everything over the view. */
+    uncover: () => cover(idle),
+    /** Whatever was still opening must not land any more. */
+    abandon: () => {
+      begin();
+      setStatus(null);
+    },
+  };
+}
