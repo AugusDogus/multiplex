@@ -667,6 +667,9 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
     Ok(())
 }
 
+/// How long a test waits for something that is sure to happen, before it calls it a hang.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 #[test]
 fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     use mpx_desktop::{build_app_spec, state::DesktopState};
@@ -710,7 +713,7 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
                 "-i",
                 "testsrc2=size=160x90:rate=12",
                 "-t",
-                "6",
+                "60",
                 "-c:v",
                 "libx264",
                 "-f",
@@ -737,7 +740,8 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     let wait = |rt: &mut rune::Runtime<DesktopState>,
                 pred: fn(&rune::Runtime<DesktopState>) -> bool|
      -> TestResult {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // Only a hang takes this long. A busy computer needs a good part of it to show a picture.
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if rt.state.poll_live() {
                 rt.update(|_, _| {});
@@ -782,8 +786,13 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
             .as_ref()
             .is_some_and(|(_, t)| t.presented_frames > 0)
     })?;
+    // How far it has played by now depends on the computer, so the seek starts from a pause.
+    rt.update(|s, _| s.toggle_playback());
+    wait(&mut rt, |rt| rt.state.is_paused())?;
+    let position =
+        |rt: &rune::Runtime<DesktopState>| rt.state.player.as_ref().map(|(_, t)| t.position_ms);
+    let paused_at = position(&rt).ok_or("no player")?;
     rt.update(|s, _| {
-        s.toggle_playback();
         s.seek_relative_ms(2200);
         s.handle_key(&rune::Key::Escape);
     });
@@ -792,8 +801,11 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     drop(rt);
     let mut rt = launch()?;
     wait(&mut rt, |rt| !rt.state.shelves.is_empty())?;
-    let offset = rx.recv_timeout(Duration::from_secs(3))?.parse::<u64>()?;
-    assert!((2200..4000).contains(&offset));
+    let offset = rx.recv_timeout(PATIENCE)?.parse::<u64>()?;
+    assert!(
+        offset.abs_diff(paused_at + 2200) < 500,
+        "paused at {paused_at}, resumes at {offset}"
+    );
     rt.frame(0.);
     rt.click("sidebar-downloads");
     rt.frame(0.);
@@ -806,11 +818,11 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     })?;
     rt.update(|s, _| {
         s.toggle_playback();
-        s.seek_relative_ms(6000);
+        s.seek_relative_ms(60_000);
         s.handle_key(&rune::Key::Escape);
     });
     // Watched to the end: one mark, and no report that would count a second view.
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3))?, "/:/scrobble");
+    assert_eq!(rx.recv_timeout(PATIENCE)?, "/:/scrobble");
     assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
     rt.frame(0.);
     rt.click("delete-download-0");
