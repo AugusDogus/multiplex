@@ -564,16 +564,23 @@ public final class RoomModel {
     /// hard seek for large drift or play/pause changes. Broadcasts are already local.
     private func apply(_ action: SyncplayAction) {
         guard let controller = player?.controller else { return }
-        nudgeReset?.cancel()
-        nudgeReset = nil
         noteRoomPlaying(action)
         if isRoomPlaying { openPlayerOnStart() }
+        if action != .none {
+            nudgeReset?.cancel()
+            nudgeReset = nil
+        }
         switch action {
         case .none:
-            if case .correcting = sync { controller.setRate(1) }
+            // A nudge under way still runs until it has closed the rest: ending it once near enough,
+            // and starting it again a tick later, costs more than it wins.
+            if case .correcting = sync { return }
             sync = .inSync
-        case let .softNudge(rate, driftMs):
-            controller.setRate(rate)
+        case let .softNudge(next, driftMs):
+            var rate = next
+            if case let .correcting(current) = sync { rate = DriftConfig.standard.steadyRate(next, holding: current) }
+            // Compared with what the player says, as a stall or a new item can have put it back to 1.0x.
+            if abs(controller.state.rate - rate) > 0.0005 { controller.setRate(rate) }
             sync = .correcting(rate: rate)
             // A nudge closes its drift in bounded time; then return to 1.0x instead of sticking.
             let hold = DriftConfig.standard.nudgeHoldMs(rate: rate, driftMs: driftMs)

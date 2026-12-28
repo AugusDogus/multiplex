@@ -163,6 +163,17 @@ struct ConformanceVectorTests {
         #expect(config.nudgeHoldMs(rate: 1.0, driftMs: 200) == 0)
     }
 
+    @Test func aNudgeUnderWayKeepsItsRate() {
+        let config = DriftConfig.standard
+        #expect(config.steadyRate(1.018, holding: 1.0) == 1.018)
+        // The drift shrinks, or is measured a little larger: no new rate.
+        #expect(config.steadyRate(1.006, holding: 1.018) == 1.018)
+        #expect(config.steadyRate(0.979, holding: 0.982) == 0.982)
+        // Much further apart, or ahead instead of behind: a new one.
+        #expect(config.steadyRate(1.028, holding: 1.018) == 1.028)
+        #expect(config.steadyRate(0.99, holding: 1.018) == 0.99)
+    }
+
     @Test func softNudgeStaysWithinRateBounds() {
         var machine = SyncplayMachine(localDeviceID: "dev-a", commandID: 8, paused: false, positionMs: 60000, lastUpdateMs: 20000)
         let outcome = machine.apply(.remoteState(nowMs: 20000, fromDeviceID: "dev-b", commandID: 9, paused: false, positionMs: 60180))

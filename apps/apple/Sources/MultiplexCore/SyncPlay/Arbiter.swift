@@ -27,6 +27,14 @@ public struct DriftConfig: Sendable, Equatable, Codable {
     /// Longest a soft nudge may hold a non-1.0x rate before the player returns to 1.0x.
     public var maxNudgeMs: UInt64 { UInt64(Double(hardSeekThresholdMs) / (maxRate - 1.0)) }
 
+    /// The rate to nudge at when `current` is already set. The drift is measured anew every second, and
+    /// AVPlayer loses 10 to 15 ms at each change of rate, as much as a nudge wins in one. So a rate that
+    /// closes the drift stays until it is closed, unless a clearly faster correction is due.
+    public func steadyRate(_ next: Double, holding current: Double) -> Double {
+        let sameWay = (next - 1.0) * (current - 1.0) > 0
+        return sameWay && abs(next - 1.0) - abs(current - 1.0) < 0.005 ? current : next
+    }
+
     /// How long a nudge at `rate` should be held to close `driftMs`, bounded by `maxNudgeMs`.
     public func nudgeHoldMs(rate: Double, driftMs: Int64) -> UInt64 {
         let delta = abs(rate - 1.0)
