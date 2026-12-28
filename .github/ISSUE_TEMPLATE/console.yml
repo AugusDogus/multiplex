@@ -1,0 +1,53 @@
+name: I tried it on a real console
+description: How far an app got on your own console, whether it worked or not
+body:
+  - type: markdown
+    attributes:
+      value: No console app has run on a real console yet, so every report helps. Please leave out anything private. Each console's page says how to get a log, and which files are your sign-in and must not be sent.
+  - type: dropdown
+    id: console
+    attributes:
+      label: Which console?
+      options:
+        - Dreamcast
+        - GameCube
+        - Wii
+        - PlayStation 2
+        - Xbox (2001)
+        - PlayStation 3
+        - Xbox 360
+        - Nintendo Switch
+        - PlayStation 4
+        - PlayStation 5
+        - Xbox One or One S
+        - Xbox One X
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Model, system version, and how you started the app
+      placeholder: Slim PS2 (SCPH-77004), wLaunchELF from a USB stick
+    validations:
+      required: true
+  - type: checkboxes
+    id: reached
+    attributes:
+      label: How far did it get?
+      options:
+        - label: It showed a picture
+        - label: It showed a sign-in code
+        - label: It signed in and showed Home
+        - label: It played a film with picture and sound
+        - label: It joined a Watch Together room
+  - type: textarea
+    id: how
+    attributes:
+      label: How was it?
+      description: Does Home move smoothly? Does a film stutter, and at which quality? Where did it stop?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log and a photo of the television

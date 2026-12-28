@@ -6,23 +6,17 @@ alwaysApply: true
 
 # Code Organization & DRY Principles
 
+[AGENTS.md](mdc:AGENTS.md) has the layout of the repository, its commands and its rules. Follow it first.
+
 ## Don't Reinvent the Wheel
-- **Always check for existing helpers, services, stores, or utilities first**
-- Look in [apps/web/src/hooks/](mdc:apps/web/src/hooks/), [apps/web/src/lib/](mdc:apps/web/src/lib/), and [apps/web/src/stores/](mdc:apps/web/src/stores/) before creating new code
+- **Always check for existing helpers, services, or modules first**
+- For the web app, look in [apps/web/src/client/](mdc:apps/web/src/client/), [apps/web/src/components/ui/](mdc:apps/web/src/components/ui/), [apps/web/src/hooks/](mdc:apps/web/src/hooks/), and [apps/web/src/lib/](mdc:apps/web/src/lib/) before creating new code
 - Refactor existing solutions to include new logic rather than duplicating
 - Study similar implementations in the codebase before starting
-
-## Programming Paradigms
-- **Utilize functional programming** for data transformations and pure functions
-- **Use imperative programming** for step-by-step procedures and algorithms
-- **Apply declarative programming** for UI components and data flow
-- Choose the right paradigm for the specific problem
 
 ## File Organization
 - Follow existing directory structure patterns
 - Group related functionality together
-- Use index files for clean exports
-- Keep components in [apps/web/src/components/](mdc:apps/web/src/components/) with proper nesting
 
 ## Naming and Structure
 - Use descriptive, intention-revealing names

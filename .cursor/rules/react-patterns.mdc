@@ -1,5 +1,5 @@
 ---
-description: React effects, state ownership, API integration, and component conventions
+description: React effects, state ownership, and component conventions
 globs: "apps/web/src/**/*.{ts,tsx}"
 alwaysApply: false
 ---
@@ -7,26 +7,15 @@ alwaysApply: false
 # React Development Patterns
 
 ## useEffect is a Code Smell
-- Avoid `useEffect` for derived state or data fetching
+- Avoid `useEffect` for derived state
 - Use `useEffect` when synchronizing with external systems, managing subscriptions or timers, and performing their cleanup
-- Use event-driven patterns instead of effect-driven patterns
-- Prefer:
-  - Event handlers for user interactions
-  - tRPC mutations with `onSuccess`/`onError` callbacks for server data
-  - Existing Effect command facades for player and Watch Together actions
-  - Custom hooks that return event handlers
+- Prefer event handlers for user interactions, and custom hooks that return event handlers
+- Take time updates from the video element's own events
 
-## State Management
-- Effect `PlayerService` and `WatchTogetherSession` own canonical player/session runtime state; use their bridges in [apps/web/src/lib/effect/](mdc:apps/web/src/lib/effect/)
-- tRPC, TanStack Query, SuperJSON, and RSC hydration own server data
-- Use Zustand only for persisted preferences and unrelated UI state in [apps/web/src/stores/](mdc:apps/web/src/stores/); do not introduce Jotai
+## State and Requests
 - Keep state close to where it's used
-
-## API Integration
-- Use tRPC following patterns in [apps/web/src/trpc/](mdc:apps/web/src/trpc/)
-- Handle loading/error states in components, not effects
-- Use mutation callbacks for side effects
-- Follow existing patterns in [apps/web/src/server/api/routers/](mdc:apps/web/src/server/api/routers/)
+- Requests to Plex go through [apps/web/src/client/](mdc:apps/web/src/client/), not through components
+- Handle loading and error states in components, not effects
 
 ## Component Structure
 - Keep components focused and single-purpose

@@ -9,18 +9,16 @@ alwaysApply: false
 ## Strict Type Safety
 - **NEVER use `any` type** - it's a code smell that signals something is wrong
 - **NEVER use type casting or assertions** unless absolutely necessary and well-documented
-- All function parameters and return types must be explicitly typed
-- Use proper type guards and schema validation with Zod
+- Use proper type guards and schema validation with Effect Schema
 - Prefer type inference over explicit typing when TypeScript can infer correctly
 
 ## Error Handling
 - Handle all possible error states in API responses
 - Use proper union types for success/error states
-- Never suppress TypeScript errors with ESLint disable comments
+- Never suppress TypeScript errors with lint disable comments
 - Fix type errors at their source, not by bypassing them
 
 ## Schema Validation
-- Validate tRPC inputs and parse Plex responses with Zod schemas at their boundaries
-- **If you don't know what an API response looks like, ADMIT IT** instead of hallucinating schemas
-- Follow existing schema patterns in [packages/plex-query/src/plex/schemas/](mdc:packages/plex-query/src/plex/schemas/)
-- Test schemas with real API responses before implementing
+- Parse Plex responses with Effect Schema at the boundary, as in [apps/web/src/client/](mdc:apps/web/src/client/)
+- **If you don't know what an API response looks like, ADMIT IT** instead of hallucinating schemas. Ask for an example or research the Plex API
+- Test schemas with real API responses before relying on them
