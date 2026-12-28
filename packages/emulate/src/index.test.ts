@@ -636,12 +636,12 @@ test("a buffering report is accepted and changes no progress, completion or orde
 });
 
 test.each([
-  ["anonymous", "", ""],
-  ["same ID", "&session=first", "&session=first"],
-  ["missing ID on retry", "&X-Plex-Session-Identifier=first", ""],
+  ["anonymous", "", "", 89],
+  ["same ID", "&session=first", "&session=first", 0],
+  ["missing ID on retry", "&X-Plex-Session-Identifier=first", "", 89],
 ] as const)(
-  "a reordered playing report cannot reopen completed playback (%s)",
-  async (_scenario, session, retry) => {
+  "a late playing report brings a place back, unless its session has stopped (%s)",
+  async (_scenario, session, retry, place) => {
     const token = await approve();
     const tick = (state: string, time: number, params: string) =>
       request(`/:/timeline?ratingKey=101&state=${state}&time=${time}&duration=100${params}`, token);
@@ -656,11 +656,11 @@ test.each([
     expect((await tick("stopped", 95, session)).status).toBe(200);
     await progress(1, 0);
     expect((await tick("playing", 89, retry)).status).toBe(200);
-    await progress(1, 0);
+    await progress(1, place);
     expect(
       (await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101", token)).status,
     ).toBe(200);
-    await progress(1, 0);
+    await progress(2, 0);
   },
 );
 
@@ -670,7 +670,7 @@ test.each([
   ["unscoped", "B", "", ""],
   ["sequenced B", "B", "&session=B&sequence=1", "&sequence=5"],
 ] as const)(
-  "%s scrobble counts once even when %s stops late",
+  "%s scrobble and the viewing %s finishes are two views",
   async (_name, stopper, params, sequence) => {
     const token = await approve();
     const tick = (session: string, state: "playing" | "stopped", time: number, extra = "") =>
@@ -689,13 +689,13 @@ test.each([
     expect((await request(mark, token)).ok).toBe(true);
     await progress(1, 0);
     expect((await tick(stopper, "stopped", 95)).ok).toBe(true);
-    await progress(1, 0);
-    expect((await tick("A", "playing", 89)).ok).toBe(true);
-    await progress(1, 0);
-    expect((await tick("C", "playing", 40)).ok).toBe(true);
-    await progress(1, 40);
-    expect((await tick("C", "stopped", 95)).ok).toBe(true);
     await progress(2, 0);
+    expect((await tick("A", "playing", 89)).ok).toBe(true);
+    await progress(2, 0);
+    expect((await tick("C", "playing", 40)).ok).toBe(true);
+    await progress(2, 40);
+    expect((await tick("C", "stopped", 95)).ok).toBe(true);
+    await progress(3, 0);
   },
 );
 
@@ -707,13 +707,14 @@ test("an unseen session's late stop retires its delayed playing reports", async 
   expect((await request(timeline + "&state=stopped&time=95&sequence=2", token)).status).toBe(200);
   expect((await request(timeline + "&state=playing&time=94&sequence=1", token)).status).toBe(200);
   expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
   });
 });
 
 test("a paused replay updates progress only from a newer report", async () => {
   const token = await approve();
-  await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101&session=B", token);
+  const last = "/:/timeline?ratingKey=101&duration=100&session=B&state=stopped&time=95";
+  await request(last, token);
   const timeline = "/:/timeline?ratingKey=101&duration=100&session=A";
   await request(timeline + "&state=paused&time=95&sequence=2", token);
   await request(timeline + "&state=playing&time=94&sequence=1", token);
@@ -735,7 +736,7 @@ test("sequenced restarts reject late updates and retired session IDs", async () 
   await tick(3, 1);
   await tick(10, 3);
   expect(await movie()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 10 }] },
   });
   await tick(9, 4);
   await tick(95, 2);
@@ -750,7 +751,7 @@ test("sequenced restarts reject late updates and retired session IDs", async () 
   });
 });
 
-test("auto-scrobble, explicit scrobble and stop count once per playback", async () => {
+test("a viewing counts once, and a scrobble during it counts one more", async () => {
   const token = await approve();
   const tick = (state: string, time: number) =>
     request(`/:/timeline?ratingKey=101&state=${state}&time=${time}&duration=100`, token);
@@ -761,39 +762,97 @@ test("auto-scrobble, explicit scrobble and stop count once per playback", async 
   expect((await mark()).ok).toBe(true);
   expect((await tick("stopped", 100)).ok).toBe(true);
   expect(await movie()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
   });
-  await tick("playing", 95);
-  await tick("paused", 50);
-  await tick("stopped", 1);
+  // Seeking back keeps the new place, and reaching the end from there is another view.
+  await tick("playing", 50);
   expect(await movie()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 50 }] },
   });
-
-  await tick("playing", 0);
   await mark();
   await tick("playing", 92);
   expect(await movie()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 4, viewOffset: 0 }] },
   });
 });
 
-test("a new Plex session can complete again but seeking in the same session cannot", async () => {
+/** What an untouched item holds after `steps`, each a report or a mark. */
+const afterSteps = async (key: string, steps: readonly (readonly [string, number])[]) => {
+  await request("/emulate/reset", "", "POST");
+  const auth = await approve();
+  for (const [state, time] of steps)
+    // oxlint-disable-next-line no-await-in-loop
+    await request(
+      state === "scrobble"
+        ? `/:/scrobble?identifier=com.plexapp.plugins.library&key=${key}`
+        : `/:/timeline?ratingKey=${key}&state=${state}&time=${time}&duration=1000`,
+      auth,
+    );
+  return (await request(`/library/metadata/${key}`, auth)).json();
+};
+
+const left = (viewCount: number, viewOffset: number) => ({
+  MediaContainer: { Metadata: [{ viewCount, viewOffset }] },
+});
+
+test("views and places come out as on a real server", async () => {
+  const mark = ["scrobble", 0] as const;
+  const start = ["playing", 0] as const;
+  const half = ["playing", 500] as const;
+  const end = ["stopped", 1000] as const;
+  // Untouched items: a film and a song. Each row was measured on a real server.
+  const film = "102";
+  const song = "403";
+  const same = [
+    [[start, half, end], left(1, 0)],
+    [[start, half, end, end], left(1, 0)],
+    [[start, half, end, start, half, end], left(2, 0)],
+    [[start, ["playing", 1], end], left(1, 0)],
+    [[start, half, ["playing", 900], mark, end], left(2, 0)],
+    // Nothing was heard of it between its start and its end.
+    [[end], left(0, 0)],
+    [[start, end], left(0, 0)],
+    [[["stopped", 400]], left(0, 400)],
+    [[["stopped", 400], end], left(1, 0)],
+  ] as const;
+  const films = [
+    [[["stopped", 950]], left(0, 0)],
+    [[start, half, ["playing", 870]], left(0, 870)],
+    [[start, half, ["playing", 920]], left(1, 0)],
+    [[start, half, ["playing", 950], ["playing", 300]], left(1, 300)],
+    [[start, half, ["playing", 950], ["playing", 300], ["playing", 950], end], left(2, 0)],
+  ] as const;
+  // Audio keeps its place almost to the end. A mark drops it, and a later report brings it back.
+  const songs = [
+    [[["stopped", 950]], left(0, 950)],
+    [[half, ["stopped", 970]], left(0, 970)],
+    [[half, ["stopped", 991]], left(1, 0)],
+    [[half, ["playing", 900], mark, ["stopped", 940]], left(1, 940)],
+  ] as const;
+  const rows = [
+    ...[...same, ...films].map((row) => [film, ...row] as const),
+    ...[...same, ...songs].map((row) => [song, ...row] as const),
+  ];
+  for (const [key, steps, expected] of rows)
+    // oxlint-disable-next-line no-await-in-loop
+    expect(await afterSteps(key, steps)).toMatchObject(expected);
+});
+
+test("a new Plex session retires the one before it", async () => {
   const token = await approve();
   const tick = (id: string, time: number) =>
     request(
       `/:/timeline?ratingKey=101&state=playing&time=${time}&duration=100&X-Plex-Session-Identifier=${id}`,
       token,
     );
-  await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101&session=first", token);
+  await tick("first", 50);
   await tick("first", 91);
-  await tick("first", 0);
-  await tick("first", 99);
+  await tick("next", 40);
+  await tick("first", 91);
   expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 40 }] },
   });
   await tick("next", 90);
-  await tick("first", 91);
   expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
     MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
   });
@@ -807,7 +866,7 @@ test("scrobble and unscrobble handle both verbs and reject malformed updates", a
   expect((await mark("scrobble", "GET")).ok).toBe(true);
   expect((await mark("scrobble", "POST")).ok).toBe(true);
   expect(await movie()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
   });
   expect((await mark("unscrobble", "POST")).ok).toBe(true);
   expect(await movie()).toMatchObject({
