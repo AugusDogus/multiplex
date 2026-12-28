@@ -109,6 +109,51 @@ static void picture(uint16_t w, uint16_t h, uint16_t aspect_w,
   }
 }
 
+/* What the quads of one command cover beside and on the page. */
+static void covered(const MpxDrawList *list, int bounds[2]) {
+  static MpxDcQuadList q;
+  static uint8_t sheet[MPX_DC_SHEET_W * MPX_DC_SHEET_H];
+  assert(mpx_dc_quads_init(&q, sheet) == MPX_OK);
+  q.wide = true;
+  assert(mpx_dc_quads_append(&q, list) == MPX_OK && q.quad_count > 0);
+  bounds[0] = 9999;
+  bounds[1] = -9999;
+  for (size_t i = 0; i < q.quad_count; ++i) {
+    bounds[0] = q.quads[i].x0 < bounds[0] ? q.quads[i].x0 : bounds[0];
+    bounds[1] = q.quads[i].x1 > bounds[1] ? q.quads[i].x1 : bounds[1];
+  }
+}
+
+static void check_wide(void) {
+  static MpxDrawList list;
+  int b[2];
+  const MpxRect page = {0, 0, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT};
+  const MpxColor c = 0x123456ffu;
+  memset(&list, 0, sizeof(list));
+  list.layout.viewport = page;
+  list.layout.safe_rect = (MpxRect){32, 24, 576, 432};
+  /* A shade over the whole page reaches both edges of the TV. */
+  assert(mpx_draw_gradient_quad(&list, page, c, c, c, c, 0, MPX_CORNER_ALL,
+                                MPX_DRAW_FLAG_FULL_BLEED, 0) == MPX_OK);
+  covered(&list, b);
+  assert(b[0] == -MPX_WIDE_PAD && b[1] == 640 + MPX_WIDE_PAD);
+  /* Only what is meant to bleed does. */
+  const MpxDrawCmd plain = {.rect = page};
+  assert(mpx_wide_rect(&plain, MPX_DC_FB_WIDTH).w == MPX_DC_FB_WIDTH);
+  /* A panel on the page stays where it is, and as wide. */
+  list.cmd_count = 0;
+  assert(mpx_draw_round_rect(&list, (MpxRect){40, 40, 200, 100}, c, c, 0, 8, 4,
+                             0) == MPX_OK);
+  covered(&list, b);
+  assert(b[0] == 40 && b[1] == 240);
+  /* A face at the page's edge goes on past it, still round. */
+  list.cmd_count = 0;
+  assert(mpx_draw_circle_overhang(&list, (MpxRect){600, 40, 80, 80}, 0, c, 0) ==
+         MPX_OK);
+  covered(&list, b);
+  assert(b[0] == 600 && b[1] == 680);
+}
+
 static void check_aspect(void) {
   int b[4];
   picture(320, 180, 16, 9, b); /* letterboxed */
@@ -125,5 +170,6 @@ int main(void) {
   check_vmu();
   check_jitter();
   check_aspect();
+  check_wide();
   puts("dreamcast platform: PASS");
 }

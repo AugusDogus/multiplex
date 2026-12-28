@@ -11,6 +11,7 @@
  * them as one presorted translucent list.
  */
 
+#include "../shared/mpx_wide.h"
 #include "mpx_core.h"
 #include "mpx_font_atlas.h"
 
@@ -79,6 +80,7 @@ typedef struct MpxDcQuadList {
   uint32_t quads_dropped;
   uint32_t video_planes;
   uint16_t video_aspect_w, video_aspect_h; /* of the picture in TEX_VIDEO */
+  bool wide; /* A 16:9 TV: quads go from -MPX_WIDE_PAD to 640 + MPX_WIDE_PAD. */
   size_t quad_count;
   MpxDcQuad quads[MPX_DC_MAX_QUADS];
 } MpxDcQuadList;
