@@ -14,6 +14,7 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
 import gg.multiplex.android.playback.TrackRequest
 import gg.multiplex.android.playback.TrackSwitcher
+import gg.multiplex.android.playback.Transport
 import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.android.ui.tv.isTelevision
 import gg.multiplex.core.account.Friend
@@ -1345,7 +1346,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val local = graph.downloads.local(h.scope.key(item.ratingKey))
         val full = resolved ?: local?.item?.let { withPreferredTracks(h.scope, it) } ?: if (item.type == "movie" || item.type == "episode") {
             when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
-                is PlexResult.Ok -> withPreferredTracks(h.server, loaded.value)
+                is PlexResult.Ok -> loaded.value
                 is PlexResult.Err -> {
                     notify("${item.title} plays without Skip Intro and a choice of subtitles.", loaded.error)
                     item
@@ -1354,8 +1355,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             item
         }
-        val queue = if (item.type == "track") siblings.filter { it.type == "track" } else listOf(full)
-        val entries = queue.mapNotNull { entry(h, it, live?.session?.id) }
+        val playing = if (local != null || resolved != null || live != null) Starting(full) else withPreferredTracks(h, full)
+        val queue = if (item.type == "track") siblings.filter { it.type == "track" } else listOf(playing.item)
+        val entries = playing.entry?.let(::listOf) ?: queue.mapNotNull { entry(h, it, live?.session?.id) }
         val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
         if (start < 0 || home?.scope != signedIn.scope) {
             live?.let(::release)
@@ -1363,8 +1365,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         startPlayback(h.scope, h.server, entries, start, startMs, autoPlay, live)
         val video = entries[start].takeIf { it.nowPlaying.track == MediaTrack.Video && !it.nowPlaying.live }
-        if (video != null) switcher.track(VideoPlayback(h.server, full, video, _quality.value))
-        _playing.value = PlayingDetails(full, next = null)
+        if (video != null) switcher.track(VideoPlayback(h.server, playing.item, video, _quality.value), playing.onServer)
+        _playing.value = PlayingDetails(playing.item, next = null)
         if (full.type == "episode" && graph.network.online.value) {
             detailsJob = viewModelScope.launch {
                 val next = nextEpisode(h, full)
@@ -1374,18 +1376,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** A video about to play: [entry] is how, once that is planned, and [onServer] what Plex has selected for it. */
+    private class Starting(val item: MediaItem, val entry: QueueEntry? = null, val onServer: StreamSelection = StreamSelection.of(item.firstPart))
+
     /**
-     * [item] with the tracks this device prefers, unless the viewer chose others for it in the player.
-     * They are saved on the server like any pick, since that is where a converted stream reads them.
+     * [item] with the tracks from this device's settings. Like a pick in the player, they are saved on
+     * the server only when it makes the stream and reads them there: for a video that plays as it is,
+     * what Plex and other apps have selected stays.
      */
-    private suspend fun withPreferredTracks(server: VerifiedServer, item: MediaItem): MediaItem {
-        val id = item.firstPart?.id ?: return item
-        val wanted = preferredTracks(server.machineIdentifier, item) ?: return item
-        return when (val saved = graph.library.selectStreams(server, id, wanted)) {
-            is PlexResult.Ok -> item.withSelection(wanted)
+    private suspend fun withPreferredTracks(h: Home, item: MediaItem): Starting {
+        val part = item.firstPart?.id ?: return Starting(item)
+        val wanted = preferredTracks(h.server.machineIdentifier, item) ?: return Starting(item)
+        val chosen = item.withSelection(wanted)
+        val entry = plan(h, chosen) ?: return Starting(item)
+        when (Transport.of(entry.intent)) {
+            Transport.Direct -> return Starting(chosen, entry, StreamSelection.of(item.firstPart))
+            // Its tracks cannot be changed, so it plays the ones Plex has selected.
+            Transport.Fixed -> return Starting(item)
+            is Transport.Transcode -> Unit
+        }
+        return when (val saved = graph.library.selectStreams(h.server, part, wanted)) {
+            is PlexResult.Ok -> Starting(chosen, entry)
             is PlexResult.Err -> {
                 notify("${item.title} plays with the audio and subtitles Plex chose, not the ones in your settings.", saved.error)
-                item
+                Starting(item)
             }
         }
     }

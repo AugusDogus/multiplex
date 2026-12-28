@@ -89,9 +89,13 @@ class TrackSwitcher(
     /** Media3 can reject a specific stream even when the device advertises its codec. */
     private var audioTranscodeRequired: Set<Long> = emptySet()
 
-    /** Tracks [playback], which was just loaded (null when no on-demand video plays). Picks in flight go stale. */
-    fun track(playback: VideoPlayback?) {
-        order.track(playback?.selection)
+    /**
+     * Tracks [playback], which was just loaded (null when no on-demand video plays). Picks in flight
+     * go stale. [onServer] is what Plex has selected where other tracks play: it is told of them
+     * before the first stream it has to make.
+     */
+    fun track(playback: VideoPlayback?, onServer: StreamSelection? = playback?.selection) {
+        order.track(onServer)
         burnRequired = emptySet()
         audioTranscodeRequired = emptySet()
         loaded(playback)

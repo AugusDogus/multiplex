@@ -982,6 +982,26 @@ class TrackSwitcherTest {
     }
 
     @Test
+    fun `the server hears of tracks from the settings only before it makes the stream`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(200)
+            rig(pms, movie(audio = english.id), PlaybackQuality.Original) {
+                val video = checkNotNull(switcher.video.value)
+                val onServer = video.selection
+                switcher.track(video.copy(item = video.item.withSelection(StreamSelection(commentary.id, null))), onServer)
+                runCurrent()
+                assertEquals("a video that plays as it is changes nothing on the server", 0, pms.requestCount)
+
+                engine.onLoad = { assertEquals("saved before the server's stream loads", 1, pms.requestCount) }
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
+            }
+            assertEquals(listOf("12" to "0"), pms.writes())
+        }
+    }
+
+    @Test
     fun `a stale write equal to the playing pair needs no restore and includes the default audio`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
