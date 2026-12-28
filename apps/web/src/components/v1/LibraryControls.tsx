@@ -96,6 +96,7 @@ export function LibraryControls(props: {
                 <MenuCheckboxItem
                   key={option.id}
                   checked={option === type}
+                  closeOnClick
                   onClick={() => onChange(BrowseQuery.withType(option.id ?? ""))}
                 >
                   {option.title}

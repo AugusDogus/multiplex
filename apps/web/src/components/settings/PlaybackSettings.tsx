@@ -157,6 +157,7 @@ function Choose<A extends string | null>(props: {
           <MenuCheckboxItem
             key={label}
             checked={value === current?.value}
+            closeOnClick
             onClick={() => props.onChange(value)}
           >
             {label}
