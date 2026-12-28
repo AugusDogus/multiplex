@@ -7,7 +7,14 @@ import { openAccount } from "./openAccount";
 
 /** How a server behaves: as it should, or answering each request with this status, or not at all. */
 type Mode = "Up" | "Hangs" | number;
-type Relay = { mode: Mode; delayMs: number; stop: () => void; readonly url: URL };
+type Relay = {
+  mode: Mode;
+  delayMs: number;
+  /** Refuses each request with an access token this one does not know; it says who it is to anybody. */
+  knows: (accessToken: string | null) => boolean;
+  stop: () => void;
+  readonly url: URL;
+};
 
 let emulator: ReturnType<typeof startEmulator>;
 let plex: Relay;
@@ -15,10 +22,16 @@ let haus: Relay;
 let cabin: Relay;
 let client: WebClient;
 let token: string;
+/** The access token of each server that plex.tv hands out, given how often it was asked before. */
+let accessToken: (asked: number) => string;
 
 /** Stands in front of the emulator as one of several machines, each with a will of its own. */
 function relay(edit: (path: string, body: string) => string): Relay {
-  const state: { mode: Mode; delayMs: number } = { mode: "Up", delayMs: 0 };
+  const state: Pick<Relay, "mode" | "delayMs" | "knows"> = {
+    mode: "Up",
+    delayMs: 0,
+    knows: () => true,
+  };
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -28,6 +41,10 @@ function relay(edit: (path: string, body: string) => string): Relay {
       if (typeof state.mode === "number") return new Response("no", { status: state.mode });
       const url = new URL(req.url);
       const headers = new Headers(req.headers);
+      if (url.pathname !== "/identity" && !state.knows(headers.get("X-Plex-Token")))
+        return new Response("no", { status: 401 });
+      // The emulator itself only knows the account's token.
+      if (token !== "" && headers.has("X-Plex-Token")) headers.set("X-Plex-Token", token);
       headers.delete("host");
       headers.set("accept-encoding", "identity");
       const answer = await fetch(new URL(url.pathname + url.search, emulator.url), {
@@ -47,13 +64,18 @@ const Resources = S.fromJsonString(S.Array(S.Record(S.String, S.Json)));
 
 beforeEach(async () => {
   emulator = startEmulator(0);
+  token = "";
+  accessToken = () => "access";
+  let asked = 0;
   haus = relay((_, body) => body);
   cabin = relay((_, body) => body.replaceAll("multiplex-local-pms", "cabin"));
   plex = relay((path, body) => {
     if (path !== "/api/v2/resources") return body;
     const [mine] = S.decodeUnknownSync(Resources)(body);
+    const access = accessToken(asked++);
     const at = (name: string, id: string, { port, origin }: URL, owned: boolean) => ({
       ...mine,
+      accessToken: access,
       name,
       clientIdentifier: id,
       owned,
@@ -121,23 +143,46 @@ test("a server that answers with an error keeps the sign-in, and opens once it i
   });
 });
 
-test("only a 401 gives the sign-in up, from the server or from plex.tv", async () => {
-  // The server says who it is, and then refuses the token.
-  const refusing = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch: (req) =>
-      new URL(req.url).pathname === "/identity"
-        ? Response.json({ MediaContainer: { machineIdentifier: "multiplex-local-pms" } })
-        : new Response("no", { status: 401 }),
-  });
-  haus = { ...haus, url: refusing.url };
-  expect(await openAccount(client, token, both)).toMatchObject({ kind: "Rejected" });
-  await refusing.stop(true);
-
+test("only a 401 from plex.tv gives the sign-in up", async () => {
   plex.mode = 401;
   expect(await openAccount(client, token, both)).toMatchObject({ kind: "Rejected" });
+  // Whatever the server says of it.
+  haus.knows = () => false;
+  expect(await openAccount(client, token, both)).toMatchObject({ kind: "Rejected" });
   plex.mode = 403;
+  expect(await openAccount(client, token, both)).toMatchObject({
+    kind: "Failed",
+    failure: { why: "PlexError" },
+  });
+});
+
+test("a server that refuses its access token opens with the new one that plex.tv has", async () => {
+  accessToken = (asked) => (asked === 0 ? "old" : "new");
+  haus.knows = (access) => access === "new";
+  expect(await openAccount(client, token, both)).toMatchObject({
+    kind: "Opened",
+    value: { ready: { catalog: { server: { name: "Haus", accessToken: "new" } } } },
+  });
+});
+
+test("a server that goes on refusing keeps the sign-in, and says so", async () => {
+  haus.knows = () => false;
+  expect(await openAccount(client, token, both)).toEqual({
+    kind: "Failed",
+    failure: {
+      why: "Refused",
+      server: { machineIdentifier: "multiplex-local-pms", name: "Haus" },
+      servers: haveServers(false, true),
+    },
+  });
+});
+
+test("a server that refuses while plex.tv does not answer is plex.tv's to explain", async () => {
+  haus.knows = () => {
+    // It answered once, with where the server is.
+    plex.mode = 502;
+    return false;
+  };
   expect(await openAccount(client, token, both)).toMatchObject({
     kind: "Failed",
     failure: { why: "PlexError" },

@@ -24,6 +24,8 @@ export type Unreached = {
     /** The server does not answer, or only with an error. */
     | "Server"
     | "ServerError"
+    /** The server refuses the access token that plex.tv gives for it. */
+    | "Refused"
     | "NoServers";
   /** The server that was wanted, once it is known. */
   readonly server?: Pick<ServerChoice, "machineIdentifier" | "name"> | undefined;
@@ -37,18 +39,23 @@ export type Opened = {
   readonly everyServer: Promise<readonly VerifiedServer[]>;
 };
 
-/** Only a refused sign-in (401), by plex.tv or by the server, means it is no good any more. */
+/** Only plex.tv's 401 means that the sign-in is no good any more. */
 type Failure =
-  | { readonly kind: "Rejected"; readonly message: string }
+  | { readonly kind: "Rejected" }
   | { readonly kind: "Unreached"; readonly failure: Unreached };
 
 const unreached = (failure: Unreached): Failure => ({ kind: "Unreached", failure });
 const rejected = (error: unknown): error is HttpStatusError =>
   error instanceof HttpStatusError && error.status === 401;
 
+const refusedByServer = (result: Result.Result<unknown, Failure>) =>
+  Result.isFailure(result) &&
+  result.failure.kind === "Unreached" &&
+  result.failure.failure.why === "Refused";
+
 /** What a failed request to plex.tv means. */
 function plexFailure(error: { readonly message: string }): Failure {
-  if (rejected(error)) return { kind: "Rejected", message: describe(error) };
+  if (rejected(error)) return { kind: "Rejected" };
   return unreached({ why: error instanceof NetworkError ? "Plex" : "PlexError", servers: [] });
 }
 
@@ -138,24 +145,26 @@ function load(
     const everyServer = Effect.runPromise(servers);
     const { catalog, notice } = yield* loadCatalog(client, server, Fiber.join(saved)).pipe(
       Effect.catch((error) =>
-        rejected(error)
-          ? Effect.fail<Failure>({ kind: "Rejected", message: describe(error) })
-          : choices.pipe(
-              Effect.flatMap((all) =>
-                Effect.fail(
-                  unreached({
-                    why: error instanceof NetworkError ? "Server" : "ServerError",
-                    server: { machineIdentifier: server.machineIdentifier, name: server.name },
-                    // It said who it is, but it cannot be opened.
-                    servers: all.map((choice) =>
-                      choice.machineIdentifier === server.machineIdentifier
-                        ? { ...choice, reachable: false }
-                        : choice,
-                    ),
-                  }),
+        choices.pipe(
+          Effect.flatMap((all) =>
+            Effect.fail(
+              unreached({
+                why: rejected(error)
+                  ? "Refused"
+                  : error instanceof NetworkError
+                    ? "Server"
+                    : "ServerError",
+                server: { machineIdentifier: server.machineIdentifier, name: server.name },
+                // It said who it is, but it cannot be opened.
+                servers: all.map((choice) =>
+                  choice.machineIdentifier === server.machineIdentifier
+                    ? { ...choice, reachable: false }
+                    : choice,
                 ),
-              ),
+              }),
             ),
+          ),
+        ),
       ),
     );
     // Usually all have answered by now; an offline one is not worth waiting for.
@@ -166,7 +175,8 @@ function load(
   // the account has answered, which says first whether the sign-in is dead.
   return Effect.all([account, Effect.result(library)], { concurrency: 2 }).pipe(
     Effect.flatMap(([session, opened]) =>
-      Effect.fromResult(opened).pipe(
+      // plex.tv may have a newer access token for a server that refuses this one.
+      (refusedByServer(opened) ? library : Effect.fromResult(opened)).pipe(
         Effect.map(({ catalog, notice, answered, everyServer }): Opened => {
           const ready: Ready = { client, session, servers: answered, catalog };
           return { ready, notice, everyServer };

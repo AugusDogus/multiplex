@@ -59,7 +59,7 @@ function send(operation: string, url: URL, options: RequestOptions) {
                   operation,
                   url: redact(url),
                   status: response.status,
-                  message: `${operation} failed with HTTP ${response.status}${body ? `: ${body.slice(0, 200)}` : ""}.${response.status === 401 ? " The Plex token is missing or no longer valid; sign in again." : ""}`,
+                  message: `${operation} failed with HTTP ${response.status}${body ? `: ${body.slice(0, 200)}` : ""}.${response.status === 401 ? " It refuses this sign-in. Reload this page to connect again." : ""}`,
                 }),
               ),
             ),
