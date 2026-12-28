@@ -113,6 +113,12 @@ public struct PlaybackState: Sendable, Equatable {
         guard status == .playing, sampledAtMs > 0, nowMs > sampledAtMs else { return positionMs }
         return positionMs + UInt64(Double(nowMs - sampledAtMs) * max(0, rate))
     }
+
+    /// `positionMs(at:)`, or `nil` while loading: a room moves on meanwhile, and a correction for that
+    /// would start the loading over, once a second and for good on a device or server that needs longer.
+    public func measuredPositionMs(at nowMs: UInt64) -> UInt64? {
+        isReadyToPlay && status != .loading ? positionMs(at: nowMs) : nil
+    }
 }
 
 /// Playback engines Multiplex can drive. libmpv is opt-in (`MULTIPLEX_MPV=1`).
