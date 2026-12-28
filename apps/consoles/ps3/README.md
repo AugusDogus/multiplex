@@ -24,7 +24,7 @@ To update, install the new package over the old one. Your sign-in stays. To remo
 
 ### What to expect
 
-It has been tried in the RPCS3 emulator, installed from this package, never on a real PS3. Please report what you see. Most useful are whether the code appears, whether Home moves smoothly, and whether a film at 720p plays without stuttering.
+It has been tried in the RPCS3 emulator, installed from this package, never on a real PS3. Please report what you see. Most useful are whether the code appears, whether Home moves smoothly, whether a film plays without stuttering, and whether it still does at 720p. Films start at 480p, because we estimate that a real PS3 is too slow for 720p; pick 720p in the quality menu.
 
 - Cross confirms, Circle goes back, Square plays and pauses, Start opens the options, and L1 and R1 skip.
 - If it says that it is offline, check the console's network settings and its clock. A wrong date makes secure connections fail.
