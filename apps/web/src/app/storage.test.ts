@@ -260,3 +260,20 @@ describe("CatalogCache", () => {
     expect(SessionFingerprint.of(token)).toMatch(/^[0-9a-f]{16}$/);
   });
 });
+
+describe("tracks picked in the player", () => {
+  test("are remembered for the last 500 videos, the newest last", () => {
+    for (let part = 1; part <= 500; part++) Storage.rememberChosenTracks("den", part);
+    // Picked again, so it is the newest now.
+    Storage.rememberChosenTracks("den", 1);
+    Storage.rememberChosenTracks("den", 501);
+    expect([1, 2, 3, 501].map((part) => Storage.hasChosenTracks("den", part))).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
+    // Part numbers repeat across servers.
+    expect(Storage.hasChosenTracks("attic", 1)).toBe(false);
+  });
+});

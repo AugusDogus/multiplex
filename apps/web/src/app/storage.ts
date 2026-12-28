@@ -1,6 +1,7 @@
 import { Result, Schema as S } from "effect";
 import { MediaItem, MediaKind } from "../client/library";
 import { PinnedSource } from "../client/pinnedSources";
+import { PlaybackPreferences, Preferences } from "../client/playbackPreferences";
 import { WatchlistEntry } from "../client/watchlist";
 
 /**
@@ -97,6 +98,7 @@ export type PendingAuth = typeof PendingAuth.Type;
 const Remembered = S.Struct({ user: S.String, server: S.String });
 type Remembered = typeof Remembered.Type;
 const decodeRemembered = S.decodeUnknownResult(S.fromJsonString(Remembered));
+const decodePlayback = S.decodeUnknownResult(S.fromJsonString(PlaybackPreferences));
 const decodePendingAuth = S.decodeUnknownResult(S.fromJsonString(PendingAuth));
 
 const keys = {
@@ -107,6 +109,8 @@ const keys = {
   library: "mpx.library",
   catalog: "mpx.catalog",
   autoPlay: "mpx.autoPlay",
+  playback: "mpx.playback",
+  chosenTracks: "mpx.chosenTracks",
   pendingAuth: "mpx.pendingAuth",
 } as const;
 
@@ -126,6 +130,11 @@ function write(key: string, value: string | null) {
     // Storage blocked or full: the app still works, it just forgets on reload.
   }
 }
+
+/** Videos to remember picked tracks for, newest last. */
+const chosenLimit = 500;
+const chosenTracks = (): readonly string[] =>
+  (read(keys.chosenTracks) ?? "").split("\n").filter((video) => video !== "");
 
 const sameScope = (a: CatalogScope, b: CatalogScope) =>
   a.mode === "Live" ? b.mode === "Live" : b.mode === "Emulator" && a.origin === b.origin;
@@ -154,6 +163,27 @@ export const Storage = {
   /** Whether the next episode plays on its own when one ends. */
   autoPlay: () => read(keys.autoPlay) !== "off",
   saveAutoPlay: (on: boolean) => write(keys.autoPlay, on ? null : "off"),
+  /** What titles start with in this browser, from the Playback page in Settings. */
+  playback: (): PlaybackPreferences => {
+    const raw = read(keys.playback);
+    const decoded = raw === null ? undefined : decodePlayback(raw);
+    return decoded !== undefined && Result.isSuccess(decoded)
+      ? decoded.success
+      : Preferences.standard;
+  },
+  savePlayback: (preferences: PlaybackPreferences) =>
+    write(keys.playback, JSON.stringify(preferences)),
+  /**
+   * Whether the viewer picked tracks for this video in the player. Plex has them then, and the
+   * Playback settings leave the video alone.
+   */
+  hasChosenTracks: (machineIdentifier: string, partId: number) =>
+    chosenTracks().includes(`${machineIdentifier}/${partId}`),
+  rememberChosenTracks: (machineIdentifier: string, partId: number) => {
+    const video = `${machineIdentifier}/${partId}`;
+    const others = chosenTracks().filter((chosen) => chosen !== video);
+    write(keys.chosenTracks, [...others, video].slice(-chosenLimit).join("\n"));
+  },
   /** Machine identifier of the server last browsed, which the next start opens. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),

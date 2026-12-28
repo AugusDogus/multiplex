@@ -1,4 +1,6 @@
+import type { MediaItem } from "../client/library";
 import type { TrackDelivery } from "../client/playback";
+import { Streams } from "../client/streams";
 
 /** What the server streams for an audio/subtitle pick: the delivery and the chosen stream IDs. */
 export type TrackSelection = {
@@ -16,6 +18,14 @@ const serverSubtitle = (s: TrackSelection) =>
 export type StreamPair = { readonly audioStreamID?: number; readonly subtitleStreamID: number };
 
 export const StreamPair = {
+  /** The tracks `item` plays, which are the server's own unless this app selected others. */
+  of: (item: MediaItem): StreamPair => {
+    const audio = Streams.currentAudio(item)?.id;
+    return {
+      ...(audio === undefined ? {} : { audioStreamID: audio }),
+      subtitleStreamID: Streams.selectedSubtitle(item)?.id ?? 0,
+    };
+  },
   same: (a: StreamPair, b: StreamPair) =>
     a.audioStreamID === b.audioStreamID && a.subtitleStreamID === b.subtitleStreamID,
 } as const;

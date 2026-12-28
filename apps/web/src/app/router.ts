@@ -15,7 +15,7 @@ import { MediaKind } from "../client/library";
  * - `/collection/:ratingKey?title=:title` the items in one collection
  * - `/watchlist` the whole Plex watchlist
  * - `/rooms` Watch Together rooms
- * - `/settings` or `/settings/appearance` Appearance and settings
+ * - `/settings` or `/settings/appearance` Appearance, profile and server; `/settings/playback` Playback
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
  *
@@ -54,10 +54,17 @@ export type Route =
   /** The whole Plex watchlist. */
   | { readonly kind: "Watchlist" }
   | { readonly kind: "Rooms" }
-  | { readonly kind: "Settings" }
+  | { readonly kind: "Settings"; readonly page: SettingsPage }
   | { readonly kind: "Item"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Watch"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Room"; readonly roomId: string };
+
+/** The pages of Settings, in the order they are listed. */
+export type SettingsPage = "appearance" | "playback";
+export const settingsPages = [
+  { page: "appearance", title: "Appearance" },
+  { page: "playback", title: "Playback" },
+] as const satisfies readonly { readonly page: SettingsPage; readonly title: string }[];
 
 /** The places the shell navigates to by name. */
 export type Destination = "Home" | "Library" | "Rooms";
@@ -70,7 +77,7 @@ const roomsPath = /^\/rooms\/?$/;
 const hubPath = /^\/hub\/?$/;
 /** Lists a server may hand out for a Home row; anything else is not a page. */
 const hubKeyPattern = /^\/(?:library|hubs)\/[^\s\\#]{1,512}$/;
-const settingsPath = /^\/settings(?:\/appearance)?\/?$/;
+const settingsPath = /^\/settings(?:\/(appearance|playback))?\/?$/;
 
 const kindSlugs = {
   movies: "movies",
@@ -168,7 +175,9 @@ function page(url: URL): Route | undefined {
   if (url.pathname === "/" || url.pathname === "") return home;
   if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
   if (watchlistPath.test(url.pathname)) return { kind: "Watchlist" };
-  if (settingsPath.test(url.pathname)) return { kind: "Settings" };
+  const settings = settingsPath.exec(url.pathname);
+  if (settings)
+    return { kind: "Settings", page: settings[1] === "playback" ? "playback" : "appearance" };
   if (hubPath.test(url.pathname)) {
     const key = url.searchParams.get("key") ?? "";
     return hubKeyPattern.test(key)
@@ -252,7 +261,7 @@ export const Route = {
       case "Rooms":
         return "/rooms";
       case "Settings":
-        return "/settings/appearance";
+        return `/settings/${route.page}`;
       case "Item":
         return `/item/${encodeURIComponent(route.ratingKey)}${serverQuery(route)}`;
       case "Watch":

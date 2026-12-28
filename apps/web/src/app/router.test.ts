@@ -9,8 +9,10 @@ describe("Route.parse", () => {
     expect(at("/library")).toEqual({ kind: "Library", media: null });
     expect(at("/library/movies")).toEqual({ kind: "Library", media: "movies" });
     expect(at("/rooms")).toEqual({ kind: "Rooms" });
-    expect(at("/settings")).toEqual({ kind: "Settings" });
-    expect(at("/settings/appearance")).toEqual({ kind: "Settings" });
+    expect(at("/settings")).toEqual({ kind: "Settings", page: "appearance" });
+    expect(at("/settings/appearance")).toEqual({ kind: "Settings", page: "appearance" });
+    expect(at("/settings/playback")).toEqual({ kind: "Settings", page: "playback" });
+    expect(at("/settings/other")).toBeUndefined();
     expect(at("/item/42")).toEqual({ kind: "Item", ratingKey: "42" });
     expect(at("/watch/42")).toEqual({ kind: "Watch", ratingKey: "42" });
     expect(at("/room/film-night_2")).toEqual({ kind: "Room", roomId: "film-night_2" });
@@ -89,7 +91,7 @@ describe("The server an address names", () => {
     const routes: readonly Route[] = [
       Route.home,
       { kind: "Watchlist" },
-      { kind: "Settings" },
+      { kind: "Settings", page: "playback" },
       { kind: "Room", roomId: "abc" },
     ];
     for (const route of routes) expect(Route.on(route, server)).toEqual(route);

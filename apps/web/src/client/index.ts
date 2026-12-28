@@ -131,8 +131,16 @@ export function createWebClient(ctx: PlexContext) {
     /** Tunes a channel; `id` opens one already tuned again under the name it has. */
     liveStream: (server: VerifiedServer, channel: Channel, options?: { readonly id?: string }) =>
       Library.liveStream(ctx, server, channel, options),
-    plan: (server: VerifiedServer, item: MediaItem, env: MediaEnvironment, options: PlanOptions) =>
+    plan: (
+      server: VerifiedServer,
+      item: MediaItem,
+      env: MediaEnvironment,
+      options: PlanOptions,
+      /** Runs first when the server makes the stream, which reads the tracks it has selected. */
+      beforeStream: ReturnType<typeof Library.selectStreams> | Effect.Effect<void> = Effect.void,
+    ) =>
       planPlayback(ctx, server, item, env, options).pipe(
+        Effect.tap((intent) => (intent.kind === "Hls" ? beforeStream : Effect.void)),
         Effect.flatMap((intent) => Playback.decide(ctx, server, item, intent)),
       ),
     stopTranscode: (

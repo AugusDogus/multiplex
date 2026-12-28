@@ -1,10 +1,13 @@
 import { Check, Plus, Server } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { InAppLink } from "~/app/inAppLink";
 import { Profiles } from "~/app/People";
+import { Route, type SettingsPage, settingsPages } from "~/app/router";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
 import type { HomeUser } from "~/client/home";
 import { AddThemeDialog } from "~/components/settings/AddThemeDialog";
+import { PlaybackSettings } from "~/components/settings/PlaybackSettings";
 import { AppearanceModes, ThemeLibrary } from "~/components/settings/ThemeLibrary";
 import { Button } from "~/components/ui/button";
 import {
@@ -23,6 +26,8 @@ import type { Problem } from "~/client/problem";
 import { cn } from "~/lib/utils";
 
 export interface SettingsViewProps {
+  readonly page: SettingsPage;
+  readonly onOpenPage: (page: SettingsPage) => void;
   readonly session: Session;
   readonly server: VerifiedServer;
   readonly servers: readonly VerifiedServer[];
@@ -36,8 +41,30 @@ type OpenDialog =
   | { readonly kind: "Add" }
   | { readonly kind: "Remove"; readonly theme: VsCodeTheme };
 
-/** Appearance, then which Plex Home profile and server this browser uses. */
+/** Appearance or Playback. Wide windows list them in the sidebar, phones above the page. */
 export function SettingsView(props: SettingsViewProps) {
+  return (
+    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
+      <nav aria-label="Settings" className="bg-muted flex gap-1 rounded-lg p-1 md:hidden">
+        {settingsPages.map(({ page, title }) => (
+          <a
+            key={page}
+            href={Route.format({ kind: "Settings", page })}
+            aria-current={props.page === page ? "page" : undefined}
+            onClick={(event) => InAppLink.follow(event, () => props.onOpenPage(page))}
+            className="text-muted-foreground aria-[current=page]:bg-background aria-[current=page]:text-foreground focus-visible:ring-ring flex min-h-9 flex-1 items-center justify-center rounded-md text-sm font-medium outline-none focus-visible:ring-2 aria-[current=page]:shadow-sm"
+          >
+            {title}
+          </a>
+        ))}
+      </nav>
+      {props.page === "playback" ? <PlaybackSettings /> : <Appearance {...props} />}
+    </main>
+  );
+}
+
+/** Colors, then which Plex Home profile and server this browser uses. */
+function Appearance(props: SettingsViewProps) {
   const { theme, setTheme } = useTheme();
   const snapshot = useThemePreferences();
   const [dialog, setDialog] = useState<OpenDialog>({ kind: "None" });
@@ -54,7 +81,7 @@ export function SettingsView(props: SettingsViewProps) {
   const close = () => setDialog({ kind: "None" });
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
+    <>
       <h1 className="text-2xl font-semibold">Appearance</h1>
       <Group title="Color scheme">
         <AppearanceModes
@@ -175,7 +202,7 @@ export function SettingsView(props: SettingsViewProps) {
           </DialogPopup>
         </Dialog>
       ) : null}
-    </main>
+    </>
   );
 }
 

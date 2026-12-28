@@ -10,6 +10,7 @@ import type { HomeUser } from "../client/home";
 import { createWebClient, type WebClient } from "../client/index";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
+import type { Quality } from "../client/playback";
 import { type Described, Problem } from "../client/problem";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { hostId, type Room as RoomData, Together } from "../client/together";
@@ -52,7 +53,7 @@ import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
 import { release } from "./liveChannel";
 import { preloadEngine } from "./preloadEngine";
-import { type Destination, Route } from "./router";
+import { type Destination, Route, type SettingsPage, settingsPages } from "./router";
 import { runCancellable, runResult } from "./run";
 import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
@@ -1098,11 +1099,16 @@ export function App() {
    * Resolves to why the item could not start, if it could not. `leaving` runs only once it can,
    * right before the page changes.
    */
-  async function playItem(item: MediaItem, mode: "push" | "replace", leaving = () => {}) {
+  async function playItem(
+    item: MediaItem,
+    mode: "push" | "replace",
+    leaving = () => {},
+    quality?: Quality,
+  ) {
     remember(item);
     const seq = ++navSeq.current;
     setStatus(`Starting ${item.title}`);
-    const result = await runResult(prepare(client, catalog.server, item));
+    const result = await runResult(prepare(client, catalog.server, item, quality));
     if (seq !== navSeq.current) return undefined;
     setStatus(null);
     if (Result.isFailure(result))
@@ -1289,6 +1295,7 @@ export function App() {
     window.scrollTo({ top: 0 });
   }
 
+  const openSettings = (page: SettingsPage) => open({ kind: "Settings", page });
   const openLibrary = (media: MediaKind | null) => open({ kind: "Library", media });
 
   function navigate(destination: Destination) {
@@ -1664,7 +1671,14 @@ export function App() {
       label: "Appearance settings",
       icon: "settings",
       keywords: ["preferences", "colors", "themes", "account", "profile", "server"],
-      run: () => open({ kind: "Settings" }),
+      run: () => openSettings("appearance"),
+    },
+    {
+      id: "playback",
+      label: "Playback settings",
+      icon: "settings",
+      keywords: ["preferences", "quality", "audio", "subtitles", "language", "auto play"],
+      run: () => openSettings("playback"),
     },
     themeAction("light", "Use light mode"),
     themeAction("dark", "Use dark mode"),
@@ -1768,7 +1782,12 @@ export function App() {
       case "Rooms":
         return [{ label: "Watch Together" }];
       case "Settings":
-        return [{ label: "Settings" }, { label: "Appearance" }];
+        return [
+          { label: "Settings" },
+          ...settingsPages
+            .filter(({ page }) => page === view.page)
+            .map(({ title }) => ({ label: title })),
+        ];
       case "Home":
         return [];
     }
@@ -1833,7 +1852,7 @@ export function App() {
               current={currentRouteVal}
               {...libraryPicker}
               onNavigate={navigate}
-              onSettings={() => open({ kind: "Settings" })}
+              onSettings={openSettings}
               onSignOut={signOut}
             />
 
@@ -1913,6 +1932,8 @@ export function App() {
                 />
               ) : view.kind === "Settings" ? (
                 <SettingsView
+                  page={view.page}
+                  onOpenPage={openSettings}
                   session={session}
                   server={catalog.server}
                   servers={servers}
@@ -2004,7 +2025,7 @@ export function App() {
               onSwitchProfile={switchToProfile}
               onNavigate={navigate}
               onSearch={() => setModal({ kind: "Palette" })}
-              onSettings={() => open({ kind: "Settings" })}
+              onSettings={() => openSettings("appearance")}
               onSwitchServer={(id) => void switchServer(id)}
               onSignOut={signOut}
             />
@@ -2065,7 +2086,7 @@ export function App() {
               server={catalog.server}
               planned={stage.planned}
               onClose={() => back()}
-              onPlayNext={(item, leaving) => playItem(item, "replace", leaving)}
+              onPlayNext={(item, leaving, quality) => playItem(item, "replace", leaving, quality)}
               onProgressSaved={refresh}
             />
           ) : null}

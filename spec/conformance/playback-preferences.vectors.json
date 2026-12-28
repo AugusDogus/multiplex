@@ -1,0 +1,953 @@
+{
+  "version": 1,
+  "description": "Which audio and subtitle track a title starts with, from its streams, the Playback settings and the device's language. A null preference is Set by Plex. A null track is none.",
+  "cases": [
+    {
+      "name": "Set by Plex changes nothing",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "Set by Plex keeps the subtitle Plex selected",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 5
+      }
+    },
+    {
+      "name": "the preferred audio language plays",
+      "device": "en",
+      "preferences": {
+        "audio": "en",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a title without the preferred audio language keeps Plex's choice",
+      "device": "en",
+      "preferences": {
+        "audio": "de",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a track already in the preferred language stays",
+      "device": "en",
+      "preferences": {
+        "audio": "en",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "commentary is not the preferred audio",
+      "device": "en",
+      "preferences": {
+        "audio": "en",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng",
+          "title": "Director's Commentary"
+        },
+        {
+          "id": 3,
+          "streamType": 2,
+          "languageCode": "eng"
+        }
+      ],
+      "expect": {
+        "audio": 3,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "both codes of a language count",
+      "device": "en",
+      "preferences": {
+        "audio": "de",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "ger"
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a language code with a region counts",
+      "device": "en",
+      "preferences": {
+        "audio": "pt",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "pt-BR"
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "without a selected track the default one plays",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "fra"
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng",
+          "default": true
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a preferred subtitle language does not turn subtitles on",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "fr",
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a preferred subtitle language replaces the one Plex shows",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "fr",
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 5
+      }
+    },
+    {
+      "name": "Always shows the preferred language",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "fr",
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 5
+      }
+    },
+    {
+      "name": "Always without that language and without Plex's choice uses the device's language",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "de",
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 3
+      }
+    },
+    {
+      "name": "Always, Set by Plex, uses the device's language when Plex has none selected",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 3
+      }
+    },
+    {
+      "name": "full subtitles come before forced and hearing-impaired ones",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "en",
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "hearingImpaired": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "eng"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 5
+      }
+    },
+    {
+      "name": "Never turns off what Plex selected",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "never"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "With Foreign Audio shows them over another language",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "en",
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 3
+      }
+    },
+    {
+      "name": "With Foreign Audio hides them over the preferred language",
+      "device": "en",
+      "preferences": {
+        "audio": "ja",
+        "subtitles": null,
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "With Foreign Audio goes by the audio that will play",
+      "device": "en",
+      "preferences": {
+        "audio": "en",
+        "subtitles": null,
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra"
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "With Foreign Audio goes by the device's language when audio is Set by Plex",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a title without audio or subtitles is left alone",
+      "device": "en",
+      "preferences": {
+        "audio": "en",
+        "subtitles": "en",
+        "show": "always"
+      },
+      "streams": [],
+      "expect": {
+        "audio": null,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "audio in no known language is not called foreign",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "no audio is foreign on a device whose language is unknown",
+      "device": null,
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "With Foreign Audio keeps a forced subtitle that Plex selected",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "foreign"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true,
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 4
+      }
+    },
+    {
+      "name": "a selected commentary in the preferred language stays",
+      "device": "en",
+      "preferences": {
+        "audio": "en",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "title": "Commentary",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "languageCode": "eng"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "a selected forced subtitle in the preferred language stays",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "en",
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "eng",
+          "forced": true,
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 4
+      }
+    },
+    {
+      "name": "Always, without the device's language, shows any full subtitle",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": null,
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "fra",
+          "forced": true
+        },
+        {
+          "id": 4,
+          "streamType": 3,
+          "languageCode": "spa"
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 4
+      }
+    },
+    {
+      "name": "a language named only in words counts",
+      "device": "en",
+      "preferences": {
+        "audio": "ja",
+        "subtitles": null,
+        "show": "plex"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "eng",
+          "selected": true
+        },
+        {
+          "id": 2,
+          "streamType": 2,
+          "language": "Japanese"
+        }
+      ],
+      "expect": {
+        "audio": 2,
+        "subtitle": null
+      }
+    },
+    {
+      "name": "Always without that language keeps Plex's choice",
+      "device": "en",
+      "preferences": {
+        "audio": null,
+        "subtitles": "de",
+        "show": "always"
+      },
+      "streams": [
+        {
+          "id": 1,
+          "streamType": 2,
+          "languageCode": "jpn",
+          "selected": true
+        },
+        {
+          "id": 3,
+          "streamType": 3,
+          "languageCode": "eng"
+        },
+        {
+          "id": 5,
+          "streamType": 3,
+          "languageCode": "fra",
+          "selected": true
+        }
+      ],
+      "expect": {
+        "audio": 1,
+        "subtitle": 5
+      }
+    }
+  ]
+}
