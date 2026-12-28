@@ -47,6 +47,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ServerPick
@@ -79,9 +81,13 @@ fun LoadingScreen(message: String, detail: String? = null) = Centered {
 /** Share of the screen above the logo on every sign-in step, so the brand never moves between them. */
 private const val BRAND_TOP_FRACTION = 0.24f
 
-/** Client-direct PIN sign-in: the user types the short code at plex.tv/link on any device. */
+internal const val FINISH_SIGN_IN = "Finish signing in on Plex"
+internal const val OPEN_SIGN_IN = "Open Plex sign-in"
+internal const val WAITING_FOR_SIGN_IN = "Waiting for Plex sign-in"
+
+/** Client-direct sign-in on Plex's own page. Against the emulator the user types the short code instead. */
 @Composable
-fun SignInScreen(step: SignInStep, onStart: () -> Unit, onCancel: () -> Unit) = Column(
+fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> Unit, onReturn: () -> Unit, onCancel: () -> Unit) = Column(
     Modifier
         .fillMaxSize()
         .safeDrawingPadding()
@@ -103,8 +109,18 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onCancel: () -> Unit) = 
                 Box(contentAlignment = Alignment.Center) {
                     // The hidden label keeps the button's size while the spinner stands in for it.
                     Text("Sign in with Plex", Modifier.alpha(if (requesting) 0f else 1f))
-                    if (requesting) BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = "Requesting a code from Plex" })
+                    if (requesting) BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = "Connecting to Plex" })
                 }
+            }
+        }
+        is SignInStep.Browser -> {
+            // Whoever closed the page, or came back from it, may be signed in already.
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { onReturn() }
+            Text(FINISH_SIGN_IN, style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
+            Button(onClick = { onOpenPage(step.page) }) { Text(OPEN_SIGN_IN) }
+            TextButton(onClick = onCancel, colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary)) { Text("Cancel") }
+            CompositionLocalProvider(LocalContentColor provides palette.textSecondary) {
+                BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = WAITING_FOR_SIGN_IN })
             }
         }
         is SignInStep.Code -> {

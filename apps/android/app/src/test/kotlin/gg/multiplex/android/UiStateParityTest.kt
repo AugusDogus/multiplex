@@ -15,6 +15,9 @@ import gg.multiplex.android.ui.screens.invitable
 import gg.multiplex.android.ui.screens.libraryOf
 import gg.multiplex.android.ui.screens.shareLink
 import gg.multiplex.android.ui.screens.speedLabel
+import gg.multiplex.android.ui.screens.FINISH_SIGN_IN
+import gg.multiplex.android.ui.screens.OPEN_SIGN_IN
+import gg.multiplex.android.ui.screens.WAITING_FOR_SIGN_IN
 import gg.multiplex.android.ui.screens.linkPrompt
 import gg.multiplex.android.ui.screens.openLinkLabel
 import gg.multiplex.android.ui.screens.timeLeft
@@ -130,6 +133,9 @@ class UiStateParityTest {
             linkPrompt(Endpoints.Live.linkUrl),
             linkPrompt(Endpoints.Emulator("http://127.0.0.1:32401").linkUrl),
             openLinkLabel(Endpoints.Live.linkUrl),
+            FINISH_SIGN_IN,
+            OPEN_SIGN_IN,
+            WAITING_FOR_SIGN_IN,
         ),
         "home" to homeRows(hasRooms = true, home.continueWatching, emptyList(), home.hubs) + MediaFacts.cardLines(episode) + MediaFacts.chips(episode) + OFFLINE,
         "libraries" to LibraryTab.entries.map { it.label } + LibrarySource.of(den, home.libraries.map { it.section }, hasLiveTv = true).flatMap { listOf(it.title, it.place) },

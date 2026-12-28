@@ -8,12 +8,18 @@ import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.resolveUrl
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.format.DateTimeParseException
 
-/** `plex.tv/api/v2/pins` linking session. The short [code] is what users type at plex.tv/link. */
+/**
+ * `/api/v2/pins` linking session. The short [code] is what users type at plex.tv/link; a strong
+ * PIN's is long, and only Plex's own sign-in page takes it.
+ */
 @Serializable
 data class Pin(
     val id: Long,
@@ -73,15 +79,74 @@ class PlexAuth(
     private val http: PlexHttp,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    suspend fun createPin(): PlexResult<Pin> =
-        resolveUrl("Create Plex PIN", context.endpoints.plexTv, "/api/v2/pins?strong=false").flatMap { url ->
+    suspend fun createPin(): PlexResult<Pin> = create(context.endpoints.plexTv, strong = false)
+
+    /**
+     * A strong PIN, for [signInPage]. Made at `clients.plex.tv`, where the page looks it up:
+     * plex.tv has no IPv6 address, so a PIN made there can seem to come from another device, and
+     * the page then warns of an attack.
+     */
+    suspend fun createStrongPin(): PlexResult<Pin> = create(context.endpoints.clients, strong = true)
+
+    private suspend fun create(host: String, strong: Boolean): PlexResult<Pin> =
+        resolveUrl("Create Plex PIN", host, "/api/v2/pins?strong=$strong").flatMap { url ->
             http.json("Create Plex PIN", url, Pin.serializer(), method = HttpMethod.POST)
         }
 
-    suspend fun checkPin(pinId: Long): PlexResult<Pin> =
-        resolveUrl("Check Plex PIN", context.endpoints.plexTv, "/api/v2/pins/$pinId").flatMap { url ->
-            http.json("Check Plex PIN", url, Pin.serializer())
+    /**
+     * Plex's own sign-in page for a strong [pin], or null where there is none. It carries no
+     * `forwardUrl`: besides web addresses the page takes only the schemes of a few apps it knows,
+     * and with any other, such as `multiplex://`, it does not start at all.
+     */
+    fun signInPage(pin: Pin): String? = context.endpoints.signInPage?.let { page ->
+        val query = listOf(
+            "clientID" to context.identity.clientIdentifier,
+            "code" to pin.code,
+            "context[device][product]" to context.identity.product,
+        ).joinToString("&") { (name, value) -> "${encoded(name)}=${encoded(value)}" }
+        "$page#?$query"
+    }
+
+    suspend fun checkPin(pinId: Long): PlexResult<Pin> = check(context.endpoints.plexTv, "/api/v2/pins/$pinId")
+
+    /** The strong PIN as it is now. Plex wants its code along with its id. */
+    suspend fun checkStrongPin(pin: Pin): PlexResult<Pin> = check(context.endpoints.clients, "/api/v2/pins/${pin.id}?code=${encoded(pin.code)}")
+
+    private suspend fun check(host: String, path: String): PlexResult<Pin> =
+        resolveUrl("Check Plex PIN", host, path).flatMap { url -> http.json("Check Plex PIN", url, Pin.serializer()) }
+
+    /**
+     * Poll until the strong [pin] is linked or no longer can be, and at once whenever [checkNow]
+     * has something. A check that fails for now says nothing about the PIN: the phone changes
+     * networks, or its owner is in another app for a code, while Plex's page is open. Null once
+     * the page [isClosed] and Plex says that nobody signed in on it.
+     */
+    suspend fun waitForStrongToken(pin: Pin, intervalMs: Long, checkNow: ReceiveChannel<Unit>, isClosed: () -> Boolean): PlexResult<String>? {
+        while (true) {
+            val closed = isClosed()
+            when (val checked = checkStrongPin(pin)) {
+                is PlexResult.Ok -> when (val status = checked.value.status(clock())) {
+                    is PinStatus.Linked -> return PlexResult.ok(status.token)
+                    PinStatus.Expired -> return expired(pin)
+                    is PinStatus.Pending -> if (closed) return null
+                }
+                is PlexResult.Err -> when (val error = checked.error) {
+                    is PlexError.Network -> if (pin.status(clock()) is PinStatus.Expired) return expired(pin)
+                    is PlexError.Http -> when {
+                        // Plex forgets a PIN once it expires.
+                        error.status == HTTP_NOT_FOUND -> return expired(pin)
+                        error.status < HTTP_SERVER_ERROR && error.status != HTTP_TOO_MANY_REQUESTS -> return checked
+                    }
+                    else -> return checked
+                }
+            }
+            withTimeoutOrNull(intervalMs) { checkNow.receive() }
         }
+    }
+
+    private fun expired(pin: Pin): PlexResult<Nothing> = PlexResult.err(
+        PlexError.PinExpired(pin.id, "Plex sign-in expired before it was completed. Nothing was saved; try signing in again."),
+    )
 
     /**
      * Poll until the PIN is linked, expires, or [timeoutMs] passes. The user is in a browser
@@ -119,4 +184,12 @@ class PlexAuth(
         }
 
     suspend fun signIn(token: String): PlexResult<Session> = user(token).map { Session(it, token) }
+
+    private companion object {
+        const val HTTP_NOT_FOUND = 404
+        const val HTTP_TOO_MANY_REQUESTS = 429
+        const val HTTP_SERVER_ERROR = 500
+
+        fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
+    }
 }

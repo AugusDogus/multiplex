@@ -143,7 +143,13 @@ private fun Screens(viewModel: AppViewModel) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     when (val p = phase) {
         Phase.Starting -> LoadingScreen("Starting Multiplex")
-        is Phase.SignIn -> SignInScreen(p.step, onStart = viewModel::startLink, onCancel = viewModel::cancelLink)
+        is Phase.SignIn -> SignInScreen(
+            p.step,
+            onStart = viewModel::startLink,
+            onOpenPage = viewModel::openSignInPage,
+            onReturn = viewModel::signInReturned,
+            onCancel = viewModel::cancelLink,
+        )
         is Phase.Failed -> ErrorScreen(p.error.message, onRetry = viewModel::signInAgain)
         is Phase.Reaching -> ReachServer(viewModel, p)
         // Everything under the shell belongs to one profile and one selected server.

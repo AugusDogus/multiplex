@@ -16,6 +16,7 @@ import gg.multiplex.android.playback.QueueEntry
 import gg.multiplex.android.playback.TrackRequest
 import gg.multiplex.android.playback.TrackSwitcher
 import gg.multiplex.android.playback.VideoPlayback
+import gg.multiplex.android.ui.tv.isTelevision
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
@@ -79,7 +80,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel as EventQueue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -89,6 +92,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -144,6 +148,9 @@ sealed interface SignInStep {
     data object Idle : SignInStep
     data object Requesting : SignInStep
     data class Code(val code: String, val linkUrl: String) : SignInStep
+
+    /** Plex's own sign-in [page] is open in the browser, or was. */
+    data class Browser(val page: String) : SignInStep
 }
 
 sealed interface Phase {
@@ -398,6 +405,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var resumeJob: Job? = null
     private var connectJob: Job? = null
     private var linkJob: Job? = null
+
+    private val _signInPages = EventQueue<SignInPage>(EventQueue.UNLIMITED)
+
+    /** What the activity does with Plex's sign-in page. */
+    val signInPages: Flow<SignInPage> = _signInPages.receiveAsFlow()
+
+    /** Null where a code is entered instead: on television, and against the emulator. */
+    private val browserSignIn: BrowserSignIn? = if (isTelevision(application) || graph.plex.endpoints.signInPage == null) null else BrowserSignIn(
+        graph.auth,
+        graph.credentials::pendingPin,
+        viewModelScope,
+        onStep = { _phase.value = Phase.SignIn(it) },
+        onOpen = { _signInPages.trySend(SignInPage.Open(it)) },
+        onEnd = { token ->
+            _signInPages.trySend(SignInPage.Close)
+            when (token) {
+                is PlexResult.Err -> fail(token.error)
+                is PlexResult.Ok -> signInWithToken(token.value)
+            }
+        },
+    )
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
     private val playbackRequests = PlaybackRequests(viewModelScope)
@@ -458,8 +486,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChanged()
                 .collectLatest { (scope, guids) -> if (scope != null) findWatchlistTitles(guids) }
         }
-        val token = graph.credentials.token
-        if (token == null) _phase.value = Phase.SignIn(SignInStep.Idle) else connect(token)
+        // A sign-in the app was stopped in the middle of replaces whatever was saved before it.
+        if (browserSignIn?.resume() != true) {
+            val token = graph.credentials.token
+            if (token == null) askForSignIn() else connect(token)
+        }
         // Each newly failed download is announced once; the details sheet keeps showing the reason.
         viewModelScope.launch {
             var announced = emptySet<DownloadKey>()
@@ -485,12 +516,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = null
     }
 
-    fun signInAgain() {
+    fun signInAgain() = askForSignIn()
+
+    private fun askForSignIn() {
         _phase.value = Phase.SignIn(SignInStep.Idle)
+        browserSignIn?.prepare()
     }
 
-    /** PIN flow: show the short code, poll plex.tv until the user links it at plex.tv/link. */
+    /** Opens Plex's own sign-in page; elsewhere shows the short code, and polls until the user links it at plex.tv/link. */
     fun startLink() {
+        if (browserSignIn != null) return browserSignIn.start()
         linkJob?.cancel()
         _phase.value = Phase.SignIn(SignInStep.Requesting)
         linkJob = viewModelScope.launch {
@@ -511,11 +546,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelLink() {
         if (_phase.value !is Phase.SignIn) return
         linkJob?.cancel()
-        _phase.value = Phase.SignIn(SignInStep.Idle)
+        browserSignIn?.stop()
+        askForSignIn()
+    }
+
+    /** The app is in front again. Only a sign-in under way takes notice. */
+    fun signInReturned() {
+        browserSignIn?.checkNow()
+    }
+
+    fun signInPageClosed() {
+        browserSignIn?.pageClosed()
+    }
+
+    fun openSignInPage(page: String) {
+        _signInPages.trySend(SignInPage.Open(page))
     }
 
     /** Stores a plex.tv token and connects with it. Also the debug-build `mpx_debug_token` entry point. */
     fun signInWithToken(token: String) {
+        browserSignIn?.stop()
         if (graph.credentials.token != token) {
             leaveRoom()
             stopPlayback()
@@ -533,7 +583,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         resetAccountLists()
         stopReaching()
         graph.credentials.saveIdentity(null)
-        _phase.value = Phase.SignIn(SignInStep.Idle)
+        askForSignIn()
     }
 
     private fun resetAccountLists() {
@@ -593,7 +643,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is Attempt.Failed -> return false
             is Attempt.Opened -> show(end.value)
             Attempt.Refused -> {
-                _phase.value = Phase.SignIn(SignInStep.Idle)
+                askForSignIn()
                 _notice.value = "Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue."
             }
         }

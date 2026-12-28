@@ -11,8 +11,11 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- Voice search on television hands off to whatever listens on this device. -->
+    <!-- Voice search on television hands off to whatever listens on this device; signing in on a phone opens a browser's Custom Tab. -->
     <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>

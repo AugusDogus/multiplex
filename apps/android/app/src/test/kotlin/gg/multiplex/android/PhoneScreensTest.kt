@@ -8,9 +8,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.hubShelves
 import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.MultiplexTheme
@@ -64,6 +67,17 @@ class PhoneScreensTest {
         compose.waitForIdle()
         assertEquals(3, loads)
         assertEquals("programs can be tuned again", 5 * HOUR_MS, (shown as? Guide.Ready)?.tv?.windowStartMs)
+    }
+
+    @Test
+    fun `while Plex's page is open, the phone offers it again and a way out, and no code`() {
+        val pressed = mutableListOf<String>()
+        compose.setContent { MultiplexTheme { SignInScreen(SignInStep.Browser("page"), {}, { pressed += it }, { pressed += "back" }, { pressed += "cancel" }) } }
+        compose.onNodeWithText("Finish signing in on Plex").assertExists()
+        compose.onNodeWithContentDescription("Waiting for Plex sign-in").assertExists()
+        compose.onNodeWithText("Open Plex sign-in").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals("being back in front asks Plex first", listOf("back", "page", "cancel"), pressed)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,14 +19,22 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.android.ui.tv.TvApp
 import gg.multiplex.android.ui.tv.TvTheme
 import gg.multiplex.android.ui.tv.isTelevision
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
+
+    /** The answer comes once the app is in front again. A browser without Custom Tabs may still have the page open then. */
+    private val signInPage = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (SignInPage.browser(this) != null) viewModel.signInPageClosed()
+    }
 
     internal var inPictureInPicture by mutableStateOf(false)
         private set
@@ -78,6 +88,18 @@ class MainActivity : ComponentActivity() {
         inPictureInPicture = isInPictureInPictureMode
         // A recreated activity replays its launch intent; the token and room link were already consumed then.
         if (savedInstanceState == null) handle(intent)
+        lifecycleScope.launch {
+            viewModel.signInPages.collect { page ->
+                when (page) {
+                    is SignInPage.Open -> try {
+                        signInPage.launch(page.intent(this@MainActivity))
+                    } catch (_: ActivityNotFoundException) {
+                        viewModel.notify(NO_BROWSER)
+                    }
+                    SignInPage.Close -> if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) SignInPage.close(this@MainActivity)
+                }
+            }
+        }
         val television = isTelevision(this)
         setContent {
             if (television) TvTheme { TvApp(viewModel) } else MultiplexTheme { MultiplexApp(viewModel) }
