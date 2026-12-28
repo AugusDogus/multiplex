@@ -17,6 +17,9 @@ export const SeatName = {
     return Number.isSafeInteger(id) && id > 0 ? id : undefined;
   },
 
+  /** Whether two names are one person's: a second device gets the first one's name and underscores. */
+  same: (a: string, b: string): boolean => a.replace(/_+$/, "") === b.replace(/_+$/, ""),
+
   /** What to call the seat, given everyone the room lists. */
   shown: (
     username: string,

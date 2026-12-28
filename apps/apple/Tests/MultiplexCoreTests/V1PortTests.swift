@@ -428,6 +428,16 @@ struct LobbyRosterTests {
         #expect(list.map(\.status) == [.inLobby, .inLobby])
     }
 
+    @Test func aSecondDeviceIsNotAnotherPerson() throws {
+        let seats = ["viewer37", "viewer37_", #"{"userID":"81"}"#, #"{"userID":"81"}_"#].map { Seat(username: $0, isReady: true) }
+        let list = LobbyRoster.participants(
+            room: try room(#"{"id":37,"title":"Viewer 37"},{"id":81,"title":"Sam"}"#), seats: seats, localUser: Self.me
+        )
+        #expect(list.map(\.name) == ["Viewer 37", "Sam"])
+        #expect(list.map(\.status) == [.inLobby, .inLobby])
+        #expect(seats[1].isSeat(of: "viewer37") && !seats[1].isSeat(of: "viewer3"))
+    }
+
     @Test func connectedPeoplePlexDidNotListStillShow() throws {
         let list = LobbyRoster.participants(
             room: try room(#"{"id":81,"title":"Sam"}"#),

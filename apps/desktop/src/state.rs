@@ -51,7 +51,7 @@ pub(crate) use player::Cinema;
 use player::HOLD_RATE;
 pub use player::{PlayerPane, SKIP_MS, TransportControl};
 pub(crate) use room::InviteTo;
-pub use room::{RoomPhase, WatchTogetherState};
+pub use room::{Connection, RoomPhase, WatchTogetherState};
 pub use search::{Action, Found, Group, Hit, Palette, Row};
 pub use sidebar::SidebarPage;
 use sidebar::library_rank;

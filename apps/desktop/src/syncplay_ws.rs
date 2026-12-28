@@ -5,7 +5,7 @@ use mpx_protocol::{DriftConfig, LobbyStartPolicy, Participant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::ErrorKind,
     net::TcpStream,
     time::{Duration, Instant},
@@ -18,12 +18,14 @@ use url::Url;
 
 use crate::{
     net::{Error, Result, Room, Session, User, now_ms},
-    state::{RoomPhase, WatchTogetherState},
+    state::{Connection, RoomPhase, WatchTogetherState},
 };
 
 #[derive(Deserialize)]
 enum Frame {
-    Hello(serde::de::IgnoredAny),
+    Hello {
+        username: Option<String>,
+    },
     State {
         #[serde(rename = "commandId")]
         command: Option<u64>,
@@ -75,8 +77,12 @@ struct Identity {
     #[serde(rename = "deviceIdentifier")]
     device: String,
 }
+/// A name without the underscores SyncPlay appends to one that is taken.
+fn bare(name: &str) -> &str {
+    name.trim_end_matches('_')
+}
 fn identity(name: &str) -> Option<(u64, String)> {
-    let decoded: Identity = serde_json::from_str(name.trim_end_matches('_')).ok()?;
+    let decoded: Identity = serde_json::from_str(bare(name)).ok()?;
     Some((decoded.id.parse().ok()?, decoded.device))
 }
 
@@ -86,14 +92,9 @@ fn identity(name: &str) -> Option<(u64, String)> {
 fn resolve_revision(
     machine: &SyncplayMachine,
     command: Option<u64>,
-    author: Option<String>,
+    sender: Option<String>,
     counters: &Counters,
 ) -> Option<(u64, String)> {
-    let sender = author
-        .as_deref()
-        .and_then(identity)
-        .map(|(_, device)| device)
-        .or(author);
     if let Some(id) = command {
         return Some((id, sender.unwrap_or_else(|| "server".into())));
     }
@@ -114,8 +115,9 @@ fn resolve_revision(
         if ack > 0 && sender.is_none() {
             return Some((current, local.to_owned()));
         }
-        // An ordinary tick in flight before our seek cannot settle the claim.
-        if ack == 0 && sender.as_deref() != Some(local) {
+        // An ordinary tick in flight before our seek cannot settle the claim, not even one that
+        // names us for an earlier change.
+        if ack == 0 {
             return None;
         }
     }
@@ -317,6 +319,7 @@ impl WatchTogetherState {
                 host,
                 users.iter().map(|u| u.id),
             ),
+            connections: BTreeMap::new(),
             local_user_id: 0,
             last_drift_ms: 0,
             clock_ms: now,
@@ -338,6 +341,11 @@ impl WatchTogetherState {
             .participants
             .iter()
             .find(|p| p.display_name == name || p.device_id == name)
+            .or_else(|| {
+                self.participants.iter().find(|p| {
+                    bare(&p.display_name) == bare(name) || bare(&p.device_id) == bare(name)
+                })
+            })
         {
             (p.plex_user_id, name.to_owned())
         } else {
@@ -360,11 +368,26 @@ impl WatchTogetherState {
                 ));
                 self.participants.len() - 1
             });
+        if present {
+            let connection = self
+                .connections
+                .entry(name.to_owned())
+                .or_insert(Connection {
+                    user_id: id,
+                    is_ready: false,
+                });
+            connection.is_ready = ready.unwrap_or(connection.is_ready);
+        } else {
+            self.connections.remove(name);
+        }
+        // Someone is here while any of their devices is, and ready once all of those are.
+        let mut devices = self.connections.values().filter(|c| c.user_id == id);
+        let here = devices.clone().next().is_some();
         let seat = &mut self.participants[index];
         seat.device_id = device;
-        seat.is_present = present;
-        seat.is_ready = present && ready.unwrap_or(seat.is_ready);
-        self.lobby.set_presence(id, present, self.clock_ms);
+        seat.is_present = here;
+        seat.is_ready = here && devices.all(|c| c.is_ready);
+        self.lobby.set_presence(id, here, self.clock_ms);
     }
 }
 fn participant(id: u64, name: &str, is_host: bool) -> Participant {
@@ -574,7 +597,10 @@ impl Syncplay {
     ) -> Result<Option<SyncplayOutcome>> {
         let now = self.state.clock_ms;
         match serde_json::from_str(msg).map_err(|_| Error::Frame)? {
-            Frame::Hello(_) => {
+            Frame::Hello { username } => {
+                if let Some(name) = username {
+                    self.state.syncplay.joined_as(name);
+                }
                 for frame in self.frames.after_hello(&self.source_uri, now) {
                     self.send(frame)?;
                 }
@@ -714,10 +740,13 @@ mod tests {
     #[serde(rename_all = "camelCase")]
     struct SilentLink {
         probe_after_ms: u64,
+        give_up_after_ms: u64,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct RoomVector {
         id: String,
+        joined_as: String,
         steps: Vec<RoomStep>,
     }
     #[derive(Deserialize)]
@@ -728,7 +757,17 @@ mod tests {
             now_ms: u64,
             player_ms: Option<u64>,
             frame: Value,
-            answer: RoomAnswer,
+            /// None for a numbered frame, which needs no answer here.
+            answer: Option<RoomAnswer>,
+            room: RoomExpect,
+        },
+        #[serde(rename_all = "camelCase")]
+        Rejoin {
+            joined_as: String,
+            now_ms: u64,
+            player_ms: Option<u64>,
+            frame: Value,
+            answer: Option<RoomAnswer>,
             room: RoomExpect,
         },
         #[serde(rename_all = "camelCase")]
@@ -757,24 +796,56 @@ mod tests {
         position_ms: u64,
     }
 
-    /// A joined client named "alice" and the server's end of its socket.
-    fn joined() -> std::result::Result<(Syncplay, WebSocket<TcpStream>), Box<dyn std::error::Error>>
-    {
+    type Fallible<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+    type Server = WebSocket<TcpStream>;
+
+    fn sent(server: &mut Server) -> Fallible<Value> {
+        Ok(serde_json::from_str(server.read()?.to_text()?)?)
+    }
+
+    /// A client that asked to be "alice" and was named `name`, and the server's end of its socket.
+    fn joined(name: &str) -> Fallible<(Syncplay, Server)> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let client = TcpStream::connect(listener.local_addr()?)?;
         let (server, _) = listener.accept()?;
         server.set_read_timeout(Some(Duration::from_secs(3)))?;
         let ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
         let state = WatchTogetherState::empty("alice", &[]);
-        let client = Syncplay::joining(ws, state, Frames::for_host("127.0.0.1"), String::new());
-        Ok((
-            client,
-            WebSocket::from_raw_socket(server, Role::Server, None),
-        ))
+        let frames = Frames::for_host("syncplay.plex.tv");
+        let mut client = Syncplay::joining(ws, state, frames, String::new());
+        let mut server = WebSocket::from_raw_socket(server, Role::Server, None);
+        let hello = json!({"Hello":{"version":"1.6.4","username":name,"room":{"name":"room-1"}}});
+        client.receive(&hello.to_string(), || None)?;
+        assert!(sent(&mut server)?["List"].is_object());
+        Ok((client, server))
+    }
+
+    fn check_answer(sent: &Value, answer: &RoomAnswer, at: &str) {
+        let sent = &sent["State"];
+        let ms = |value: &Value| value.as_f64().map(|seconds| seconds * 1000.0);
+        let near = |value: Option<f64>, expected: Option<f64>| match (value, expected) {
+            (Some(value), Some(expected)) => (value - expected).abs() <= 1.0,
+            (value, expected) => value == expected,
+        };
+        let position = ms(&sent["playstate"]["position"]);
+        assert!(
+            near(position, Some(answer.position_ms)),
+            "{at}: position in {sent}"
+        );
+        assert_eq!(sent["playstate"]["paused"], answer.paused, "{at}: paused");
+        assert_eq!(
+            sent["ignoringOnTheFly"]["server"], answer.server,
+            "{at}: server"
+        );
+        let trip = ms(&sent["ping"]["clientRtt"]);
+        assert!(
+            near(trip, answer.client_rtt_ms),
+            "{at}: clientRtt in {sent}"
+        );
     }
 
     #[test]
-    fn every_shared_room_case_passes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn every_shared_room_case_passes() -> Fallible {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../spec/conformance/room.vectors.json"
@@ -782,13 +853,19 @@ mod tests {
         let spec: RoomSpec = serde_json::from_str(&std::fs::read_to_string(path)?)?;
         assert!(!spec.room_vectors.is_empty());
         for vector in spec.room_vectors {
-            let (mut client, mut server) = joined()?;
+            let (mut client, mut server) = joined(&vector.joined_as)?;
+            let rule = &spec.silent_link;
+            let dog = &client.watchdog;
+            assert_eq!(dog.idle_ping, Duration::from_millis(rule.probe_after_ms));
             assert_eq!(
-                client.watchdog.idle_ping,
-                Duration::from_millis(spec.silent_link.probe_after_ms)
+                dog.pong_timeout,
+                Duration::from_millis(rule.give_up_after_ms)
             );
             for (index, step) in vector.steps.into_iter().enumerate() {
                 let at = format!("{} step {}", vector.id, index + 1);
+                if let RoomStep::Rejoin { joined_as, .. } = &step {
+                    (client, server) = joined(joined_as)?;
+                }
                 let room = match step {
                     RoomStep::ServerState {
                         now_ms,
@@ -796,35 +873,31 @@ mod tests {
                         frame,
                         answer,
                         room,
+                    }
+                    | RoomStep::Rejoin {
+                        now_ms,
+                        player_ms,
+                        frame,
+                        answer,
+                        room,
+                        ..
                     } => {
                         client.state.clock_ms = now_ms;
                         client.receive(&frame.to_string(), || player_ms)?;
-                        let sent: Value = serde_json::from_str(server.read()?.to_text()?)?;
-                        let sent = &sent["State"];
-                        let ms = |value: &Value| value.as_f64().map(|seconds| seconds * 1000.0);
-                        let near =
-                            |value: Option<f64>, expected: Option<f64>| match (value, expected) {
-                                (Some(value), Some(expected)) => (value - expected).abs() <= 1.0,
-                                (value, expected) => value == expected,
-                            };
+                        // Frames keep their order: with no answer, this is the next one.
+                        client.ready(true)?;
+                        if let Some(answer) = answer {
+                            check_answer(&sent(&mut server)?, &answer, &at);
+                        }
                         assert!(
-                            near(ms(&sent["playstate"]["position"]), Some(answer.position_ms)),
-                            "{at}: position in {sent}"
-                        );
-                        assert_eq!(sent["playstate"]["paused"], answer.paused, "{at}: paused");
-                        assert_eq!(
-                            sent["ignoringOnTheFly"]["server"], answer.server,
-                            "{at}: server"
-                        );
-                        assert!(
-                            near(ms(&sent["ping"]["clientRtt"]), answer.client_rtt_ms),
-                            "{at}: clientRtt in {sent}"
+                            sent(&mut server)?["Set"].is_object(),
+                            "{at}: one answer at most"
                         );
                         room
                     }
                     RoomStep::LocalSeek { position_ms, room } => {
                         client.control(position_ms, None)?;
-                        server.read()?;
+                        sent(&mut server)?;
                         room
                     }
                     RoomStep::SocketLost { room } => {
@@ -834,11 +907,8 @@ mod tests {
                 };
                 let now = client.state.syncplay.snapshot();
                 assert_eq!(now.command_id, room.command_id, "{at}: commandId");
-                assert_eq!(
-                    client.state.syncplay.authority(),
-                    room.authority,
-                    "{at}: authority"
-                );
+                let authority = client.state.syncplay.authority();
+                assert_eq!(authority, room.authority, "{at}: authority");
                 assert_eq!(now.paused, room.paused, "{at}: paused");
                 assert!(
                     now.position_ms.abs_diff(room.position_ms) <= 1,
@@ -848,6 +918,51 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_person_on_two_devices_has_one_seat_until_both_are_gone() {
+        let user = |id, title: &str| User {
+            id,
+            uuid: None,
+            title: Some(title.into()),
+            username: None,
+            thumb: None,
+        };
+        let mut state = WatchTogetherState::empty("mine", &[user(7, "alice"), user(8, "bob")]);
+        state.local_user_id = 7;
+        let mine = r#"{"userID":"7","deviceIdentifier":"mine"}"#;
+        let seat = |state: &WatchTogetherState| {
+            let seat = &state.participants[0];
+            (seat.is_present, seat.is_ready)
+        };
+        // Our own lost connection still has the name, so this one got an underscore.
+        state.presence(mine, true, Some(false));
+        state.presence(&format!("{mine}_"), true, Some(true));
+        assert_eq!(seat(&state), (true, false));
+        state.presence(mine, false, None);
+        assert_eq!(
+            seat(&state),
+            (true, true),
+            "the old connection took our seat with it"
+        );
+        // The same person's phone, which joins with a plain name.
+        state.presence("alice", true, Some(false));
+        assert_eq!(seat(&state), (true, false));
+        state.presence("alice", false, None);
+        assert_eq!(seat(&state), (true, true));
+        for name in ["bob", "bob_"] {
+            state.presence(name, true, Some(true));
+        }
+        assert_eq!(
+            state.participants.len(),
+            2,
+            "a second device is not another person"
+        );
+        state.presence("bob", false, None);
+        assert!(state.participants[1].is_present);
+        state.presence("bob_", false, None);
+        assert!(!state.participants[1].is_present);
     }
 
     #[test]
@@ -895,8 +1010,10 @@ mod tests {
         );
         let local = Some((2, "mine".to_owned()));
         assert_eq!(resolve_revision(&machine, None, None, &ack(2)), local);
-        let name = json!({"userID":"1","deviceIdentifier":"mine"}).to_string();
-        assert_eq!(resolve_revision(&machine, None, Some(name), &tick), local);
+        assert_eq!(
+            resolve_revision(&machine, None, Some("mine".into()), &tick),
+            None
+        );
         let remote = Counters {
             server: Some(7),
             client: Some(0),

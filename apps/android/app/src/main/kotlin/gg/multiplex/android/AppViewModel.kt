@@ -199,8 +199,8 @@ sealed interface TogetherState {
         val room: Room,
         val session: SyncPlaySession,
         val itemRatingKey: String?,
-        // The roster does not identify the creator: a successful create does, or live Plex naming them.
-        val hostUsername: String?,
+        // Whether this account made the room. The roster does not say: a successful create does, or live Plex naming the creator.
+        val hosting: Boolean,
     ) : TogetherState
 }
 
@@ -1932,7 +1932,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Err -> notify("The room was not made.", created.error)
                 is PlexResult.Ok -> {
                     _friendPicker.value = null
-                    enter(h, created.value, media, hostUsername = h.session.user.username)
+                    enter(h, created.value, media, hosting = true)
                 }
             }
         }
@@ -1989,7 +1989,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             // The host may be back after restarting the app.
-            enter(h, joined, media, hostUsername = h.session.user.username.takeIf { joined.createdBy == h.session.user.id })
+            enter(h, joined, media, hosting = joined.createdBy == h.session.user.id)
         }
     }
 
@@ -2011,7 +2011,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun enter(h: Home, room: Room, media: RoomMedia?, hostUsername: String?) {
+    private suspend fun enter(h: Home, room: Room, media: RoomMedia?, hosting: Boolean) {
         val item = media?.item
         if (home?.scope != h.scope) return
         roomsJob?.cancel()
@@ -2042,7 +2042,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
         )
-        val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hostUsername)
+        val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hosting)
         if (media != null) _roomMedia.value += room.id to media
         _together.value = inRoom
         // Leaving cancels all of this: a video still loading must not open, nor its room be joined, afterwards.
@@ -2143,7 +2143,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startRoom() {
         val room = _together.value as? TogetherState.InRoom ?: return
         val snapshot = room.session.state.value
-        if (WatchTogether.start(snapshot, room.hostUsername) != RoomStart.Ready) return
+        if (WatchTogether.start(snapshot, room.hosting) != RoomStart.Ready) return
         val playingRoomMedia = isPlayingRoomMedia(room)
         val position = (engine.status.value as? PlaybackStatus.Active)?.takeIf { playingRoomMedia }?.positionAt(SystemClock.elapsedRealtime())
             ?: snapshot.machine.projectedPositionMs(System.currentTimeMillis())
@@ -2165,10 +2165,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (isPlayingRoomMedia(current)) stopPlayback()
         _together.value = TogetherState.Lobby(emptyList())
         val h = home ?: return
-        val hosting = current.hostUsername != null && current.hostUsername == h.session.user.username
         val live = graph.plex.endpoints !is Endpoints.Emulator
         graph.appScope.launch(Dispatchers.Main.immediate) {
-            val left = if (live && hosting) graph.together.remove(h.session, current.room.id) else graph.together.leave(h.session, current.room.id)
+            val left = if (live && current.hosting) graph.together.remove(h.session, current.room.id) else graph.together.leave(h.session, current.room.id)
             if (home?.scope == h.scope) {
                 if (left is PlexResult.Err) notify("You left the room, but Plex was not told.", left.error)
                 refreshRooms()

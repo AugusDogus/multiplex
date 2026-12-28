@@ -395,6 +395,10 @@ describe("Room", () => {
     const seat = { name: "Viewer 81", host: false, you: false, ready: true };
     const people = People.of([{ name: "Viewer 81", you: false }], [seat, { ...seat }]);
     expect(people.map((person) => person.name)).toEqual(["Viewer 81"]);
+    // SyncPlay names the second device "viewer81_".
+    const named = ["viewer81_", "viewer81"].map((name) => ({ ...seat, name }));
+    const here = People.of([{ name: "Viewer 81", you: false }], named);
+    expect(here.map((person) => [person.name, person.status])).toEqual([["Viewer 81", "In lobby"]]);
   });
 });
 

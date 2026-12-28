@@ -5,7 +5,10 @@ import Testing
 /// `spec/conformance/room.vectors.json`: what the server sends, what this client must answer, and
 /// where that leaves the room.
 struct RoomVectors: Decodable {
-    struct SilentLink: Decodable { let probeAfterMs: UInt64 }
+    struct SilentLink: Decodable {
+        let probeAfterMs: UInt64
+        let giveUpAfterMs: UInt64
+    }
 
     struct Answer: Decodable {
         let server: UInt64
@@ -23,6 +26,7 @@ struct RoomVectors: Decodable {
 
     struct Step: Decodable {
         let kind: String
+        let joinedAs: String?
         let nowMs: UInt64
         let playerMs: UInt64?
         let positionMs: UInt64?
@@ -33,6 +37,7 @@ struct RoomVectors: Decodable {
 
     struct Vector: Decodable {
         let id: String
+        let joinedAs: String
         let steps: [Step]
     }
 
@@ -49,7 +54,8 @@ struct RoomVectorTests {
     }
 
     @Test func aSilentLinkIsProbedWhenTheSharedRuleSaysSo() {
-        #expect(SyncPlayLivenessConfig.standard.idlePingMs == spec.silentLink.probeAfterMs)
+        let rule = SyncPlayLivenessConfig(idlePingMs: spec.silentLink.probeAfterMs, pongTimeoutMs: spec.silentLink.giveUpAfterMs)
+        #expect(SyncPlayLivenessConfig.standard == rule)
     }
 
     @Test func everyRoomVectorPasses() async throws {
@@ -63,34 +69,46 @@ struct RoomVectorTests {
         let first = try #require(vector.steps.first)
         let clock = TestClock(first.nowMs)
         let player = TestPositionBox(first.playerMs)
-        let opening = try Self.text(first)
-        let socket = FakeSocket(onSend: { frame in
-            frame.contains("\"Hello\"")
-                ? [#"{"Hello":{"version":"1.6.4","username":"alice","room":{"name":"room-1"}}}"#, opening]
-                : []
-        })
+        // The name and first State of each connection, in order.
+        let openings = try [(vector.joinedAs, Self.text(first))]
+            + vector.steps.filter { $0.kind == "rejoin" }.map { (try #require($0.joinedAs), try Self.text($0)) }
+        let transport = ScriptedSocketTransport { index in
+            FakeSocket(onSend: { frame in
+                guard frame.contains("\"Hello\"") else { return [] }
+                let (name, opening) = openings[index]
+                return [#"{"Hello":{"version":"1.6.4","username":"\#(name)","room":{"name":"room-1"}}}"#, opening]
+            })
+        }
         let session = SyncPlaySession(
             options: .init(
                 url: builtIn("wss://syncplay.plex.tv/ws"), token: nil, room: "room-1", username: "alice",
                 timeout: .seconds(5), localPositionMs: { player.get() }
             ),
-            transport: socket,
+            transport: transport,
             now: { clock.now() }
         )
         try await session.connect()
+        var socket = try #require(await transport.connections.last)
         for (index, step) in vector.steps.enumerated() {
             let at = "\(vector.id) step \(index + 1)"
             clock.advance(by: step.nowMs - clock.now())
             switch step.kind {
-            case "server_state":
-                if index > 0 {
+            case "server_state", "rejoin":
+                if step.kind == "rejoin" {
                     player.set(step.playerMs)
+                    try await session.connect()
+                    socket = try #require(await transport.connections.last)
+                } else if index > 0 {
+                    player.set(step.playerMs)
+                    let answered = await socket.sent.count
                     await socket.deliver(try Self.text(step))
                     // Frames keep their order: once this one is read, the State before it is answered.
                     await socket.deliver(#"{"Set":{"ready":{"username":"bob","isReady":true}}}"#)
                     for await event in session.events { if case .seats = event { break } }
+                    // A numbered frame needs no answer here.
+                    #expect(await socket.sent.count == answered + (step.answer == nil ? 0 : 1), "\(at)")
                 }
-                try Self.check(await socket.sent.last, step.answer, at)
+                if let answer = step.answer { try Self.check(await socket.sent.last, answer, at) }
             case "local_seek":
                 try await session.seek(to: try #require(step.positionMs))
             case "socket_lost":
@@ -112,8 +130,7 @@ struct RoomVectorTests {
         String(decoding: try JSONEncoder().encode(try #require(step.frame)), as: UTF8.self)
     }
 
-    private static func check(_ sent: String?, _ expected: RoomVectors.Answer?, _ at: String) throws {
-        let expected = try #require(expected, "\(at)")
+    private static func check(_ sent: String?, _ expected: RoomVectors.Answer, _ at: String) throws {
         guard case let .state(state) = try SyncPlayFrames.decode(try #require(sent, "\(at)")) else {
             Issue.record("\(at): not answered")
             return

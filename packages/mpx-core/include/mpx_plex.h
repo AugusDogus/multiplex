@@ -5,12 +5,27 @@
 extern "C" {
 #endif
 
+enum { MPX_PLEX_WS_NAME_MAX = 256, MPX_PLEX_MAX_WS_LINKS = 16 };
+
+typedef struct MpxPlexWsLink {
+  uint64_t name, person; /* Hashes, or the person's Plex account. */
+  bool ready;
+} MpxPlexWsLink;
+
 typedef struct MpxPlexClient {
   char auth_base_url[256], server_base_url[256], syncplay_base_url[256];
   char token[256], account_token[256], client_id[MPX_DEVICE_ID_MAX];
   char machine_id[128], server_version[64], pin_code[MPX_APP_PIN_CODE_MAX];
   char ws_room[MPX_APP_ROOM_CODE_MAX];
   char ws_source_uri[256];
+  /* This connection's name in the room, from the server's Hello. It is not the
+   * one asked for when another device of the same person, or our own lost
+   * connection, still has that. */
+  char ws_name[MPX_PLEX_WS_NAME_MAX];
+  /* Every connection in the room. One person can be here on several devices,
+   * and has one seat. */
+  MpxPlexWsLink ws_links[MPX_PLEX_MAX_WS_LINKS];
+  size_t ws_link_count;
   uint64_t pin_id;
   uint64_t ws_last_command;
   uint64_t ws_last_rx_ms, ws_ping_sent_ms;

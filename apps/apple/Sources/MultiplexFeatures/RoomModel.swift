@@ -503,29 +503,28 @@ public final class RoomModel {
 
     private func listen(to syncPlay: SyncPlaySession) {
         events?.cancel()
-        let username = session?.user.username
         events = Task { [weak self] in
             for await event in syncPlay.events {
                 guard let self else { return }
-                self.handle(event, me: username, from: syncPlay)
+                self.handle(event, from: syncPlay)
             }
         }
     }
 
-    private func handle(_ event: SyncPlaySession.Event, me: String?, from source: SyncPlaySession) {
+    private func handle(_ event: SyncPlaySession.Event, from source: SyncPlaySession) {
         switch event {
         case .welcome:
             break
         case let .seats(list):
             roster = list
             let hostTitle = room.flatMap { room in room.users.first { WatchTogether.isHost(of: room, userID: $0.id) }?.title }
-            let selfIsHost = isHost
+            let hostName = isHost ? session?.user.username : hostTitle
             seats = list.map {
                 .init(
                     id: $0.username,
                     name: $0.username,
                     isReady: $0.isReady,
-                    isHost: (selfIsHost && $0.username == me) || $0.username == hostTitle
+                    isHost: hostName.map($0.isSeat(of:)) ?? false
                 )
             }
         case let .playback(outcome, _):

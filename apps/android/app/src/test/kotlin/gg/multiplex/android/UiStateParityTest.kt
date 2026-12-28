@@ -114,7 +114,7 @@ class UiStateParityTest {
     )
 
     private val room = Room("room-1", "Heat", sourceUri = SourceUri(cabin.machineIdentifier, movie.key).toString())
-    private fun inRoom(host: String?) = TogetherState.InRoom(room, idleSession(room.id), itemRatingKey = movie.ratingKey, hostUsername = host)
+    private fun inRoom(hosting: Boolean) = TogetherState.InRoom(room, idleSession(room.id), itemRatingKey = movie.ratingKey, hosting = hosting)
 
     private fun snapshot(link: LinkState, vararg seats: Pair<String, Boolean?>) = RoomSnapshot(
         machine = SyncplayMachine(session.user.username, 0, paused = true, positionMs = 0, lastUpdateMs = 0),
@@ -268,14 +268,15 @@ class UiStateParityTest {
     @Test
     fun `only the host gets Start, and it unlocks once everyone present is ready on an open link`() {
         val host = session.user.username
-        assertEquals(RoomStart.WaitingForHost, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), hostUsername = null))
-        assertEquals(RoomStart.WaitingForHost, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), hostUsername = "sam"))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open), host))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to false), host))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to null), host))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Connecting, host to true, "sam" to true), host))
-        assertEquals(RoomStart.Ready, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), host))
-        listOf(host, null).forEach { assertEquals("a dropped link offers Reconnect to everyone", RoomStart.Reconnect, WatchTogether.start(snapshot(LinkState.Closed, host to true), it)) }
+        assertEquals(RoomStart.WaitingForHost, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), hosting = false))
+        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open), hosting = true))
+        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to false), hosting = true))
+        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to null), hosting = true))
+        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Connecting, host to true, "sam" to true), hosting = true))
+        assertEquals(RoomStart.Ready, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), hosting = true))
+        val second = snapshot(LinkState.Open, host to true, "${host}_" to true).joinedAs("${host}_")
+        assertEquals("the host's second device can start too", RoomStart.Ready, WatchTogether.start(second, hosting = true))
+        listOf(true, false).forEach { assertEquals("a dropped link offers Reconnect to everyone", RoomStart.Reconnect, WatchTogether.start(snapshot(LinkState.Closed, host to true), it)) }
     }
 
     // player-solo vs player-room
@@ -283,7 +284,7 @@ class UiStateParityTest {
     @Test
     fun `only the room item plays synced, so solo media in a room keeps speed and Up Next`() {
         val lobby = TogetherState.Lobby(emptyList())
-        val active = inRoom(host = session.user.username)
+        val active = inRoom(hosting = true)
         assertFalse("player-solo outside a room", WatchTogether.syncs(lobby, movie.ratingKey))
         assertTrue("player-room plays the room's item", WatchTogether.syncs(active, movie.ratingKey))
         assertFalse("unrelated media in a room is solo", WatchTogether.syncs(active, episode.ratingKey))

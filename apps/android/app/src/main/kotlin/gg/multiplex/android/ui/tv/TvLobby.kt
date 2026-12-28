@@ -80,7 +80,7 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
     val shown = media[room.room.id]
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val people = seats(room, snapshot, playing, home, (friends as? Remote.Loaded)?.value.orEmpty())
-    val start = WatchTogether.start(snapshot, room.hostUsername)
+    val start = WatchTogether.start(snapshot, room.hosting)
     val hint = WatchTogether.lobbyHint(start, alone = people.size <= 1, everyoneHere = people.none { it.participant.status == ParticipantStatus.Invited }, playing = playing)
     val actions = lobbyActions(start, playing, hasVideo = shown != null)
     val stage = shown?.let { TvStage.of(it.server, it.item, page = true) } ?: TvStage(null, room.room.title.ifBlank { WATCH_TOGETHER }, summary = "This room's video is not available to you, so playback cannot open here.")

@@ -238,7 +238,7 @@ class WatchTogetherTest {
         val roomB = TogetherRoom("room-b", "Pilot", sourceUri = SourceUri("machine-den", "/library/metadata/2").toString())
         assertEquals(emptyList<TogetherRoom>(), homeRooms(TogetherState.Lobby(emptyList())))
         assertEquals(listOf(roomA, roomB), homeRooms(TogetherState.Lobby(listOf(roomA, roomB))))
-        val active = TogetherState.InRoom(roomA, Room().session, itemRatingKey = "1", hostUsername = "augie")
+        val active = TogetherState.InRoom(roomA, Room().session, itemRatingKey = "1", hosting = true)
         assertEquals(listOf(roomA), homeRooms(active))
     }
 

@@ -143,6 +143,12 @@ impl SyncplayMachine {
         self.authority
     }
 
+    /// Goes by the name the server gave this connection. It is not the one asked for when another
+    /// device of the same person, or our own lost connection, still has that.
+    pub fn joined_as(&mut self, name: impl Into<String>) {
+        self.local_device_id = name.into();
+    }
+
     #[must_use]
     pub fn local_device_id(&self) -> &str {
         &self.local_device_id

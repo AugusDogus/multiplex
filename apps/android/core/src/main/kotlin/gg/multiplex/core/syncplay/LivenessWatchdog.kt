@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
  * probes with `Ping`; when [pongTimeoutMs] more pass without any frame, the link is a silent
  * blackhole (no FIN or RST ever arrives) and is torn down.
  */
-data class LivenessConfig(val idlePingMs: Long = 15_000, val pongTimeoutMs: Long = 10_000) {
+data class LivenessConfig(val idlePingMs: Long = 15_000, val pongTimeoutMs: Long = 5_000) {
     init {
         require(idlePingMs > 0 && pongTimeoutMs > 0) {
             "LivenessConfig needs positive timeouts, got idlePingMs=$idlePingMs pongTimeoutMs=$pongTimeoutMs"

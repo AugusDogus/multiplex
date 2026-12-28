@@ -79,16 +79,12 @@ object WatchTogether {
     fun serverFor(source: SourceUri, servers: List<VerifiedServer>): VerifiedServer? =
         servers.firstOrNull { it.machineIdentifier == source.machineIdentifier }
 
-    /** Only a successful create, or Plex naming the room's creator, makes a host; the roster alone never does. */
-    fun isHost(snapshot: RoomSnapshot, hostUsername: String?): Boolean =
-        hostUsername != null && hostUsername == snapshot.machine.localDeviceId
-
     fun everyoneReady(snapshot: RoomSnapshot): Boolean =
         snapshot.seats.isNotEmpty() && snapshot.seats.values.all { it.isReady == true }
 
-    fun start(snapshot: RoomSnapshot, hostUsername: String?): RoomStart = when {
+    fun start(snapshot: RoomSnapshot, hosting: Boolean): RoomStart = when {
         snapshot.link == LinkState.Closed -> RoomStart.Reconnect
-        !isHost(snapshot, hostUsername) -> RoomStart.WaitingForHost
+        !hosting -> RoomStart.WaitingForHost
         snapshot.link == LinkState.Open && everyoneReady(snapshot) -> RoomStart.Ready
         else -> RoomStart.WaitingForReady
     }

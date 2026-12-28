@@ -7,10 +7,12 @@ import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
@@ -39,7 +41,8 @@ class RoomVectorsTest {
 
     @Test
     fun `a silent link is probed when the shared rule says so`() {
-        assertEquals(spec.obj("silentLink").long("probeAfterMs"), LivenessConfig().idlePingMs)
+        val rule = spec.obj("silentLink")
+        assertEquals(LivenessConfig(rule.long("probeAfterMs"), rule.long("giveUpAfterMs")), LivenessConfig())
     }
 
     @Test
@@ -63,19 +66,33 @@ class RoomVectorsTest {
                 clock = { nowMs },
                 localPositionMs = { playerMs },
             )
-            val connecting = async { session.connect(timeoutMs = 5_000) }
-            yield()
-            listener.onOpen()
-            listener.onMessage("""{"Hello":{"version":"1.6.4","username":"alice","room":{"name":"room-1"}}}""")
+            suspend fun join(name: String): Deferred<PlexResult<Unit>> {
+                val connecting = async { session.connect(timeoutMs = 5_000) }
+                yield()
+                listener.onOpen()
+                listener.onMessage("""{"Hello":{"version":"1.6.4","username":"$name","room":{"name":"room-1"}}}""")
+                return connecting
+            }
+            var connecting = join(vector.str("joinedAs"))
             vector.getValue("steps").jsonArray.map { it.jsonObject }.forEachIndexed { index, step ->
                 val at = "${vector.str("id")} step ${index + 1}"
                 nowMs = step.long("nowMs")
+                val kind = step.str("kind")
+                if (kind == "rejoin") {
+                    assertEquals(PlexResult.ok(Unit), connecting.await())
+                    connecting = join(step.str("joinedAs"))
+                }
                 sent.clear()
-                when (val kind = step.str("kind")) {
-                    "server_state" -> {
+                when (kind) {
+                    "server_state", "rejoin" -> {
                         playerMs = step.getValue("playerMs").jsonPrimitive.longOrNull
                         listener.onMessage(step.obj("frame").toString())
-                        checkAnswer(at, step.obj("answer"), Json.parseToJsonElement(sent.single()).jsonObject.obj("State"))
+                        // A numbered frame needs no answer here.
+                        if (step["answer"] == JsonNull) {
+                            assertEquals(at, emptyList<String>(), sent)
+                        } else {
+                            checkAnswer(at, step.obj("answer"), Json.parseToJsonElement(sent.single()).jsonObject.obj("State"))
+                        }
                     }
                     "local_seek" -> assertTrue(at, session.seek(step.long("positionMs")) is PlexResult.Ok)
                     "socket_lost" -> listener.onFailure("lost")

@@ -98,7 +98,7 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
     var inviting by remember(room.room.id) { mutableStateOf(false) }
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val roster = LobbyRoster.of(room.room.users, snapshot.seats.keys, playing, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
-    val start = WatchTogether.start(snapshot, room.hostUsername)
+    val start = WatchTogether.start(snapshot, room.hosting)
     val hint = WatchTogether.lobbyHint(start, alone = roster.size <= 1, everyoneHere = roster.none { it.status == ParticipantStatus.Invited }, playing = playing)
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing

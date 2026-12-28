@@ -11,7 +11,7 @@ Multiplex keeps people in a Watch Together room in step. The rules for that are 
 | C11        | `packages/mpx-core`                  | `packages/mpx-core/tests/test_mpx_core.c`                                       | `packages/mpx-core/tests/test_mpx_core.c`                                |
 
 - `syncplay.vectors.json`: one event for the state machine, and the state and action that must come out.
-- `room.vectors.json`: a short script for a whole session. The server sends real `State` frames, and each step says what the client answers and where that leaves the room. Every session starts as "alice", at `commandId` 0 and paused at 0. Times and positions may be off by 1 ms, because some cores round to whole milliseconds.
+- `room.vectors.json`: a short script for a whole session. The server sends real `State` frames, and each step says what the client answers and where that leaves the room. Every client asks to be "alice", and `joinedAs` is the name the server gives it in `Hello`. It starts at `commandId` 0, paused at 0. An `answer` of `null` means that none is needed. Times and positions may be off by 1 ms, because some cores round to whole milliseconds.
 - `playback-preferences.vectors.json` and `parity.contract.json` are about other things: the playback settings, and words and frames that no app may use.
 
 `packages/tear` also runs `syncplay.vectors.json`, against a model of its own. `packages/emulate` plays the server and never imports client code. No recording of a real server is kept here: the numbers follow from the rules below, and, for the network delay and the counters, from SyncPlay's own source ([`protocols.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/protocols.py), [`server.py`](https://github.com/Syncplay/syncplay/blob/master/syncplay/server.py)).
@@ -46,19 +46,19 @@ A client's state is `confirmed` when the server has acknowledged it, and `claime
   - The last round trip goes back to the server as `ping.clientRtt`, once there is one above 0.
 - `tick-answer`: every frame without a `commandId` is answered, which is every frame of the real server. The server adds network delay to the position it is told, so a client that repeats the server's own number makes the room run about 1% fast. A playing client answers with its measured position when that is within 400 ms of the room's, delay included. It answers with the room's position when paused, when nothing is measured, and when further off, so that one slow client does not drag the others back. A frame with a server counter is answered with that counter and the room's position, because the player has not moved there yet.
 - `claim-counter`: in a frame without a `commandId`, `ignoringOnTheFly.client` is the server's receipt for a claim. It confirms the newest claim, and only when it has that claim's `commandId`. Until then the client answers, but its state stays as claimed. The server sends a change to everybody, also to whoever made it, so a frame with both counters whose `setBy` is this client is such a receipt too.
+- `own-name`: a client goes by the name in the server's `Hello`, not by the one it asked for, wherever it asks whether something is its own. SyncPlay gives a name that is taken underscores, so the second device of one person is `alice_`, and `alice` is a peer to it. After a reconnect the server may still hold the lost connection, so the name can change every time.
 - `peer-change`: in a frame without a `commandId`, any other `ignoringOnTheFly.server` above 0 means that somebody else changed playback. It takes the next `commandId` and wins over any claim, also when the frame carries a receipt for one.
 - `lost-socket`: when the connection is lost, claims that were never confirmed are undone, back to the last confirmed state. Otherwise the state the server sends after a reconnect would look stale.
 - `leader-election`: of the people present, those who can create a room come first, then the lowest `plexUserId`, then the lowest `deviceId`.
 
 ## Shared numbers
 
-- `drift` in `syncplay.vectors.json` holds the numbers of `drift-correction`. `silentLink` in `room.vectors.json` says how long a connection may stay silent before the client asks for a sign of life. The tests of every core compare or use them.
+- `drift` in `syncplay.vectors.json` holds the numbers of `drift-correction`. `silentLink` in `room.vectors.json` says how long a connection may stay silent before the client asks for a sign of life, and how long it then waits before it gives the connection up. The tests of every core compare or use them.
 - `rotation` holds the numbers for moving a room to its next episode. Rust, Kotlin and Swift read them.
 
 ## Where the apps differ
 
 These are not rules, because the apps do not agree or only the emulator is concerned:
 
-- After asking for a sign of life, Android waits 10 seconds before it gives a connection up. The others wait 5.
 - Only the emulator puts a `commandId` in its frames. Consoles answer such a frame when it carries `ping.latencyCalculation`. The others answer it only when it carries a server counter.
 - A receipt for the newest claim that names a peer in `setBy`, without a server counter: the desktop adopts the frame, the others confirm the claim and correct at the next tick.

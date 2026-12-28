@@ -14,19 +14,23 @@ const ServerState = S.Struct({
   nowMs: S.Finite,
   playerMs: S.NullOr(S.Finite),
   frame: S.Json,
-  answer: S.Struct({
-    server: S.Int,
-    paused: S.Boolean,
-    positionMs: S.Finite,
-    clientRttMs: S.optionalKey(S.Finite),
-  }),
+  /** `null` for a numbered frame, which needs no answer here. */
+  answer: S.NullOr(
+    S.Struct({
+      server: S.Int,
+      paused: S.Boolean,
+      positionMs: S.Finite,
+      clientRttMs: S.optionalKey(S.Finite),
+    }),
+  ),
   room: Room,
 });
 const Vectors = S.Struct({
-  silentLink: S.Struct({ probeAfterMs: S.Finite }),
+  silentLink: S.Struct({ probeAfterMs: S.Finite, giveUpAfterMs: S.Finite }),
   roomVectors: S.NonEmptyArray(
     S.Struct({
       id: S.String,
+      joinedAs: S.String,
       steps: S.TupleWithRest(S.Tuple([ServerState]), [
         S.Union([
           ServerState,
@@ -37,6 +41,11 @@ const Vectors = S.Struct({
             room: Room,
           }),
           S.Struct({ kind: S.Literal("socket_lost"), nowMs: S.Finite, room: Room }),
+          S.Struct({
+            ...ServerState.fields,
+            kind: S.Literal("rejoin"),
+            joinedAs: S.String,
+          }),
         ]),
       ]),
     }),
@@ -59,7 +68,8 @@ afterEach(() => {
 });
 
 /** A server that says only what a case tells it to. `heard` waits until the client has read it all. */
-function serve(first: unknown) {
+function serve(first: unknown, joinedAs: string) {
+  let opening = { first, joinedAs };
   const received: unknown[] = [];
   let peer: Bun.ServerWebSocket<undefined> | undefined;
   let pong: (() => void) | undefined;
@@ -74,8 +84,9 @@ function serve(first: unknown) {
         received.push(frame);
         if (!("Hello" in frame)) return;
         peer = ws;
-        ws.send(JSON.stringify(frame));
-        ws.send(JSON.stringify(first));
+        const hello = { version: "1.6.4", username: opening.joinedAs, room: { name: "room-1" } };
+        ws.send(JSON.stringify({ Hello: hello }));
+        ws.send(JSON.stringify(opening.first));
       },
     },
   });
@@ -83,6 +94,10 @@ function serve(first: unknown) {
   return {
     url: `ws://127.0.0.1:${server.port}/ws`,
     send: (frame: unknown) => peer?.send(JSON.stringify(frame)),
+    /** What the next connection is told. */
+    reopen: (next: typeof opening) => {
+      opening = next;
+    },
     drop: () => peer?.terminate(),
     /** Frames keep their order, so the Pong comes after every answer. */
     heard: async () => {
@@ -96,14 +111,15 @@ function serve(first: unknown) {
 }
 
 test("a silent link is probed when the shared rule says so", () => {
-  expect(spec.silentLink.probeAfterMs).toBe(Liveness.live.idlePingMs);
+  const { idlePingMs, pongTimeoutMs } = Liveness.live;
+  expect(spec.silentLink).toEqual({ probeAfterMs: idlePingMs, giveUpAfterMs: pongTimeoutMs });
 });
 
 for (const vector of spec.roomVectors)
   test(vector.id, async () => {
     const [first] = vector.steps;
     let { nowMs, playerMs } = first;
-    const server = serve(first.frame);
+    const server = serve(first.frame, vector.joinedAs);
     const sync = await Effect.runPromise(
       connectSyncPlay({
         url: server.url,
@@ -117,21 +133,30 @@ for (const vector of spec.roomVectors)
     for (const [index, step] of vector.steps.entries()) {
       const at = `step ${index + 1}`;
       nowMs = step.nowMs;
-      if (step.kind === "server_state") {
+      if (step.kind === "server_state" || step.kind === "rejoin") {
         playerMs = step.playerMs;
-        if (index > 0) server.send(step.frame);
+        if (step.kind === "rejoin") {
+          server.reopen({ first: step.frame, joinedAs: step.joinedAs });
+          // oxlint-disable-next-line no-await-in-loop
+          await Effect.runPromise(sync.reconnect());
+        } else if (index > 0) server.send(step.frame);
         // oxlint-disable-next-line no-await-in-loop
         const answers = await server.heard();
-        expect(answers, at).toHaveLength(1);
-        for (const { State } of answers) {
-          const { positionMs, clientRttMs, ...rest } = step.answer;
-          expect(
-            { server: State.ignoringOnTheFly.server, paused: State.playstate.paused },
-            at,
-          ).toEqual(rest);
-          expect(Math.abs(State.playstate.position * 1000 - positionMs), at).toBeLessThanOrEqual(1);
-          if (clientRttMs === undefined) expect(State.ping.clientRtt, at).toBeUndefined();
-          else expect((State.ping.clientRtt ?? 0) * 1000, at).toBeCloseTo(clientRttMs, 0);
+        const { answer } = step;
+        expect(answers, at).toHaveLength(answer === null ? 0 : 1);
+        if (answer !== null) {
+          const { positionMs, clientRttMs, ...rest } = answer;
+          for (const { State } of answers) {
+            expect(
+              { server: State.ignoringOnTheFly.server, paused: State.playstate.paused },
+              at,
+            ).toEqual(rest);
+            expect(Math.abs(State.playstate.position * 1000 - positionMs), at).toBeLessThanOrEqual(
+              1,
+            );
+            if (clientRttMs === undefined) expect(State.ping.clientRtt, at).toBeUndefined();
+            else expect((State.ping.clientRtt ?? 0) * 1000, at).toBeCloseTo(clientRttMs, 0);
+          }
         }
       } else if (step.kind === "local_seek") {
         // oxlint-disable-next-line no-await-in-loop

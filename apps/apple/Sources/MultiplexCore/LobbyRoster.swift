@@ -40,21 +40,21 @@ public enum LobbyRoster {
                     .compactMap { $0.map(matchable) }
                     .filter { !$0.isEmpty }
             )
-            let seat = unmatched.firstIndex { seat in
-                names.contains(matchable(seat.username)) || plexUserID(seat) == user.id
-            }
-            if let seat { unmatched.remove(at: seat) }
+            // One person can be here on several devices.
+            let expected = unmatched.count
+            unmatched.removeAll { names.contains(matchable($0.username)) || plexUserID($0) == user.id }
+            let isHere = unmatched.count < expected
             return LobbyParticipant(
                 id: "user-\(user.id)",
                 name: user.title.isEmpty ? (friend?.displayName ?? "User \(user.id)") : user.title,
                 thumb: friend?.thumb ?? (isLocal ? localUser.thumb : nil),
                 isLocal: isLocal,
                 isHost: WatchTogether.isHost(of: room, userID: user.id),
-                status: isLocal || seat != nil ? .inLobby : .invited
+                status: isLocal || isHere ? .inLobby : .invited
             )
         }
         for seat in unmatched {
-            let isLocal = seat.username == localUser.username
+            let isLocal = seat.isSeat(of: localUser.username)
             if isLocal, list.contains(where: \.isLocal) { continue }
             let friend = plexUserID(seat).flatMap { friendsByID[$0] }
             list.append(LobbyParticipant(
@@ -77,7 +77,7 @@ public enum LobbyRoster {
 
     private static func plexUserID(_ seat: Seat) -> Int? {
         guard seat.username.hasPrefix("{"),
-              let name = try? JSONDecoder().decode(PlexSeatName.self, from: Data(seat.username.utf8))
+              let name = try? JSONDecoder().decode(PlexSeatName.self, from: Data(Seat.bare(seat.username).utf8))
         else { return nil }
         return Int(name.userID)
     }
