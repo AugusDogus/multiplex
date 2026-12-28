@@ -33,6 +33,13 @@ struct AppSheetView: View {
     private func close() { app.router.sheet = nil }
 }
 
+extension View {
+    /// Heights a sheet rests at on iPhone. An iPad centers a form, where a part of its height only cuts lists short.
+    fileprivate func phoneDetents(_ detents: Set<PresentationDetent>) -> some View {
+        presentationDetents(UIDevice.current.userInterfaceIdiom == .pad ? [.large] : detents)
+    }
+}
+
 /// A sheet exactly as tall as its content, scrolling only when that is taller than the screen.
 private struct FittedDrawer: ViewModifier {
     @State private var height: CGFloat = 320
@@ -242,7 +249,7 @@ private struct LibrarySwitcher: View {
             .padding(.top, theme.gap * 1.6)
             .padding(.bottom, theme.gap)
         }
-        .presentationDetents([.medium, .large])
+        .phoneDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
@@ -547,7 +554,7 @@ private struct MediaInfoSheet: View {
                 .padding(theme.gap * 1.2)
             }
         }
-        .presentationDetents([.fraction(MultiplexTokens.Primitive.sheetMaxHeightPct / 100)])
+        .phoneDetents([.fraction(MultiplexTokens.Primitive.sheetMaxHeightPct / 100)])
         .task { full = await app.metadata(for: item.ratingKey) }
     }
 
@@ -730,7 +737,7 @@ struct InviteSheet: View {
             Divider()
             footer
         }
-        .presentationDetents([.fraction(0.72), .large])
+        .phoneDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.hidden)
         .interactiveDismissDisabled(isSending)
     }

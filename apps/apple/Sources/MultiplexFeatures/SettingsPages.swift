@@ -28,6 +28,8 @@ struct SettingsSheet<Page: View>: View {
             }
         }
         .tint(theme.palette.textPrimary.color)
+        // Not the height of the drawer it takes over from.
+        .presentationSizing(.form)
         .presentationBackground(theme.palette.canvas.color)
         .presentationDragIndicator(.visible)
     }
