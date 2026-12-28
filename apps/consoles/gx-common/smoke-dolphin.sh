@@ -62,6 +62,8 @@ if [ "$STEP" != in-container ]; then
   exit "$status"
 fi
 
+# The Wii's widescreen picture fills the screen.
+[ "$TARGET" != wii ] || FILM_TOP=0 FILM_HEIGHT=480
 NAME=$TARGET CONVERT=magick IDENTIFY="magick identify" COMPARE="magick compare"
 STATE=$(mktemp -d)
 USER_DIR="$STATE/dolphin"

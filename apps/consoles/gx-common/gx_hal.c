@@ -6,6 +6,7 @@
  * MpxDrawList is emitted directly as GX_QUADS vertex streams into the GPU FIFO.
  */
 #include "gx_hal.h"
+#include "mpx_fb_render.h"
 #include "mpx_font_atlas.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
@@ -740,19 +741,20 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
   }
 }
 
+/* A gain of n/256 as a TEV constant, which the chip reads as c + (c >> 7). */
+static u8 gx_gain(int n) { return (u8)(n > 128 ? n - 1 : n); }
+
 /*
- * Clean-Room MIT 8-Stage GX TEV BT.601 YUV420p -> RGB Hardware Combiner.
+ * Clean-Room MIT 8-Stage GX TEV YUV420p -> RGB Hardware Combiner.
  * Expects Y on GX_TEXMAP0 (GX_TF_I8), U on GX_TEXMAP1 (GX_TF_I8),
  * and V on GX_TEXMAP2 (GX_TF_I8), converting directly on the GPU rasterizer
- * with zero CPU per-pixel color conversion:
- *   Y' = 1.169 * (Y - 16/255)
- *   R  = Y' + 1.600 * (V - 0.5)
- *   G  = Y' - 0.816 * (V - 0.5) - 0.392 * (U - 0.5)
- *   B  = Y' + 2.000 * (U - 0.5)
+ * with zero CPU per-pixel color conversion, as MpxYuvGains describes.
  * TEV only preserves signed values in operand D. Accumulate at half gain
- * in D, apply the chroma center offsets, then double and clamp once.
+ * in D, apply the chroma center offsets, then double and clamp once. Blue takes
+ * more than a constant can say, so U is added to it twice.
  */
-static void gx_configure_tev_yuv420_bt601(void) {
+static void gx_configure_tev_yuv420(bool bt709, bool full_range) {
+  const MpxYuvGains k = mpx_yuv_gains(bt709, full_range);
   GX_SetNumChans(0);
   /* Each map needs its own automatic texcoord scale (Y is twice U/V). */
   GX_SetNumTexGens(3);
@@ -760,14 +762,18 @@ static void gx_configure_tev_yuv420_bt601(void) {
   GX_SetTexCoordGen(GX_TEXCOORD1, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
   GX_SetTexCoordGen(GX_TEXCOORD2, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
   GX_SetNumTevStages(8);
-  GX_SetTevKColor(GX_KCOLOR0, (GXColor){0, 50, 0, 255});
-  GX_SetTevKColor(GX_KCOLOR1, (GXColor){204, 0, 0, 16});
-  GX_SetTevKColor(GX_KCOLOR2, (GXColor){0, 104, 0, 149});
-  GX_SetTevKColor(GX_KCOLOR3, (GXColor){0, 0, 255, 0});
-  GX_SetTevColor(GX_TEVREG1, (GXColor){0, 77, 0, 0});
-  GX_SetTevColor(GX_TEVREG2, (GXColor){102, 0, 128, 0});
+  GX_SetTevKColor(GX_KCOLOR0, (GXColor){0, gx_gain((k.gu + 1) / 2), 0, 255});
+  GX_SetTevKColor(GX_KCOLOR1,
+                  (GXColor){gx_gain((k.rv + 1) / 2), 0, 0, full_range ? 0 : 16});
+  GX_SetTevKColor(GX_KCOLOR2, (GXColor){0, gx_gain((k.gv + 1) / 2), 0,
+                                        gx_gain((k.y + 1) / 2)});
+  GX_SetTevKColor(GX_KCOLOR3, (GXColor){0, 0, gx_gain((k.bu + 2) / 4), 0});
+  /* What neutral U = V = 128 adds up to. */
+  GX_SetTevColor(GX_TEVREG1, (GXColor){0, (u8)((k.gu + k.gv + 2) / 4), 0, 0});
+  GX_SetTevColor(GX_TEVREG2, (GXColor){(u8)((k.rv + 2) / 4), 0,
+                                       (u8)((k.bu + 2) / 4), 0});
 
-  /* Stages 0-1: Y' / 2 = clamp(Y - 16) * 149 / 256. */
+  /* Stages 0-1: Y' / 2 = clamp(Y - 16) * 149 / 256, and green's offset. */
   GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL);
   GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K1_A);
   GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_KONST, GX_CC_ONE,
@@ -776,30 +782,28 @@ static void gx_configure_tev_yuv420_bt601(void) {
                    GX_TEVREG0);
   GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
   GX_SetTevKColorSel(GX_TEVSTAGE1, GX_TEV_KCSEL_K2_A);
-  GX_SetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_C0, GX_CC_KONST, GX_CC_ZERO);
+  GX_SetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_C0, GX_CC_KONST, GX_CC_C1);
   GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
                    GX_FALSE, GX_TEVPREV);
 
-  /* Stages 2-5: +V red, -V green, +U blue, -U green. */
+  /* Stages 2-6: +V red, -V green, +U blue, -U green, +U blue. */
   GX_SetTevOrder(GX_TEVSTAGE2, GX_TEXCOORD2, GX_TEXMAP2, GX_COLORNULL);
   GX_SetTevOrder(GX_TEVSTAGE3, GX_TEXCOORD2, GX_TEXMAP2, GX_COLORNULL);
   GX_SetTevOrder(GX_TEVSTAGE4, GX_TEXCOORD1, GX_TEXMAP1, GX_COLORNULL);
   GX_SetTevOrder(GX_TEVSTAGE5, GX_TEXCOORD1, GX_TEXMAP1, GX_COLORNULL);
+  GX_SetTevOrder(GX_TEVSTAGE6, GX_TEXCOORD1, GX_TEXMAP1, GX_COLORNULL);
   GX_SetTevKColorSel(GX_TEVSTAGE2, GX_TEV_KCSEL_K1);
   GX_SetTevKColorSel(GX_TEVSTAGE3, GX_TEV_KCSEL_K2);
   GX_SetTevKColorSel(GX_TEVSTAGE4, GX_TEV_KCSEL_K3);
   GX_SetTevKColorSel(GX_TEVSTAGE5, GX_TEV_KCSEL_K0);
-  for (u8 stage = GX_TEVSTAGE2; stage <= GX_TEVSTAGE5; ++stage) {
+  GX_SetTevKColorSel(GX_TEVSTAGE6, GX_TEV_KCSEL_K3);
+  for (u8 stage = GX_TEVSTAGE2; stage <= GX_TEVSTAGE6; ++stage) {
     GX_SetTevColorIn(stage, GX_CC_ZERO, GX_CC_TEXC, GX_CC_KONST, GX_CC_CPREV);
     GX_SetTevColorOp(stage, stage & 1 ? GX_TEV_SUB : GX_TEV_ADD, GX_TB_ZERO,
                      GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
   }
 
-  /* Stages 6-7: subtract the combined contribution of neutral U=V=128. */
-  GX_SetTevOrder(GX_TEVSTAGE6, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
-  GX_SetTevColorIn(GX_TEVSTAGE6, GX_CC_ZERO, GX_CC_C1, GX_CC_ONE, GX_CC_CPREV);
-  GX_SetTevColorOp(GX_TEVSTAGE6, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
-                   GX_FALSE, GX_TEVPREV);
+  /* Stage 7: subtract the offsets of red and blue, and double. */
   GX_SetTevOrder(GX_TEVSTAGE7, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
   GX_SetTevKAlphaSel(GX_TEVSTAGE7, GX_TEV_KASEL_K0_A);
   GX_SetTevColorIn(GX_TEVSTAGE7, GX_CC_ZERO, GX_CC_C2, GX_CC_ONE, GX_CC_CPREV);
@@ -875,7 +879,7 @@ static void gx_emit_video_quad(MpxGxContext *ctx, const MpxDrawCmd *cmd) {
   GX_LoadTexObj(&g_yuv_tex[0], GX_TEXMAP0);
   GX_LoadTexObj(&g_yuv_tex[1], GX_TEXMAP1);
   GX_LoadTexObj(&g_yuv_tex[2], GX_TEXMAP2);
-  gx_configure_tev_yuv420_bt601();
+  gx_configure_tev_yuv420(frame.bt709, frame.full_range);
   GX_ClearVtxDesc();
   GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
   GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
