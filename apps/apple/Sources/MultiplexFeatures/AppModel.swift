@@ -221,11 +221,15 @@ public final class AppModel {
 
     // MARK: Deep Links & Universal Links
 
-    /// Handles `multiplex://room/<id>` and `multiplex.gg` Universal Links (`/r/`, `/room/`, `/watch/`).
-    /// Persists across sign-in and auto-joins once `phase == .ready`.
+    /// Handles `multiplex://room/<id>` and `multiplex.gg` links. Kept across sign-in, and opened
+    /// once `phase == .ready`.
     public func handleDeepLink(_ url: URL) {
-        guard let link = MultiplexDeepLink(url: url) else { return }
+        guard let link = MultiplexDeepLink(url: url) else {
+            return presentNotice("Multiplex could not read that link, so nothing was opened. Ask for it to be sent again.")
+        }
         pendingDeepLink = link
+        // What the last link came to would read as if it were about this one.
+        dismissNotice()
         if phase == .ready {
             Task { await self.consumePendingDeepLink() }
         }
@@ -240,7 +244,72 @@ public final class AppModel {
             requestedTab = .home
             #endif
             await room.join(id)
+        case let .item(key, server):
+            await openLinked(key, on: server) { open($0, on: $1) }
+        case let .watch(key, server):
+            await openLinked(key, on: server) { item, server in
+                if activate(server) { Task { await refresh() } }
+                play(item)
+            }
+        case let .collection(key, title, server):
+            guard let server = await linkedServer(server) else { return }
+            uncoverPages()
+            if activate(server) { Task { await refresh() } }
+            router.push(.curated(.collection(PlexCollection(ratingKey: key, key: "/library/collections/\(PlexURL.encodePathSegment(key))/children", title: title))))
         }
+    }
+
+    /// Finds the title a link names on its own server, then hands both to `open`.
+    private func openLinked(_ ratingKey: String, on machineIdentifier: String?, _ open: (MediaItem, VerifiedServer) -> Void) async {
+        guard let server = await linkedServer(machineIdentifier), let scope = accountScope else { return }
+        do throws(PlexError) {
+            let item = try await PlexLibrary.metadata(context, server, ratingKey: ratingKey)
+            guard accountScope == scope else { return }
+            uncoverPages()
+            open(item, server)
+        } catch {
+            if accountScope == scope { present(error, after: "The title from the link was not opened.") }
+        }
+    }
+
+    /// Puts away what would cover the page a link opens.
+    private func uncoverPages() {
+        router.sheet = nil
+        router.lightbox = nil
+        if player.isFullScreen { minimizePlayer() }
+    }
+
+    /// The server a link names, and never another: the same key is a different title there.
+    private func linkedServer(_ machineIdentifier: String?) async -> VerifiedServer? {
+        guard let machineIdentifier else { return server }
+        if let known = servers.first(where: { $0.machineIdentifier == machineIdentifier }) { return known }
+        guard let session, let scope = accountScope else { return nil }
+        do throws(PlexError) {
+            // It may have been off when the app started, or be shared only since.
+            let found = try await Discovery.survey(context, token: session.token)
+            guard accountScope == scope else { return nil }
+            if let answers = found.verified.first(where: { $0.machineIdentifier == machineIdentifier }) {
+                join(answers)
+                return answers
+            }
+            if let silent = found.unreachable.first(where: { $0.machineIdentifier == machineIdentifier }) {
+                presentNotice("The title from the link is on \(silent.name), which does not answer right now. Nothing was opened. Follow the link again once that server is on.")
+            } else {
+                presentNotice("The title from the link is on a Plex server this account cannot use. Nothing was opened. Ask whoever sent it to share that server with you.")
+            }
+        } catch {
+            if accountScope == scope { present(error, after: "The title from the link was not opened.") }
+        }
+        return nil
+    }
+
+    /// Adds a server that answers only now to the others.
+    private func join(_ late: VerifiedServer) {
+        guard !servers.contains(where: { $0.machineIdentifier == late.machineIdentifier }) else { return }
+        servers.append(late)
+        room.servers = servers
+        serverLibraries.append(ServerLibraries(server: late))
+        reloadLibraries(on: late)
     }
 
     // MARK: Sign-in & Plex Home
