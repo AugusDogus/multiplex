@@ -177,8 +177,12 @@ static bool tick_up_next(MpxApp *app, uint32_t pressed) {
 }
 
 static void seek_to(MpxApp *app, uint64_t to_ms) {
-  if (app->player_dur_ms > 0u && to_ms > app->player_dur_ms)
-    to_ms = app->player_dur_ms;
+  /* A server has nothing to stream from the very end, and calls that an error.
+   * From just before it, the title ends as it always does. */
+  enum { LAST_MS = 2000 };
+  if (app->player_kind != MPX_MEDIA_LIVE_TV && app->player_dur_ms > LAST_MS &&
+      to_ms > app->player_dur_ms - LAST_MS)
+    to_ms = app->player_dur_ms - LAST_MS;
   app->player_pos_ms = to_ms;
   app->player_seek = true;
   app->scrubbing = false;

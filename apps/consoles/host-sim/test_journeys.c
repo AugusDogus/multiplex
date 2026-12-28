@@ -712,7 +712,7 @@ static void journey_episodes(void) {
         "in order");
   /* The first season has two. The show goes on with the next season. */
   memcpy(g_key, second.rating_key, sizeof(g_key));
-  run_to_end();
+  mpx_page_player_scrub(app(), 1u, 1u); /* To the very end. */
   eventually(next_plays, "then the next season");
   CHECK(app()->playing.season == second.season + 1u, "season %u",
         (unsigned)app()->playing.season);
