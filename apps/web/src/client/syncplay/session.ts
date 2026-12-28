@@ -9,7 +9,13 @@ export type Seat = { readonly username: string; readonly isReady: boolean | null
 export type SyncPlayEvent =
   | { readonly kind: "Welcome"; readonly username: string }
   | { readonly kind: "Seats"; readonly seats: ReadonlyMap<string, Seat> }
-  | { readonly kind: "Playback"; readonly step: ArbiterStep; readonly setBy: string | null }
+  | {
+      readonly kind: "Playback";
+      readonly step: ArbiterStep;
+      readonly setBy: string | null;
+      /** Where the player was when a frame came in; unset while it loads and for our own changes. */
+      readonly playerMs?: number;
+    }
   | { readonly kind: "ProtocolError"; readonly message: string }
   | { readonly kind: "Closed"; readonly code: number; readonly reason: string };
 
@@ -27,7 +33,10 @@ export type SyncPlayOptions = {
   readonly sourceUri?: string;
   readonly timeoutMs?: number;
   readonly now?: () => number;
-  /** Measured player position, so heartbeats correct real drift rather than modelled drift. */
+  /**
+   * Measured player position, so heartbeats correct real drift rather than modelled drift.
+   * `undefined` while the player loads.
+   */
   readonly localPositionMs?: () => number | undefined;
   /** Silent-link detection; defaults to {@link Liveness.live}. `"off"` disables it. */
   readonly liveness?: Liveness | "off";
@@ -209,13 +218,16 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       const { commandId, playstate } = frame.State;
       if (commandId === undefined ? !playstate.paused || playstate.position > 0 : commandId > 0)
         authoritative = true;
-      const step = Arbiter.step(state, {
-        ...event,
-        ...(localPositionMs === undefined ? {} : { localPositionMs }),
-      });
+      const measured = localPositionMs === undefined ? {} : { localPositionMs };
+      const step = Arbiter.step(state, { ...event, ...measured });
       state = step.state;
       if (state.authority.kind === "Confirmed") confirmed = state;
-      return emit({ kind: "Playback", step, setBy: frame.State.playstate.setBy ?? null });
+      return emit({
+        kind: "Playback",
+        step,
+        setBy: frame.State.playstate.setBy ?? null,
+        ...(localPositionMs === undefined ? {} : { playerMs: localPositionMs }),
+      });
     }
     if ("Set" in frame) {
       for (const [username, entry] of Object.entries(frame.Set.user ?? {})) {

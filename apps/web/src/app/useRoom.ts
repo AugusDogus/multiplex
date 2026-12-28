@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import { Arbiter } from "../client/syncplay/arbiter";
+import { JumpLead } from "../client/syncplay/jumpLead";
 import { SeatName } from "../client/syncplay/seatName";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { hostId, type Room } from "../client/together";
@@ -22,8 +23,13 @@ export function useRoom(
   session: Session,
   /** Everyone invited, also after the room was opened, to name the seats by. */
   members: Room["users"],
+  /** Whether the player runs. One the browser keeps from playing is not slow, and must not aim ahead. */
+  isPlaying: () => boolean,
 ): RoomView {
   const seq = useRef(0);
+  const lead = useRef<JumpLead>(JumpLead.none);
+  const playing = useRef(isPlaying);
+  playing.current = isPlaying;
   const host = room.users.find((user) => user.id === hostId(room));
   const isHost = hostId(room) === session.user.id;
   // Seats without an account in their name leave a guest the name the room lists for the host.
@@ -39,6 +45,7 @@ export function useRoom(
     return sync.hasAuthoritativeState()
       ? {
           seq: 0,
+          atMs: Date.now(),
           paused: state.paused,
           action: {
             kind: "hard_seek",
@@ -60,19 +67,23 @@ export function useRoom(
             setConnected(true);
             // Our own command: the player already moved, but it must still adopt the paused
             // state (for example the host's Start, issued from the lobby).
+            const { paused } = event.step.state;
+            const playerMs = playing.current() ? event.playerMs : undefined;
+            const aimed = JumpLead.aim(lead.current, event.step, playerMs);
+            lead.current = aimed.lead;
             const action =
-              event.step.action.kind === "broadcast"
-                ? { kind: "none" as const }
-                : event.step.action;
-            if (event.step.action.kind === "broadcast") {
+              aimed.action.kind === "broadcast" ? { kind: "none" as const } : aimed.action;
+            if (aimed.action.kind === "broadcast") {
               seq.current += 1;
-              return setCommand({ seq: seq.current, paused: event.step.state.paused, action });
+              return setCommand({ seq: seq.current, atMs: Date.now(), paused, action });
             }
+            // A player that loads has no drift to show, and nothing to nudge.
+            if (event.playerMs === undefined && action.kind !== "hard_seek") return;
             setDrift(DriftStatus.fromAction(action));
             // Heartbeats and in-sync updates need no player change; pause flips always hard-seek.
             if (action.kind === "none") return;
             seq.current += 1;
-            return setCommand({ seq: seq.current, paused: event.step.state.paused, action });
+            return setCommand({ seq: seq.current, atMs: Date.now(), paused, action });
           }
           case "Closed":
             return setConnected(sync.isOpen());
