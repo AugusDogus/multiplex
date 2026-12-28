@@ -1,6 +1,8 @@
 //! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state uses
 //! milliseconds. Only explicit user actions raise a claim.
-use mpx_core_rs::{Authority, LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
+use mpx_core_rs::{
+    Authority, LobbyMachine, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
+};
 use mpx_protocol::{DriftConfig, LobbyStartPolicy, Participant};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -583,11 +585,46 @@ impl Syncplay {
         self.poll_with_position(|| None)
     }
 
+    /// Every frame that waits, and what they come to. Ticks pile up while a player opens, and only the
+    /// newest says where the room is.
+    pub fn poll_newest(
+        &mut self,
+        mut sample: impl FnMut() -> Option<u64>,
+    ) -> Result<Option<SyncplayOutcome>> {
+        let mut newest: Option<SyncplayOutcome> = None;
+        let began = Instant::now();
+        // A server that never falls silent must not keep the player waiting.
+        while began.elapsed() < Duration::from_millis(100)
+            && let Some(outcome) = self.next_frame(&mut sample)?
+        {
+            let Some(mut outcome) = outcome else { continue };
+            // The player has not made this jump yet, whatever a later tick thinks of it.
+            if let Some(earlier) = &newest
+                && matches!(earlier.action, SyncplayAction::HardSeek { .. })
+            {
+                outcome.action = SyncplayAction::HardSeek {
+                    target_position_ms: outcome.position_ms,
+                    paused: outcome.paused,
+                };
+            }
+            newest = Some(outcome);
+        }
+        Ok(newest)
+    }
+
     /// Sample the player only when a room state needs drift correction.
     pub fn poll_with_position(
         &mut self,
         sample: impl FnOnce() -> Option<u64>,
     ) -> Result<Option<SyncplayOutcome>> {
+        Ok(self.next_frame(sample)?.flatten())
+    }
+
+    /// One frame and what it asks for, or `None` when none came within the read deadline.
+    fn next_frame(
+        &mut self,
+        sample: impl FnOnce() -> Option<u64>,
+    ) -> Result<Option<Option<SyncplayOutcome>>> {
         self.state.clock_ms = now_ms();
         let ws = self.ws.as_mut().ok_or(Error::Socket)?;
         let message = match ws.read() {
@@ -610,11 +647,11 @@ impl Syncplay {
             Message::Close(_) => return Err(self.disconnect()),
             Message::Ping(_) => {
                 ws.flush().map_err(|_| self.disconnect())?;
-                return Ok(None);
+                return Ok(Some(None));
             }
-            _ => return Ok(None),
+            _ => return Ok(Some(None)),
         };
-        self.receive(&msg, sample)
+        self.receive(&msg, sample).map(Some)
     }
 
     /// Applies one frame that arrived at `state.clock_ms`, and answers it where SyncPlay expects that.
@@ -871,6 +908,7 @@ mod tests {
     fn joined(name: &str) -> Fallible<(Syncplay, Server)> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let client = TcpStream::connect(listener.local_addr()?)?;
+        client.set_read_timeout(Some(Duration::from_millis(200)))?;
         let (server, _) = listener.accept()?;
         server.set_read_timeout(Some(Duration::from_secs(3)))?;
         let ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
@@ -882,6 +920,39 @@ mod tests {
         client.receive(&hello.to_string(), || None)?;
         assert!(sent(&mut server)?["List"].is_object());
         Ok((client, server))
+    }
+
+    #[test]
+    fn ticks_that_piled_up_come_to_one_jump_to_where_the_room_is_now() -> Fallible {
+        let (mut client, mut server) = joined("alice")?;
+        let mut say = |position: f64, server_counter: u64| {
+            let state = json!({"State":{
+                "playstate":{"position":position,"paused":false,"doSeek":false,"setBy":"bob"},
+                "ignoringOnTheFly":{"client":0,"server":server_counter},
+            }});
+            server.send(Message::text(state.to_string()))
+        };
+        // Somebody starts the room, and it plays on while this client is busy.
+        say(100.0, 1)?;
+        for second in 1..12 {
+            say(100.0 + f64::from(second), 0)?;
+        }
+        let outcome = client.poll_newest(|| Some(0))?.ok_or("nothing to do")?;
+        assert_eq!(
+            outcome.action,
+            SyncplayAction::HardSeek {
+                target_position_ms: 111_000,
+                paused: false
+            }
+        );
+        assert_eq!(client.poll_newest(|| Some(111_000))?, None);
+        // A player that cannot say where it is must still make the jump.
+        say(500.0, 1)?;
+        say(501.0, 0)?;
+        let outcome = client.poll_newest(|| None)?.ok_or("nothing to do")?;
+        assert_eq!(outcome.position_ms, 501_000);
+        assert!(matches!(outcome.action, SyncplayAction::HardSeek { .. }));
+        Ok(())
     }
 
     fn check_answer(sent: &Value, answer: &RoomAnswer, at: &str) {

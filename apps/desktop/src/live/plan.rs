@@ -154,6 +154,7 @@ impl Worker {
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut reload = || -> Result<()> {
             player.configure(Setting::Subtitle(None))?;
+            self.chase.opens(crate::net::now_ms());
             player.load(url.as_str(), tel.media_kind, tel.duration_ms)?;
             if tel.state == TransportState::Paused {
                 player.pause()?;
