@@ -135,4 +135,10 @@ journey_restart
 ask remove
 ! grep -Eh 'MPX_PLAY .*(errors|dropped)=[1-9]' "$OUT/first.log" ||
   fail 'some of the video or sound could not be decoded'
+# Windows keeps the screen on for a film, and is asked to only then.
+bright=$(grep -oh 'MPX_X1 keeps_bright=.*' "$OUT/first.log" | tr -d '\r' | uniq)
+case $(printf '%s' "$bright" | tr '\n' ' ') in
+  'MPX_X1 keeps_bright=1 MPX_X1 keeps_bright=0'*) ;;
+  *) fail "the screen was not kept on for the film alone: ${bright:-never}" ;;
+esac
 echo "$NAME smoke PASS: pictures and logs in $OUT"

@@ -59,6 +59,16 @@ static void hold(uint32_t button, uint32_t ms) {
   }
 }
 
+/* How dark the page is, of 255. */
+static uint32_t dimmed(void) {
+  const MpxDrawCmd *last = &list.cmds[list.cmd_count - 1u];
+  const MpxRect vp = list.layout.viewport;
+  return last->type == MPX_DRAW_GRADIENT_QUAD && last->rect.w >= vp.w &&
+                 last->rect.h >= vp.h
+             ? last->color & 0xFFu
+             : 0u;
+}
+
 static const char *run_text(const MpxDrawCmd *cmd) {
   return cmd->type == MPX_DRAW_GLYPH_RUN
              ? &list.text_arena[cmd->data.glyph_run.text_offset]
@@ -3479,6 +3489,121 @@ static bool offers(const char *label) {
   return false;
 }
 
+/* Minutes without a press, at a frame a second. */
+static void nobody_for(uint32_t minutes) {
+  for (uint32_t s = 0u; s < minutes * 60u; ++s)
+    wait_ms(1000u);
+}
+
+static void test_left_alone(void) {
+  start_demo(MPX_TIER_3);
+  nobody_for(4u);
+  render("used lately");
+  EXPECT(dimmed() == 0u, "four minutes change nothing");
+  nobody_for(2u);
+  render("left alone");
+  const uint32_t dim = dimmed();
+  EXPECT(dim > 0x60u && dim < 0xC0u, "after five the page dims: %u",
+         (unsigned)dim);
+  nobody_for(10u);
+  render("left alone for long");
+  EXPECT(dimmed() > dim + 0x20u && dimmed() < 0xFFu,
+         "after fifteen further, and it can still be seen");
+
+  const uint32_t column = app.home[0].list.focus;
+  hold(MPX_BTN_RIGHT, 1200u);
+  render("woken");
+  EXPECT(dimmed() == 0u && app.home[0].list.focus == column,
+         "a press wakes it and does nothing else, however long it lasts");
+  wait_ms(20u);
+  press(MPX_BTN_RIGHT);
+  EXPECT(app.home[0].list.focus == column + 1u, "the next one works");
+
+  /* The finger that wakes it does not tap what is under it. */
+  nobody_for(6u);
+  const MpxInputState finger = {.touching = true, .touch_x = 300, .touch_y = 400};
+  (void)mpx_app_tick(&app, &finger, app.now_ms + 20u);
+  (void)mpx_app_tick(&app, &finger, app.now_ms + 20u);
+  wait_ms(20u);
+  render("touched");
+  EXPECT(dimmed() == 0u && app.screen == MPX_SCREEN_HOME, "nor does a finger");
+
+  /* A remote on the table trembles. */
+  MpxInputState remote = {.pointing = true, .pointer_x = 300, .pointer_y = 300};
+  for (uint32_t s = 0u; s < 6u * 60u; ++s) {
+    remote.pointer_x = (int16_t)(300 + s % 3u);
+    (void)mpx_app_tick(&app, &remote, app.now_ms + 1000u);
+  }
+  render("a remote that lies there");
+  EXPECT(dimmed() > 0u, "does not keep it awake");
+  remote.pointer_x = 500;
+  (void)mpx_app_tick(&app, &remote, app.now_ms + 20u);
+  render("a remote that is picked up");
+  EXPECT(dimmed() == 0u, "but wakes it once it is picked up");
+
+  /* A film is what everybody looks at. */
+  MpxCatalogItem film = app.home[0].items[0];
+  mpx_app_play(&app, &film, 0u);
+  app.player_dur_ms = 0u;
+  nobody_for(40u);
+  render("a film");
+  EXPECT(app.screen == MPX_SCREEN_PLAYER && dimmed() == 0u,
+         "a film that plays stays bright");
+  press(MPX_BTN_PLAY_PAUSE);
+  nobody_for(6u);
+  render("a paused film");
+  EXPECT(app.player_paused && dimmed() > 0u, "one that is paused does not");
+  press(MPX_BTN_PLAY_PAUSE);
+  render("a film woken");
+  EXPECT(app.player_paused && dimmed() == 0u, "and waking it does not play it");
+
+  start_demo(MPX_TIER_3);
+  app.system_dims = true;
+  nobody_for(40u);
+  render("a console that dims by itself");
+  EXPECT(dimmed() == 0u, "is left to do it");
+}
+
+/* Music goes on over it. Only the song shows, and never for long in one place. */
+static void test_music_left_alone(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_demo(tiers[t]);
+    app.playing = (MpxCatalogItem){.type = MPX_ITEM_TRACK, .kind = MPX_MEDIA_MUSIC};
+    strcpy(app.playing.rating_key, "7");
+    strcpy(app.playing.title, "A Song");
+    strcpy(app.playing.show_title, "The Band");
+    app.music_on = true;
+    app.player_kind = MPX_MEDIA_MUSIC;
+    app.player_paused = false;
+    app.player_dur_ms = 7200000u;
+    nobody_for(6u);
+    app.player_pos_ms = 83000u;
+    render("a song alone");
+    EXPECT(says("A Song") && says("The Band") && says("1:23 / 2:00:00"),
+           "the song and its time stay, tier %u", (unsigned)tiers[t]);
+    EXPECT(!says("Continue Watching"), "and the page does not");
+    int32_t left = INT32_MAX, right = 0, top = INT32_MAX, bottom = 0;
+    for (int s = 0; s < 240; ++s) {
+      const MpxRect was = find_text("A Song")->rect;
+      wait_ms(1000u);
+      render("a song that wanders");
+      const MpxRect r = find_text("A Song")->rect;
+      const int32_t dx = r.x > was.x ? r.x - was.x : was.x - r.x;
+      EXPECT(dx * 100 < list.layout.viewport.w * 2, "slowly");
+      left = r.x < left ? r.x : left;
+      right = r.x > right ? r.x : right;
+      top = r.y < top ? r.y : top;
+      bottom = r.y > bottom ? r.y : bottom;
+    }
+    EXPECT((right - left) * 100 > list.layout.viewport.w * 10 &&
+               (bottom - top) * 100 > list.layout.viewport.h * 25,
+           "far enough to leave its place, tier %u", (unsigned)tiers[t]);
+    press(MPX_BTN_DOWN);
+    render("the page again");
+    EXPECT(says("Continue Watching") && dimmed() == 0u, "a press brings it back");
+  }
+}
+
 /* Films and books each have a speed of their own. */
 static void test_speeds(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
@@ -4368,6 +4493,8 @@ int main(void) {
   test_song_playlist();
   test_long_song();
   test_speeds();
+  test_left_alone();
+  test_music_left_alone();
   test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();

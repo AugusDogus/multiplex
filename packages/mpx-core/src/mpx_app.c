@@ -75,7 +75,7 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
                                                                  : 2],
                         hd ? 5u : 3u);
   app->screen = app->prev_screen = MPX_SCREEN_PIN_AUTH;
-  app->now_ms = now_ms;
+  app->now_ms = app->used_ms = now_ms;
   (void)mpx_sync_init(&app->sync, device, 0u, true, 0u, now_ms,
                       mpx_drift_config_default());
   app->player_kind = MPX_MEDIA_MOVIE;
@@ -744,6 +744,7 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   app->player_seek = false;
   const MpxRequestKind busy = app->request.kind;
   MpxInputState now = input != NULL ? *input : idle;
+  mpx_idle_input(app, &now);
   mpx_touch_follow(app, &now, now_ms);
   const bool leaving = busy == MPX_REQUEST_PLAY || busy == MPX_REQUEST_TUNE ||
                        busy == MPX_REQUEST_OPEN_WATCHLISTED;
@@ -805,12 +806,15 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
     return MPX_ERR_INVALID_ARG;
   app->want_count = 0u;
   MpxUi ui = mpx_ui_begin(app, list);
-  page_of(app->screen).render(&ui);
-  mpx_ui_song(&ui);
-  mpx_ui_message(&ui);
-  mpx_ui_menu(&ui);
-  mpx_ui_panel(&ui);
-  mpx_pointer_draw(&ui);
+  if (!mpx_idle_replaces(app)) {
+    page_of(app->screen).render(&ui);
+    mpx_ui_song(&ui);
+    mpx_ui_message(&ui);
+    mpx_ui_menu(&ui);
+    mpx_ui_panel(&ui);
+    mpx_pointer_draw(&ui);
+  }
+  mpx_ui_idle(&ui);
   if (ui.status != MPX_OK)
     return ui.status;
   if (app->request.kind != MPX_REQUEST_NONE)

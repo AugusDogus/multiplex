@@ -521,6 +521,35 @@ static void book_chapters(MpxApp *app) {
   rest(app);
 }
 
+/* Nobody has pressed anything for so many minutes, and a while. */
+static void left_for(MpxApp *app, uint32_t minutes) {
+  app->now_ms += minutes * 60000u + 8000u;
+}
+
+static void home_dim(MpxApp *app) { left_for(app, 5u); }
+static void home_dark(MpxApp *app) { left_for(app, 15u); }
+
+static void player_paused_dim(MpxApp *app) {
+  player(app);
+  left_for(app, 5u);
+}
+
+static void music_alone(MpxApp *app) {
+  music(app);
+  left_for(app, 5u);
+}
+
+static void music_alone_later(MpxApp *app) {
+  music(app);
+  strcpy(app->playing.title, "The Oscillators Play the Longest Title on the Shelf");
+  left_for(app, 8u);
+}
+
+static void music_alone_dark(MpxApp *app) {
+  music(app);
+  left_for(app, 16u);
+}
+
 static void music_failed(MpxApp *app) {
   music(app);
   app->player_failed = MPX_FAILURE_SERVER;
@@ -1320,6 +1349,12 @@ const Scene scenes[] = {
     {"book-chapters", book_chapters},
     {"book-speeds", book_speeds},
     {"music-failed", music_failed},
+    {"music-alone", music_alone},
+    {"music-alone-later", music_alone_later},
+    {"music-alone-dark", music_alone_dark},
+    {"home-dim", home_dim},
+    {"home-dark", home_dark},
+    {"player-paused-dim", player_paused_dim},
     {"music-bar", music_bar},
     {"music-bar-focus", music_bar_focus},
     {"player-failed", player_failed},

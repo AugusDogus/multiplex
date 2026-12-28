@@ -28,6 +28,8 @@ void x1_uwp_audio_write(const int16_t *stereo, size_t frames);
 uint32_t x1_uwp_audio_queued(void);
 uint32_t x1_uwp_audio_device_lag(void);
 void x1_uwp_close(void);
+/* Keeps the console from dimming the screen, or no longer does. */
+void x1_uwp_keep_bright(bool on);
 /* Handles window events. False once the window closed. */
 bool x1_uwp_pump(void);
 /* All connected controllers and the keyboard as one. */

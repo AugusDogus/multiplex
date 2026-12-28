@@ -15,7 +15,7 @@ CFLAGS := --target=x86_64-pc-freebsd12-elf -march=btver2 -std=c11 -Wall -Wextra 
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 LDFLAGS := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x --eh-frame-hdr \
-	-L$(OO_PS4_TOOLCHAIN)/lib -lc -lkernel -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService -lSceNet -lSceRandom
+	-L$(OO_PS4_TOOLCHAIN)/lib -lc -lkernel -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService -lSceSystemService -lSceNet -lSceRandom
 
 SRCS := \
 	$(CURDIR)/main.c \

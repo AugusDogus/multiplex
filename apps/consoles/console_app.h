@@ -182,6 +182,9 @@ typedef struct MpxConsoleHooks {
    * not its tier: see mpx_dc_media_qualities(). */
   MpxQuality qualities[MPX_APP_QUALITIES];
   size_t quality_count;
+  /* This console dims the screen by itself when nobody presses anything. Its HAL
+   * then holds that off while mpx_player_shows_film(). */
+  bool system_dims;
 } MpxConsoleHooks;
 
 /* What the next boot needs to find the server again and to say which one it is
@@ -1758,6 +1761,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->player = player;
   s->hal = hal;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
+  s->app.system_dims = hooks.system_dims;
   if (hooks.quality_count > 0u) {
     mpx_app_set_qualities(&s->app, hooks.qualities, hooks.quality_count);
   }

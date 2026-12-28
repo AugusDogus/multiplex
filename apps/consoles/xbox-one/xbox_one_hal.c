@@ -747,6 +747,7 @@ static MpxStatus x1_end_frame(void *vctx) {
   x1_win32_pump(ctx);
   x1_win32_pace();
 #elif defined(MPX_X1_UWP)
+  x1_uwp_keep_bright(mpx_player_shows_film(&ctx->media_ctx));
   x1_uwp_show(ctx);
   x1_uwp_drain_audio(ctx);
   ctx->quit_requested = !x1_uwp_pump();

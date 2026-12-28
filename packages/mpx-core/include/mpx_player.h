@@ -107,6 +107,11 @@ MpxStatus mpx_player_init(MpxMediaPlayer *player, MpxNetHal net,
                           const MpxAudioHal *audio_opt, uint8_t *work_buf,
                           size_t work_cap, MpxMediaHal *out_media);
 MpxStatus mpx_player_step(MpxMediaPlayer *player, uint32_t delta_ms);
+/* While it does, a console must not dim the screen or go to sleep. Music only
+ * keeps it from going to sleep. */
+static inline bool mpx_player_shows_film(const MpxMediaPlayer *player) {
+  return player->state == MPX_PLAYER_PLAYING && player->kind != MPX_MEDIA_MUSIC;
+}
 /* From 500 to 2000. Stays for the titles opened after. */
 void mpx_player_set_speed(MpxMediaPlayer *player, int32_t speed_milli);
 /* Milliseconds of the title in a second. */

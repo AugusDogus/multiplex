@@ -166,6 +166,7 @@ int main(int argc, char **argv) {
   mpx_console_log_init(&g_hal, s, &g_codec.media, &g_x1.audio_ctx,
                        mpx_console_now_us);
 #endif
+  s->hooks.system_dims = true;
   st = mpx_console_app_start(s, &g_hal, &g_x1.media_ctx, &g_x1.net_ctx, &cfg,
                              args.server_url);
   if (st != MPX_OK) {

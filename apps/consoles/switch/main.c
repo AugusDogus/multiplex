@@ -97,6 +97,7 @@ int main(void) {
                         .decoder_status = mpx_console_codec_status,
                         .reset_decoder = mpx_console_codec_reset};
 #endif
+  mpx_console_state.hooks.system_dims = true;
 #ifdef MPX_SWITCH_LIBNX
   int rc = sw_run(&cfg);
 #else

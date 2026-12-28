@@ -386,10 +386,16 @@ static MpxStatus sw_end_frame(void *vctx) {
 #ifdef MPX_SWITCH_LIBNX
   framebufferEnd(&ctx->nwin_fb);
   ctx->fb_pixels = NULL;
-  /* The screen neither dims nor sleeps while something plays. */
+  /* The screen neither dims nor sleeps during a film. Music only keeps the
+   * console from going to sleep, which would end it. */
+  const bool film = mpx_player_shows_film(&ctx->media_ctx);
+  if (film != ctx->keeps_bright &&
+      R_SUCCEEDED(appletSetMediaPlaybackState(film))) {
+    ctx->keeps_bright = film;
+  }
   const bool playing = ctx->media_ctx.state == MPX_PLAYER_PLAYING;
   if (playing != ctx->keeps_awake &&
-      R_SUCCEEDED(appletSetMediaPlaybackState(playing))) {
+      R_SUCCEEDED(appletSetAutoSleepDisabled(playing))) {
     ctx->keeps_awake = playing;
   }
   return sw_drain_audio(ctx);
