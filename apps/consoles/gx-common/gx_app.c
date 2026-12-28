@@ -98,6 +98,7 @@ static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
   s->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
                                .reset_decoder = reset_decoder,
                                .now_us = gx_now_us};
+  s->hooks.quality_count = mpx_dc_media_qualities(s->hooks.qualities);
   return mpx_console_app_start(s, &g_hal, &g_gx.media_ctx, &g_gx.net_ctx, cfg,
                                NULL);
 }

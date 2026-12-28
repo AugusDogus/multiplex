@@ -166,6 +166,10 @@ int main(void) {
                       MPX_XBOX_RAM_BUDGET_BYTES, MPX_PAD_XBOX_ORIGINAL};
   mpx_console_state.hooks.decoder_status = decoder_status;
   mpx_console_state.hooks.now_us = now_us;
+#ifdef MPX_XBOX_CODECS
+  mpx_console_state.hooks.quality_count =
+      mpx_dc_media_qualities(mpx_console_state.hooks.qualities);
+#endif
   int rc = run(&cfg);
   (void)mpx_xbox_hal_shutdown(&g_xbox);
 #ifdef MPX_ENABLE_TLS

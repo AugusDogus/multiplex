@@ -95,6 +95,7 @@ static int run(void) {
   MpxConsoleAppState *app = &mpx_console_state;
   app->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
                                  .now_us = now_us};
+  app->hooks.quality_count = mpx_dc_media_qualities(app->hooks.qualities);
   if (mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, &cfg,
                             NULL) != MPX_OK) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);
