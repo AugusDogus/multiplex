@@ -74,7 +74,30 @@ const tick = (position: number, counters: object, paused = false) => ({
   },
 });
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+/** Waits until `done` holds, however busy the computer is; says what never came if it does not. */
+async function until(what: string, done: () => boolean) {
+  const deadline = Date.now() + 4000;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`${what} never came`);
+    // oxlint-disable-next-line no-await-in-loop
+    await Bun.sleep(1);
+  }
+}
+
+/**
+ * Waits until the session has taken in, and answered, all that `peer` sent it. Frames are handled
+ * in order, so once the answer to a last Ping is back, no earlier answer can still be on its way.
+ */
+async function caughtUp(peer: Peer | undefined) {
+  if (peer === undefined) throw new Error("nobody connected");
+  const pongs = () => peer.received.filter(isPong).length;
+  const before = pongs();
+  peer.send({ Ping: { ts: 1 } });
+  await until("the answer to the last Ping", () => pongs() > before);
+}
+
+const isPing = (f: unknown) => typeof f === "object" && f !== null && "Ping" in f;
+const isPong = (f: unknown) => typeof f === "object" && f !== null && "Pong" in f;
 
 test("live sockets omit the Plex token and a counter-only playing State is authoritative", async () => {
   const { url, peers } = serve(tick(75, {}));
@@ -95,7 +118,7 @@ test("a fresh counter-only room at 0s stays in the lobby", async () => {
 test("ordinary counter-only heartbeats get a State reply with ping", async () => {
   const { url, peers } = serve(tick(10, {}));
   const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "alice" }));
-  await settle();
+  await caughtUp(peers[0]);
   const replies = peers[0]?.received.filter(
     (f) => typeof f === "object" && f !== null && "State" in f,
   );
@@ -121,7 +144,7 @@ const answer = async (localPositionMs: number) => {
       localPositionMs: () => localPositionMs,
     }),
   );
-  await settle();
+  await caughtUp(peers[0]);
   sync.close();
   return peers[0]?.received.find((f) => typeof f === "object" && f !== null && "State" in f);
 };
@@ -140,10 +163,10 @@ test("a counter-only client ack confirms only the claim it names", async () => {
   await Effect.runPromise(sync.seek(30_000));
   expect(sync.state()).toMatchObject({ commandId: 2, authority: { kind: "Claimed" } });
   peers[0]?.send(tick(20, { client: 1 }));
-  await settle();
+  await caughtUp(peers[0]);
   expect(sync.state()).toMatchObject({ commandId: 2, authority: { kind: "Claimed" } });
   peers[0]?.send(tick(30, { client: 2 }));
-  await settle();
+  await caughtUp(peers[0]);
   expect(sync.state()).toMatchObject({ commandId: 2, authority: { kind: "Confirmed" } });
   sync.close();
 });
@@ -190,8 +213,6 @@ const command = (commandId: number, position: number, paused: boolean, setBy: st
   State: { commandId, playstate: { paused, position, setBy } },
 });
 
-const isPing = (f: unknown) => typeof f === "object" && f !== null && "Ping" in f;
-
 test("liveness pings an idle link and a Pong keeps it open", async () => {
   const { url, peers } = serveThroughProxy(command(1, 15, true, "bob"));
   const sync = await Effect.runPromise(
@@ -199,11 +220,11 @@ test("liveness pings an idle link and a Pong keeps it open", async () => {
       url,
       room: "r",
       username: "alice",
-      liveness: { idlePingMs: 30, pongTimeoutMs: 30 },
+      // Long, so that a busy computer cannot miss it: only a Pong starts the next idle wait.
+      liveness: { idlePingMs: 30, pongTimeoutMs: 60_000 },
     }),
   );
-  await Bun.sleep(150);
-  expect(peers[0]?.received.filter(isPing).length).toBeGreaterThanOrEqual(2);
+  await until("a third ping", () => (peers[0]?.received.filter(isPing).length ?? 0) >= 3);
   expect(sync.isOpen()).toBe(true);
   sync.close();
 });
@@ -215,7 +236,7 @@ test("a silent blackhole is detected without FIN or RST, the claim sent into it 
       url,
       room: "r",
       username: "alice",
-      liveness: { idlePingMs: 40, pongTimeoutMs: 40 },
+      liveness: { idlePingMs: 40, pongTimeoutMs: 400 },
     }),
   );
   const closes: Extract<SyncPlayEvent, { kind: "Closed" }>[] = [];
@@ -226,7 +247,7 @@ test("a silent blackhole is detected without FIN or RST, the claim sent into it 
   // Alice seeks into the void: the server never sees it and never acknowledges it.
   await Effect.runPromise(sync.seek(60_000));
   expect(sync.state()).toMatchObject({ commandId: 2, authority: { kind: "Claimed" } });
-  await Effect.runPromise(sync.waitUntil("heartbeat timeout", () => !sync.isOpen(), 1000));
+  await Effect.runPromise(sync.waitUntil("heartbeat timeout", () => !sync.isOpen(), 4000));
   expect(closes).toEqual([{ kind: "Closed", code: 4000, reason: "Heartbeat timeout" }]);
   expect(sync.state()).toMatchObject({
     commandId: 1,
