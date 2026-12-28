@@ -67,11 +67,15 @@ public final class RoomModel {
     /// Samples player buffer readiness and sends SyncPlay `Set.ready` on each transition.
     @ObservationIgnored private var readySignal: Task<Void, Never>?
     @ObservationIgnored private var readyReporter = ReadyReporter()
-    @ObservationIgnored private var nudgeReset: Task<Void, Never>?
-    @ObservationIgnored private var jumpLead = JumpLead()
+    /// Keeps the player with the room.
+    @ObservationIgnored private var follower = RoomFollower()
+    /// Waits for a jump to land, or for a hold or a nudge to be over.
+    @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
     @ObservationIgnored private var mediaTask: Task<Void, Never>?
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
+    /// How often to look whether a jump has landed.
+    private static let landingCheck = Duration.milliseconds(50)
 
     init(context: PlexContext) {
         self.context = context
@@ -231,8 +235,8 @@ public final class RoomModel {
                 throw .roomMediaUnavailable(room: room.title, reason: "Multiplex could not switch to \(roomServer.name)")
             }
             let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
-                // Positions are sampled every 250ms; project to now so heartbeats see no sampling lag.
-                player?.controller.state.measuredPositionMs(at: PlaybackState.clockMs())
+                guard let reading = player?.controller.reading, !reading.isLoading else { return nil }
+                return reading.positionMs
             }
             let syncPlay = try SyncPlaySession(options: .init(
                 url: Together.syncPlayURL(context, room: room),
@@ -244,7 +248,7 @@ public final class RoomModel {
                 sourceUri: source.rawValue
             ))
             playerReady = false
-            jumpLead = JumpLead()
+            follower = RoomFollower()
             listen(to: syncPlay)
             try await entry.connect(syncPlay, for: attempt)
             self.room = room
@@ -280,8 +284,7 @@ public final class RoomModel {
         playerReady = false
         readiness?.cancel()
         readiness = nil
-        nudgeReset?.cancel()
-        nudgeReset = nil
+        carryOut(follower.end())
         if case .correcting = sync { sync = .inSync }
     }
 
@@ -315,6 +318,7 @@ public final class RoomModel {
     /// failure leaves the room instead of syncing a player that has nothing to play.
     private func awaitReadiness(of player: PlayerModel, then syncPlay: SyncPlaySession) {
         readiness?.cancel()
+        let beganAtMs = SyncPlaySession.wallClockMs()
         readiness = Task { [weak self] in
             while !Task.isCancelled, !player.controller.state.isReadyToPlay {
                 if case .failed = player.controller.state.status { break }
@@ -329,12 +333,10 @@ public final class RoomModel {
             }
             let machine = await syncPlay.machine
             self.playerReady = true
+            self.follower.costs.opened(in: max(SyncPlaySession.wallClockMs(), beganAtMs) - beganAtMs)
             // Live rooms send counter-only State frames, so `commandID` can be 0 for a room already playing.
             guard await syncPlay.hasAuthoritativeState else { return }
-            self.apply(.hardSeek(
-                targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()),
-                paused: machine.paused
-            ))
+            self.rejoin(machine)
         }
     }
 
@@ -383,7 +385,7 @@ public final class RoomModel {
         error = nil
         guard playerReady, await syncPlay.hasAuthoritativeState else { return }
         let machine = await syncPlay.machine
-        apply(.hardSeek(targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()), paused: machine.paused))
+        rejoin(machine)
     }
 
     /// Leaves the active room, or stops joining one: closes SyncPlay and, as host, deletes the room on
@@ -443,8 +445,7 @@ public final class RoomModel {
         readySignal?.cancel()
         readySignal = nil
         readyReporter.reset()
-        nudgeReset?.cancel()
-        nudgeReset = nil
+        carryOut(follower.end())
         inviteReset?.cancel()
         inviteReset = nil
         inviteConfirmation = nil
@@ -521,14 +522,13 @@ public final class RoomModel {
             // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.
             noteRoomPlaying(outcome.action)
             guard playerReady else { return }
-            apply(jumpLead.aim(outcome, playerMs: player?.controller.state.measuredPositionMs(at: PlaybackState.clockMs())))
+            apply(outcome)
         case let .protocolError(message):
             error = .syncPlay(.undecodableFrame(reason: message))
         case let .closed(reason):
             // A dropped socket must never keep claiming "In sync": show it and offer Reconnect.
             guard room != nil, syncPlay === source, link != .reconnecting else { return }
-            nudgeReset?.cancel()
-            nudgeReset = nil
+            carryOut(follower.end())
             player?.controller.setRate(1)
             link = .disconnected(reason: reason)
             sync = .disconnected
@@ -549,52 +549,62 @@ public final class RoomModel {
         player.isFullScreen = true
     }
 
-    /// Applies an arbitrated action to the local engine: rate nudge for small drift,
-    /// hard seek for large drift or play/pause changes. Broadcasts are already local.
-    private func apply(_ action: SyncplayAction) {
+    /// Joins the room's timeline where it is now.
+    private func rejoin(_ machine: SyncplayMachine) {
         guard let controller = player?.controller else { return }
-        noteRoomPlaying(action)
+        isRoomPlaying = !machine.paused
         if isRoomPlaying { openPlayerOnStart() }
-        if action != .none {
-            nudgeReset?.cancel()
-            nudgeReset = nil
-        }
-        switch action {
-        case .none:
-            // A nudge under way still runs until it has closed the rest: ending it once near enough,
-            // and starting it again a tick later, costs more than it wins.
-            if case .correcting = sync { return }
-            sync = .inSync
-        case let .softNudge(next, driftMs):
-            var rate = next
-            if case let .correcting(current) = sync { rate = DriftConfig.standard.steadyRate(next, holding: current) }
-            // Compared with what the player says, as a stall or a new item can have put it back to 1.0x.
-            if abs(controller.state.rate - rate) > 0.0005 { controller.setRate(rate) }
-            sync = .correcting(rate: rate)
-            // A nudge closes its drift in bounded time; then return to 1.0x instead of sticking.
-            let hold = DriftConfig.standard.nudgeHoldMs(rate: rate, driftMs: driftMs)
-            nudgeReset = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(hold))
-                guard !Task.isCancelled, let self else { return }
-                self.player?.controller.setRate(1)
-                self.sync = .inSync
+        carryOut(follower.rejoin(machine, player: controller.reading, nowMs: SyncPlaySession.wallClockMs()))
+        sync = .inSync
+    }
+
+    /// Has the player do what the room says. The player's own viewer asked for a broadcast.
+    private func apply(_ outcome: SyncplayOutcome) {
+        guard let controller = player?.controller else { return }
+        noteRoomPlaying(outcome.action)
+        if isRoomPlaying { openPlayerOnStart() }
+        carryOut(follower.follow(outcome, player: controller.reading, nowMs: SyncPlaySession.wallClockMs()))
+        // By what the player says: the viewer may have chosen a speed before the room, and a stall or a new
+        // item can have put it back to 1.0x.
+        if outcome.accepted, abs(controller.state.rate - follower.rate) > 0.0005 { controller.setRate(follower.rate) }
+        sync = follower.rate == 1 ? .inSync : .correcting(rate: follower.rate)
+    }
+
+    private func carryOut(_ moves: [PlayerMove]) {
+        settling?.cancel()
+        settling = nil
+        guard let controller = player?.controller else { return }
+        for move in moves {
+            switch move {
+            case let .seek(positionMs): controller.seek(toMs: positionMs)
+            case .play: controller.play()
+            case .pause: controller.pause()
+            case let .rate(rate): controller.setRate(rate)
+            case let .hold(held): controller.hold(held)
             }
-        case let .hardSeek(target, paused):
-            // The room's clock runs on past the end; a finished video stays finished.
-            if !paused, controller.state.status == .ended, target + 500 >= controller.state.durationMs ?? .max {
-                sync = .inSync
-                return
-            }
-            controller.setRate(1)
-            controller.seek(toMs: target)
-            if paused { controller.pause() } else { controller.play() }
-            sync = .inSync
-        case let .broadcast(_, paused, positionMs):
-            controller.setRate(1)
-            controller.seek(toMs: positionMs)
-            if paused { controller.pause() } else { controller.play() }
-            sync = .inSync
         }
+        let wait = follower.wait
+        guard wait != .nothing else { return }
+        settling = Task { [weak self] in
+            while true {
+                switch wait {
+                case .nothing: return
+                case .landing: try? await Task.sleep(for: Self.landingCheck)
+                case let .until(ms): try? await Task.sleep(for: .milliseconds(ms - min(ms, SyncPlaySession.wallClockMs())))
+                }
+                guard !Task.isCancelled, let self, let controller = self.player?.controller else { return }
+                let moves = self.follower.settle(controller.reading, nowMs: SyncPlaySession.wallClockMs())
+                guard self.follower.wait == wait, moves.isEmpty else {
+                    self.settled(moves)
+                    return
+                }
+            }
+        }
+    }
+
+    private func settled(_ moves: [PlayerMove]) {
+        carryOut(moves)
+        if case .correcting = sync, follower.rate == 1 { sync = .inSync }
     }
 }
 

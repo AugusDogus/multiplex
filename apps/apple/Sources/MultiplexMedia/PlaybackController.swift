@@ -68,6 +68,10 @@ public struct PlaybackState: Sendable, Equatable {
     /// The player is stalled waiting for media data: AVPlayer waiting to play or not likely to
     /// keep up, or mpv paused for cache or seeking.
     public var isBuffering = false
+    /// On its way to another place. `positionMs` is that place already.
+    public var isSeeking = false
+    /// The picture stands still although the player plays: see `PlaybackController.hold`.
+    public var isHeld = false
     /// `PlaybackState.clockMs()` when `positionMs` was sampled from the player.
     public var sampledAtMs: UInt64 = 0
     /// Audio tracks exposed by the active media asset (`AVMediaSelectionGroup` or mpv).
@@ -110,14 +114,8 @@ public struct PlaybackState: Sendable, Equatable {
 
     /// `positionMs` projected to `nowMs` while playing, so a 250ms sample never reads as drift.
     public func positionMs(at nowMs: UInt64) -> UInt64 {
-        guard status == .playing, sampledAtMs > 0, nowMs > sampledAtMs else { return positionMs }
+        guard status == .playing, !isHeld, !isSeeking, sampledAtMs > 0, nowMs > sampledAtMs else { return positionMs }
         return positionMs + UInt64(Double(nowMs - sampledAtMs) * max(0, rate))
-    }
-
-    /// `positionMs(at:)`, or `nil` while loading: a room moves on meanwhile, and a correction for that
-    /// would start the loading over, once a second and for good on a device or server that needs longer.
-    public func measuredPositionMs(at nowMs: UInt64) -> UInt64? {
-        isReadyToPlay && status != .loading ? positionMs(at: nowMs) : nil
     }
 }
 
@@ -164,6 +162,10 @@ public protocol PlaybackController: AnyObject, Sendable {
     func seek(toMs positionMs: UInt64)
     /// SyncPlay soft-nudge or user playback speed.
     func setRate(_ rate: Double)
+    /// Stands the picture still and goes on again. It is no pause: `state` stays playing meanwhile.
+    func hold(_ held: Bool)
+    /// What a Watch Together room has to know of the player, as of this moment.
+    var reading: PlayerReading { get }
     func selectAudioTrack(id: String)
     /// Pass `nil` to disable subtitles.
     func selectSubtitleTrack(id: String?)

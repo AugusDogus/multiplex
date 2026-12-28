@@ -183,13 +183,36 @@ public final class MPVPlaybackEngine: PlaybackController {
         startPolling()
     }
 
-    public func play() { core.setProperty("pause", "no") }
-    public func pause() { core.setProperty("pause", "yes") }
+    public func play() {
+        state.isHeld = false
+        core.setProperty("pause", "no")
+    }
+
+    public func pause() {
+        state.isHeld = false
+        core.setProperty("pause", "yes")
+    }
+
+    public func hold(_ held: Bool) {
+        state.isHeld = held
+        core.setProperty("pause", held ? "yes" : "no")
+    }
+
+    public var reading: PlayerReading {
+        PlayerReading(
+            positionMs: state.positionMs(at: PlaybackState.clockMs()),
+            durationMs: state.durationMs,
+            isLoading: !state.isReadyToPlay || state.isSeeking || state.status == .loading,
+            isPaused: !state.isUnderWay,
+            bufferedMs: []
+        )
+    }
 
     public func seek(toMs positionMs: UInt64) {
         core.command(["seek", String(Double(positionMs) / 1000), "absolute+exact"])
         state.positionMs = positionMs
         state.sampledAtMs = PlaybackState.clockMs()
+        state.isSeeking = true
     }
 
     public func setRate(_ rate: Double) {
@@ -230,6 +253,7 @@ public final class MPVPlaybackEngine: PlaybackController {
             state.sampledAtMs = snapshot.sampledAtMs
             state.isReadyToPlay = true
         }
+        state.isSeeking = snapshot.buffering
         state.durationMs = snapshot.durationMs
         if let rate = snapshot.rate { state.rate = rate }
         state.isHDR = snapshot.isHDR
@@ -241,7 +265,7 @@ public final class MPVPlaybackEngine: PlaybackController {
                 onEnded?()
             }
         } else if state.isReadyToPlay {
-            state.status = snapshot.paused ? .paused : .playing
+            state.status = snapshot.paused && !state.isHeld ? .paused : .playing
         }
     }
 }

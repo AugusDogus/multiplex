@@ -226,7 +226,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                     guard let self, self.loadGeneration == generation,
                           self.player.currentItem?.errorLog()?.events.last?.errorStatusCode == Self.notFoundStatus
                     else { return }
-                    _ = self.onStreamLost?(self.lostSnapshot(autoplay: self.player.timeControlStatus != .paused))
+                    _ = self.onStreamLost?(self.lostSnapshot(autoplay: self.player.timeControlStatus != .paused || self.state.isHeld))
                 }
             })
         }
@@ -326,6 +326,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     public func play() {
         state.wantsToPlay = true
+        state.isHeld = false
         if resumeTargetMs != nil || isAwaitingDecision {
             pendingAutoplay = true
             return
@@ -335,6 +336,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     public func pause() {
         state.wantsToPlay = false
+        state.isHeld = false
         pendingAutoplay = false
         player.pause()
     }
@@ -351,12 +353,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         resumeTargetMs = nil
         playIfPending()
         seekTargetMs = positionMs
+        state.isSeeking = true
         let generation = loadGeneration
         player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-            guard finished else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == generation, self.seekTargetMs == positionMs else { return }
-                self.seekTargetMs = nil
+                self.state.isSeeking = false
+                self.tick(self.player.currentTime())
+                if finished { self.seekTargetMs = nil }
             }
         }
         state.status = state.status.afterSeek
@@ -373,6 +377,33 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         player.defaultRate = Float(rate)
         if player.timeControlStatus != .paused { player.rate = Float(rate) }
         state.rate = rate
+    }
+
+    /// AVPlayer has no speed at which it stands still and still counts as playing, so it pauses here
+    /// and `state` says what is meant.
+    public func hold(_ held: Bool) {
+        guard held != state.isHeld else { return }
+        state.isHeld = held
+        if held { player.pause() } else { player.play() }
+        tick(player.currentTime())
+    }
+
+    /// By the player's own clock: after a seek it says that it plays while it still decodes its way from
+    /// the last keyframe, which can take seconds, and only the clock stands still until then.
+    public var reading: PlayerReading {
+        let isPaused = !state.isUnderWay
+        let time = player.currentTime()
+        let isRunning = (player.currentItem?.timebase).map { CMTimebaseGetRate($0) > 0 } ?? false
+        return PlayerReading(
+            positionMs: state.isSeeking || !time.isNumeric ? state.positionMs : UInt64(max(0, time.seconds) * 1000),
+            durationMs: state.durationMs,
+            isLoading: !state.isReadyToPlay || state.isSeeking || state.status == .loading || !(isPaused || state.isHeld || isRunning),
+            isPaused: isPaused,
+            bufferedMs: (player.currentItem?.loadedTimeRanges ?? []).map(\.timeRangeValue).compactMap { range in
+                guard range.start.isNumeric, range.end.isNumeric, range.start.seconds >= 0, range.end > range.start else { return nil }
+                return UInt64(range.start.seconds * 1000)...UInt64(range.end.seconds * 1000)
+            }
+        )
     }
 
     public func selectAudioTrack(id: String) {
@@ -588,7 +619,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     private func tick(_ time: CMTime) {
         if time.isNumeric, time.seconds.isFinite, time.seconds >= 0 {
-            if resumeTargetMs == nil {
+            if resumeTargetMs == nil, !state.isSeeking {
                 state.positionMs = UInt64(time.seconds * 1000)
                 state.sampledAtMs = PlaybackState.clockMs()
             }
@@ -625,7 +656,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
         switch player.timeControlStatus {
         case .playing: state.status = .playing
-        case .paused: state.status = .paused
+        case .paused: state.status = state.isHeld ? .playing : .paused
         case .waitingToPlayAtSpecifiedRate: state.status = .loading
         @unknown default: state.status = .loading
         }
