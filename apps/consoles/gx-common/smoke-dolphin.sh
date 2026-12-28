@@ -201,6 +201,7 @@ if [ -n "${MPX_LONG_MINUTES:-}" ]; then
   exit
 fi
 journey_sign_in
+journey_silence
 journey_music
 journey_title
 journey_together

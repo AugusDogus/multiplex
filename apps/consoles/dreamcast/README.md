@@ -90,6 +90,7 @@ Film-like 256x144 video takes about 140 KB more heap than the test clip.
 - `kos-poll-lock-order.patch`: `poll()` took its own lock and then the socket's, while incoming packets take them the other way round. When both happened at once, the network and the app froze for good.
 - `kos-tcp-receive-window.patch` (from v1): advertise the window after `recv()`, and use `LAST_ACK` on passive close.
 - `kos-tcp-in-order-segments.patch`: drop out-of-order segments instead of appending them at the wrong offset.
+- `kos-bba-transmit-lock.patch`: let one thread at a time send. The driver has a semaphore for that, but it was never compiled in. The network's thread could wake just after the app had started a frame, both then used the same buffer, and one was skipped, for which the chip waited: acknowledgements were held back, so a download went silent for good, and once the buffers came round again every thread that sent hung. `scripts/test-two-senders.sh` shows it. Fixed upstream since; drop the patch when the toolchain in `PINS.env` has it.
 - `kos-bba-nowrap-receive.patch`: read frames that cross the end of the 16 KB receive ring correctly. Without it one frame per lap is corrupted and waits for a retransmit.
 
 `mpx_sock_hal.c` also works around two KallistiOS behaviors: `select()` reports ready descriptors on timeout (it uses `poll()`), and every connection gets local port 1024 (it binds a fresh port).
