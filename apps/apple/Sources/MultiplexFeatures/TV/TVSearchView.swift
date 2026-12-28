@@ -15,7 +15,7 @@ struct TVSearchView: View {
         case idle
         case searching
         case found(SearchResults)
-        case failed(String)
+        case failed(Problem)
     }
 
     private struct SearchKey: Equatable {
@@ -36,8 +36,8 @@ struct TVSearchView: View {
                     message("Search every library on \(serverNames).")
                 case .searching:
                     TVSkeletonShelf().focusable(false)
-                case let .failed(text):
-                    LoadFailure(message: "Search failed. \(text)") { Task { await search() } }
+                case let .failed(problem):
+                    LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
                     ForEach(results.sections) { section in
@@ -74,7 +74,7 @@ struct TVSearchView: View {
         guard !Task.isCancelled else { return }
         switch result {
         case let .success(results): state = .found(results)
-        case let .failure(error): state = .failed(error.userFacingMessage)
+        case let .failure(error): state = .failed(Problem(error))
         }
     }
 

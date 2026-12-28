@@ -15,7 +15,7 @@ struct SearchView: View {
         case idle
         case searching
         case found(SearchResults)
-        case failed(String)
+        case failed(Problem)
     }
 
     private struct SearchKey: Equatable {
@@ -39,8 +39,8 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity)
                         .padding(theme.gap * 2)
                         .accessibilityLabel("Searching media")
-                case let .failed(text):
-                    LoadFailure(message: "Media search failed. \(text)") { Task { await search() } }
+                case let .failed(problem):
+                    LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
                     ForEach(results.sections) { section in
@@ -81,7 +81,7 @@ struct SearchView: View {
         guard !Task.isCancelled else { return }
         switch result {
         case let .success(results): state = .found(results)
-        case let .failure(error): state = .failed(error.userFacingMessage)
+        case let .failure(error): state = .failed(Problem(error))
         }
     }
 

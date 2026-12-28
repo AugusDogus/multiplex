@@ -6,12 +6,12 @@ import Observation
 enum Loadable<Value: Sendable>: Sendable {
     case loading
     case loaded(Value)
-    case failed(String)
+    case failed(Problem)
 
     init(_ result: Result<Value, PlexError>) {
         switch result {
         case let .success(value): self = .loaded(value)
-        case let .failure(error): self = .failed(error.userFacingMessage)
+        case let .failure(error): self = .failed(Problem(error))
         }
     }
 
@@ -20,8 +20,8 @@ enum Loadable<Value: Sendable>: Sendable {
         return false
     }
 
-    var failure: String? {
-        if case let .failed(message) = self { return message }
+    var failure: Problem? {
+        if case let .failed(problem) = self { return problem }
         return nil
     }
 

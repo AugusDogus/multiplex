@@ -52,7 +52,8 @@ struct SubtitleOverlay: View {
 
 /// Playback stopped on a problem: retry, try another quality, or close.
 struct PlaybackErrorCard: View {
-    let message: String
+    let problem: Problem
+    @State private var showsDetails = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -61,7 +62,7 @@ struct PlaybackErrorCard: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(theme.font(.display))
                 .foregroundStyle(theme.palette.warning.color)
-            Text(message)
+            Text(problem.message)
                 .font(theme.font(.body))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .multilineTextAlignment(.center)
@@ -78,9 +79,11 @@ struct PlaybackErrorCard: View {
                     }
                     .multiplexButton()
                 }
+                if problem.details != nil { DetailsButton(isOpen: $showsDetails).multiplexButton() }
                 Button("Close", role: .cancel) { app.closePlayer() }
                     .multiplexButton()
             }
+            if showsDetails, let details = problem.details { DetailsText(details) }
         }
         .padding(theme.edgeInset)
         .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))

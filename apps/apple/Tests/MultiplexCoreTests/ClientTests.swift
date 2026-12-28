@@ -1159,6 +1159,28 @@ struct DailyDriverLibraryTests {
         )
         #expect(!ipErr.userFacingMessage.contains("192.168.1.42"))
     }
+
+    /// The same sentences as on Android: `ErrorWordsTest.kt`.
+    @Test func aFailedRequestReadsPlainlyAndKeepsTheRestAsDetails() {
+        let addresses = ["https://192-168-1-2.abc.plex.direct:32400/library/metadata/9?X-Plex-Token=secret", "https://plex.tv/api/v2/user"]
+        for url in addresses {
+            let who = url.contains("plex.direct") ? "Your Plex server " : "Plex "
+            let load = "Load /library/metadata/9"
+            let failures = [401, 403, 404, 429, 500, 503].map { PlexError.httpStatus(operation: load, url: url, status: $0) } + [
+                .transport(operation: load, url: url, reason: "NSURLErrorDomain -1004"),
+                .decoding(operation: load, url: url, reason: "keyNotFound"),
+            ]
+            for failure in failures {
+                let problem = Problem(failure)
+                #expect(problem.message.hasPrefix(who), "\(problem.message)")
+                for raw in ["/", "HTTP", "50", "40", "192", "plex.direct", "NSURL", "keyNotFound", "Load", "secret"] {
+                    #expect(!problem.message.contains(raw), "\(problem.message)")
+                }
+                #expect(problem.details?.contains(load) == true)
+                #expect(problem.details?.contains("secret") == false)
+            }
+        }
+    }
 }
 
 @Suite("Deep links, Plex Home, and Friends")

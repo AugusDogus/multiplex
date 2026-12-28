@@ -246,7 +246,6 @@ private final class PlayerTrackSessionDriver {
                 in: item,
                 nativeAudioTracks: nativeAudio,
                 nativeSubtitleTracks: nativeSubtitles,
-                serverName: "TestPMS",
                 partID: 101,
                 isTranscoding: { [weak self] in
                     guard let self else { return false }
@@ -302,7 +301,6 @@ private final class PlayerTrackSessionDriver {
                 streamID,
                 in: item,
                 nativeSubtitleTracks: nativeSubtitles,
-                serverName: "TestPMS",
                 partID: 101,
                 isTranscoding: { [weak self] in
                     guard let self else { return false }

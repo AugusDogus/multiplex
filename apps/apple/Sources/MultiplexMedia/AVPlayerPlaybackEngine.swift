@@ -51,6 +51,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     #endif
     /// How AVFoundation's error log writes HTTP 404.
     private static let notFoundStatus = -12938
+    private static func stopped(_ cause: String) -> Problem {
+        Problem("Playback stopped: this device could not go on with this video. Your place is kept. Try again, or pick a lower quality to have your server convert it.", details: cause)
+    }
+
     private static let log = Logger(subsystem: "gg.multiplex", category: "AVPlayerPlaybackEngine")
 
     public init() {
@@ -239,7 +243,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 let snapshot = self.lostSnapshot(autoplay: true)
                 if self.onStreamLost?(snapshot) == true { return }
                 self.state.positionMs = snapshot.positionMs
-                self.state.status = .failed("Playback stopped: \(detail). Try again, or pick a lower quality.")
+                self.state.status = .failed(Self.stopped(detail))
             }
         })
         if let decision {
@@ -306,7 +310,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             // A channel that did not open the first time often does the second, once the tuner is ready.
             if isLive, onStreamLost?(lostSnapshot(autoplay: true)) == true { return }
             let detail = player.currentItem?.error?.localizedDescription ?? "Unable to open media stream"
-            state.status = .failed("Playback stopped: \(detail). Try again, or pick a lower quality.")
+            state.status = .failed(Self.stopped(detail))
         case .unknown:
             state.isReadyToPlay = false
         @unknown default:
@@ -607,7 +611,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
         // A channel's failure arrives through its status, which may open it again.
         if !isLive, let error = player.currentItem?.error {
-            state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
+            state.status = .failed(Self.stopped(error.localizedDescription))
             return
         }
         if resumeTargetMs != nil {

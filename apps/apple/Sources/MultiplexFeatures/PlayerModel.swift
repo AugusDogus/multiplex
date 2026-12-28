@@ -82,7 +82,7 @@ public final class PlayerModel {
     @ObservationIgnored var onProgressCommitted: (@MainActor () -> Void)?
     /// Playback got far enough for Plex to count a view, before any server said so.
     @ObservationIgnored var onWatched: (@MainActor (MediaItem) -> Void)?
-    @ObservationIgnored var onNotice: (@MainActor (String) -> Void)?
+    @ObservationIgnored var onNotice: (@MainActor (Problem) -> Void)?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private let identity: ClientIdentity
     @ObservationIgnored private let tier: MultiplexTier
@@ -785,8 +785,8 @@ public final class PlayerModel {
                 error,
                 key: "timeline-\(snapshot.item.ratingKey)",
                 userMessage: state == .stopped
-                    ? "Could not save playback progress for \"\(snapshot.item.title)\" on \(targetServer.name)."
-                    : "Could not sync playback progress with \(targetServer.name). Playback continues normally."
+                    ? "\(targetServer.name) was not told where you stopped in \"\(snapshot.item.title)\"."
+                    : "\(targetServer.name) is not hearing how far you are. The video goes on as it is."
             )
         }
         if state == .stopped || isTurn { onProgressCommitted?() }
@@ -815,7 +815,7 @@ public final class PlayerModel {
         }
         lastNoticeKey = key
         lastNoticeAt = now
-        onNotice?(PlexError.sanitizeUserMessage(userMessage))
+        onNotice?(Problem(userMessage, details: error.description))
     }
 
     // MARK: Speed, Quality, Markers, Up Next, Tracks
@@ -1042,7 +1042,6 @@ public final class PlayerModel {
             in: item,
             nativeAudioTracks: controller.state.audioTracks.map(\.descriptor),
             nativeSubtitleTracks: controller.state.subtitleTracks.map(\.descriptor),
-            serverName: targetServer?.name,
             partID: partID,
             decoder: controller.backend.decoder,
             isTranscoding: { [weak self] in self?.activeTranscodeSession != nil },
@@ -1090,7 +1089,6 @@ public final class PlayerModel {
             streamID,
             in: item,
             nativeSubtitleTracks: controller.state.subtitleTracks.map(\.descriptor),
-            serverName: targetServer?.name,
             partID: partID,
             isTranscoding: { [weak self] in self?.activeTranscodeSession != nil },
             isContextValid: { [weak self] in
@@ -1386,7 +1384,7 @@ public final class PlayerModel {
                 self.reportNonFatal(
                     error,
                     key: "subtitle-fetch-\(streamID)",
-                    userMessage: "Could not load external subtitles from \(server.name)."
+                    userMessage: "The subtitles could not be loaded from \(server.name). The video goes on without them."
                 )
             }
         }

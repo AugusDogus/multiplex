@@ -126,64 +126,83 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         }
     }
 
-    /// Plain, user-facing message safe for banners and alerts: never exposes raw `plex.direct`
-    /// hostnames, IP addresses, or internal tokens.
+    /// What a viewer reads: what went wrong and what to do, in the same words as every Multiplex
+    /// app. Addresses, status codes and other causes are only in `description`.
     public var userFacingMessage: String {
         switch self {
-        case let .transport(operation, url, reason):
-            "\(operation) could not reach \(Self.friendlyHost(for: url)): \(Self.sanitizeUserMessage(reason)). Check your connection, then retry."
-        case let .httpStatus(operation, url, status) where status == 401:
-            "\(operation) was rejected by \(Self.friendlyHost(for: url)). It refuses this sign-in. Close and reopen Multiplex to connect again."
-        case let .httpStatus(operation, url, status):
-            "\(operation) failed on \(Self.friendlyHost(for: url)) (HTTP \(status)). Retry in a moment."
-        case let .decoding(operation, url, _):
-            "\(operation) received an unexpected response from \(Self.friendlyHost(for: url))."
+        case let .transport(_, url, _):
+            "\(Self.asked(url)) could not be reached. Check your connection, then try again."
+        case let .httpStatus(_, url, status):
+            switch status {
+            case 401: "\(Self.asked(url)) refuses this sign-in. Close and reopen Multiplex to connect again."
+            case 403: "\(Self.asked(url)) does not allow this account to do that. The server's owner can change what it may do."
+            case 404: "\(Self.asked(url)) no longer has this. It may have been moved or removed."
+            case 429: "\(Self.asked(url)) is busy. Wait a minute, then try again."
+            default: "\(Self.asked(url)) ran into a problem. Try again in a moment."
+            }
+        case let .decoding(_, url, _):
+            "\(Self.asked(url)) sent an answer Multiplex could not read. Try again in a moment. If it keeps happening, Multiplex or the server may need an update."
+        case .encoding:
+            "Multiplex could not put this together, so nothing was sent. Check what you entered, then try again."
+        case .invalidURL:
+            "Your Plex server gave an address that does not work. Sign out and in again to refresh it."
+        case .cancelled:
+            "This was stopped before it finished."
+        case let .pinExpired(_, code):
+            "The code \(code) ran out before it was entered. Nothing was saved. Get a new code and enter it at plex.tv/link."
+        case .signInExpired:
+            "The Plex sign-in ran out before it was finished. Nothing was saved. Try signing in again."
+        case .noServerFound:
+            "This Plex account has no server yet. Add or share one at plex.tv, then sign in again."
+        case let .serverUnreachable(name, _, _):
+            "\(name) does not answer. Your account and libraries are unchanged. Check that the server is on, then try again."
+        case .machineIdentifierMismatch:
+            "Another server answered in place of yours, so Multiplex did not connect to it. Sign out and in again to look for yours."
         case .insecureSchemeRejected:
-            "Refused an insecure connection. Enable secure connections on your Plex server."
-        default:
-            Self.sanitizeUserMessage(description)
+            "Multiplex refused an insecure connection. Turn on secure connections on your Plex server."
+        case .unsafeServerPath:
+            "Your Plex server pointed somewhere else for this, so Multiplex did not follow it. Pick something else."
+        case .roomOnOtherServer:
+            "This room plays from another Plex server. You stayed out of the room. Ask the host to share that server with you."
+        case let .roomMediaUnavailable(room, reason):
+            "\"\(room)\" could not be joined: \(reason). You stayed out of the room. Ask the host to share that server with you, or start a room for something else."
+        case .homePinMalformed:
+            "A Plex Home PIN has exactly 4 digits. Enter the 4-digit PIN of the profile."
+        case let .homePinRejected(profile):
+            "That PIN is not correct for \(profile). You are still on your current profile. Check the 4-digit PIN, then try again."
+        case let .itemNotFound(_, server):
+            "\(server) no longer has this. It may have been moved or removed. Pick something else to watch."
+        case let .tuneRefused(channel, server, reason):
+            "\(channel) could not be opened. \(server) said: \(reason ?? "nothing about why.") Check the DVR in Plex settings, then try again."
+        case let .playbackUnsupported(_, title, reason):
+            "\"\(title)\" cannot be played: \(reason). Pick something else, or ask the server's owner to check it."
+        case let .syncPlay(failure):
+            switch failure {
+            case .connectFailed:
+                "The Watch Together room could not be joined. It may have ended. Your video is still here. Try again, or ask the host for a new room."
+            case .timeout:
+                "The Watch Together room did not answer in time. Your video is still here. Check your connection, then join the room again."
+            case .notConnected:
+                "You are not connected to the room right now, so the others did not see that. Reconnect from the room, then try again."
+            case .undecodableFrame:
+                "The room sent something Multiplex did not understand. Your video goes on. If you drift apart, leave the room and join it again."
+            case .unsafeEndpoint:
+                "This room asks to connect somewhere that is not Plex, so Multiplex stayed out of it. Ask the host to make a new room."
+            }
         }
     }
 
     /// What a banner says about this failure, after `context`. `nil` for a cancelled request: the
     /// viewer left the page that wanted it, so nothing went wrong.
-    public func notice(after context: String? = nil) -> String? {
+    public func notice(after context: String? = nil) -> Problem? {
         if case .cancelled = self { return nil }
-        return [context, userFacingMessage].compactMap { $0 }.joined(separator: " ")
+        return Problem(self, after: context)
     }
 
-    /// Removes raw `plex.direct` hostnames and IP addresses from any string shown to users.
-    public static func sanitizeUserMessage(_ text: String) -> String {
-        var output = text
-        let patterns: [(String, String)] = [
-            (#"https?://[^\s/]*\.plex\.direct(?::\d+)?(?:/[^\s]*)?"#, "your Plex server"),
-            (#"\b[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]*plex\.direct(?::\d+)?\b"#, "your Plex server"),
-            (#"https?://(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:/[^\s]*)?"#, "your Plex server"),
-            (#"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"#, "your Plex server"),
-        ]
-        for (pattern, replacement) in patterns {
-            output = output.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
-        }
-        return output
-    }
-
-    private static func friendlyHost(for urlString: String) -> String {
-        guard let host = URLComponents(string: urlString)?.host?.lowercased(), !host.isEmpty else {
-            return "your Plex server"
-        }
-        if host.hasSuffix(".plex.direct") || isIPAddress(host) {
-            return "your Plex server"
-        }
-        if host == "plex.tv" || host.hasSuffix(".plex.tv") {
-            return "Plex"
-        }
-        return "your Plex server"
-    }
-
-    private static func isIPAddress(_ host: String) -> Bool {
-        let parts = host.split(separator: ".")
-        if parts.count == 4, parts.allSatisfy({ Int($0) != nil }) { return true }
-        return host.contains(":")
+    /// Who answers at `url`, as a viewer knows them.
+    private static func asked(_ url: String) -> String {
+        let host = URLComponents(string: url)?.host?.lowercased() ?? ""
+        return host == "plex.tv" || host.hasSuffix(".plex.tv") ? "Plex" : "Your Plex server"
     }
 }
 

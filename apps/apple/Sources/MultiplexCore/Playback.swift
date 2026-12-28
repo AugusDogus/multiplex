@@ -57,7 +57,7 @@ public enum PlaybackStatus: Sendable, Equatable {
     case playing
     case paused
     case ended
-    case failed(String)
+    case failed(Problem)
 
     /// The status once the viewer seeks. An engine that reached the end reports nothing more by
     /// itself, so seeking is what makes the video one that can play and pause again.
@@ -309,7 +309,7 @@ public enum PlaybackPlanner {
         tuned: String? = nil
     ) throws(PlexError) -> PlaybackIntent {
         guard let playable = item.playable, let found = item.firstPart else {
-            throw .playbackUnsupported(ratingKey: item.ratingKey, title: item.title, reason: "it has no playable media part")
+            throw .playbackUnsupported(ratingKey: item.ratingKey, title: item.title, reason: "your Plex server lists no file for it")
         }
         let media = found.media
         let part = found.part

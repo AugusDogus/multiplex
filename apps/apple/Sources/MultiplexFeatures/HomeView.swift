@@ -156,7 +156,7 @@ struct PagedGrid: View {
                 ProgressView().accessibilityLabel("Loading more")
             }
             if let failure = pages.failure {
-                LoadFailure(message: failure) { Task { await loadMore() } }
+                LoadFailure(problem: failure) { Task { await loadMore() } }
             }
         }
     }

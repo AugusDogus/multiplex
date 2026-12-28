@@ -321,9 +321,9 @@ public final class RoomModel {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }
-            if case let .failed(message) = player.controller.state.status {
+            if case .failed = player.controller.state.status {
                 let title = self.room?.title ?? "this room"
-                self.error = .roomMediaUnavailable(room: title, reason: PlexError.sanitizeUserMessage(message))
+                self.error = .roomMediaUnavailable(room: title, reason: "its video did not open on this device")
                 self.leave()
                 return
             }

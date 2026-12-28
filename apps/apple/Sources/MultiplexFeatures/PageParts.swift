@@ -35,21 +35,54 @@ struct SkeletonBlock: View {
 
 /// A page section that could not load, with a way to try again.
 struct LoadFailure: View {
-    let message: String
+    let problem: Problem
     let retry: () -> Void
+    @State private var showsDetails = false
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.gap / 2) {
-            Text(message)
+            Text(problem.message)
                 .font(theme.font(.overline))
                 .foregroundStyle(theme.palette.textSecondary.color)
-            Button("Try Again", systemImage: "arrow.clockwise", action: retry)
-                .font(theme.font(.overline))
-                .multiplexButton()
+            HStack(spacing: theme.gap / 2) {
+                Button("Try Again", systemImage: "arrow.clockwise", action: retry)
+                if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
+            }
+            .font(theme.font(.overline))
+            .multiplexButton()
+            if showsDetails, let details = problem.details { DetailsText(details) }
         }
         .padding(.horizontal, theme.edgeInset)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Shows or hides the technical side of a problem.
+struct DetailsButton: View {
+    @Binding var isOpen: Bool
+
+    var body: some View {
+        Button(isOpen ? "Hide Details" : "Details") { isOpen.toggle() }
+    }
+}
+
+/// What a viewer can pass on when they ask for help.
+struct DetailsText: View {
+    let details: String
+    @Environment(\.multiplexTheme) private var theme
+
+    init(_ details: String) { self.details = details }
+
+    var body: some View {
+        let text = Text(details)
+            .font(theme.fineFont)
+            .foregroundStyle(theme.palette.textSecondary.color)
+        #if os(iOS)
+        text.textSelection(.enabled)
+        #else
+        text
+        #endif
     }
 }
 

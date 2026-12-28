@@ -45,7 +45,7 @@ public enum WatchTogether {
         guard let server = servers.first(where: { $0.machineIdentifier == source.machineIdentifier }) else {
             return .failure(.roomMediaUnavailable(
                 room: room.title,
-                reason: "it plays from a Plex server (\(source.machineIdentifier)) this account cannot reach"
+                reason: "it plays from a Plex server this account cannot reach"
             ))
         }
         return .success((server, source))

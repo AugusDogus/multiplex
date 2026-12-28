@@ -369,7 +369,7 @@ struct ParityTogetherTests {
             Issue.record("expected roomMediaUnavailable when no discovered server plays the room")
             return
         }
-        #expect(title == "Movie Night" && reason.contains("machine-1"))
+        #expect(title == "Movie Night" && reason == "it plays from a Plex server this account cannot reach")
 
         let unnamed = try JSONDecoder().decode(Room.self, from: Data(#"{"id":"room-2","title":"Mystery","users":[]}"#.utf8))
         guard case .failure(.roomMediaUnavailable) = WatchTogether.resolveSource(of: unnamed, in: [Fixtures.server]) else {

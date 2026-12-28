@@ -22,6 +22,8 @@ public struct MultiplexRootView<Ready: View>: View {
                     .accessibilityLabel("Starting")
             case .signedOut, .signingIn(page: nil):
                 SignInView(isBusy: app.phase != .signedOut)
+                    // At the bottom of the screen, clear of the card.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottom) { NoticeBanner() }
             case let .signingIn(page?):
                 FinishSignInView(page: page)
@@ -30,7 +32,7 @@ public struct MultiplexRootView<Ready: View>: View {
             case let .linking(code, link):
                 LinkCodeView(code: code, link: link)
             case let .failed(error):
-                FailureView(message: error.userFacingMessage)
+                FailureView(problem: Problem(error))
             case .ready:
                 ready()
                     #if os(tvOS)
@@ -188,7 +190,8 @@ struct LinkCodeView: View {
 }
 
 struct FailureView: View {
-    let message: String
+    let problem: Problem
+    @State private var showsDetails = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -197,14 +200,16 @@ struct FailureView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(theme.font(.display))
                 .foregroundStyle(theme.palette.warning.color)
-            Text(message)
+            Text(problem.message)
                 .font(theme.font(.body))
                 .multilineTextAlignment(.center)
             HStack(spacing: theme.gap) {
-                Button("Try again") { Task { await app.start() } }
-                Button("Sign out", role: .destructive) { app.signOut() }
+                Button("Try Again") { Task { await app.start() } }
+                if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
+                Button("Sign Out", role: .destructive) { app.signOut() }
             }
             .multiplexButton()
+            if showsDetails, let details = problem.details { DetailsText(details) }
         }
         .padding(theme.edgeInset)
     }
@@ -291,31 +296,34 @@ struct NoticeBanner: View {
 
     #if os(tvOS)
     private static let readingTime = Duration.seconds(8)
+    #else
+    @State private var showsDetails = false
     #endif
 
-    private var message: String? {
-        if let raw = app.notice {
-            return PlexError.sanitizeUserMessage(raw)
-        }
-        if let roomError = app.room.error {
-            return roomError.userFacingMessage
-        }
-        if let playerError = app.player.error {
-            return playerError.userFacingMessage
-        }
-        return nil
+    private var problem: Problem? {
+        app.notice ?? app.room.error.map { Problem($0) } ?? app.player.error.map { Problem($0) }
     }
 
     var body: some View {
-        if let notice = message, !notice.isEmpty {
+        if let problem {
             HStack(spacing: theme.gap / 2) {
                 Image(systemName: "info.circle.fill")
                     .foregroundStyle(theme.palette.warning.color)
-                Text(notice)
-                    .font(theme.font(.caption))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .lineLimit(5)
-                    .multilineTextAlignment(.leading)
+                VStack(alignment: .leading, spacing: theme.gap / 4) {
+                    Text(problem.message)
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                    #if os(iOS)
+                    if let details = problem.details {
+                        if showsDetails { DetailsText(details) }
+                        DetailsButton(isOpen: $showsDetails)
+                            .font(theme.font(.caption).weight(.semibold))
+                            .foregroundStyle(theme.palette.textPrimary.color)
+                            .buttonStyle(.plain)
+                    }
+                    #endif
+                }
+                .multilineTextAlignment(.leading)
                 #if os(iOS)
                 Spacer(minLength: 0)
                 Button {
@@ -339,10 +347,11 @@ struct NoticeBanner: View {
             .padding(.bottom, theme.gap / 4)
             #if os(iOS)
             .transition(.move(edge: .top).combined(with: .opacity))
+            .onChange(of: problem) { showsDetails = false }
             #else
             // Nothing on it to press: a remote would have to find its way there and back.
             .transition(.opacity)
-            .task(id: notice) {
+            .task(id: problem.message) {
                 try? await Task.sleep(for: Self.readingTime)
                 if !Task.isCancelled { app.dismissNotice() }
             }

@@ -322,8 +322,8 @@ struct TVSeasonView: View {
             episodes[key] = loaded
             // Keeps the episode after a refresh; a newly shown season starts at the next one to watch.
             current = loaded.first { $0.ratingKey == current?.ratingKey } ?? NextEpisode.pick(from: loaded) ?? loaded.first
-        case let .failed(message):
-            app.presentNotice("This season's episodes did not load. \(message)")
+        case let .failed(problem):
+            app.presentNotice(problem.after("This season's episodes did not load."))
         case .loading:
             break
         }
