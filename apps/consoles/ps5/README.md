@@ -1,6 +1,10 @@
-# PlayStation 5 Target (`ps5-payload-dev/sdk` + PS4 Backcompat Note)
+# PlayStation 5
 
-## Native PS5 Payload (`ps5-payload-dev/sdk`)
+**This is an experiment.** In an emulator it has shown Home with its built-in examples and has not reached a server. It has never run on a PS5.
+
+## The app
+
+It is a payload made with [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk).
 
 - `make -C apps/consoles/ps5 podman-build` builds the image and `build/multiplex.elf`. The image holds the SDK (v0.50), Mbed TLS 3.6.3 and a minimal LGPL FFmpeg 7.1.1, each pinned by checksum.
 - H.264, MPEG-2 and AAC are decoded on the CPU, up to 1080p. `libSceVideodec2`, HEVC and HDR are not used yet.
@@ -53,6 +57,19 @@ KytyPS5, shadPS5 and SharpEmu start PS5 titles, not `elfldr` payloads. [ps5-nati
 | SharpEmu 0.0.10              | Not tried with a title.                                                                                                                                                         |
 | RPCSX                        | Not tried. Its only release is from November 2023.                                                                                                                              |
 
-## PS4 Backward Compatibility Alternative
+## The PS4 app instead
 
-- On PS5 consoles where native PS5 payloads are unavailable, the OpenOrbis PS4 package from `apps/consoles/ps4/` (`eboot.bin` packaged as fPKG) targets the PS4 backward-compatibility layer.
+Where a PS5 cannot run native payloads, the package from [`apps/consoles/ps4`](../ps4/README.md) is meant for its PS4 mode. That has not been tried.
+
+## For engineers
+
+| What      | How                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------- |
+| Picture   | 1920x1080                                                                                    |
+| Memory    | 16 GiB, of which the app plans for 4                                                         |
+| Toolchain | `ps5-payload-dev/sdk`, in the `multiplex-ps5sdk` image, with Mbed TLS 3.6.3 and FFmpeg 7.1.1 |
+| Network   | The sockets of the process that loads it, so nothing to start                                |
+| Sign-in   | `/data/multiplex`. If it cannot be written, until the app closes                             |
+| Not used  | Drawing on the graphics chip, `libSceVideodec2`, HDR                                         |
+
+[ENGINEERING.md](../ENGINEERING.md) has what all consoles share.

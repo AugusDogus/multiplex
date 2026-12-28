@@ -1,12 +1,12 @@
-# Sega Dreamcast Target (KallistiOS)
+# Sega Dreamcast
 
-Console #12: Tier 4 (`640x480`, 480i or VGA 480p) on `packages/mpx-core`. It signs in to plex.tv over HTTPS, plays Plex transcodes with sound, joins Watch Together, and remembers the sign-in on a VMU.
+The app draws 640x480, as 480i or as 480p over VGA, and is built with KallistiOS. It signs in to plex.tv over HTTPS, plays Plex transcodes with sound, joins Watch Together, and remembers the sign-in on a VMU.
 
 **Everything here has only run in Flycast 2.6. No physical Dreamcast has been tested.**
 
 ## Layout
 
-- `dreamcast_pvr.c`: portable `MpxDrawList` to PowerVR2 quad translator. The host suite rasterizes its quads and compares them with `mpx_fb_render.c`.
+- `dreamcast_pvr.c`: portable `MpxDrawList` to PowerVR2 quad translator. The host suite rasterizes its quads and compares them with `mpx_fb_render.c`. PS2 and Xbox use it too.
 - `dreamcast_media.c`: portable FFmpeg decoding of the player's MPEG-TS output.
 - `dreamcast_vmu.c`: credential storage in one VMU file, with a portable payload codec.
 - `dreamcast_tls.c`, `dreamcast_jitter.h`: Mbed TLS setup and the entropy source with its health checks.
@@ -98,3 +98,5 @@ Film-like 256x144 video takes about 140 KB more heap than the test clip.
 ## Flycast fix
 
 Stock Flycast 2.6 lets its network thread change Broadband Adapter and interrupt state that the CPU thread is using. Under steady HTTPS traffic it crashed or stalled in about one boot in ten. `patches/flycast/bba-receive-on-cpu-thread.patch` hands frames over between the threads instead. It only affects the test image, so **the CDI can still crash in an unpatched Flycast** with the Broadband Adapter enabled.
+
+[ENGINEERING.md](../ENGINEERING.md) has what all consoles share.
