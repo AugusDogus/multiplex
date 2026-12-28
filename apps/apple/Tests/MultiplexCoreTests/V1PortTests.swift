@@ -438,6 +438,14 @@ struct LobbyRosterTests {
         #expect(seats[1].isSeat(of: "viewer37") && !seats[1].isSeat(of: "viewer3"))
     }
 
+    @Test func aPersonIsReadyOnceAllTheirDevicesAre() throws {
+        let room = try room(#"{"id":37,"title":"Viewer 37"},{"id":81,"title":"Sam"}"#)
+        let seats = [Seat(username: "Sam", isReady: true), Seat(username: "Sam_", isReady: false), Seat(username: "jo", isReady: true), Seat(username: "jo_", isReady: true)]
+        let list = LobbyRoster.participants(room: room, seats: seats, localUser: Self.me)
+        #expect(list.map(\.name) == ["Viewer 37", "Sam", "jo"])
+        #expect(list.map(\.isReady) == [nil, false, true])
+    }
+
     @Test func connectedPeoplePlexDidNotListStillShow() throws {
         let list = LobbyRoster.participants(
             room: try room(#"{"id":81,"title":"Sam"}"#),

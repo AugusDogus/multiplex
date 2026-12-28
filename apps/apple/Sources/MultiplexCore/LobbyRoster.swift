@@ -20,6 +20,8 @@ public struct LobbyParticipant: Sendable, Equatable, Identifiable {
     public let isLocal: Bool
     public let isHost: Bool
     public let status: Status
+    /// Whether their player has buffered enough, on every device they are here with. `nil` until they say.
+    public let isReady: Bool?
 }
 
 public enum LobbyRoster {
@@ -41,19 +43,22 @@ public enum LobbyRoster {
                     .filter { !$0.isEmpty }
             )
             // One person can be here on several devices.
-            let expected = unmatched.count
-            unmatched.removeAll { names.contains(matchable($0.username)) || plexUserID($0) == user.id }
-            let isHere = unmatched.count < expected
+            let isTheirs = { (seat: Seat) in names.contains(matchable(seat.username)) || plexUserID(seat) == user.id }
+            let devices = unmatched.filter(isTheirs)
+            unmatched.removeAll(where: isTheirs)
             return LobbyParticipant(
                 id: "user-\(user.id)",
                 name: user.title.isEmpty ? (friend?.displayName ?? "User \(user.id)") : user.title,
                 thumb: friend?.thumb ?? (isLocal ? localUser.thumb : nil),
                 isLocal: isLocal,
                 isHost: WatchTogether.isHost(of: room, userID: user.id),
-                status: isLocal || isHere ? .inLobby : .invited
+                status: isLocal || !devices.isEmpty ? .inLobby : .invited,
+                isReady: isReady(on: devices)
             )
         }
-        for seat in unmatched {
+        while let seat = unmatched.first {
+            let devices = unmatched.filter { $0.isSeat(of: seat.username) }
+            unmatched.removeAll { $0.isSeat(of: seat.username) }
             let isLocal = seat.isSeat(of: localUser.username)
             if isLocal, list.contains(where: \.isLocal) { continue }
             let friend = plexUserID(seat).flatMap { friendsByID[$0] }
@@ -63,10 +68,16 @@ public enum LobbyRoster {
                 thumb: friend?.thumb,
                 isLocal: isLocal,
                 isHost: false,
-                status: .inLobby
+                status: .inLobby,
+                isReady: isReady(on: devices)
             ))
         }
         return list
+    }
+
+    private static func isReady(on devices: [Seat]) -> Bool? {
+        guard let waiting = devices.first(where: { $0.isReady != true }) else { return devices.isEmpty ? nil : true }
+        return waiting.isReady
     }
 
     /// Rooms name people by display name and SyncPlay by username, which often differ only in case,
