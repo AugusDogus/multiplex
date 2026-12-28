@@ -1,4 +1,5 @@
 import { catalogFor, type EmulateFixture } from "./catalog";
+import type { Films } from "./films";
 
 type Progress = { viewOffset: number; viewCount: number; lastViewedAt: number };
 
@@ -22,17 +23,22 @@ export function unsigned(value: string | null) {
   return Number.isSafeInteger(n) ? n : undefined;
 }
 
-export function playbackHistory(fixture: EmulateFixture = "default") {
-  const items = catalogFor(fixture);
+export function playbackHistory(fixture: EmulateFixture = "default", films?: Films) {
+  const items = [...(films?.entries ?? []), ...catalogFor(fixture)];
   const history = new Map<string, Progress>(
-    fixture === "stress"
-      ? [
-          ["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000100 }],
-          ["104", { viewOffset: 65000, viewCount: 0, lastViewedAt: 1700000300 }],
-          ["105", { viewOffset: 0, viewCount: 1, lastViewedAt: 1700000050 }],
-          ["213", { viewOffset: 940000, viewCount: 0, lastViewedAt: 1700000200 }],
-        ]
-      : [["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000000 }]],
+    films
+      ? films.resumed.map(({ id, viewOffset }) => [
+          id,
+          { viewOffset, viewCount: 0, lastViewedAt: 1700000999 - Number(id) },
+        ])
+      : fixture === "stress"
+        ? [
+            ["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000100 }],
+            ["104", { viewOffset: 65000, viewCount: 0, lastViewedAt: 1700000300 }],
+            ["105", { viewOffset: 0, viewCount: 1, lastViewedAt: 1700000050 }],
+            ["213", { viewOffset: 940000, viewCount: 0, lastViewedAt: 1700000200 }],
+          ]
+        : [["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000000 }]],
   );
 
   const sessions = new Map<string, PlaybackSession>();

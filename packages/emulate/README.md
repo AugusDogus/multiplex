@@ -72,3 +72,48 @@ unreachable Local server.
   `activeTranscodes` at `/emulate/status`. Reset clears all sessions.
 - An approved token can read active room summaries at `/emulate/rooms`.
   The regular `/rooms` listing still requires membership.
+
+## Real films in the pictures
+
+The made-up movies and their drawn artwork suit tests, not pictures of the apps for people. Point
+`MPX_EMULATE_FILMS`, or `startEmulator(port, { films })`, at a folder to show real films instead:
+
+```sh
+MPX_EMULATE_FILMS=~/open-films bun run emulate
+```
+
+The folder is yours to fill and does not belong in the repository. Its `films.json` lists the films:
+
+```json
+[
+  {
+    "title": "Sintel",
+    "year": 2010,
+    "seconds": 888,
+    "summary": "A girl searches for the dragon she raised.",
+    "director": "Colin Levy",
+    "poster": "sintel.jpg",
+    "art": "sintel-wide.jpg",
+    "video": "sintel",
+    "resume": 200
+  }
+]
+```
+
+- `poster` is 2:3 and `art` 16:9, as JPEG, PNG or WebP. `blur` is ignored for them.
+- `video` is optional: a folder of two-second segments. Without it the film plays the usual clip.
+- `resume` is optional: seconds already watched, for Continue Watching. The last four films are the
+  watchlist.
+- The films get no rating, cast, markers or chapters, so nothing untrue is shown about them.
+- Shows, music, photos and Live TV stay as they are.
+
+Cut a film into segments with FFmpeg. Consoles want H.264 without B-frames, and every client keeps
+time by the sound, so keep an audio track:
+
+```sh
+ffmpeg -i film.mp4 -vf scale=-2:720 -r 24 -c:v libx264 -bf 0 -g 48 -keyint_min 48 -sc_threshold 0 \
+  -pix_fmt yuv420p -c:a aac -ac 2 -f segment -segment_time 2 -segment_format mpegts film/%d.ts
+```
+
+Use only films whose license allows it, and credit them where the pictures are shown. The Blender
+Foundation's open films are mostly CC BY, each on its own terms: Agent 327 is CC BY-ND, for example.
