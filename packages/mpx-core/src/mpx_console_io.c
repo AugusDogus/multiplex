@@ -10,6 +10,8 @@ static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
   r->sample_rate_hz = rate;
   r->channels = channels;
   r->frames_submitted = r->frames_dropped = 0;
+  r->phase_q16 = r->chunk = 0;
+  r->flowing = false;
   atomic_store_explicit(&r->read_pos, 0, memory_order_relaxed);
   atomic_store_explicit(&r->write_pos, 0, memory_order_relaxed);
   r->open = true;
@@ -55,6 +57,72 @@ size_t mpx_pcm_ring_pop(MpxPcmRingAudio *r, int16_t *samples,
   atomic_store_explicit(&r->read_pos, pos + (unsigned)take,
                         memory_order_release);
   return take;
+}
+
+/* What should be waiting when the hardware asks, 128 ms. Sound arrives with the
+ * frames of the interface, and some of those take 100 ms. */
+enum { RING_LEVEL = MPX_PCM_RING_FRAMES * 3 / 4 };
+/* Of 65536: 3.5%, for Watch Together, which nudges a player by up to 3%. */
+enum { RING_BEND = 2294 };
+
+uint32_t mpx_pcm_ring_delay_ms(const MpxPcmRingAudio *r) {
+  if (!r || !r->sample_rate_hz)
+    return 0;
+  return ((uint32_t)RING_LEVEL - r->chunk / 2u) * 1000u / r->sample_rate_hz;
+}
+
+size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
+  if (!r || !samples || !frames)
+    return 0;
+  const unsigned channels = r->channels ? r->channels : 2u;
+  size_t done = 0;
+  if (r->open) {
+    if (frames > r->chunk)
+      r->chunk = (uint32_t)frames;
+    const unsigned pos =
+        atomic_load_explicit(&r->read_pos, memory_order_relaxed);
+    const unsigned avail =
+        atomic_load_explicit(&r->write_pos, memory_order_acquire) - pos;
+    if (!r->flowing && avail >= RING_LEVEL) {
+      r->flowing = true;
+      r->phase_q16 = 0;
+      r->fill_q4 = RING_LEVEL * 16;
+    }
+    if (r->flowing) {
+      const int32_t gain = (int32_t)atomic_load_explicit(&r->volume_milli,
+                                                         memory_order_relaxed);
+      r->fill_q4 += ((int32_t)avail * 16 - r->fill_q4) / 16;
+      int32_t bend = r->fill_q4 / 16 - RING_LEVEL;
+      bend = bend > RING_BEND ? RING_BEND : bend < -RING_BEND ? -RING_BEND : bend;
+      const uint32_t step = (uint32_t)(65536 + bend);
+      unsigned at = 0;
+      uint32_t phase = r->phase_q16;
+      for (; done < frames && at + 1u < avail; ++done) {
+        const size_t a = (pos + at) % MPX_PCM_RING_FRAMES;
+        const size_t b = (a + 1u) % MPX_PCM_RING_FRAMES;
+        for (unsigned c = 0; c < channels; c++) {
+          const int32_t from = r->samples[a * channels + c];
+          const int32_t to = r->samples[b * channels + c];
+          const int32_t v = from + (int32_t)((int64_t)(to - from) * phase >> 16);
+          samples[done * channels + c] = (int16_t)(v * gain / 1000);
+        }
+        phase += step;
+        at += phase >> 16;
+        phase &= 0xFFFFu;
+      }
+      if (done < frames) {
+        r->flowing = false;
+        r->times_dry++;
+        at = avail;
+      }
+      r->phase_q16 = phase;
+      atomic_store_explicit(&r->read_pos, pos + (at < avail ? at : avail),
+                            memory_order_release);
+    }
+  }
+  memset(samples + done * channels, 0,
+         (frames - done) * channels * sizeof(*samples));
+  return done;
 }
 
 static MpxStatus pcm_volume(void *ctx, int32_t gain) {

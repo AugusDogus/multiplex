@@ -45,7 +45,7 @@ enum {
   /* A textured quad strip takes at most 108 bytes in the TA buffer. */
   DC_VERTEX_BUFFER_BYTES = 768 * 1024,
   DC_OPB_OVERFLOW_COUNT = 2,
-  DC_AUDIO_BUFFER_BYTES = 16 * 1024, /* per channel in sound RAM */
+  DC_AUDIO_BUFFER_BYTES = 8 * 1024, /* per channel in sound RAM */
   DC_AUDIO_POLL_MS = 10,
   DC_STICK_THRESHOLD = 48,
   DC_TRIGGER_THRESHOLD = 96
@@ -222,13 +222,22 @@ static void dc_flip_video(MpxDreamcastContext *ctx) {
   ctx->video_uploads++;
 }
 
+/* What is being heard: sound waits in the queue, and then in sound RAM, whose
+ * two halves are filled in turn. Pictures keep to it. */
+static uint64_t dc_heard_ms(const MpxDreamcastContext *ctx) {
+  const uint64_t delay = mpx_pcm_ring_delay_ms(&ctx->audio_ctx) +
+                         DC_AUDIO_BUFFER_BYTES / 2u / sizeof(int16_t) / 48u;
+  const uint64_t at = ctx->media_ctx.position_ms;
+  return at > delay ? at - delay : 0u;
+}
+
 /* Decodes up to the playback position and publishes the picture that is due. */
 static void dc_pull_video(MpxDreamcastContext *ctx) {
   MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_VIDEO];
   g_dc_video.pending =
       ctx->media != NULL && ctx->media_ctx.state != MPX_PLAYER_IDLE &&
-      mpx_dc_media_pull(ctx->media, ctx->media_ctx.position_ms,
-                        &g_dc_video.frame) == MPX_OK;
+      mpx_dc_media_pull(ctx->media, dc_heard_ms(ctx), &g_dc_video.frame) ==
+          MPX_OK;
   *t = (MpxDcTexture){.in_use = g_dc_video.pending};
   if (g_dc_video.pending) {
     t->width = g_dc_video.frame.width;
@@ -300,8 +309,7 @@ static void *dc_audio_fill(snd_stream_hnd_t stream, int want, int *got) {
   bytes = bytes < sizeof(g_dc_pcm) ? bytes : sizeof(g_dc_pcm);
   size_t frame = ring->channels * sizeof(int16_t);
   size_t filled =
-      mpx_pcm_ring_pop(ring, g_dc_pcm, bytes / frame) * ring->channels;
-  memset(g_dc_pcm + filled, 0, bytes - filled * sizeof(int16_t));
+      mpx_pcm_ring_play(ring, g_dc_pcm, bytes / frame) * ring->channels;
   uint32_t nonzero = 0u;
   for (size_t i = 0u; i < filled; ++i) {
     nonzero += g_dc_pcm[i] != 0;
@@ -684,6 +692,7 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
 #endif
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* dc_audio_fill does. */
 #if MPX_DC_HW
   /* The runner requires media.ctx to stay the player, so only wrap. */
   g_dc_player_open = out_hal->media.open_stream;

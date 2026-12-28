@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "../src/mpx_sock_internal.h"
 #include "mpx_console_io.h"
 #include "mpx_player.h"
 #include "mpx_http.h"
@@ -160,6 +161,77 @@ static void test_storage(const char *dir) {
   assert(n == 3 && !memcmp(data, out, n));
   OK(storage.delete_blob(&kv, "blob_1-X"));
   assert(storage.read_blob(&kv, "blob_1-X", out, 3, &n) == MPX_ERR_NOT_FOUND);
+}
+
+/* Hardware that is a little fast or slow, for a long film, at the rate the
+ * player is nudged to (1000 is as filmed). Sound comes with the
+ * frames of the interface. Every tenth one is late, and every two seconds, as
+ * a piece of video arrives, nothing comes for 64 ms. */
+static void play_long(unsigned hardware_hz, unsigned chunk, unsigned rate,
+                      unsigned minutes) {
+  static MpxPcmRingAudio ring;
+  static int16_t out[2048 * 2], in[MPX_PCM_RING_FRAMES * 2];
+  MpxAudioHal hal;
+  OK(mpx_pcm_ring_init(&ring, &hal));
+  OK(hal.open_pcm(hal.ctx, 48000, 2));
+  for (size_t i = 0; i < MPX_PCM_RING_FRAMES * 2; ++i)
+    in[i] = 1000;
+  uint64_t submitted = 0, played = 0, silent = 0;
+  int biggest_step = 0;
+  int16_t last = 1000;
+  for (uint64_t us = 0; us < UINT64_C(60000000) * minutes; us += 1000) {
+    const uint64_t due = us * 48 * rate / 1000000;
+    if (us % 16000 == 0 && us / 16000 % 10 != 0 && us % 2000000 >= 64000) {
+      OK(hal.submit_pcm16(hal.ctx, in, (size_t)(due - submitted)));
+      submitted = due;
+    }
+    if (played + chunk <= us * hardware_hz / 1000000) {
+      const size_t sound = mpx_pcm_ring_play(&ring, out, chunk);
+      played += chunk;
+      silent += us > 1000000 ? chunk - sound : 0;
+      for (size_t i = 0; i < sound; ++i) {
+        const int step = out[i * 2] > last ? out[i * 2] - last : last - out[i * 2];
+        biggest_step = step > biggest_step ? step : biggest_step;
+        last = out[i * 2];
+      }
+    }
+  }
+  printf("  %u Hz in buffers of %u at %u for %u min: %llu silent, dry %u times, "
+         "%llu dropped\n",
+         hardware_hz, chunk, rate, minutes, (unsigned long long)silent, ring.times_dry,
+         (unsigned long long)ring.frames_dropped);
+  fflush(stdout);
+  assert(silent == 0 && ring.times_dry == 0 && ring.frames_dropped == 0);
+  assert(biggest_step == 0);
+}
+
+static void test_pcm_play(void) {
+  play_long(48043, 1024, 1000, 20); /* GameCube and Wii. */
+  play_long(47950, 1024, 1000, 20);
+  play_long(48000, 2048, 1000, 20); /* Dreamcast. */
+  play_long(48100, 2048, 1000, 20);
+  play_long(48043, 1024, 990, 5); /* A channel with little in reserve. */
+  play_long(48043, 2048, 990, 5);
+  play_long(48043, 1024, 980, 1); /* A room that is ahead, or behind. */
+  play_long(47950, 1024, 1020, 1);
+
+  /* A queue that ran out is silent until some sound has gathered. */
+  static MpxPcmRingAudio ring;
+  MpxAudioHal hal;
+  int16_t in[5200 * 2], out[1024 * 2];
+  for (size_t i = 0; i < 5200 * 2; ++i)
+    in[i] = 7;
+  OK(mpx_pcm_ring_init(&ring, &hal));
+  OK(hal.open_pcm(hal.ctx, 48000, 2));
+  out[0] = 5;
+  assert(mpx_pcm_ring_play(&ring, out, 1024) == 0 && out[0] == 0);
+  OK(hal.submit_pcm16(hal.ctx, in, 1000));
+  assert(mpx_pcm_ring_play(&ring, out, 1024) == 0);
+  OK(hal.submit_pcm16(hal.ctx, in, 5200));
+  assert(mpx_pcm_ring_play(&ring, out, 1024) == 1024 && out[0] == 7 &&
+         out[2047] == 7);
+  OK(hal.close(hal.ctx));
+  assert(mpx_pcm_ring_play(&ring, out, 1024) == 0 && out[0] == 0);
 }
 
 static void test_pcm(void) {
@@ -701,6 +773,139 @@ static void test_kept_connection(void) {
     assert(i == 9 || (resp.body_len == 2 && !memcmp(buf, "ok", 2)));
   }
   assert(!ctx.kept.open);
+  mpx_sock_net_shutdown(&ctx);
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
+}
+
+/* Some servers say that they have waited long enough before they hang up. That
+ * is not the answer to the next request. */
+static void test_idle_goodbye(void) {
+  unsigned port;
+  int listener = listen_local(&port), status;
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    alarm(15);
+    static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    int fd = accept(listener, NULL, NULL);
+    expect_ask(fd, "GET /1 ", "");
+    send_text(fd, ok);
+    send_text(fd, "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n"
+                  "Connection: close\r\n\r\n");
+    int next = accept(listener, NULL, NULL);
+    expect_ask(next, "GET /2 ", "");
+    send_text(next, ok);
+    close(next);
+    close(fd);
+    _exit(0);
+  }
+  close(listener);
+  static MpxSockNetContext ctx;
+  MpxNetHal net;
+  OK(mpx_sock_net_init(&ctx, 2000, &net));
+  for (unsigned i = 1; i <= 2; ++i) {
+    char url[64];
+    uint8_t buf[16];
+    MpxHttpResponse resp;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/%u", port, i);
+    OK(net.http_request(net.ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
+                        &resp));
+    assert(resp.status_code == 200);
+    const struct timespec idle = {0, 50000000};
+    nanosleep(&idle, NULL);
+  }
+  mpx_sock_net_shutdown(&ctx);
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
+}
+
+/* TLS in name only, with a session that is gone once the backend is. */
+typedef struct PlainTls {
+  MpxTlsOps ops;
+  struct {
+    intptr_t fd;
+    bool open;
+  } session;
+} PlainTls;
+
+static MpxStatus plain_connect(void *ctx, intptr_t fd, const char *host,
+                               uint32_t ms, void **session) {
+  PlainTls *tls = ctx;
+  (void)host;
+  (void)ms;
+  assert(!tls->session.open);
+  tls->session.fd = fd;
+  tls->session.open = true;
+  *session = &tls->session;
+  return MPX_OK;
+}
+
+static MpxStatus plain_send(void *ctx, void *session, const uint8_t *buf,
+                            size_t len, uint32_t ms, size_t *sent) {
+  PlainTls *tls = ctx;
+  assert(session == &tls->session && tls->session.open);
+  return mpx_sock_write(tls->session.fd, buf, len, mpx_sock_now_ms() + ms, sent);
+}
+
+static MpxStatus plain_recv(void *ctx, void *session, uint8_t *buf, size_t cap,
+                            uint32_t ms, size_t *got) {
+  PlainTls *tls = ctx;
+  assert(session == &tls->session && tls->session.open);
+  return mpx_sock_read(tls->session.fd, buf, cap,
+                       ms ? mpx_sock_now_ms() + ms : 0, got);
+}
+
+static void plain_close(void *ctx, void *session) {
+  PlainTls *tls = ctx;
+  assert(session == &tls->session && tls->session.open);
+  tls->session.open = false;
+}
+
+static PlainTls *plain_tls(void) {
+  PlainTls *tls = calloc(1, sizeof(*tls));
+  assert(tls);
+  tls->ops = (MpxTlsOps){tls, plain_connect, plain_send, plain_recv, plain_close};
+  return tls;
+}
+
+/* The app starts over with a new TLS backend when the last server is gone. The
+ * connection it kept must not outlive the old one. */
+static void test_detached_tls(void) {
+  unsigned port;
+  int listener = listen_local(&port), status;
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    alarm(15);
+    char byte;
+    for (unsigned i = 0; i < 2; ++i) {
+      int fd = accept(listener, NULL, NULL);
+      expect_ask(fd, "GET /1 ", "");
+      send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+      assert(recv(fd, &byte, 1, 0) == 0); /* Closed, not left behind. */
+      close(fd);
+    }
+    _exit(0);
+  }
+  close(listener);
+  static MpxSockNetContext ctx;
+  MpxNetHal net;
+  char url[64];
+  uint8_t buf[16];
+  MpxHttpResponse resp;
+  snprintf(url, sizeof(url), "https://127.0.0.1:%u/1", port);
+  OK(mpx_sock_net_init(&ctx, 2000, &net));
+  for (unsigned i = 0; i < 2; ++i) {
+    PlainTls *tls = plain_tls();
+    ctx.tls_ops = &tls->ops;
+    OK(net.http_request(net.ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
+                        &resp));
+    assert(ctx.kept.open);
+    mpx_sock_net_detach_tls(&ctx);
+    assert(!ctx.tls_ops);
+    free(tls); /* AddressSanitizer sees who still uses it. */
+  }
   mpx_sock_net_shutdown(&ctx);
   assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
          WEXITSTATUS(status) == 0);
@@ -1285,6 +1490,50 @@ static MpxStatus live_request(void *ctx, const char *method, const char *url,
   memcpy(buf, clip, clip_len);
   resp->body_len = clip_len;
   return MPX_OK;
+}
+
+/* A console whose clock runs 0.6% faster than the broadcast, for 90 minutes. A
+ * piece of two seconds can be had once it has been broadcast. */
+static void test_live_reserve(void) {
+  static MpxMediaPlayer p;
+  static uint8_t work[1024];
+  MpxNetHal net = {.http_request = timeout_request};
+  MpxMediaHal hal;
+  OK(mpx_player_init(&p, net, NULL, work, sizeof(work), &hal));
+  p.state = MPX_PLAYER_PLAYING;
+  strcpy(p.playlist_url, "http://server/live.m3u8");
+  p.ahead_ms = 4000;
+  p.kind = MPX_MEDIA_LIVE_TV;
+  p.segment_end_ms = 2500;
+  OK(mpx_player_step(&p, 100));
+  assert(p.position_ms == 100); /* Not where sound cannot follow. */
+  p.stretches_sound = true;
+  for (int live = 0; live <= 1; ++live) {
+    p.kind = live ? MPX_MEDIA_LIVE_TV : MPX_MEDIA_MOVIE;
+    p.position_ms = p.fraction = 0;
+    p.segment_end_ms = 3500;
+    OK(mpx_player_step(&p, 100));
+    assert(p.position_ms == 100); /* As filmed while there is enough. */
+    p.position_ms = 1000;
+    OK(mpx_player_step(&p, 100));
+    assert(p.position_ms == (live ? 1099 : 1100));
+  }
+  p.position_ms = p.fraction = 0;
+  p.segment_end_ms = 6000;
+  uint64_t least = UINT64_MAX;
+  for (uint64_t ms = 0; ms < 90 * 60000; ms += 16) {
+    const uint64_t broadcast = 7000 + ms * 1000 / 1006;
+    if (p.segment_end_ms - p.position_ms < p.ahead_ms &&
+        p.segment_end_ms + 2000 <= broadcast)
+      p.segment_end_ms += 2000;
+    OK(mpx_player_step(&p, 16));
+    const uint64_t left = p.segment_end_ms - p.position_ms;
+    least = left < least ? left : least;
+  }
+  printf("  live TV on a fast clock for 90 minutes: at least %llu ms in reserve\n",
+         (unsigned long long)least);
+  fflush(stdout);
+  assert(least >= 1000);
 }
 
 static void test_live_window(void) {
@@ -2390,6 +2639,10 @@ static pid_t tls_server(unsigned *port, const char *cert, const char *key,
         /* Only the first handshake with a host is a whole one. */
         assert(version != TLS1_2_VERSION || SSL_session_reused(peer) == i > 0);
         assert(!handle_request(fd));
+        /* One more ticket, once the answer is out. It is not an answer. */
+        if (i == 0 && version == TLS1_3_VERSION)
+          assert(SSL_new_session_ticket(peer) == 1 &&
+                 SSL_do_handshake(peer) == 1);
         assert(i > 0 || !handle_request(fd));
         (void)SSL_shutdown(peer);
       } else {
@@ -2519,6 +2772,9 @@ static void test_tls(const char *ca_file, const char *cert, const char *key,
   OK(net.http_request(&ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
                       &resp));
   assert(resp.status_code == 200 && strstr((char *)buf, "server-1"));
+  const struct timespec ticket = {0, 50000000};
+  nanosleep(&ticket, NULL);
+  assert(ctx.kept.open);
   snprintf(url, sizeof(url), "https://127.0.0.1:%u/video/segments/0.ts", port);
   size_t received = 0;
   /* The interface gets its turns although the data never keeps it waiting. */
@@ -2852,14 +3108,18 @@ int main(int argc, char **argv) {
   test_ws();
   test_ts(argv[1]);
   test_pcm();
+  test_pcm_play();
   test_pending_stop_and_catchup();
   test_kept_connection();
+  test_idle_goodbye();
+  test_detached_tls();
   test_one_scrobble();
   test_music_transcode();
   test_book();
   test_two_pending_stops();
   test_real_resume();
   test_dropped_transcode();
+  test_live_reserve();
   test_live_window();
   test_live_sync();
   test_live_ticks();

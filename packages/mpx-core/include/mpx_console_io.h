@@ -24,6 +24,11 @@ typedef struct MpxPcmRingAudio {
   uint8_t channels;
   MpxAtomicUInt volume_milli, read_pos, write_pos;
   uint64_t frames_submitted, frames_dropped;
+  /* Of mpx_pcm_ring_play: where it is between two frames, what the hardware asks
+   * for at once, how full the queue has been, and how often it ran dry. */
+  uint32_t phase_q16, chunk, times_dry;
+  int32_t fill_q4;
+  bool flowing;
   bool open;
   int16_t samples[MPX_PCM_RING_FRAMES * 2];
 } MpxPcmRingAudio;
@@ -33,6 +38,14 @@ typedef struct MpxPcmRingAudio {
 MpxStatus mpx_pcm_ring_init(MpxPcmRingAudio *ctx, MpxAudioHal *out_audio);
 size_t mpx_pcm_ring_pop(MpxPcmRingAudio *ctx, int16_t *samples,
                         size_t max_frames);
+/* Always fills samples, for hardware that keeps its own time. A sound chip is
+ * never exactly at 48 kHz (a GameCube's runs at 48,043), so the queue would
+ * slowly run dry, or over. This plays a little faster or slower, as much as it
+ * takes to keep it level. Once dry it waits for some sound to gather, since a
+ * gap in every buffer would crackle. Returns the frames that are sound. */
+size_t mpx_pcm_ring_play(MpxPcmRingAudio *ctx, int16_t *samples, size_t frames);
+/* How long after it was submitted a sound leaves the queue, on average. */
+uint32_t mpx_pcm_ring_delay_ms(const MpxPcmRingAudio *ctx);
 
 typedef struct MpxKeyValueSlot {
   char key[MPX_KV_KEY_MAX];
