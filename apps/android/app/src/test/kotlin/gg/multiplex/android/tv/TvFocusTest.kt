@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -42,6 +45,8 @@ import gg.multiplex.android.ui.tv.TvRow
 import gg.multiplex.android.ui.tv.TvTheme
 import gg.multiplex.android.ui.tv.focusSpot
 import gg.multiplex.core.auth.PlexUser
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -268,5 +273,29 @@ class TvFocusTest {
 
     private companion object {
         val KEYS = mapOf(Direction.Up to Key.DirectionUp, Direction.Down to Key.DirectionDown, Direction.Left to Key.DirectionLeft, Direction.Right to Key.DirectionRight)
+    }
+
+    @Test
+    fun `focus that is granted but not reported yet leaves the thread free to report it`() {
+        val spot = FocusSpot("row", "item")
+        val requester = FocusRequester()
+        val focus = TvFocus()
+        var settled by mutableStateOf(false)
+        compose.setContent {
+            // Has focus as soon as it is asked, and says nothing about it.
+            Box(Modifier.size(10.dp).focusRequester(requester).focusable())
+            LaunchedEffect(Unit) {
+                focus.update(listOf(FocusRow("row", listOf("item"), start = true)))
+                focus.attach(spot, requester)
+                launch {
+                    delay(500)
+                    focus.landed(spot)
+                }
+                focus.settle()
+                settled = true
+            }
+        }
+        compose.waitUntil { settled }
+        assertEquals(spot, focus.landed)
     }
 }
