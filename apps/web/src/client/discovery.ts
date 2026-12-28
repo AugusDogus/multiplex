@@ -92,6 +92,9 @@ export function candidates(resource: Resource, endpoints: Endpoints): readonly C
     });
 }
 
+const attempted = (attempts: readonly ConnectionAttempt[]) =>
+  attempts.map(({ uri, outcome }) => `${uri}: ${outcome}`).join("\n");
+
 type ProbeOutcome =
   | { readonly ok: true; readonly server: VerifiedServer }
   | { readonly ok: false; readonly attempt: ConnectionAttempt; readonly answered?: boolean };
@@ -203,7 +206,7 @@ export const Discovery = {
                 ok: false,
                 attempt: {
                   uri: connection.uri,
-                  outcome: `unreachable: ${result.failure.message}`,
+                  outcome: `unreachable: ${result.failure.detail}`,
                 },
                 answered: result.failure instanceof HttpStatusError,
               };
@@ -239,7 +242,8 @@ export const Discovery = {
         machineIdentifier: resource.clientIdentifier,
         attempts,
         answered: probed.some((entry) => !entry.ok && entry.answered === true),
-        message: `Could not verify "${resource.name}" on any of ${attempts.length} advertised connections. Your account and libraries are unchanged; check the server is online, then retry.`,
+        message: `${resource.name} did not answer. Your account and libraries are unchanged. Check that the server is on, then try again.`,
+        detail: attempted(attempts),
       });
     }),
 
@@ -310,13 +314,14 @@ export const Discovery = {
       }
       const [first] = failures;
       if (first === undefined) return yield* noneVerified(failures);
-      const { name, machineIdentifier, attempts, answered = false, message } = first;
+      const { name, machineIdentifier, attempts, answered = false, message, detail } = first;
       return yield* new ServerUnreachable({
         name,
         machineIdentifier,
         attempts,
         answered,
         message,
+        ...(detail === undefined ? {} : { detail }),
         servers: yield* choices,
       });
     }),
@@ -339,7 +344,8 @@ function noneVerified(
       name: failures.map((f) => f.name).join(", "),
       machineIdentifier: first.machineIdentifier,
       attempts: failures.flatMap((f) => f.attempts),
-      message: `None of your ${failures.length} media servers could be verified on any advertised connection. Your account and libraries are unchanged; check a server is online, then retry.`,
+      message: `None of your ${failures.length} servers answered. Your account and libraries are unchanged. Check that one is on, then try again.`,
+      detail: attempted(failures.flatMap((f) => f.attempts)),
     }),
   );
 }

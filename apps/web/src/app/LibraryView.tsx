@@ -31,8 +31,10 @@ import { GridSkelly } from "./Loading";
 import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
 import { useProgressRevision } from "./posterActions";
 import type { Route } from "./router";
-import { describe, runResult } from "./run";
+import { runResult } from "./run";
 import { useServerHref, useServerImage } from "./serverImages";
+import { Problem } from "../client/problem";
+import { LoadFailed, ProblemText } from "../components/ui/problem";
 import { TvGuide } from "./TvGuide";
 
 const tabOrder: readonly MediaKind[] = ["movies", "tv", "music", "liveTv", "photos"];
@@ -235,7 +237,7 @@ function Section(
 
 type Loaded<A> =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly value: A };
 
 /**
@@ -259,7 +261,7 @@ function useLoaded<A>(
           ? { kind: "Loaded", value: result.success }
           : now.kind === "Loaded"
             ? now
-            : { kind: "Failed", message: describe(result.failure) },
+            : { kind: "Failed", problem: Problem.of(result.failure) },
       );
     });
     return () => {
@@ -267,21 +269,6 @@ function useLoaded<A>(
     };
   }, [...dependencies, attempt, revision]);
   return { state, setState, retry: () => setAttempt((a) => a + 1) };
-}
-
-function LoadFailed(props: {
-  readonly what: string;
-  readonly message: string;
-  readonly onRetry: () => void;
-}) {
-  return (
-    <p className="text-destructive text-sm" role="alert">
-      Could not load {props.what}: {props.message}{" "}
-      <Button type="button" variant="ghost" size="sm" onClick={props.onRetry}>
-        Retry
-      </Button>
-    </p>
-  );
 }
 
 const Quiet = ({ children }: { readonly children: string }) => (
@@ -305,7 +292,7 @@ function Recommended(props: SectionProps) {
       />
     );
   if (state.kind === "Failed")
-    return <LoadFailed what={`${title} recommendations`} message={state.message} onRetry={retry} />;
+    return <LoadFailed what={`${title} recommendations`} problem={state.problem} onRetry={retry} />;
   return <HubRows {...props} title={title} hubs={state.value} />;
 }
 
@@ -412,7 +399,7 @@ function Collections(props: SectionProps) {
       />
     );
   if (state.kind === "Failed")
-    return <LoadFailed what={`${title} collections`} message={state.message} onRetry={retry} />;
+    return <LoadFailed what={`${title} collections`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>{`No collections in ${title} yet.`}</Quiet>;
   return (
     <ul className={gridClass} aria-label={`${title} collections`}>
@@ -476,7 +463,7 @@ function LibraryPlaylists(props: SectionProps) {
       />
     );
   if (state.kind === "Failed")
-    return <LoadFailed what={`${title} playlists`} message={state.message} onRetry={retry} />;
+    return <LoadFailed what={`${title} playlists`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>{`No playlists for ${title} yet.`}</Quiet>;
   return (
     <ul className={gridClass} aria-label={`${title} playlists`}>
@@ -518,7 +505,7 @@ function Categories(
       />
     );
   if (state.kind === "Failed")
-    return <LoadFailed what={`${title} categories`} message={state.message} onRetry={retry} />;
+    return <LoadFailed what={`${title} categories`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>No categories in this library.</Quiet>;
   return (
     <ul
@@ -571,14 +558,14 @@ const listTitle = (list: OpenList) =>
 
 type ListItems =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly items: readonly MediaItem[] };
 
 type Deleting =
   | { readonly kind: "Idle" }
   | { readonly kind: "Confirming" }
   | { readonly kind: "Deleting" }
-  | { readonly kind: "Failed"; readonly message: string };
+  | { readonly kind: "Failed"; readonly problem: Problem };
 
 /** Everything in one collection or playlist. */
 export function ListView(
@@ -612,7 +599,7 @@ export function ListView(
     if (Result.isSuccess(result)) return props.onDeleted(playlist);
     setDeleting({
       kind: "Failed",
-      message: `${describe(result.failure)} "${playlist.title}" is still on ${server.name}.`,
+      problem: Problem.of(result.failure, { before: `${playlist.title} was not deleted.` }),
     });
   }
 
@@ -692,21 +679,12 @@ export function ListBody(
         ) : null}
       </div>
 
-      {deleting.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {deleting.message}
-        </p>
-      ) : null}
+      {deleting.kind === "Failed" ? <ProblemText problem={deleting.problem} /> : null}
 
       {items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          Could not load {title}: {items.message}{" "}
-          <Button type="button" variant="ghost" size="sm" onClick={props.onRetry}>
-            Retry
-          </Button>
-        </p>
+        <LoadFailed what={title} problem={items.problem} onRetry={props.onRetry} />
       ) : items.items.length === 0 ? (
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
       ) : (

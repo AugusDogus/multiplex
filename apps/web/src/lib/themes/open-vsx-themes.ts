@@ -48,7 +48,7 @@ async function request(
     });
     if (!response.ok || response.body === null)
       return refused(
-        `Open VSX could not complete the request (HTTP ${response.status}). Try again shortly.`,
+        "Open VSX has a problem right now. Try again in a moment. Your saved themes are unchanged.",
       );
     const reader = response.body.getReader();
     const chunks: Uint8Array<ArrayBuffer>[] = [];

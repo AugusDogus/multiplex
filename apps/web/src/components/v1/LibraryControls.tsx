@@ -1,7 +1,7 @@
 import { Result } from "effect";
 import { ArrowDown, ArrowUp, ChevronDown } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { describe, runResult } from "~/app/run";
+import { runResult } from "~/app/run";
 import { type BrowseFilter, BrowseQuery, type BrowseType, type BrowseValue } from "~/client/browse";
 import type { VerifiedServer } from "~/client/discovery";
 import type { WebClient } from "~/client/index";
@@ -147,7 +147,7 @@ function Trigger({ label, children }: { readonly label: string; readonly childre
 
 type Values =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly text: string }
   | { readonly kind: "Loaded"; readonly values: readonly BrowseValue[] };
 
 function FilterValues(props: {
@@ -169,7 +169,7 @@ function FilterValues(props: {
       setValues(
         Result.isSuccess(result)
           ? { kind: "Loaded", values: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
+          : { kind: "Failed", text: result.failure.message },
       );
     });
     return () => {
@@ -186,7 +186,7 @@ function FilterValues(props: {
             <Spinner />
           </MenuItem>
         ) : values.kind === "Failed" ? (
-          <MenuItem disabled>{values.message}</MenuItem>
+          <MenuItem disabled>{values.text}</MenuItem>
         ) : values.values.length === 0 ? (
           <MenuItem disabled>No options</MenuItem>
         ) : (

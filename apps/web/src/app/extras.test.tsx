@@ -216,8 +216,11 @@ describe("Library tabs", () => {
     const confirming = body(friday, { deleting: { kind: "Confirming" } });
     expect(confirming).toContain("Delete &quot;Friday&quot;");
     expect(confirming).toContain(">Keep<");
-    const failed = body(friday, { deleting: { kind: "Failed", message: "HTTP 500." } });
-    expect(failed).toMatch(/role="alert">HTTP 500\.</);
+    const failed = body(friday, {
+      deleting: { kind: "Failed", problem: { text: "It did not work.", details: "HTTP 500" } },
+    });
+    expect(failed).toContain("<p>It did not work.</p>");
+    expect(failed).toMatch(/<details[^>]*><summary.*Technical details.*HTTP 500/);
   });
 
   test("loading, failed and empty lists say so", () => {
@@ -225,8 +228,8 @@ describe("Library tabs", () => {
     expect(loading).toContain('aria-busy="true"');
     expect(loading).toContain("Loading Friday");
     expect(loading).not.toContain("Loading Friday…");
-    expect(body(friday, { items: { kind: "Failed", message: "Gone." } })).toMatch(
-      /Could not load Friday: Gone\..*Retry/,
+    expect(body(friday, { items: { kind: "Failed", problem: { text: "Gone." } } })).toMatch(
+      /Could not load Friday\. Gone\..*Try Again/,
     );
     expect(body(friday, { items: { kind: "Loaded", items: [] } })).toContain("Friday is empty.");
   });

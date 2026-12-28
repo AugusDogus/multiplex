@@ -1,8 +1,8 @@
 import { Effect, Result, Schema as S } from "effect";
 import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { HttpStatusError, NetworkError, PlaybackUnsupported } from "./errors";
-import { redact, requestJson } from "./http";
+import { type HttpStatusError, type NetworkError, PlaybackUnsupported } from "./errors";
+import { RequestFailure, requestJson } from "./http";
 import { Library, type MediaItem } from "./library";
 import { ServerPath } from "./serverPath";
 import { Streams } from "./streams";
@@ -250,7 +250,6 @@ export const Playback = {
     const keepalive = options.keepalive === true;
     if (keepalive)
       for (const [name, value] of Object.entries(plex)) url.searchParams.set(name, value);
-    const outcome = "PMS ends it after its idle timeout; playback is unaffected.";
     return fetch(url, {
       method: "GET",
       redirect: "error",
@@ -261,22 +260,8 @@ export const Playback = {
         // 404: PMS already ended it, as it does with one left paused.
         response.ok || response.status === 404
           ? Result.void
-          : Result.fail(
-              new HttpStatusError({
-                operation: op,
-                url: redact(url),
-                status: response.status,
-                message: `${op} failed with HTTP ${response.status}; ${outcome}`,
-              }),
-            ),
-      (cause: unknown) =>
-        Result.fail(
-          new NetworkError({
-            operation: op,
-            url: redact(url),
-            message: `${op} could not reach ${url.origin}: ${String(cause)}. ${outcome}`,
-          }),
-        ),
+          : Result.fail(RequestFailure.refused(op, url, response.status, "")),
+      (cause: unknown) => Result.fail(RequestFailure.unreachable(op, url, cause)),
     );
   },
 } as const;
@@ -306,7 +291,8 @@ function directUrl(server: VerifiedServer, part: URL) {
 const unsupported = (item: MediaItem, why: string) =>
   new PlaybackUnsupported({
     ratingKey: item.ratingKey,
-    message: `Cannot play "${item.title}": ${why}. Try another browser, or ask the server owner to enable transcoding.`,
+    message: `This browser cannot play it, and the server did not offer a version it can. Try another browser, or ask the server's owner to turn on transcoding.`,
+    detail: why,
   });
 
 /**

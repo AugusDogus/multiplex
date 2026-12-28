@@ -14,7 +14,9 @@ export function resolve(server: VerifiedServer, op: string, path: string) {
       (why) =>
         new UnsafeServerPath({
           key: path,
-          message: `${op} was refused: ${why}, so the server token was not sent. Pick another item; if this keeps happening, the server returned unexpected metadata.`,
+          message:
+            "The Plex server named an address that Multiplex does not trust, so nothing was sent there. Pick something else.",
+          detail: `${op}: ${why}, so the server token was not sent.`,
         }),
     ),
   );

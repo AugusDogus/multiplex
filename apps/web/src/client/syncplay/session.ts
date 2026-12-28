@@ -277,7 +277,9 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         Effect.fail(
           new SyncPlayError({
             reason: "ConnectFailed",
-            message: `SyncPlay closed before joining room ${options.room} (code ${event.code}${event.reason ? `: ${event.reason}` : ""}). Open the room over Watch Together first, then retry.`,
+            message:
+              "The Watch Together room could not be joined. It may have ended. Try again, or ask the host for a new link.",
+            detail: `SyncPlay closed before joining room ${options.room} (code ${event.code}${event.reason ? `: ${event.reason}` : ""})`,
           }),
         ),
       );
@@ -293,7 +295,8 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         Effect.fail(
           new SyncPlayError({
             reason: "Timeout",
-            message: `SyncPlay did not answer Hello for room ${options.room} within ${timeoutMs}ms. Check the SyncPlay endpoint is reachable, then retry.`,
+            message: "Watch Together did not answer. Check your connection, then try again.",
+            detail: `SyncPlay did not answer Hello for room ${options.room} within ${timeoutMs} ms`,
           }),
         ),
     }),
@@ -304,7 +307,9 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       return Effect.fail(
         new SyncPlayError({
           reason: "NotConnected",
-          message: `Not connected to room ${options.room}; the action was not sent. Reconnect, then retry.`,
+          message:
+            "You are not connected to the room, so the others did not get that. Reconnect, then try again.",
+          detail: `Not connected to room ${options.room}`,
         }),
       );
     link.socket.send(frame);
@@ -370,7 +375,8 @@ export function connectSyncPlay(options: SyncPlayOptions) {
             Effect.fail(
               new SyncPlayError({
                 reason: "Timeout",
-                message: `Timed out after ${waitMs}ms waiting for ${label} in room ${options.room}.`,
+                message: "The room took too long to answer. Try again.",
+                detail: `Timed out after ${waitMs} ms waiting for ${label} in room ${options.room}`,
               }),
             ),
         }),

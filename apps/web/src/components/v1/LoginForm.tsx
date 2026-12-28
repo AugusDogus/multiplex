@@ -1,12 +1,14 @@
 import { CircleAlert, Command } from "lucide-react";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
+import type { Problem } from "~/client/problem";
 import { Input } from "~/components/ui/input";
+import { ProblemDetails } from "~/components/ui/problem";
 
 export interface LoginFormProps {
   readonly defaultEmulatorOrigin: string;
   readonly showEmulator: boolean;
-  readonly error?: string | undefined;
+  readonly error?: Problem | undefined;
   readonly signingIn?: boolean;
   readonly onPlexSignIn: () => void;
   readonly onEmulatorConnect: (origin: string) => void;
@@ -56,8 +58,9 @@ export function LoginForm({
                   <div>
                     <p className="font-medium">Couldn’t connect to Plex</p>
                     <p className="text-muted-foreground mt-0.5 text-xs leading-5 text-pretty">
-                      {error}
+                      {error.text}
                     </p>
+                    <ProblemDetails problem={error} />
                   </div>
                 </div>
               ) : null}

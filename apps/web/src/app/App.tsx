@@ -5,15 +5,18 @@ import { flushSync } from "react-dom";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
+import { HomePinRejected, HttpStatusError, ItemNotFound } from "../client/errors";
 import type { HomeUser } from "../client/home";
 import { createWebClient, type WebClient } from "../client/index";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
+import { type Described, Problem } from "../client/problem";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { hostId, type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { LoadFailed, ProblemDetails, ProblemText } from "../components/ui/problem";
 import {
   Dialog,
   DialogDescription,
@@ -50,11 +53,12 @@ import { PosterActionsProvider } from "./posterActions";
 import { release } from "./liveChannel";
 import { preloadEngine } from "./preloadEngine";
 import { type Destination, Route } from "./router";
-import { describe, runCancellable, runResult } from "./run";
+import { runCancellable, runResult } from "./run";
 import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
+import { useNotice } from "./useNotice";
 import {
   type Planned,
   type PositionProbe,
@@ -65,7 +69,7 @@ import {
 } from "./Watch";
 
 type Screen =
-  | { readonly kind: "Connect"; readonly error: string | null }
+  | { readonly kind: "Connect"; readonly error: Problem | null }
   | {
       readonly kind: "Linking";
       readonly client: WebClient;
@@ -142,6 +146,7 @@ const defaultEmulator = "http://127.0.0.1:32401";
 const home: View = { kind: "Home" };
 const idle: Stage = { kind: "None" };
 const closed: Modal = { kind: "None" };
+const unknownPage = Problem.say("There is no page at that address, so you are on Home instead.");
 const unknownWatchlist: WatchlistState = { kind: "Unknown" };
 
 function makeClient(endpoints: Endpoints) {
@@ -151,8 +156,33 @@ function makeClient(endpoints: Endpoints) {
 const endpointsOf = (saved: SavedSession) =>
   saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
 
-const rejectedMessage =
-  "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.";
+const rejectedSignIn = Problem.say(
+  "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.",
+);
+
+const onHome = "You are on Home instead.";
+
+/** Why the page of a link on `server` did not open. `now` says what shows instead. */
+function deadLink(failure: Described, server: string, now: string): Problem {
+  const gone =
+    (failure instanceof HttpStatusError && failure.status === 404) ||
+    failure instanceof ItemNotFound;
+  return gone
+    ? {
+        text: `${server} does not have the title of that link. It may have been removed, or be on another server. ${now}`,
+        ...(failure.detail === undefined ? {} : { details: failure.detail }),
+      }
+    : Problem.of(failure, { before: `That link did not open on ${server}.`, after: now });
+}
+
+/** Why a room did not open. One that Plex does not know has ended, or never invited this viewer. */
+const closedRoom = (failure: Described): Problem =>
+  failure instanceof HttpStatusError && (failure.status === 404 || failure.status === 403)
+    ? {
+        text: "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link.",
+        details: failure.detail,
+      }
+    : Problem.of(failure, { before: "The Watch Together room did not open." });
 
 function save(endpoints: Endpoints, token: string) {
   Storage.saveSession(
@@ -206,8 +236,9 @@ function openPlexAuthPopup(url: string): Window | null {
 
 const currentRoute = () => Route.parse(window.location.href);
 
-const linkUnreachable =
-  "This link leads to something on a Plex server that this browser cannot reach with your account. If the server is a friend's, ask them to share it with you in Plex. If it is yours, check that it is on. Then open the link again.";
+const linkUnreachable = Problem.say(
+  "This link leads to something on a Plex server that this browser cannot reach with your account. If the server is a friend's, ask them to share it with you in Plex. If it is yours, check that it is on. Then open the link again.",
+);
 
 /** The account and server an optimistic change was made under. */
 type Owner = { readonly token: string; readonly machineIdentifier: string };
@@ -307,11 +338,11 @@ export function App() {
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
   const [pinSaving, setPinSaving] = useState<PinSaving>({ kind: "Idle" });
-  const [notice, setNotice] = useState<string | null>(() =>
-    currentRoute() === undefined
-      ? `Nothing lives at ${window.location.pathname}, so you are on Home instead.`
-      : null,
-  );
+  const [unknownAddress] = useState(() => currentRoute() === undefined);
+  const notices = useNotice(unknownAddress ? { topic: "Address", problem: unknownPage } : null);
+  const { say, settle: settled } = notices;
+  /** What the server or Plex left out of the pages, apart from anything the viewer did. */
+  const [missing, setMissing] = useState<Problem | null>(null);
   const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const prefetchedPin = useRef<{
@@ -503,12 +534,12 @@ export function App() {
     setStage(idle);
     setModal(closed);
     setReaching(null);
-    setScreen({ kind: "Connect", error: rejectedMessage });
+    setScreen({ kind: "Connect", error: rejectedSignIn });
   }, [dropPending]);
 
   /** Everything Plex said, in place of whatever was on screen. */
   const show = useCallback(
-    (token: string, { ready, notice: missing, everyServer: servers }: Opened) => {
+    (token: string, { ready, notice, everyServer: servers }: Opened) => {
       const shown = readyRef.current?.catalog.server.machineIdentifier;
       // The numbers in a link to another server mean nothing on this one.
       const linked = Route.server(currentRoute());
@@ -521,7 +552,7 @@ export function App() {
         setView(home);
         write(Route.home, "replace");
       }
-      setNotice(missing);
+      setMissing(notice);
       if (ready.catalog.watchlist !== undefined)
         setWatchlist({ kind: "Known", entries: ready.catalog.watchlist });
       setScreen({ kind: "Ready", ready, freshness: "Live" });
@@ -570,10 +601,10 @@ export function App() {
             show(token, opened);
             // `show` leaves what was open on the server that is gone, so say why.
             if (linked !== undefined && linked === shown?.catalog.server.machineIdentifier)
-              setNotice(linkUnreachable);
+              say("Address", linkUnreachable);
             return;
           }
-          setNotice(opened.notice);
+          setMissing(opened.notice);
           setScreen((current) => {
             if (current.kind !== "Ready" || current.ready.session.token !== token) return current;
             // What was read before the viewer's latest change must not undo it.
@@ -623,7 +654,8 @@ export function App() {
       async (token) => {
         setLinkAbort(null);
         if (token === undefined) return;
-        if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
+        if (Result.isFailure(token))
+          setScreen({ kind: "Connect", error: Problem.of(token.failure) });
         else connect(client, token.success, "Fresh");
       },
     );
@@ -655,8 +687,11 @@ export function App() {
       : null;
   useEffect(() => {
     if (missingKind === null) return;
-    setNotice(
-      `This server has no ${MediaKind.label(missingKind)} library, so you are on its first one.`,
+    say(
+      "Address",
+      Problem.say(
+        `This server has no ${MediaKind.label(missingKind)} library, so you are on its first one.`,
+      ),
     );
     const fallback: View = { kind: "Library", media: null };
     setView(fallback);
@@ -673,8 +708,11 @@ export function App() {
       : null;
   useEffect(() => {
     if (missingSection === null) return;
-    setNotice(
-      `This server has no library ${missingSection} with anything to show, so you are on its first one.`,
+    say(
+      "Address",
+      Problem.say(
+        "This server does not have that library, or it is empty, so you are on its first one.",
+      ),
     );
     const fallback: View = { kind: "Library", media: null };
     setView(fallback);
@@ -733,7 +771,7 @@ export function App() {
       const pin = await runResult(client.createPin({ strong: isLive }));
       setSigningIn(false);
       if (Result.isFailure(pin)) {
-        setScreen({ kind: "Connect", error: describe(pin.failure) });
+        setScreen({ kind: "Connect", error: Problem.of(pin.failure) });
         return;
       }
       readyPin = pin.success;
@@ -761,7 +799,7 @@ export function App() {
     setLinkAbort(null);
     if (popup && !popup.closed) popup.close();
     if (token === undefined) return;
-    if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
+    if (Result.isFailure(token)) setScreen({ kind: "Connect", error: Problem.of(token.failure) });
     else connect(client, token.success, "Fresh");
   }
 
@@ -793,8 +831,9 @@ export function App() {
   }
 
   /** Plex or SyncPlay answered a room change: say so if it failed, and read the rooms again. */
-  function roomChanged(result: Result.Result<void, { readonly message: string }>) {
-    if (Result.isFailure(result)) setNotice(describe(result.failure));
+  function roomChanged(result: Result.Result<void, Described>) {
+    if (Result.isFailure(result))
+      say("Room", Problem.of(result.failure, { before: "The room did not hear that you left." }));
     setRoomsRevision((n) => n + 1);
   }
 
@@ -833,7 +872,8 @@ export function App() {
     setStage(idle);
     setModal(closed);
     setView(home);
-    setNotice(null);
+    notices.clear();
+    setMissing(null);
     setScreen({ kind: "Connect", error: null });
   }
 
@@ -851,7 +891,8 @@ export function App() {
     setStage(idle);
     setModal(closed);
     setView(home);
-    setNotice(null);
+    notices.clear();
+    setMissing(null);
     connect(client, token, "Fresh");
   }
 
@@ -922,7 +963,7 @@ export function App() {
                   onClick={() => {
                     linkAbort?.abort();
                     Storage.savePendingAuth(null);
-                    setNotice(null);
+                    notices.clear();
                     setScreen({ kind: "Connect", error: null });
                   }}
                 >
@@ -948,11 +989,7 @@ export function App() {
                   />
                 </button>
               </div>
-              {notice ? (
-                <p className="text-destructive text-sm" role="alert">
-                  {notice}
-                </p>
-              ) : null}
+              {notices.problem === null ? null : <ProblemText problem={notices.problem} />}
               <div className="flex w-full flex-col gap-2">
                 {endpoints.kind === "Emulator" ? (
                   <Button
@@ -963,7 +1000,7 @@ export function App() {
                       const result = await runResult(
                         Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
                       );
-                      if (Result.isFailure(result)) setNotice(describe(result.failure));
+                      if (Result.isFailure(result)) say("Open", Problem.of(result.failure));
                     }}
                   >
                     Approve PIN
@@ -975,7 +1012,7 @@ export function App() {
                   className="w-full"
                   onClick={() => {
                     linkAbort?.abort();
-                    setNotice(null);
+                    notices.clear();
                     setScreen({ kind: "Connect", error: null });
                   }}
                 >
@@ -1068,7 +1105,9 @@ export function App() {
     const result = await runResult(prepare(client, catalog.server, item));
     if (seq !== navSeq.current) return undefined;
     setStatus(null);
-    if (Result.isFailure(result)) return describe(result.failure);
+    if (Result.isFailure(result))
+      return Problem.of(result.failure, { before: `${item.title} could not start.` });
+    settled("Play");
     leaving();
     go(view, { kind: "Playing", planned: result.success }, mode);
     return undefined;
@@ -1076,7 +1115,7 @@ export function App() {
 
   async function play(item: MediaItem) {
     const failure = await playItem(item, "push");
-    if (failure !== undefined) setNotice(failure);
+    if (failure !== undefined) say("Play", failure);
   }
 
   async function tune(channel: Channel) {
@@ -1096,8 +1135,13 @@ export function App() {
       return;
     }
     setStatus(null);
-    if (Result.isFailure(result)) setNotice(describe(result.failure));
-    else go(view, { kind: "Playing", planned: result.success });
+    if (Result.isFailure(result))
+      return say(
+        "Play",
+        Problem.of(result.failure, { before: `${channel.title} could not start.` }),
+      );
+    settled("Play");
+    go(view, { kind: "Playing", planned: result.success });
   }
 
   /** Open an item known only by key, such as an episode's show. */
@@ -1106,12 +1150,14 @@ export function App() {
     const result = await resolveItem(ratingKey);
     if (seq !== navSeq.current) return;
     setStatus(null);
-    if (Result.isFailure(result)) return setNotice(describe(result.failure));
+    if (Result.isFailure(result))
+      return say("Open", Problem.of(result.failure, { before: "That page did not open." }));
     openDetails(result.success);
   }
 
   function openDetails(item: MediaItem) {
     remember(item);
+    settled("Open");
     go(view, { kind: "Details", item });
   }
 
@@ -1133,16 +1179,23 @@ export function App() {
     if (seq !== navSeq.current) return;
     setStatus(null);
     if (Result.isFailure(result))
-      return setNotice(
-        `Could not look for ${entry.title} on ${server.name}: ${describe(result.failure)} It is still on your watchlist.`,
+      return say(
+        "Open",
+        Problem.of(result.failure, {
+          before: `Could not look for ${entry.title} on ${server.name}.`,
+          after: "It is still on your watchlist.",
+        }),
       );
     const found = Watchlist.match(
       entry,
       result.success.flatMap((group) => group.items),
     );
     if (found) return openDetails(found);
-    setNotice(
-      `${entry.title} is on your Plex watchlist, but ${server.name} does not have it. Add it to a library in Plex to watch it here.`,
+    say(
+      "Open",
+      Problem.say(
+        `${entry.title} is on your Plex watchlist, but ${server.name} does not have it. Add it to a library in Plex to watch it here.`,
+      ),
     );
   }
 
@@ -1161,15 +1214,21 @@ export function App() {
     const result = await runResult(
       on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
     );
-    if (Result.isSuccess(result)) return true;
+    if (Result.isSuccess(result)) {
+      settled("Watchlist");
+      return true;
+    }
     if (readyRef.current?.session.token !== token) return false;
     setWatchlist((now) =>
       now.kind === "Known"
         ? { kind: "Known", entries: Watchlist.reverted(now.entries, before, key) }
         : now,
     );
-    setNotice(
-      `${describe(result.failure)} ${item.title} is ${on ? "still not" : "still"} on your Plex watchlist.`,
+    say(
+      "Watchlist",
+      Problem.of(result.failure, {
+        before: `${item.title} was not ${on ? "added to" : "removed from"} your Plex watchlist.`,
+      }),
     );
     return false;
   }
@@ -1207,12 +1266,19 @@ export function App() {
     const result = await runResult(
       client.removeFromContinueWatching(catalog.server, item.ratingKey),
     );
-    if (Result.isSuccess(result)) return true;
+    if (Result.isSuccess(result)) {
+      settled("ContinueWatching");
+      return true;
+    }
     removedKeys.current.delete(item.ratingKey);
     if (!owns(readyRef.current, owner)) return false;
     if (index !== -1) updateContinueWatching(owner, (row) => reinsert(row, item, index));
-    setNotice(
-      `${describe(result.failure)} ${item.title} was not removed from Continue Watching; its progress is unchanged.`,
+    say(
+      "ContinueWatching",
+      Problem.of(result.failure, {
+        before: `${item.title} was not removed from Continue Watching.`,
+        after: "Its progress is unchanged.",
+      }),
     );
     return false;
   }
@@ -1253,9 +1319,10 @@ export function App() {
     }
     if (Result.isFailure(sync)) {
       setStatus(null);
-      setNotice(describe(sync.failure));
+      say("Room", closedRoom(sync.failure));
       return false;
     }
+    settled("Room");
     go(view, { kind: "Together", joined: { room, sync: sync.success, item, probe, server } }, mode);
     return true;
   }
@@ -1263,14 +1330,14 @@ export function App() {
   /** Open a room this account is in; any failure says why and leaves the page as it was. */
   async function openRoom(id: string, mode: "push" | "replace", seq = ++navSeq.current) {
     setStatus("Opening Watch Together room");
-    const fail = (message: string) => {
+    const fail = (problem: Problem) => {
       if (seq !== navSeq.current) return false;
       setStatus(null);
-      setNotice(message);
+      say("Room", problem);
       return false;
     };
     const room = await runResult(client.rooms.join(session, id));
-    if (Result.isFailure(room)) return fail(describe(room.failure));
+    if (Result.isFailure(room)) return fail(closedRoom(room.failure));
     const source = room.success.sourceUri
       ? Together.parseSourceUri(room.success.sourceUri)
       : undefined;
@@ -1279,10 +1346,17 @@ export function App() {
     const server = servers.find(isSource) ?? (await everyServer.current).find(isSource);
     if (!source || !server)
       return fail(
-        "This Watch Together room plays from a server this browser is not connected to. Ask the host which server it is on.",
+        Problem.say(
+          "This Watch Together room plays from a server that you are not connected to. Ask the host to share the server with you.",
+        ),
       );
     const item = await runResult(client.item(server, source.key));
-    if (Result.isFailure(item)) return fail(describe(item.failure));
+    if (Result.isFailure(item))
+      return fail(
+        Problem.of(item.failure, {
+          before: `The room's title could not be opened on ${server.name}.`,
+        }),
+      );
     if (seq !== navSeq.current) return false;
     return enterRoom(room.success, item.success, server, mode, seq);
   }
@@ -1300,13 +1374,13 @@ export function App() {
       !(route.kind === "Item" || route.kind === "Watch" || route.kind === "Room")
         ? viewOf(route)
         : view;
-    const fallBack = (message: string) => {
+    const fallBack = (problem: Problem) => {
       if (seq !== navSeq.current) return;
-      setNotice(message);
+      say("Address", problem);
       settle(backdrop, idle);
       write(Route.on(routeOf(backdrop, idle), here), "replace");
     };
-    if (route === undefined) return fallBack("That address has no page here, so you are on Home.");
+    if (route === undefined) return fallBack(unknownPage);
     const linked = Route.server(route);
     if (linked !== undefined && linked !== here) {
       // The other servers are not known yet. The address is read again once they are.
@@ -1328,17 +1402,22 @@ export function App() {
       case "Item":
         return void resolveItem(route.ratingKey).then((result) => {
           if (seq !== navSeq.current) return;
-          if (Result.isFailure(result)) return fallBack(describe(result.failure));
+          if (Result.isFailure(result))
+            return fallBack(deadLink(result.failure, catalog.server.name, onHome));
           settle(backdrop, { kind: "Details", item: result.success });
         });
       case "Watch":
         return void resolveItem(route.ratingKey).then(async (result) => {
           if (seq !== navSeq.current) return;
-          if (Result.isFailure(result)) return fallBack(describe(result.failure));
+          if (Result.isFailure(result))
+            return fallBack(deadLink(result.failure, catalog.server.name, onHome));
           setStatus(`Starting ${result.success.title}`);
           const planned = await runResult(prepare(client, catalog.server, result.success));
           if (seq !== navSeq.current) return;
-          if (Result.isFailure(planned)) return fallBack(describe(planned.failure));
+          if (Result.isFailure(planned))
+            return fallBack(
+              Problem.of(planned.failure, { before: `${result.success.title} could not start.` }),
+            );
           settle(backdrop, { kind: "Playing", planned: planned.success });
         });
       case "Room":
@@ -1354,6 +1433,13 @@ export function App() {
     }
   };
 
+  /** A link that did not open leaves the viewer where they are, with why. */
+  function stay(problem: Problem) {
+    say("Address", problem);
+    settle(view, idle);
+    write(Route.on(routeOf(view, idle), here), "replace");
+  }
+
   /**
    * Go where an address on another server leads: switch to that server, then draw the page. If it
    * cannot be reached, say so and stay, since the same number here is something else.
@@ -1364,11 +1450,6 @@ export function App() {
     mode: "replace" | "none",
     seq: number,
   ) {
-    const stay = (message: string) => {
-      setNotice(message);
-      settle(view, idle);
-      write(Route.on(routeOf(view, idle), here), "replace");
-    };
     setStatus("Opening the server this link is on");
     const isLinked = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
     // Not connected (yet): it may be one that is still answering.
@@ -1384,15 +1465,13 @@ export function App() {
     ]);
     if (seq !== navSeq.current || readyRef.current?.session.token !== session.token) return;
     const failed = (error: { readonly message: string }) =>
-      stay(
-        `Could not open this link on ${server.name}: ${describe(error)} You are still browsing ${catalog.server.name}.`,
-      );
+      stay(deadLink(error, server.name, `You are still browsing ${catalog.server.name}.`));
     if (Result.isFailure(opened)) return failed(opened.failure);
     if (item !== undefined && Result.isFailure(item)) return failed(item.failure);
     Storage.saveServer(machineIdentifier);
     known.current.clear();
     if (item !== undefined) remember(item.success);
-    setNotice(opened.success.notice);
+    setMissing(opened.success.notice);
     flushSync(() => {
       settle(viewOf(route), idle);
       setScreen(withCatalog(session.token, opened.success.catalog, pinEdits.current === pinEdit));
@@ -1418,9 +1497,11 @@ export function App() {
     );
     if (!owns(readyRef.current, owner) || id < refreshes.current.shown) return;
     if (Result.isFailure(result))
-      return setNotice(
-        `Could not refresh ${server.name}: ${describe(result.failure)} What you see may be out of date.`,
+      return notices.remind(
+        "Refresh",
+        Problem.of(result.failure, { before: "What you see may be out of date." }),
       );
+    settled("Refresh");
     refreshes.current.shown = id;
     const [libraries, continueWatching, hubs] = result.success;
     setScreen((now) =>
@@ -1462,12 +1543,17 @@ export function App() {
     // Opening anything else meanwhile, such as a library on a third server, wins.
     if (seq !== navSeq.current) return;
     if (Result.isFailure(result))
-      return setNotice(
-        `Could not open ${server.name}: ${describe(result.failure)} You are still browsing ${catalog.server.name}.`,
+      return say(
+        "Server",
+        Problem.of(result.failure, {
+          before: `${server.name} did not open.`,
+          after: `You are still browsing ${catalog.server.name}.`,
+        }),
       );
+    settled("Server");
     Storage.saveServer(server.machineIdentifier);
     known.current.clear();
-    setNotice(result.success.notice);
+    setMissing(result.success.notice);
     // The page and its server change together: a section key means nothing on the old server.
     if (next.kind === "Details") remember(next.item);
     // Back returns to a page of the old server, whose address names it. Home names none.
@@ -1519,11 +1605,17 @@ export function App() {
     setPinSaving({ kind: "Saving", source });
     const result = await runResult(client.togglePinnedSource(session, source, action));
     setPinSaving({ kind: "Idle" });
-    if (Result.isSuccess(result)) return setPinned(token, result.success);
+    if (Result.isSuccess(result)) {
+      settled("Pins");
+      return setPinned(token, result.success);
+    }
     if (readyRef.current?.session.token !== token) return;
     setPinned(token, before);
-    setNotice(
-      `${describe(result.failure)} ${source.title || `Library ${source.directoryID}`} is shown ${action === "pin" ? "unpinned" : "pinned"} again here; reload to see what Plex has saved.`,
+    say(
+      "Pins",
+      Problem.of(result.failure, {
+        before: `${source.title || "That library"} was not ${action === "pin" ? "pinned" : "unpinned"}.`,
+      }),
     );
   }
 
@@ -1535,7 +1627,8 @@ export function App() {
         ...(users.length > 0 ? { users } : {}),
       }),
     );
-    if (Result.isFailure(room)) return setNotice(describe(room.failure));
+    if (Result.isFailure(room))
+      return say("Room", Problem.of(room.failure, { before: "The room was not created." }));
     const seq = ++navSeq.current;
     await enterRoom(room.success, item, catalog.server, "push", seq);
   }
@@ -1684,7 +1777,10 @@ export function App() {
   /** Resolves to why Plex refused the switch, if it did. */
   async function switchToProfile(user: HomeUser, pin?: string) {
     const result = await runResult(client.home.switchUser(session, user, pin));
-    if (Result.isFailure(result)) return describe(result.failure);
+    if (Result.isFailure(result))
+      return result.failure instanceof HomePinRejected
+        ? Problem.of(result.failure)
+        : Problem.of(result.failure, { before: "The profile did not change." });
     switchProfile(client, result.success);
     return undefined;
   }
@@ -1696,9 +1792,15 @@ export function App() {
         : client.unscrobble(catalog.server, item.ratingKey),
     );
     if (Result.isFailure(result)) {
-      setNotice(describe(result.failure));
+      say(
+        "Watched",
+        Problem.of(result.failure, {
+          before: `${item.title} was not marked ${watched ? "watched" : "unwatched"}.`,
+        }),
+      );
       return;
     }
+    settled("Watched");
     refresh();
   }
 
@@ -1772,17 +1874,8 @@ export function App() {
                 />
               )}
 
-              {notice ? (
-                <div
-                  className="border-destructive/30 bg-destructive/10 mx-4 mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm md:mx-8"
-                  role="alert"
-                >
-                  <span>{notice}</span>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setNotice(null)}>
-                    Dismiss
-                  </Button>
-                </div>
-              ) : null}
+              <PageNotice problem={notices.problem} onDismiss={notices.dismiss} />
+              <PageNotice problem={missing} onDismiss={() => setMissing(null)} />
 
               {stage.kind === "Together" ? (
                 <ServerImages client={client} server={stage.joined.server}>
@@ -1992,6 +2085,26 @@ export function App() {
   );
 }
 
+/** Something that went wrong, above the page. It stays until it is dismissed or settled. */
+function PageNotice(props: { readonly problem: Problem | null; readonly onDismiss: () => void }) {
+  const { problem } = props;
+  if (problem === null) return null;
+  return (
+    <div
+      className="border-destructive/30 bg-destructive/10 mx-4 mt-4 flex items-start justify-between gap-3 rounded-xl border py-2 pr-2 pl-4 text-sm md:mx-8"
+      role="alert"
+    >
+      <div className="min-w-0 py-1">
+        <p className="text-pretty">{problem.text}</p>
+        <ProblemDetails problem={problem} />
+      </div>
+      <Button type="button" variant="ghost" size="sm" onClick={props.onDismiss}>
+        Dismiss
+      </Button>
+    </div>
+  );
+}
+
 /** Memoized, so a dialog or notice over Home does not redraw it. */
 const HomeWithRooms = memo(function HomeWithRooms({
   client,
@@ -2026,7 +2139,7 @@ const roomRefreshMs = 10_000;
 function watchRooms(
   client: WebClient,
   session: Session,
-  onResult: (result: Result.Result<readonly RoomData[], { readonly message: string }>) => void,
+  onResult: (result: Result.Result<readonly RoomData[], Described>) => void,
 ): () => void {
   let stopped = false;
   let shown: string | undefined;
@@ -2104,17 +2217,17 @@ function WatchlistGrid(props: {
 }
 
 export function Connect(props: {
-  readonly error: string | null;
+  readonly error: Problem | null;
   readonly busy?: boolean | undefined;
   readonly pendingRoom: string | undefined;
   readonly emulatorOrigin?: string | undefined;
   readonly onLive: () => void;
   readonly onEmulator: (origin: string) => void;
 }) {
-  const [invalid, setInvalid] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState<Problem | null>(null);
   function handleEmulator(origin: string) {
     if (!URL.canParse(origin)) {
-      setInvalid(`"${origin}" is not a URL. Use the form ${defaultEmulator}.`);
+      setInvalid(Problem.say(`"${origin}" is not a URL. Use the form ${defaultEmulator}.`));
       return;
     }
     setInvalid(null);
@@ -2163,7 +2276,7 @@ function Rooms(props: {
             : // A refresh that fails keeps the list on screen; the next one tries again.
               shown.kind === "Loaded"
               ? shown
-              : { kind: "Failed", message: describe(result.failure) },
+              : { kind: "Failed", problem: Problem.of(result.failure) },
         ),
       ),
     [client, session, revision],
@@ -2173,7 +2286,7 @@ function Rooms(props: {
 
 type RoomList =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly rooms: readonly RoomData[] };
 
 export function RoomsView(props: {
@@ -2188,9 +2301,7 @@ export function RoomsView(props: {
         <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
       </header>
       {rooms.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {rooms.message}
-        </p>
+        <LoadFailed what="your rooms" problem={rooms.problem} />
       ) : rooms.kind === "Loading" ? (
         <ListSkelly name="multiplex-rooms" count={3} label="Loading Watch Together rooms" />
       ) : rooms.rooms.length === 0 ? (

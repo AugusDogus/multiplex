@@ -10,10 +10,11 @@ import {
 } from "../client/errors";
 import type { WebClient } from "../client/index";
 import type { PinnedSource } from "../client/pinnedSources";
+import { Problem } from "../client/problem";
 import type { Ready } from "./catalogCache";
 import type { Catalog } from "./Home";
 import { type Outcome, Reaching } from "./reconnect";
-import { describe, runCancellable } from "./run";
+import { runCancellable } from "./run";
 
 /** Why the account could not be opened, though its sign-in is still good. */
 export type Unreached = {
@@ -35,7 +36,8 @@ export type Unreached = {
 
 export type Opened = {
   readonly ready: Ready;
-  readonly notice: string | null;
+  /** What is missing from it. */
+  readonly notice: Problem | null;
   readonly everyServer: Promise<readonly VerifiedServer[]>;
 };
 
@@ -106,18 +108,21 @@ export function loadCatalog(
       // Say what is missing instead of failing the whole sign-in.
       const notices = [
         ...(Result.isFailure(channels)
-          ? [`Live TV guide unavailable: ${describe(channels.failure)}`]
+          ? [Problem.of(channels.failure, { before: "Live TV is missing right now." })]
           : []),
         ...(Result.isFailure(resume)
-          ? [`Continue Watching unavailable: ${describe(resume.failure)}`]
+          ? [Problem.of(resume.failure, { before: "Continue Watching is missing right now." })]
           : []),
         ...(Result.isFailure(pins) && knownPins.length === 0
           ? [
-              `Pinned libraries unavailable: ${describe(pins.failure)} Every library is still in Library.`,
+              Problem.of(pins.failure, {
+                before: "Your pinned libraries are missing right now.",
+                after: "You can still open every library.",
+              }),
             ]
           : []),
       ];
-      return { catalog, notice: notices.length > 0 ? notices.join(" ") : null };
+      return { catalog, notice: Problem.all(notices) ?? null };
     }),
   );
 }

@@ -252,7 +252,9 @@ export const Friends = {
             (why) =>
               new XmlMalformed({
                 operation: op,
-                message: `${op} returned XML that could not be read (${why}). Rooms can still be created without invites.`,
+                message:
+                  "Plex gave a friends list that Multiplex does not understand. You can still create a room and share its link.",
+                detail: `${op}: XML that could not be read (${why})`,
               }),
           ),
         ),

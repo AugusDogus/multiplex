@@ -38,12 +38,14 @@ import { useNearViewport } from "./nearViewport";
 import { usePosterActions, useProgressRevision } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
-import { describe, runResult } from "./run";
+import { runResult } from "./run";
+import { Problem } from "../client/problem";
+import { LoadFailed, ProblemText } from "../components/ui/problem";
 import { useServerHref, useServerImage } from "./serverImages";
 
 type Load<A> =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly value: A };
 
 /** Containers whose children this page lists. */
@@ -65,7 +67,7 @@ function useChildren(client: WebClient, server: VerifiedServer, item: MediaItem)
           ? { kind: "Loaded", value: result.success }
           : now.kind === "Loaded"
             ? now
-            : { kind: "Failed", message: describe(result.failure) },
+            : { kind: "Failed", problem: Problem.of(result.failure) },
       );
     });
     return () => {
@@ -82,7 +84,7 @@ function useChildren(client: WebClient, server: VerifiedServer, item: MediaItem)
  */
 function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem) {
   const [full, setFull] = useState<MediaItem | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Problem | null>(null);
   const revision = useProgressRevision();
   useEffect(() => {
     let cancelled = false;
@@ -90,7 +92,7 @@ function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem)
     runResult(client.details(server, item.ratingKey)).then((result) => {
       if (cancelled) return;
       if (Result.isSuccess(result)) setFull(result.success);
-      else setError(describe(result.failure));
+      else setError(Problem.of(result.failure));
     });
     return () => {
       cancelled = true;
@@ -133,9 +135,10 @@ export function Details(
     <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:px-8 lg:gap-8 lg:pt-4 lg:pb-8">
       <Hero {...props} item={item} episodes={children} />
       {error === null ? null : (
-        <p className="text-muted-foreground text-sm" role="status">
-          Some details could not be loaded: {error}
-        </p>
+        <ProblemText
+          problem={{ ...error, text: `Some details could not be loaded. ${error.text}` }}
+          className="text-muted-foreground"
+        />
       )}
       {item.summary ? <Synopsis summary={item.summary} /> : null}
       <TechnicalStrip item={item} />
@@ -360,9 +363,15 @@ function usePlay(props: HeroProps) {
     const found = await runResult(nextEpisode(client, catalog.server, item));
     if (!open.current) return;
     if (Result.isFailure(found))
-      return setState({ kind: "Failed", message: describe(found.failure) });
+      return setState({
+        kind: "Failed",
+        problem: Problem.of(found.failure, { before: `${item.title} could not start.` }),
+      });
     if (found.success === undefined)
-      return setState({ kind: "Failed", message: `${item.title} has no episodes to play yet.` });
+      return setState({
+        kind: "Failed",
+        problem: Problem.say(`${item.title} has no episodes to play yet.`),
+      });
     setState({ kind: "Idle" });
     props.onPlay(found.success);
   }
@@ -489,13 +498,17 @@ function HeroActions(props: HeroProps) {
         {share.state === "Copied" ? "Copied" : "Share"}
       </Button>
       {more.length > 0 ? <MoreMenu title={item.title} actions={more} /> : null}
-      <Problem message={play.state.kind === "Failed" ? play.state.message : undefined} />
-      <Problem message={watched.state.kind === "Failed" ? watched.state.message : undefined} />
-      <Problem message={download.state.kind === "Failed" ? download.state.message : undefined} />
-      <Problem
-        message={
+      <ActionProblem problem={play.state.kind === "Failed" ? play.state.problem : undefined} />
+      <ActionProblem
+        problem={watched.state.kind === "Failed" ? watched.state.problem : undefined}
+      />
+      <ActionProblem
+        problem={download.state.kind === "Failed" ? download.state.problem : undefined}
+      />
+      <ActionProblem
+        problem={
           share.state === "Refused"
-            ? "This browser did not allow copying. Copy the address bar instead."
+            ? Problem.say("This browser did not allow copying. Copy the address bar instead.")
             : undefined
         }
       />
@@ -506,13 +519,9 @@ function HeroActions(props: HeroProps) {
 /** As tall as Play beside it, at every width. */
 const heroButton = "min-h-11 min-w-11 lg:min-h-0 lg:min-w-0";
 
-function Problem({ message }: { readonly message: string | undefined }) {
-  if (message === undefined) return null;
-  return (
-    <p className="text-destructive basis-full text-sm" role="alert">
-      {message}
-    </p>
-  );
+/** Why one of the hero's buttons did not do what it says, on a line of its own under them. */
+function ActionProblem({ problem }: { readonly problem: Problem | undefined }) {
+  return problem === undefined ? null : <ProblemText problem={problem} className="basis-full" />;
 }
 
 type MenuAction = {
@@ -576,7 +585,7 @@ function useShareLink(route: Route) {
 type Saving =
   | { readonly kind: "Idle" }
   | { readonly kind: "Downloading" }
-  | { readonly kind: "Failed"; readonly message: string };
+  | { readonly kind: "Failed"; readonly problem: Problem };
 
 const releaseDownloadMs = 60_000;
 
@@ -588,7 +597,7 @@ function useDownload(client: WebClient, server: VerifiedServer, item: MediaItem)
     if (Result.isFailure(result))
       return setState({
         kind: "Failed",
-        message: `${describe(result.failure)} Nothing was saved; try Download again.`,
+        problem: Problem.of(result.failure, { before: `${item.title} was not downloaded.` }),
       });
     const href = URL.createObjectURL(result.success.blob);
     const link = document.createElement("a");
@@ -607,12 +616,12 @@ function useDownload(client: WebClient, server: VerifiedServer, item: MediaItem)
 type Finding =
   | { readonly kind: "Idle" }
   | { readonly kind: "Finding" }
-  | { readonly kind: "Failed"; readonly message: string };
+  | { readonly kind: "Failed"; readonly problem: Problem };
 
 type Marking =
   | { readonly kind: "Idle" }
   | { readonly kind: "Saving" }
-  | { readonly kind: "Failed"; readonly message: string };
+  | { readonly kind: "Failed"; readonly problem: Problem };
 
 function useWatched(
   client: WebClient,
@@ -632,7 +641,12 @@ function useWatched(
       target ? client.scrobble(server, item.ratingKey) : client.unscrobble(server, item.ratingKey),
     );
     if (Result.isFailure(result))
-      return setState({ kind: "Failed", message: describe(result.failure) });
+      return setState({
+        kind: "Failed",
+        problem: Problem.of(result.failure, {
+          before: `${item.title} was not marked ${target ? "watched" : "unwatched"}.`,
+        }),
+      });
     setChosen(target);
     setState({ kind: "Idle" });
     onChanged();
@@ -773,11 +787,7 @@ function ItemChildren(props: {
   if (children.kind === "Loading")
     return <ListSkelly name={`multiplex-details-${label}`} count={3} label={`Loading ${label}`} />;
   if (children.kind === "Failed")
-    return (
-      <p className="text-destructive text-sm" role="alert">
-        Could not load {label}: {children.message}
-      </p>
-    );
+    return <LoadFailed what={`the ${label}`} problem={children.problem} />;
   if (children.value.length === 0)
     return <p className="text-muted-foreground text-sm">No {label} here yet.</p>;
   if (item.type === "show")

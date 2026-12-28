@@ -5,10 +5,11 @@ import type { VerifiedServer } from "../client/discovery";
 import { type ChannelGuide, Guide, type GuideWindow, type Program } from "../client/guide";
 import type { WebClient } from "../client/index";
 import type { Channel } from "../client/library";
-import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { describe, runResult } from "./run";
+import { runResult } from "./run";
+import { Problem } from "../client/problem";
+import { LoadFailed } from "../components/ui/problem";
 import { useServerImage } from "./serverImages";
 
 const programTones = [
@@ -42,7 +43,7 @@ function useNow() {
 
 type Listings =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly guides: readonly ChannelGuide[] };
 
 /** What every channel airs over the next four hours. Choosing a channel or program tunes it. */
@@ -72,7 +73,7 @@ export function TvGuide(props: {
             guides: Guide.refreshed(known, result.success, Guide.window(startMs), Date.now()),
           };
         // What is on screen is still right; the next read may work.
-        return known.length > 0 ? current : { kind: "Failed", message: describe(result.failure) };
+        return known.length > 0 ? current : { kind: "Failed", problem: Problem.of(result.failure) };
       });
     });
     return () => {
@@ -83,12 +84,14 @@ export function TvGuide(props: {
   return (
     <div className="flex flex-col gap-3">
       {listings.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          Could not load the TV guide: {listings.message} Channels can still be tuned.{" "}
-          <Button type="button" variant="ghost" size="sm" onClick={() => setAttempt((a) => a + 1)}>
-            Retry
-          </Button>
-        </p>
+        <LoadFailed
+          what="the TV guide"
+          problem={{
+            ...listings.problem,
+            text: `${listings.problem.text} You can still watch every channel.`,
+          }}
+          onRetry={() => setAttempt((a) => a + 1)}
+        />
       ) : null}
       <GuideGrid
         window={Guide.window(startMs)}

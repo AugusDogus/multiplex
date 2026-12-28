@@ -187,7 +187,7 @@ test("discovery fails closed when the advertised server is offline", async () =>
   expect(result.failure).toMatchObject({ machineIdentifier: "multiplex-local-pms" });
   expect(result.failure.attempts).toHaveLength(1);
   expect(result.failure.attempts[0]?.outcome).toStartWith(
-    "unreachable: Verify Plex Media Server identity could not reach",
+    "unreachable: Verify Plex Media Server identity: could not reach",
   );
 });
 

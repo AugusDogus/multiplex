@@ -1,7 +1,7 @@
 import { Result } from "effect";
 import { ExternalLink, FileVideo } from "lucide-react";
 import { useEffect, useState } from "react";
-import { describe, runResult } from "~/app/run";
+import { runResult } from "~/app/run";
 import type { VerifiedServer } from "~/client/discovery";
 import { Format } from "~/client/format";
 import type { WebClient } from "~/client/index";
@@ -17,6 +17,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog";
+import { Problem } from "~/client/problem";
+import { ProblemText } from "~/components/ui/problem";
 import { Spinner } from "~/components/ui/spinner";
 
 export interface MediaInfoDialogProps {
@@ -94,7 +96,7 @@ export function MediaInfoDialog({
 }: MediaInfoDialogProps) {
   const [detailed, setDetailed] = useState<MediaItem | null>(item);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Problem | null>(null);
 
   useEffect(() => {
     if (!open || !item) return;
@@ -111,7 +113,7 @@ export function MediaInfoDialog({
       if (cancelled) return;
       setLoading(false);
       if (Result.isSuccess(result)) setDetailed(result.success);
-      else setError(describe(result.failure));
+      else setError(Problem.of(result.failure, { before: "Could not load the media info." }));
     });
     return () => {
       cancelled = true;
@@ -135,9 +137,7 @@ export function MediaInfoDialog({
               <Spinner className="size-5" />
             </div>
           ) : error ? (
-            <p className="text-destructive text-sm" role="alert">
-              {error}
-            </p>
+            <ProblemText problem={error} />
           ) : versions.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               No media information is available for this item.
