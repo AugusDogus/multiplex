@@ -51,7 +51,7 @@
                 <data android:scheme="multiplex" android:host="room" />
             </intent-filter>
 
-            <!-- Verified incoming App Link: host multiplex.gg, path /room/<id>, /r/<id> or /watch/<id> -->
+            <!-- Verified incoming App Link: host multiplex.gg, a room (/room/<id>, /r/<id>) or a title (/item/<key>, /watch/<key>, /collection/<key>) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -59,6 +59,8 @@
                 <data android:scheme="https" android:host="multiplex.gg" android:pathPrefix="/room/" />
                 <data android:scheme="https" android:host="multiplex.gg" android:pathPrefix="/r/" />
                 <data android:scheme="https" android:host="multiplex.gg" android:pathPrefix="/watch/" />
+                <data android:scheme="https" android:host="multiplex.gg" android:pathPrefix="/item/" />
+                <data android:scheme="https" android:host="multiplex.gg" android:pathPrefix="/collection/" />
             </intent-filter>
         </activity>
 

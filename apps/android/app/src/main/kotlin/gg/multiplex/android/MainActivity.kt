@@ -114,16 +114,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         consumeDebugToken(intent)
-        consumeRoomLink(intent)
+        consumeLink(intent)
     }
 
-    /** A room link [RoomDeepLink] accepts joins the room (after sign-in if needed). */
-    private fun consumeRoomLink(intent: Intent?) {
+    /** A shared title opens, and a room is joined, after sign-in if needed. */
+    private fun consumeLink(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
-        val roomId = RoomDeepLink.parse(intent.dataString) ?: return
-        // Consumed once, so rotating or returning to the activity never rejoins.
+        val link = intent.dataString
+        // Consumed once, so rotating or returning to the activity never opens it again.
         intent.data = null
-        viewModel.openRoomDeepLink(roomId)
+        val title = TitleLink.parse(link)
+        val roomId = RoomDeepLink.parse(link)
+        when {
+            title != null -> viewModel.openTitleLink(title)
+            roomId != null -> viewModel.openRoomDeepLink(roomId)
+            link != null -> viewModel.notify("Multiplex could not read that link, so nothing was opened. Ask for it to be sent again.")
+        }
     }
 
     /**

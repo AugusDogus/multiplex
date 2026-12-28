@@ -86,7 +86,7 @@ After that, check Home (Watch Together, Continue Watching, Watchlist, then the s
 ```sh
 adb shell am start -a android.intent.action.VIEW -d "multiplex://room/<id>"
 adb shell am start -a android.intent.action.VIEW -d "https://multiplex.gg/r/<id>"
-adb shell am start -a android.intent.action.VIEW -d "https://multiplex.gg/watch/<id>"
+adb shell am start -a android.intent.action.VIEW -d "https://multiplex.gg/item/<ratingKey>?server=<machineIdentifier>"
 ```
 
 The `https` App Link only opens without a chooser once `multiplex.gg/.well-known/assetlinks.json` lists this app's signing certificate.

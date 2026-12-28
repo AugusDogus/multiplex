@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.TitleLink
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
@@ -80,12 +81,12 @@ import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
+import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.tokens.MultiplexTokens
-import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
 /** The kind of library [item] lives in; collections and playlists belong to no one kind. */
@@ -118,10 +119,6 @@ internal fun crumbs(item: MediaItem, server: VerifiedServer, shelves: List<Serve
     }
     return listOfNotNull(library) + parents.filterNotNull() + Crumb(item.title)
 }
-
-/** Where Share points: Plex's own page for the item, which opens for anyone who can reach its server. */
-fun shareLink(server: VerifiedServer, item: MediaItem): String =
-    "https://app.plex.tv/desktop/#!/server/${server.machineIdentifier}/details?key=${URLEncoder.encode("/library/metadata/${item.ratingKey}", "UTF-8")}"
 
 /** A 2:3 (or square, for music) poster at [width]. */
 @Composable
@@ -307,9 +304,9 @@ private fun Actions(details: ItemDetails, viewModel: AppViewModel) {
                 }
             }
             if (canMark(item)) WatchedToggle(item, viewModel)
-            if (kindOf(item) != null) {
+            if (kindOf(item) != null || item.type == MediaCollection.TYPE) {
                 OutlinedButton(onClick = {
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, MediaFacts.title(item)).putExtra(Intent.EXTRA_TEXT, shareLink(server, item))
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, MediaFacts.title(item)).putExtra(Intent.EXTRA_TEXT, TitleLink.of(server, item))
                     context.startActivity(Intent.createChooser(send, null))
                 }, contentPadding = PaddingValues(horizontal = spacing.half + spacing.quarter)) { ButtonLabel("Share", Icons.Outlined.Share) }
             }
