@@ -2206,6 +2206,18 @@ static void test_live_claim(void) {
   OK(mpx_plex_ws_poll_sync(&c, &sync, 2400, &event));
   assert(event.command_id == sync.command_id + 1 &&
          strstr(live.sent, "\"server\":8"));
+  /* Our own change comes back under the name Plex gives a device. */
+  event = (MpxSyncEvent){.kind = MPX_SYNC_EVT_LOCAL_SEEK, .position_ms = 40000};
+  assert(mpx_sync_apply(&sync, &event).accepted && sync.command_id == 4);
+  live.frame =
+      "{\"State\":{\"playstate\":{\"paused\":false,\"position\":40,"
+      "\"setBy\":\"{\\\"userID\\\":\\\"7\\\",\\\"deviceIdentifier\\\":"
+      "\\\"local\\\",\\\"deviceName\\\":\\\"Multiplex\\\"}\"},"
+      "\"ignoringOnTheFly\":{\"client\":4,\"server\":9}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 2500, &event));
+  assert(event.command_id == 4 && !strcmp(event.from_device_id, "local") &&
+         strstr(live.sent, "\"server\":9"));
+  assert(mpx_sync_apply(&sync, &event).status == MPX_ERR_SELF_ECHO);
 }
 
 static void test_live_sync(void) {

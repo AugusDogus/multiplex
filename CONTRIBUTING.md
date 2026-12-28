@@ -39,7 +39,7 @@ CI runs these on every pull request. Run the ones for what you changed:
 
 Without Swift, its tests run in a container: `podman run --rm -v "$PWD":/w -w /w/apps/apple swift:6.2 swift test`.
 
-A rule for keeping a room in sync exists in five languages. If you change one, change all five and add a case to [`syncplay.vectors.json`](spec/conformance/README.md).
+A rule for keeping a room in sync exists in five languages. If you change one, change all five, and add the rule and a case that all five run, as [the shared cases](spec/conformance/README.md) explain.
 
 ## A good pull request here
 

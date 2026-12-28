@@ -18,7 +18,7 @@ typedef struct MpxPlexClient {
   uint32_t ws_handle;
   bool ws_connected, ws_clock_started;
   /* Network delay, measured from the pings both sides stamp. */
-  bool ws_measured, ws_stamp_pending, ws_has_local_position;
+  bool ws_stamp_pending, ws_has_local_position;
   double ws_average_ms;
   uint32_t ws_round_trip_ms, ws_forward_ms;
   uint64_t ws_local_position_ms;

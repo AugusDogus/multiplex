@@ -131,11 +131,13 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     };
     if (frame.commandId !== undefined)
       return { ...base, fromDeviceId: setBy, commandId: frame.commandId };
-    // Live counter-only frames: a server counter means another peer changed playback; a client
-    // counter acknowledges our own command; anything else is a heartbeat for the current state.
-    if ((ignoringOnTheFly?.server ?? 0) > 0)
-      return { ...base, fromDeviceId: setBy, commandId: current.commandId + 1 };
+    // Live counter-only frames: a client counter acknowledges our own command, also when the server
+    // sends that change to everybody with its own counter; any other server counter means a peer
+    // changed playback; anything else is a heartbeat for the current state.
     const clientAck = ignoringOnTheFly?.client ?? 0;
+    const ours = clientAck > 0 && setBy === options.username;
+    if ((ignoringOnTheFly?.server ?? 0) > 0 && !ours)
+      return { ...base, fromDeviceId: setBy, commandId: current.commandId + 1 };
     if (clientAck > 0)
       return clientAck === current.commandId
         ? { ...base, fromDeviceId: options.username, commandId: current.commandId }

@@ -257,6 +257,10 @@ static bool json_next_array_item(JsonCursor *arr, bool *first,
   return true;
 }
 
+/* Whether the last json_next_array_item stopped at the array's end, and not at
+ * something it could not read. */
+static bool json_array_done(const JsonCursor *arr) { return arr->p[-1] == ']'; }
+
 /* ============================================================================
  * Assertion Helper & Conformance Test Runners
  * ============================================================================ */
@@ -420,6 +424,10 @@ static void run_syncplay_vectors(JsonCursor root) {
       }
     } else if (strcmp(kind_str, "local_seek") == 0) {
       evt.kind = MPX_SYNC_EVT_LOCAL_SEEK;
+    } else if (strcmp(kind_str, "local_pause") == 0) {
+      evt.kind = MPX_SYNC_EVT_LOCAL_PAUSE;
+    } else if (strcmp(kind_str, "local_play") == 0) {
+      evt.kind = MPX_SYNC_EVT_LOCAL_PLAY;
     } else {
       EXPECT(false, "%s unknown event kind: %s", vec_id, kind_str);
     }
@@ -469,7 +477,7 @@ static void run_syncplay_vectors(JsonCursor root) {
              "local seek must mark authority claimed");
     }
   }
-  EXPECT(count == 11u, "expected all 11 v2.1.0 syncplay vectors, got %zu",
+  EXPECT(count > 0u && json_array_done(&arr), "syncplayVectors stopped at %zu",
          count);
 
   /* Local nudges do not change the shared room timeline. */
@@ -550,7 +558,8 @@ static void run_leader_vectors(JsonCursor root) {
     EXPECT(elected == exp_idx, "%s elected count mismatch: got %zu expected %zu",
            vec_id, elected, exp_idx);
   }
-  EXPECT(count > 0u, "expected at least one leader vector");
+  EXPECT(count > 0u && json_array_done(&arr), "leader vectors stopped at %zu",
+         count);
   EXPECT(mpx_leader_failover_delay_ms(0, 8000u) == 0u, "rank 0 delay");
   EXPECT(mpx_leader_failover_delay_ms(1, 8000u) == 8000u, "rank 1 delay");
   EXPECT(mpx_leader_failover_delay_ms(2, 8000u) == 16000u, "rank 2 delay");
@@ -1562,6 +1571,16 @@ static MpxStatus cap_ws_poll(void *ctx, uint32_t handle, uint8_t *buf,
   return MPX_OK;
 }
 
+static MpxStatus cap_ws_lost(void *ctx, uint32_t handle, uint8_t *buf,
+                             size_t cap_len, size_t *out_len) {
+  (void)ctx;
+  (void)handle;
+  (void)buf;
+  (void)cap_len;
+  (void)out_len;
+  return MPX_ERR_IO;
+}
+
 static MpxStatus cap_ws_close(void *ctx, uint32_t handle) {
   (void)ctx;
   (void)handle;
@@ -1582,6 +1601,183 @@ static MpxStatus cap_http_unused(void *ctx, const char *method, const char *url,
   (void)out_cap;
   (void)out_resp;
   return MPX_ERR_UNSUPPORTED;
+}
+
+static uint64_t room_u64(JsonCursor obj, const char *key, const char *id) {
+  JsonCursor val;
+  uint64_t out = 0u;
+  EXPECT(json_find_field(obj, key, &val) && json_parse_u64(&val, &out),
+         "%s: %s", id, key);
+  return out;
+}
+
+static bool room_bool(JsonCursor obj, const char *key, const char *id) {
+  JsonCursor val;
+  bool out = false;
+  EXPECT(json_find_field(obj, key, &val) && json_parse_bool(&val, &out),
+         "%s: %s", id, key);
+  return out;
+}
+
+/* Seconds on the wire, in milliseconds. */
+static double room_ms(JsonCursor obj, const char *key, const char *id) {
+  JsonCursor val;
+  double out = 0.0;
+  EXPECT(json_find_field(obj, key, &val) && json_parse_double(&val, &out),
+         "%s: %s", id, key);
+  return out * 1000.0;
+}
+
+/* What the client sent for a tick against the case's "answer". */
+static void check_room_answer(const char *sent, JsonCursor want,
+                              const char *id) {
+  JsonCursor root = {sent, sent + strlen(sent)}, state, play, counters, ping;
+  if (!json_find_field(root, "State", &state) ||
+      !json_find_field(state, "playstate", &play) ||
+      !json_find_field(state, "ignoringOnTheFly", &counters) ||
+      !json_find_field(state, "ping", &ping)) {
+    EXPECT(false, "%s: not an answer: %s", id, sent);
+    return;
+  }
+  double at = room_ms(play, "position", id);
+  double want_at = (double)room_u64(want, "positionMs", id);
+  EXPECT(fabs(at - want_at) <= 1.0, "%s: answered %.1f, expected %.1f", id, at,
+         want_at);
+  EXPECT(room_bool(play, "paused", id) == room_bool(want, "paused", id),
+         "%s: answered paused", id);
+  EXPECT(room_u64(counters, "server", id) == room_u64(want, "server", id),
+         "%s: answered server counter", id);
+  JsonCursor val;
+  bool trip = json_find_field(want, "clientRttMs", &val);
+  EXPECT(json_find_field(ping, "clientRtt", &val) == trip, "%s: clientRtt: %s",
+         id, sent);
+  if (trip) {
+    EXPECT(fabs(room_ms(ping, "clientRtt", id) -
+                (double)room_u64(want, "clientRttMs", id)) <= 1.0,
+           "%s: clientRtt: %s", id, sent);
+  }
+}
+
+/* Plays spec/conformance/room.vectors.json through the real session. */
+static void run_room_vectors(JsonCursor root) {
+  static MpxApp app;
+  JsonCursor arr, item, val;
+  EXPECT(json_find_field(root, "roomVectors", &arr), "missing roomVectors");
+  EXPECT(json_find_field(root, "silentLink", &val), "missing silentLink");
+  uint64_t probe_after = room_u64(val, "probeAfterMs", "silentLink");
+  bool first = true;
+  size_t count = 0u;
+  while (json_next_array_item(&arr, &first, &item)) {
+    count++;
+    char id[80] = {0};
+    EXPECT(json_find_field(item, "id", &val) &&
+               json_parse_string(&val, id, sizeof(id)),
+           "room vector id");
+    LiveWireCapture wire;
+    memset(&wire, 0, sizeof(wire));
+    uint8_t io_buf[1024];
+    MpxNetHal net = {.ctx = &wire,
+                     .http_request = cap_http_unused,
+                     .ws_connect = cap_ws_connect,
+                     .ws_send = cap_ws_send,
+                     .ws_poll = cap_ws_poll,
+                     .ws_close = cap_ws_close};
+    MpxPlexClient plex;
+    EXPECT(mpx_plex_init(&plex, net, (MpxStorageHal){0}, "https://plex.tv",
+                         "alice", io_buf, sizeof(io_buf)) == MPX_OK &&
+               mpx_plex_set_endpoints(&plex, "https://plex.tv",
+                                      "https://pms.plex.direct:32400",
+                                      "https://syncplay.plex.tv") == MPX_OK,
+           "%s: client", id);
+    snprintf(plex.token, sizeof(plex.token), "live-token");
+    EXPECT(mpx_plex_ws_connect(&plex, "room-1") == MPX_OK, "%s: connect", id);
+    EXPECT(plex.ws_idle_ping_ms == probe_after, "silent link probe");
+    EXPECT(mpx_app_init(&app, NULL, 0u) == MPX_OK &&
+               mpx_sync_init(&app.sync, "alice", 0u, true, 0u, 0u,
+                             mpx_drift_config_default()) == MPX_OK,
+           "%s: room", id);
+
+    JsonCursor steps, step;
+    EXPECT(json_find_field(item, "steps", &steps), "%s: steps", id);
+    bool first_step = true;
+    size_t at = 0u;
+    while (json_next_array_item(&steps, &first_step, &step)) {
+      at++;
+      char kind[32] = {0}, label[96], frame[512];
+      snprintf(label, sizeof(label), "%s step %zu", id, at);
+      EXPECT(json_find_field(step, "kind", &val) &&
+                 json_parse_string(&val, kind, sizeof(kind)),
+             "%s: kind", label);
+      MpxSyncEvent evt = {.now_ms = room_u64(step, "nowMs", label)};
+      wire.count = 0u;
+      if (strcmp(kind, "server_state") == 0) {
+        JsonCursor player;
+        uint64_t player_ms = 0u;
+        EXPECT(json_find_field(step, "playerMs", &player), "%s: playerMs",
+               label);
+        bool measured = *player.p != 'n';
+        EXPECT(!measured || json_parse_u64(&player, &player_ms), "%s: playerMs",
+               label);
+        EXPECT(json_find_field(step, "frame", &val) &&
+                   (size_t)(val.end - val.p) < sizeof(frame),
+               "%s: frame", label);
+        snprintf(frame, sizeof(frame), "%.*s", (int)(val.end - val.p), val.p);
+        wire.next_rx = frame;
+        mpx_plex_ws_set_local_position(&plex, measured, player_ms);
+        MpxStatus st = mpx_plex_ws_poll_room(&plex, &app, evt.now_ms, &evt);
+        EXPECT(st == MPX_OK || st == MPX_ERR_INCOMPLETE, "%s: poll %d", label,
+               (int)st);
+        if (st == MPX_OK) {
+          evt.has_local_position = measured;
+          evt.local_position_ms = player_ms;
+          (void)mpx_sync_apply(&app.sync, &evt);
+        }
+        EXPECT(json_find_field(step, "answer", &val) && wire.count == 1u,
+               "%s: %zu answers", label, wire.count);
+        if (wire.count == 1u) {
+          check_room_answer(wire.frames[0], val, label);
+        }
+      } else if (strcmp(kind, "local_seek") == 0) {
+        evt.kind = MPX_SYNC_EVT_LOCAL_SEEK;
+        evt.position_ms = room_u64(step, "positionMs", label);
+        MpxSyncOutcome out = mpx_sync_apply(&app.sync, &evt);
+        EXPECT(mpx_plex_ws_send_state_ex(&plex, out.command_id, out.position_ms,
+                                         out.paused, true,
+                                         evt.now_ms) == MPX_OK,
+               "%s: send", label);
+      } else if (strcmp(kind, "socket_lost") == 0) {
+        net.ws_poll = cap_ws_lost;
+        plex.net = net;
+        EXPECT(mpx_plex_ws_poll_room(&plex, &app, evt.now_ms, &evt) ==
+                       MPX_ERR_IO &&
+                   !plex.ws_connected,
+               "%s: lost", label);
+      } else {
+        EXPECT(false, "%s: unknown step %s", label, kind);
+      }
+
+      JsonCursor room;
+      char authority[16] = {0};
+      EXPECT(json_find_field(step, "room", &room) &&
+                 json_find_field(room, "authority", &val) &&
+                 json_parse_string(&val, authority, sizeof(authority)),
+             "%s: room", label);
+      EXPECT(app.sync.command_id == room_u64(room, "commandId", label),
+             "%s: commandId is %" PRIu64, label, app.sync.command_id);
+      EXPECT((app.sync.authority == MPX_AUTH_CLAIMED) ==
+                 (strcmp(authority, "claimed") == 0),
+             "%s: not %s", label, authority);
+      EXPECT(app.sync.paused == room_bool(room, "paused", label), "%s: paused",
+             label);
+      EXPECT(fabs((double)app.sync.position_ms -
+                  (double)room_u64(room, "positionMs", label)) <= 1.0,
+             "%s: positionMs is %" PRIu64, label, app.sync.position_ms);
+    }
+    EXPECT(at > 0u && json_array_done(&steps), "%s stopped at step %zu", id, at);
+  }
+  EXPECT(count > 0u && json_array_done(&arr), "roomVectors stopped at %zu",
+         count);
+  printf("  [PASS] roomVectors (%zu vectors)\n", count);
 }
 
 static void run_live_parity_tests(void) {
@@ -2945,11 +3141,15 @@ static void run_fb_render_tests(void) {
 int main(int argc, char **argv) {
   const char *vectors_path =
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
+  const char *room_path =
+      argc > 2 ? argv[2] : "spec/conformance/room.vectors.json";
 
-  char *raw = NULL;
-  size_t raw_len = 0;
-  if (!read_file_all(vectors_path, &raw, &raw_len)) {
-    fprintf(stderr, "FATAL: failed to read %s\n", vectors_path);
+  char *raw = NULL, *room_raw = NULL;
+  size_t raw_len = 0, room_len = 0;
+  if (!read_file_all(vectors_path, &raw, &raw_len) ||
+      !read_file_all(room_path, &room_raw, &room_len)) {
+    fprintf(stderr, "FATAL: failed to read %s or %s\n", vectors_path,
+            room_path);
     return 1;
   }
 
@@ -2958,6 +3158,7 @@ int main(int argc, char **argv) {
   JsonCursor root = {raw, raw + raw_len};
   run_syncplay_vectors(root);
   run_leader_vectors(root);
+  run_room_vectors((JsonCursor){room_raw, room_raw + room_len});
   run_drawlist_and_layout_tests();
   run_perf_json_test();
   run_http_and_extractors_tests();
@@ -2978,6 +3179,7 @@ int main(int argc, char **argv) {
   run_fb_render_tests();
 
   free(raw);
+  free(room_raw);
 
   size_t total_static_core = sizeof(MpxSyncState) +
                              sizeof(MpxDrawList) + sizeof(MpxPerfFrame) +

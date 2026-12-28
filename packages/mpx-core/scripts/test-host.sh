@@ -8,6 +8,7 @@ CONSOLES_DIR="$ROOT_DIR/apps/consoles"
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mpx-core-test.XXXXXX")
 trap 'rm -rf "$BUILD_DIR"' EXIT
 VECTORS="$ROOT_DIR/spec/conformance/syncplay.vectors.json"
+ROOM_VECTORS="$ROOT_DIR/spec/conformance/room.vectors.json"
 
 if command -v clang >/dev/null 2>&1; then
   CC=clang
@@ -73,7 +74,7 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
   $SRCS "$PKG_DIR/tests/test_mpx_core.c" -lm \
   -o "$BUILD_DIR/test_mpx_core"
 
-"$BUILD_DIR/test_mpx_core" "$VECTORS"
+"$BUILD_DIR/test_mpx_core" "$VECTORS" "$ROOM_VECTORS"
 
 echo "Building ASan+UBSan console interface test runner with $CC..."
 # shellcheck disable=SC2086

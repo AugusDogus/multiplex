@@ -1272,7 +1272,8 @@ MpxStatus mpx_plex_ws_connect_for_media(MpxPlexClient *c, const char *room,
   c->ws_last_command = 0;
   c->ws_clock_started = false;
   c->ws_last_rx_ms = c->ws_ping_sent_ms = 0;
-  c->ws_measured = c->ws_has_local_position = c->ws_stamp_pending = false;
+  c->ws_has_local_position = c->ws_stamp_pending = false;
+  c->ws_average_ms = 0.0;
   c->ws_round_trip_ms = c->ws_forward_ms = 0;
   mpx_copy_text(c->ws_room, sizeof(c->ws_room), room);
   mpx_copy_text(c->ws_source_uri, sizeof(c->ws_source_uri),
@@ -1598,15 +1599,17 @@ static void measure_latency(MpxPlexClient *c, MpxStrSlice state, uint64_t now) {
       mpx_json_find_value(ping, "clientLatencyCalculation", &value) != MPX_OK ||
       milliseconds(value, &sent) != MPX_OK || !sent ||
       mpx_json_find_value(ping, "serverRtt", &value) != MPX_OK ||
+      !value.len || value.ptr[0] == '-' || /* Its clock was set back. */
       milliseconds(value, &server) != MPX_OK || sent > now ||
       now - sent > MAX_ROUND_TRIP_MS)
     return;
   /* Each stamp measures one trip, however often a server repeats it. */
   c->ws_stamp_pending = false;
   double trip = (double)(now - sent);
-  c->ws_average_ms =
-      c->ws_measured ? c->ws_average_ms * 0.85 + trip * 0.15 : trip;
-  c->ws_measured = true;
+  /* As in SyncPlay, an average of 0 means nothing is measured yet. */
+  c->ws_average_ms = c->ws_average_ms > 0.0
+                         ? c->ws_average_ms * 0.85 + trip * 0.15
+                         : trip;
   c->ws_round_trip_ms = (uint32_t)(now - sent);
   double extra = trip - (double)server;
   c->ws_forward_ms =
@@ -1708,19 +1711,21 @@ static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
   if (explicit_id)
     return MPX_OK;
 
-  /* Live counters acknowledge changes, they are not command IDs. */
+  /* Live counters acknowledge changes, they are not command IDs. The server
+   * sends a change to everybody, also to whoever made it: a frame with our
+   * counter and our name is our own, any other server counter is a peer's. */
+  const char *self = sync && sync->local_device_id[0] ? sync->local_device_id
+                                                      : c->client_id;
+  bool ours = client && !strcmp(event->from_device_id, self);
   event->command_id = sync ? sync->command_id : c->ws_last_command;
-  if (server) {
+  if (server && !ours) {
     if (event->command_id == UINT64_MAX)
       return MPX_ERR_CAPACITY;
     event->command_id++;
   } else if (client) {
     if (client != event->command_id)
       return MPX_ERR_INCOMPLETE;
-    memcpy(event->from_device_id,
-           sync && sync->local_device_id[0] ? sync->local_device_id
-                                            : c->client_id,
-           sizeof(event->from_device_id));
+    memcpy(event->from_device_id, self, sizeof(event->from_device_id));
   } else if (sync && sync->authority == MPX_AUTH_CLAIMED)
     return MPX_ERR_INCOMPLETE;
   return MPX_OK;
@@ -1759,10 +1764,13 @@ static MpxStatus decode_frame(MpxPlexClient *c, const MpxSyncState *sync,
   MpxStrSlice author;
   if (mpx_json_find_value(playstate, "setBy", &author) == MPX_OK &&
       author.len && author.ptr[0] == '"') {
-    st = mpx_json_find_str(playstate, "setBy", event.from_device_id,
-                           sizeof(event.from_device_id));
+    char name[WS_NAME_MAX], device[MPX_DEVICE_ID_MAX];
+    uint64_t id;
+    st = mpx_json_find_str(playstate, "setBy", name, sizeof(name));
     if (st != MPX_OK)
       return st;
+    mpx_copy_text(event.from_device_id, sizeof(event.from_device_id),
+                  plex_name(name, &id, device, sizeof(device)) ? device : name);
   }
   st = map_command(c, sync, state, &event);
   if (st != MPX_OK)
