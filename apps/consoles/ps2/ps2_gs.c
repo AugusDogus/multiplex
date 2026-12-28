@@ -317,13 +317,17 @@ static uint64_t color_of(uint32_t argb, bool textured) {
 }
 
 /* A column in sixteenths of a pixel. A wide TV stretches the frame back to where
- * the quads are. */
+ * the quads are. The GS asks at the corner of a pixel whether it belongs to a
+ * quad. Half a pixel to the left, that is its middle, or the last one of a letter
+ * would lie past it, in the next letter on the sheet. */
 static int32_t column(const MpxPs2Gs *gs, int32_t x) {
   return gs->wide ? ((x + MPX_WIDE_PAD) * 16 * MPX_DC_FB_WIDTH + MPX_WIDE_W / 2) /
-                        MPX_WIDE_W
+                            MPX_WIDE_W -
+                        8
                   : x * 16;
 }
 
+/* From a column in sixteenths and a line. */
 static uint64_t corner(int32_t column, int32_t y) {
   return (uint64_t)(column + ORIGIN * 16) | (uint64_t)(y + ORIGIN) << 20;
 }
@@ -376,9 +380,11 @@ static void put_quad(List *l, const MpxDcQuad *d, Kind k, float w, float h) {
   const int32_t x[2] = {column(l->gs, d->x0), column(l->gs, d->x1)};
   uint64_t u[2] = {0u}, v[2] = {0u};
   if (k.textured) {
-    /* The GS asks at the corner of a pixel, but its middle is meant. */
+    /* The GS asks at the corner of a pixel, but its middle is meant. column()
+     * has seen to that across a wide TV. */
     const float u0 = d->u0 * w, u1 = d->u1 * w, v0 = d->v0 * h, v1 = d->v1 * h;
-    const float du = (u1 - u0) * 8.0f / (float)(x[1] - x[0]);
+    const float du =
+        l->gs->wide ? 0.0f : (u1 - u0) * 0.5f / (float)(d->x1 - d->x0);
     const float dv = (v1 - v0) * 0.5f / (float)(d->y1 - d->y0);
     u[0] = sixteenths(u0 + du);
     u[1] = sixteenths(u1 + du);
@@ -494,7 +500,7 @@ void mpx_ps2_gs_aim(MpxPs2Gs *gs, unsigned frame, const MpxPs2GsImage *film) {
       {GS_PRIM, PRIM_SPRITE},
       {GS_RGBAQ, color_of(UINT32_C(0xFF000000) | canvas >> 8, false)},
       {GS_XYZ2, corner(0, 0)},
-      {GS_XYZ2, corner(W, H)}};
+      {GS_XYZ2, corner(W * 16, H)}};
   _Static_assert(1u + sizeof(start) / sizeof(start[0]) + PICTURE_QWORDS <=
                      MPX_PS2_GS_HEAD,
                  "the head fits");

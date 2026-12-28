@@ -504,6 +504,94 @@ static uint32_t shown_at(int32_t x, int32_t y) {
   return peek(0u, 10u, 0u, (uint32_t)x, (uint32_t)y) & 0xFFFFFFu;
 }
 
+static void send_sheet(const uint8_t *of) {
+  mpx_ps2_gs_begin(&packets, words);
+  mpx_ps2_gs_send_sheet(&packets, of);
+  assert(mpx_ps2_gs_end(&packets) == MPX_OK);
+  feed(&packets);
+}
+
+/* What a page leaves open shows the canvas, not the frame before. */
+static void check_cleared(void) {
+  const MpxColor canvas = mpx_multiplex_palette().bg_canvas;
+  const uint32_t blank = (canvas >> 24 & 255u) | (canvas >> 8 & 0xFF00u) |
+                         (canvas << 8 & 0xFF0000u);
+  open_scene(0u);
+  draw(&list, 0u);
+  quads.quad_count = 0u;
+  mpx_ps2_gs_begin(&packets, words);
+  mpx_ps2_gs_draw(&packets, &quads, images);
+  assert(mpx_ps2_gs_end(&packets) == MPX_OK);
+  mpx_ps2_gs_aim(&packets, 0u, NULL);
+  feed(&packets);
+  for (int32_t p = 0; p < W * H; ++p)
+    assert(shown_at(p % W, p / W) == blank);
+}
+
+/* The letters in quads.quads, with this sheet. */
+static void draw_letters(const uint8_t *of, uint32_t out[W * H]) {
+  send_sheet(of);
+  mpx_ps2_gs_begin(&packets, words);
+  mpx_ps2_gs_draw(&packets, &quads, images);
+  assert(mpx_ps2_gs_end(&packets) == MPX_OK);
+  mpx_ps2_gs_aim(&packets, 0u, NULL);
+  feed(&packets);
+  for (int32_t p = 0; p < W * H; ++p)
+    out[p] = shown_at(p % W, p / W);
+}
+
+/* Drawn narrower, a letter still shows nothing of its neighbors on the sheet:
+ * every second one looks the same without the others. */
+static void check_letters_alone(void) {
+  static uint8_t half[sizeof(sheet)] __attribute__((aligned(16)));
+  static uint32_t alone[W * H], among[W * H];
+  enum { CELL = 41, ROW = 40 };
+  for (size_t f = 0u; f < MPX_DC_SHEET_FACES && quads.faces[f] != NULL; ++f) {
+    for (size_t turn = 0u; turn < 2u; ++turn) {
+      memcpy(half, sheet, sizeof(half));
+      for (size_t slot = 0u, n = 0u; slot < MPX_FONT_GLYPH_COUNT; ++slot) {
+        const MpxFontGlyph *g = &quads.faces[f]->glyphs[slot];
+        const MpxDcGlyphPos at = quads.glyphs[f][slot];
+        if (g->width == 0u || n++ % 2u == turn)
+          continue;
+        for (uint32_t y = 0u; y < g->height; ++y)
+          memset(&half[(at.y + y) * (size_t)MPX_DC_SHEET_W + at.x], 0, g->width);
+      }
+      quads.quad_count = 0u;
+      for (size_t slot = 0u, n = 0u; slot < MPX_FONT_GLYPH_COUNT; ++slot) {
+        const MpxFontGlyph *g = &quads.faces[f]->glyphs[slot];
+        const MpxDcGlyphPos at = quads.glyphs[f][slot];
+        if (g->width == 0u || g->height == 0u || n++ % 2u != turn)
+          continue;
+        assert(g->width <= CELL && g->height <= ROW);
+        /* An odd step, so that letters fall on the pixels in every way. */
+        const size_t cell = quads.quad_count;
+        const int16_t x = (int16_t)(cell % (W / CELL) * CELL);
+        const int16_t y = (int16_t)(cell / (W / CELL) % (H / ROW) * ROW);
+        MpxDcQuad *d = &quads.quads[quads.quad_count++];
+        *d = (MpxDcQuad){.x0 = x,
+                         .y0 = y,
+                         .x1 = (int16_t)(x + g->width),
+                         .y1 = (int16_t)(y + g->height),
+                         .u0 = (float)at.x / MPX_DC_SHEET_W,
+                         .v0 = (float)at.y / MPX_DC_SHEET_H,
+                         .u1 = (float)(at.x + g->width) / MPX_DC_SHEET_W,
+                         .v1 = (float)(at.y + g->height) / MPX_DC_SHEET_H,
+                         .argb = {~0u, ~0u, ~0u, ~0u},
+                         .texture = MPX_DC_TEX_SHEET};
+        if (quads.quad_count == (size_t)(W / CELL) * (H / ROW) ||
+            slot + 2u >= MPX_FONT_GLYPH_COUNT) {
+          draw_letters(half, alone);
+          draw_letters(sheet, among);
+          assert(memcmp(alone, among, sizeof(alone)) == 0);
+          quads.quad_count = 0u;
+        }
+      }
+      assert(quads.quad_count == 0u);
+    }
+  }
+}
+
 /* For a 16:9 TV the page is drawn narrower, with room beside it. */
 static void check_wide(void) {
   const MpxColor back = 0x102030FFu, box = 0xC08040FFu;
@@ -539,6 +627,7 @@ static void check_wide(void) {
     }
     fclose(f);
   }
+  check_letters_alone();
   quads.wide = false;
 }
 
@@ -624,6 +713,7 @@ int main(void) {
   check_pages();
   check_artwork();
   check_film();
+  check_cleared();
   check_wide();
   check_overfull();
   printf("ps2 gs: PASS (%zu words and %u pixels in the busiest frame)\n",
