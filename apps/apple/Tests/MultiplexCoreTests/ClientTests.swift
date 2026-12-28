@@ -1176,6 +1176,32 @@ struct AccountAndDeepLinkTests {
         #expect(MultiplexDeepLink(url: try #require(URL(string: "multiplex://unknown/foo"))) == nil)
     }
 
+    /// The same addresses as Android's `TitleLinkTest.kt`.
+    @Test func titleLinksNameTheirServerAndReadBack() throws {
+        for link in [
+            MultiplexDeepLink.item(ratingKey: "42", server: "den-1"),
+            .watch(ratingKey: "42", server: "den-1"),
+            .collection(ratingKey: "901", title: "Cats & Dogs: 50% more", server: "den-1"),
+            .room(id: "abc-123"),
+        ] {
+            #expect(MultiplexDeepLink(url: try #require(link.webURL)) == link)
+        }
+        let collection = MultiplexDeepLink.collection(ratingKey: "901", title: "Cats & Dogs: 50% more", server: "den-1")
+        #expect(collection.webURL?.absoluteString == "https://multiplex.gg/collection/901?title=Cats%20%26%20Dogs%3A%2050%25%20more&server=den-1")
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/item/42"))) == .item(ratingKey: "42", server: nil))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/collection/901"))) == .collection(ratingKey: "901", title: "Collection", server: nil))
+    }
+
+    @Test func aDamagedTitleLinkOpensNothing() throws {
+        for address in [
+            "https://multiplex.gg/item/", "https://multiplex.gg/item/42/extra", "https://multiplex.gg/item/4%2F2",
+            "https://multiplex.gg/item/42?server=", "https://multiplex.gg/item/42?server=a/b", "https://multiplex.gg/watch/42?server=",
+            "http://multiplex.gg/item/42", "https://multiplex.gg.evil.example/item/42", "https://evil.example/item/42?server=den-1",
+        ] {
+            #expect(MultiplexDeepLink(url: try #require(URL(string: address))) == nil, "\(address)")
+        }
+    }
+
     @Test func downloadKeysScopeStrictlyByProfileServerAndRatingKey() throws {
         let adminServerA = DownloadKey(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-a", ratingKey: "101")
         let kidsServerA = DownloadKey(profileUUID: "uuid-kids", serverMachineIdentifier: "srv-a", ratingKey: "101")

@@ -331,9 +331,9 @@ struct LibraryBrowseTests {
         #expect(open(.loaded(sections: [], hasLiveTV: false), isInUse: true) == nil)
     }
 
-    @Test func shareLinksPointAtTheItemInPlex() throws {
-        let link = try #require(LibraryClient.shareURL(Fixtures.server, item: try episode("203")))
-        #expect(link.absoluteString == "https://app.plex.tv/desktop/#!/server/machine-1/details?key=%2Flibrary%2Fmetadata%2F203")
+    @Test func shareLinksNameTheServer() throws {
+        let link = try #require(MultiplexDeepLink.to(try episode("203"), on: Fixtures.server).webURL)
+        #expect(link.absoluteString == "https://multiplex.gg/item/203?server=machine-1")
     }
 }
 

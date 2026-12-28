@@ -234,7 +234,7 @@ struct DetailView: View {
             .multiplexButton(shape: .circle)
             .disabled(isSavingWatched)
             .accessibilityLabel(shown.isWatched ? "Mark Unwatched" : "Mark Watched")
-            if let server = app.server, let link = LibraryClient.shareURL(server, item: shown) {
+            if let server = app.server, let link = MultiplexDeepLink.to(shown, on: server).webURL {
                 ShareLink(item: link, subject: Text(shown.detailTitle)) {
                     ActionLabel("Share", "square.and.arrow.up")
                 }

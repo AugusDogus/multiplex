@@ -30,6 +30,9 @@ struct CuratedListView: View {
         .navigationTitle(list.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if case let .collection(collection) = list, let link = link(to: collection) {
+                ToolbarItem(placement: .topBarTrailing) { ShareLink(item: link, subject: Text(collection.title)) }
+            }
             if case .playlist = list {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirmingDelete = true }
@@ -49,6 +52,10 @@ struct CuratedListView: View {
         } message: {
             Text("The playlist is removed from Plex. The items in it stay in your libraries.")
         }
+    }
+
+    private func link(to collection: PlexCollection) -> URL? {
+        MultiplexDeepLink.collection(ratingKey: collection.ratingKey, title: collection.title, server: app.server?.machineIdentifier).webURL
     }
 
     @ViewBuilder private func content(_ items: [MediaItem]) -> some View {

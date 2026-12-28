@@ -489,10 +489,4 @@ extension LibraryClient {
         }
         return (presented, hasLiveTV)
     }
-
-    /// A link to the item in Plex, which anyone with access to the server can open.
-    public static func shareURL(_ server: VerifiedServer, item: MediaItem) -> URL? {
-        let key = PlexURL.encode("/library/metadata/\(item.ratingKey)")
-        return URL(string: "https://app.plex.tv/desktop/#!/server/\(PlexURL.encodePathSegment(server.machineIdentifier))/details?key=\(key)")
-    }
 }
