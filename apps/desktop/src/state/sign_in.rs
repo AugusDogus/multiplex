@@ -1,0 +1,195 @@
+//! Signing in through the browser, waiting for the server, and Plex Home profiles.
+use super::{DesktopState, Menu, Mode, Panel};
+use crate::{live::Command, net::Profile, reach::Reaching};
+use rune::{TextEdit, Tx};
+
+/// Rune's name for the window it opens first.
+const MAIN_WINDOW: &str = "main";
+
+/// What the sign-in screen shows while no library is installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    /// Signed in, with a saved login or an approved PIN, but the server has not answered yet.
+    Reaching(Box<Reaching>),
+    /// Signed out. The browser opens only from a press.
+    Welcome,
+    /// Pressed. The page at this address opens on the next frame, or once Plex has one.
+    Opening(Option<String>),
+    /// Waiting for someone to sign in on Plex's page.
+    InBrowser { address: String, browser: Browser },
+    /// The page that was open is no good any more.
+    Expired,
+}
+
+/// Whether the system took the address of Plex's sign-in page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Browser {
+    Opened,
+    Refused,
+}
+
+/// Digits in a Plex Home PIN.
+pub(crate) const PIN_LENGTH: usize = 4;
+
+impl DesktopState {
+    /// Switches Plex Home profile, asking for the PIN of a protected one first.
+    pub(crate) fn switch_profile(&mut self, profile: Profile) {
+        if profile.protected {
+            self.panel = Panel::ProfilePin {
+                profile,
+                pin: TextEdit::default(),
+            };
+        } else {
+            self.panel = Panel::Closed;
+            self.send(Command::Profile(profile.uuid, None));
+        }
+    }
+
+    pub(crate) fn submit_pin(&mut self) {
+        if let Panel::ProfilePin { profile, pin } = &self.panel
+            && pin.text.len() == PIN_LENGTH
+        {
+            let (uuid, pin) = (profile.uuid.clone(), pin.text.clone());
+            self.panel = Panel::Closed;
+            self.send(Command::Profile(uuid, Some(pin)));
+        }
+    }
+
+    /// Keeps a PIN field to four digits, whatever is typed or pasted. The last digit submits it.
+    pub(crate) fn pin_changed(&mut self) {
+        if let Panel::ProfilePin { pin, .. } = &mut self.panel {
+            let digits: String = pin.text.chars().filter(char::is_ascii_digit).collect();
+            if digits != pin.text || digits.len() > PIN_LENGTH {
+                *pin = TextEdit::new(digits.chars().take(PIN_LENGTH).collect::<String>());
+            }
+        }
+        self.submit_pin();
+    }
+
+    /// Asks for Plex's sign-in page, which opens as soon as it is there.
+    pub(crate) fn begin_sign_in(&mut self) {
+        self.status.clear();
+        self.restart_worker();
+        if matches!(self.mode, Mode::SignedOut(_)) {
+            return;
+        }
+        self.sign_in = Some(SignIn::Opening(None));
+        self.send_online(Command::SignIn);
+    }
+
+    /// Does what a sign-in asks of the window: opens Plex's page, and later comes back in front.
+    pub(crate) fn follow_sign_in(&mut self, tx: &mut Tx) -> bool {
+        if std::mem::take(&mut self.comes_back) {
+            // The system may refuse, and then only marks the window as wanting attention.
+            tx.focus_window(MAIN_WINDOW);
+        }
+        let Some(SignIn::Opening(Some(address))) = &self.sign_in else {
+            return false;
+        };
+        self.open_sign_in_page(address.clone(), tx);
+        true
+    }
+
+    /// Opens Plex's page in the browser. Its address lets someone sign this app in, so it is kept
+    /// out of the logs.
+    pub(crate) fn open_sign_in_page(&mut self, address: String, tx: &mut Tx) {
+        let asked = address.clone();
+        let taken = tx.open_url_redacted_then(&address, move |state: &mut Self, opened, _| {
+            state.browser_answered(&asked, opened.is_ok());
+        });
+        self.sign_in = Some(SignIn::InBrowser {
+            address,
+            browser: if taken.is_ok() {
+                Browser::Opened
+            } else {
+                Browser::Refused
+            },
+        });
+    }
+
+    fn browser_answered(&mut self, asked: &str, opened: bool) {
+        if let Some(SignIn::InBrowser { address, browser }) = &mut self.sign_in
+            && address == asked
+        {
+            *browser = if opened {
+                Browser::Opened
+            } else {
+                Browser::Refused
+            };
+        }
+    }
+
+    pub(super) fn is_in_browser(&self) -> bool {
+        matches!(self.sign_in, Some(SignIn::InBrowser { .. }))
+    }
+
+    /// The server that is waited for, on every start until it answers.
+    pub fn reaching(&self) -> Option<&Reaching> {
+        match &self.sign_in {
+            Some(SignIn::Reaching(reaching)) => Some(reaching),
+            _ => None,
+        }
+    }
+
+    /// Has the state looked at again after this frame.
+    pub(crate) fn wake_soon(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn try_again(&mut self) {
+        self.send_online(Command::TryAgain { restart: false });
+    }
+
+    pub(crate) fn choose_server(&mut self) {
+        self.panel = Panel::Servers;
+    }
+
+    pub(crate) fn open_other_server(&mut self, machine_id: String) {
+        self.choose_server();
+        self.send_online(Command::OpenServer(machine_id));
+    }
+
+    /// Holds the tries while the viewer chooses a server or uses a download, and hurries them for a
+    /// network that is back, or a viewer who is.
+    pub(super) fn follow_reaching(&mut self) {
+        let busy = self.reaching().is_some()
+            && (self.local.is_some() || matches!(self.panel, Panel::Servers | Panel::Downloads));
+        if std::mem::replace(&mut self.holds_reaching, busy) != busy {
+            self.send_online(Command::HoldReaching(busy));
+        }
+        let (down, focused) = (self.is_network_down(), self.window_focused.get());
+        let was = std::mem::replace(&mut self.seen_around, (down, focused));
+        if self.reaching().is_none() {
+            return;
+        }
+        if was.0 && !down {
+            self.send_online(Command::TryAgain { restart: true });
+        } else if !was.1 && focused {
+            self.try_again();
+        }
+    }
+
+    pub(crate) fn cancel_sign_in(&mut self) {
+        self.status.clear();
+        self.send_online(Command::CancelSignIn);
+        self.sign_in = Some(SignIn::Welcome);
+    }
+
+    /// Plex Home profiles this account can switch to.
+    pub fn profiles(&self) -> &[Profile] {
+        &self.profiles
+    }
+
+    pub fn show_profiles(&mut self, users: Vec<Profile>) {
+        self.profiles = users;
+    }
+
+    pub fn open_user_menu(&mut self) {
+        self.panel = Panel::Menu(Menu::User);
+    }
+}
+
+#[cfg(test)]
+mod tests;
