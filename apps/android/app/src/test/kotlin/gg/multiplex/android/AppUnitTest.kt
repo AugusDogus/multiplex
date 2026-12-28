@@ -102,14 +102,6 @@ class AppUnitTest {
         assertEquals("plexToken:emulator:http://10.0.2.2:32401", CredentialStore.tokenKey(Endpoints.Emulator("http://10.0.2.2:32401/")))
     }
 
-    @Test
-    fun `only a refused token asks for a new sign-in, so an outage at Plex still offers Retry and downloads`() {
-        fun http(status: Int) = PlexError.Http("Load Plex account", "https://plex.tv/api/v2/user", status, "HTTP $status")
-        assertEquals(Retry.SignIn, Retry.afterSignIn(http(401)))
-        listOf(429, 500, 503).forEach { assertEquals("HTTP $it", Retry.Connect, Retry.afterSignIn(http(it))) }
-        assertEquals(Retry.Connect, Retry.afterSignIn(PlexError.Network("Load Plex account", "https://plex.tv/api/v2/user", "unreachable")))
-    }
-
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `an answer for the last profile never lands in the next one, which loads its own`() = runTest {

@@ -1,5 +1,6 @@
 package gg.multiplex.android.ui.tv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,15 +25,22 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.em
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.Avatar
+import gg.multiplex.android.ui.screens.NO_SERVER_LIST
 import gg.multiplex.android.ui.screens.linkPrompt
 import gg.multiplex.android.ui.screens.profileLabel
+import gg.multiplex.android.ui.screens.rememberClock
+import gg.multiplex.android.ui.screens.serverLine
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.HomeUser
+import gg.multiplex.core.reach.NextTry
+import gg.multiplex.core.reach.Reaching
 
 @Composable
 private fun Centered(content: @Composable () -> Unit) {
@@ -79,7 +88,7 @@ internal fun TvSignIn(step: SignInStep, onStart: () -> Unit) {
 
 /** Connecting: the mark, a spinner and what is happening. */
 @Composable
-internal fun TvConnecting(message: String) {
+internal fun TvConnecting(message: String, detail: String? = null) {
     val focus = remember { TvFocus() }
     TvFocusScope(focus, listOf(FocusRow("wait", listOf("wait"))), active = true, Modifier.fillMaxSize()) {
         Centered {
@@ -90,23 +99,82 @@ internal fun TvConnecting(message: String) {
                     Text(message, style = MaterialTheme.typography.titleSmall)
                 }
             }
+            if (detail != null) Text(detail, style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary)
         }
     }
 }
 
-/** Something stopped the app from connecting, and every way on from there. */
+/** Signing in went wrong. */
 @Composable
-internal fun TvFailed(message: String, onRetry: () -> Unit, onSignOut: () -> Unit, onOffline: (() -> Unit)?) {
+internal fun TvFailed(message: String, onRetry: () -> Unit) {
     val focus = remember { TvFocus() }
-    val items = listOfNotNull("retry", "offline".takeIf { onOffline != null }, "sign-out")
-    TvFocusScope(focus, listOf(FocusRow("choices", items)), active = true, Modifier.fillMaxSize()) {
+    TvFocusScope(focus, listOf(FocusRow("choices", listOf("again"))), active = true, Modifier.fillMaxSize()) {
         Centered {
             Text(message, Modifier.widthIn(max = Tv.copyWidth), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
-            Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
-                TvButton(FocusSpot("choices", "retry"), "Retry", onRetry)
-                if (onOffline != null) TvButton(FocusSpot("choices", "offline"), "Open Offline Downloads", onOffline)
-                TvButton(FocusSpot("choices", "sign-out"), "Sign Out", onSignOut)
+            TvButton(FocusSpot("choices", "again"), "Try Again", onRetry)
+        }
+    }
+}
+
+/** What the buttons under a server that does not answer are, in order. */
+internal fun reachWays(state: Reaching, hasDownloads: Boolean): List<String> =
+    listOfNotNull("again", "other".takeIf { state.failure?.other != null }, "servers", "offline".takeIf { hasDownloads }, "sign-out")
+
+/** Signed in, but the server has not answered: what it waits for, then why and what can be done. */
+@Composable
+internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onOffline: (() -> Unit)?) {
+    if (!state.hasCard) return TvConnecting(state.connecting, state.signedIn)
+    if (choosing) return TvServerChoices(viewModel, state) { onChoosing(false) }
+    val focus = remember { TvFocus() }
+    val type = MaterialTheme.typography
+    val palette = Multiplex.palette
+    val now by rememberClock()
+    val other = state.failure?.other
+    TvFocusScope(focus, listOf(FocusRow("choices", reachWays(state, onOffline != null))), active = true, Modifier.fillMaxSize()) {
+        Centered {
+            Text(state.title, Modifier.semantics { heading() }, style = type.headlineMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
+            Text(
+                listOfNotNull(state.reason, other?.let { "${it.name} answers." }).joinToString(" "),
+                Modifier.widthIn(max = Tv.copyWidth),
+                style = type.bodyLarge,
+                color = palette.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Row(Modifier.height(Tv.gap), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
+                if (state.next is NextTry.Trying) BusySpinner(Modifier.size(Tv.gap))
+                Text(state.status(now), style = type.titleSmall, color = palette.textSecondary)
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
+                // It keeps its focus while a try is under way, and does nothing then.
+                TvButton(FocusSpot("choices", "again"), "Try Again", viewModel::tryAgain)
+                if (other != null) TvButton(FocusSpot("choices", "other"), "Open ${other.name}", { onChoosing(true); viewModel.pickServer(other) })
+                TvButton(FocusSpot("choices", "servers"), "Choose Server", { onChoosing(true) })
+                if (onOffline != null) TvButton(FocusSpot("choices", "offline"), "Open Offline Downloads", onOffline)
+                TvButton(FocusSpot("choices", "sign-out"), "Sign Out", viewModel::signOut)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
+    val focus = remember { TvFocus() }
+    val pick by viewModel.serverPick.collectAsStateWithLifecycle()
+    val servers = state.failure?.servers.orEmpty()
+    val type = MaterialTheme.typography
+    val palette = Multiplex.palette
+    BackHandler(onBack = onBack)
+    TvFocusScope(focus, servers.map { FocusRow(it.machineIdentifier, listOf("server")) } + FocusRow("back", listOf("back")), active = true, Modifier.fillMaxSize()) {
+        Centered {
+            Text("Choose Server", Modifier.semantics { heading() }, style = type.headlineMedium, color = palette.textPrimary)
+            if (servers.isEmpty()) Text(NO_SERVER_LIST, style = type.bodyLarge, color = palette.textSecondary)
+            servers.forEach { server ->
+                Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap), verticalAlignment = Alignment.CenterVertically) {
+                    TvButton(FocusSpot(server.machineIdentifier, "server"), server.name, { viewModel.pickServer(server) })
+                    Text(serverLine(server, pick), style = type.titleSmall, color = palette.textSecondary)
+                }
+            }
+            TvButton(FocusSpot("back", "back"), "Back", onBack)
         }
     }
 }

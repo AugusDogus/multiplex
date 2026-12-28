@@ -44,6 +44,7 @@ import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.EnterRoom
 import gg.multiplex.android.ui.FollowRoom
+import gg.multiplex.android.ui.HoldReaching
 import gg.multiplex.android.ui.OFFLINE
 import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.android.ui.primitives.NoticeTimeout
@@ -64,7 +65,6 @@ internal fun TvApp(viewModel: AppViewModel) {
         Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
             when (val p = phase) {
                 Phase.Starting -> TvConnecting("Starting Multiplex")
-                is Phase.Connecting -> TvConnecting(p.message)
                 is Phase.SignIn -> {
                     LaunchedEffect(Unit) {
                         askWho = true
@@ -72,7 +72,8 @@ internal fun TvApp(viewModel: AppViewModel) {
                     }
                     TvSignIn(p.step, viewModel::startLink)
                 }
-                is Phase.Failed -> TvFailure(viewModel, p)
+                is Phase.Failed -> TvFailed(p.error.message, onRetry = viewModel::signInAgain)
+                is Phase.Reaching -> TvReachServer(viewModel, p)
                 // Everything under the shell belongs to one profile and one selected server.
                 is Phase.Ready -> key(p.home.scope) {
                     val asking = asksWho(askWho, askedAs, p.home.session.user.uuid)
@@ -89,13 +90,16 @@ internal fun TvApp(viewModel: AppViewModel) {
 internal fun asksWho(signedIn: Boolean, askedAs: String?, current: String): Boolean = signedIn && (askedAs == null || askedAs == current)
 
 @Composable
-private fun TvFailure(viewModel: AppViewModel, failure: Phase.Failed) {
+private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
-    val copies = remember(states, failure) { failure.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
-    var browsing by rememberSaveable(failure.offlineProfile) { mutableStateOf(false) }
+    val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
+    var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    var choosing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    val offline = browsing && copies.isNotEmpty()
+    HoldReaching(viewModel, offline || choosing)
     val nav = remember { TvNavigator(viewModel) }
-    if (!browsing || copies.isEmpty()) {
-        TvFailed(failure.error.message, onRetry = { viewModel.retry(failure.retry) }, onSignOut = viewModel::signOut, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
+    if (!offline) {
+        TvReach(viewModel, reaching.state, choosing, { choosing = it }, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
         return
     }
     val playing = nav.playerOpen || nav.musicOpen

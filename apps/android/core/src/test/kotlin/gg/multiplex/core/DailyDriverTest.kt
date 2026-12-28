@@ -96,7 +96,7 @@ class DailyDriverTest {
             val error = (library.scrobble(server.verified(), "7") as PlexResult.Err).error
             assertTrue(error is PlexError.Http)
             assertEquals(401, (error as PlexError.Http).status)
-            assertTrue(error.message.contains("sign in again"))
+            assertTrue(error.message.contains("reopen Multiplex"))
             assertFalse(error.url.contains("secret"))
         }
     }

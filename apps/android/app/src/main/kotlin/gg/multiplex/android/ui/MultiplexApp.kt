@@ -29,6 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,11 +45,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.MainActivity
 import gg.multiplex.android.Phase
 import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.primitives.LocalNotice
 import gg.multiplex.android.ui.primitives.MultiplexNotice
 import gg.multiplex.android.ui.primitives.Notice
@@ -56,8 +61,8 @@ import gg.multiplex.android.ui.screens.ErrorScreen
 import gg.multiplex.android.ui.screens.LoadingScreen
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
 import gg.multiplex.android.ui.screens.OfflineLibrary
+import gg.multiplex.android.ui.screens.ReachScreen
 import gg.multiplex.android.ui.screens.SignInScreen
-import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.theme.Multiplex
 
 /** What the bottom chrome on screen covers, in px and with system insets, so a notice floats right above it. */
@@ -67,6 +72,9 @@ internal class BottomChrome {
 
     /** The player's controls; null while no video is on screen. */
     var playerPx by mutableStateOf<Int?>(null)
+
+    /** Whether the screen itself says that the server cannot be reached, and why. */
+    var saysUnreachable by mutableStateOf(false)
 }
 
 internal val LocalBottomChrome = staticCompositionLocalOf { BottomChrome() }
@@ -94,7 +102,7 @@ fun MultiplexApp(viewModel: AppViewModel) {
                 ) {
                     // A downloaded video on screen needs no network, so there is nothing to wait for.
                     val watchingDownload = chrome.playerPx != null && (playback as? PlaybackStatus.Active)?.nowPlaying?.local == true
-                    OfflineBanner(visible = !online && !watchingDownload)
+                    OfflineBanner(visible = !online && !watchingDownload && !chrome.saysUnreachable)
                     if (notice != null) {
                         NoticeTimeout(notice)
                         MultiplexNotice(notice)
@@ -135,26 +143,36 @@ private fun Screens(viewModel: AppViewModel) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     when (val p = phase) {
         Phase.Starting -> LoadingScreen("Starting Multiplex")
-        is Phase.Connecting -> LoadingScreen(p.message)
         is Phase.SignIn -> SignInScreen(p.step, onStart = viewModel::startLink, onCancel = viewModel::cancelLink)
-        is Phase.Failed -> FailedConnection(viewModel, p)
+        is Phase.Failed -> ErrorScreen(p.error.message, onRetry = viewModel::signInAgain)
+        is Phase.Reaching -> ReachServer(viewModel, p)
         // Everything under the shell belongs to one profile and one selected server.
         is Phase.Ready -> key(p.home.scope) { ServerScope(viewModel, p.home.server) { Shell(viewModel, p.home) } }
     }
 }
 
+/** Nothing moves away under a viewer who is [busy] with a list of servers or with a download. */
 @Composable
-private fun FailedConnection(viewModel: AppViewModel, failure: Phase.Failed) {
+internal fun HoldReaching(viewModel: AppViewModel, busy: Boolean) {
+    LaunchedEffect(busy) { viewModel.holdReaching(busy) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.cameToFront() }
+}
+
+@Composable
+private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
-    val copies = remember(states, failure) { failure.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
-    var browsing by rememberSaveable(failure.offlineProfile) { mutableStateOf(false) }
-    if (!browsing || copies.isEmpty()) {
-        ErrorScreen(
-            failure.error.message,
-            onRetry = { viewModel.retry(failure.retry) },
-            onSignOut = viewModel::signOut,
-            onOffline = if (copies.isEmpty()) null else ({ browsing = true }),
-        )
+    val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
+    var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    var choosing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    val offline = browsing && copies.isNotEmpty()
+    HoldReaching(viewModel, offline || choosing)
+    val chrome = LocalBottomChrome.current
+    DisposableEffect(offline) {
+        chrome.saysUnreachable = !offline
+        onDispose { chrome.saysUnreachable = false }
+    }
+    if (!offline) {
+        ReachScreen(viewModel, reaching.state, choosing, { choosing = it }, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
         return
     }
     val back = { viewModel.stopPlayback(); browsing = false }
