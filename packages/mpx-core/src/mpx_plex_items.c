@@ -63,6 +63,8 @@ static MpxItemType type_of(const char *name) {
                {"track", MPX_ITEM_TRACK},
                {"collection", MPX_ITEM_COLLECTION},
                {"playlist", MPX_ITEM_PLAYLIST},
+               {"photo", MPX_ITEM_PHOTO},
+               {"photoalbum", MPX_ITEM_PHOTO_ALBUM},
                {"genre", MPX_ITEM_CATEGORY}};
   for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
     if (!strcmp(name, types[i].name))
@@ -73,6 +75,21 @@ static MpxItemType type_of(const char *name) {
 static bool is_music(MpxItemType type) {
   return type == MPX_ITEM_ARTIST || type == MPX_ITEM_ALBUM ||
          type == MPX_ITEM_TRACK;
+}
+
+static bool is_photo(MpxItemType type) {
+  return type == MPX_ITEM_PHOTO || type == MPX_ITEM_PHOTO_ALBUM;
+}
+
+/* The picture itself. Its thumbnail may be a small copy. */
+static void photo_file(MpxStrSlice obj, char out[MPX_APP_PATH_MAX]) {
+  MpxStrSlice medias, media, parts, part;
+  bool first = true, first_part = true;
+  if (mpx_json_find_value(obj, "Media", &medias) == MPX_OK &&
+      mpx_json_array_next(&medias, &first, &media) == MPX_OK &&
+      mpx_json_find_value(media, "Part", &parts) == MPX_OK &&
+      mpx_json_array_next(&parts, &first_part, &part) == MPX_OK)
+    (void)path_text(false, part, "key", out);
 }
 
 /* Who it is by, what it is on and how much there is of it. */
@@ -113,6 +130,16 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   char type[16];
   read_text(xml, obj, "type", type, sizeof(type));
   MpxCatalogItem item = {.type = type[0] ? type_of(type) : assume};
+  if (is_photo(item.type)) {
+    /* A server may call an album a photo too, but only an album has children.
+     * There is nowhere to show either among anything else. */
+    char key[64];
+    read_text(xml, obj, "key", key, sizeof(key));
+    const char *children = strstr(key, "/children");
+    item.type = assume != MPX_ITEM_PHOTO ? MPX_ITEM_UNKNOWN
+                : children != NULL       ? MPX_ITEM_PHOTO_ALBUM
+                                         : item.type;
+  }
   if (item.type == MPX_ITEM_UNKNOWN)
     return MPX_ERR_NOT_FOUND;
   MpxStatus st = mpx_px_catalog_id(xml, obj, "ratingKey", item.rating_key,
@@ -138,6 +165,7 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
                       episode
                   ? MPX_MEDIA_TV
               : is_music(item.type) ? MPX_MEDIA_MUSIC
+              : is_photo(item.type) ? MPX_MEDIA_PHOTO
                                     : MPX_MEDIA_MOVIE;
   char holds[16];
   read_text(xml, obj,
@@ -229,6 +257,11 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
     break;
   }
   case MPX_ITEM_CATEGORY:
+  case MPX_ITEM_PHOTO_ALBUM:
+    break;
+  case MPX_ITEM_PHOTO:
+    if (!xml)
+      photo_file(obj, item.poster);
     break;
   case MPX_ITEM_ARTIST:
   case MPX_ITEM_ALBUM:
@@ -435,12 +468,12 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     char type[16];
     read_text(arr.xml, obj, "type", type, sizeof(type));
     MpxLibrary lib = {.type = type_of(type)};
-    /* Photos have no page here, so they are not offered. */
     if (lib.type != MPX_ITEM_MOVIE && lib.type != MPX_ITEM_SHOW &&
-        lib.type != MPX_ITEM_ARTIST)
+        lib.type != MPX_ITEM_ARTIST && lib.type != MPX_ITEM_PHOTO)
       continue;
     lib.kind = lib.type == MPX_ITEM_SHOW     ? MPX_MEDIA_TV
                : lib.type == MPX_ITEM_ARTIST ? MPX_MEDIA_MUSIC
+               : lib.type == MPX_ITEM_PHOTO  ? MPX_MEDIA_PHOTO
                                              : MPX_MEDIA_MOVIE;
     if (mpx_px_catalog_id(arr.xml, obj, "key", lib.key, sizeof(lib.key)) !=
         MPX_OK)
@@ -510,7 +543,8 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
     read_text(arr.xml, obj, "hubIdentifier", id, sizeof(id));
     /* "mixed" hubs hold movies and shows. Photo hubs do not. */
     if (!number(arr.xml, obj, "size") ||
-        (strcmp(type, "mixed") && type_of(type) == MPX_ITEM_UNKNOWN))
+        (strcmp(type, "mixed") && type_of(type) == MPX_ITEM_UNKNOWN) ||
+        is_photo(type_of(type)))
       continue;
     MpxPlexHub hub = {.resumes = strstr(id, "continue") != NULL ||
                                  strstr(id, "inprogress") != NULL ||

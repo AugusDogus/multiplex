@@ -28,6 +28,18 @@ MpxStatus mpx_jpeg_decode_rgba(MpxJpegWorkspace *ws, const uint8_t *jpg,
                                uint32_t out_w, uint32_t out_h,
                                uint32_t *actual_w, uint32_t *actual_h);
 
+/* The same for a picture too large to hold: at its own size, which must be
+ * within max_w x max_h, from the top down. `take` gets some rows of w x h at a
+ * time, always as many but for the last, and up to max_rows when that is not 0,
+ * a multiple of 16. */
+typedef MpxStatus (*MpxJpegStrip)(void *ctx, uint32_t w, uint32_t h, uint32_t y,
+                                  uint32_t rows, const uint8_t *rgba);
+MpxStatus mpx_jpeg_decode_strips(MpxJpegWorkspace *ws, const uint8_t *jpg,
+                                 size_t jpg_len, uint32_t max_w, uint32_t max_h,
+                                 uint8_t *strip, size_t strip_bytes,
+                                 uint32_t max_rows, MpxJpegStrip take,
+                                 void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

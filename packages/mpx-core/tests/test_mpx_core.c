@@ -1955,6 +1955,21 @@ static bool jpeg_pixel(const uint8_t *p, int r, int g, int b) {
          p[3] == 255;
 }
 
+typedef struct Rows {
+  uint8_t pixels[33 * 17 * 4];
+  unsigned calls;
+} Rows;
+
+static MpxStatus take_rows(void *ctx, uint32_t w, uint32_t h, uint32_t y,
+                           uint32_t rows, const uint8_t *rgba) {
+  Rows *r = ctx;
+  if (w != 33 || h != 17 || y != r->calls * 16u || y + rows > h)
+    return MPX_ERR_PARSE;
+  memcpy(r->pixels + (size_t)y * w * 4u, rgba, (size_t)rows * w * 4u);
+  ++r->calls;
+  return MPX_OK;
+}
+
 static void run_jpeg_tests(void) {
   static MpxJpegWorkspace ws;
   uint8_t pixels[33 * 17 * 4];
@@ -1969,6 +1984,20 @@ static void run_jpeg_tests(void) {
              jpeg_pixel(pixels + 4 * 32, 40, 60, 211) &&
              jpeg_pixel(pixels + sizeof(pixels) - 4, 245, 231, 70),
          "4:2:0 RGB across restart boundaries and last pixel");
+  static Rows whole;
+  uint8_t strip[33 * 16 * 4];
+  EXPECT(mpx_jpeg_decode_strips(&ws, jpeg_420, sizeof(jpeg_420), 40, 20, strip,
+                                sizeof(strip), 0, take_rows, &whole) == MPX_OK &&
+             whole.calls == 2 && !memcmp(whole.pixels, pixels, sizeof(pixels)),
+         "in strips it is the same picture");
+  EXPECT(mpx_jpeg_decode_strips(&ws, jpeg_420, sizeof(jpeg_420), 32, 20, strip,
+                                sizeof(strip), 0, take_rows,
+                                &whole) == MPX_ERR_BUFFER_TOO_SMALL &&
+             mpx_jpeg_decode_strips(&ws, jpeg_420, sizeof(jpeg_420), 40, 20,
+                                    strip, sizeof(strip) - 1, 0, take_rows,
+                                    &whole) == MPX_ERR_BUFFER_TOO_SMALL &&
+             whole.calls == 2,
+         "one that is too large, or has no room for a row of blocks, is refused");
   memset(pixels, 0x5a, sizeof(pixels));
   EXPECT(mpx_jpeg_decode_rgba(&ws, jpeg_420, sizeof(jpeg_420), pixels, 16, 17,
                               &w, &h) == MPX_OK &&

@@ -9,6 +9,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int g_failures;
@@ -3698,6 +3699,103 @@ static void test_speeds(void) {
   }
 }
 
+/* Photos, with an album among them. */
+static void test_photos(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    app.libraries[0].type = MPX_ITEM_PHOTO;
+    mpx_nav_open_library(&app, 0u);
+    MpxList *grid = &app.grid.list;
+    EXPECT(app.screen == MPX_SCREEN_LIST && grid->shape == MPX_SHAPE_PHOTO,
+           "a photo library is a list");
+    MpxMenuRow rows[MPX_MENU_ROWS];
+    (void)mpx_nav_menu_rows(&app, rows);
+    EXPECT(rows[mpx_nav_menu_here(&app)].kind == MPX_MENU_LIBRARY &&
+               rows[mpx_nav_menu_here(&app)].library == 0u,
+           "which the menu marks");
+    grid->total = 5u;
+    grid->load = MPX_LOAD_READY;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+      char key[8], name[80];
+      snprintf(key, sizeof(key), "p%u", (unsigned)i);
+      snprintf(name, sizeof(name),
+               i == 1u ? "The last evening of the summer at the lake" : "Photo %u",
+               (unsigned)i);
+      MpxCatalogItem photo =
+          title(i == 2u ? MPX_ITEM_PHOTO_ALBUM : MPX_ITEM_PHOTO, key, name);
+      photo.kind = MPX_MEDIA_PHOTO;
+      snprintf(photo.thumb, sizeof(photo.thumb), "/thumb/%u", (unsigned)i);
+      snprintf(photo.poster, sizeof(photo.poster), "/library/parts/%u", (unsigned)i);
+      mpx_list_put(grid, app.grid.items, i, &photo);
+    }
+    render("photos");
+    press(MPX_BTN_MENU);
+    press(MPX_BTN_PLAY_PAUSE);
+    EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_LIST,
+           "one has no options and does not play");
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    render("a photo that loads");
+    EXPECT(app.screen == MPX_SCREEN_PHOTO && says("2 of 4") &&
+               !strcmp(app.photo.path, "/library/parts/1") &&
+               app.photo.load == MPX_LOAD_WANTED,
+           "the file is asked for, not its thumbnail, tier %u", (unsigned)tiers[t]);
+
+    /* Its pieces fill the screen without a gap, at its own shape. */
+    app.photo.load = MPX_LOAD_READY;
+    app.photo.w = tiers[t] == MPX_TIER_4 ? 504u : 1000u;
+    app.photo.h = tiers[t] == MPX_TIER_4 ? 336u : 700u;
+    app.photo.tile_w = tiers[t] == MPX_TIER_4 ? 252u : 1000u;
+    app.photo.tile_h = tiers[t] == MPX_TIER_4 ? 64u : 256u;
+    render("a photo");
+    int32_t area = 0, left = INT16_MAX, right = 0, top = INT16_MAX, low = 0;
+    for (size_t i = 0u; i < list.cmd_count; ++i) {
+      const MpxDrawCmd *cmd = &list.cmds[i];
+      if (cmd->type != MPX_DRAW_TEXTURE_QUAD)
+        continue;
+      const MpxRect r = cmd->rect;
+      area += r.w * r.h;
+      left = r.x < left ? r.x : left;
+      top = r.y < top ? r.y : top;
+      right = r.x + r.w > right ? r.x + r.w : right;
+      low = r.y + r.h > low ? r.y + r.h : low;
+    }
+    EXPECT(area == (right - left) * (low - top) && area > 0,
+           "%d pixels are drawn once each, of %d", (int)area,
+           (int)((right - left) * (low - top)));
+    EXPECT(abs((right - left) * app.photo.h - (low - top) * app.photo.w) <
+                   4 * app.photo.w &&
+               (right - left >= list.layout.viewport.w - 2 ||
+                low - top >= list.layout.viewport.h - 2),
+           "as large as it goes: %dx%d", (int)(right - left), (int)(low - top));
+
+    wait_ms(3100u);
+    render("without its name");
+    EXPECT(!says("2 of 4"), "the name goes after a while");
+    press(MPX_BTN_ACCEPT);
+    render("asked for");
+    EXPECT(says("2 of 4"), "and comes back");
+    press(MPX_BTN_RIGHT);
+    render("past an album");
+    EXPECT(grid->focus == 3u && says("3 of 4"), "Right passes the album");
+    app.photo.load = MPX_LOAD_FAILED;
+    render("one that failed");
+    EXPECT(says("This photo could not be shown"), "a failure says so");
+    press(MPX_BTN_R1);
+    press(MPX_BTN_RIGHT);
+    EXPECT(grid->focus == 4u, "the last one stays");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_LIST && grid->focus == 4u &&
+               grid->load == MPX_LOAD_READY,
+           "Back leads to the one last seen, without loading again");
+    grid->focus = 2u;
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_LIST && app.stack_depth == 1u &&
+               strstr(app.grid.list.path, "/library/metadata/p2/children"),
+           "an album opens as a list");
+  }
+}
+
 /* A row of a search holds artists and albums as well. */
 static void test_songs_in_a_mix(void) {
   start_live(MPX_TIER_2);
@@ -4519,6 +4617,7 @@ int main(void) {
   test_speeds();
   test_left_alone();
   test_music_left_alone();
+  test_photos();
   test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();

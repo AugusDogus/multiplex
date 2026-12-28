@@ -112,6 +112,10 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
   return ui;
 }
 
+int16_t mpx_ui_frame(const MpxUi *ui) {
+  return ui->sd ? (int16_t)(ui->rim + ui->lift) : 0;
+}
+
 MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape) {
   const MpxLayoutMetrics *m = &ui->list->layout;
   int16_t w;
@@ -129,6 +133,14 @@ MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape) {
     return (MpxRect){0, 0, w, even(w * 3 / 10)};
   case MPX_SHAPE_ALBUM:
     return (MpxRect){0, 0, m->poster_w, even(m->poster_w)};
+  case MPX_SHAPE_PHOTO: {
+    const int16_t columns = (int16_t)mpx_nav_grid_columns(ui->app);
+    w = (int16_t)((ui->w - mpx_ui_frame(ui) - (columns - 1) * m->poster_gap) /
+                  columns);
+    return (MpxRect){0, 0, w,
+                     even(w * (int32_t)MPX_TILE_PHOTO_ASPECT_H /
+                          (int32_t)MPX_TILE_PHOTO_ASPECT_W)};
+  }
   case MPX_SHAPE_POSTER:
   default:
     return (MpxRect){0, 0, m->poster_w, m->poster_h};

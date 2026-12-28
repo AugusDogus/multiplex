@@ -61,7 +61,9 @@ enum {
   MPX_APP_PANEL_DEPTH = 4,
   MPX_APP_ART_SLOTS = 40,
   MPX_APP_ART_WANTS = 32,
-  MPX_APP_ART_FIRST_ID = 2000 /* Lower IDs belong to the offline catalog. */
+  MPX_APP_ART_FIRST_ID = 2000, /* Lower IDs belong to the offline catalog. */
+  MPX_APP_PHOTO_FIRST_ID = MPX_APP_ART_FIRST_ID + MPX_APP_ART_SLOTS,
+  MPX_APP_PHOTO_TILES = 12
 };
 
 typedef enum MpxScreen {
@@ -78,7 +80,8 @@ typedef enum MpxScreen {
   MPX_SCREEN_LIBRARIES = 10,
   MPX_SCREEN_ALBUM = 11, /* An album or a playlist of songs. */
   MPX_SCREEN_MUSIC = 12, /* The song that plays, large. */
-  MPX_SCREEN_REACH = 13  /* Signed in, and the server has not answered yet. */
+  MPX_SCREEN_REACH = 13, /* Signed in, and the server has not answered yet. */
+  MPX_SCREEN_PHOTO = 14  /* A photo of the grid under it, as large as it goes. */
 } MpxScreen;
 
 /* Why Home is not there yet. The sign-in is kept through all of them. */
@@ -125,7 +128,9 @@ typedef enum MpxItemType {
   MPX_ITEM_PLAYLIST,
   MPX_ITEM_CATEGORY,
   MPX_ITEM_PERSON,
-  MPX_ITEM_ROOM
+  MPX_ITEM_ROOM,
+  MPX_ITEM_PHOTO,
+  MPX_ITEM_PHOTO_ALBUM
 } MpxItemType;
 
 typedef enum MpxTileShape {
@@ -133,6 +138,7 @@ typedef enum MpxTileShape {
   MPX_SHAPE_STILL,
   MPX_SHAPE_AVATAR,
   MPX_SHAPE_ALBUM, /* A square cover. */
+  MPX_SHAPE_PHOTO,
   MPX_SHAPE_ROW,   /* A line of a list, for songs. */
   MPX_SHAPE_CARD /* A name on a surface, for categories and libraries. */
 } MpxTileShape;
@@ -476,6 +482,19 @@ typedef struct MpxArtWant {
   char path[MPX_APP_PATH_MAX];
 } MpxArtWant;
 
+/* The photo on screen. No SD console holds one as a single texture, and none has
+ * the memory to decode a large one at once, so it comes in rows of tiles, whose
+ * textures count up from MPX_APP_PHOTO_FIRST_ID. */
+typedef struct MpxPhoto {
+  char path[MPX_APP_PATH_MAX];
+  MpxLoad load;
+  uint16_t w, h, tile_w, tile_h;
+  uint8_t tiles;        /* Uploaded, whether or not it is still shown. */
+  uint64_t asked_frame; /* Since when no frame draws the one before. */
+  uint64_t caption_ms;  /* Until when its name shows. */
+  int8_t way;           /* Which way the last step went. */
+} MpxPhoto;
+
 /* What a finger can reach: recorded while drawing, topmost last. */
 typedef enum MpxTouchKind {
   MPX_TOUCH_PRESS,  /* Only presses. */
@@ -666,6 +685,7 @@ typedef struct MpxApp {
   MpxArtSlot art[MPX_APP_ART_SLOTS];
   MpxArtWant wants[MPX_APP_ART_WANTS];
   size_t want_count;
+  MpxPhoto photo;
   char ambient[MPX_APP_PATH_MAX], ambient_next[MPX_APP_PATH_MAX];
   char ambient_last[MPX_APP_PATH_MAX];
   uint64_t ambient_next_ms, ambient_ms;
