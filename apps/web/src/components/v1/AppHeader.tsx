@@ -131,25 +131,27 @@ export function AppHeader({
     <div className="flex shrink-0 items-center gap-2">
       {trailing}
       <div className="hidden md:block">
-        {centerLayout ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onSearch}
-            aria-label="Search or jump to"
-            aria-keyshortcuts="Meta+K Control+K /"
-            className="hidden h-8 w-8 p-0 md:inline-flex @5xl/appheader:hidden"
-          >
-            <Search className="size-4" />
-            <span className="sr-only">Search</span>
-          </Button>
-        ) : null}
+        {/* Only the icon where the field would take the title's room, as with enlarged text. */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onSearch}
+          aria-label="Search or jump to"
+          aria-keyshortcuts="Meta+K Control+K /"
+          className={cn(
+            "h-8 w-8 p-0",
+            centerLayout ? "@5xl/appheader:hidden" : "@md/appheader:hidden",
+          )}
+        >
+          <Search className="size-4" />
+          <span className="sr-only">Search</span>
+        </Button>
 
         <div
           className={cn(
-            "relative cursor-pointer",
-            centerLayout ? "hidden @5xl/appheader:block" : "block",
+            "relative hidden cursor-pointer",
+            centerLayout ? "@5xl/appheader:block" : "@md/appheader:block",
           )}
         >
           <button

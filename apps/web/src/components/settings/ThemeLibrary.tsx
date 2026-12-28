@@ -33,7 +33,11 @@ export function AppearanceModes(props: {
     return theme ? previewColors(theme.colors) : defaultPreviews[appearance];
   };
   return (
-    <div role="group" aria-label="Appearance mode" className="grid grid-cols-3 gap-2 sm:gap-3">
+    <div
+      role="group"
+      aria-label="Appearance mode"
+      className="grid grid-cols-[repeat(auto-fit,minmax(--spacing(18),1fr))] gap-2 sm:gap-3"
+    >
       {modes.map(({ id, name, label }) => {
         const selected = props.mode === id;
         return (
