@@ -214,6 +214,7 @@ typedef struct MpxConsoleAppState {
   bool has_utc_offset;
   MpxConsoleWait wait;
   bool wait_plays; /* The request is not the player's, so it may play on. */
+  bool wait_segment; /* It is for the next segment of what plays. */
   uint32_t wait_page;
   char wait_media[96];
   uint64_t wait_since_ms;
@@ -378,7 +379,7 @@ static inline bool mpx_console_shows_film(const MpxConsoleAppState *s) {
 
 static inline void mpx_console_wait(MpxConsoleAppState *s, MpxConsoleWait wait) {
   s->wait = wait;
-  s->wait_plays = false;
+  s->wait_plays = s->wait_segment = false;
   s->wait_page = mpx_app_page_key(&s->app);
   s->wait_since_ms = s->app.now_ms;
   const uint64_t rest_ms = mpx_console_shows_film(s)
@@ -858,6 +859,15 @@ static inline void mpx_console_end_picture(MpxConsoleAppState *s) {
   s->app.player_waiting = s->app.player_late = false;
 }
 
+/* The viewer wants something else of the film that plays: another quality, other
+ * subtitles or sound, or another place. Its next segment is no use then. */
+static inline bool mpx_console_wants_change(const MpxConsoleAppState *s) {
+  const MpxApp *app = &s->app;
+  return s->playing_key[0] != '\0' && mpx_app_playing(app) &&
+         (app->player_reopen || s->late_seek ||
+          app->request.kind == MPX_REQUEST_STREAM);
+}
+
 /* Plays on by step_ms. At the live edge there may be nothing new yet, and any
  * segment can be late: hold the position and ask again for a while. */
 static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
@@ -872,6 +882,7 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
   } else {
     mpx_console_wait_media(s, key);
   }
+  s->wait_segment = true;
   MpxStatus st = s->hooks.step_media != NULL
                      ? s->hooks.step_media(s->hooks.ctx, step_ms)
                      : mpx_player_step(s->player, step_ms);
@@ -894,10 +905,12 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
  * with when the segment is due. */
 static inline MpxStatus mpx_console_fetch_ahead(MpxConsoleAppState *s,
                                                 const char *key) {
-  if (s->stall_end_ms != 0u || s->now_ms < s->next_ahead_ms) {
+  if (s->stall_end_ms != 0u || s->now_ms < s->next_ahead_ms ||
+      mpx_console_wants_change(s)) {
     return MPX_OK;
   }
   mpx_console_wait_media(s, key);
+  s->wait_segment = true;
   s->wait_plays = true;
   mpx_console_timeout(s, MPX_CONSOLE_AHEAD_TIMEOUT_MS);
   mpx_sock_set_quiet(MPX_CONSOLE_QUIET_MS);
@@ -905,6 +918,9 @@ static inline MpxStatus mpx_console_fetch_ahead(MpxConsoleAppState *s,
   mpx_sock_set_quiet(0u);
   mpx_console_timeout(s, 0u);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+  if (st == MPX_ERR_CANCELLED) {
+    return MPX_OK; /* For another title, or something else of this one. */
+  }
   if (st == MPX_ERR_TIMEOUT) {
     printf("MPX_MEDIA gave_up=%d\n", (int)st); /* And asks again at once. */
   } else if (st != MPX_OK) {
@@ -1057,9 +1073,9 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
   } else {
     s->stall_end_ms = 0u;
   }
-  if (!mpx_console_still_wants(s, key) &&
+  if ((!mpx_console_still_wants(s, key) || mpx_console_wants_change(s)) &&
       (st == MPX_OK || st == MPX_ERR_CANCELLED)) {
-    return; /* Left while a segment was on its way. */
+    return; /* Left while a segment was on its way, or asked for another. */
   }
   if (st == MPX_OK) {
     st = mpx_console_decoder_status(s);
@@ -1431,6 +1447,11 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
       now_ms - s->wait_since_ms >= MPX_CONSOLE_LATE_MS) {
     s->app.player_late = true;
   }
+  /* What was just asked for waits for this request, or calls it off. */
+  const bool change = mpx_console_wants_change(s);
+  if (change) {
+    s->app.player_waiting = true;
+  }
   mpx_console_idle_play(s, now_us, now_ms);
   /* Some consoles draw with the CPU. The answer comes first there: unless a
    * button was pressed or a film plays on, drawing takes a third of the wait
@@ -1451,7 +1472,8 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
       (s->wait == MPX_CONSOLE_WAIT_PAGE &&
        mpx_app_page_key(&s->app) != s->wait_page) ||
       (s->wait == MPX_CONSOLE_WAIT_MEDIA &&
-       !mpx_console_still_wants(s, s->wait_media));
+       (!mpx_console_still_wants(s, s->wait_media) ||
+        (s->wait_segment && change)));
   return left ? MPX_ERR_CANCELLED : MPX_OK;
 }
 
