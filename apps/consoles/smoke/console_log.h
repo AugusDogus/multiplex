@@ -13,7 +13,8 @@
  * hardware took them, and gap_ms is the longest wait for a new frame of the
  * interface in that second. late_ms is how long after its time the last picture
  * came, and queued_ms how much sound still waits for the hardware. dry counts
- * how often that ran out, and overrun the ms of sound that found it full. tls
+ * how often that ran out, and overrun the ms of sound that found it full. cut
+ * is the ms of sound that was thrown away when a song or a film was closed. tls
  * counts connections to the server, and whole_tls those that could not pick up
  * an earlier session.
  */
@@ -94,7 +95,7 @@ static inline bool mpx_console_log(uint32_t heard) {
       atomic_load_explicit(&l->sound->read_pos, memory_order_relaxed);
   printf("MPX_PLAY pos=%lu decoded=%lu shown=%lu heard=%lu frames=%lu "
          "gap_ms=%lu video_ms=%lu errors=%lu dropped=%lu underruns=%lu "
-         "behind_ms=%lu late_ms=%ld queued_ms=%lu dry=%lu overrun=%lu "
+         "behind_ms=%lu late_ms=%ld queued_ms=%lu dry=%lu overrun=%lu cut=%lu "
          "tls=%lu whole_tls=%lu\n",
          (unsigned long)s->player->position_ms, (unsigned long)m->video_decoded,
          (unsigned long)m->video_shown, (unsigned long)heard,
@@ -107,6 +108,7 @@ static inline bool mpx_console_log(uint32_t heard) {
          (long)m->late_ms, (unsigned long)(queued / 48u),
          (unsigned long)l->sound->times_dry,
          (unsigned long)(l->sound->frames_dropped / 48u),
+         (unsigned long)(l->sound->frames_cut / 48u),
          (unsigned long)connections, (unsigned long)whole);
   l->frames = 0u;
   l->gap_us = 0u;

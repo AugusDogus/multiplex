@@ -606,6 +606,8 @@ static MpxStatus close_stream(MpxMediaPlayer *p, const char *next_source) {
   MpxStatus st = stop_transcode(p, next_source);
   p->stop_url[0] = 0;
   MpxStatus audio_st = MPX_OK;
+  if (p->state == MPX_PLAYER_ENDED && p->hear_out)
+    p->hear_out(p->hear_out_ctx);
   if (p->state != MPX_PLAYER_IDLE && p->audio.close)
     audio_st = p->audio.close(p->audio.ctx);
   p->state = MPX_PLAYER_IDLE;

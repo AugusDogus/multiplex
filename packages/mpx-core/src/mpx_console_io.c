@@ -3,6 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 
+static unsigned waiting(const MpxPcmRingAudio *r) {
+  return atomic_load_explicit(&r->write_pos, memory_order_acquire) -
+         atomic_load_explicit(&r->read_pos, memory_order_acquire);
+}
+
 static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
   MpxPcmRingAudio *r = ctx;
   if (!r || !rate || !channels || channels > 2)
@@ -13,6 +18,8 @@ static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
   r->phase_q16 = r->chunk = 0;
   r->dry_at_open = r->times_dry;
   r->flowing = false;
+  atomic_store_explicit(&r->ending, 0, memory_order_relaxed);
+  atomic_store_explicit(&r->silent_chunks, 0, memory_order_relaxed);
   atomic_store_explicit(&r->read_pos, 0, memory_order_relaxed);
   atomic_store_explicit(&r->write_pos, 0, memory_order_relaxed);
   r->open = true;
@@ -32,6 +39,8 @@ static MpxStatus pcm_submit(void *ctx, const int16_t *samples, size_t frames) {
     memcpy(r->samples + idx * r->channels, samples + i * r->channels,
            r->channels * sizeof(int16_t));
   }
+  if (take)
+    atomic_store_explicit(&r->ending, 0, memory_order_relaxed);
   r->frames_submitted += take;
   r->frames_dropped += frames - take;
   atomic_store_explicit(&r->write_pos, pos + (unsigned)take,
@@ -84,7 +93,10 @@ size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
     unsigned pos = atomic_load_explicit(&r->read_pos, memory_order_relaxed);
     unsigned avail =
         atomic_load_explicit(&r->write_pos, memory_order_acquire) - pos;
-    if (!r->flowing && avail >= RING_LEVEL) {
+    /* At the end nothing more gathers, and the queue may run low. */
+    const bool ending =
+        atomic_load_explicit(&r->ending, memory_order_relaxed) != 0u;
+    if (!r->flowing && (avail >= RING_LEVEL || (ending && avail > 1u))) {
       /* After a gap, what has gathered beyond that is late. A frame or two of
        * the interface more is only how sound comes in. */
       if (r->times_dry != r->dry_at_open && avail > RING_LEVEL + 2048u) {
@@ -104,7 +116,10 @@ size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
       r->fill_q4 += ((int32_t)avail * 16 - r->fill_q4) * weight / 16384;
       /* 3% takes it 983 frames off its level, a third of a second to settle. */
       int32_t bend = 2 * (r->fill_q4 / 16 - RING_LEVEL);
-      bend = bend > RING_BEND ? RING_BEND : bend < -RING_BEND ? -RING_BEND : bend;
+      bend = ending ? 0
+             : bend > RING_BEND  ? RING_BEND
+             : bend < -RING_BEND ? -RING_BEND
+                                 : bend;
       const uint32_t step = (uint32_t)(65536 + bend);
       unsigned at = 0;
       uint32_t phase = r->phase_q16;
@@ -123,7 +138,7 @@ size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
       }
       if (done < frames) {
         r->flowing = false;
-        r->times_dry++;
+        r->times_dry += !ending;
         at = avail;
       }
       r->phase_q16 = phase;
@@ -133,6 +148,10 @@ size_t mpx_pcm_ring_play(MpxPcmRingAudio *r, int16_t *samples, size_t frames) {
   }
   memset(samples + done * channels, 0,
          (frames - done) * channels * sizeof(*samples));
+  if (done)
+    atomic_store_explicit(&r->silent_chunks, 0, memory_order_relaxed);
+  else
+    atomic_fetch_add_explicit(&r->silent_chunks, 1, memory_order_relaxed);
   return done;
 }
 
@@ -148,8 +167,23 @@ static MpxStatus pcm_close(void *ctx) {
   MpxPcmRingAudio *r = ctx;
   if (!r)
     return MPX_ERR_INVALID_ARG;
+  if (r->open)
+    r->frames_cut += waiting(r);
   r->open = false;
   return MPX_OK;
+}
+
+static bool pcm_drain(void *ctx) {
+  MpxPcmRingAudio *r = ctx;
+  if (!r || !r->open)
+    return false;
+  if (!r->chunk) /* Taken by mpx_pcm_ring_pop. */
+    return waiting(r) > 0u;
+  atomic_store_explicit(&r->ending, 1, memory_order_relaxed);
+  /* One frame stays, for want of a next one to go towards. The hardware still
+   * plays a chunk when it asks for the one after. */
+  return waiting(r) > 1u ||
+         atomic_load_explicit(&r->silent_chunks, memory_order_relaxed) < 2u;
 }
 
 MpxStatus mpx_pcm_ring_init(MpxPcmRingAudio *r, MpxAudioHal *out) {
@@ -159,7 +193,8 @@ MpxStatus mpx_pcm_ring_init(MpxPcmRingAudio *r, MpxAudioHal *out) {
   atomic_init(&r->read_pos, 0);
   atomic_init(&r->write_pos, 0);
   atomic_init(&r->volume_milli, 1000);
-  *out = (MpxAudioHal){r, pcm_open, pcm_submit, pcm_volume, pcm_close};
+  *out = (MpxAudioHal){r, pcm_open, pcm_submit, pcm_volume, pcm_close,
+                       pcm_drain};
   return MPX_OK;
 }
 

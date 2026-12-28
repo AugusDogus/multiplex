@@ -205,7 +205,56 @@ static void play_long(unsigned hardware_hz, unsigned chunk, unsigned rate,
   assert(biggest_step == 0);
 }
 
+/* The last sound of a song comes out whole and at its own pitch, and drain says
+ * so once the hardware has played it: it holds one chunk while it asks for the
+ * next. */
+static void test_song_end(unsigned chunk) {
+  static MpxPcmRingAudio ring;
+  static int16_t in[960 * 2], out[2048 * 2];
+  MpxAudioHal hal;
+  OK(mpx_pcm_ring_init(&ring, &hal));
+  OK(hal.open_pcm(hal.ctx, 48000, 2));
+  for (size_t i = 0; i < 960 * 2; ++i)
+    in[i] = 1000;
+  uint64_t asked = 0;
+  for (unsigned ms = 0; ms < 3000; ms += 20) {
+    OK(hal.submit_pcm16(hal.ctx, in, 960));
+    for (; asked + chunk <= (uint64_t)ms * 48; asked += chunk)
+      (void)mpx_pcm_ring_play(&ring, out, chunk);
+  }
+  const unsigned left =
+      atomic_load(&ring.write_pos) - atomic_load(&ring.read_pos);
+  assert(left > 4000);
+  uint64_t tail = 0;
+  unsigned chunks = 0, after = 0;
+  while (hal.drain(hal.ctx)) {
+    const size_t n = mpx_pcm_ring_play(&ring, out, chunk);
+    tail += n;
+    chunks++;
+    after = n ? 0 : after + 1;
+    assert(chunks < 100);
+  }
+  printf("  a song's end in buffers of %u: %u frames left, %llu heard, then %u "
+         "silent buffers\n",
+         chunk, left, (unsigned long long)tail, after);
+  fflush(stdout);
+  assert(tail + 8 >= left && tail <= left + 8 && after == 2);
+  assert(chunks == (left + chunk - 1) / chunk + 2);
+  const uint32_t dry = ring.times_dry;
+  OK(hal.close(hal.ctx));
+  assert(ring.frames_cut <= 1 && dry == 0);
+  /* A skip by hand cuts, and says how much. */
+  OK(hal.open_pcm(hal.ctx, 48000, 2));
+  OK(hal.submit_pcm16(hal.ctx, in, 960));
+  const uint64_t cut = ring.frames_cut;
+  OK(hal.close(hal.ctx));
+  assert(ring.frames_cut == cut + 960);
+}
+
 static void test_pcm_play(void) {
+  test_song_end(1024);
+  test_song_end(2048);
+
   play_long(48043, 1024, 1000, 20); /* GameCube and Wii. */
   play_long(47950, 1024, 1000, 20);
   play_long(48000, 2048, 1000, 20); /* Dreamcast. */
