@@ -328,3 +328,47 @@ pub fn capture_player(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playback::PlaybackBackend;
+    use rune::native_surface::{ByteFrame, ColorInfo, Format};
+
+    /// A light gray film, in the 8 and 10 bits a color that players hand over.
+    #[test]
+    fn films_of_8_and_10_bits_show_a_picture() -> Result<(), Box<dyn std::error::Error>> {
+        const SIDE: u32 = 64;
+        let samples = (SIDE * SIDE) as usize;
+        for (format, light, neutral) in [
+            (Format::Nv12Video, vec![200], vec![128]),
+            (
+                Format::P010Video,
+                (800_u16 << 6).to_le_bytes().to_vec(),
+                (512_u16 << 6).to_le_bytes().to_vec(),
+            ),
+        ] {
+            let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.0);
+            rt.state.cinema.surface.push_bytes(
+                ByteFrame {
+                    width: SIDE,
+                    height: SIDE,
+                    format,
+                    color: ColorInfo::default(),
+                    planes: [light.repeat(samples), neutral.repeat(samples / 2)],
+                },
+                1,
+            )?;
+            rt.state.player = Some(("Film".into(), rt.state.video.telemetry()));
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("film.png");
+            render_headless_png(&mut rt, 1280, 720, &path)?;
+            let shown = image::open(&path)?.to_rgb8().get_pixel(640, 360).0;
+            assert!(
+                shown.iter().all(|c| *c > 150),
+                "{format:?} is drawn as {shown:?}"
+            );
+        }
+        Ok(())
+    }
+}
