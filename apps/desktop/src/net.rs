@@ -1,6 +1,10 @@
 //! Plex account, server discovery and Watch Together REST. Tokens stay scoped to
 //! either the account services or the identity-verified PMS.
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{Receiver, RecvTimeoutError, channel},
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mpx_core_rs::{rank_connections, verify_endpoint};
@@ -13,6 +17,8 @@ use thiserror::Error;
 use ureq::{Agent, RequestExt, http::Request};
 use url::Url;
 use uuid::Uuid;
+
+use crate::reach::{Choice, Unreached, Why};
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -34,6 +40,8 @@ pub enum Error {
     Invalid(String),
     #[error("No reachable PMS matched its advertised machine ID and connection policy")]
     Discovery,
+    #[error("Your Plex server cannot be reached from here. Check that it is on, then try again.")]
+    Unreached(Box<crate::reach::Unreached>),
     #[error("Use a room ID containing letters, digits, underscores or hyphens")]
     RoomId,
     #[error("This room's media isn't available on the verified server")]
@@ -497,6 +505,8 @@ pub struct Client {
     emulator: Option<String>,
     pub(crate) device: String,
     pub(crate) credentials: Option<crate::credentials::Store>,
+    /// How long a server may take to say who it is.
+    identity_limit: Duration,
 }
 
 #[derive(Clone)]
@@ -633,6 +643,7 @@ impl Client {
             emulator,
             credentials: None,
             device: Uuid::new_v4().to_string(),
+            identity_limit: crate::reach::identity_limit(0),
         })
     }
 
@@ -699,15 +710,17 @@ impl Client {
         // Probe ranked candidates quickly without shortening normal PMS requests. PMS answers a tune
         // once the tuner delivers, which can take well over ten seconds.
         let limit = match path {
-            "/identity" => Some(3),
-            _ if operation.starts_with("/livetv/dvrs/") && operation.ends_with("/tune") => Some(30),
+            "/identity" => Some(self.identity_limit),
+            _ if operation.starts_with("/livetv/dvrs/") && operation.ends_with("/tune") => {
+                Some(Duration::from_secs(30))
+            }
             _ => None,
         };
         let response = match limit {
-            Some(seconds) => request
+            Some(limit) => request
                 .with_agent(&self.agent)
                 .configure()
-                .timeout_global(Some(Duration::from_secs(seconds)))
+                .timeout_global(Some(limit))
                 .run(),
             None => self.agent.run(request),
         }
@@ -786,12 +799,19 @@ impl Client {
         Ok(session)
     }
 
-    /// Signs in as soon as the first server in the account's list that can be reached is known,
-    /// and `last_used` too when the account still lists it. The rest arrive as they are verified.
+    /// Gives each server longer to say who it is, for one that is only slow.
+    pub(crate) fn with_identity_limit(mut self, limit: Duration) -> Self {
+        self.identity_limit = limit;
+        self
+    }
+
+    /// Signs in on `wanted` when the account lists it, else on the first server in the account's
+    /// list that can be reached. The rest arrive as they are verified. If `wanted` cannot be reached
+    /// this fails, and says which others can: moving to one is the viewer's choice.
     pub(crate) fn connect(
         &self,
         token: &str,
-        last_used: Option<&str>,
+        wanted: Option<&str>,
     ) -> Result<(Session, LateServers)> {
         let user = self.get(
             self.base("https://clients.plex.tv"),
@@ -829,25 +849,69 @@ impl Client {
             });
         }
         // Probe every server at once, off this thread, so an unreachable one never stalls sign-in.
-        let last_used = unique_servers
+        let wanted = unique_servers
             .iter()
-            .position(|server| Some(server.machine_identifier.as_str()) == last_used);
+            .position(|server| Some(server.machine_identifier.as_str()) == wanted);
+        let mut choices: Vec<_> = unique_servers
+            .iter()
+            .map(|server| Choice {
+                machine_id: server.machine_identifier.clone(),
+                name: server.name.clone(),
+                reachable: false,
+            })
+            .collect();
         let count = unique_servers.len();
         let (found, late) = channel();
+        let mut answered = vec![];
         for (index, server) in unique_servers.into_iter().enumerate() {
             let (client, token, found) = (self.clone(), token.to_owned(), found.clone());
+            let answers = Arc::new(AtomicBool::new(false));
+            answered.push(answers.clone());
             std::thread::spawn(move || {
-                let _ = found.send((index, client.verify_server(server, policy, token)));
+                let _ = found.send((index, client.verify_server(server, policy, token, &answers)));
             });
         }
         drop(found);
-        let servers = first_servers(&late, count, last_used);
-        let first = servers.first().ok_or(Error::Discovery)?;
+        let mut servers = first_servers(&late, count, wanted);
+        let open = match wanted {
+            Some(index) => {
+                let id = &choices[index].machine_id;
+                servers
+                    .iter()
+                    .find(|s| s.endpoint.machine_identifier == *id)
+            }
+            None => servers.first(),
+        };
+        let Some(open) = open.cloned() else {
+            // Which of the others can be reached is worth the wait now.
+            servers.extend(late.iter().filter_map(|(_, server)| server));
+            for choice in &mut choices {
+                choice.reachable = servers
+                    .iter()
+                    .any(|s| s.endpoint.machine_identifier == choice.machine_id);
+            }
+            let index = wanted.unwrap_or(0);
+            let why = match answered.get(index) {
+                None => Why::NoServers,
+                Some(answers) if answers.load(Ordering::Acquire) => Why::ServerError,
+                Some(_) => Why::Server,
+            };
+            return Err(Unreached {
+                why,
+                server: choices
+                    .get(index)
+                    .map(|s| (s.machine_id.clone(), s.name.clone())),
+                servers: choices,
+            }
+            .into());
+        };
         let session = Session {
-            client: self.clone(),
+            client: self
+                .clone()
+                .with_identity_limit(crate::reach::identity_limit(0)),
             user,
-            endpoint: first.endpoint.clone(),
-            server_token: first.token.clone(),
+            endpoint: open.endpoint,
+            server_token: open.token,
             account_token: token.to_owned(),
             servers,
         };
@@ -861,6 +925,7 @@ impl Client {
         server: PlexServerResource,
         policy: ConnectionSchemePolicy,
         account_token: String,
+        answers: &Arc<AtomicBool>,
     ) -> Option<VerifiedServerCandidate> {
         let ranked: Vec<_> = rank_connections(&server, &server.machine_identifier, policy)
             .ok()?
@@ -882,10 +947,11 @@ impl Client {
             .collect();
         let (verified, probes) = channel();
         for (rank, conn) in ranked.iter().cloned().enumerate() {
-            let (client, verified) = (self.clone(), verified.clone());
+            let (client, verified, answers) = (self.clone(), verified.clone(), answers.clone());
             let (name, expected) = (server.name.clone(), server.machine_identifier.clone());
             std::thread::spawn(move || {
-                let _ = verified.send((rank, client.probe(name, conn, &expected, policy)));
+                let _ =
+                    verified.send((rank, client.probe(name, conn, &expected, policy, &answers)));
             });
         }
         drop(verified);
@@ -902,9 +968,15 @@ impl Client {
         conn: ServerConnection,
         expected: &str,
         policy: ConnectionSchemePolicy,
+        answers: &AtomicBool,
     ) -> Option<VerifiedEndpoint> {
         let start = Instant::now();
-        let identity = self.get::<Value>(&conn.uri, "/identity", None).ok()?;
+        let identity = self.get::<Value>(&conn.uri, "/identity", None);
+        // Something is there, only not as it should be.
+        if matches!(identity, Err(Error::Status(..))) {
+            answers.store(true, Ordering::Release);
+        }
+        let identity = identity.ok()?;
         let observed = identity["MediaContainer"]["machineIdentifier"].as_str()?;
         let latency = start.elapsed().as_millis() as u32;
         verify_endpoint(name, conn, observed, expected, policy, latency, now_ms()).ok()
@@ -975,7 +1047,11 @@ impl Session {
 
     pub(crate) fn remember_downloads(&self) -> Result<()> {
         if self.client.credentials.is_some() {
-            crate::downloads::Scope::new(self).remember(&self.account_token)?;
+            crate::downloads::Scope::new(self).remember(
+                &self.account_token,
+                &self.endpoint.server_name,
+                Some(self.user.name()),
+            )?;
         }
         Ok(())
     }

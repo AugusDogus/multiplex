@@ -6,7 +6,7 @@ use crate::{
         Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page, PlaybackDetails,
         Playlist, PlaylistType, SearchPage, Watchlist, resume_ms,
     },
-    downloads::{Saved, Scope},
+    downloads::{Login, Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
     metadata::Metadata,
     net::{
@@ -18,6 +18,7 @@ use crate::{
         counts_as_watched, reached,
     },
     quality::{Quality, Subtitles},
+    reach::{Choice, Next, PATIENCE, Picked, Reaching, Unreached, Why, delay, identity_limit},
     servers::{Server, ServerLibrary},
     state::{SignIn, WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
@@ -98,6 +99,16 @@ pub(crate) enum Command {
     RetryPin,
     /// Stop waiting for the current PIN. `RetryPin` asks for a new one.
     CancelPin,
+    /// Try the server again now. `restart` also gives up on a try under way, such as one from before
+    /// the network was back.
+    TryAgain {
+        restart: bool,
+    },
+    /// Whether the viewer is choosing a server or using a download while the wanted server does not
+    /// answer. Nothing may move away under them.
+    HoldReaching(bool),
+    /// Open the account on the server with this machine identifier instead.
+    OpenServer(String),
     Rooms(Weak<()>),
     /// Images a view drew without.
     Art(Weak<()>, Vec<ArtRequest>),
@@ -351,6 +362,158 @@ const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
 type Notify = std::sync::Arc<dyn Fn(Update) + Send + Sync>;
 
+type Opened = (Session, Catalog, LateServers);
+
+/// What waiting for the account's server came to.
+enum Reached {
+    Open(Box<Opened>),
+    /// A 401, from plex.tv or the server. Nothing else gives the sign-in up.
+    Refused,
+    SignedOut,
+    /// The app is closing.
+    Closed,
+}
+
+/// Everything the first page needs, from `wanted` or else the first server that answers.
+fn open_account(client: &Client, token: &str, wanted: Option<&str>) -> Result<Opened> {
+    let (session, late) = client
+        .connect(token, wanted)
+        .map_err(Unreached::from_plex)?;
+    let catalog = match session.launch_catalog() {
+        Ok(catalog) => catalog,
+        Err(e @ Error::Status(_, 401)) => return Err(e),
+        Err(e) => {
+            // It said who it is, but it cannot be opened.
+            let endpoint = &session.endpoint;
+            let id = endpoint.machine_identifier.clone();
+            let late: Vec<_> = late.iter().filter_map(|(_, server)| server).collect();
+            let servers = session.servers.iter().chain(&late);
+            return Err(Unreached {
+                why: match e {
+                    Error::Transport(_) => Why::Server,
+                    _ => Why::ServerError,
+                },
+                server: Some((id.clone(), endpoint.server_name.clone())),
+                servers: servers
+                    .map(|s| Choice {
+                        machine_id: s.endpoint.machine_identifier.clone(),
+                        name: s.endpoint.server_name.clone(),
+                        reachable: s.endpoint.machine_identifier != id,
+                    })
+                    .collect(),
+            }
+            .into());
+        }
+    };
+    Ok((session, catalog, late))
+}
+
+/// Tries to open the account until it does, further apart each time. Every try runs on a thread of
+/// its own, so the viewer can sign out, choose a server or close the app at any moment.
+fn reach(
+    client: &Client,
+    token: &str,
+    login: Option<Login>,
+    rx: &Receiver<Command>,
+    send: &dyn Fn(Update),
+) -> Reached {
+    let (names, wanted) = login.map_or((None, None), |login| {
+        let names = (login.server_name, login.user_name);
+        (Some(names), Some(login.scope.server))
+    });
+    let (server, user) = names.unwrap_or_default();
+    let mut state = Reaching::first(server, user);
+    let mut shown = None;
+    let (tx, answers) = mpsc::channel();
+    let mut last_id = 0_u32;
+    let mut start = |tries: u32, wanted: Option<String>| {
+        last_id += 1;
+        let (id, tx, token) = (last_id, tx.clone(), token.to_owned());
+        let client = client.clone().with_identity_limit(identity_limit(tries));
+        thread::spawn(move || {
+            let _ = tx.send((id, open_account(&client, &token, wanted.as_deref())));
+        });
+        id
+    };
+    let began = Instant::now();
+    let mut tries = 0;
+    let mut current = Some(start(tries, wanted.clone()));
+    // The server picked from the list, tried beside the wanted one.
+    let mut picked = None;
+    let mut due = Instant::now();
+    let (mut held, mut ready) = (false, None);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Reached::Closed,
+            Ok(Command::SignOut) => return Reached::SignedOut,
+            Ok(Command::TryAgain { restart }) if !held => {
+                if restart {
+                    current = None;
+                }
+                due = Instant::now();
+            }
+            Ok(Command::HoldReaching(on)) => {
+                held = on;
+                picked = None;
+                state.picked = None;
+            }
+            Ok(Command::OpenServer(id)) => {
+                picked = Some(start(1, Some(id.clone())));
+                state.picked = Some(Picked::Opening(id));
+            }
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+        }
+        while let Ok((id, answer)) = answers.try_recv() {
+            let is_pick = Some(id) == picked;
+            if !is_pick && Some(id) != current {
+                continue;
+            }
+            match answer {
+                Ok(opened) if is_pick || !held => return Reached::Open(Box::new(opened)),
+                Ok(opened) => {
+                    current = None;
+                    ready = Some(opened);
+                }
+                Err(Error::Status(_, 401)) => return Reached::Refused,
+                Err(_) if is_pick => {
+                    picked = None;
+                    if let Some(Picked::Opening(id)) = state.picked.take() {
+                        state.picked = Some(Picked::Failed(id));
+                    }
+                }
+                Err(e) => {
+                    current = None;
+                    due = Instant::now() + delay(tries);
+                    tries = tries.saturating_add(1);
+                    state.failure = Some(match e {
+                        Error::Unreached(unreached) => *unreached,
+                        _ => Unreached::plex(Why::PlexError),
+                    });
+                }
+            }
+        }
+        if !held {
+            if let Some(opened) = ready.take() {
+                return Reached::Open(Box::new(opened));
+            }
+            if current.is_none() && Instant::now() >= due {
+                current = Some(start(tries, wanted.clone()));
+            }
+        }
+        state.slow |= state.failure.is_none() && began.elapsed() >= PATIENCE;
+        let left = due.saturating_duration_since(Instant::now());
+        state.next = if current.is_some() || ready.is_some() {
+            Next::Trying
+        } else {
+            Next::Waiting(left.as_millis().div_ceil(1000) as u64)
+        };
+        if shown.as_ref() != Some(&state) {
+            send(Update::SignIn(SignIn::Reaching(Box::new(state.clone()))));
+            shown = Some(state.clone());
+        }
+    }
+}
+
 fn downloads(session: &Session, send: &Notify) {
     let scope = Scope::new(session);
     if let Err(e) = session.remember_downloads() {
@@ -383,80 +546,71 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         && let Some(t) = &token
     {
         match Scope::cached(client.origin(), t) {
-            Ok(Some(scope)) => {
-                match scope.list() {
-                    Ok(rows) => send(Update::Downloads(scope.clone(), rows)),
+            Ok(Some(login)) => {
+                match login.scope.list() {
+                    Ok(rows) => send(Update::Downloads(login.scope.clone(), rows)),
                     Err(e) => send(Update::Status(e.to_string())),
                 }
-                remembered = Some(scope);
+                remembered = Some(login);
             }
             Ok(None) => {}
             Err(e) => send(Update::Status(e.to_string())),
         }
     }
-    let last_used = remembered.as_ref().map(|scope| scope.server.as_str());
-    let mut connect = || -> Result<Option<(Session, Catalog, LateServers)>> {
-        let (mut session, late) = match token
-            .as_deref()
-            .map(|t| client.connect(t, last_used))
-            .transpose()
-        {
-            Ok(Some(s)) => s,
-            Ok(None) | Err(Error::Status(_, 401 | 403)) if persist_profile => {
-                let Some(linked) = link_pin(&client, rx, send.as_ref())? else {
-                    return Ok(None);
-                };
-                client.persist(&linked)?;
-                send(Update::SignIn(SignIn::Connecting));
-                // The next attempt starts from this token: its PIN cannot be used again.
-                client.connect(token.insert(linked), last_used)?
-            }
-            Ok(None) => return Err(Error::Credentials),
-            Err(e) => return Err(e),
-        };
-        if let Some(scope) = &remembered
-            && let Some(i) = session
-                .servers
-                .iter()
-                .position(|s| s.endpoint.machine_identifier == scope.server)
-            && Scope::new(&session.switched(i)?) == *scope
-        {
-            session = session.switched(i)?;
-        }
-        send(Update::SignIn(SignIn::Connecting));
-        let catalog = session.launch_catalog()?;
-        Ok(Some((session, catalog, late)))
-    };
     let (session, catalog, late) = loop {
-        match connect() {
-            Ok(Some(connected)) => break connected,
-            Ok(None) => return Ok(()),
-            Err(e @ (Error::PinExpired | Error::PinCanceled)) => {
-                send(Update::SignIn(if matches!(e, Error::PinExpired) {
-                    SignIn::PinExpired
-                } else {
-                    SignIn::Idle
-                }));
-                if !wait_for_retry(rx) {
-                    return Ok(());
-                }
+        let Some(login) = token.clone() else {
+            if !persist_profile {
+                return Err(Error::Credentials);
             }
-            Err(e @ (Error::Transport(_) | Error::Discovery | Error::Status(_, 500..=599))) => {
-                send(Update::Status(format!(
-                    "Offline. {e} Retrying automatically."
-                )));
-                match rx.recv_timeout(Duration::from_secs(10)) {
-                    Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                    Ok(Command::CancelPin) => {
-                        send(Update::SignIn(SignIn::Idle));
-                        if !wait_for_retry(rx) {
-                            return Ok(());
-                        }
+            match link_pin(&client, rx, send.as_ref()) {
+                Ok(Some(linked)) => {
+                    // Its PIN cannot be used again, so it is kept before anything else can fail.
+                    client.persist(&linked)?;
+                    token = Some(linked);
+                }
+                Ok(None) => return Ok(()),
+                Err(e @ (Error::PinExpired | Error::PinCanceled)) => {
+                    send(Update::SignIn(if matches!(e, Error::PinExpired) {
+                        SignIn::PinExpired
+                    } else {
+                        SignIn::Idle
+                    }));
+                    if !wait_for_retry(rx) {
+                        return Ok(());
                     }
-                    _ => continue,
                 }
+                Err(e @ (Error::Transport(_) | Error::Status(_, 500..=599))) => {
+                    send(Update::Status(format!(
+                        "Offline. {e} Retrying automatically."
+                    )));
+                    match rx.recv_timeout(Duration::from_secs(10)) {
+                        Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                        Ok(Command::CancelPin) => {
+                            send(Update::SignIn(SignIn::Idle));
+                            if !wait_for_retry(rx) {
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
+            continue;
+        };
+        match reach(&client, &login, remembered.take(), rx, send.as_ref()) {
+            Reached::Open(opened) => break *opened,
+            // The saved sign-in is no good any more. A code replaces it.
+            Reached::Refused if persist_profile => token = None,
+            Reached::Refused => return Err(Error::Status("the sign-in".into(), 401)),
+            Reached::SignedOut => {
+                if let Some(store) = &client.credentials {
+                    store.update(None)?;
+                }
+                send(Update::SignedOut(client));
+                return Ok(());
+            }
+            Reached::Closed => return Ok(()),
         }
     };
     downloads(&session, &send);
@@ -2148,7 +2302,13 @@ impl Worker {
                     room.control(position, pause)?;
                 }
             }
-            Command::Stop | Command::SignOut | Command::RetryPin | Command::CancelPin => {}
+            Command::Stop
+            | Command::SignOut
+            | Command::RetryPin
+            | Command::CancelPin
+            | Command::TryAgain { .. }
+            | Command::HoldReaching(_)
+            | Command::OpenServer(_) => {}
         }
         Ok(())
     }
@@ -2208,7 +2368,7 @@ mod tests {
         }
     }
 
-    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     /// What the fixture PMS saw, how it answers the next part PUTs, and what the worker reported.
     struct Fixture {
@@ -2481,9 +2641,12 @@ mod tests {
         loop {
             match updates.recv_timeout(Duration::from_secs(8))? {
                 Update::SignIn(SignIn::RequestingPin) => pins += 1,
-                // Any command ends the wait before the next attempt.
+                // No need to sit out the wait.
                 Update::Status(status) if status.starts_with("Offline") => {
                     commands.send(Command::RetryPin)?
+                }
+                Update::SignIn(SignIn::Reaching(state)) if is_waiting(&state) => {
+                    commands.send(Command::TryAgain { restart: false })?
                 }
                 Update::Library(_) => break,
                 _ => {}
@@ -2492,6 +2655,175 @@ mod tests {
         assert_eq!(pins, 1, "asked for another PIN");
         commands.send(Command::Stop)?;
         worker.join().map_err(|_| "worker")??;
+        Ok(())
+    }
+
+    fn is_waiting(state: &Reaching) -> bool {
+        matches!(state.next, Next::Waiting(_))
+    }
+
+    /// The worker, signed in with a token, and what it says.
+    struct Start {
+        commands: mpsc::Sender<Command>,
+        updates: Receiver<Update>,
+        worker: thread::JoinHandle<Result<()>>,
+    }
+    impl Start {
+        fn on(origin: &str) -> Result<Self> {
+            let client = Client::new(Some(origin))?;
+            let (commands, rx) = mpsc::channel();
+            let (tx, updates) = mpsc::channel();
+            let send: Notify = Arc::new(move |update| {
+                let _ = tx.send(update);
+            });
+            let worker = thread::spawn(move || run(client, Some("account".into()), &rx, send));
+            Ok(Self {
+                commands,
+                updates,
+                worker,
+            })
+        }
+        /// The next state that `wanted` picks; signing in again or a library before it is an error.
+        fn until(&self, wanted: impl Fn(&Reaching) -> bool) -> TestResult<Reaching> {
+            loop {
+                match self.updates.recv_timeout(Duration::from_secs(9))? {
+                    Update::SignIn(SignIn::Reaching(state)) if wanted(&state) => return Ok(*state),
+                    Update::SignIn(SignIn::Reaching(_)) => {}
+                    Update::SignIn(other) => return Err(format!("{other:?}").into()),
+                    Update::Library(_) => return Err("the library opened".into()),
+                    _ => {}
+                }
+            }
+        }
+        fn opens(&self) -> TestResult {
+            loop {
+                match self.updates.recv_timeout(Duration::from_secs(9))? {
+                    Update::Library(_) => return Ok(()),
+                    Update::SignIn(SignIn::Reaching(_)) => {}
+                    Update::SignIn(other) => return Err(format!("{other:?}").into()),
+                    _ => {}
+                }
+            }
+        }
+        fn end(self) -> TestResult {
+            let _ = self.commands.send(Command::Stop);
+            self.worker.join().map_err(|_| "worker")??;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_server_that_fails_is_waited_for_with_the_sign_in_kept() -> TestResult {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        // What answers, and with which status.
+        for (path, status, why) in [
+            ("/library/sections", 500, Why::ServerError),
+            ("/identity", 503, Why::ServerError),
+            ("/identity", 401, Why::ServerError),
+            ("/api/v2/user", 502, Why::PlexError),
+            ("/api/v2/resources", 403, Why::PlexError),
+        ] {
+            let mode = Arc::new(AtomicU16::new(status));
+            let current = mode.clone();
+            let origin = plex(move |_, asked| {
+                let status = current.load(Ordering::Acquire);
+                (asked == path && status != 0).then(|| (status, serde_json::json!({})))
+            })?;
+            let start = Start::on(&origin)?;
+            let state = start.until(is_waiting)?;
+            assert_eq!(state.failure.map(|f| f.why), Some(why), "{path} {status}");
+            assert_eq!(state.next, Next::Waiting(3));
+            // Back while the card shows: the library opens by itself.
+            mode.store(0, Ordering::Release);
+            start.opens()?;
+            start.end()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_refused_sign_in_ends_the_wait() -> TestResult {
+        for path in ["/api/v2/user", "/library/sections"] {
+            let origin =
+                plex(move |_, asked| (asked == path).then(|| (401, serde_json::json!({}))))?;
+            let start = Start::on(&origin)?;
+            let ended = start.worker.join().map_err(|_| "worker")?;
+            assert!(matches!(ended, Err(Error::Status(_, 401))), "{path}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_server_is_called_slow_and_can_be_signed_out_of() -> TestResult {
+        let origin = plex(|_, path| {
+            if path == "/api/v2/user" {
+                thread::sleep(Duration::from_secs(8));
+            }
+            None
+        })?;
+        let start = Start::on(&origin)?;
+        let state = start.until(|state| state.slow)?;
+        assert_eq!((state.failure, state.next), (None, Next::Trying));
+        start.commands.send(Command::SignOut)?;
+        let asked = Instant::now();
+        while !matches!(
+            start.updates.recv_timeout(Duration::from_secs(2))?,
+            Update::SignedOut(_)
+        ) {}
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        start.end()
+    }
+
+    #[test]
+    fn nothing_opens_under_a_viewer_who_is_busy() -> TestResult {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let down = Arc::new(AtomicBool::new(true));
+        let is_down = down.clone();
+        let origin = plex(move |_, path| {
+            let failing = path == "/library/sections" && is_down.load(Ordering::Acquire);
+            failing.then(|| (503, serde_json::json!({})))
+        })?;
+        let start = Start::on(&origin)?;
+        start.until(is_waiting)?;
+        start.commands.send(Command::HoldReaching(true))?;
+        start.commands.send(Command::OpenServer("den".into()))?;
+        let failed = Some(Picked::Failed("den".into()));
+        start.until(|state| state.picked == failed)?;
+        down.store(false, Ordering::Release);
+        thread::sleep(Duration::from_secs(4));
+        let opened = |update| matches!(update, Update::Library(_));
+        assert!(!start.updates.try_iter().any(opened));
+        start.commands.send(Command::HoldReaching(false))?;
+        start.opens()?;
+        start.end()
+    }
+
+    #[test]
+    fn a_wanted_server_that_is_off_is_not_swapped_for_another() -> TestResult {
+        let uri = Arc::new(Mutex::new(String::new()));
+        let listed = uri.clone();
+        let origin = plex(move |_, path| {
+            let uri = listed.lock().ok()?.clone();
+            let server = |id: &str, name: &str, owned: bool| {
+                serde_json::json!({"name":name,"provides":"server","clientIdentifier":id,"owned":owned,
+                    "connections":[{"uri":uri,"protocol":"http","address":"127.0.0.1",
+                        "port":1,"local":true,"relay":false}]})
+            };
+            // Only Den says it is who it should be.
+            let servers = [server("den", "Den", true), server("cabin", "Cabin", false)];
+            (path == "/api/v2/resources").then(|| (200, serde_json::json!(servers)))
+        })?;
+        uri.lock().map_err(|_| "uri")?.clone_from(&origin);
+        let client = Client::new(Some(&origin))?;
+        let Err(Error::Unreached(unreached)) = client.connect("account", Some("cabin")) else {
+            return Err("another server opened".into());
+        };
+        assert_eq!(unreached.why, Why::Server);
+        assert_eq!(unreached.server, Some(("cabin".into(), "Cabin".into())));
+        assert_eq!(unreached.other().map(|s| s.name.as_str()), Some("Den"));
+        // One that has left the account gives way.
+        let (session, _) = client.connect("account", Some("gone"))?;
+        assert_eq!(session.endpoint.machine_identifier, "den");
         Ok(())
     }
 

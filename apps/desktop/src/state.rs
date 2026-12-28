@@ -10,6 +10,7 @@ use crate::{
     net::{Account, Client, PinnedSource, Profile},
     playback::PlaybackTelemetry,
     prefs::Prefs,
+    reach::Reaching,
     servers::{Libraries, Server, ServerLibrary, SidebarPin},
 };
 use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
@@ -56,8 +57,8 @@ const MAX_INPUT: usize = 255;
 /// What the sign-in screen shows while no library is installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
-    /// Reaching Plex with a saved login or an approved PIN.
-    Connecting,
+    /// Signed in, with a saved login or an approved PIN, but the server has not answered yet.
+    Reaching(Box<Reaching>),
     RequestingPin,
     /// Waiting for this code to be entered at plex.tv/link.
     Pin(String),
@@ -409,6 +410,8 @@ pub(crate) enum Panel {
     Menu(Menu),
     Search(Box<Palette>),
     Downloads,
+    /// The account's servers, while the wanted one does not answer.
+    Servers,
     /// A protected Plex Home profile, waiting for its PIN.
     ProfilePin {
         profile: Profile,
@@ -619,6 +622,12 @@ pub struct DesktopState {
     theme_work: Option<std::sync::mpsc::Receiver<appearance::ThemeWork>>,
     /// Set while the device has no network.
     network: Option<Arc<AtomicBool>>,
+    /// Whether the window is in front, as the view last saw it.
+    pub(crate) window_focused: std::cell::Cell<bool>,
+    /// Whether the tries to reach the server are held.
+    holds_reaching: bool,
+    /// Whether the network was down and the window in front, a moment ago.
+    seen_around: (bool, bool),
     /// Title whose link was just copied, until its page closes.
     pub(crate) shared_key: Option<String>,
     /// The Plex XML of the title Get Info shows, once it arrives. A new request drops the last.
@@ -718,6 +727,9 @@ impl DesktopState {
             prefs_store: None,
             theme_work: None,
             network: None,
+            window_focused: std::cell::Cell::new(true),
+            holds_reaching: false,
+            seen_around: (false, true),
             shared_key: None,
             info_xml: InfoXml::default(),
             opening: None,
@@ -778,7 +790,7 @@ impl DesktopState {
         let mut state = Self::demo();
         // A saved login may exist, so only a client without one is certain to need a PIN.
         state.sign_in = Some(if token.is_some() || client.credentials.is_some() {
-            SignIn::Connecting
+            SignIn::Reaching(Box::new(Reaching::first(None, None)))
         } else {
             SignIn::RequestingPin
         });
@@ -1173,6 +1185,7 @@ impl DesktopState {
             call.apply(self);
             handled = true;
         }
+        self.follow_reaching();
         handled |= self.poll_local();
         handled |= self.poll_themes();
         self.refresh_guide();
@@ -1208,8 +1221,17 @@ impl DesktopState {
                 Update::SignIn(SignIn::Pin(_)) if self.sign_in == Some(SignIn::Idle) => {}
                 Update::SignIn(next) => {
                     // An automatic retry keeps the reason for the last failure on screen.
-                    if next != SignIn::RequestingPin {
+                    let goes_on = matches!(
+                        (&self.sign_in, &next),
+                        (Some(SignIn::Reaching(_)), SignIn::Reaching(_))
+                    );
+                    if next != SignIn::RequestingPin && !goes_on {
                         self.status.clear();
+                    }
+                    // Its list belongs to a server that is waited for.
+                    if !matches!(next, SignIn::Reaching(_)) && matches!(self.panel, Panel::Servers)
+                    {
+                        self.panel = Panel::Closed;
                     }
                     self.sign_in = Some(next);
                 }
@@ -1840,6 +1862,54 @@ impl DesktopState {
             self.send_online(Command::RetryPin);
         }
         self.sign_in = Some(SignIn::RequestingPin);
+    }
+
+    /// The server that is waited for, on every start until it answers.
+    pub fn reaching(&self) -> Option<&Reaching> {
+        match &self.sign_in {
+            Some(SignIn::Reaching(reaching)) => Some(reaching),
+            _ => None,
+        }
+    }
+
+    /// Has the state looked at again after this frame.
+    pub(crate) fn wake_soon(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn try_again(&mut self) {
+        self.send_online(Command::TryAgain { restart: false });
+    }
+
+    pub(crate) fn choose_server(&mut self) {
+        self.panel = Panel::Servers;
+    }
+
+    pub(crate) fn open_other_server(&mut self, machine_id: String) {
+        self.choose_server();
+        self.send_online(Command::OpenServer(machine_id));
+    }
+
+    /// Holds the tries while the viewer chooses a server or uses a download, and hurries them for a
+    /// network that is back, or a viewer who is.
+    fn follow_reaching(&mut self) {
+        let busy = self.reaching().is_some()
+            && (self.local.is_some() || matches!(self.panel, Panel::Servers | Panel::Downloads));
+        if std::mem::replace(&mut self.holds_reaching, busy) != busy {
+            self.send_online(Command::HoldReaching(busy));
+        }
+        let (down, focused) = (self.is_network_down(), self.window_focused.get());
+        let was = std::mem::replace(&mut self.seen_around, (down, focused));
+        if self.reaching().is_none() {
+            return;
+        }
+        if was.0 && !down {
+            self.send_online(Command::TryAgain { restart: true });
+        } else if !was.1 && focused {
+            self.try_again();
+        }
     }
 
     pub(crate) fn cancel_sign_in(&mut self) {
@@ -2550,6 +2620,7 @@ impl DesktopState {
                 Key::Enter if matches!(sign_in, SignIn::Idle | SignIn::PinExpired) => {
                     self.begin_sign_in()
                 }
+                Key::Enter if matches!(sign_in, SignIn::Reaching(_)) => self.try_again(),
                 Key::Text(t) if t.eq_ignore_ascii_case("d") && !self.downloads.rows.is_empty() => {
                     self.panel = Panel::Downloads
                 }

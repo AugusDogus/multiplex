@@ -19,6 +19,7 @@ use crate::{
     live::LibraryCommand,
     metadata::{InfoRow, MediaFile, MediaVersion, Metadata},
     net::{Profile, User},
+    reach::{Picked, Reaching},
     state::{AddTheme, DesktopState, InviteTo, Panel, ThemeSearch},
     themes::{Theme, open_vsx::Extension},
     tokens::{self, palette as p, space, veil},
@@ -42,6 +43,7 @@ pub(super) fn dialog_of(s: &DesktopState) -> Option<El> {
             body: vec![downloads::list(s)],
             footer: vec![],
         }),
+        Panel::Servers => servers(s.reaching()?),
         Panel::ProfilePin { profile, pin } => profile_pin(s, profile, pin),
         Panel::JoinRoom(edit) => join_room(edit),
         Panel::AddToPlaylist {
@@ -331,6 +333,51 @@ fn add_to_playlist(key: &str, title: &str, name: &TextEdit, lists: Option<&[Play
         width: DIALOG_W,
         body: vec![create, body],
         footer: vec![],
+    })
+}
+
+/// Choose Server, while the wanted one does not answer.
+fn servers(reaching: &Reaching) -> El {
+    let choices = reaching.failure.as_ref().map(|f| f.servers.as_slice());
+    let choices = choices.unwrap_or_default();
+    let opening = matches!(reaching.picked, Some(Picked::Opening(_)));
+    let rows = choices.iter().map(|server| {
+        let id = server.machine_id.clone();
+        let state = match &reaching.picked {
+            Some(Picked::Failed(failed)) if *failed == id => {
+                "That server is not reachable from here either."
+            }
+            _ if server.reachable => "Reachable",
+            _ => "Not reachable",
+        };
+        let row = button(
+            format!("server-{id}"),
+            format!("{}. {state}", server.name),
+            Some(&ICON_MONITOR),
+            Tone::Secondary,
+            move |s| s.open_other_server(id.clone()),
+        )
+        .w_full();
+        if matches!(&reaching.picked, Some(Picked::Opening(id)) if *id == server.machine_id) {
+            busy(row)
+        } else {
+            enabled(row, !opening)
+        }
+    });
+    dialog(Dialog {
+        label: "Choose Server".into(),
+        title: "Choose Server".into(),
+        description: Some(
+            if choices.is_empty() {
+                "plex.tv lists your servers, and it has not answered yet."
+            } else {
+                "The next start opens the one you choose, too."
+            }
+            .into(),
+        ),
+        width: DIALOG_W,
+        body: vec![col().w_full().gap(space::SM).children(rows)],
+        footer: vec![cancel()],
     })
 }
 
