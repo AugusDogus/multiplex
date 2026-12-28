@@ -86,6 +86,13 @@ for console in gamecube wii; do
     fail "$console keeps the old gx_hal.o when the design tokens change"
 done
 
+# ---- What no host test can see ----
+
+# The Xbox's C library stores what "%*[" should skip, over whatever is in the way.
+! grep -rnE '%\*[0-9]*\[' "$CONSOLES/../../packages/mpx-core/src" "$CONSOLES" \
+  --include='*.c' --include='*.h' ||
+  fail 'the Xbox crashes on a set that sscanf skips'
+
 # ---- Licenses ----
 
 for console in xbox-one gamecube wii; do

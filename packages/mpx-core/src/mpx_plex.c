@@ -188,11 +188,17 @@ static void forget_token(MpxPlexClient *c) {
 static bool private_address(const char *url) {
   const char *host = strstr(url, "://");
   unsigned a, b, last;
+  char dot[3];
   host = host ? host + 3 : url;
   if (!strncmp(host, "localhost", 9))
     return true;
-  if (sscanf(host, "%3u%*1[.-]%3u%*1[.-]%*3u%*1[.-]%3u", &a, &b, &last) != 3)
+  /* The Xbox's C library crashes on a set of letters that is to be skipped. */
+  if (sscanf(host, "%3u%c%3u%c%*3u%c%3u", &a, &dot[0], &b, &dot[1], &dot[2],
+             &last) != 6)
     return false;
+  for (size_t i = 0u; i < sizeof(dot); ++i)
+    if (dot[i] != '.' && dot[i] != '-')
+      return false;
   return a == 10 || a == 127 || (a == 192 && b == 168) ||
          (a == 172 && b >= 16 && b < 32) || (a == 169 && b == 254);
 }
