@@ -16,6 +16,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { type Channel, Library, type LiveStream, type MediaItem } from "../client/library";
 import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/playback";
+import { type Described, Problem } from "../client/problem";
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
 import { Markers, resolveUpNext, Streams } from "../client/streams";
 import { type SubtitlePlan, Subtitles } from "../client/subtitles";
@@ -23,6 +24,7 @@ import { ReadyPublisher } from "../client/syncplay/readiness";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import { Button } from "../components/ui/button";
+import { ProblemDetails } from "../components/ui/problem";
 import {
   Dialog,
   DialogDescription,
@@ -31,6 +33,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../components/ui/dialog";
+import { cn } from "../lib/utils";
 import { itemPosterThumb } from "./Home";
 import {
   type CopyOutcome,
@@ -52,13 +55,14 @@ import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
 import { Route } from "./router";
 import { preloadEngine } from "./preloadEngine";
-import { describe, runCancellable, runResult } from "./run";
+import { runCancellable, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
 import { StreamRecovery } from "./streamRecovery";
 import type { TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
+import { type Notices, useNotice } from "./useNotice";
 import { useRoom } from "./useRoom";
 
 /** The viewer's quality ceiling and track delivery; changing either re-plans playback. */
@@ -201,20 +205,15 @@ function copyText(url: string): Promise<CopyOutcome> {
 
 /**
  * Reports playback to the server: `/:/timeline` on a cadence and on state changes, and `stopped`
- * when the viewer leaves. The server counts the view from these. Failures surface through `onError` once each;
- * playback is never interrupted by them.
+ * when the viewer leaves. The server counts the view from these. A failure shows until a later report
+ * lands or the viewer dismisses it; playback is never interrupted by it.
  */
-function useProgress(
-  client: WebClient,
-  server: VerifiedServer,
-  item: MediaItem,
-  onError: (message: string) => void,
-) {
+function useProgress(client: WebClient, server: VerifiedServer, item: MediaItem, notices: Notices) {
   const state = useRef<ProgressState>(Progress.initial);
   /** The reports already on their way: the server makes sense of them only in order. */
   const sending = useRef<Promise<void>>(Promise.resolve());
-  const latest = useRef({ client, server, item, onError });
-  latest.current = { client, server, item, onError };
+  const latest = useRef({ client, server, item, notices });
+  latest.current = { client, server, item, notices };
 
   const dispatch = useCallback((event: ProgressEvent) => {
     const current = latest.current;
@@ -230,10 +229,12 @@ function useProgress(
             ...report,
           }),
         );
-        if (Result.isFailure(result))
-          current.onError(
-            `Watch progress was not saved to ${current.server.name}: ${describe(result.failure)} Playback continues.`,
-          );
+        if (Result.isSuccess(result)) current.notices.settle("Progress");
+        else
+          current.notices.remind("Progress", {
+            text: "Your place is not being saved right now. Playback continues, and Multiplex keeps trying.",
+            details: result.failure.detail ?? result.failure.message,
+          });
       });
     return sending.current;
   }, []);
@@ -305,17 +306,14 @@ function useTranscodeSession(args: {
   readonly server: VerifiedServer;
   readonly planned: Planned | null;
   readonly onRestore: () => void;
-  readonly onError: (message: string) => void;
 }) {
   const latest = useRef(args);
   latest.current = args;
   const [sessions] = useState(() =>
     TranscodeSessions.make((session, options) => {
-      const { client, server, onError } = latest.current;
-      void client.stopTranscode(server, session, options).then((result) => {
-        // On page exit there is no one left to show the outcome to.
-        if (Result.isFailure(result) && !options.keepalive) onError(describe(result.failure));
-      });
+      const { client, server } = latest.current;
+      // Nothing a viewer could do or notice if it fails: the server ends an idle one by itself.
+      void client.stopTranscode(server, session, options);
     }),
   );
 
@@ -358,6 +356,45 @@ const noSettings: TrackSettings = {
  */
 type SwitchReason = "Track" | "Quality" | "PageRestore" | "StreamLost";
 
+/** What a failed switch leaves playing, and how to try again. */
+function switchFailed(
+  reason: SwitchReason,
+  outcome: { readonly error: Described; readonly restoreError?: Described },
+  hasQualityPicker: boolean,
+): Problem {
+  const retry = hasQualityPicker ? "Pick a quality to start it again." : "Reload this page.";
+  switch (reason) {
+    case "PageRestore":
+      return Problem.of(outcome.error, {
+        before: "Playback stopped while this page was in the background.",
+        after: retry,
+      });
+    case "StreamLost":
+      return Problem.of(outcome.error, {
+        before: "The server stopped playback, and it did not start again.",
+        after: retry,
+      });
+    case "Quality":
+      return Problem.of(outcome.error, {
+        before: "The quality did not change, and playback continues as before.",
+      });
+    case "Track": {
+      const failed = Problem.of(outcome.error, {
+        before: "The audio and subtitles did not change, and playback continues as before.",
+      });
+      const { restoreError } = outcome;
+      return restoreError === undefined
+        ? failed
+        : {
+            ...failed,
+            details: [failed.details, restoreError.detail ?? restoreError.message]
+              .filter((detail) => detail !== undefined)
+              .join("\n"),
+          };
+    }
+  }
+}
+
 /**
  * Audio, subtitle and quality pickers for the settings popover. External SRT/ASS/VTT subtitles
  * are fetched, converted to WebVTT and shown as a native track with no transcode; embedded
@@ -374,7 +411,7 @@ function useTrackSettings(args: {
   readonly planned: Planned | null;
   readonly handle: RefObject<TransportHandle | null>;
   readonly onReplanned: (planned: Planned, resume: Resume) => void;
-  readonly onError: (message: string) => void;
+  readonly notices: Notices;
 }): TrackSettings {
   const { client, server, planned, handle } = args;
   /** Picks the server is known to stream; unset means the part's own selection. */
@@ -385,18 +422,22 @@ function useTrackSettings(args: {
   /** Orders server-side switches the same way; see `TrackSwitch`. */
   const [switcher] = useState(TrackSwitch.make);
   const [recovery] = useState(StreamRecovery.make);
-  const latest = useRef({ client, server, onError: args.onError });
-  latest.current = { client, server, onError: args.onError };
+  const latest = useRef({ client, server, notices: args.notices });
+  latest.current = { client, server, notices: args.notices };
 
   const showClient = useCallback(async (plan: ClientPlan, label: string) => {
     const ticket = ++request.current;
-    const { client: c, server: s, onError } = latest.current;
+    const { client: c, server: s, notices } = latest.current;
     const result = await runResult(c.subtitles(s, plan));
     if (ticket !== request.current) return;
     if (Result.isFailure(result)) {
       setClientTrack(null);
-      return onError(describe(result.failure));
+      return notices.say(
+        "Stream",
+        Problem.of(result.failure, { before: "The subtitles did not load." }),
+      );
     }
+    notices.settle("Stream");
     const language = plan.stream.languageCode;
     setClientTrack({
       url: URL.createObjectURL(new Blob([result.success], { type: "text/vtt" })),
@@ -458,9 +499,8 @@ function useTrackSettings(args: {
   /** A transcode a newer pick made stale was never attached: stop it now. */
   const discard = (stale: PlaybackIntent) => {
     if (stale.kind !== "Hls" || stale.session === undefined) return;
-    void client.stopTranscode(server, stale.session).then((result) => {
-      if (Result.isFailure(result)) args.onError(describe(result.failure));
-    });
+    // As in `useTranscodeSession`: the server ends an idle one by itself.
+    void client.stopTranscode(server, stale.session);
   };
 
   // Images, music and live streams offer no quality picker (nor any other settings).
@@ -488,7 +528,7 @@ function useTrackSettings(args: {
     });
     // `selectStreams` and planning fail differently; both carry a reader-facing message.
     void switcher
-      .run<PlaybackIntent, { readonly message: string }>({
+      .run<PlaybackIntent, Described>({
         from: playing,
         to,
         replan,
@@ -505,23 +545,7 @@ function useTrackSettings(args: {
           case "Superseded":
             return;
           case "Failed":
-            if (reason === "PageRestore")
-              return args.onError(
-                `${describe(outcome.error)} The stream stopped while this page was hidden and was not restarted, so it cannot start with other audio or subtitles than those shown. ${hasQualityPicker ? "Pick a quality to retry." : "Reload the page to retry."}`,
-              );
-            if (reason === "StreamLost")
-              return args.onError(
-                `${describe(outcome.error)} The server ended the stream and it could not be started again. ${hasQualityPicker ? "Pick a quality to retry." : "Close the player and play it again to retry."}`,
-              );
-            if (reason === "Quality")
-              return args.onError(
-                `${describe(outcome.error)} Playback continues at the current quality with the current audio and subtitles; pick the quality again to retry.`,
-              );
-            return args.onError(
-              outcome.restoreError === undefined
-                ? `${describe(outcome.error)} The current audio and subtitles keep playing; pick again to retry.`
-                : `${describe(outcome.error)} The current audio and subtitles keep playing, but the server could not restore them (${describe(outcome.restoreError)}); the next quality change restores them before reloading. Pick again to retry.`,
-            );
+            return args.notices.say("Stream", switchFailed(reason, outcome, hasQualityPicker));
           case "Replanned":
             // The player kept going (or stayed paused) while the new stream was planned: resume
             // from where it is now, in the same play state.
@@ -529,8 +553,10 @@ function useTrackSettings(args: {
               { item: nextItem, intent: outcome.planned, prefs: next },
               resumeFrom(handle),
             );
+            args.notices.settle("Stream");
             return commit();
           case "Kept":
+            args.notices.settle("Stream");
             return commit();
         }
       });
@@ -607,15 +633,19 @@ function useTrackSettings(args: {
 const noticeCard =
   "bg-popover text-popover-foreground flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg";
 
-function PlayerNotice(props: { readonly message: string | null; readonly onDismiss: () => void }) {
-  return props.message ? (
-    <div className={noticeCard} role="alert">
-      <span>{props.message}</span>
-      <Button type="button" variant="ghost" size="sm" onClick={props.onDismiss}>
+function PlayerNotice({ notices }: { readonly notices: Notices }) {
+  const { problem } = notices;
+  return problem === null ? null : (
+    <div className={cn(noticeCard, "items-start")} role="alert">
+      <div className="min-w-0 py-1">
+        <p className="text-pretty">{problem.text}</p>
+        <ProblemDetails problem={problem} />
+      </div>
+      <Button type="button" variant="ghost" size="sm" onClick={notices.dismiss}>
         Dismiss
       </Button>
     </div>
-  ) : null;
+  );
 }
 
 /** Lays a notice over the picture, under the title, so it never takes room from the video. */
@@ -631,7 +661,7 @@ export function SoloPlayer(props: {
   readonly planned: Planned;
   readonly onClose: () => void;
   /** Resolves to why the item could not start; `leaving` runs right before it replaces this one. */
-  readonly onPlayNext: (item: MediaItem, leaving: () => void) => Promise<string | undefined>;
+  readonly onPlayNext: (item: MediaItem, leaving: () => void) => Promise<Problem | undefined>;
   /** After the final `stopped` report lands, so Continue Watching reflects this session. */
   readonly onProgressSaved: () => void;
 }) {
@@ -642,14 +672,15 @@ export function SoloPlayer(props: {
     atSeconds: (props.planned.item.viewOffset ?? 0) / 1000,
     autoplay: true,
   });
-  const [notice, setNotice] = useState<string | null>(null);
+  const notices = useNotice();
   const [next, setNext] = useState<MediaItem | undefined>(undefined);
   const [autoPlay, setAutoPlay] = useState(Storage.autoPlay);
   const handle = useRef<TransportHandle>(null);
+  const { say } = notices;
   const { item, intent } = planned;
   // A re-plan swaps in the item with its new stream pair; the episode itself never changes here.
   const opened = props.planned.item;
-  const progress = useProgress(client, server, item, setNotice);
+  const progress = useProgress(client, server, item, notices);
   const onReplanned = (replanned: Planned, resume: Resume) => {
     setPlanned(replanned);
     setStart(resume);
@@ -660,14 +691,13 @@ export function SoloPlayer(props: {
     planned,
     handle,
     onReplanned,
-    onError: setNotice,
+    notices,
   });
   useTranscodeSession({
     client,
     server,
     planned,
     onRestore: settings.restore,
-    onError: setNotice,
   });
 
   useEffect(() => {
@@ -678,13 +708,14 @@ export function SoloPlayer(props: {
       (result) => {
         if (cancelled) return;
         if (Result.isSuccess(result)) setNext(result.success);
-        else setNotice(`Up Next is unavailable: ${describe(result.failure)}`);
+        else
+          say("UpNext", Problem.of(result.failure, { before: "The next episode was not found." }));
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [client, server, opened]);
+  }, [client, server, opened, say]);
 
   const live = useLiveChannel({
     client,
@@ -694,19 +725,19 @@ export function SoloPlayer(props: {
       const outcome = await retuned(client, server, channel, (stream) =>
         prepareLive(client, server, channel.channel, stream),
       );
-      if (typeof outcome === "string") return outcome;
-      onReplanned(outcome, { atSeconds: 0, autoplay: true });
+      if (Result.isFailure(outcome)) return outcome.failure;
+      notices.settle("Stream");
+      onReplanned(outcome.success, { atSeconds: 0, autoplay: true });
       return undefined;
     },
-    onError: setNotice,
+    onError: (problem) => say("Stream", problem),
   });
 
   const finish = () => void progress.stop().then(props.onProgressSaved);
 
   async function playNext(following: MediaItem) {
     const failure = await props.onPlayNext(following, finish);
-    if (failure !== undefined)
-      setNotice(`Could not start ${following.title}: ${failure} Choose Play Now to try again.`);
+    if (failure !== undefined) say("Play", failure);
   }
 
   const credits = Markers.of(item).find((m) => m.kind === "credits");
@@ -759,7 +790,7 @@ export function SoloPlayer(props: {
       }}
     >
       <OverPicture>
-        <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
+        <PlayerNotice notices={notices} />
       </OverPicture>
     </Transport>
   );
@@ -784,7 +815,8 @@ export function TogetherSession(props: {
   const [planned, setPlanned] = useState<Planned | null>(null);
   // The player loads paused behind the lobby; the room's commands decide when it plays.
   const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: false });
-  const [notice, setNotice] = useState<string | null>(null);
+  const notices = useNotice();
+  const { say } = notices;
   const [picking, setPicking] = useState(false);
   /** Friends invited since the room was opened; the room itself lists the ones before. */
   const [invited, setInvited] = useState<
@@ -798,7 +830,7 @@ export function TogetherSession(props: {
   const view = useRoom(sync, props.room, props.session, members);
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
-  const progress = useProgress(client, server, item, setNotice);
+  const progress = useProgress(client, server, item, notices);
   const onReplanned = (replanned: Planned, resume: Resume) => {
     setPlanned(replanned);
     setStart(resume);
@@ -809,14 +841,13 @@ export function TogetherSession(props: {
     planned,
     handle,
     onReplanned,
-    onError: setNotice,
+    notices,
   });
   useTranscodeSession({
     client,
     server,
     planned,
     onRestore: settings.restore,
-    onError: setNotice,
   });
 
   useEffect(() => {
@@ -833,20 +864,22 @@ export function TogetherSession(props: {
     runResult(prepare(client, server, props.item)).then((result) => {
       if (cancelled) return;
       if (Result.isSuccess(result)) setPlanned(result.success);
-      else setNotice(describe(result.failure));
+      else
+        say("Play", Problem.of(result.failure, { before: `${props.item.title} could not start.` }));
     });
     return () => {
       cancelled = true;
     };
-  }, [planned, client, server, props.item]);
+  }, [planned, client, server, props.item, say]);
 
-  const ready = useReadyPublisher(sync, view.connected, setNotice);
-  const rejoin = useReconnect(sync, setNotice);
+  const ready = useReadyPublisher(sync, view.connected, notices);
+  const rejoin = useReconnect(sync, notices);
 
   const act = (effect: ReturnType<SyncPlaySession["seek"]>) =>
-    runResult(effect).then((result) =>
-      setNotice(Result.isFailure(result) ? describe(result.failure) : null),
-    );
+    runResult(effect).then((result) => {
+      if (Result.isFailure(result)) say("Room", Problem.of(result.failure));
+      else notices.settle("Room");
+    });
 
   function exit(then: () => void) {
     void progress.stop().then(props.onProgressSaved);
@@ -871,7 +904,7 @@ export function TogetherSession(props: {
   );
   const banner = (
     <>
-      <PlayerNotice message={notice} onDismiss={() => setNotice(null)} />
+      <PlayerNotice notices={notices} />
       {disconnected}
     </>
   );
@@ -977,7 +1010,7 @@ export function TogetherSession(props: {
  * Rejoins a room whose link dropped; the room's replayed state then moves the player. Leaving the
  * page abandons an attempt still under way, so it never takes a seat nobody is in.
  */
-function useReconnect(sync: SyncPlaySession, onNotice: (message: string | null) => void) {
+function useReconnect(sync: SyncPlaySession, notices: Notices) {
   const [reconnecting, setReconnecting] = useState(false);
   const leaving = useRef<AbortController | null>(null);
   useEffect(() => () => leaving.current?.abort(), [sync]);
@@ -985,12 +1018,15 @@ function useReconnect(sync: SyncPlaySession, onNotice: (message: string | null) 
     const abort = new AbortController();
     leaving.current = abort;
     setReconnecting(true);
-    onNotice(null);
+    notices.settle("Room");
     const result = await runCancellable(sync.reconnect(), abort.signal);
     if (result === undefined) return;
     setReconnecting(false);
     if (Result.isFailure(result))
-      onNotice(`${describe(result.failure)} Playback continues here without the room.`);
+      notices.say(
+        "Room",
+        Problem.of(result.failure, { after: "Playback continues here without the room." }),
+      );
   }
   return { reconnecting, reconnect };
 }
@@ -999,19 +1035,15 @@ function useReconnect(sync: SyncPlaySession, onNotice: (message: string | null) 
  * Publishes the player's buffer readiness as SyncPlay `Set.ready`, once per change. Each room
  * gets a fresh publisher, and a reconnect re-sends the current readiness to the new link.
  */
-function useReadyPublisher(
-  sync: SyncPlaySession,
-  connected: boolean,
-  onError: (message: string) => void,
-) {
-  const latestOnError = useRef(onError);
-  latestOnError.current = onError;
+function useReadyPublisher(sync: SyncPlaySession, connected: boolean, notices: Notices) {
+  const latest = useRef(notices);
+  latest.current = notices;
   const publisher = useMemo(
     () =>
       ReadyPublisher.make({
         isOpen: () => sync.isOpen(),
         send: (ready) => runResult(sync.setReady(ready)),
-        onError: (error) => latestOnError.current(describe(error)),
+        onError: (error) => latest.current.say("Room", Problem.of(error)),
       }),
     [sync],
   );

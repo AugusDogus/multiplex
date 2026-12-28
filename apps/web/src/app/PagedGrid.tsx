@@ -2,12 +2,13 @@ import { type Effect, Result } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowsePage } from "../client/browse";
 import type { MediaItem } from "../client/library";
-import { Button } from "../components/ui/button";
 import { Spinner as ButtonSpinner } from "../components/ui/spinner";
 import { ItemTile } from "./Home";
 import { GridSkelly } from "./Loading";
 import { useProgressRevision } from "./posterActions";
-import { describe, runResult } from "./run";
+import { Problem } from "../client/problem";
+import { LoadFailed } from "../components/ui/problem";
+import { runResult } from "./run";
 
 const pageSize = 60;
 /** The page scrolls in its own container, which only `scrollMargin` reaches. */
@@ -21,14 +22,14 @@ export const gridClass =
 
 type Pages =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | {
       readonly kind: "Loaded";
       readonly items: readonly MediaItem[];
       /** Where the next page starts; rows Multiplex cannot show still count. */
       readonly next: number;
       readonly totalSize: number;
-      readonly more: "Idle" | "Loading" | { readonly failed: string };
+      readonly more: "Idle" | "Loading" | { readonly failed: Problem };
     };
 
 export type LoadPage = (options: {
@@ -76,9 +77,9 @@ export function PagedGrid(props: {
     void runResult(latest.current.load({ start: 0, size })).then((result) => {
       if (id !== run.current) return;
       if (Result.isFailure(result)) {
-        const message = describe(result.failure);
+        const problem = Problem.of(result.failure);
         return setPages((now) =>
-          now.kind === "Loaded" ? { ...now, more: "Idle" } : { kind: "Failed", message },
+          now.kind === "Loaded" ? { ...now, more: "Idle" } : { kind: "Failed", problem },
         );
       }
       const { items, received, totalSize } = result.success;
@@ -98,7 +99,7 @@ export function PagedGrid(props: {
     const result = await runResult(latest.current.load({ start: pages.next, size: pageSize }));
     if (id !== run.current) return;
     if (Result.isFailure(result))
-      return setPages({ ...pages, more: { failed: describe(result.failure) } });
+      return setPages({ ...pages, more: { failed: Problem.of(result.failure) } });
     const { items, received, totalSize } = result.success;
     read.current = pages.next + received;
     setPages({
@@ -133,12 +134,11 @@ export function PagedGrid(props: {
     );
   if (pages.kind === "Failed")
     return (
-      <p className="text-destructive text-sm" role="alert">
-        Could not load {props.label}: {pages.message}{" "}
-        <Button type="button" variant="ghost" size="sm" onClick={() => setAttempt((a) => a + 1)}>
-          Retry
-        </Button>
-      </p>
+      <LoadFailed
+        what={props.label}
+        problem={pages.problem}
+        onRetry={() => setAttempt((a) => a + 1)}
+      />
     );
   if (pages.items.length === 0)
     return <p className="text-muted-foreground text-sm">{props.emptyMessage}</p>;
@@ -161,12 +161,11 @@ export function PagedGrid(props: {
         {pages.more === "Loading" ? (
           <ButtonSpinner aria-label={`Loading more ${props.label}`} />
         ) : pages.more === "Idle" ? null : (
-          <p className="text-destructive text-sm" role="alert">
-            Could not load more {props.label}: {pages.more.failed}{" "}
-            <Button type="button" variant="ghost" size="sm" onClick={() => void loadMore()}>
-              Retry
-            </Button>
-          </p>
+          <LoadFailed
+            what={`more ${props.label}`}
+            problem={pages.more.failed}
+            onRetry={() => void loadMore()}
+          />
         )}
       </div>
     </>

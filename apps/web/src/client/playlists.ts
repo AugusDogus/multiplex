@@ -127,7 +127,8 @@ export const Playlists = {
       return Effect.fail(
         new PlaylistUnsupported({
           ratingKey: item.ratingKey,
-          message: `${op} was not attempted: ${item.title} is a ${item.type}, which no playlist can hold. Nothing was created.`,
+          message: `${item.title} is not something a Plex playlist can hold. Nothing was created.`,
+          detail: `${op}: the item is a ${item.type}`,
         }),
       );
     return pms(

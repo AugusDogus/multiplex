@@ -1,7 +1,7 @@
 import { Result } from "effect";
 import { Check, ListPlus, Plus } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
-import { describe, runResult } from "~/app/run";
+import { runResult } from "~/app/run";
 import type { VerifiedServer } from "~/client/discovery";
 import { Format } from "~/client/format";
 import type { WebClient } from "~/client/index";
@@ -17,6 +17,8 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
+import { Problem } from "~/client/problem";
+import { ProblemText } from "~/components/ui/problem";
 import { Spinner } from "~/components/ui/spinner";
 
 export interface AddToPlaylistDialogProps {
@@ -38,7 +40,7 @@ export function AddToPlaylistDialog({
 }: AddToPlaylistDialogProps) {
   const [playlists, setPlaylists] = useState<readonly Playlist[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Problem | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [addedId, setAddedId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
@@ -59,7 +61,7 @@ export function AddToPlaylistDialog({
       if (Result.isSuccess(result)) {
         setPlaylists(Playlists.accepting(result.success, item));
       } else {
-        setError(describe(result.failure));
+        setError(Problem.of(result.failure, { before: "Could not load your playlists." }));
       }
     });
     return () => {
@@ -74,7 +76,11 @@ export function AddToPlaylistDialog({
     const result = await runResult(client.addToPlaylist(server, playlist, item));
     setSavingId(null);
     if (Result.isFailure(result)) {
-      setError(describe(result.failure));
+      setError(
+        Problem.of(result.failure, {
+          before: `${item.title} was not added to ${playlist.title}.`,
+        }),
+      );
       return;
     }
     setAddedId(playlist.ratingKey);
@@ -90,7 +96,7 @@ export function AddToPlaylistDialog({
     const result = await runResult(client.createPlaylist(server, title, item));
     setCreating(false);
     if (Result.isFailure(result)) {
-      setError(describe(result.failure));
+      setError(Problem.of(result.failure, { before: `${title} was not created.` }));
       return;
     }
     setPlaylists((now) => [result.success, ...now]);
@@ -121,11 +127,7 @@ export function AddToPlaylistDialog({
             </Button>
           </form>
 
-          {error ? (
-            <p className="text-destructive text-sm" role="alert">
-              {error}
-            </p>
-          ) : null}
+          {error ? <ProblemText problem={error} /> : null}
 
           {loading ? (
             <div className="flex items-center justify-center py-6">

@@ -206,13 +206,10 @@ describe("subtitle and audio switching", () => {
     expect(Result.isSuccess(stopped)).toBe(true);
   });
 
-  test("a failed stop is a typed failure that says playback is unaffected", async () => {
+  test("a failed stop is a typed failure", async () => {
     stubFetch(500);
     const stopped = await Playback.stopTranscode(server, identity, video("s-1"));
     expect(Result.isFailure(stopped) && stopped.failure).toBeInstanceOf(HttpStatusError);
-    expect(Result.isFailure(stopped) && stopped.failure.message).toContain(
-      "playback is unaffected",
-    );
   });
 });
 

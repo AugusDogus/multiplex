@@ -25,6 +25,7 @@ import {
 } from "~/components/ui/drawer";
 import { cn } from "~/lib/utils";
 import { Account, type AccountLink } from "./account";
+import type { Problem } from "~/client/problem";
 import { LibraryPickerDrawer, type LibraryPickerProps } from "./LibraryPickerDrawer";
 
 export interface MobileNavProps extends LibraryPickerProps {
@@ -35,7 +36,7 @@ export interface MobileNavProps extends LibraryPickerProps {
   readonly lastLibrary: string | undefined;
   /** The Plex Home's profiles; empty outside a Home. */
   readonly homeUsers: readonly HomeUser[];
-  readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<string | undefined>;
+  readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
   readonly onNavigate: (destination: Destination) => void;
   readonly onSearch: () => void;
   readonly onSettings: () => void;

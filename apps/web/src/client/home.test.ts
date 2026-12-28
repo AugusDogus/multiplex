@@ -244,7 +244,9 @@ describe("Plex friends from both sources", () => {
     stub(() => new Response("", { status: 500 }));
     const result = await run(Friends.list(live, "t"));
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
-    expect(Result.isFailure(result) && result.failure.message).toContain("List Plex friends");
+    expect(Result.isFailure(result) && result.failure).toMatchObject({
+      detail: expect.stringContaining("List Plex friends"),
+    });
   });
 
   test("merge keeps plex.tv's entry of a duplicated id and drops plex.tv's Home Guest", () => {

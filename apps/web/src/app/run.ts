@@ -21,8 +21,3 @@ export function runCancellable<A, E>(
     },
   );
 }
-
-/** Every client error carries a reader-facing `message`. */
-export function describe(error: { readonly message: string }) {
-  return error.message;
-}

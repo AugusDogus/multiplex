@@ -265,7 +265,9 @@ export const SidebarPins = {
       const { setting } = yield* SidebarPins.read(ctx, token);
       if (setting.kind === "Unreadable")
         return yield* new SidebarSettingsUnreadable({
-          message: `${op} was not saved: your Plex sidebar settings could not be read (${setting.reason}), and saving would overwrite them. Your pins are unchanged; change them in Plex Web instead.`,
+          message:
+            "Your Plex sidebar has settings that Multiplex does not understand, and saving would overwrite them. Your pins are unchanged. Change them in Plex instead.",
+          detail: `${op}: ${setting.reason}`,
         });
       const experience = SidebarPins.next(
         setting.kind === "Set" ? setting.experience : {},

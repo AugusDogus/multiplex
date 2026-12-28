@@ -6,7 +6,8 @@ import type { WebClient } from "../client/index";
 import type { Channel, TimelineState, TunedSession } from "../client/library";
 import type { LiveProgress, PlaybackSample } from "../components/ui";
 import { clock } from "../components/ui/Scrubber";
-import { describe, runResult } from "./run";
+import { type Described, Problem } from "../client/problem";
+import { runResult } from "./run";
 import { StreamRecovery } from "./streamRecovery";
 import { TranscodeSessions } from "./transcodeSessions";
 
@@ -100,8 +101,8 @@ export function useLiveChannel(args: {
   readonly server: VerifiedServer;
   readonly live: LiveChannel | undefined;
   /** Tunes the channel again under the name it has, and plays it. */
-  readonly onRetune: (live: LiveChannel) => Promise<string | undefined>;
-  readonly onError: (message: string) => void;
+  readonly onRetune: (live: LiveChannel) => Promise<Problem | undefined>;
+  readonly onError: (problem: Problem) => void;
 }) {
   const { client, server, live } = args;
   const channel = live?.channel;
@@ -191,7 +192,7 @@ export function useLiveChannel(args: {
 }
 
 /** Tunes `live` again under the name it has, or says why not. */
-export const retuned = <A, E extends { readonly message: string }>(
+export const retuned = <A, E extends Described>(
   client: WebClient,
   server: VerifiedServer,
   live: LiveChannel,
@@ -201,4 +202,8 @@ export const retuned = <A, E extends { readonly message: string }>(
     client
       .liveStream(server, live.channel, live.tuned === undefined ? {} : { id: live.tuned.id })
       .pipe(Effect.flatMap(prepare)),
-  ).then((result) => (Result.isSuccess(result) ? result.success : describe(result.failure)));
+  ).then((result): Result.Result<A, Problem> =>
+    Result.isSuccess(result)
+      ? Result.succeed(result.success)
+      : Result.fail(Problem.of(result.failure, { before: `${live.channel.title} stopped.` })),
+  );

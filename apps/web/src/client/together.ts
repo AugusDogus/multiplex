@@ -123,7 +123,9 @@ export const Together = {
       Result.fail(
         new SyncPlayError({
           reason: "UnsafeEndpoint",
-          message: `Room ${room.id} advertised SyncPlay at ${host}:${port}, which ${why}. Nothing was sent; ask the host to recreate the room.`,
+          message:
+            "This room is at an address that Multiplex does not trust, so nothing was sent there. Ask the host to create the room again.",
+          detail: `Room ${room.id} is at ${host}:${port}, which ${why}`,
         }),
       );
     if (!/^[a-z0-9.-]+$/i.test(host) || !/^\d{0,5}$/.test(port))

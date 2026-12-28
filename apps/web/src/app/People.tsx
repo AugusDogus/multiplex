@@ -17,11 +17,13 @@ import { DialogFooter, DialogPanel } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { cn } from "../lib/utils";
 import { ListSkelly } from "./Loading";
-import { describe, runResult } from "./run";
+import { Problem } from "../client/problem";
+import { LoadFailed, ProblemText } from "../components/ui/problem";
+import { runResult } from "./run";
 
 export type Load<A> =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly value: A };
 
 const addFriendsHint = "Add Plex friends at plex.tv to invite them to Watch Together.";
@@ -36,7 +38,7 @@ function useFriends(client: WebClient, session: Session) {
       setFriends(
         Result.isSuccess(result)
           ? { kind: "Loaded", value: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
+          : { kind: "Failed", problem: Problem.of(result.failure) },
       );
     });
     return () => {
@@ -59,11 +61,7 @@ function FriendPicker(props: {
   if (friends.kind === "Loading")
     return <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />;
   if (friends.kind === "Failed")
-    return (
-      <p className="text-destructive text-sm" role="alert">
-        {friends.message}
-      </p>
-    );
+    return <LoadFailed what="your Plex friends" problem={friends.problem} />;
   if (friends.value.length === 0)
     return (
       <p className="text-muted-foreground text-sm">
@@ -269,7 +267,7 @@ type Inviting =
   | { readonly kind: "Picking" }
   | { readonly kind: "Sending" }
   | { readonly kind: "Sent"; readonly count: number }
-  | { readonly kind: "Failed"; readonly message: string };
+  | { readonly kind: "Failed"; readonly problem: Problem };
 
 type RoomInvite = {
   readonly client: WebClient;
@@ -307,7 +305,7 @@ export function InviteFriendsForm(
     if (Result.isFailure(result))
       return setInviting({
         kind: "Failed",
-        message: `${describe(result.failure)} Nobody new was invited; pick again to retry.`,
+        problem: Problem.of(result.failure, { before: "Nobody new was invited." }),
       });
     clear();
     props.onInvited(chosen);
@@ -328,11 +326,7 @@ export function InviteFriendsForm(
           Invited {friendsLabel(inviting.count)} to the room.
         </p>
       ) : null}
-      {inviting.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {inviting.message}
-        </p>
-      ) : null}
+      {inviting.kind === "Failed" ? <ProblemText problem={inviting.problem} /> : null}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" onClick={props.onDone}>
           Done
@@ -352,7 +346,7 @@ export function InviteFriendsForm(
 
 type Switching =
   | { readonly kind: "Idle" }
-  | { readonly kind: "Prompt"; readonly user: HomeUser; readonly error: string | null }
+  | { readonly kind: "Prompt"; readonly user: HomeUser; readonly error: Problem | null }
   | { readonly kind: "Switching"; readonly user: HomeUser };
 
 /** Every profile of the Plex Home, from which one is watching now. Nothing outside a Home. */
@@ -360,7 +354,7 @@ export function Profiles(props: {
   readonly users: readonly HomeUser[];
   readonly currentId: number;
   /** Resolves to why the switch was refused, if it was. */
-  readonly onSwitch: (user: HomeUser, pin?: string) => Promise<string | undefined>;
+  readonly onSwitch: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
 }) {
   const [state, setState] = useState<Switching>({ kind: "Idle" });
   const [pin, setPin] = useState("");
@@ -432,11 +426,7 @@ export function Profiles(props: {
           >
             Cancel
           </Button>
-          {state.error ? (
-            <p className="text-destructive w-full text-xs" role="alert">
-              {state.error}
-            </p>
-          ) : null}
+          {state.error ? <ProblemText problem={state.error} className="w-full" /> : null}
         </form>
       ) : null}
     </div>

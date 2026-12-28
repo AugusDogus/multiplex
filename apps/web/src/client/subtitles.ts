@@ -246,7 +246,9 @@ export const Subtitles = {
         (why) =>
           new UnsafeServerPath({
             key: plan.key,
-            message: `${op} was refused: ${why}, so the server token was not sent. Pick another subtitle track.`,
+            message:
+              "The Plex server named an address for these subtitles that Multiplex does not trust, so they were not loaded. Pick another subtitle.",
+            detail: `${op}: ${why}, so the server token was not sent.`,
           }),
       ),
       Effect.flatMap((url) =>
@@ -262,7 +264,9 @@ export const Subtitles = {
             (why) =>
               new SubtitleUnavailable({
                 streamId: plan.stream.id,
-                message: `Subtitles could not be shown: ${why}. Playback continues without them; pick another track or ask the server owner to check the file.`,
+                message:
+                  "These subtitles could not be shown because their file is damaged or empty. Playback continues without them. Pick another subtitle.",
+                detail: `${op}: ${why}`,
               }),
           ),
         ),

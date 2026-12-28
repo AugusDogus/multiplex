@@ -6,7 +6,7 @@ import type { WebClient } from "../client/index";
 import { type LibrarySection, MediaKind } from "../client/library";
 import { type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { Catalog } from "./Home";
-import { describe, runResult } from "./run";
+import { runResult } from "./run";
 
 /** What one server's `/library/sections` answered, as the More view shows it. */
 export type SectionsState =
@@ -52,7 +52,7 @@ export const ServerLibraries = {
         server.machineIdentifier,
         Result.isSuccess(result)
           ? { kind: "Loaded", sections: result.success }
-          : { kind: "Failed", message: describe(result.failure), retrying: false },
+          : { kind: "Failed", message: result.failure.message, retrying: false },
       );
     }
 

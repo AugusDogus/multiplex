@@ -11,7 +11,7 @@ import {
   UnsafeServerPath,
 } from "./errors";
 import { Format } from "./format";
-import { redact, requestBlob, requestJson, requestText } from "./http";
+import { RequestFailure, requestBlob, requestJson, requestText } from "./http";
 import { pms, pmsVoid, query, resolve } from "./pms";
 import { ServerPath } from "./serverPath";
 
@@ -571,7 +571,8 @@ export const Library = {
           : Effect.fail(
               new ItemNotFound({
                 key,
-                message: `${server.name} has no item at ${key}. It may have been removed; pick something else to watch.`,
+                message: `${server.name} does not have this title any more. Pick something else to watch.`,
+                detail: `No item at ${key}`,
               }),
             );
       }),
@@ -735,7 +736,8 @@ export const Library = {
       return Result.fail(
         new UnsafeServerPath({
           key: path,
-          message: `${op} was refused: ${resolved.failure}. Progress since the last report was not saved.`,
+          message: "Progress since the last report was not saved.",
+          detail: `${op}: ${resolved.failure}`,
         }),
       );
     const url = resolved.success;
@@ -747,22 +749,8 @@ export const Library = {
         (response): Result.Result<void, NetworkError | HttpStatusError> =>
           response.ok
             ? Result.void
-            : Result.fail(
-                new HttpStatusError({
-                  operation: op,
-                  url: redact(url),
-                  status: response.status,
-                  message: `${op} failed with HTTP ${response.status}; the resume point may be up to ten seconds behind.`,
-                }),
-              ),
-        (cause: unknown) =>
-          Result.fail(
-            new NetworkError({
-              operation: op,
-              url: redact(url),
-              message: `${op} could not reach ${url.origin}: ${String(cause)}. The resume point may be up to ten seconds behind.`,
-            }),
-          ),
+            : Result.fail(RequestFailure.refused(op, url, response.status, "")),
+        (cause: unknown) => Result.fail(RequestFailure.unreachable(op, url, cause)),
       ),
     );
   },
@@ -850,10 +838,11 @@ export const Library = {
     LiveTvUnavailable | UnsafeServerPath | NetworkError | HttpStatusError | DecodeError
   > => {
     const now = Math.floor(Date.now() / 1000);
-    const unavailable = (why: string) =>
+    const unavailable = (why: string, detail?: string) =>
       new LiveTvUnavailable({
         channelId: channel.id,
-        message: `${channel.title} ${why}`,
+        message: why,
+        ...(detail === undefined ? {} : { detail }),
       });
     const playable = (key: string, part: string, program: string | undefined): MediaItem => ({
       ratingKey: channel.id,
@@ -887,7 +876,11 @@ export const Library = {
             const tuned = tunedSession(response);
             if (tuned === undefined)
               return yield* unavailable(
-                `could not be tuned. ${server.name} said: ${response.MediaContainer.message ?? "nothing about why."} Check the DVR in Plex settings, then try again.`,
+                // Plex words this one for viewers itself.
+                response.MediaContainer.message === undefined
+                  ? "Every tuner may be busy. Try again later, or check the DVR in the server's Plex settings."
+                  : `${server.name} says: ${response.MediaContainer.message}`,
+                `${op}: no stream`,
               );
             return {
               item: playable(tuned.key, tuned.part, tuned.title),
@@ -899,12 +892,13 @@ export const Library = {
     }
     if (channel.epgIdentifier === undefined)
       return Effect.fail(
-        unavailable("has no guide and no tuner to play it. Check the DVR in Plex settings."),
+        unavailable("The server has no tuner for it. Check the DVR in the server's Plex settings."),
       );
     if (!epgIdentifierPattern.test(channel.epgIdentifier))
       return Effect.fail(
         unavailable(
-          `lists an unexpected guide identifier ("${channel.epgIdentifier}"), so its guide was not requested. Re-run the DVR guide setup in Plex settings.`,
+          "Its guide is one that Multiplex does not understand. Set up the DVR guide again in the server's Plex settings.",
+          `Unexpected guide identifier "${channel.epgIdentifier}"`,
         ),
       );
     // Built as a literal path so `tv.plex.providers.epg.xmltv:73` keeps its colon (never `%3A`).
@@ -948,7 +942,7 @@ export const Library = {
         if (!first)
           return Effect.fail(
             unavailable(
-              "has nothing streamable on air right now. The DVR may have no free tuner or no guide data for this hour; check the DVR in Plex settings, then try again.",
+              "Nothing on it can be played right now. Every tuner may be busy, or the guide has no program for this hour. Try again later.",
             ),
           );
         return Effect.succeed({
@@ -988,7 +982,8 @@ export const Library = {
         (why) =>
           new UnsafeServerPath({
             key: item.key,
-            message: `${op} was refused: ${why}. Nothing was downloaded.`,
+            message: `${item.title} is not a file that can be downloaded.`,
+            detail: `${op}: ${why}`,
           }),
       ),
       Effect.flatMap((href) => {
@@ -1036,7 +1031,8 @@ export const Library = {
       return Effect.fail(
         new UnsafeServerPath({
           key: href,
-          message: `${op} was refused: it is not on ${server.name}, so the server token was not sent.`,
+          message: "This picture could not be loaded.",
+          detail: `${op}: it is not on ${server.name}, so the server token was not sent.`,
         }),
       );
     return requestBlob(op, url, { identity: ctx.identity, token: server.accessToken });

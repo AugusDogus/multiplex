@@ -19,6 +19,7 @@ import { ThemePreferences } from "~/lib/themes/theme-preferences";
 import { ThemeStore, useThemePreferences } from "~/lib/themes/theme-store";
 import { type ResolvedTheme, useTheme } from "~/lib/themes/use-theme";
 import type { VsCodeTheme } from "~/lib/themes/vscode-theme";
+import type { Problem } from "~/client/problem";
 import { cn } from "~/lib/utils";
 
 export interface SettingsViewProps {
@@ -27,7 +28,7 @@ export interface SettingsViewProps {
   readonly servers: readonly VerifiedServer[];
   readonly homeUsers: readonly HomeUser[];
   readonly onSwitchServer: (machineIdentifier: string) => void;
-  readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<string | undefined>;
+  readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
 }
 
 type OpenDialog =

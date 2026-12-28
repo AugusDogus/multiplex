@@ -11,11 +11,13 @@ import {
 } from "react";
 import { cn } from "~/lib/utils";
 import type { PlaybackIntent } from "../../client/playback";
+import type { Problem } from "../../client/problem";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
 import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./PlayerSettings";
+import { ProblemText } from "./problem";
 import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
 import { SeatDots, type SeatView } from "./Room";
 import { SeekBar, VolumeSlider } from "./Scrubber";
@@ -299,7 +301,7 @@ export function Transport(props: TransportProps) {
   >(undefined);
   const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
   const [scrub, setScrub] = useState<number | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Problem | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const [popover, setPopover] = useState<Popover>("None");
@@ -386,9 +388,10 @@ export function Transport(props: TransportProps) {
               return;
             }
             if (intent.live && lost.current?.()) return;
-            setFailure(
-              `Playback stopped (${data.type}: ${data.details}). The stream may have ended or the server is unreachable; close and retry.`,
-            );
+            setFailure({
+              text: "Playback stopped because the server no longer answers, or cannot play this. Close the player, then play it again.",
+              details: `${data.type}: ${data.details}`,
+            });
           });
           hls.on(Hls.Events.FRAG_LOADED, () => {
             recovered.network = false;
@@ -403,7 +406,10 @@ export function Transport(props: TransportProps) {
           engine = hls;
         },
         (cause: unknown) =>
-          setFailure(`Could not load the HLS engine: ${String(cause)}. Reload the page and retry.`),
+          setFailure({
+            text: "The player did not load. Check your connection, then reload this page.",
+            details: `hls.js: ${String(cause)}`,
+          }),
       );
       return () => {
         cancelled = true;
@@ -872,7 +878,12 @@ export function Transport(props: TransportProps) {
         return;
       }
       setWaiting(false);
-      setFailure("The browser could not decode this media. Try another item or browser.");
+      setFailure({
+        text: "This browser cannot play this file. Try another quality in the settings, or another browser.",
+        ...(media.current?.error === null || media.current?.error === undefined
+          ? {}
+          : { details: `Media error ${media.current.error.code}: ${media.current.error.message}` }),
+      });
       // The element has nothing playable left until a new stream loads.
       onReadiness.current?.(false);
     },
@@ -1192,9 +1203,10 @@ export function Transport(props: TransportProps) {
           ) : null}
           {popover === "Room" ? props.roomPanel : null}
           {failure ? (
-            <p className="rounded-lg bg-red-500/20 px-3 py-2 text-sm text-red-200" role="alert">
-              {failure}
-            </p>
+            <ProblemText
+              problem={failure}
+              className="rounded-lg bg-red-500/20 px-3 py-2 text-red-200"
+            />
           ) : null}
           {live ? (
             <div className="flex items-center gap-3">

@@ -29,7 +29,9 @@ import {
   type PaletteAction,
   type PaletteRow,
 } from "./palette";
-import { describe, runResult } from "./run";
+import { runResult } from "./run";
+import { Problem } from "../client/problem";
+import { ProblemText } from "../components/ui/problem";
 import { ServerImages, useServerImage } from "./serverImages";
 
 const debounceMs = 150;
@@ -40,7 +42,7 @@ const paletteKeys: readonly string[] = mac ? ["⌘", "K"] : ["Ctrl", "K"];
 type Results =
   | { readonly kind: "Idle" }
   | { readonly kind: "Searching"; readonly query: string }
-  | { readonly kind: "Failed"; readonly query: string; readonly message: string }
+  | { readonly kind: "Failed"; readonly query: string; readonly problem: Problem }
   | {
       readonly kind: "Found";
       readonly query: string;
@@ -219,12 +221,12 @@ export function CommandPalette(props: {
           Result.isSuccess(result) ? [{ server, groups: result.success }] : [],
         );
         const failures = answers.flatMap(({ server, result }) =>
-          Result.isFailure(result) ? [{ name: server.name, why: describe(result.failure) }] : [],
+          Result.isFailure(result) ? [{ name: server.name, why: Problem.of(result.failure) }] : [],
         );
         const [first] = failures;
         setResults(
           found.length === 0 && first !== undefined
-            ? { kind: "Failed", query, message: first.why }
+            ? { kind: "Failed", query, problem: first.why }
             : {
                 kind: "Found",
                 query,
@@ -333,9 +335,10 @@ export function CommandPalette(props: {
           {results.kind === "Searching" ? (
             <Spinner label="Searching your servers" />
           ) : results.kind === "Failed" ? (
-            <span role="alert" className="text-destructive">
-              {results.message}
-            </span>
+            <ProblemText
+              problem={{ ...results.problem, text: `Could not search. ${results.problem.text}` }}
+              className="text-xs"
+            />
           ) : results.kind === "Found" && rows.length === 0 ? (
             <span role="status">No results for “{results.query}”</span>
           ) : results.kind === "Found" && results.failed.length > 0 ? (

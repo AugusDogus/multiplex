@@ -724,12 +724,12 @@ const screens: readonly Screen[] = [
     element: (
       <InviteForm
         item={movie("m1")}
-        friends={{ kind: "Failed", message: "plex.tv could not be reached." }}
+        friends={{ kind: "Failed", problem: { text: "Plex did not answer." } }}
         onStart={resolved}
         onCancel={noop}
       />
     ),
-    controls: ["plex.tv could not be reached.", "Create room"],
+    controls: ["Could not load your Plex friends. Plex did not answer.", "Create room"],
   },
   {
     name: "people-invite",
