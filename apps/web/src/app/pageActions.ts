@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { type RefObject, useRef, useState } from "react";
 import type { HomeProps } from "./Home";
 import type { PosterActionsContextValue } from "./posterActions";
 
@@ -15,7 +15,7 @@ export type PageActions = Pick<
     readonly onRemoveFromContinueWatching: HomeProps["onSelect"];
   };
 
-export const PageActions = {
+const PageActions = {
   /**
    * The same functions for as long as the app is open, each calling the one last put in `latest`.
    * App makes new ones on every render; handing those out would redraw every card each time.
@@ -35,3 +35,11 @@ export const PageActions = {
     onGetInfo: (item) => latest.current?.onGetInfo(item),
   }),
 } as const;
+
+/** `actions` as of the latest render, behind functions that stay the same. */
+export function usePageActions(actions: PageActions): PageActions {
+  const latest = useRef<PageActions | null>(null);
+  latest.current = actions;
+  const [stable] = useState(() => PageActions.through(latest));
+  return stable;
+}

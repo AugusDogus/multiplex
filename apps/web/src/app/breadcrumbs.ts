@@ -1,0 +1,93 @@
+/** The way up from the page on screen, for the header. */
+import type { MediaItem } from "../client/library";
+import type { AppHeaderBreadcrumb } from "../components/v1/AppHeader";
+import type { Catalog } from "./Home";
+import type { ItemPages } from "./items";
+import { LibraryTabs } from "./LibraryView";
+import type { Navigation } from "./navigation";
+import type { Stage, View } from "./page";
+import { Route, settingsPages } from "./router";
+
+/** Up from an item: its library, then its show and season. */
+function itemCrumbs(
+  item: MediaItem,
+  catalog: Catalog,
+  nav: Navigation,
+  items: ItemPages,
+): readonly AppHeaderBreadcrumb[] {
+  const server = catalog.server.machineIdentifier;
+  const library = catalog.libraries.find(
+    (l) =>
+      l.section.key === String(item.librarySectionID) ||
+      l.items.some((i) => i.ratingKey === item.ratingKey),
+  );
+  const section: View | undefined = library && {
+    kind: "Section",
+    sectionKey: library.section.key,
+  };
+  return [
+    ...(library === undefined || section === undefined
+      ? []
+      : [
+          {
+            label: LibraryTabs.title(library),
+            href: Route.format(Route.on(section, server)),
+            onClick: () => nav.open(section),
+          },
+        ]),
+    ...[
+      { ratingKey: item.grandparentRatingKey, label: item.grandparentTitle },
+      { ratingKey: item.parentRatingKey, label: item.parentTitle },
+    ].flatMap(({ ratingKey, label }) =>
+      ratingKey === undefined || label === undefined
+        ? []
+        : [
+            {
+              label,
+              href: Route.format({ kind: "Item", ratingKey, server }),
+              onClick: () => void items.openByKey(ratingKey),
+            },
+          ],
+    ),
+    { label: item.title },
+  ];
+}
+
+export function breadcrumbs(
+  { stage, view }: { readonly stage: Stage; readonly view: View },
+  /** The open item in full, which names its library and parents. */
+  detailed: MediaItem | undefined,
+  /** The library a library page shows. */
+  library: string | undefined,
+  catalog: Catalog,
+  nav: Navigation,
+  items: ItemPages,
+): readonly AppHeaderBreadcrumb[] {
+  if (stage.kind === "Details") {
+    const { item } = stage;
+    const full = detailed?.ratingKey === item.ratingKey ? detailed : item;
+    return itemCrumbs(full, catalog, nav, items);
+  }
+  if (stage.kind === "Together") return [{ label: "Watch Together" }];
+  switch (view.kind) {
+    case "Library":
+    case "Section":
+      return [{ label: library ?? "Library" }];
+    case "Hub":
+    case "Collection":
+      return [{ label: view.title }];
+    case "Watchlist":
+      return [{ label: "Watchlist" }];
+    case "Rooms":
+      return [{ label: "Watch Together" }];
+    case "Settings":
+      return [
+        { label: "Settings" },
+        ...settingsPages
+          .filter(({ page }) => page === view.page)
+          .map(({ title }) => ({ label: title })),
+      ];
+    case "Home":
+      return [];
+  }
+}
