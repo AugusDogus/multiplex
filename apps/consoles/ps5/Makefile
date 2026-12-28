@@ -71,7 +71,7 @@ $(BUILD_DIR)/%.o: %.c FORCE
 $(BUILD_DIR)/multiplex.elf: $(OBJS)
 	$(CC) $(OBJS) $(LIBS) -o $@
 
-PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS ENABLE_CODECS
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS ENABLE_CODECS
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-ps5sdk $(CURDIR)
 	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps5sdk make -j4 -C apps/consoles/ps5 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))

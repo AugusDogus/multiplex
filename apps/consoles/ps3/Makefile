@@ -70,7 +70,7 @@ $(BUILD_DIR)/multiplex.elf: $(SRCS)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 	$(PS3DEV)/bin/sprxlinker $@
 
-PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS MBEDTLS_CFLAGS MBEDTLS_LIBS ENABLE_CODECS MPX_LOG_MEDIA
+PODMAN_OPTIONS := $(PLEX_ENDPOINTS) ENABLE_TLS ENABLE_CODECS MPX_LOG_MEDIA
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-ps3dev $(CURDIR)
 	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps3dev make -C apps/consoles/ps3 $(foreach var,$(PODMAN_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
