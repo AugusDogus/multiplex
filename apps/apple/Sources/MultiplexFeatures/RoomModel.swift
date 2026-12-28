@@ -69,6 +69,7 @@ public final class RoomModel {
     @ObservationIgnored private var readySignal: Task<Void, Never>?
     @ObservationIgnored private var readyReporter = ReadyReporter()
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
+    @ObservationIgnored private var jumpLead = JumpLead()
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
     @ObservationIgnored private var mediaTask: Task<Void, Never>?
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
@@ -231,9 +232,8 @@ public final class RoomModel {
                 throw .roomMediaUnavailable(room: room.title, reason: "Multiplex could not switch to \(roomServer.name)")
             }
             let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
-                guard let state = player?.controller.state, state.isReadyToPlay else { return nil }
                 // Positions are sampled every 250ms; project to now so heartbeats see no sampling lag.
-                return state.positionMs(at: PlaybackState.clockMs())
+                player?.controller.state.measuredPositionMs(at: PlaybackState.clockMs())
             }
             let syncPlay = try SyncPlaySession(options: .init(
                 url: Together.syncPlayURL(context, room: room),
@@ -245,6 +245,7 @@ public final class RoomModel {
                 sourceUri: source.rawValue
             ))
             playerReady = false
+            jumpLead = JumpLead()
             listen(to: syncPlay)
             try await entry.connect(syncPlay, for: attempt)
             self.room = room
@@ -532,7 +533,7 @@ public final class RoomModel {
             // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.
             noteRoomPlaying(outcome.action)
             guard playerReady else { return }
-            apply(outcome.action)
+            apply(jumpLead.aim(outcome, playerMs: player?.controller.state.measuredPositionMs(at: PlaybackState.clockMs())))
         case let .protocolError(message):
             error = .syncPlay(.undecodableFrame(reason: message))
         case let .closed(reason):
