@@ -3,7 +3,7 @@ import { type RefObject, type SyntheticEvent, useEffect, useRef, useState } from
 import type { PlaybackIntent } from "../../client/playback";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
 import { useStream } from "./playerStream";
-import { type SyncCommand, useRoomCommand } from "./playerSync";
+import { type SyncCommand, useFollower } from "./playerSync";
 import { SeekRange } from "./seekRange";
 import { Volume } from "./volume";
 
@@ -77,7 +77,7 @@ export function usePlayback(
     { intent, startAtSeconds, autoplay },
     { isLed: () => command !== undefined, onLost: options.onStreamLost },
   );
-  const follow = useRoomCommand(media, command, stream.setBlocked);
+  const follower = useFollower(media, command, stream.setBlocked);
   useEffect(() => {
     const el = media.current;
     if (el && speedAllowed) el.playbackRate = rate;
@@ -199,7 +199,7 @@ export function usePlayback(
   const events = {
     onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
       if (speedAllowed) event.currentTarget.playbackRate = rate;
-      follow();
+      follower.apply(command);
       sync();
       syncVolume();
       readiness();
@@ -211,6 +211,7 @@ export function usePlayback(
     onDurationChange: sync,
     onProgress: () => {
       sync();
+      follower.loaded();
       readiness({ stalled: false });
     },
     onPlay: () => {
@@ -234,17 +235,23 @@ export function usePlayback(
     onStalled: () => readiness({ stalled: true }),
     onCanPlay: () => {
       setWaiting(false);
+      follower.loaded();
       readiness({ waiting: false, stalled: false });
     },
     onCanPlayThrough: () => readiness({ waiting: false, stalled: false }),
-    onSeeking: () => readiness({ seeking: true }),
+    onSeeking: () => {
+      follower.seeking();
+      readiness({ seeking: true });
+    },
     onSeeked: () => {
       setWaiting(false);
+      follower.loaded();
       sample("Seeked");
       readiness({ seeking: false });
     },
     onPlaying: () => {
       setWaiting(false);
+      follower.loaded();
       setEnded(false);
       sync();
       readiness({ waiting: false, stalled: false });

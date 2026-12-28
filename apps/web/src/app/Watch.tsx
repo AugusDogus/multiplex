@@ -921,13 +921,7 @@ export function TogetherSession(props: {
     () => [...users, ...invited.filter((friend) => !users.some((user) => user.id === friend.id))],
     [users, invited],
   );
-  const view = useRoom(
-    sync,
-    props.room,
-    props.session,
-    members,
-    () => handle.current?.playing() === true,
-  );
+  const view = useRoom(sync, props.room, props.session, members);
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, notices);
