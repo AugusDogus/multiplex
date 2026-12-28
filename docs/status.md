@@ -31,7 +31,7 @@ How far each app is, what was tried where, and what nobody has checked yet. The 
 
 The runs on record of the phone and TV apps are from emulators and simulators. A Watch Together room has been played in the web app, the Linux app and every console app that plays. On 28 December 2026 an iPhone and an iPad simulator also stayed in step in one room, against the local test server. The same day the Android phone, Android TV and Apple TV apps, in emulators and a simulator, were each in a room with the web app, with starts, pauses and seeks from both sides, two quick seeks, and a seek and a pause at once. While playing they were typically less than 0.3 seconds apart and at worst 0.4, except for two stalls: 0.8 seconds on Android TV, and 2.7 when the phone started. This was against a copy of the test server changed to act like Plex's, not Plex's own room server, and on no real device.
 
-**No console app has run on a real console yet.** The sizes are those of a widescreen film. The pictures a second were counted in emulators in December 2026, with two to three minutes of Tears of Steel, and for the Xbox One on a PC with another clip. A real console will be slower: the emulators of the older ones do not model the processor's cache misses, and those of the PlayStation 3 and 4 are as fast as the computer they run on. By our estimate a real PlayStation 3 is too slow for 720p. On the Dreamcast and PlayStation 3 the picture was more than a tenth of a second behind the sound 1% of the time. [All the numbers](../apps/consoles/ENGINEERING.md#video-speed) are in the console notes. An older Multiplex (version 1, with different code) did play video on a real GameCube in August 2026.
+**The first GameCube app, in version 1, ran on a real GameCube.** The console apps of version 2 are new code, and have only run in emulators so far. The sizes are those of a widescreen film. The pictures a second were counted in emulators in December 2026, with two to three minutes of Tears of Steel, and for the Xbox One on a PC with another clip. A real console will be slower: the emulators of the older ones do not model the processor's cache misses, and those of the PlayStation 3 and 4 are as fast as the computer they run on. By our estimate a real PlayStation 3 is too slow for 720p. On the Dreamcast and PlayStation 3 the picture was more than a tenth of a second behind the sound 1% of the time. [All the numbers](../apps/consoles/ENGINEERING.md#video-speed) are in the console notes.
 
 If you have one of these consoles and it already runs homebrew, [trying it](../apps/consoles/README.md) is the most useful thing you can do for this project.
 
@@ -42,7 +42,7 @@ If you have one of these consoles and it already runs homebrew, [trying it](../a
 - Room links that show a preview, or open the installed app without asking.
 - Sharp video on the older consoles: the Dreamcast, GameCube, Wii, PlayStation 2 and first Xbox get a small picture, as the table says.
 - On all consoles: 4K, HDR, downloads, and decoding video on the video chip.
-- A run on any real console.
+- A run of version 2 on a real console.
 
 The smaller gaps are on each app's page: [Android](../apps/android/README.md#known-gaps), [Apple](../apps/apple/README.md#known-gaps), [Dreamcast](../apps/consoles/dreamcast/README.md#known-limits) and [all consoles](../apps/consoles/README.md#not-on-consoles).
 
@@ -74,7 +74,7 @@ How the work is checked:
 What no person has checked, as far as this repository shows:
 
 - The code, line by line. No pull request for version 2 has a review by a person on GitHub.
-- Any console app on a console.
+- The console apps of version 2 on a console.
 - The sound of the console apps in emulators. It was measured, not listened to.
 - Titles in Chinese, Japanese, Korean, Vietnamese, Cyrillic, Greek and other scripts on consoles. Nobody who reads them has looked at the pages.
 
