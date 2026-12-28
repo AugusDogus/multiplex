@@ -18,7 +18,7 @@ These are instructions per frame for this FFmpeg in a 32-bit Pentium III build, 
 
 Stereo AAC at 128 kbps takes another 10 million a second (2%). So the app asks the transcoder for at most 480x360 at 1 Mbps: 480x270 for a 16:9 title. When decoding falls behind it skips deblocking first and then pictures nothing else depends on.
 
-During playback in xemu 18 MB of the 64 MB stay free.
+In xemu, 20 minutes of a grainy 480x270 film at 24 pictures a second played without a decoding error. Free memory settled at 15.6 of 64 MB after five minutes.
 
 Drawing the interface on the CPU cost 198 million instructions a frame, about 3 frames a second, which is why the NV2A does it.
 
