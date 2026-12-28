@@ -90,7 +90,8 @@ object FriendsXml {
         PlexError.Decode(
             OPERATION,
             source,
-            "plex.tv returned a friends list Multiplex could not read (${why ?: "malformed XML"}). Nothing was changed; rooms still work without invites, retry later.",
+            why ?: "malformed XML",
+            "Plex sent a friends list Multiplex could not read. Rooms still work without invites. Try again later.",
         ),
     )
 }
@@ -172,7 +173,7 @@ class FriendsClient(private val context: PlexContext, private val http: PlexHttp
         val operation = "List Plex community friends"
         val endpoint = context.endpoints.communityApi
         val url = endpoint.toHttpUrlOrNull() ?: return PlexResult.err(
-            PlexError.Network(operation, endpoint, "$operation has an invalid address ($endpoint). Nothing was sent; shared friends still load."),
+            PlexError.Network(operation, endpoint, "not a valid address", "Your friends list could not be loaded. Rooms still work without invites."),
         )
         val body = PlexJson.encodeToString(GraphqlRequest.serializer(), GraphqlRequest(ALL_FRIENDS_QUERY, ALL_FRIENDS_OPERATION))
         return http.json(operation, url, CommunityResponse.serializer(), token = session.token, method = HttpMethod.POST, body = body, headers = PRODUCT)
@@ -181,7 +182,7 @@ class FriendsClient(private val context: PlexContext, private val http: PlexHttp
                 if (response.errors.isNotEmpty() || data == null) {
                     val why = response.errors.joinToString("; ") { it.message }.ifBlank { "no data" }
                     PlexResult.err(
-                        PlexError.Decode(operation, PlexHttp.redact(url), "community.plex.tv refused the friends query ($why). Nothing was changed; shared friends still load, retry later."),
+                        PlexError.Decode(operation, PlexHttp.redact(url), why, "Plex would not send your friends list. Rooms still work without invites. Try again later."),
                     )
                 } else {
                     PlexResult.ok(data)

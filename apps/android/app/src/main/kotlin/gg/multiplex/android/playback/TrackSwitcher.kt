@@ -124,11 +124,11 @@ class TrackSwitcher(
             val latest = if (decision is TrackSwitch.Native) decide() else decision
             val localOnly = saveError is PlexError.Network && latest is TrackSwitch.Native
             val failure = if (saveError != null && !localOnly) {
-                "Could not switch tracks: ${saveError.message} The current track keeps playing."
+                "The track was not switched. The current track keeps playing. ${saveError.message}"
             } else {
                 applySelection(current.copy(item = current.item.withSelection(next)), latest, mine)
             }
-            if (localOnly && failure == null) return@withLock "Track changed on this device. Multiplex will sync with Plex before the next transcode."
+            if (localOnly && failure == null) return@withLock "The track changed on this device. Your server hears of it once you are connected."
             if (failure == null || stale()) return@withLock null
             // Restore a confirmed change (including a superseded pick) immediately. A lost
             // response alone can wait until the next operation that needs Plex.
@@ -187,7 +187,7 @@ class TrackSwitcher(
         }
         if (!order.isCurrent(mine)) return null
         val intent = when (planned) {
-            is PlexResult.Err -> return "${planned.error.message} The current stream keeps playing."
+            is PlexResult.Err -> return "${planned.error.message} What was playing goes on."
             is PlexResult.Ok -> planned.value
         }
         val active = engine.status.value as? PlaybackStatus.Active
@@ -213,7 +213,7 @@ class TrackSwitcher(
     } catch (_: IllegalStateException) {
         "The player is unavailable. Try again."
     } catch (_: IllegalArgumentException) {
-        "The player rejected the stream. Check the selected tracks and try again."
+        "The player could not use that track. Pick another one, or try again."
     }
 
     private fun loaded(playback: VideoPlayback?) {
@@ -239,7 +239,7 @@ class TrackSwitcher(
         val server = current.server ?: return TrackSwitching.NEEDS_SERVER
         val partId = current.item.firstPart?.id ?: return TrackSwitching.NEEDS_SERVER
         val failure = persist(server, partId, committed) ?: return null
-        return "Could not sync the playing tracks with Plex. ${failure.message} Please try again."
+        return "Your server does not know which tracks are playing. ${failure.message}"
     }
 
     /** A single replacement handles both rejected audio and subtitles, after any pending PUT. */

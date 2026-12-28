@@ -338,6 +338,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         if (error != null) {
             PlaybackErrorBanner(
                 error,
+                status.errorDetails,
                 canLowerQuality = canPickQuality && quality.lower() != null,
                 onRetry = viewModel::retryPlayback,
                 onLowerQuality = viewModel::lowerQuality,

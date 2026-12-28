@@ -57,6 +57,6 @@ class ProgressQueueStore(private val file: File, private val io: CoroutineDispat
     }
 
     private fun failure(operation: String) = PlexResult.err(
-        PlexError.Download("progress", "Could not $operation. Downloads are intact. Check device storage and retry."),
+        PlexError.Download("progress", "Your downloads are intact. Check that this device has space left. ($operation)"),
     )
 }

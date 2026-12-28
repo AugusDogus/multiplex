@@ -125,7 +125,8 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
         fun refuse(why: String) = PlexResult.err(
             PlexError.SyncPlay(
                 SyncPlayFailure.UnsafeEndpoint,
-                "Room ${room.id} advertised SyncPlay at $host:$port, which $why. Nothing was sent; ask the host to recreate the room.",
+                "This room asks to connect somewhere that is not Plex, so Multiplex stayed out of it. Ask the host to make a new room.",
+                "Room ${room.id} advertised SyncPlay at $host:$port, which $why",
             ),
         )
         if (!HOST.matches(host) || (port != -1 && port !in 1..65_535)) return refuse("is not a valid host and port")

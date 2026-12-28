@@ -176,7 +176,7 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
     val hubs by browser.hubs.collectAsStateWithLifecycle()
     when (val h = hubs) {
         Remote.Idle, Remote.Loading -> Shelves()
-        is Remote.Failed -> Message(h.error.message, onRetry = browser::reload)
+        is Remote.Failed -> Message(h.error, onRetry = browser::reload)
         is Remote.Loaded -> if (h.value.isEmpty()) {
             Message("Nothing to recommend in ${browser.section.title} yet.")
         } else {
@@ -193,7 +193,7 @@ private fun <T> Posters(remote: Remote<List<T>>, empty: String, onRetry: () -> U
     val width = gridTileWidth()
     when (remote) {
         Remote.Idle, Remote.Loading -> PosterGrid { items(PLACEHOLDERS) { TileSkeleton(width) } }
-        is Remote.Failed -> Message(remote.error.message, onRetry)
+        is Remote.Failed -> Message(remote.error, onRetry)
         is Remote.Loaded -> if (remote.value.isEmpty()) {
             Message(empty)
         } else {
@@ -208,7 +208,7 @@ private const val PLACEHOLDERS = 4
 @Composable
 private fun Categories(remote: Remote<List<LibraryCategory>>, browser: LibraryBrowser) {
     val spacing = Multiplex.spacing
-    if (remote is Remote.Failed) return Message(remote.error.message, onRetry = browser::reload)
+    if (remote is Remote.Failed) return Message(remote.error, onRetry = browser::reload)
     if (remote is Remote.Loaded && remote.value.isEmpty()) return Message("No categories in this library.")
     LazyVerticalGrid(
         GridCells.Fixed(if (Multiplex.viewport.isExpanded) 3 else 1),

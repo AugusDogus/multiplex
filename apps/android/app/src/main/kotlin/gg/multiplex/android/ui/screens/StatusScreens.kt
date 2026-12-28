@@ -56,6 +56,7 @@ import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.reach.NextTry
 import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.ServerChoice
@@ -144,9 +145,9 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> 
 }
 
 @Composable
-fun ErrorScreen(message: String, onRetry: () -> Unit) = Centered {
-    Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
-    Button(onClick = onRetry) { Text("Try Again") }
+internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = Centered {
+    Text(error.message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
+    ErrorActions(error.details) { Button(onClick = onRetry) { Text("Try Again") } }
 }
 
 /**

@@ -14,7 +14,7 @@ class TranscodeSessions(private val library: LibraryClient, private val scope: C
     private var server: VerifiedServer? = null
     private var sessions = emptySet<String>()
     private var active: String? = null
-    val errors = MutableSharedFlow<String>()
+    val errors = MutableSharedFlow<PlexError>()
 
     fun replace(server: VerifiedServer?, queue: List<QueueEntry>, start: Int) {
         stop()
@@ -41,7 +41,7 @@ class TranscodeSessions(private val library: LibraryClient, private val scope: C
         scope.launch {
             val result = library.stopTranscode(owner, id)
             if (result is PlexResult.Err && (result.error as? PlexError.Http)?.status != 404) {
-                errors.emit(result.error.message)
+                errors.emit(result.error)
             }
         }
     }

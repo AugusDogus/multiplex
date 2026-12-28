@@ -31,15 +31,23 @@ data class ConnectionAttempt(val uri: String, val outcome: String)
 enum class SyncPlayFailure { ConnectFailed, Timeout, NotConnected, UnsafeEndpoint }
 
 /**
- * Structured, user-recoverable failures. Every [message] says what happened, what is still
- * intact, and what to do next; tokens are always redacted from URLs.
+ * Structured, user-recoverable failures. Every [message] is for a viewer: what went wrong and what
+ * to do, without addresses, status codes or exception texts. Those are in [details], which the UI
+ * shows only when asked; tokens are always redacted from URLs.
  */
 sealed interface PlexError {
     val message: String
+    val details: String? get() = null
 
-    data class Http(val operation: String, val url: String, val status: Int, override val message: String) : PlexError
-    data class Network(val operation: String, val url: String, override val message: String) : PlexError
-    data class Decode(val operation: String, val url: String, override val message: String) : PlexError
+    data class Http(val operation: String, val url: String, val status: Int, override val message: String) : PlexError {
+        override val details get() = "$operation: HTTP $status from $url"
+    }
+    data class Network(val operation: String, val url: String, val reason: String, override val message: String) : PlexError {
+        override val details get() = "$operation: $reason ($url)"
+    }
+    data class Decode(val operation: String, val url: String, val reason: String, override val message: String) : PlexError {
+        override val details get() = "$operation: $reason ($url)"
+    }
     data class PinExpired(val pinId: Long, override val message: String) : PlexError
     data class NoServerFound(override val message: String) : PlexError
     data class ServerUnreachable(
@@ -49,20 +57,22 @@ sealed interface PlexError {
         override val message: String,
         /** Whether something answered at one of its addresses, only with an error. */
         val answered: Boolean = false,
-    ) : PlexError
+    ) : PlexError {
+        override val details get() = attempts.joinToString("\n") { "${it.uri}: ${it.outcome}" }.ifBlank { null }
+    }
     data class ItemNotFound(val key: String, override val message: String) : PlexError
 
     /** A Plex key was not a server-relative path, so no authenticated request was made for it. */
-    data class UnsafeServerPath(val key: String, override val message: String) : PlexError
+    data class UnsafeServerPath(val key: String, override val message: String, override val details: String) : PlexError
     data class PlaybackUnsupported(val ratingKey: String, override val message: String) : PlexError
 
     /** The item cannot go in that playlist (a container, or another media type); nothing was sent. */
     data class NotPlaylistable(val ratingKey: String, override val message: String) : PlexError
-    data class SyncPlay(val reason: SyncPlayFailure, override val message: String) : PlexError
+    data class SyncPlay(val reason: SyncPlayFailure, override val message: String, override val details: String? = null) : PlexError
 
     /** plex.tv refused the PIN for a protected Plex Home profile; the current profile is unchanged. */
     data class ProfilePin(val userUuid: String, override val message: String) : PlexError
 
     /** A local download could not be written or read; the server copy is untouched. */
-    data class Download(val ratingKey: String, override val message: String) : PlexError
+    data class Download(val ratingKey: String, override val message: String, override val details: String? = null) : PlexError
 }

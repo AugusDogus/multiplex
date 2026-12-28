@@ -62,10 +62,12 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.LiveView
-import gg.multiplex.android.ui.rememberLiveView
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.DETAILS
+import gg.multiplex.android.ui.primitives.DetailsText
 import gg.multiplex.android.ui.primitives.SyncStatusLabel
 import gg.multiplex.android.ui.primitives.formatClock
+import gg.multiplex.android.ui.rememberLiveView
 import gg.multiplex.android.ui.screens.ImageSubtitles
 import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.android.ui.screens.SubtitleOverlay
@@ -185,7 +187,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         focus.go(FocusSpot(SCRUBBER, SCRUBBER))
     }
     val canLower = !live && !status.nowPlaying.local && quality.lower() != null
-    val failed = if (status.error == null) emptyList() else listOfNotNull("retry", "lower".takeIf { canLower })
+    val failed = if (status.error == null) emptyList() else listOfNotNull("retry", "lower".takeIf { canLower }, "details".takeIf { status.errorDetails != null })
     val onBelow = focus.current?.row == BELOW && controls
 
     KeepAwake(running)
@@ -310,7 +312,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                 }
             }
         }
-        status.error?.let { PlaybackFailed(it, canLower, viewModel, Modifier.align(Alignment.Center)) }
+        status.error?.let { PlaybackFailed(it, status.errorDetails, canLower, viewModel, Modifier.align(Alignment.Center)) }
     }
 }
 
@@ -484,12 +486,15 @@ private fun Prompt(prompt: PlayerPrompt, countdown: AutoPlay.Countdown?, items: 
 
 /** Playback stopped: why, and the ways on that the message names. */
 @Composable
-private fun PlaybackFailed(message: String, canLower: Boolean, viewModel: AppViewModel, modifier: Modifier) {
+private fun PlaybackFailed(message: String, details: String?, canLower: Boolean, viewModel: AppViewModel, modifier: Modifier) {
+    var open by remember(details) { mutableStateOf(false) }
     Column(modifier.width(Tv.copyWidth).background(Multiplex.palette.surface2, Tv.panelShape).padding(Tv.gap), Arrangement.spacedBy(Tv.gap)) {
         Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
             TvButton(FocusSpot(PLAYER_ERROR, "retry"), "Retry", viewModel::retryPlayback)
             if (canLower) TvButton(FocusSpot(PLAYER_ERROR, "lower"), "Lower Quality", viewModel::lowerQuality)
+            if (details != null) TvButton(FocusSpot(PLAYER_ERROR, "details"), DETAILS, { open = !open })
         }
+        if (details != null && open) DetailsText(details)
     }
 }

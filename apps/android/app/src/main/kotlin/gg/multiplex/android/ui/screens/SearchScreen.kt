@@ -122,7 +122,7 @@ internal fun SearchScreen(viewModel: AppViewModel) {
             is SearchState.Searching -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
                 LoadingIndicator(Modifier.semantics { contentDescription = "Searching" })
             }
-            is SearchState.Failed -> Gutters { InlineMessage(s.error.message, onRetry = { viewModel.search(s.query) }) }
+            is SearchState.Failed -> Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) }
             is SearchState.Results -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance())) {
                 if (s.results.groups.isEmpty()) item(key = "none") { Gutters { InlineMessage("No results for “${s.query}”") } }
                 s.results.groups.forEach { group ->
@@ -144,7 +144,7 @@ internal fun SearchScreen(viewModel: AppViewModel) {
                     }
                 }
                 s.results.failures.firstOrNull()?.let { failure ->
-                    item(key = "failures") { Box(Modifier.padding(top = spacing.half)) { Gutters { InlineMessage("Some servers did not answer. ${failure.message}", onRetry = { viewModel.search(s.query) }) } } }
+                    item(key = "failures") { Box(Modifier.padding(top = spacing.half)) { Gutters { InlineMessage("Some servers did not answer. ${failure.message}", onRetry = { viewModel.search(s.query) }, failure.details) } } }
                 }
             }
         }

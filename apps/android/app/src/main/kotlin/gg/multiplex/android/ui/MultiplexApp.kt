@@ -82,7 +82,7 @@ internal val LocalBottomChrome = staticCompositionLocalOf { BottomChrome() }
 @Composable
 fun MultiplexApp(viewModel: AppViewModel) {
     val message by viewModel.notice.collectAsStateWithLifecycle()
-    val notice = remember(message) { message?.let { Notice(it, viewModel::dismissNotice) } }
+    val notice = remember(message) { message?.let { Notice(it.message, it.details, viewModel::dismissNotice) } }
     val chrome = remember { BottomChrome() }
     val pip = (LocalActivity.current as? MainActivity)?.inPictureInPicture == true
     val online by viewModel.online.collectAsStateWithLifecycle()
@@ -104,7 +104,7 @@ fun MultiplexApp(viewModel: AppViewModel) {
                     val watchingDownload = chrome.playerPx != null && (playback as? PlaybackStatus.Active)?.nowPlaying?.local == true
                     OfflineBanner(visible = !online && !watchingDownload && !chrome.saysUnreachable)
                     if (notice != null) {
-                        NoticeTimeout(notice)
+                        if (!notice.showsDetails) NoticeTimeout(notice)
                         MultiplexNotice(notice)
                     }
                 }
@@ -150,7 +150,7 @@ private fun Screens(viewModel: AppViewModel) {
             onReturn = viewModel::signInReturned,
             onCancel = viewModel::cancelLink,
         )
-        is Phase.Failed -> ErrorScreen(p.error.message, onRetry = viewModel::signInAgain)
+        is Phase.Failed -> ErrorScreen(p.error, onRetry = viewModel::signInAgain)
         is Phase.Reaching -> ReachServer(viewModel, p)
         // Everything under the shell belongs to one profile and one selected server.
         is Phase.Ready -> key(p.home.scope) { ServerScope(viewModel, p.home.server) { Shell(viewModel, p.home) } }

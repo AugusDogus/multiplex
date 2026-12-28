@@ -1,22 +1,33 @@
 package gg.multiplex.android.ui.primitives
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import gg.multiplex.android.ui.theme.Multiplex
 import kotlinx.coroutines.delay
 
 /** One transient app message, and how to close it. */
-data class Notice(val message: String, val onDismiss: () -> Unit) {
+data class Notice(val message: String, val details: String? = null, val onDismiss: () -> Unit) {
+    /** Whether [details] are open. Whoever opened them is reading, so the notice then stays until it is dismissed. */
+    var showsDetails by mutableStateOf(false)
+
     /** Past one line on a phone, the action moves under the text. */
-    val isLong: Boolean get() = message.length > SINGLE_LINE_CHARS
+    val isLong: Boolean get() = message.length > SINGLE_LINE_CHARS || details != null
 
     val durationMs: Long get() = if (isLong) LONG_MS else SHORT_MS
 
@@ -49,12 +60,30 @@ fun MultiplexNotice(notice: Notice, modifier: Modifier = Modifier) {
     Snackbar(
         modifier = modifier,
         action = {
-            TextButton(onClick = notice.onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = palette.textPrimary)) { Text("Dismiss") }
+            val colors = ButtonDefaults.textButtonColors(contentColor = palette.textPrimary)
+            Row {
+                if (notice.details != null && !notice.showsDetails) TextButton(onClick = { notice.showsDetails = true }, colors = colors) { Text(DETAILS) }
+                TextButton(onClick = notice.onDismiss, colors = colors) { Text("Dismiss") }
+            }
         },
         actionOnNewLine = notice.isLong,
         shape = Multiplex.tileShape,
         containerColor = palette.surface3,
         contentColor = palette.textPrimary,
         actionContentColor = palette.textPrimary,
-    ) { Text(notice.message, Modifier.padding(vertical = Multiplex.spacing.quarter)) }
+    ) {
+        Column(Modifier.padding(vertical = Multiplex.spacing.quarter), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter)) {
+            Text(notice.message)
+            if (notice.showsDetails && notice.details != null) DetailsText(notice.details)
+        }
+    }
+}
+
+/** The control that shows the technical side of an error. */
+const val DETAILS = "Details"
+
+/** What a viewer can pass on when they ask for help. */
+@Composable
+internal fun DetailsText(details: String, modifier: Modifier = Modifier) = SelectionContainer(modifier) {
+    Text(details, style = MaterialTheme.typography.bodySmall, color = Multiplex.palette.textSecondary)
 }

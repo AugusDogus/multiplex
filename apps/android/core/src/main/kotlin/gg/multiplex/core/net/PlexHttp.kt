@@ -4,7 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
@@ -51,17 +50,9 @@ class PlexHttp(
     private fun <T> decode(operation: String, url: HttpUrl, decoder: DeserializationStrategy<T>, text: String): PlexResult<T> =
         try {
             PlexResult.ok(PlexJson.decodeFromString(decoder, text))
-        } catch (e: SerializationException) {
-            PlexResult.err(
-                PlexError.Decode(
-                    operation,
-                    redact(url),
-                    "$operation returned a response Multiplex could not read (${e.message}). Nothing was changed; " +
-                        "the server may be running an unsupported version.",
-                ),
-            )
         } catch (e: IllegalArgumentException) {
-            PlexResult.err(PlexError.Decode(operation, redact(url), "$operation returned malformed JSON (${e.message})."))
+            // A SerializationException is one of these too. It goes on to quote the answer, which may hold a token.
+            PlexResult.err(PlexError.Decode(operation, redact(url), e.message?.lineSequence()?.first() ?: "unreadable JSON", unreadable(url)))
         }
 
     suspend fun empty(
@@ -118,12 +109,7 @@ class PlexHttp(
                 override fun onFailure(call: Call, e: IOException) {
                     continuation.resume(
                         PlexResult.err(
-                            PlexError.Network(
-                                operation,
-                                redact(url),
-                                "$operation could not reach ${url.host} (${e.message ?: e.javaClass.simpleName}). " +
-                                    "Check the network connection, then retry.",
-                            ),
+                            PlexError.Network(operation, redact(url), e.message ?: e.javaClass.simpleName, "${asked(url)} could not be reached. Check your connection, then try again."),
                         ),
                     )
                 }
@@ -141,26 +127,31 @@ class PlexHttp(
             response.body.string()
         } catch (e: IOException) {
             return PlexResult.err(
-                PlexError.Network(
-                    operation,
-                    redact(url),
-                    "$operation lost the connection to ${url.host} while reading the response (${e.message ?: e.javaClass.simpleName}). " +
-                        "Nothing was changed; check the network connection, then retry.",
-                ),
+                PlexError.Network(operation, redact(url), e.message ?: e.javaClass.simpleName, "The connection to ${asked(url, sentence = false)} was lost. Check your connection, then try again."),
             )
         }
         if (response.isSuccessful) return PlexResult.ok(text)
-        val hint = when (response.code) {
-            401 -> "It refuses this sign-in. Close and reopen Multiplex to connect again."
-            404 -> "The resource no longer exists on the server."
-            else -> "Retry shortly; if it keeps failing, check the server logs."
+        val who = asked(url)
+        val message = when (response.code) {
+            401 -> "$who refuses this sign-in. Close and reopen Multiplex to connect again."
+            403 -> "$who does not allow this account to do that. The server's owner can change what it may do."
+            404 -> "$who no longer has this. It may have been moved or removed."
+            429 -> "$who is busy. Wait a minute, then try again."
+            else -> "$who ran into a problem. Try again in a moment."
         }
-        return PlexResult.err(
-            PlexError.Http(operation, redact(url), response.code, "$operation failed with HTTP ${response.code}. $hint"),
-        )
+        return PlexResult.err(PlexError.Http(operation, redact(url), response.code, message))
     }
 
     companion object {
+        /** Who answers [url], as a viewer knows them. */
+        fun asked(url: HttpUrl, sentence: Boolean = true): String = when {
+            url.host == "plex.tv" || url.host.endsWith(".plex.tv") -> "Plex"
+            sentence -> "Your Plex server"
+            else -> "your Plex server"
+        }
+
+        fun unreadable(url: HttpUrl): String = "${asked(url)} sent an answer Multiplex could not read. Try again in a moment. If it keeps happening, Multiplex or the server may need an update."
+
         /** Never leak `X-Plex-Token` into logs or error messages. */
         fun redact(url: HttpUrl): String =
             if (url.queryParameter("X-Plex-Token") == null) {
@@ -179,12 +170,12 @@ class PlexHttp(
 fun resolveUrl(operation: String, base: String, path: String): PlexResult<HttpUrl> {
     val baseUrl = base.toHttpUrlOrNull()
         ?: return PlexResult.err(
-            PlexError.Network(operation, base, "$operation has an invalid address ($base). Nothing was sent; sign in again to refresh server addresses."),
+            PlexError.Network(operation, base, "not a valid address", "Your Plex server gave an address that does not work. Sign out and in again to refresh it."),
         )
     val unsafe = PlexError.UnsafeServerPath(
         path,
-        "$operation was refused: \"$path\" is not a path on ${baseUrl.host}, so no token was sent. " +
-            "Pick another item; if this keeps happening, the server returned unexpected metadata.",
+        "Your Plex server pointed somewhere else for this, so Multiplex did not follow it. Pick something else.",
+        "$operation: \"$path\" is not a path on ${baseUrl.host}, so no token was sent",
     )
     if (!path.startsWith("/") || path.startsWith("//") || '\\' in path) return PlexResult.err(unsafe)
     val resolved = baseUrl.resolve(path)

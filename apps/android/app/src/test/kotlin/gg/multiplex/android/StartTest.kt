@@ -112,7 +112,7 @@ class StartTest {
         }
 
         assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
-        assertTrue("was ${model.notice.value}", model.notice.value.orEmpty().startsWith("This device can no longer read its saved sign-in."))
+        assertTrue("was ${model.notice.value}", model.notice.value?.message.orEmpty().startsWith("This device can no longer read its saved sign-in."))
         model.viewModelScope.cancel()
     }
 }

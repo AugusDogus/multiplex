@@ -17,7 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -29,6 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.DETAILS
+import gg.multiplex.android.ui.primitives.DetailsText
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.Avatar
@@ -39,6 +43,7 @@ import gg.multiplex.android.ui.screens.rememberClock
 import gg.multiplex.android.ui.screens.serverLine
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.HomeUser
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.reach.NextTry
 import gg.multiplex.core.reach.Reaching
 
@@ -106,12 +111,17 @@ internal fun TvConnecting(message: String, detail: String? = null) {
 
 /** Signing in went wrong. */
 @Composable
-internal fun TvFailed(message: String, onRetry: () -> Unit) {
+internal fun TvFailed(error: PlexError, onRetry: () -> Unit) {
     val focus = remember { TvFocus() }
-    TvFocusScope(focus, listOf(FocusRow("choices", listOf("again"))), active = true, Modifier.fillMaxSize()) {
+    var open by remember(error) { mutableStateOf(false) }
+    TvFocusScope(focus, listOf(FocusRow("choices", listOfNotNull("again", "details".takeIf { error.details != null }))), active = true, Modifier.fillMaxSize()) {
         Centered {
-            Text(message, Modifier.widthIn(max = Tv.copyWidth), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
-            TvButton(FocusSpot("choices", "again"), "Try Again", onRetry)
+            Text(error.message, Modifier.widthIn(max = Tv.copyWidth), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
+            Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
+                TvButton(FocusSpot("choices", "again"), "Try Again", onRetry)
+                if (error.details != null) TvButton(FocusSpot("choices", "details"), DETAILS, { open = !open })
+            }
+            error.details?.takeIf { open }?.let { DetailsText(it, Modifier.widthIn(max = Tv.copyWidth)) }
         }
     }
 }
