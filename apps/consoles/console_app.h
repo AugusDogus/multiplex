@@ -47,6 +47,7 @@ enum { MPX_CONSOLE_IO_BYTES = 256 * 1024 };
 #include "mpx_loader.h"
 #include "mpx_player.h"
 #include "mpx_plex.h"
+#include "mpx_settings.h"
 #include "mpx_sock_hal.h"
 #if defined(MPX_ENABLE_TLS) && !defined(MPX_CONSOLE_EXTERNAL_TLS)
 #define MPX_CONSOLE_TLS
@@ -178,6 +179,8 @@ typedef struct MpxConsoleHooks {
    * not its tier: see mpx_dc_media_qualities(). */
   MpxQuality qualities[MPX_APP_QUALITIES];
   size_t quality_count;
+  /* The language this console is set to, such as "de", if it says. */
+  const char *language;
   /* This console dims the screen by itself when nobody presses anything. Its HAL
    * then holds that off while mpx_player_shows_film(). */
   bool system_dims;
@@ -189,6 +192,7 @@ typedef struct MpxConsoleHooks {
 typedef struct MpxConsoleSaved {
   char url[256], machine[128];
   char server[MPX_APP_NAME_MAX], profile[MPX_APP_NAME_MAX];
+  char network[8]; /* "local" or "remote", or nothing from before it was kept. */
 } MpxConsoleSaved;
 
 typedef struct MpxConsoleAppState {
@@ -1755,9 +1759,11 @@ static inline bool mpx_console_read_saved(const MpxStorageHal *storage,
     return false;
   }
   text[len] = '\0';
-  char *const lines[] = {out->url, out->machine, out->server, out->profile};
+  char *const lines[] = {out->url, out->machine, out->server, out->profile,
+                         out->network};
   const size_t caps[] = {sizeof(out->url), sizeof(out->machine),
-                         sizeof(out->server), sizeof(out->profile)};
+                         sizeof(out->server), sizeof(out->profile),
+                         sizeof(out->network)};
   const char *at = text;
   for (size_t i = 0u; i < sizeof(lines) / sizeof(lines[0]); ++i) {
     const size_t n = strcspn(at, "\n");
@@ -1768,6 +1774,18 @@ static inline bool mpx_console_read_saved(const MpxStorageHal *storage,
     at += n + (at[n] != '\0' ? 1u : 0u);
   }
   return out->url[0] != '\0';
+}
+
+static inline void mpx_console_read_settings(MpxConsoleAppState *s) {
+  const MpxStorageHal *storage = &s->hal->storage;
+  char text[MPX_KV_VALUE_MAX + 1];
+  size_t len = 0u;
+  if (storage->read_blob != NULL &&
+      storage->read_blob(storage->ctx, MPX_KV_SETTINGS_KEY, (uint8_t *)text,
+                         sizeof(text) - 1u, &len) == MPX_OK) {
+    text[len] = '\0';
+    mpx_settings_read(&s->app, text);
+  }
 }
 
 /* Takes up the sign-in that is stored for this server. Nothing is asked of the
@@ -1786,6 +1804,9 @@ static inline bool mpx_console_resume(MpxConsoleAppState *s,
     return false;
   }
   s->saved = *saved;
+  if (saved->network[0] != '\0') {
+    s->plex.server_local = !strcmp(saved->network, "local");
+  }
   memcpy(s->plex.server_name, saved->server, sizeof(s->plex.server_name));
   memcpy(s->app.server_name, saved->server, sizeof(s->app.server_name));
   memcpy(s->app.profile_name, saved->profile, sizeof(s->app.profile_name));
@@ -1829,6 +1850,9 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
     s->app.quality++;
   }
 #endif
+  s->app.settings.quality_home = s->app.settings.quality_away = s->app.quality;
+  s->app.language = mpx_language_of(hooks.language);
+  mpx_console_read_settings(s);
   if (st == MPX_OK) {
     st = mpx_console_configure(s, hal, cfg, server_url_opt);
   }
@@ -1899,17 +1923,42 @@ static inline void mpx_console_remember_server(MpxConsoleAppState *s) {
   snprintf(now.machine, sizeof(now.machine), "%s", s->plex.machine_id);
   snprintf(now.server, sizeof(now.server), "%s", s->app.server_name);
   snprintf(now.profile, sizeof(now.profile), "%s", s->app.profile_name);
+  snprintf(now.network, sizeof(now.network), "%s",
+           s->plex.server_local ? "local" : "remote");
   if (memcmp(&now, &s->saved, sizeof(now)) == 0) {
     return;
   }
   s->saved = now;
-  char text[sizeof(now) + 4u];
-  const int n = snprintf(text, sizeof(text), "%s\n%s\n%s\n%s", now.url,
-                         now.machine, now.server, now.profile);
+  char text[sizeof(now) + 5u];
+  const int n = snprintf(text, sizeof(text), "%s\n%s\n%s\n%s\n%s", now.url,
+                         now.machine, now.server, now.profile, now.network);
   MpxStatus st = s->hal->storage.write_blob(
       s->hal->storage.ctx, MPX_KV_LAST_SERVER_KEY, (const uint8_t *)text,
       (size_t)n);
   printf("MPX_PLEX last_server_save=%d\n", (int)st);
+}
+
+/* Keeps changed settings for the next boot. A memory card takes so long that a
+ * film would stutter, so there it waits for a pause or another stream. */
+static inline void mpx_console_remember_settings(MpxConsoleAppState *s) {
+  const MpxStorageHal *storage = &s->hal->storage;
+  MpxApp *app = &s->app;
+  const bool film = app->screen == MPX_SCREEN_PLAYER && !app->player_paused &&
+                    !app->player_waiting && !app->player_reopen &&
+                    app->player_failed == MPX_FAILURE_NONE;
+  if (!app->settings_changed || film || storage->write_blob == NULL) {
+    return;
+  }
+  app->settings_changed = false;
+  char text[MPX_SETTINGS_TEXT];
+  const size_t len = mpx_settings_write(app, text);
+  const MpxStatus st = storage->write_blob(
+      storage->ctx, MPX_KV_SETTINGS_KEY, (const uint8_t *)text, len);
+  printf("MPX_SETTINGS save=%d\n", (int)st);
+  if (st != MPX_OK) {
+    mpx_app_say(app, "Your settings could not be saved. They stay until this "
+                     "console is switched off.");
+  }
 }
 
 static inline void mpx_console_app_frame(MpxConsoleAppState *s,
@@ -1938,6 +1987,7 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
     mpx_console_keep_reaching(s);
   }
   mpx_console_remember_server(s);
+  mpx_console_remember_settings(s);
   if (s->link == MPX_CONSOLE_LINK_ONLINE) {
     mpx_console_update_media(s, &hal->media, step_ms);
   }
@@ -1966,6 +2016,8 @@ static inline void mpx_console_app_finish(MpxConsoleAppState *s,
     (void)mpx_console_stop_media(s, &hal->media, MPX_OK);
   }
   mpx_console_retry_stop(s, true);
+  s->app.player_paused = true; /* No film is left to disturb. */
+  mpx_console_remember_settings(s);
   mpx_console_close_room(s);
   printf("MPX_CONSOLE exit link=%d screen=%d frames=%" PRIu64 "\n",
          (int)s->link, (int)s->app.screen, s->app.perf.frame_index);

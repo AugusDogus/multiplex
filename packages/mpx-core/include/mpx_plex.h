@@ -28,6 +28,7 @@ typedef struct MpxPlexClient {
   char account_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
   /* Discovery takes only this server when set. */
   char wanted_machine[128];
+  bool server_local; /* server_base_url is an address on this network. */
   bool logos; /* Ask for title logos, which make every list longer. */
   uint16_t last_status; /* Of the last answer, to explain a refusal, */
   bool last_plex; /* and whether plex.tv was asked, not the server. */
@@ -178,11 +179,16 @@ MpxStatus mpx_plex_remove_from_continue_watching(MpxPlexClient *client,
                                                  const char *rating_key);
 MpxStatus mpx_plex_scrobble(MpxPlexClient *client, const char *rating_key);
 MpxStatus mpx_plex_unscrobble(MpxPlexClient *client, const char *rating_key);
-/* Markers and tracks of app->playing, before it opens. */
+/* Markers and tracks of app->playing, before it opens, with the tracks that the
+ * settings ask for. */
 MpxStatus mpx_plex_prepare_playback(MpxPlexClient *client, MpxApp *app);
 /* Saves the audio or subtitle choice for a part. Subtitle 0 is off. */
 MpxStatus mpx_plex_select_stream(MpxPlexClient *client, uint32_t part_id,
                                  bool subtitles, uint32_t stream_id);
+/* The same for the title in app->detail, which then says so too. A NULL track is
+ * no subtitles. */
+MpxStatus mpx_plex_choose_track(MpxPlexClient *client, MpxApp *app,
+                                bool subtitles, const MpxStream *track);
 /* What a library can be narrowed by. MPX_ERR_NOT_FOUND when the server does not
  * say. */
 MpxStatus mpx_plex_load_filters(MpxPlexClient *client, const char *section,

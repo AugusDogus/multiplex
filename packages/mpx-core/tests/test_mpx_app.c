@@ -1420,7 +1420,7 @@ static void test_up_next(void) {
       render("six seconds left");
       EXPECT(!says("Play Now"), "not yet");
       app.player_pos_ms = 5996400u;
-      app.play_one = how == 3;
+      app.settings.play_one = how == 3;
       wait_ms(16u);
       render("four seconds left");
       EXPECT(says("Up Next in 4") == (how != 3) &&
@@ -1815,11 +1815,11 @@ static void test_player_settings(void) {
   app.is_demo_mode = false;
   app.detail.stream_count = 3u;
   app.detail.streams[0] =
-      (MpxStream){MPX_STREAM_AUDIO, 1u, true, "English (AAC Stereo)"};
+      (MpxStream){.type = MPX_STREAM_AUDIO, .id = 1u, .selected = true, .label = "English (AAC Stereo)"};
   app.detail.streams[1] =
-      (MpxStream){MPX_STREAM_SUBTITLE, 2u, false, "English (SRT)"};
+      (MpxStream){.type = MPX_STREAM_SUBTITLE, .id = 2u, .selected = false, .label = "English (SRT)"};
   app.detail.streams[2] =
-      (MpxStream){MPX_STREAM_SUBTITLE, 3u, false, "Spanish (SRT)"};
+      (MpxStream){.type = MPX_STREAM_SUBTITLE, .id = 3u, .selected = false, .label = "Spanish (SRT)"};
   press(MPX_BTN_MENU);
   render("player settings");
   EXPECT(says("Quality") && says("Subtitles") && !says("Audio"),
@@ -3189,7 +3189,7 @@ static void test_auto_play(void) {
         if (!strcmp(labels[i], "Auto Play"))
           app.panel[0].focus = (uint8_t)i;
       press(MPX_BTN_ACCEPT);
-      EXPECT(app.play_one && app.panel_depth == 1u, "Auto Play turns off");
+      EXPECT(app.settings.play_one && app.panel_depth == 1u, "Auto Play turns off");
     }
     mpx_app_finish_player(&app);
     EXPECT((off == 0) == !strcmp(app.playing.rating_key, "2"),

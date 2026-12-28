@@ -1,4 +1,5 @@
 #include "mpx_ui.h"
+#include "mpx_settings.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -139,12 +140,10 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
 /* Picture, audio and subtitle facts, right-aligned with the actions. */
 static void render_tracks(MpxUi *ui, int16_t left, int16_t y) {
   const MpxDetail *detail = &ui->app->detail;
-  const char *facts[3] = {detail->picture, NULL, NULL};
-  for (size_t i = 0u; i < detail->stream_count; ++i) {
-    const MpxStream *s = &detail->streams[i];
-    if (s->selected)
-      facts[s->type == MPX_STREAM_AUDIO ? 1 : 2] = s->label;
-  }
+  const MpxTracks tracks = mpx_app_tracks(ui->app);
+  const char *facts[3] = {
+      detail->picture, tracks.audio != NULL ? tracks.audio->label : NULL,
+      tracks.subtitle != NULL ? tracks.subtitle->label : NULL};
   const int16_t h = (int16_t)((ui->font.caption + (ui->sd ? 10 : 12)) & ~1);
   const int16_t pad = (int16_t)(h / 3);
   int16_t widths[3] = {0, 0, 0};

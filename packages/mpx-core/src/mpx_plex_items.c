@@ -1,4 +1,5 @@
 #include "mpx_plex_internal.h"
+#include "mpx_settings.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -516,6 +517,10 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     mpx_copy_text(app->profile_name, sizeof(app->profile_name),
                   c->account_name);
   mpx_copy_text(app->server_name, sizeof(app->server_name), c->server_name);
+  app->server_local = c->server_local;
+  app->server_hash = 2166136261u;
+  for (const char *p = c->machine_id; *p; ++p)
+    app->server_hash = (app->server_hash ^ (uint8_t)*p) * 16777619u;
   return MPX_OK;
 }
 
@@ -653,8 +658,56 @@ static void join_rating(MpxStrSlice item, const char *key, const char *image,
   mpx_join_text(out, cap, shown);
 }
 
+static bool says_commentary(MpxStrSlice stream, const char *key) {
+  static const char word[] = "commentary";
+  char text[160];
+  read_text(false, stream, key, text, sizeof(text));
+  for (const char *at = text; *at; ++at) {
+    size_t n = 0;
+    while (word[n] && (at[n] | 0x20) == word[n])
+      ++n;
+    if (!word[n])
+      return true;
+  }
+  return false;
+}
+
+void mpx_px_read_streams(MpxStrSlice streams, MpxDetail *detail) {
+  MpxStrSlice stream;
+  bool first = true;
+  while (detail->stream_count < MPX_APP_STREAMS &&
+         mpx_json_array_next(&streams, &first, &stream) == MPX_OK) {
+    uint32_t type = number(false, stream, "streamType");
+    MpxStream s = {.type = type == 3 ? MPX_STREAM_SUBTITLE : MPX_STREAM_AUDIO,
+                   .id = number(false, stream, "id")};
+    if ((type != 2 && type != 3) || !s.id)
+      continue;
+    (void)mpx_json_find_bool(stream, "selected", &s.selected);
+    (void)mpx_json_find_bool(stream, "default", &s.usual);
+    (void)mpx_json_find_bool(stream, "forced", &s.forced);
+    (void)mpx_json_find_bool(stream, "hearingImpaired", &s.hearing_impaired);
+    char language[24];
+    read_text(false, stream, "languageCode", language, sizeof(language));
+    s.language = mpx_language_of(language);
+    if (!s.language) {
+      read_text(false, stream, "language", language, sizeof(language));
+      s.language = mpx_language_named(language);
+    }
+    s.commentary = says_commentary(stream, "title") ||
+                   says_commentary(stream, "extendedDisplayTitle") ||
+                   says_commentary(stream, "displayTitle");
+    read_text(false, stream, "extendedDisplayTitle", s.label, sizeof(s.label));
+    if (!s.label[0] || strlen(s.label) + 1 >= sizeof(s.label))
+      read_text(false, stream, "displayTitle", s.label, sizeof(s.label));
+    if (!s.label[0])
+      snprintf(s.label, sizeof(s.label), "Track %u",
+               (unsigned)detail->stream_count + 1);
+    detail->streams[detail->stream_count++] = s;
+  }
+}
+
 static void read_media(MpxStrSlice item, MpxDetail *detail) {
-  MpxStrSlice medias, media, parts, part, streams, stream;
+  MpxStrSlice medias, media, parts, part, streams;
   bool first = true;
   if (mpx_json_find_value(item, "Media", &medias) != MPX_OK ||
       mpx_json_array_next(&medias, &first, &media) != MPX_OK)
@@ -671,26 +724,10 @@ static void read_media(MpxStrSlice item, MpxDetail *detail) {
       mpx_json_array_next(&parts, &first, &part) != MPX_OK)
     return;
   detail->part_id = number(false, part, "id");
-  first = true;
   if (!detail->part_id ||
       mpx_json_find_value(part, "Stream", &streams) != MPX_OK)
     return;
-  while (detail->stream_count < MPX_APP_STREAMS &&
-         mpx_json_array_next(&streams, &first, &stream) == MPX_OK) {
-    uint32_t type = number(false, stream, "streamType");
-    MpxStream s = {.type = type == 3 ? MPX_STREAM_SUBTITLE : MPX_STREAM_AUDIO,
-                   .id = number(false, stream, "id")};
-    if ((type != 2 && type != 3) || !s.id)
-      continue;
-    (void)mpx_json_find_bool(stream, "selected", &s.selected);
-    read_text(false, stream, "extendedDisplayTitle", s.label, sizeof(s.label));
-    if (!s.label[0] || strlen(s.label) + 1 >= sizeof(s.label))
-      read_text(false, stream, "displayTitle", s.label, sizeof(s.label));
-    if (!s.label[0])
-      snprintf(s.label, sizeof(s.label), "Track %u",
-               (unsigned)detail->stream_count + 1);
-    detail->streams[detail->stream_count++] = s;
-  }
+  mpx_px_read_streams(streams, detail);
 }
 
 static size_t read_chapters(MpxStrSlice item, MpxChapter *chapters,
@@ -853,6 +890,24 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   return MPX_OK;
 }
 
+/* The server makes every stream here, so it has to know the tracks. */
+static MpxStatus choose_tracks(MpxPlexClient *c, MpxApp *app) {
+  const MpxDetail *d = &app->detail;
+  if (!d->part_id)
+    return MPX_OK;
+  const MpxTracks set = mpx_tracks_of_server(d->streams, d->stream_count);
+  const MpxTracks wanted = mpx_app_tracks(app);
+  MpxStatus st = MPX_OK;
+  if (wanted.audio != set.audio)
+    st = mpx_plex_choose_track(c, app, false, wanted.audio);
+  if (st == MPX_OK && wanted.subtitle != set.subtitle)
+    st = mpx_plex_choose_track(c, app, true, wanted.subtitle);
+  if (st != MPX_OK && st != MPX_ERR_UNAUTHORIZED && st != MPX_ERR_CANCELLED)
+    mpx_app_say(app, "This plays with the audio and subtitles Plex chose, not the "
+                     "ones in your settings.");
+  return st;
+}
+
 MpxStatus mpx_plex_prepare_playback(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app)
     return MPX_ERR_INVALID_ARG;
@@ -863,11 +918,10 @@ MpxStatus mpx_plex_prepare_playback(MpxPlexClient *c, MpxApp *app) {
     return MPX_OK;
   MpxStatus st = mpx_plex_load_detail(c, app->playing.rating_key, NULL,
                                       &app->detail, NULL, app);
-  for (size_t i = 0; i < app->detail.stream_count; ++i)
-    if (app->detail.streams[i].type == MPX_STREAM_SUBTITLE &&
-        app->detail.streams[i].selected)
-      app->burn_subtitles = true;
-  return st;
+  app->burn_subtitles =
+      mpx_tracks_of_server(app->detail.streams, app->detail.stream_count)
+          .subtitle != NULL;
+  return st == MPX_OK ? choose_tracks(c, app) : st;
 }
 
 MpxStatus mpx_plex_select_stream(MpxPlexClient *c, uint32_t part_id,
@@ -879,6 +933,23 @@ MpxStatus mpx_plex_select_stream(MpxPlexClient *c, uint32_t part_id,
            "/library/parts/%" PRIu32 "?%sStreamID=%" PRIu32 "&allParts=1",
            part_id, subtitles ? "subtitle" : "audio", stream_id);
   return mpx_px_request(c, PMS, "PUT", path, NULL);
+}
+
+MpxStatus mpx_plex_choose_track(MpxPlexClient *c, MpxApp *app, bool subtitles,
+                                const MpxStream *track) {
+  if (!c || !app)
+    return MPX_ERR_INVALID_ARG;
+  MpxDetail *d = &app->detail;
+  MpxStatus st =
+      mpx_plex_select_stream(c, d->part_id, subtitles, track ? track->id : 0);
+  if (st != MPX_OK)
+    return st;
+  for (size_t i = 0; i < d->stream_count; ++i)
+    if ((d->streams[i].type == MPX_STREAM_SUBTITLE) == subtitles)
+      d->streams[i].selected = &d->streams[i] == track;
+  if (subtitles)
+    app->burn_subtitles = track != NULL;
+  return MPX_OK;
 }
 
 MpxStatus mpx_plex_find_next(MpxPlexClient *c, const char *key,

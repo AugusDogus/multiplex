@@ -13,6 +13,7 @@
 #define MPX_PLEX_SYNCPLAY_URL MPX_GX_SYNCPLAY_URL
 #endif
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #include "../smoke/console_log.h"
 #ifdef MPX_GALLERY
 #include "../smoke/gallery.h"
@@ -142,6 +143,12 @@ static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
                                .now_us = gx_now_us,
                                .network_up = network_up};
   s->hooks.quality_count = mpx_dc_media_qualities(s->hooks.qualities);
+#if defined(__WII__)
+  s->hooks.language = mpx_console_language(MPX_LANGUAGES_WII, CONF_GetLanguage());
+#elif defined(__GAMECUBE__)
+  s->hooks.language =
+      mpx_console_language(MPX_LANGUAGES_GAMECUBE, SYS_GetLanguage());
+#endif
   return mpx_console_app_start(s, &g_hal, &g_gx.media_ctx, &g_gx.net_ctx, cfg,
                                NULL);
 }

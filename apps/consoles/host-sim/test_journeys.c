@@ -505,7 +505,7 @@ static bool lists_collection(void) {
 }
 
 static void choose_row(const char *label) {
-  for (int i = 0; i < 20 && !mpx_panel_focused(app(), label); ++i)
+  for (int i = 0; i < 50 && !mpx_panel_focused(app(), label); ++i)
     press(MPX_BTN_DOWN);
   CHECK(mpx_panel_focused(app(), label), "'%s' is there", label);
 }
@@ -1874,6 +1874,129 @@ static void journey_reach_sign_out(void) {
   CHECK(has_code(), "the next start asks for one too");
 }
 
+/* Opens the settings from the menu and leaves them as asked. */
+static void set_playback(void) {
+  static const char *const choices[][2] = {{"Quality at Home", NULL},
+                                           {"Audio Language", "Japanese"},
+                                           {"Show Subtitles", "Always"}};
+  go(MPX_MENU_PROFILE, 0u);
+  choose_row("Playback");
+  press(MPX_BTN_ACCEPT);
+  for (size_t i = 0u; i < 3u; ++i) {
+    choose_row(choices[i][0]);
+    press(MPX_BTN_ACCEPT);
+    choose_row(choices[i][1] != NULL ? choices[i][1] : app()->quality_labels[1]);
+    press(MPX_BTN_ACCEPT);
+    CHECK(says("For this device only"), "%s is set", choices[i][0]);
+  }
+  for (int i = 0; i < 4 && (panel_open() || menu_open()); ++i)
+    press(MPX_BTN_BACK);
+}
+
+/* The number the server gives the audio or subtitles that play. 0 is none. */
+static uint32_t track(bool subtitles) {
+  const MpxTracks now = mpx_tracks_of_server(app()->detail.streams,
+                                             app()->detail.stream_count);
+  const MpxStream *it = subtitles ? now.subtitle : now.audio;
+  return it != NULL ? it->id : 0u;
+}
+enum { ENGLISH = 2, JAPANESE = 3, WRITTEN = 4 }; /* Of the emulator's films. */
+
+static void play_title(void) {
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = app()->player_pos_ms;
+  eventually(played_on, "a picture");
+}
+static void leave_player(void) {
+  for (int i = 0; i < 4 && in_player(); ++i)
+    press(MPX_BTN_BACK);
+  settle();
+}
+
+static void journey_settings(void) {
+  puts("What titles start with, changed and kept over a restart");
+  sign_in_and_save();
+  set_playback();
+  restart();
+  eventually(home_ready, "Home is complete");
+  settle();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a title");
+  CHECK(says("Japanese (AAC Stereo)"), "its page says what will play");
+  play_title();
+  CHECK(app()->quality == 1u, "at home: quality %u", (unsigned)app()->quality);
+  CHECK(track(false) == JAPANESE && track(true) == WRITTEN && app()->burn_subtitles,
+        "in Japanese with subtitles, not %u and %u", (unsigned)track(false),
+        (unsigned)track(true));
+  leave_player();
+  press(MPX_BTN_BACK);
+  settle();
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "the title again");
+  CHECK(track(false) == JAPANESE, "the server knows of the track");
+
+  puts("The same server, from somewhere else");
+  MpxConsoleSaved saved = state()->saved;
+  char text[sizeof(saved) + 5u];
+  const int n = snprintf(text, sizeof(text), "%s\n%s\n%s\n%s\nremote", saved.url,
+                         saved.machine, saved.server, saved.profile);
+  CHECK(!strcmp(saved.network, "local") &&
+            g_hal.storage.write_blob(g_hal.storage.ctx, MPX_KV_LAST_SERVER_KEY,
+                                     (const uint8_t *)text, (size_t)n) == MPX_OK,
+        "it was at home before");
+  restart();
+  eventually(home_ready, "Home is complete");
+  settle();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a title");
+  play_title();
+  CHECK(app()->quality == 0u, "away: quality %u", (unsigned)app()->quality);
+}
+
+static void journey_settings_picked(void) {
+  puts("Tracks and a quality picked in the player");
+  sign_in();
+  set_playback();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a title");
+  server("{\"fixed\":true}");
+  play_title();
+  CHECK(track(false) == ENGLISH && says("the audio and subtitles Plex chose"),
+        "a server that changes nothing: it plays, and says with what");
+  choose_track();
+  press(MPX_BTN_ACCEPT);
+  run_ms(1000);
+  CHECK(app()->settings.pick_count == 0u && track(true) == 0u,
+        "a pick that failed does not count");
+  server("{\"fixed\":false}");
+  leave_player();
+  play_title();
+  CHECK(track(false) == JAPANESE && track(true) == WRITTEN, "so the settings do");
+  press(MPX_BTN_MENU);
+  choose_row("Audio");
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_UP);
+  g_opened = 0u;
+  press(MPX_BTN_ACCEPT);
+  eventually(reopened, "English instead");
+  press(MPX_BTN_MENU);
+  press(MPX_BTN_ACCEPT); /* Quality */
+  press(MPX_BTN_DOWN);
+  g_opened = 0u;
+  press(MPX_BTN_ACCEPT);
+  eventually(reopened, "and less quality");
+  CHECK(app()->quality == 2u && app()->settings.quality_home == 1u,
+        "which is not the setting");
+  leave_player();
+  play_title();
+  CHECK(track(false) == ENGLISH && track(true) == WRITTEN,
+        "the pick is kept for this title: %u", (unsigned)track(false));
+  CHECK(app()->quality == 1u, "and the quality is the setting's again");
+}
+
 int main(int argc, char **argv) {
   if (argc < 6) {
     fprintf(stderr, "usage: %s <port> <control> <emulator> <plex> <journey>\n",
@@ -1917,7 +2040,9 @@ int main(int argc, char **argv) {
                   {"reach-moved", journey_reach_moved},
                   {"reach-refused", journey_reach_refused},
                   {"reach-other", journey_reach_other},
-                  {"reach-sign-out", journey_reach_sign_out}};
+                  {"reach-sign-out", journey_reach_sign_out},
+                  {"settings", journey_settings},
+                  {"settings-picked", journey_settings_picked}};
   start();
   for (size_t i = 0u; i < sizeof(journeys) / sizeof(journeys[0]); ++i) {
     if (strcmp(argv[5], journeys[i].name) != 0)

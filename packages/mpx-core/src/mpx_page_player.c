@@ -54,7 +54,7 @@ static const MpxCatalogItem *up_next(const MpxApp *app) {
 /* Seconds until the next episode starts by itself, or 0 when none is about to. */
 static uint32_t up_next_in(const MpxApp *app) {
   enum { COUNT_MS = 5000 };
-  if (app->play_one || app->stay || app->in_room || app->scrubbing ||
+  if (app->settings.play_one || app->stay || app->in_room || app->scrubbing ||
       app->player_failed != MPX_FAILURE_NONE ||
       app->player_kind == MPX_MEDIA_LIVE_TV ||
       app->player_pos_ms < COUNT_MS || app->player_pos_ms >= app->player_dur_ms ||
@@ -169,7 +169,7 @@ static bool tick_up_next(MpxApp *app, uint32_t pressed) {
       return true;
     }
     const MpxCatalogItem item = *mpx_player_next(app);
-    mpx_app_play(app, &item, UINT32_MAX);
+    mpx_app_play_on(app, &item);
   } else {
     return false;
   }

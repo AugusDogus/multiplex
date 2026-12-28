@@ -6,12 +6,16 @@
  * soon as anything else runs. */
 #define MPX_CONSOLE_STEADY_HEIGHT 720
 #include "../console_app.h"
+#include "../shared/mpx_console_language.h"
 #ifdef MPX_ENABLE_CODECS
 #include "../shared/mpx_console_codec.h"
 static MpxConsoleCodec g_codec;
 #endif
 
 #include <stdio.h>
+#ifdef __ORBIS__
+#include <orbis/SystemService.h>
+#endif
 
 static MpxPs4Context g_ps4;
 static MpxPlatformHal g_hal;
@@ -103,6 +107,13 @@ int main(void) {
                        &g_ps4.audio_ctx, log_now_us);
 #endif
   mpx_console_state.hooks.system_dims = true;
+#ifdef __ORBIS__
+  int32_t language = -1;
+  if (sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG,
+                                  &language) == 0)
+    mpx_console_state.hooks.language =
+        mpx_console_language(MPX_LANGUAGES_PLAYSTATION, language);
+#endif
   int rc =
       mpx_console_app_run(&g_hal, &g_ps4.media_ctx, &g_ps4.net_ctx, &cfg, NULL);
   (void)mpx_ps4_hal_shutdown(&g_ps4);

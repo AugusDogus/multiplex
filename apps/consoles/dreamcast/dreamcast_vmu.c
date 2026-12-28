@@ -218,7 +218,8 @@ static MpxStatus vmu_write(void *ctx, const char *key, const uint8_t *data,
   return st == MPX_OK ? save_card(s) : st;
 }
 
-/* Signing out of the last server removes the file. */
+/* Signing out of the last server forgets its address too, and the settings are
+ * all the file then holds. Without any it goes. */
 static MpxStatus vmu_delete(void *ctx, const char *key) {
   MpxDcVmuStorage *s = ctx;
   if (s == NULL)
@@ -230,10 +231,11 @@ static MpxStatus vmu_delete(void *ctx, const char *key) {
   for (size_t i = 0u; i < MPX_KV_SLOTS; ++i) {
     const char *name = s->ram.slots[i].key;
     credentials = credentials || (name[0] != '\0' &&
-                                  strcmp(name, MPX_KV_LAST_SERVER_KEY) != 0);
+                                  strcmp(name, MPX_KV_LAST_SERVER_KEY) != 0 &&
+                                  strcmp(name, MPX_KV_SETTINGS_KEY) != 0);
   }
   if (!credentials)
-    memset(s->ram.slots, 0, sizeof(s->ram.slots));
+    (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_LAST_SERVER_KEY);
   return save_card(s);
 }
 

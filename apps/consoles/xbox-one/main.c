@@ -167,6 +167,16 @@ int main(int argc, char **argv) {
                        mpx_console_now_us);
 #endif
   s->hooks.system_dims = true;
+#ifdef _WIN32
+  WCHAR locale[LOCALE_NAME_MAX_LENGTH];
+  char language[LOCALE_NAME_MAX_LENGTH] = "";
+  if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH) > 0)
+    for (int i = 0; locale[i] != 0 && locale[i] < 0x80; ++i) {
+      language[i] = (char)locale[i];
+      language[i + 1] = '\0';
+    }
+  s->hooks.language = language;
+#endif
   st = mpx_console_app_start(s, &g_hal, &g_x1.media_ctx, &g_x1.net_ctx, &cfg,
                              args.server_url);
   if (st != MPX_OK) {

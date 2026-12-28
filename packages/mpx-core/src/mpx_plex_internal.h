@@ -42,6 +42,9 @@ MpxStatus mpx_px_request(MpxPlexClient *c, PlexRoute route, const char *method,
                          const char *path, MpxStrSlice *body);
 MpxStatus mpx_px_try_server(MpxPlexClient *c, MpxStrSlice resource);
 
+/* The audio and subtitle tracks of a file, after those detail has. */
+void mpx_px_read_streams(MpxStrSlice streams, MpxDetail *detail);
+
 /* total may be NULL. A container that names none counts what it sent. */
 MpxStatus mpx_px_media_container(MpxPlexClient *c, const char *path,
                                  CatalogCollection *arr, uint32_t *total);

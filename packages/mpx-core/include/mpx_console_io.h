@@ -21,6 +21,8 @@ enum {
 
 /* The URL of the server used last, so the next boot can load its token. */
 #define MPX_KV_LAST_SERVER_KEY "last_server"
+/* What titles start with (mpx_settings.h). Signing out keeps it. */
+#define MPX_KV_SETTINGS_KEY "playback"
 typedef struct MpxPcmRingAudio {
   uint32_t sample_rate_hz;
   uint8_t channels;

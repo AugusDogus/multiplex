@@ -183,6 +183,20 @@ static void forget_token(MpxPlexClient *c) {
   c->account_name[0] = 0;
 }
 
+/* 192.168.1.5, or as plex.direct writes it, 192-168-1-5. Only for an address that
+ * did not come from plex.tv, which says so itself. */
+static bool private_address(const char *url) {
+  const char *host = strstr(url, "://");
+  unsigned a, b, last;
+  host = host ? host + 3 : url;
+  if (!strncmp(host, "localhost", 9))
+    return true;
+  if (sscanf(host, "%3u%*1[.-]%3u%*1[.-]%*3u%*1[.-]%3u", &a, &b, &last) != 3)
+    return false;
+  return a == 10 || a == 127 || (a == 192 && b == 168) ||
+         (a == 172 && b >= 16 && b < 32) || (a == 169 && b == 254);
+}
+
 MpxStatus mpx_plex_set_endpoints(MpxPlexClient *c, const char *auth,
                                  const char *server, const char *syncplay) {
   if (!c || c->ws_connected)
@@ -199,6 +213,7 @@ MpxStatus mpx_plex_set_endpoints(MpxPlexClient *c, const char *auth,
     return MPX_ERR_INVALID_ARG;
   if (strcmp(c->server_base_url, s)) {
     c->machine_id[0] = c->server_version[0] = 0;
+    c->server_local = private_address(s);
     forget_token(c);
   }
   if (strcmp(c->auth_base_url, a)) {
@@ -340,7 +355,7 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
              c->client_id);
   n = snprintf(headers, sizeof(headers),
                "Accept: %s\r\nX-Plex-Product: %s\r\n"
-               "X-Plex-Version: 2.0.0\r\nX-Plex-Platform: Web\r\n"
+               "X-Plex-Version: " MPX_VERSION "\r\nX-Plex-Platform: Web\r\n"
                "X-Plex-Device: Console\r\n"
                "X-Plex-Device-Name: Multiplex Console\r\n"
                "X-Plex-Client-Identifier: %s\r\n"
@@ -577,6 +592,8 @@ MpxStatus mpx_px_try_server(MpxPlexClient *c, MpxStrSlice resource) {
       continue;
     memcpy(c->server_base_url, probe.server_base_url,
            sizeof(c->server_base_url));
+    c->server_local = probe.server_local;
+    (void)mpx_json_find_bool(connection, "local", &c->server_local);
     memcpy(c->machine_id, probe.machine_id, sizeof(c->machine_id));
     memcpy(c->server_version, probe.server_version, sizeof(c->server_version));
     if (!c->account_token[0])
