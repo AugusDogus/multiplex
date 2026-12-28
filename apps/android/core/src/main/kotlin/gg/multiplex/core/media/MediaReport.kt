@@ -48,7 +48,7 @@ object MediaReport {
             label = if (item.media.size > 1) "Version ${index + 1}" else "Media",
             rows = rows(
                 "Container" to media.container?.uppercase(),
-                "Resolution" to (media.videoResolution?.let { if (pixels == null) it else "$it ($pixels)" } ?: pixels),
+                "Resolution" to (media.videoResolution?.let(::resolution)?.let { if (pixels == null) it else "$it ($pixels)" } ?: pixels),
                 "Video codec" to media.videoCodec?.let(::codec),
                 "Frame rate" to media.videoFrameRate,
                 "Bitrate" to media.bitrate?.takeIf { it > 0 }?.let(::bitrate),
@@ -99,6 +99,9 @@ object MediaReport {
         }
     }
 
+    /** Plex's `1080`, `4k` and `sd` as people write them: 1080p, 4K, SD. */
+    private fun resolution(plex: String): String = if (plex.all(Char::isDigit)) "${plex}p" else plex.uppercase()
+
     /** The Video / Audio / Subtitles strip: the picture, the audio that plays, and the subtitles on offer. */
     fun strip(item: MediaItem): List<InfoRow> {
         val media = item.media.firstOrNull()
@@ -106,7 +109,7 @@ object MediaReport {
         val video = part.streams(StreamKind.Video).firstOrNull()
         val audio = part.streams(StreamKind.Audio).let { all -> all.firstOrNull { it.selected } ?: all.firstOrNull { it.default } ?: all.firstOrNull() }
         val subtitles = part.streams(StreamKind.Subtitle).let { all -> all.firstOrNull { it.selected } ?: all.firstOrNull() }
-        val resolution = media?.videoResolution ?: (media?.height ?: video?.height)?.toString()
+        val resolution = (media?.videoResolution ?: (media?.height ?: video?.height)?.toString())?.let(::resolution)
         val codec = (video?.codec ?: media?.videoCodec)?.let(::codec)
         return rows(
             "Video" to if (resolution != null && codec != null) "$resolution ($codec)" else resolution ?: codec,

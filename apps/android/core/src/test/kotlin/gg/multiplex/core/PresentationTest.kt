@@ -75,7 +75,7 @@ class PresentationTest {
     fun `Get Info lists the media, the file and every stream`() {
         val version = MediaReport.of(movie).single()
         assertEquals("Media", version.label)
-        assertEquals(InfoRow("Resolution", "1080 (1920×1080)"), version.rows[1])
+        assertEquals(InfoRow("Resolution", "1080p (1920×1080)"), version.rows[1])
         assertTrue(InfoRow("Bitrate", "8.0 Mbps") in version.rows)
         val part = version.parts.single()
         assertEquals("/media/101.mkv", part.file)
@@ -88,7 +88,7 @@ class PresentationTest {
 
     @Test
     fun `the technical strip reads the resolution from the picture when the server omits it`() {
-        val strip = listOf(InfoRow("Video", "1080 (H.264)"), InfoRow("Audio", "English (AC3 5.1)"), InfoRow("Subtitles", "English (SRT)"))
+        val strip = listOf(InfoRow("Video", "1080p (H.264)"), InfoRow("Audio", "English (AC3 5.1)"), InfoRow("Subtitles", "English (SRT)"))
         assertEquals(strip, MediaReport.strip(movie))
         assertEquals(strip, MediaReport.strip(movie.copy(media = movie.media.map { it.copy(videoResolution = null, height = null, videoCodec = null) })))
         assertTrue(MediaReport.strip(episode).isEmpty())

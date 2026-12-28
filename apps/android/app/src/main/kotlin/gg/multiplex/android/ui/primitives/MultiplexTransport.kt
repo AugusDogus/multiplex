@@ -183,6 +183,7 @@ fun MultiplexMiniPlayer(
                 progress = { (status.positionMs.toFloat() / duration).coerceIn(0f, 1f) },
                 color = palette.accent,
                 trackColor = palette.surface4,
+                drawStopIndicator = {},
                 modifier = Modifier.fillMaxWidth().height(with(LocalDensity.current) { MultiplexTokens.Primitive.TransportScrubberHeightPx.dp }),
             )
         }

@@ -31,11 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -128,12 +126,14 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding())) {
         Row(Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, edge, Multiplex.sheetShape)) {
             Column(Modifier.width(channelColumn)) {
-                Box(Modifier.fillMaxWidth().height(headerHeight), contentAlignment = Alignment.Center) { Text("Today", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary) }
+                Box(Modifier.fillMaxWidth().height(headerHeight), contentAlignment = Alignment.Center) { NowPill(clock.format(Date(now))) }
                 channels.forEach { ChannelCell(it, rowHeight) }
             }
             Box(Modifier.width(1.dp).height(headerHeight + rowHeight * channels.size).background(edge))
             // One scroller for the hours, the programs and the line, so they can never drift apart.
             Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                // Behind the programs: each draws its own piece under its title, which the line would strike through.
+                if (now in tv.windowStartMs until tv.windowEndMs) NowLine(Modifier.offset(x = nowOffset, y = headerHeight).height(rowHeight * channels.size))
                 Column(Modifier.width(slotWidth * slots)) {
                     Row(Modifier.height(headerHeight), verticalAlignment = Alignment.CenterVertically) {
                         repeat(slots) { slot ->
@@ -153,7 +153,7 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
                                 Text("No programming scheduled", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, modifier = Modifier.align(Alignment.CenterStart).padding(start = spacing.half))
                             }
                             airing.forEach { cell ->
-                                ProgramCell(cell, slotWidth, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs, tuning = cell.airing == tuning) {
+                                ProgramCell(cell, slotWidth, nowOffset, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs, tuning = cell.airing == tuning) {
                                     viewModel.tune(server, tv.dvr(channel), cell.airing, channel)
                                     nav.playerOpen = true
                                 }
@@ -161,7 +161,6 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
                         }
                     }
                 }
-                if (now in tv.windowStartMs until tv.windowEndMs) NowLine(clock.format(Date(now)), nowOffset, headerHeight, rowHeight * channels.size)
             }
         }
     }
@@ -180,46 +179,44 @@ private fun ChannelCell(channel: Channel, height: Dp) {
 }
 
 @Composable
-private fun ProgramCell(cell: EpgCell, slotWidth: Dp, live: Boolean, tuning: Boolean, onTune: () -> Unit) {
+private fun ProgramCell(cell: EpgCell, slotWidth: Dp, nowOffset: Dp, live: Boolean, tuning: Boolean, onTune: () -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
+    val gap = 2.dp
+    val start = slotWidth * cell.startSlot
+    val fill = if (live) palette.surface4 else palette.surface2
     Box(
         Modifier
-            .offset(x = slotWidth * cell.startSlot)
+            .offset(x = start)
             .width(slotWidth * cell.spanSlots)
             .fillMaxHeight()
-            .padding(2.dp)
+            .padding(gap)
             .clip(Multiplex.tileShape)
-            .background(if (live) palette.surface4 else palette.surface2)
-            .clickable(enabled = live, role = Role.Button, onClickLabel = "Watch", onClick = onTune)
-            .padding(spacing.half),
+            .background(fill)
+            .clickable(enabled = live, role = Role.Button, onClickLabel = "Watch", onClick = onTune),
     ) {
-        Text(cell.airing.title, style = MaterialTheme.typography.titleSmall, color = if (live) palette.textPrimary else palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (tuning) BusySpinner(Modifier.align(Alignment.BottomEnd).size(spacing.gutter).semantics { contentDescription = "Tuning ${cell.airing.title}" })
+        if (live) NowLine(Modifier.offset(x = nowOffset - start - gap).fillMaxHeight())
+        Text(cell.airing.title, modifier = Modifier.padding(spacing.half).background(fill), style = MaterialTheme.typography.titleSmall, color = if (live) palette.textPrimary else palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (tuning) BusySpinner(Modifier.align(Alignment.BottomEnd).padding(spacing.half).size(spacing.gutter).semantics { contentDescription = "Tuning ${cell.airing.title}" })
     }
 }
 
-/** The present, as a line down every channel under a pill with the time. The pill is centered on the line and never pushed off the guide's edge. */
+/** The present, as a line down the guide. */
 @Composable
-private fun NowLine(label: String, offset: Dp, headerHeight: Dp, height: Dp) {
-    val palette = Multiplex.palette
-    Box(
-        Modifier.offset(x = offset, y = headerHeight).width(MultiplexTokens.Primitive.EpgNowLineWidthPx.dp).height(height).background(palette.accent),
-    )
+private fun NowLine(modifier: Modifier) = Box(modifier.width(MultiplexTokens.Primitive.EpgNowLineWidthPx.dp).background(Multiplex.palette.accent))
+
+/** The time, over the channels, where it cannot cover the hours. */
+@Composable
+private fun NowPill(label: String) {
     Text(
         label,
         style = MaterialTheme.typography.labelMedium,
-        color = palette.onAccent,
-        textAlign = TextAlign.Center,
+        color = Multiplex.palette.onAccent,
         maxLines = 1,
         modifier = Modifier
-            .layout { measurable, constraints ->
-                val pill = measurable.measure(constraints)
-                val header = headerHeight.roundToPx()
-                layout(pill.width, header) { pill.place((offset.roundToPx() - pill.width / 2).coerceAtLeast(0), (header - pill.height) / 2) }
-            }
             .clip(Multiplex.tileShape)
-            .background(palette.accent)
-            .padding(horizontal = Multiplex.spacing.quarter, vertical = 2.dp),
+            .background(Multiplex.palette.accent)
+            .padding(horizontal = Multiplex.spacing.quarter, vertical = 2.dp)
+            .semantics { contentDescription = "Now $label" },
     )
 }
