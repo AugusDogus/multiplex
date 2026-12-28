@@ -188,7 +188,7 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
         sidebar::WIDTH
     };
     let inset_w = cx.window_size().0 - sidebar_w - space::SM - space::LINE * 2.0;
-    let width = (inset_w - space::LG * 2.0).max(MIN_PAGE_W);
+    let width = inset_w.max(MIN_PAGE_W);
 
     let mut inset = col()
         .key("multiplex-content")
@@ -240,23 +240,20 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
 
 /// The page below the header: whatever is open on top, otherwise the screen itself.
 fn page(s: &DesktopState, width: f32) -> El {
-    let body = col()
-        .key("multiplex-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(space::LG);
+    let body = col().key("multiplex-body").w_full().grow(1.0).min_h(0.0);
+    // Every page starts this far in, and rows of tiles run past it to the edge.
+    let column = width - browse::INSET * 2.0;
     body.child(match (s.page(), s.screen) {
         (Some(Page::Item(_)), _) => detail::page(s, width),
         (Some(Page::Titles { title, list }), _) => browse::titles(s, title, list, width),
         (Some(Page::Watchlist), _) => browse::watchlist(s, width),
-        (Some(Page::Playlist { .. }), _) => library::playlist_page(s, width),
+        (Some(Page::Playlist { .. }), _) => library::playlist_page(s, column),
         (None, Screen::Home) => browse::home(s, width),
         (None, Screen::Library(LibraryTab::Downloads)) => downloads::page(s),
-        (None, Screen::Library(LibraryTab::Catalog)) if s.is_guide() => guide::page(s, width),
+        (None, Screen::Library(LibraryTab::Catalog)) if s.is_guide() => guide::page(s, column),
         (None, Screen::Library(LibraryTab::Catalog)) => library::page(s, width),
-        (None, Screen::Rooms) => lobby::page(s, width),
-        (None, Screen::Settings) => settings::page(s, width),
+        (None, Screen::Rooms) => lobby::page(s, column),
+        (None, Screen::Settings) => settings::page(s, column),
     })
 }
 
@@ -495,7 +492,9 @@ fn header_bar(s: &DesktopState) -> El {
         .label("Multiplex Navigation Header")
         .w_full()
         .h(HEADER_H)
-        .px(space::LG)
+        // The toggle's glyph, not its box, starts where the page does.
+        .pl(browse::INSET - space::SM)
+        .pr(browse::INSET)
         .items_center()
         .gap(space::SM)
         .child(leading)

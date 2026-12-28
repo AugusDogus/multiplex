@@ -246,6 +246,15 @@ impl Media {
     }
 }
 
+/// `1080p` or `4K`, from `1080` or `4k` as Plex writes them.
+fn resolution_name(resolution: &str) -> String {
+    if resolution.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{resolution}p")
+    } else {
+        resolution.to_uppercase()
+    }
+}
+
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Metadata {
@@ -327,17 +336,16 @@ pub struct Metadata {
     pub media: Vec<Media>,
 }
 
-/// `2min`, `1hr`, `1hr 5min`: how an item's own page writes a runtime.
+/// `2m`, `1h`, `2h 1m`: whole minutes, rounded up, as `parity.contract.json` has it for every app.
 pub fn runtime(ms: u64) -> Option<String> {
-    let minutes = (ms + 30_000) / 60_000;
-    (ms > 0).then(|| hours_and_minutes(minutes))
+    (ms > 0).then(|| hours_and_minutes(ms.div_ceil(60_000)))
 }
 
 fn hours_and_minutes(minutes: u64) -> String {
     match (minutes / 60, minutes % 60) {
-        (0, m) => format!("{m}min"),
-        (h, 0) => format!("{h}hr"),
-        (h, m) => format!("{h}hr {m}min"),
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
     }
 }
 
@@ -588,8 +596,11 @@ impl Metadata {
             .or(media.video_codec.as_deref())
             .map(codec_name);
         let video = match (media.resolution(), codec) {
-            (Some(resolution), Some(codec)) => Some(format!("{resolution} ({codec})")),
-            (resolution, codec) => resolution.or(codec),
+            (Some(resolution), Some(codec)) => {
+                Some(format!("{} ({codec})", resolution_name(&resolution)))
+            }
+            (Some(resolution), None) => Some(resolution_name(&resolution)),
+            (None, codec) => codec,
         };
         let title = |kind| media.stream(kind).map(Stream::title);
         [
@@ -996,11 +1007,11 @@ mod tests {
             "Director": [{"tag": "Mara Voss"}],
             "Role": [{"tag": "Ana Reyes", "role": "Captain"}]
         }));
-        assert_eq!(movie.facts(), ["2024", "2min", "PG-13"]);
+        assert_eq!(movie.facts(), ["2024", "2m", "PG-13"]);
         assert_eq!(movie.directors().as_deref(), Some("Mara Voss"));
         assert_eq!(movie.genres().as_deref(), Some("Science Fiction, Drama"));
         assert_eq!(movie.score().as_deref(), Some("87%"));
-        assert_eq!(movie.time_left().as_deref(), Some("2min left"));
+        assert_eq!(movie.time_left().as_deref(), Some("2m left"));
         assert_eq!(movie.roles[0].role.as_deref(), Some("Captain"));
         assert_eq!(movie.progress(), 12);
         assert_eq!(movie.captions(), ["2024"]);
@@ -1032,7 +1043,7 @@ mod tests {
         }));
         assert_eq!(episode.heading(), "Orbital");
         assert_eq!(episode.captions(), ["Orbit 1", "S1 · E1"]);
-        assert_eq!(episode.episode_line(), "Episode 1 • 1hr 5min");
+        assert_eq!(episode.episode_line(), "Episode 1 • 1h 5m");
         assert_eq!(episode.poster(), ("201", Some("/poster")));
         assert_eq!(episode.series(), Some(("201", "Orbital")));
         assert_eq!(episode.episode_progress(), EpisodeProgress::Watched);
@@ -1047,7 +1058,7 @@ mod tests {
         assert_eq!(movie.year, Some(1999));
         assert_eq!(movie.score(), None);
         assert_eq!(movie.time_left(), None);
-        assert_eq!(movie.technical_rows(), [("Video", "1080".to_owned())]);
+        assert_eq!(movie.technical_rows(), [("Video", "1080p".to_owned())]);
     }
 
     fn file() -> Metadata {
@@ -1074,7 +1085,7 @@ mod tests {
     fn the_strip_shows_the_tracks_that_would_play() {
         let rows = file().technical_rows();
         let expected = [
-            ("Video", "1080 (H.264)"),
+            ("Video", "1080p (H.264)"),
             ("Audio", "English (AC3 5.1)"),
             ("Subtitles", "English"),
         ];
@@ -1114,14 +1125,28 @@ mod tests {
     }
 
     #[test]
-    fn runtimes_round_to_minutes() {
-        for (ms, expected) in [
-            (0, None),
-            (120_000, Some("2min")),
-            (3_600_000, Some("1hr")),
-            (9_780_000, Some("2hr 43min")),
-        ] {
-            assert_eq!(runtime(ms).as_deref(), expected);
+    fn runtimes_and_time_left_read_as_in_every_app() -> Result<(), Box<dyn std::error::Error>> {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../spec/conformance/parity.contract.json"
+        ))?;
+        let cases = |name: &str| contract["formatting"][name].as_array().cloned();
+        let ms = |case: &Value, name: &str| case[name].as_u64();
+        for case in cases("duration").ok_or("no duration cases")? {
+            let duration = ms(&case, "durationMs").ok_or("no duration")?;
+            assert_eq!(runtime(duration).as_deref(), case["expected"].as_str());
         }
+        for case in cases("remainingTime").ok_or("no remaining time cases")? {
+            // The contract also writes what is left of a title nobody started. This app shows none.
+            if ms(&case, "viewOffsetMs") == Some(0) {
+                continue;
+            }
+            let title = item(json!({
+                "ratingKey": "1", "type": "movie", "title": "X",
+                "duration": case["durationMs"], "viewOffset": case["viewOffsetMs"]
+            }));
+            assert_eq!(title.time_left().as_deref(), case["expected"].as_str());
+        }
+        assert_eq!(runtime(0), None);
+        Ok(())
     }
 }

@@ -424,7 +424,7 @@ fn an_expired_sign_in_can_be_tried_again_by_key_and_button() -> TestResult {
 fn one_press_opens_the_page_and_the_window_comes_back_signed_in() -> TestResult {
     let (mut rt, commands, updates) = signed_out()?;
     // The sign-in card replaces the whole shell.
-    assert!(reads(&rt, "Continue with Plex") && !reads(&rt, "plex.tv/link"));
+    assert!(reads(&rt, "Sign in with Plex") && !reads(&rt, "plex.tv/link"));
     assert!(rt.find("multiplex-sidebar").is_none() && rt.find("live-status").is_none());
     // A page nobody asked for stays closed.
     deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;

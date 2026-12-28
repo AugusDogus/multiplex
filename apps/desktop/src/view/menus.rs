@@ -272,13 +272,13 @@ fn user_menu(s: &DesktopState) -> El {
         rows.push(link(
             "menu-account",
             &ICON_ACCOUNT,
-            "Account",
+            "Plex Account",
             "https://app.plex.tv/desktop/#!/settings/account",
         ));
         rows.push(link(
             "menu-billing",
             &ICON_BILLING,
-            "Billing",
+            "Plex Billing",
             "https://clients.plex.tv/users/payments",
         ));
         rows.push(separator());

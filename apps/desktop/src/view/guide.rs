@@ -71,6 +71,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
             .role("region")
             .label("TV guide")
             .w_full()
+            .px(browse::INSET)
             .child(body),
     )
 }
@@ -88,10 +89,10 @@ fn grid(
     let hours = row()
         .h(HEADER_H)
         .children(window.hours().enumerate().map(|(i, hour)| {
-            let cell = el().w(hour_w).h_full().center().child(
+            let cell = row().w(hour_w).h_full().items_center().pl(space::SM).child(
                 text(clock(hour))
                     .font(font(TypeRole::Caption, 100.0))
-                    .color(c(p().text_primary)),
+                    .color(c(p().text_secondary)),
             );
             if i == 0 {
                 cell
@@ -107,9 +108,12 @@ fn grid(
         .w(CHANNEL_W)
         .fill(a(p().surface3, veil::TRACK))
         .child(
+            // Here rather than on the line at the current time, where it would cover the hours.
             el().w_full().h(HEADER_H).center().child(
-                text("Today")
-                    .font(font(TypeRole::Body, 0.0))
+                text(clock(now))
+                    .key("guide-clock")
+                    .label(format!("Now {}", clock(now)))
+                    .font(font(TypeRole::Caption, 200.0))
                     .color(c(p().text_primary)),
             ),
         )
@@ -125,7 +129,8 @@ fn grid(
                     .iter()
                     .filter(|airing| airing.channel_key == channel.channel_key);
                 let tuning = s.tuning.as_ref() == Some(&channel.channel_key);
-                programs(i, channel, airings, window, track, tuning)
+                let now_x = window.now(now).map(|at| at * track);
+                programs(i, channel, airings, window, track, now_x, tuning)
             }));
     let mut guide = row()
         .key("guide-grid")
@@ -140,43 +145,33 @@ fn grid(
         .child(el().w(space::LINE).self_stretch().fill(line()))
         .child(lineup);
     if let Some(at) = window.now(now) {
-        guide = guide.child(now_line(CHANNEL_W + space::LINE + at * track, now));
+        guide = guide.child(now_knob(CHANNEL_W + space::LINE + at * track));
     }
     card_shadow(guide)
 }
 
-/// Marks the current time across every channel. It never takes a press.
-fn now_line(x: f32, now: u64) -> El {
-    let label_w = space::XL * 3.0 - space::XS;
+/// Marks the current time under the hours. It never takes a press.
+fn now_knob(x: f32) -> El {
+    let knob = space::SM;
     el().key("guide-now")
-        .role("img")
-        .label(format!("Now, {}", clock(now)))
-        .pin(Some(x - label_w / 2.0), Some(0.0), None, Some(space::XS))
-        .w(label_w)
+        .pin(
+            Some(x - knob / 2.0),
+            Some(HEADER_H - knob / 2.0),
+            None,
+            None,
+        )
+        .size(knob, knob)
+        .radius(super::PILL)
         .inert()
-        .child(
-            el().pin(Some(0.0), Some(space::XS), None, None)
-                .w(label_w)
-                .py(space::XS)
-                .radius(space::XS)
-                .center()
-                .fill(c(p().accent))
-                .child(
-                    text(clock(now))
-                        .font(font(TypeRole::Overline, 0.0))
-                        .color(c(p().on_accent)),
-                ),
-        )
-        .child(
-            el().pin(
-                Some(label_w / 2.0 - space::LINE),
-                Some(space::XL + space::XS),
-                None,
-                Some(0.0),
-            )
-            .w(space::LINE * 2.0)
-            .fill(c(p().accent)),
-        )
+        .fill(c(p().accent))
+}
+
+/// The line down from [`now_knob`], one piece for each program or empty lane it crosses.
+fn now_line(x: f32) -> El {
+    el().pin(Some(x - space::LINE), Some(0.0), None, Some(0.0))
+        .w(space::LINE * 2.0)
+        .inert()
+        .fill(c(p().accent))
 }
 
 fn channel_button(s: &DesktopState, channel: &LiveTvChannel) -> El {
@@ -247,6 +242,7 @@ fn programs<'a>(
     airings: impl Iterator<Item = &'a EpgAiring>,
     window: GuideWindow,
     track: f32,
+    now_x: Option<f32>,
     tuning: bool,
 ) -> El {
     let shown: Vec<_> = airings
@@ -266,65 +262,71 @@ fn programs<'a>(
                 .child(note("No programming scheduled")),
         );
     }
-    lane.children(shown.into_iter().enumerate().map(|(i, (airing, span))| {
-        let ink = c(ART.text_primary);
-        let code = airing
-            .season_number
-            .zip(airing.episode_number)
-            .map(|(season, episode)| super::episode_code(season, episode));
-        let times = format!(
-            "{} to {}",
-            clock(airing.starts_at_ms / 1000),
-            clock(airing.ends_at_ms / 1000)
-        );
-        let about = [
-            Some(airing.title.clone()),
-            airing.subtitle.clone(),
-            code.clone(),
-            Some(times),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ");
-        let key = channel.channel_key.clone();
-        let tint = program_tint(row_index, i);
-        let gap = space::LINE * 2.0;
-        col()
-            .key(format!("airing-{}", airing.airing_id))
-            .role("button")
-            .label(about.clone())
-            .help(about)
-            .focusable(true)
-            .on_press(move |s: &mut DesktopState| s.tune(&key))
-            .pin(Some(span.left * track + gap), Some(gap), None, Some(gap))
-            .w((span.width * track - gap * 2.0).max(gap))
-            .min_w(0.0)
-            .clip_rounded(space::XS)
-            .radius(space::XS)
-            .padding(space::SM)
-            // The tint sits over black, so white text reads on it in either appearance.
-            .fill(tokens::mix(ART.canvas, tint, veil::GLASS))
-            .hover_fill(tokens::mix(ART.canvas, tint, veil::SCRIM))
-            .child(
-                text(airing.title.clone())
-                    .font(font(TypeRole::Caption, 200.0))
-                    .color(ink)
-                    .truncate(),
-            )
-            .children(code.map(|code| {
-                text(code)
-                    .font(font(TypeRole::Overline, 0.0))
-                    .color(ink)
-                    .truncate()
-            }))
-            .children((tuning && airing.is_live).then(|| {
-                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .center()
-                    .label(format!("Tuning {}", channel.title))
-                    .child(spinner(space::XL).color(ink))
-            }))
-    }))
+    lane.children(now_x.map(now_line))
+        .children(shown.into_iter().enumerate().map(|(i, (airing, span))| {
+            let ink = c(ART.text_primary);
+            let code = airing
+                .season_number
+                .zip(airing.episode_number)
+                .map(|(season, episode)| super::episode_code(season, episode));
+            let times = format!(
+                "{} to {}",
+                clock(airing.starts_at_ms / 1000),
+                clock(airing.ends_at_ms / 1000)
+            );
+            let about = [
+                Some(airing.title.clone()),
+                airing.subtitle.clone(),
+                code.clone(),
+                Some(times),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+            let key = channel.channel_key.clone();
+            let tint = program_tint(row_index, i);
+            let gap = space::LINE * 2.0;
+            let left = span.left * track + gap;
+            let w = (span.width * track - gap * 2.0).max(gap);
+            let now = now_x.map(|x| x - left).filter(|x| (0.0..w).contains(x));
+            col()
+                .key(format!("airing-{}", airing.airing_id))
+                .role("button")
+                .label(about.clone())
+                .help(about)
+                .focusable(true)
+                .on_press(move |s: &mut DesktopState| s.tune(&key))
+                .pin(Some(left), Some(gap), None, Some(gap))
+                .w(w)
+                .min_w(0.0)
+                .clip_rounded(space::XS)
+                .radius(space::XS)
+                .padding(space::SM)
+                // The tint sits over black, so white text reads on it in either appearance.
+                .fill(tokens::mix(ART.canvas, tint, veil::GLASS))
+                .hover_fill(tokens::mix(ART.canvas, tint, veil::SCRIM))
+                // Drawn before the words, so it passes behind them.
+                .children(now.map(now_line))
+                .child(
+                    text(airing.title.clone())
+                        .font(font(TypeRole::Caption, 200.0))
+                        .color(ink)
+                        .truncate(),
+                )
+                .children(code.map(|code| {
+                    text(code)
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(ink)
+                        .truncate()
+                }))
+                .children((tuning && airing.is_live).then(|| {
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .center()
+                        .label(format!("Tuning {}", channel.title))
+                        .child(spinner(space::XL).color(ink))
+                }))
+        }))
 }
 
 fn unavailable(s: &DesktopState) -> El {

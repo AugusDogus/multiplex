@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-core-rs"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "mpx-protocol",
  "serde",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-desktop"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
@@ -877,14 +877,14 @@ dependencies = [
 
 [[package]]
 name = "mpx-protocol"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mpx-tear-host"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "mpx-core-rs",
  "mpx-protocol",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "mpx-tokens"
-version = "0.1.0"
+version = "2.0.0"
 
 [[package]]
 name = "muldiv"

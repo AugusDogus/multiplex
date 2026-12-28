@@ -27,22 +27,20 @@ const SEAT_FACE: f32 = space::XL * 2.0 - space::XS;
 const SEATS_ACROSS: usize = 3;
 
 pub(super) fn page(s: &DesktopState, width: f32) -> El {
-    let w = width.min(WIDTH);
     let sections = if s.in_room() {
-        vec![hero(s, w), participants(s, w)]
+        vec![hero(s, width), participants(s, width)]
     } else {
         rooms(s)
     };
     scroller(
-        el().w_full().center().child(
-            col()
-                .key("watch-together-page")
-                .role("region")
-                .label("Watch Together")
-                .w(w)
-                .gap(space::XL)
-                .children(sections),
-        ),
+        col()
+            .key("watch-together-page")
+            .role("region")
+            .label("Watch Together")
+            .w_full()
+            .px(INSET)
+            .gap(space::XL)
+            .children(sections),
     )
 }
 

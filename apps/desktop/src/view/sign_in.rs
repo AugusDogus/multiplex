@@ -41,10 +41,10 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
     card = match sign_in {
         SignIn::Reaching(_) => card,
         SignIn::Welcome => card
-            .child(start_button("Continue with Plex", &ICON_ACCOUNT))
+            .child(start_button("Sign in with Plex", &ICON_ACCOUNT))
             .child(terms()),
         SignIn::Opening(_) => card
-            .child(busy(start_button("Continue with Plex", &ICON_ACCOUNT)))
+            .child(busy(start_button("Sign in with Plex", &ICON_ACCOUNT)))
             .child(terms()),
         SignIn::InBrowser { address, browser } => card
             .children((*browser == Browser::Refused).then(|| alert(NO_BROWSER)))
@@ -242,23 +242,36 @@ fn terms() -> El {
     };
     col()
         .items_center()
-        .gap(space::LINE)
-        .child(small("By continuing, you agree to the"))
+        .gap(space::SM)
         .child(
-            row()
-                .gap(space::XS)
-                .child(link(
-                    "terms",
-                    "Terms of Service",
-                    "https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",
-                ))
-                .child(small("and"))
-                .child(link(
-                    "privacy",
-                    "Privacy Policy",
-                    "https://www.plex.tv/about/privacy-legal/",
-                )),
+            col()
+                .items_center()
+                .gap(space::LINE)
+                .child(
+                    row()
+                        .gap(space::XS)
+                        .child(small("By signing in, you agree to"))
+                        .child(link(
+                            "terms",
+                            "Plex's Terms of Service",
+                            "https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",
+                        )),
+                )
+                .child(
+                    row().gap(space::XS).child(small("and")).child(
+                        row()
+                            .child(link(
+                                "privacy",
+                                "Plex's Privacy Policy",
+                                "https://www.plex.tv/about/privacy-legal/",
+                            ))
+                            .child(small(".")),
+                    ),
+                ),
         )
+        .child(small(
+            "Multiplex is not affiliated with or endorsed by Plex.",
+        ))
 }
 
 fn waiting(what: &'static str) -> El {
