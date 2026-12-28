@@ -557,13 +557,16 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
       app->quality = (uint8_t)row->arg;
       app->player_reopen = true;
     }
-    --app->panel_depth;
+    app->panel_depth = 0u; /* The picture shows what was chosen. */
     return;
   case ROW_SPEED:
     mpx_app_set_speed(app, row->arg);
-    --app->panel_depth;
+    app->panel_depth = 0u;
     return;
   case ROW_STREAM:
+    app->panel_depth = 0u;
+    if (row->checked)
+      return;
     mpx_nav_request(app, MPX_REQUEST_STREAM);
     app->request.index = row->arg;
     app->request.on = kind == MPX_PANEL_SUBTITLES;

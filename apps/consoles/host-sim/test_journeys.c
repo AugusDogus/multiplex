@@ -700,7 +700,7 @@ static void journey_play(void) {
   CHECK(app()->quality == 1u, "the quality changed");
   CHECK(!strcmp(app()->quality_labels[1], "192x144 \xC2\xB7 200 kbps"), "to %s",
         app()->quality_labels[1]);
-  press(MPX_BTN_BACK);
+  CHECK(!panel_open(), "the panel makes way for the picture");
   g_mark_ms = at;
   eventually(played_on, "it plays on");
   CHECK(g_player.position_ms < at + 9000u, "from the same place");
@@ -713,8 +713,7 @@ static void journey_play(void) {
                                                             : MPX_BTN_UP);
     prompt(MPX_BTN_ACCEPT, requested, "other subtitles or sound");
     eventually(spinner, "the stream starts over with them");
-    while (app()->panel_depth > 0u)
-      press(MPX_BTN_BACK);
+    CHECK(!panel_open(), "and the panel is out of the way");
     g_mark_ms = at;
     eventually(played_on, "it plays on");
   }
