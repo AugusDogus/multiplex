@@ -1,23 +1,25 @@
 /** Everything after the sign-in: puts the parts together, and draws the page they agree on. */
 import type { Account } from "./account";
+import { itemPages } from "./items";
+import { navigation } from "./navigation";
+import { playing } from "./playing";
+import { roomPages } from "./roomPages";
+import { isRoom, useRoomSeats } from "./roomSeats";
 import type { Ready } from "./catalogCache";
 import type { Page } from "./page";
 import { usePins } from "./pins";
 import { useProgress } from "./progress";
 import type { Notices } from "./useNotice";
 import { useWatchlist } from "./watchlist";
-import { Effect, Result } from "effect";
+import { Result } from "effect";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { VerifiedServer } from "../client/discovery";
 import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
-import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
+import { Library, MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
-import type { Quality } from "../client/playback";
-import { type Described, Problem } from "../client/problem";
-import { hostId, type Room as RoomData, Together } from "../client/together";
-import { Watchlist, type WatchlistEntry } from "../client/watchlist";
+import { Problem } from "../client/problem";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
 import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
@@ -36,11 +38,8 @@ import { type Found, Palette, type PaletteAction } from "./palette";
 import { PageActions } from "./pageActions";
 import { PagedGrid } from "./PagedGrid";
 import { PosterActionsProvider } from "./posterActions";
-import { release } from "./liveChannel";
-import { preloadEngine } from "./preloadEngine";
 import { type Destination, Route, type SettingsPage, settingsPages } from "./router";
 import { runResult } from "./run";
-import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { Storage } from "./storage";
@@ -50,24 +49,11 @@ import { Panels } from "./Panels";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { WatchlistGrid } from "./WatchlistGrid";
 import { currentRoute, write } from "./addressBar";
-import { closedRoom, deadLink, linkUnreachable, onHome, unknownPage } from "./linkProblems";
-import {
-  closed,
-  home,
-  idle,
-  type Joined,
-  routeOf,
-  type Stage,
-  type Turn,
-  type View,
-  viewOf,
-} from "./page";
+import { deadLink, linkUnreachable, onHome, unknownPage } from "./linkProblems";
+import { closed, home, idle, routeOf, type Stage, type Turn, type View, viewOf } from "./page";
 import { useHomeUsers } from "./useHomeUsers";
-import { pageDrawn, runViewTransition } from "./viewTransition";
-import { type PositionProbe, prepare, prepareLive, SoloPlayer, TogetherSession } from "./Watch";
-
-const isInRoom = (stage: Stage, roomId: string) =>
-  stage.kind === "Together" && stage.joined.room.id === roomId;
+import { pageDrawn } from "./viewTransition";
+import { prepare, SoloPlayer, TogetherSession } from "./Watch";
 
 const typing = (event: KeyboardEvent) =>
   event.target instanceof Element &&
@@ -88,14 +74,14 @@ export function SignedIn(props: {
   const watchlist = useWatchlist(current, account, notices);
   const pins = usePins(current, account, notices);
   const progress = useProgress(current, account, notices);
+  const seats = useRoomSeats(current, notices);
+  const nav = navigation(current, page, seats, notices);
+  const items = itemPages(current, page, nav, notices);
+  const player = playing(current, page, nav, items, notices);
+  const rooms = roomPages(current, account, page, nav, seats, notices);
+  const { settle, go, open, stay } = nav;
   /** The open item in full, which names its library and parents for the breadcrumbs. */
   const [detailed, setDetailed] = useState<MediaItem>();
-  /** The room whose player was closed without leaving it, still seated over SyncPlay. */
-  const [roomLinks] = useState(() => RoomLinks.make<Joined>());
-  // Another account, or none, does not keep this one's seat.
-  useEffect(() => roomLinks.drop, [roomLinks]);
-  /** Bumped when this account's rooms may have changed, so room lists read them again. */
-  const [roomsRevision, setRoomsRevision] = useState(0);
   /** Applies an address to the Ready app; set during render so it always sees the latest state. */
   const onRoute = useRef<(route: Route | undefined, mode: "replace" | "none") => void>(() => {});
   /** What the page can do, as of the latest render, behind functions that never change. */
@@ -207,211 +193,7 @@ export function SignedIn(props: {
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
   }, []);
-
-  /** Plex or SyncPlay answered a room change: say so if it failed, and read the rooms again. */
-  function roomChanged(result: Result.Result<void, Described>) {
-    if (Result.isFailure(result))
-      say("Room", Problem.of(result.failure, { before: "The room did not hear that you left." }));
-    setRoomsRevision((n) => n + 1);
-  }
-
-  /**
-   * End what the stage held that outlives a re-render. A closed room player keeps its seat, shown
-   * as buffering because nothing plays here now; Leave Room gives the seat up (a host's room ends).
-   */
-  function teardown(previous: Stage, next: Stage) {
-    if (previous.kind !== "Together") return;
-    if (next.kind === "Together" && next.joined.room.id === previous.joined.room.id) return;
-    const { joined } = previous;
-    if (roomLinks.exit(joined) === "Kept") {
-      if (joined.sync.isOpen()) void runResult(joined.sync.setReady(false)).then(roomChanged);
-      else setRoomsRevision((n) => n + 1);
-      return;
-    }
-    const isHost = hostId(joined.room) === session.user.id;
-    void runResult(
-      isHost
-        ? client.rooms.remove(session, joined.room.id)
-        : client.rooms.leave(session, joined.room.id),
-    ).then(roomChanged);
-  }
   const here = catalog.server.machineIdentifier;
-
-  /** Move to a view and stage together, ending whatever the old stage held open. */
-  function settle(nextView: View, next: Stage) {
-    teardown(page.latestStage(), next);
-    // One room at a time: opening another closes the kept link, but its room stays on Home.
-    if (next.kind === "Together") roomLinks.drop();
-    page.place(nextView, next);
-  }
-
-  /** In-app navigation: one Back step per page. */
-  function go(
-    nextView: View,
-    next: Stage,
-    mode: "push" | "replace" = "push",
-    /** Another server that the page is on; `show` swaps it in, in the same render. */
-    elsewhere?: { readonly server: string; readonly show: () => void },
-  ) {
-    const update = () => {
-      elsewhere?.show();
-      settle(nextView, next);
-    };
-    page.begin();
-    const transitionable =
-      stage.kind !== "Playing" &&
-      stage.kind !== "Together" &&
-      next.kind !== "Playing" &&
-      next.kind !== "Together";
-    if (transitionable) {
-      runViewTransition(update);
-    } else {
-      update();
-    }
-    write(Route.on(routeOf(nextView, next), elsewhere?.server ?? here), mode);
-  }
-
-  /** Close the top page: step Back when this tab came from one, else land on the view. */
-  function back(fallback: View = view) {
-    if (Route.depth(window.history.state) > 0) window.history.back();
-    else go(fallback, idle, "replace");
-  }
-
-  const lookup = (ratingKey: string) =>
-    page.seen.get(ratingKey) ??
-    [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)].find(
-      (i) => i.ratingKey === ratingKey,
-    );
-
-  function remember(item: MediaItem) {
-    page.seen.set(item.ratingKey, item);
-  }
-
-  /** An item for an address: from what this tab has seen, else from the server. */
-  async function resolveItem(ratingKey: string) {
-    const seen = lookup(ratingKey);
-    if (seen) return Result.succeed(seen);
-    setStatus("Opening");
-    const result = await runResult(client.details(catalog.server, ratingKey));
-    if (Result.isSuccess(result)) remember(result.success);
-    return result;
-  }
-
-  /**
-   * Resolves to why the item could not start, if it could not. `leaving` runs only once it can,
-   * right before the page changes.
-   */
-  async function playItem(
-    item: MediaItem,
-    mode: "push" | "replace",
-    leaving = () => {},
-    quality?: Quality,
-  ) {
-    remember(item);
-    const turn = page.begin();
-    setStatus(`Starting ${item.title}`);
-    const result = await runResult(prepare(client, catalog.server, item, quality));
-    if (turn.isOver()) return undefined;
-    setStatus(null);
-    if (Result.isFailure(result))
-      return Problem.of(result.failure, { before: `${item.title} could not start.` });
-    settled("Play");
-    leaving();
-    go(view, { kind: "Playing", planned: result.success }, mode);
-    return undefined;
-  }
-
-  async function play(item: MediaItem) {
-    const failure = await playItem(item, "push");
-    if (failure !== undefined) say("Play", failure);
-  }
-
-  async function tune(channel: Channel) {
-    const turn = page.begin();
-    // A tuner can take over ten seconds to deliver.
-    setStatus(`Tuning ${channel.title}`);
-    preloadEngine("channel");
-    const result = await runResult(
-      client
-        .liveStream(catalog.server, channel)
-        .pipe(Effect.flatMap((stream) => prepareLive(client, catalog.server, channel, stream))),
-    );
-    if (turn.isOver()) {
-      // Something else was opened meanwhile, so nobody is left to watch this.
-      const tuned = Result.isSuccess(result) ? result.success.live?.tuned : undefined;
-      if (tuned !== undefined) release(client, catalog.server, tuned);
-      return;
-    }
-    setStatus(null);
-    if (Result.isFailure(result))
-      return say(
-        "Play",
-        Problem.of(result.failure, { before: `${channel.title} could not start.` }),
-      );
-    settled("Play");
-    go(view, { kind: "Playing", planned: result.success });
-  }
-
-  /** Open an item known only by key, such as an episode's show. */
-  async function openItem(ratingKey: string) {
-    const turn = page.begin();
-    const result = await resolveItem(ratingKey);
-    if (turn.isOver()) return;
-    setStatus(null);
-    if (Result.isFailure(result))
-      return say("Open", Problem.of(result.failure, { before: "That page did not open." }));
-    openDetails(result.success);
-  }
-
-  function openDetails(item: MediaItem) {
-    remember(item);
-    settled("Open");
-    go(view, { kind: "Details", item });
-  }
-
-  /**
-   * A watchlist title opens as the server's own item: one this tab has seen, else a search of the
-   * server by title matched on the Discover id. Titles the server does not have say so.
-   */
-  async function openWatchlisted(entry: WatchlistEntry) {
-    const { server } = catalog;
-    const seen = Watchlist.match(entry, [
-      ...page.seen.values(),
-      ...catalog.continueWatching,
-      ...catalog.libraries.flatMap((l) => l.items),
-    ]);
-    if (seen) return openDetails(seen);
-    const turn = page.begin();
-    setStatus(`Looking for ${entry.title} on ${server.name}`);
-    const result = await runResult(client.search(server, entry.title));
-    if (turn.isOver()) return;
-    setStatus(null);
-    if (Result.isFailure(result))
-      return say(
-        "Open",
-        Problem.of(result.failure, {
-          before: `Could not look for ${entry.title} on ${server.name}.`,
-          after: "It is still on your watchlist.",
-        }),
-      );
-    const found = Watchlist.match(
-      entry,
-      result.success.flatMap((group) => group.items),
-    );
-    if (found) return openDetails(found);
-    say(
-      "Open",
-      Problem.say(
-        `${entry.title} is on your Plex watchlist, but ${server.name} does not have it. Add it to a library in Plex to watch it here.`,
-      ),
-    );
-  }
-
-  /** Open a top-level destination from the header, palette or a shelf, at the top of the page. */
-  function open(next: View) {
-    go(next, idle);
-    window.scrollTo({ top: 0 });
-  }
 
   const openSettings = (to: SettingsPage) => open({ kind: "Settings", page: to });
   const openLibrary = (media: MediaKind | null) => open({ kind: "Library", media });
@@ -420,70 +202,6 @@ export function SignedIn(props: {
     if (destination === "Home") open(home);
     else if (destination === "Library") openLibrary(null);
     else open({ kind: "Rooms" });
-  }
-
-  async function enterRoom(
-    room: RoomData,
-    item: MediaItem,
-    server: VerifiedServer,
-    mode: "push" | "replace",
-    turn: Turn,
-  ) {
-    const kept = roomLinks.resume(room.id);
-    if (kept) {
-      go(view, { kind: "Together", joined: { ...kept, room, item, server } }, mode);
-      return true;
-    }
-    const probe: PositionProbe = { current: () => undefined };
-    const sync = await runResult(
-      client.syncplay(session, room, { localPositionMs: () => probe.current() }),
-    );
-    if (turn.isOver()) {
-      if (Result.isSuccess(sync)) sync.success.close();
-      return false;
-    }
-    if (Result.isFailure(sync)) {
-      setStatus(null);
-      say("Room", closedRoom(sync.failure));
-      return false;
-    }
-    settled("Room");
-    go(view, { kind: "Together", joined: { room, sync: sync.success, item, probe, server } }, mode);
-    return true;
-  }
-
-  /** Open a room this account is in; any failure says why and leaves the page as it was. */
-  async function openRoom(id: string, mode: "push" | "replace", turn = page.begin()) {
-    setStatus("Opening Watch Together room");
-    const fail = (problem: Problem) => {
-      if (turn.isOver()) return false;
-      setStatus(null);
-      say("Room", problem);
-      return false;
-    };
-    const room = await runResult(client.rooms.join(session, id));
-    if (Result.isFailure(room)) return fail(closedRoom(room.failure));
-    const source = room.success.sourceUri
-      ? Together.parseSourceUri(room.success.sourceUri)
-      : undefined;
-    const isSource = (s: VerifiedServer) => s.machineIdentifier === source?.machineIdentifier;
-    // Not connected (yet): it may be one that is still answering.
-    const server = servers.find(isSource) ?? (await account.everyServer()).find(isSource);
-    if (!source || !server)
-      return fail(
-        Problem.say(
-          "This Watch Together room plays from a server that you are not connected to. Ask the host to share the server with you.",
-        ),
-      );
-    const item = await runResult(client.item(server, source.key));
-    if (Result.isFailure(item))
-      return fail(
-        Problem.of(item.failure, {
-          before: `The room's title could not be opened on ${server.name}.`,
-        }),
-      );
-    if (turn.isOver()) return false;
-    return enterRoom(room.success, item.success, server, mode, turn);
   }
 
   /**
@@ -525,14 +243,14 @@ export function SignedIn(props: {
       case "Settings":
         return settle(backdrop, idle);
       case "Item":
-        return void resolveItem(route.ratingKey).then((result) => {
+        return void items.resolve(route.ratingKey).then((result) => {
           if (turn.isOver()) return;
           if (Result.isFailure(result))
             return fallBack(deadLink(result.failure, catalog.server.name, onHome));
           settle(backdrop, { kind: "Details", item: result.success });
         });
       case "Watch":
-        return void resolveItem(route.ratingKey).then(async (result) => {
+        return void items.resolve(route.ratingKey).then(async (result) => {
           if (turn.isOver()) return;
           if (Result.isFailure(result))
             return fallBack(deadLink(result.failure, catalog.server.name, onHome));
@@ -546,20 +264,13 @@ export function SignedIn(props: {
           settle(backdrop, { kind: "Playing", planned: planned.success });
         });
       case "Room":
-        if (isInRoom(page.latestStage(), route.roomId)) return;
-        return void openRoom(route.roomId, "replace", turn).then((opened) => {
+        if (isRoom(page.latestStage(), route.roomId)) return;
+        return void rooms.open(route.roomId, "replace", turn).then((opened) => {
           if (!opened && !turn.isOver())
             write(Route.on(routeOf(view, page.latestStage()), here), "replace");
         });
     }
   };
-
-  /** A link that did not open leaves the viewer where they are, with why. */
-  function stay(problem: Problem) {
-    say("Address", problem);
-    settle(view, idle);
-    write(Route.on(routeOf(view, idle), here), "replace");
-  }
 
   /**
    * Go where an address on another server leads: switch to that server, then draw the page. If it
@@ -591,7 +302,7 @@ export function SignedIn(props: {
     if (item !== undefined && Result.isFailure(item)) return failed(item.failure);
     Storage.saveServer(machineIdentifier);
     page.seen.clear();
-    if (item !== undefined) remember(item.success);
+    if (item !== undefined) items.remember(item.success);
     flushSync(() => {
       settle(viewOf(route), idle);
       account.openCatalog(session.token, opened.success, pinEdit);
@@ -630,7 +341,7 @@ export function SignedIn(props: {
     Storage.saveServer(server.machineIdentifier);
     page.seen.clear();
     // The page and its server change together: a section key means nothing on the old server.
-    if (next.kind === "Details") remember(next.item);
+    if (next.kind === "Details") items.remember(next.item);
     // Back returns to a page of the old server, whose address names it. Home names none.
     const isHome = next.kind === "None" && nextView.kind === "Home";
     go(nextView, next, isHome ? "replace" : "push", {
@@ -650,25 +361,11 @@ export function SignedIn(props: {
   function openFound({ server, item }: Found) {
     const list = Palette.collectionPage(item);
     if (server.machineIdentifier === catalog.server.machineIdentifier)
-      return list === undefined ? openDetails(item) : open(list);
+      return list === undefined ? items.open(item) : open(list);
     setModal(closed);
     if (list === undefined)
       void switchServer(server.machineIdentifier, home, { kind: "Details", item });
     else void switchServer(server.machineIdentifier, list);
-  }
-
-  async function startRoom(item: MediaItem, users: readonly number[]) {
-    const room = await runResult(
-      client.rooms.create(session, {
-        title: item.title,
-        sourceUri: Together.sourceUri(catalog.server.machineIdentifier, item.key),
-        ...(users.length > 0 ? { users } : {}),
-      }),
-    );
-    if (Result.isFailure(room))
-      return say("Room", Problem.of(room.failure, { before: "The room was not created." }));
-    const turn = page.begin();
-    await enterRoom(room.success, item, catalog.server, "push", turn);
   }
 
   const themeAction = (theme: ThemeMode, label: string): PaletteAction => ({
@@ -788,7 +485,7 @@ export function SignedIn(props: {
               {
                 label,
                 href: Route.format({ kind: "Item", ratingKey, server: here }),
-                onClick: () => void openItem(ratingKey),
+                onClick: () => void items.openByKey(ratingKey),
               },
             ],
       ),
@@ -848,15 +545,15 @@ export function SignedIn(props: {
   }
 
   latestActions.current = {
-    onSelect: openDetails,
-    onSelectWatchlist: (entry) => void openWatchlisted(entry),
-    onPlay: play,
+    onSelect: items.open,
+    onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
+    onPlay: (item) => void player.play(item),
     onWatchTogether: (item) => setModal({ kind: "Invite", item }),
     onOpenHub: ({ key, title }) => {
       if (key !== undefined) open({ kind: "Hub", key, title });
     },
     onOpenWatchlist: () => open({ kind: "Watchlist" }),
-    onOpenRoom: (id) => void openRoom(id, "push"),
+    onOpenRoom: (id) => void rooms.open(id, "push"),
     onRemoveFromContinueWatching: (item) => void progress.removeFromContinueWatching(item),
     onSetWatched: (item, watched) => void progress.setWatched(item, watched),
     onToggleWatchlist: (item, on) => void watchlist.set(item, on),
@@ -936,10 +633,10 @@ export function SignedIn(props: {
                     sync={stage.joined.sync}
                     item={stage.joined.item}
                     probe={stage.joined.probe}
-                    onClose={() => back()}
+                    onClose={() => nav.back()}
                     onLeave={() => {
-                      roomLinks.leave(stage.joined.room.id);
-                      back();
+                      seats.leave(stage.joined.room.id);
+                      nav.back();
                     }}
                     onProgressSaved={progress.refresh}
                   />
@@ -951,8 +648,8 @@ export function SignedIn(props: {
                   catalog={catalog}
                   item={stage.item}
                   watchlist={watchlist.state}
-                  onSelect={openDetails}
-                  onPlay={play}
+                  onSelect={items.open}
+                  onPlay={player.play}
                   onWatchTogether={(item) => setModal({ kind: "Invite", item })}
                   onChanged={progress.refresh}
                   onLoaded={setDetailed}
@@ -976,10 +673,10 @@ export function SignedIn(props: {
                   catalog={catalog}
                   route={view}
                   onRoute={(route, mode) => go(route, idle, mode)}
-                  onSelect={openDetails}
-                  onPlay={play}
+                  onSelect={items.open}
+                  onPlay={player.play}
                   onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-                  onTune={tune}
+                  onTune={player.tune}
                 />
               ) : view.kind === "Hub" ? (
                 <GridPage>
@@ -990,8 +687,8 @@ export function SignedIn(props: {
                     label={view.title}
                     shape="poster"
                     emptyMessage={`${view.title} is empty.`}
-                    onSelect={openDetails}
-                    onPlay={play}
+                    onSelect={items.open}
+                    onPlay={player.play}
                     onWatchTogether={(item) => setModal({ kind: "Invite", item })}
                   />
                 </GridPage>
@@ -1005,10 +702,10 @@ export function SignedIn(props: {
                     heading="h1"
                     shape="poster"
                     backLabel="Back"
-                    onBack={() => back(home)}
+                    onBack={() => nav.back(home)}
                     onDeleted={() => {}}
-                    onSelect={openDetails}
-                    onPlay={play}
+                    onSelect={items.open}
+                    onPlay={player.play}
                     onWatchTogether={(item) => setModal({ kind: "Invite", item })}
                   />
                 </GridPage>
@@ -1017,21 +714,21 @@ export function SignedIn(props: {
                   <HiddenHeading>{viewName}</HiddenHeading>
                   <WatchlistGrid
                     watchlist={watchlist.state}
-                    onSelect={(entry) => void openWatchlisted(entry)}
+                    onSelect={(entry) => void items.openWatchlisted(entry)}
                   />
                 </GridPage>
               ) : view.kind === "Rooms" ? (
                 <Rooms
                   client={client}
                   session={session}
-                  revision={roomsRevision}
-                  onOpen={(id) => void openRoom(id, "push")}
+                  revision={seats.revision}
+                  onOpen={(id) => void rooms.open(id, "push")}
                 />
               ) : (
                 <HomeWithRooms
                   client={client}
                   session={session}
-                  revision={roomsRevision}
+                  revision={seats.revision}
                   catalog={catalog}
                   watchlist={watchlist.state}
                   onOpenRoom={pageActions.onOpenRoom}
@@ -1069,8 +766,8 @@ export function SignedIn(props: {
               client={client}
               server={catalog.server}
               planned={stage.planned}
-              onClose={() => back()}
-              onPlayNext={(item, leaving, quality) => playItem(item, "replace", leaving, quality)}
+              onClose={() => nav.back()}
+              onPlayNext={player.playNext}
               onProgressSaved={progress.refresh}
             />
           ) : null}
@@ -1079,7 +776,7 @@ export function SignedIn(props: {
             modal={modal}
             actions={actions}
             onFound={openFound}
-            onStartRoom={startRoom}
+            onStartRoom={rooms.start}
             onClose={page.closeModal}
           />
         </div>
