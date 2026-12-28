@@ -49,6 +49,15 @@ android {
         buildConfigField("String", "MULTIPLEX_EMULATOR_ORIGIN", "\"${providers.gradleProperty("multiplex.emulatorOrigin").getOrElse("")}\"")
     }
 
+    buildTypes {
+        release {
+            // Drops code and resources nothing uses, which is most of the libraries.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

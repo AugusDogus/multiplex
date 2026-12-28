@@ -397,11 +397,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android core tests, unit tests, and debug APK build
+      - name: Run Android core tests, unit tests, and both APK builds
         working-directory: apps/android
         run: |
-          ./gradlew :core:test :core:tearHostClasspath :app:testDebugUnitTest :app:assembleDebug
+          ./gradlew :core:test :core:tearHostClasspath :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
           test -s app/build/outputs/apk/debug/multiplex-debug.apk
+          test -s app/build/outputs/apk/release/multiplex-release-unsigned.apk
 
       - name: Run Android Kotlin Tear host suite
         run: |
