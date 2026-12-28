@@ -1067,7 +1067,8 @@ static void test_player(void) {
   for (int i = 0; i < 300; ++i)
     press(MPX_BTN_R1);
   wait_ms(500u);
-  EXPECT(app.player_pos_ms == app.player_dur_ms, "never past the end");
+  EXPECT(app.player_pos_ms + 2000u == app.player_dur_ms,
+         "never to the end or past it");
 
   press(MPX_BTN_ACCEPT);
   EXPECT(app.player_paused, "confirm pauses");
@@ -1084,6 +1085,34 @@ static void test_player(void) {
          "back hides them");
   press(MPX_BTN_BACK);
   EXPECT(app.screen == MPX_SCREEN_DETAIL, "back again returns to the page");
+}
+
+/* Nothing is left to stream where a title ends. */
+static void test_seek_to_end(void) {
+  start_demo(MPX_TIER_3);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_dur_ms > 60000u,
+         "a film plays");
+  app.is_demo_mode = false;
+  mpx_page_player_scrub(&app, 1u, 1u);
+  wait_ms(1000u);
+  EXPECT(app.player_seek && app.player_pos_ms + 1000u <= app.player_dur_ms &&
+             app.player_pos_ms + 5000u >= app.player_dur_ms,
+         "the end of the bar is just before the end: %" PRIu64 " of %" PRIu64,
+         app.player_pos_ms, app.player_dur_ms);
+  /* Credits run to the end, so skipping them leads there too. */
+  app.player_seek = false;
+  app.player_pos_ms = app.player_dur_ms - 60000u;
+  app.marker_count = 1u;
+  app.markers[0] = (MpxMarker){.type = MPX_MARKER_CREDITS,
+                               .start_ms = app.player_dur_ms - 61000u,
+                               .end_ms = app.player_dur_ms};
+  app.hud = MPX_HUD_HIDDEN;
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.player_seek && app.player_pos_ms + 1000u <= app.player_dur_ms,
+         "Skip Credits stops there as well");
 }
 
 static void test_player_frame(void) {
@@ -4126,6 +4155,7 @@ int main(void) {
   test_artwork_that_failed();
   test_title_logo();
   test_player();
+  test_seek_to_end();
   test_player_frame();
   test_live_skip();
   test_triggers();
