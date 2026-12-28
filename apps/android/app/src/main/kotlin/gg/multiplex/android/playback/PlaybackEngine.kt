@@ -42,6 +42,8 @@ sealed interface PlaybackStatus {
         val errorDetails: String? = null,
         /** How far the player has buffered, on the same timeline as [positionMs]; defaults to nothing ahead. */
         val bufferedPositionMs: Long = positionMs,
+        /** Whether the player still loads ahead. [bufferedPositionMs] is only told now and then, and no more once this ends. */
+        val loading: Boolean = true,
         /** How far a live stream plays behind its broadcast. */
         val behindLiveMs: Long = 0,
         /** The nearest to live this stream has played, which is as near as a skip goes. */

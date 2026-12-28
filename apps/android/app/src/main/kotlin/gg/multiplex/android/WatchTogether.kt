@@ -121,7 +121,8 @@ object WatchTogether {
     /**
      * SyncPlay `Set.ready`: whether this seat can play the room's item smoothly right now. Never a
      * user choice; true only on an open link with the room's item prepared (`STATE_READY` /
-     * `STATE_ENDED`) and [READY_BUFFER_MS] buffered ahead, or buffered to the end. A live stream
+     * `STATE_ENDED`) and [READY_BUFFER_MS] buffered ahead, or buffered to the end, or with a player
+     * that has stopped loading because it holds all it wants. A live stream
      * never buffers far past its edge, so any prepared buffer counts. Buffering, idle, failed,
      * other media and a dropped link are all not ready.
      */
@@ -132,7 +133,7 @@ object WatchTogether {
         val ahead = active.bufferedPositionMs - active.positionMs
         return when {
             active.nowPlaying.live -> ahead > 0
-            ahead >= READY_BUFFER_MS -> true
+            ahead >= READY_BUFFER_MS || !active.loading -> true
             else -> active.durationMs?.let { active.bufferedPositionMs >= it } == true
         }
     }
