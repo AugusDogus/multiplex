@@ -746,11 +746,13 @@ impl Client {
             .map_err(|_| Error::Invalid(path.to_owned()))
     }
 
-    /// A PIN for [`Self::sign_in_page`]. Its code is long and nobody types it.
+    /// A PIN for [`Self::sign_in_page`]. Its code is long and nobody types it. Made where that page
+    /// looks it up: plex.tv has no IPv6 address, so a PIN made there can seem to come from another
+    /// device, and the page then warns of an attack.
     pub fn pin(&self) -> Result<Pin> {
         self.request(
             "POST",
-            self.base("https://plex.tv"),
+            self.base("https://clients.plex.tv"),
             "/api/v2/pins?strong=true",
             None,
             None,
@@ -793,7 +795,7 @@ impl Client {
     /// The account token, once the PIN is approved. Plex hands it over only here, so keep it
     /// before anything else can fail.
     pub(crate) fn poll_token(&self, pin: &Pin) -> Result<Option<String>> {
-        let plex = self.base("https://plex.tv");
+        let plex = self.base("https://clients.plex.tv");
         let query = form_urlencoded::Serializer::new(String::new())
             .append_pair("code", &pin.code)
             .finish();
