@@ -14,6 +14,7 @@ import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.playback.PlaybackSetting
 
 /** A full page. The first on the stack is a menu destination; the rest were opened from it. */
 internal sealed interface TvPage {
@@ -76,6 +77,9 @@ internal sealed interface TvPanel {
     data class Program(val server: VerifiedServer, val dvr: Dvr, val channel: Channel, val airing: EpgAiring, val onNow: EpgAiring?) : TvPanel
     data object PlayerSettings : TvPanel
     data class PlayerSetting(val pane: SettingsPane) : TvPanel
+    data object Playback : TvPanel
+    data class PlaybackChoices(val setting: PlaybackSetting) : TvPanel
+    data object About : TvPanel
 }
 
 /** What owns focus. Only the topmost layer on screen does. */

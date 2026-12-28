@@ -84,7 +84,7 @@ data class TranscodeCap(val maxVideoBitrateKbps: Int, val width: Int, val height
  */
 enum class PlaybackQuality(val label: String, val cap: TranscodeCap?) {
     Original("Original", null),
-    P1080("1080p · 8 Mbps", TranscodeCap(maxVideoBitrateKbps = 8_000, width = 1920, height = 1080)),
+    P1080("1080p · 12 Mbps", TranscodeCap(maxVideoBitrateKbps = 12_000, width = 1920, height = 1080)),
     P720("720p · 4 Mbps", TranscodeCap(maxVideoBitrateKbps = 4_000, width = 1280, height = 720)),
     P480("480p · 1.5 Mbps", TranscodeCap(maxVideoBitrateKbps = 1_500, width = 720, height = 480)),
     ;

@@ -172,7 +172,7 @@ class AccountQualityTest {
     @Test
     fun `quality steps down to 480p and stops there`() {
         assertEquals(listOf(PlaybackQuality.P1080, PlaybackQuality.P720, PlaybackQuality.P480, null), PlaybackQuality.entries.map { it.lower() })
-        assertEquals(listOf(8_000, 4_000, 1_500), PlaybackQuality.entries.mapNotNull { it.cap?.maxVideoBitrateKbps })
+        assertEquals(listOf(12_000, 4_000, 1_500), PlaybackQuality.entries.mapNotNull { it.cap?.maxVideoBitrateKbps })
     }
 
     // External subtitles

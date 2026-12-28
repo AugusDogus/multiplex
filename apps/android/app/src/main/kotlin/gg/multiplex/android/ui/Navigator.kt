@@ -52,6 +52,14 @@ internal sealed interface Page {
     data object Lobby : Page {
         override val key = "lobby"
     }
+
+    data object Playback : Page {
+        override val key = "playback"
+    }
+
+    data object About : Page {
+        override val key = "about"
+    }
 }
 
 /** A sheet about one item, over any screen. */
