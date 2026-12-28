@@ -114,8 +114,12 @@ typedef struct MpxDcMedia {
   int64_t picture_ms;   /* when the access unit being parsed started */
   bool parser_holds;    /* the parser is waiting for the next access unit */
   bool started;         /* a picture was shown since the last seek */
-  bool in_sync;         /* caught up at least once since the last seek */
+  bool in_sync;         /* caught up, and has not lost it by much since */
+  bool settled;         /* caught up at least once since the last seek */
   bool waiting_for_key; /* fell too far behind; skipping to a keyframe */
+  uint8_t thin;         /* faster than normal: the kinds of picture left out */
+  int32_t thin_rate;    /* the speed that is for */
+  uint32_t thin_decoded, thin_shown; /* counted up to the last look */
   uint8_t input[MPX_DC_VIDEO_CHUNK + MPX_DC_CODEC_PAD];
 
   uint8_t adts[MPX_DC_ADTS_MAX + MPX_DC_CODEC_PAD];

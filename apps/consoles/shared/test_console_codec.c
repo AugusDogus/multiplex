@@ -201,6 +201,28 @@ int main(void) {
          audible);
   assert(player.position_ms == 4000u && audible > 3850u * 48u * 2u);
   assert(codec.media.video == NULL && player.ts.video_pes_count == 0u);
+
+  /* At other speeds the sound lasts as long as the song takes at each. */
+  static const int32_t rates[] = {500, 1500, 2000};
+  for (size_t i = 0u; i < 3u; ++i) {
+    assert(media.close(&player) == MPX_OK);
+    mpx_console_codec_reset(&codec);
+    assert(media.open_stream(&player, MPX_MEDIA_MUSIC, "https://test/a.m3u8",
+                             0u) == MPX_OK);
+    mpx_player_set_speed(&player, rates[i]);
+    assert(media.play(&player) == MPX_OK);
+    unsigned ms = 0u;
+    audible = 0u;
+    for (; player.state == MPX_PLAYER_PLAYING; ms += 16u)
+      assert(mpx_player_step(&player, 16u) == MPX_OK);
+    const uint64_t heard = audible / 96u;
+    printf("song at %.1fx: %u ms, %" PRIu64 " of them heard\n",
+           rates[i] / 1000.0, ms, heard);
+    assert(ms * (unsigned)rates[i] / 1000u < 4100u && heard + 160u > ms &&
+           heard < ms + 40u);
+    assert(codec.media.stats.pcm_underruns == 0u);
+  }
+  mpx_player_set_speed(&player, 1000);
   assert(codec.media.stats.video_decoded == 0u &&
          codec.media.stats.pcm_underruns == 0u &&
          codec.media.stats.audio_errors == 0u);

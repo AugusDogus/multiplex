@@ -13,7 +13,7 @@ for threads in 1 3; do
   ${CC:-clang} -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -DMPX_CODEC_THREADS="$threads" -I"$core/include" test_console_codec.c mpx_console_codec.c \
-    "$core/src/mpx_player.c" "$core/src/mpx_hls.c" "$core/src/mpx_ts.c" \
+    "$core/src/mpx_player.c" "$core/src/mpx_stretch.c" "$core/src/mpx_hls.c" "$core/src/mpx_ts.c" \
     "$core/src/mpx_drawlist.c" "$core/src/mpx_cjk.c" "$core/src/mpx_fb_render.c" \
     "$core/src/mpx_fb_prims.c" \
     "$core/src/mpx_console_io.c" "$core/src/mpx_sock_hal.c" "$core/src/mpx_http.c" "$core/src/mpx_ws.c" \

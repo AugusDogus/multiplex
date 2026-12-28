@@ -665,10 +665,10 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
                         MPX_FB_PIX_PS2_ABGR8888,
 #endif
                         true};
-  uint64_t position = ctx->media_ctx.position_ms;
   mpx_fb_renderer_set_video_position_ms(
       &ctx->fb_renderer,
-      ctx->audio_ready ? mpx_audio_heard_ms(position) : position);
+      mpx_player_heard_ms(&ctx->media_ctx,
+                          ctx->audio_ready ? MPX_AUDIO_LEAD_MS : 0u));
 #if MPX_PS2_HW
   return mpx_bands_draw_alone(&g_ps2_bands, &ctx->fb_renderer, &target, list);
 #else

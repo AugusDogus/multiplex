@@ -506,6 +506,15 @@ static void book(MpxApp *app) {
   app->row = 0u;
 }
 
+static void book_speeds(MpxApp *app) {
+  book(app);
+  mpx_app_set_speed(app, 4u);
+  app->row = 1u;
+  app->col = 4u;
+  mpx_panel_open(app, MPX_PANEL_SPEED);
+  rest(app);
+}
+
 static void book_chapters(MpxApp *app) {
   book(app);
   mpx_panel_open(app, MPX_PANEL_CHAPTERS);
@@ -1284,6 +1293,7 @@ const Scene scenes[] = {
     {"music-long", music_long},
     {"book", book},
     {"book-chapters", book_chapters},
+    {"book-speeds", book_speeds},
     {"music-failed", music_failed},
     {"music-bar", music_bar},
     {"music-bar-focus", music_bar_focus},

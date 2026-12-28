@@ -25,6 +25,7 @@ typedef enum RowAction {
   ROW_FILTER,
   ROW_VALUES,
   ROW_QUALITY,
+  ROW_SPEED,
   ROW_AUTO_PLAY,
   ROW_STREAM,
   ROW_PERSON,
@@ -259,7 +260,18 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
       add(rows, &n, (Row){.label = "Auto Play",
                           .value = app->play_one ? "Off" : "On",
                           .action = ROW_AUTO_PLAY});
-    /* No Speed: nothing here can stretch sound to match. */
+    if (mpx_app_has_speeds(app))
+      add(rows, &n, (Row){.label = "Speed",
+                          .value = mpx_app_speed_at(mpx_app_speed(app)).label,
+                          .action = ROW_OPEN,
+                          .arg = MPX_PANEL_SPEED});
+    break;
+  case MPX_PANEL_SPEED:
+    for (uint32_t i = 0u; i < MPX_APP_SPEEDS; ++i)
+      add(rows, &n, (Row){.label = mpx_app_speed_at(i).label,
+                          .action = ROW_SPEED,
+                          .arg = i,
+                          .checked = mpx_app_speed(app) == i});
     break;
   case MPX_PANEL_QUALITY:
     for (uint32_t i = 0u; i < app->quality_count; ++i)
@@ -332,6 +344,8 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
     return "Settings";
   case MPX_PANEL_QUALITY:
     return "Quality";
+  case MPX_PANEL_SPEED:
+    return "Speed";
   case MPX_PANEL_SUBTITLES:
     return "Subtitles";
   case MPX_PANEL_AUDIO:
@@ -378,6 +392,8 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
     app->request.index = 0u;
   } else if (kind == MPX_PANEL_CHAPTERS) {
     level->at = mpx_player_chapter(app, app->player_pos_ms);
+  } else if (kind == MPX_PANEL_SPEED) {
+    level->focus = (uint8_t)mpx_app_speed(app);
   } else if (kind == MPX_PANEL_NAME) {
     app->panel_name[0] = '\0';
     app->composing = false;
@@ -541,6 +557,10 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
       app->quality = (uint8_t)row->arg;
       app->player_reopen = true;
     }
+    --app->panel_depth;
+    return;
+  case ROW_SPEED:
+    mpx_app_set_speed(app, row->arg);
     --app->panel_depth;
     return;
   case ROW_STREAM:

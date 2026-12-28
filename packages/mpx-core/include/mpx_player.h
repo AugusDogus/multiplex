@@ -2,6 +2,7 @@
 #define MPX_PLAYER_H
 #include "mpx_hal.h"
 #include "mpx_hls.h"
+#include "mpx_stretch.h"
 #include "mpx_ts.h"
 
 #ifdef __cplusplus
@@ -67,8 +68,12 @@ typedef struct MpxMediaPlayer {
   uint64_t segment_start_ms, segment_end_ms, origin_ms, transcode_from_ms;
   /* Live: what the server listed last, on the same clock. */
   uint64_t live_oldest_ms, live_newest_ms;
-  int32_t rate_milli;
+  /* How fast the title plays: the speed a viewer chose, at which its sound is
+   * stretched to keep its pitch, times a room's nudge of a few hundredths, which
+   * hands over as much more or less sound for the console to even out. */
+  int32_t speed_milli, rate_milli;
   uint32_t fraction;
+  MpxStretch stretch;
   /* Set by a decoder that queues compressed data: how long before the end of
    * what is there mpx_player_fetch_ahead gets more. 0 for the others. */
   uint32_t ahead_ms;
@@ -96,6 +101,14 @@ MpxStatus mpx_player_init(MpxMediaPlayer *player, MpxNetHal net,
                           const MpxAudioHal *audio_opt, uint8_t *work_buf,
                           size_t work_cap, MpxMediaHal *out_media);
 MpxStatus mpx_player_step(MpxMediaPlayer *player, uint32_t delta_ms);
+/* From 500 to 2000. Stays for the titles opened after. */
+void mpx_player_set_speed(MpxMediaPlayer *player, int32_t speed_milli);
+/* Milliseconds of the title in a second. */
+uint32_t mpx_player_pace(const MpxMediaPlayer *player);
+/* The position whose sound is heard now, on a console that has lead_ms of it
+ * waiting: more of the title than that when it plays faster. The picture belongs
+ * there. */
+uint64_t mpx_player_heard_ms(const MpxMediaPlayer *player, uint32_t lead_ms);
 /* Gets the next segment while this one plays on, so that playback does not wait
  * for the network at every segment. Does nothing when there is enough, or
  * nothing left. A failure leaves playback as it was: mpx_player_step asks again

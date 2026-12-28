@@ -25,6 +25,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_sock_hal.c"
   "${MPX_CORE}/src/mpx_console_io.c"
   "${MPX_CORE}/src/mpx_player.c"
+  "${MPX_CORE}/src/mpx_stretch.c"
   "${MPX_CORE}/src/mpx_jpeg.c"
   "${MPX_CORE}/src/mpx_plex.c"
   "${MPX_CORE}/src/mpx_plex_items.c"

@@ -626,6 +626,36 @@ static bool sought(void) {
          !state()->late_seek;
 }
 
+static bool runs(void) {
+  return g_player.state == MPX_PLAYER_PLAYING && !app()->player_waiting;
+}
+
+/* Twice as much is played as time passes. */
+static void double_speed(const char *what) {
+  if (app()->screen == MPX_SCREEN_MUSIC) {
+    for (int i = 0; i < 4; ++i)
+      press(MPX_BTN_RIGHT);
+  } else {
+    const char *labels[8];
+    press(MPX_BTN_MENU);
+    (void)mpx_app_panel_labels(app(), labels, 8u);
+    while (strcmp(labels[app()->panel[0].focus], "Speed") != 0)
+      press(MPX_BTN_DOWN);
+  }
+  press(MPX_BTN_ACCEPT);
+  CHECK(says("Normal"), "%s has speeds", what);
+  for (int i = 0; i < 4; ++i)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(runs, "it plays on");
+  run_ms(500);
+  const uint64_t from = g_player.position_ms;
+  run_ms(4000);
+  const uint64_t played = g_player.position_ms - from;
+  CHECK(played > 7500u && played < 8300u, "4 seconds play %u ms of it",
+        (unsigned)played);
+}
+
 static void journey_play(void) {
   puts("Playing, slow server");
   /* As on a console whose decoder takes a small picture only. */
@@ -685,6 +715,9 @@ static void journey_play(void) {
     eventually(played_on, "it plays on");
   }
   no_freeze("while playing");
+  server("{\"delayMs\":0}");
+  double_speed("a film");
+  press(MPX_BTN_BACK);
   const uint64_t left = g_player.position_ms;
   if (app()->hud != MPX_HUD_HIDDEN)
     press(MPX_BTN_BACK);
@@ -963,6 +996,7 @@ static void journey_book(void) {
   eventually(plays_year, "plays from there");
   CHECK(g_player.position_ms < 109810000u && says("30:30:"), "at %u",
         (unsigned)g_player.position_ms);
+  double_speed("a book");
   press(MPX_BTN_UP);
   g_held = MPX_BTN_LEFT;
   press(MPX_BTN_LEFT);
@@ -975,6 +1009,7 @@ static void journey_book(void) {
   g_mark_ms = to + 500u;
   eventually(plays_year, "and plays from where it is let go");
   CHECK(g_player.position_ms < to + 10000u, "not further on");
+  CHECK(g_player.speed_milli == 2000, "still twice as fast");
   prompt(MPX_BTN_BACK, album_ready, "back to the book");
   press(MPX_BTN_UP);
   press(MPX_BTN_ACCEPT);

@@ -61,7 +61,7 @@ A character that Japan, China and Taiwan write differently takes its shape from 
 - Letters and accents that a file system took apart are put together again.
 - Not there: Hebrew, Arabic, Thai, Lao, Ethiopic, the scripts of India, Khmer and Burmese, and a few Cyrillic letters of Abkhaz and Komi. They show a box.
 
-Not offered on consoles: Photos libraries, Speed (nothing can stretch the sound) and downloads.
+Not offered on consoles: Photos libraries and downloads.
 
 ## Music
 
@@ -70,6 +70,20 @@ A song comes from `/music/:/transcode/universal` as stereo AAC in MPEG-TS, up to
 `mpx_page_music.c` holds the queue, which is the list a song was chosen in, and its pages.
 
 A console that draws with its CPU has about 85 ms of sound ahead of a frame that takes long. On a GameCube in Dolphin browsing never interrupts the music. On real hardware that has not been tried.
+
+## Playing faster or slower
+
+Films, episodes and long tracks play at 0.5x to 2x. `mpx_stretch.c` keeps the pitch (WSOLA: pieces of 20 ms, each placed where it fits the one before best) and always hands a console 48 frames for each real millisecond, so its sound queue never notices. A room's nudge of a few hundredths does not go through it.
+
+At a higher speed there are more pictures to decode. When a quarter of them go by unseen, the decoder leaves out the ones no other needs, and after that every B picture. What is left comes evenly, and the sound never waits for it. In emulators, with film-like 24 fps video at the size each console asks for:
+
+| Console               | Stretching sound | Pictures shown a second at 1x, 1.25x, 1.5x and 2x |
+| --------------------- | ---------------- | ------------------------------------------------- |
+| GameCube (Dolphin)    | 2% of the CPU    | 22, 25, 18, 15                                    |
+| PlayStation 2 (PCSX2) | 3% of the CPU    | 22, 19, 13, 16                                    |
+| Dreamcast (Flycast)   | 5% of the CPU    | 10, 8, 9, 10                                      |
+
+These emulators do not model cache misses, so a console will be slower. The Dreamcast row is of a clip that is hard for it at 1x as well.
 
 ## Drawing speed
 
@@ -190,7 +204,7 @@ apps/consoles/host-sim/build/mpx-host-sim --out-dir /tmp/mpx-live \
 
 `host-sim` builds with `libavcodec`/`libavutil` (required) and links `mpx_tls_mbedtls.c` with `-DMPX_ENABLE_TLS` when `pkg-config` finds Mbed TLS. Output PNGs go to `--out-dir <dir>` or a positional `<out_dir>` (default `./out`, created if missing).
 
-Without a server `host-sim` draws 91 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
+Without a server `host-sim` draws 92 fixed scenes at each tier (`scenes.c`), among them long titles, accents, pages in Japanese, Chinese, Korean, Vietnamese, Russian, Greek, Georgian and Armenian, missing artwork, empty and loading pages, and a season of 214 episodes. With `--live-server` it runs the real `console_app.h` runner and drives it with button presses only (`live_tour.c`): sign-in, Home, a library to its last row, a title, a season, search, Live TV, playback, settings and Watch Together, checking each page and photographing it. Playback decodes H.264 and AAC with FFmpeg and fails without pictures and sound. Against a real server, `--token-file` and `--account-token-file` read tokens from private files, `--no-play` only browses, and Live TV is never tuned.
 
 `make -C apps/consoles/host-sim test` builds `host-sim/test_console_sync.c` with the real PS4 and Switch HALs, `console_app.h`, `mpx_tls_mbedtls.c` (`-DMPX_ENABLE_TLS`) and ASan/UBSan. `test-console-sync.sh` starts `@multiplex/emulate` on an ephemeral port behind an OpenSSL TLS proxy with a throwaway CA and `127.0.0.1` certificate (passed to the clients as `MPX_CONSOLE_CA_FILE`). Four independent groups use only `https://`, `wss://` and button presses, and run side by side with `make -j`:
 

@@ -21,6 +21,9 @@ enum {
   LATE_MS = 100,
   /* Behind by this much, give up on the group of pictures. */
   LOST_MS = 2000,
+  /* Look every so many decoded pictures at how many of them were seen. */
+  THIN_PICTURES = 48,
+  THIN_B = 2,
   /* A segment starting this far from its playlist time is a new timeline. */
   REBASE_MS = 1000,
   /* Streams of one segment start within this of each other. */
@@ -168,7 +171,7 @@ static void clear_queues(MpxDcMedia *m) {
       av_frame_unref(m->frames[i]);
   m->frame_count = 0u;
   m->serial++;
-  m->have_base = m->started = m->in_sync = false;
+  m->have_base = m->started = m->in_sync = m->settled = false;
   m->waiting_for_key = m->parser_holds = false;
   m->adts_used = m->pcm_head = m->pcm_count = 0u;
   m->unit_timed = m->adts_timed = m->have_pcm_time = false;
@@ -308,12 +311,35 @@ static MpxStatus decode_picture(MpxDcMedia *m) {
   return MPX_OK;
 }
 
+/* Faster than normal there are more pictures than some consoles can decode or
+ * draw. They would go by unseen, and the few that show would come at odd
+ * moments. When a speed proves too much, leave the same ones out for as long as
+ * it lasts: those no other depends on, and if that is not enough every B
+ * picture. */
+static void thin_out(MpxDcMedia *m) {
+  const int32_t rate = m->player->speed_milli;
+  const uint32_t decoded = m->stats.video_decoded - m->thin_decoded;
+  const uint32_t shown = m->stats.video_shown - m->thin_shown;
+  if (rate <= 1000 || rate < m->thin_rate)
+    m->thin = 0u;
+  else if (rate == m->thin_rate && m->settled && decoded < THIN_PICTURES)
+    return;
+  else if (rate == m->thin_rate && m->settled && m->thin < THIN_B &&
+           shown * 4u < decoded * 3u)
+    m->thin++;
+  m->thin_rate = rate;
+  m->thin_decoded = m->stats.video_decoded;
+  m->thin_shown = m->stats.video_shown;
+}
+
 static void choose_effort(MpxDcMedia *m, int64_t late_ms) {
   if (late_ms <= LATE_MS)
-    m->in_sync = true;
+    m->in_sync = m->settled = true;
   else if (late_ms > LOST_MS && m->in_sync) {
     m->waiting_for_key = true;
     m->in_sync = false;
+    if (m->player->speed_milli > 1000)
+      m->thin = THIN_B;
   }
   bool late = late_ms > LATE_MS;
   /* Deblocking costs a quarter of the decode. No other picture is predicted
@@ -321,9 +347,11 @@ static void choose_effort(MpxDcMedia *m, int64_t late_ms) {
   m->video->skip_loop_filter = late                 ? AVDISCARD_ALL
                                : MPX_DC_FAST_DECODE ? AVDISCARD_NONREF
                                                     : AVDISCARD_DEFAULT;
-  m->video->skip_frame = m->waiting_for_key ? AVDISCARD_NONKEY
-                         : late             ? AVDISCARD_NONREF
-                                            : AVDISCARD_DEFAULT;
+  thin_out(m);
+  m->video->skip_frame = m->waiting_for_key      ? AVDISCARD_NONKEY
+                         : m->thin == THIN_B     ? AVDISCARD_BIDIR
+                         : late || m->thin != 0u ? AVDISCARD_NONREF
+                                                 : AVDISCARD_DEFAULT;
 }
 
 /* Parses the next queued chunk and decodes the pictures it completes. When the

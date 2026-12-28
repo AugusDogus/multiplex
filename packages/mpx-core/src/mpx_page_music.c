@@ -344,10 +344,11 @@ typedef enum Button {
   BUTTON_PREVIOUS,
   BUTTON_PLAY,
   BUTTON_NEXT,
-  BUTTON_CHAPTERS
+  BUTTON_CHAPTERS,
+  BUTTON_SPEED
 } Button;
 
-static size_t transport(const MpxApp *app, Button out[4]) {
+static size_t transport(const MpxApp *app, Button out[5]) {
   size_t n = 0u;
   out[n++] = BUTTON_PREVIOUS;
   out[n++] = BUTTON_PLAY;
@@ -355,6 +356,8 @@ static size_t transport(const MpxApp *app, Button out[4]) {
     out[n++] = BUTTON_NEXT;
   if (app->chapter_count > 1u)
     out[n++] = BUTTON_CHAPTERS;
+  if (mpx_app_has_speeds(app))
+    out[n++] = BUTTON_SPEED;
   return n;
 }
 
@@ -373,12 +376,14 @@ static void tick_button(MpxApp *app, Button button) {
     mpx_app_pause_song(app);
   else if (button == BUTTON_CHAPTERS)
     mpx_panel_open(app, MPX_PANEL_CHAPTERS);
+  else if (button == BUTTON_SPEED)
+    mpx_panel_open(app, MPX_PANEL_SPEED);
   else
     mpx_app_step_song(app, button == BUTTON_PREVIOUS ? -1 : 1);
 }
 
 void mpx_page_music_tick(MpxApp *app, uint32_t pressed) {
-  Button buttons[4];
+  Button buttons[5];
   const size_t n = transport(app, buttons);
   const bool bar = app->row == ROW_BAR && app->player_failed == MPX_FAILURE_NONE;
   if (app->col >= n)
@@ -520,9 +525,11 @@ void mpx_page_music_render(MpxUi *ui) {
   const char *const icons[] = {[BUTTON_PREVIOUS] = MPX_ICON_PREVIOUS,
                                [BUTTON_PLAY] = still ? MPX_ICON_PLAY : MPX_ICON_PAUSE,
                                [BUTTON_NEXT] = MPX_ICON_NEXT,
-                               [BUTTON_CHAPTERS] = MPX_ICON_TEXT};
-  Button buttons[4];
-  const size_t n = transport(app, buttons);
+                               /* A small screen has no room for it. */
+                               [BUTTON_CHAPTERS] = ui->sd ? NULL : MPX_ICON_TEXT,
+                               [BUTTON_SPEED] = NULL};
+  Button buttons[5];
+  const size_t n = transport(app, buttons), speed = mpx_app_speed(app);
   int16_t button = x;
   for (size_t i = 0u; i < n; ++i) {
     const bool busy = buttons[i] == BUTTON_PLAY &&
@@ -530,7 +537,11 @@ void mpx_page_music_render(MpxUi *ui) {
     /* The others are known by their symbols. */
     const int16_t wide = mpx_ui_button(
         ui, button, y, ui->action, icons[buttons[i]],
-        buttons[i] == BUTTON_CHAPTERS ? "Chapters" : NULL,
+        buttons[i] == BUTTON_CHAPTERS ? "Chapters"
+        : buttons[i] != BUTTON_SPEED  ? NULL
+        : speed == MPX_APP_SPEED_NORMAL
+            ? "Speed"
+            : mpx_app_speed_at(speed).label,
         app->col == i && (app->row == ROW_BUTTONS || wrong != NULL), busy);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = {button, y, wide, ui->action},
                                       .kind = MPX_TOUCH_CELL,

@@ -288,6 +288,29 @@ int main(void) {
   assert(media.video_fifo.dropped_units == 0 &&
          media.audio_fifo.dropped_units == 0);
 
+  /* Twice as fast every picture is still shown, as long as there is time to draw
+   * them all. Where most would go by unseen, some are not decoded either. */
+  for (uint32_t frame_ms = 16; frame_ms <= 96; frame_ms += 80) {
+    open_at(0);
+    mpx_player_set_speed(&player, 2000);
+    const uint32_t decoded = media.stats.video_decoded;
+    const uint32_t shown = media.stats.video_shown;
+    while (player.position_ms < 9900) {
+      const uint64_t pos = player.position_ms;
+      assert((int64_t)pos - due(pos) < 200);
+      assert(mpx_player_step(&player, frame_ms) == MPX_OK);
+    }
+    printf("2x, a frame every %u ms: decoded=%u shown=%u left out=%u\n",
+           frame_ms, media.stats.video_decoded - decoded,
+           media.stats.video_shown - shown, media.thin);
+    assert(frame_ms > 16 ? media.thin == 2u
+                         : media.thin == 0u &&
+                               media.stats.video_shown - shown >= 116);
+    mpx_player_set_speed(&player, 1000);
+    assert(hal.seek_ms(&player, 0) == MPX_OK && due(0) < 100);
+    assert(media.thin == 0u);
+  }
+
   /* Seeking back and into the middle of a segment lands on the target. */
   assert(hal.seek_ms(&player, 3000) == MPX_OK);
   assert(3000 - due(3000) < 100);

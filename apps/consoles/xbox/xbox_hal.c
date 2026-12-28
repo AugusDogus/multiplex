@@ -131,12 +131,11 @@ static uint64_t xbox_now_us(void) {
 /* Decodes up to the playback position and publishes the picture that is due. */
 static const MpxDcVideoFrame *xbox_pull_video(MpxXboxContext *ctx) {
   MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_VIDEO];
-  const uint64_t decoded = ctx->media_ctx.position_ms;
-  const uint64_t lag = (uint64_t)ctx->sound_lag_q4 / 16u;
+  const uint32_t lag_ms = (uint32_t)ctx->sound_lag_q4 / 16u;
   *t = (MpxDcTexture){
       .in_use = ctx->media_ctx.state != MPX_PLAYER_IDLE &&
                 mpx_dc_media_pull(&g_xbox_media,
-                                  decoded > lag ? decoded - lag : 0u,
+                                  mpx_player_heard_ms(&ctx->media_ctx, lag_ms),
                                   &g_xbox_picture) == MPX_OK};
   if (!t->in_use) {
     return NULL;
