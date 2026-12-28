@@ -215,6 +215,8 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->player = player;
   player->hear_out = mpx_console_hear_out;
   player->hear_out_ctx = s;
+  player->play_on = mpx_console_play_on;
+  player->play_on_ctx = s;
   s->hal = hal;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
   s->app.system_dims = hooks.system_dims;

@@ -90,6 +90,10 @@ typedef struct MpxMediaPlayer {
    * itself, to wait until the last of it was heard. */
   void (*hear_out)(void *ctx);
   void *hear_out_ctx;
+  /* The decoder calls this after each picture, which may take longer than there
+   * is sound waiting. It lets playback go on for the time that passed. */
+  void (*play_on)(void *ctx);
+  void *play_on_ctx;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool restarting; /* The last new start did not get as far as a picture. */
   /* Music: a server lists a track a second at a time, however long it is, so the

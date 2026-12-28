@@ -45,12 +45,14 @@ static inline void mpx_console_idle_tick(MpxConsoleAppState *s,
   app->player_seek = seek;
 }
 
-/* Plays what is already buffered while another request waits. It stops short of
- * the segment's end, where the player would need the network itself. */
-static inline void mpx_console_idle_play(MpxConsoleAppState *s,
-                                         uint64_t now_us, uint64_t now_ms) {
+/* Plays what is already buffered, while another request waits or a picture is
+ * decoded. It stops short of the segment's end, where the player would need the
+ * network itself. */
+static inline void mpx_console_play_until(MpxConsoleAppState *s,
+                                          uint64_t now_ms) {
   MpxMediaPlayer *player = s->player;
-  if (!s->wait_plays || s->playing_key[0] == '\0' || s->stall_end_ms != 0u ||
+  if ((s->wait != MPX_CONSOLE_WAIT_NONE && !s->wait_plays) ||
+      s->playing_key[0] == '\0' || s->stall_end_ms != 0u ||
       player->state != MPX_PLAYER_PLAYING || s->app.player_paused ||
       player->playlist_url[0] == '\0' || now_ms <= s->now_ms) {
     return;
@@ -72,7 +74,12 @@ static inline void mpx_console_idle_play(MpxConsoleAppState *s,
     s->app.player_pos_ms = player->position_ms;
   }
   s->now_ms = now_ms;
-  s->last_frame_us = now_us;
+}
+
+static inline void mpx_console_play_on(void *ctx) {
+  MpxConsoleAppState *s = ctx;
+  mpx_console_play_until(
+      s, (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000));
 }
 
 /* The viewer has gone on from the card to something else. */
@@ -117,7 +124,10 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
   if (change) {
     s->app.player_waiting = true;
   }
-  mpx_console_idle_play(s, now_us, now_ms);
+  if (s->wait_plays) {
+    mpx_console_play_until(s, now_ms);
+    s->last_frame_us = now_us;
+  }
   /* Some consoles draw with the CPU. The answer comes first there: unless a
    * button was pressed or a film plays on, drawing takes a third of the wait
    * at most. */

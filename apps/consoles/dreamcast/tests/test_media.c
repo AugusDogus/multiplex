@@ -1,5 +1,6 @@
 /* Decodes the emulator's HLS fixtures through the real player with host FFmpeg.
  * Run scripts/test-host.sh. */
+#include "mpx_console_io.h"
 #include "mpx_media_decoder.h"
 
 #include <assert.h>
@@ -12,9 +13,28 @@ static MpxDcMedia media;
 static MpxMediaPlayer player;
 static MpxPlayerBuffer buffer;
 static MpxMediaHal hal;
-static uint64_t clock_us;
+static uint64_t clock_us, picture_us;
+static uint32_t paid;
 
-static uint64_t now_us(void) { return clock_us; }
+static MpxPcmRingAudio ring;
+static uint64_t chip_us;
+
+/* The sound chip takes 1024 frames at a time, whatever the console does. */
+static void spend(uint64_t us) {
+  static int16_t heard[2048];
+  for (clock_us += us; ring.open && chip_us <= clock_us; chip_us += 21333)
+    (void)mpx_pcm_ring_play(&ring, heard, 1024);
+}
+
+/* Every picture that was decoded took picture_us. */
+static uint64_t now_us(void) {
+  if (picture_us > 0u)
+    spend((media.stats.video_decoded - paid) * picture_us);
+  paid = media.stats.video_decoded;
+  return clock_us;
+}
+
+static const char *film_path; /* 24 pictures a second, as films have */
 
 /* Segments 0-3 share one timeline; 4 restarts it like a discontinuity. */
 static MpxStatus fetch(void *ctx, const char *method, const char *url,
@@ -32,6 +52,16 @@ static MpxStatus fetch(void *ctx, const char *method, const char *url,
     response->body_len = (size_t)at;
     return MPX_OK;
   }
+  if (strstr(url, "film.m3u8") != NULL) {
+    int at = snprintf((char *)out, cap, "#EXTM3U\n");
+    for (int i = 0; i < 12; ++i)
+      at += snprintf((char *)out + at, cap - (size_t)at,
+                     "%s#EXTINF:2.000,\nfilm.ts\n",
+                     i > 0 ? "#EXT-X-DISCONTINUITY\n" : "");
+    at += snprintf((char *)out + at, cap - (size_t)at, "#EXT-X-ENDLIST\n");
+    response->body_len = (size_t)at;
+    return MPX_OK;
+  }
   if (strstr(url, ".m3u8") != NULL) {
     const char *playlist = "#EXTM3U\n"
                            "#EXTINF:2.000,\nclip0.ts\n#EXTINF:2.000,\nclip1.ts\n"
@@ -44,8 +74,10 @@ static MpxStatus fetch(void *ctx, const char *method, const char *url,
     return MPX_OK;
   }
   char name[] = "clip0.mpegts";
-  name[4] = strstr(url, "clip")[4];
-  FILE *file = fopen(name, "rb");
+  const bool film = strstr(url, "film.ts") != NULL;
+  if (!film)
+    name[4] = strstr(url, "clip")[4];
+  FILE *file = fopen(film ? film_path : name, "rb");
   assert(file != NULL);
   response->body_len = fread(out, 1, cap, file);
   assert(feof(file) && !ferror(file));
@@ -353,7 +385,70 @@ static void silence_then_tone(void) {
   assert(heard > frames / 2);
 }
 
-int main(void) {
+/* What the main loop does between two pictures of one turn. */
+static uint64_t played_us;
+static void play_meanwhile(void *ctx) {
+  (void)ctx;
+  uint64_t ms = (clock_us - played_us) / 1000u;
+  const uint64_t left = player.segment_end_ms > player.position_ms
+                            ? player.segment_end_ms - player.position_ms - 1u
+                            : 0u;
+  if (ms > left)
+    ms = left;
+  played_us += ms * 1000u;
+  assert(mpx_player_step(&player, (uint32_t)ms) == MPX_OK);
+}
+
+/* A console too slow for every picture of a film. It may leave some out, but it
+ * stays with the sound, and the sound goes on. */
+static void on_a_slow_console(uint32_t decode_ms, uint32_t draw_ms,
+                              double least) {
+  const MpxAudioHal plain = player.audio;
+  assert(mpx_pcm_ring_init(&ring, &player.audio) == MPX_OK);
+  player.play_on = play_meanwhile;
+  mpx_dc_media_reset(&media);
+  assert(hal.open_stream(&player, MPX_MEDIA_MOVIE, "https://test/film.m3u8",
+                         0u) == MPX_OK &&
+         hal.play(&player) == MPX_OK);
+  picture_us = decode_ms * 1000u;
+  paid = media.stats.video_decoded;
+  played_us = chip_us = clock_us;
+  const uint64_t begin = clock_us;
+  uint32_t turns = 0u;
+  int64_t worst = 0;
+  while (player.position_ms < 23000u) {
+    const uint64_t ms = (clock_us - played_us) / 1000u;
+    played_us += ms * 1000u;
+    assert(mpx_player_step(&player, (uint32_t)ms) == MPX_OK);
+    assert(mpx_player_fetch_ahead(&player) == MPX_OK);
+    MpxDcVideoFrame f;
+    const uint32_t shown = media.stats.video_shown;
+    const uint64_t pos =
+        mpx_player_heard_ms(&player, mpx_pcm_ring_delay_ms(&ring) + 21u);
+    if (mpx_dc_media_pull(&media, pos, &f) == MPX_OK &&
+        media.stats.video_shown != shown && pos > 1000u &&
+        media.stats.late_ms > worst)
+      worst = media.stats.late_ms;
+    spend(draw_ms * 1000u);
+    turns++;
+  }
+  const double s = (double)(clock_us - begin) / 1e6;
+  printf("%u ms a picture, %u to draw: %.1f turns and %.1f pictures a second, "
+         "at worst %" PRId64 " ms late, %u gaps\n",
+         decode_ms, draw_ms, turns / s, media.stats.video_shown / s, worst,
+         ring.times_dry);
+  assert(ring.times_dry == 0u);
+  assert(worst <= 100);
+  assert(media.stats.video_shown / s >= least);
+  assert(hal.close(&player) == MPX_OK);
+  picture_us = 0u;
+  player.play_on = NULL;
+  player.audio = plain;
+}
+
+int main(int argc, char **argv) {
+  assert(argc == 2);
+  film_path = argv[1];
   setvbuf(stdout, NULL, _IONBF, 0);
   MpxNetHal net = {.http_request = fetch};
   MpxAudioHal audio = {.open_pcm = pcm_open,
@@ -457,6 +552,9 @@ int main(void) {
   assert(media.video_fifo.dropped_units > 0 && total == media.video_fifo.used &&
          total > used && total <= MPX_DC_VIDEO_FIFO_BYTES);
 
+  on_a_slow_console(20u, 46u, 11.5); /* 15 turns a second */
+  on_a_slow_console(34u, 14u, 16.0); /* a Dreamcast in a hard scene */
+  on_a_slow_console(12u, 14u, 22.5);
   in_reserve();
   silence_then_tone();
   ahead_of_a_slow_server();

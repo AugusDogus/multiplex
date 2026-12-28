@@ -15,9 +15,16 @@ enum {
   TS_H264 = 0x1b,
   PCM_RATE = 48000,
   PCM_PER_MS = PCM_RATE / 1000,
-  /* Longest decode burst per displayed frame. The PCM ring holds 170 ms. */
-  PULL_BUDGET_US = 60 * 1000,
-  /* Behind by this much, skip unreferenced pictures and deblocking. */
+  /* A turn of the main loop shows one picture, the last it decodes, so after this
+   * long it decodes no other. */
+  TURN_US = 8 * 1000,
+  /* Later than this it may, or a console that draws fewer than 24 times a second
+   * would never catch up. The longest such turn: */
+  BEHIND_MS = 80,
+  CATCH_UP_US = 60 * 1000,
+  /* So late, the next picture is all but due. Skip one no other needs. */
+  SKIP_MS = 10,
+  /* Behind by this much, skip deblocking as well. */
   LATE_MS = 100,
   /* Behind by this much, give up on the group of pictures. */
   LOST_MS = 2000,
@@ -390,7 +397,14 @@ static void thin_out(MpxDcMedia *m) {
   m->thin_shown = m->stats.video_shown;
 }
 
-static void choose_effort(MpxDcMedia *m, int64_t late_ms) {
+/* thin_out sees to the pictures then, and all of the sound would take longer to
+ * decode than there is. */
+static bool plays_fast(const MpxDcMedia *m) {
+  return m->player->speed_milli > 1000;
+}
+
+/* late_ms is of what is read now, held_ms of the picture that it completes. */
+static void choose_effort(MpxDcMedia *m, int64_t late_ms, int64_t held_ms) {
   if (late_ms <= LATE_MS)
     m->in_sync = m->settled = true;
   else if (late_ms > LOST_MS && m->in_sync) {
@@ -406,10 +420,11 @@ static void choose_effort(MpxDcMedia *m, int64_t late_ms) {
                                : MPX_DC_FAST_DECODE ? AVDISCARD_NONREF
                                                     : AVDISCARD_DEFAULT;
   thin_out(m);
-  m->video->skip_frame = m->waiting_for_key      ? AVDISCARD_NONKEY
-                         : m->thin == THIN_B     ? AVDISCARD_BIDIR
-                         : late || m->thin != 0u ? AVDISCARD_NONREF
-                                                 : AVDISCARD_DEFAULT;
+  const bool unseen = plays_fast(m) ? late : held_ms > SKIP_MS;
+  m->video->skip_frame = m->waiting_for_key        ? AVDISCARD_NONKEY
+                         : m->thin == THIN_B       ? AVDISCARD_BIDIR
+                         : unseen || m->thin != 0u ? AVDISCARD_NONREF
+                                                   : AVDISCARD_DEFAULT;
 }
 
 /* Parses the next queued chunk and decodes the pictures it completes. When the
@@ -423,7 +438,8 @@ static MpxStatus decode_video(MpxDcMedia *m, int64_t position_ms) {
   if (st != MPX_OK)
     return st;
   int64_t time_ms = unit != NULL ? unit->time_ms : m->picture_ms;
-  choose_effort(m, position_ms - time_ms);
+  choose_effort(m, position_ms - time_ms,
+                position_ms - (m->parser_holds ? m->picture_ms : time_ms));
   size_t len = 0u;
   if (unit != NULL)
     len = fifo_read(&m->video_fifo, m->input, MPX_DC_VIDEO_CHUNK);
@@ -471,26 +487,39 @@ static bool is_bt709(const AVFrame *f) {
   }
 }
 
+static bool turn_is_over(const MpxDcMedia *m, int64_t pos, uint64_t spent_us) {
+  if (!m->in_sync || m->frame_count == 0u || plays_fast(m) ||
+      pos - m->frames[m->frame_count - 1u]->pts > BEHIND_MS)
+    return spent_us > CATCH_UP_US;
+  return spent_us > TURN_US;
+}
+
 MpxStatus mpx_dc_media_pull(MpxDcMedia *m, uint64_t position_ms,
                             MpxDcVideoFrame *out) {
   if (m == NULL || out == NULL)
     return MPX_ERR_INVALID_ARG;
   int64_t pos = (int64_t)position_ms;
-  uint64_t begin = m->now_us();
+  const uint64_t begin = m->now_us();
+  uint64_t spent_us = 0u;
   while (m->status == MPX_OK) {
     while (m->frame_count > 1u && m->frames[1]->pts <= pos)
       retire_frame(m);
     /* A second queued frame proves the first is still the one due. */
     if (m->frame_count > 1u ||
         (m->frame_count == 1u && m->frames[0]->pts > pos) ||
-        m->now_us() - begin > PULL_BUDGET_US)
+        turn_is_over(m, pos, spent_us))
       break;
-    MpxStatus st = decode_video(m, pos);
+    const uint64_t from = m->now_us();
+    const int64_t passed_ms = plays_fast(m) ? 0 : (int64_t)(spent_us / 1000u);
+    MpxStatus st = decode_video(m, pos + passed_ms);
+    m->stats.video_us += m->now_us() - from;
+    if (m->player->play_on != NULL && !plays_fast(m))
+      m->player->play_on(m->player->play_on_ctx);
+    spent_us = m->now_us() - begin;
     if (st == MPX_ERR_INCOMPLETE)
       break;
     m->status = st;
   }
-  m->stats.video_us += m->now_us() - begin;
   if (m->status != MPX_OK)
     return m->status;
   /* The first picture may trail the audio slightly. Show it at once. */
