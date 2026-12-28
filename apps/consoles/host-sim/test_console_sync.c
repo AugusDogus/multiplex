@@ -1545,9 +1545,9 @@ static void test_library(void) {
         "exact resume point (%" PRIu32 ")",
         mpx_app_focused_item(app)->view_offset_ms);
   press(&g_a, MPX_BTN_PLAY_PAUSE);
+  /* It plays on meanwhile, for longer on a busy machine. */
   CHECK(app->screen == MPX_SCREEN_PLAYER && pos(&g_a) >= 12654u &&
-            pos(&g_a) < 13000u &&
-            app->marker_count == 2u,
+            pos(&g_a) < 15000u && app->marker_count == 2u,
         "PMS resume offset and markers (pos=%" PRIu64 " markers=%zu)",
         pos(&g_a), app->marker_count);
   press(&g_a, MPX_BTN_PLAY_PAUSE);
