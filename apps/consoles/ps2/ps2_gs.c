@@ -260,6 +260,8 @@ static bool hold(MpxPs2Gs *gs, uint8_t slot, const MpxPs2GsImage *image) {
   return true;
 }
 
+enum { SMOOTH = 1 | 1 << 5 | 1 << 6 };
+
 static bool bind(MpxPs2Gs *gs, uint8_t slot, const MpxPs2GsImage *image) {
   uint64_t tex0, tex1 = 0u, clamp = 5u; /* to the edges of the texture */
   const uint64_t modulate = 0u, palette = bits(1u, 61);
@@ -268,6 +270,8 @@ static bool bind(MpxPs2Gs *gs, uint8_t slot, const MpxPs2GsImage *image) {
     _Static_assert(MPX_DC_SHEET_W == 512 && MPX_DC_SHEET_H == 512 &&
                        MPX_DC_CJK_DIM == 512,
                    "both letter textures are 2^9 across and down");
+    /* Letters map 1:1 to pixels, unless a wide TV has the page made narrower. */
+    tex1 = gs->wide ? SMOOTH : 0u;
     tex0 = bits((cjk ? MPX_PS2_GS_CJK_PAGE : MPX_PS2_GS_SHEET_PAGE) *
                     BLOCKS_IN_PAGE,
                 0) |
@@ -287,7 +291,7 @@ static bool bind(MpxPs2Gs *gs, uint8_t slot, const MpxPs2GsImage *image) {
            bits((image->width + 63u) / 64u, 14) | bits(FORMAT_32, 20) |
            bits(log2_up(image->width), 26) | bits(log2_up(image->height), 30) |
            modulate;
-    tex1 = 1u | bits(1u, 5) | bits(1u, 6); /* smooth */
+    tex1 = SMOOTH;
     clamp = 10u | bits(image->width - 1u, 14) | bits(image->height - 1u, 34);
   }
   const uint64_t writes[][2] = {{GS_TEXFLUSH, 0u},
@@ -312,8 +316,16 @@ static uint64_t color_of(uint32_t argb, bool textured) {
   return r | g << 8 | b << 16 | bits(a, 24) | bits(UINT32_C(0x3F800000), 32);
 }
 
-static uint64_t corner(int32_t x, int32_t y) {
-  return (uint64_t)(x + ORIGIN) << 4 | (uint64_t)(y + ORIGIN) << 20;
+/* A column in sixteenths of a pixel. A wide TV stretches the frame back to where
+ * the quads are. */
+static int32_t column(const MpxPs2Gs *gs, int32_t x) {
+  return gs->wide ? ((x + MPX_WIDE_PAD) * 16 * MPX_DC_FB_WIDTH + MPX_WIDE_W / 2) /
+                        MPX_WIDE_W
+                  : x * 16;
+}
+
+static uint64_t corner(int32_t column, int32_t y) {
+  return (uint64_t)(column + ORIGIN * 16) | (uint64_t)(y + ORIGIN) << 20;
 }
 
 /* How a quad is drawn. Neighbors of one kind go into one packet. */
@@ -361,11 +373,12 @@ static uint64_t sixteenths(float texels) {
 }
 
 static void put_quad(List *l, const MpxDcQuad *d, Kind k, float w, float h) {
+  const int32_t x[2] = {column(l->gs, d->x0), column(l->gs, d->x1)};
   uint64_t u[2] = {0u}, v[2] = {0u};
   if (k.textured) {
     /* The GS asks at the corner of a pixel, but its middle is meant. */
     const float u0 = d->u0 * w, u1 = d->u1 * w, v0 = d->v0 * h, v1 = d->v1 * h;
-    const float du = (u1 - u0) * 0.5f / (float)(d->x1 - d->x0);
+    const float du = (u1 - u0) * 8.0f / (float)(x[1] - x[0]);
     const float dv = (v1 - v0) * 0.5f / (float)(d->y1 - d->y0);
     u[0] = sixteenths(u0 + du);
     u[1] = sixteenths(u1 + du);
@@ -385,7 +398,7 @@ static void put_quad(List *l, const MpxDcQuad *d, Kind k, float w, float h) {
     if (k.textured) {
       put(l, u[i & 1u] | v[i >> 1]);
     }
-    put(l, corner((i & 1u) != 0u ? d->x1 : d->x0, i > 1u ? d->y1 : d->y0));
+    put(l, corner(x[i & 1u], i > 1u ? d->y1 : d->y0));
   }
 }
 
@@ -434,6 +447,7 @@ static void put_run(MpxPs2Gs *gs, const MpxDcQuad *d, size_t n, Kind k,
 
 void mpx_ps2_gs_draw(MpxPs2Gs *gs, const MpxDcQuadList *q,
                      const MpxPs2GsImage images[MPX_DC_TEX_COUNT]) {
+  gs->wide = q->wide;
   uint8_t bound = MPX_DC_TEX_COUNT;
   bool usable = false;
   for (size_t i = 0u; i < q->quad_count;) {
