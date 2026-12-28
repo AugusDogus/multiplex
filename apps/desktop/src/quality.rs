@@ -2,14 +2,19 @@ use crate::{
     catalog::metadata_path,
     net::{Result, Session},
 };
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quality {
     #[default]
+    #[serde(rename = "original")]
     Original,
+    #[serde(rename = "1080p")]
     P1080,
+    #[serde(rename = "720p")]
     P720,
+    #[serde(rename = "480p")]
     P480,
 }
 

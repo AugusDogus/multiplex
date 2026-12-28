@@ -6,7 +6,10 @@ use mpx_desktop::{
     catalog::Catalog,
     net::{Client, Profile, Room, User},
     playback::PlaybackBackend,
-    state::{Browser, DesktopState, LibraryPivot, RoomPhase, SignIn, WatchTogetherState},
+    state::{
+        Browser, DesktopState, LibraryPivot, RoomPhase, Screen, SettingsPage, SignIn,
+        WatchTogetherState,
+    },
     syncplay_ws::Frames,
     view::{episode_code, format_minutes, item_count, remaining_time},
 };
@@ -438,6 +441,19 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 state.show_profiles(vec![profile("Alex", false), profile("Kim", true)]);
                 state.open_user_menu();
                 &["Alex", "Kim", "Needs a PIN", "Settings", "Log out"]
+            }
+            "settings-playback" => {
+                state.screen = Screen::Settings;
+                state.settings_page = SettingsPage::Playback;
+                // Agreed for every app, in this order.
+                &[
+                    "Quality at Home",
+                    "Quality Away",
+                    "Audio Language",
+                    "Subtitle Language",
+                    "Show Subtitles",
+                    "Auto Play",
+                ]
             }
             "shortcuts" => {
                 state.handle_key(&Key::Text("?".into()));

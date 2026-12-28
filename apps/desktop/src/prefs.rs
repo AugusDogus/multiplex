@@ -1,4 +1,4 @@
-//! Choices that outlive the app: appearance, themes, autoplay and caption size.
+//! Choices that outlive the app: appearance, themes, playback and caption size.
 //!
 //! Only the interactive binary opts into disk storage, as with [`crate::credentials`].
 use std::{
@@ -8,7 +8,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::themes::{Scheme, Themes};
+use crate::{
+    playback_defaults::{Picks, PlaybackDefaults},
+    themes::{Scheme, Themes},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -41,6 +44,8 @@ pub struct Prefs {
     /// Whether the next episode starts by itself.
     pub auto_play: bool,
     pub caption_size: CaptionSize,
+    pub playback: PlaybackDefaults,
+    pub picks: Picks,
 }
 
 impl Default for Prefs {
@@ -50,6 +55,8 @@ impl Default for Prefs {
             themes: Themes::default(),
             auto_play: true,
             caption_size: CaptionSize::Medium,
+            playback: PlaybackDefaults::default(),
+            picks: Picks::default(),
         }
     }
 }
@@ -121,6 +128,13 @@ mod tests {
             ..crate::themes::built_in()[0].dark.clone()
         };
         prefs.themes.install(vec![mine])?;
+        prefs.playback.quality_away = crate::quality::Quality::P720;
+        prefs.playback.audio = Some("ja".into());
+        prefs.picks.remember(crate::playback_defaults::Pick {
+            video: "den/7".into(),
+            audio: Some(2),
+            subtitle: None,
+        });
         store.save(&prefs)?;
         assert_eq!(store.load()?, prefs);
 

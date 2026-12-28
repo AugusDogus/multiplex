@@ -22,9 +22,10 @@ use crate::{
     live::{Command, LibraryCommand, QueueEnd},
     metadata::{Kind, Metadata},
     net::PinnedSource,
+    playback_defaults::PlaybackSetting,
     prefs::CaptionSize,
     quality::{Quality, Speed},
-    state::{DesktopState, Menu, Panel, PlayerPane, TransportControl},
+    state::{DesktopState, Menu, Panel, PlayerPane, SettingsPage, TransportControl},
     tokens::{self, palette as p, space, veil},
 };
 
@@ -43,6 +44,7 @@ pub(super) fn open_menu(s: &DesktopState, open: &Menu) -> Option<El> {
         Menu::Type => type_menu(s),
         Menu::Filter(list) => filter_menu(s, list.as_deref())?,
         Menu::Sort => sort_menu(s)?,
+        Menu::Playback(setting) => playback_menu(s, *setting),
         Menu::Player(pane) => player_menu(s, *pane),
         Menu::Room => room_menu(s),
     })
@@ -285,7 +287,7 @@ fn user_menu(s: &DesktopState) -> El {
         "menu-settings",
         Some(&ICON_SETTINGS),
         "Settings",
-        DesktopState::open_settings,
+        |s| s.open_settings(SettingsPage::Appearance),
     ));
     rows.push(separator());
     rows.push(menu_item(
@@ -471,6 +473,27 @@ fn sort_menu(s: &DesktopState) -> Option<El> {
         "Sort",
         rows.collect(),
     ))
+}
+
+/// The choices of one setting on the Playback page.
+fn playback_menu(s: &DesktopState, setting: PlaybackSetting) -> El {
+    let choices = setting.choices(&s.prefs.playback);
+    let rows = choices.into_iter().enumerate().map(|(i, choice)| {
+        let result = choice.result;
+        menu_choice(
+            format!("{}-{i}", setting.key()),
+            choice.selected,
+            choice.label,
+            move |s| s.change_playback(|playback| *playback = result.clone()),
+        )
+    });
+    menu(
+        setting.key(),
+        Side::Bottom,
+        Align::End,
+        setting.label(),
+        rows.collect(),
+    )
 }
 
 /// One line of the player's settings: its name, its value now, and a way into its choices.

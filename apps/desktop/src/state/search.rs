@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rune::TextEdit;
 
-use super::{DesktopState, Panel, Screen};
+use super::{DesktopState, Panel, Screen, SettingsPage};
 use crate::{
     catalog::{Person, SearchPage},
     live::{Command, Opening, Update},
@@ -16,14 +16,16 @@ pub enum Action {
     Home,
     Watchlist,
     Appearance,
+    Playback,
     Scheme(Scheme),
 }
 
 impl Action {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Home,
         Self::Watchlist,
         Self::Appearance,
+        Self::Playback,
         Self::Scheme(Scheme::Light),
         Self::Scheme(Scheme::Dark),
         Self::Scheme(Scheme::System),
@@ -34,6 +36,7 @@ impl Action {
             Self::Home => "Go to Home",
             Self::Watchlist => "Open Watchlist",
             Self::Appearance => "Appearance settings",
+            Self::Playback => "Playback settings",
             Self::Scheme(Scheme::Light) => "Use light mode",
             Self::Scheme(Scheme::Dark) => "Use dark mode",
             Self::Scheme(Scheme::System) => "Use system theme",
@@ -45,6 +48,7 @@ impl Action {
             Self::Home => "navigation library",
             Self::Watchlist => "navigation saved watch later",
             Self::Appearance => "preferences colors themes install",
+            Self::Playback => "preferences quality audio subtitles language auto play",
             Self::Scheme(Scheme::System) => "mode appearance automatic device",
             Self::Scheme(_) => "theme appearance",
         }
@@ -317,15 +321,17 @@ impl DesktopState {
         match action {
             Action::Home => self.open_home(),
             Action::Watchlist => self.open_watchlist(),
-            Action::Appearance => self.open_settings(),
+            Action::Appearance => self.open_settings(SettingsPage::Appearance),
+            Action::Playback => self.open_settings(SettingsPage::Playback),
             Action::Scheme(scheme) => self.set_scheme(scheme),
         }
     }
 
-    pub(crate) fn open_settings(&mut self) {
+    pub(crate) fn open_settings(&mut self, page: SettingsPage) {
         self.pages.clear();
         self.panel = Panel::Closed;
         self.screen = Screen::Settings;
+        self.settings_page = page;
     }
 }
 
@@ -339,7 +345,8 @@ mod tests {
             let actions = Action::matching(query);
             actions.into_iter().map(Action::label).collect::<Vec<_>>()
         };
-        assert_eq!(labels("").len(), 6);
+        assert_eq!(labels("").len(), 7);
+        assert_eq!(labels("subtitles"), ["Playback settings"]);
         assert_eq!(labels("light"), ["Use light mode"]);
         assert_eq!(labels("MODE dark"), ["Use dark mode"]);
         assert_eq!(labels("themes"), ["Appearance settings"]);

@@ -1,5 +1,6 @@
 //! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
 
+use crate::playback_defaults::PlaybackSetting;
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource},
     catalog::{Catalog, Hub, PlaybackDetails, Playlist, PlaylistType, WatchlistItem},
@@ -398,9 +399,30 @@ pub(crate) enum Menu {
     /// Filters, with the list that is open beside them.
     Filter(Option<String>),
     Sort,
+    /// The choices of one setting on the Playback page.
+    Playback(PlaybackSetting),
     Player(PlayerPane),
     /// Who is in the room, over the video.
     Room,
+}
+
+/// The pages of Settings, in the order they are listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    Appearance,
+    Playback,
+}
+
+impl SettingsPage {
+    pub const ALL: [Self; 2] = [Self::Appearance, Self::Playback];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Playback => "Playback",
+        }
+    }
 }
 
 /// One pane of the player's settings menu.
@@ -686,6 +708,7 @@ pub struct DesktopState {
     /// Tiles across the grid on screen, for moving through it by key.
     pub(crate) grid_columns: Cell<usize>,
     pub screen: Screen,
+    pub settings_page: SettingsPage,
     pub sidebar_collapsed: bool,
     pub sidebar_page: SidebarPage,
     pub show_transport_overlay: bool,
@@ -775,6 +798,7 @@ impl DesktopState {
             grid_columns: Cell::new(1),
             screen: Screen::Home,
             sidebar_collapsed: false,
+            settings_page: SettingsPage::default(),
             sidebar_page: SidebarPage::Main,
             show_transport_overlay: true,
             active_title: String::from("Blade Runner 2049"),
@@ -1358,6 +1382,7 @@ impl DesktopState {
                     self.load_watchlist();
                     self.refresh_rooms();
                     self.send_auto_play();
+                    self.send_playback_defaults();
                     if downloads {
                         self.screen = Screen::Library(LibraryTab::Downloads);
                     }
@@ -1541,6 +1566,7 @@ impl DesktopState {
                     self.panel = Panel::Closed;
                 }
                 Update::Setting(setting) => self.cinema.apply_setting(setting),
+                Update::Picked(pick) => self.change_prefs(|prefs| prefs.picks.remember(pick)),
                 Update::Room(room) => {
                     let changed = self.room.room_id != room.room_id;
                     let left = room.room_id.is_empty();

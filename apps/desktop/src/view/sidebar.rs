@@ -14,7 +14,9 @@ use super::{
 use crate::{
     net::PinnedSource,
     servers::{Libraries, Server, ServerLibrary, SidebarPin},
-    state::{DesktopState, LibraryTab, Menu, Panel, Screen, SidebarPage, media_kind_badge},
+    state::{
+        DesktopState, LibraryTab, Menu, Panel, Screen, SettingsPage, SidebarPage, media_kind_badge,
+    },
     tokens::{self, palette as p, space},
 };
 
@@ -33,7 +35,7 @@ pub(super) fn sidebar(s: &DesktopState) -> El {
         .py(space::LG)
         .gap(space::LG)
         .child(brand())
-        .child(if settings { settings_nav() } else { nav(s) })
+        .child(if settings { settings_nav(s) } else { nav(s) })
         .child(if settings {
             instant(item(
                 "settings-back",
@@ -407,7 +409,7 @@ fn group_text(label: &str) -> El {
         .truncate()
 }
 
-fn settings_nav() -> El {
+fn settings_nav(s: &DesktopState) -> El {
     col()
         .key("settings-nav")
         .role("tablist")
@@ -422,13 +424,19 @@ fn settings_nav() -> El {
                 .px(space::SM)
                 .child(group_text("Settings")),
         )
-        .child(item(
-            "settings-appearance",
-            "Appearance",
-            &ICON_PALETTE,
-            true,
-            |_| {},
-        ))
+        .children(SettingsPage::ALL.map(|page| {
+            let (key, glyph) = match page {
+                SettingsPage::Appearance => ("settings-appearance", &ICON_PALETTE),
+                SettingsPage::Playback => ("settings-playback", &ICON_MONITOR_PLAY),
+            };
+            item(
+                key,
+                page.label(),
+                glyph,
+                s.settings_page == page,
+                move |s| s.open_settings(page),
+            )
+        }))
 }
 
 /// A person's picture, or their initials while it loads or when they have none.
