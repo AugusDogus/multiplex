@@ -1,13 +1,11 @@
 import { extname, resolve, sep } from "node:path";
 import { Config, Effect } from "effect";
+import { securityHeaders as headersFor } from "./securityHeaders";
 
 const distDir = resolve(import.meta.dir, "dist");
 const indexPath = resolve(distDir, "index.html");
 
-const securityHeaders = {
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "strict-origin-when-cross-origin",
-} as const;
+const securityHeaders = headersFor(await Bun.file(indexPath).text());
 
 const decodePathname = (pathname: string): string | null =>
   Effect.runSync(

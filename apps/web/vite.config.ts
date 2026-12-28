@@ -2,6 +2,7 @@ import { fileURLToPath, URL } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
+import { emulatorMark } from "./securityHeaders";
 
 /** Names the HLS engine's file in the page, for `preloadEngine` to download early. */
 const hlsEngineUrl = (): Plugin => ({
@@ -17,9 +18,22 @@ const hlsEngineUrl = (): Plugin => ({
   },
 });
 
+/** Says in the page that this build may talk to the local emulator, which `serve.ts` then allows. */
+const markEmulatorBuild = (): Plugin => {
+  let marked = false;
+  return {
+    name: "multiplex-emulator-build",
+    configResolved: ({ env }) => {
+      marked = env["VITE_MPX_EMULATOR"] === "1";
+    },
+    transformIndexHtml: (html) =>
+      marked ? html.replace("</head>", `  ${emulatorMark} content="1" />\n  </head>`) : html,
+  };
+};
+
 // Static SPA: no proxy and no server routes. Every request goes from the browser to Plex.
 export default defineConfig({
-  plugins: [tailwindcss(), react(), hlsEngineUrl()],
+  plugins: [tailwindcss(), react(), hlsEngineUrl(), markEmulatorBuild()],
   resolve: {
     alias: {
       "~": fileURLToPath(new URL("./src", import.meta.url)),

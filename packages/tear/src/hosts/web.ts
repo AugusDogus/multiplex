@@ -72,6 +72,41 @@ export function bridgeImages(peers: readonly string[]) {
 }
 
 /**
+ * The address viewers of the tests type. The app takes no emulator but one on this computer. It has
+ * no port because the emulator's own name on tear's network has none.
+ */
+export const localEmulator = "http://127.0.0.1";
+
+/**
+ * Sends what the page asks of `localEmulator` to the emulator's own name on tear's network. Rooms
+ * say which host to join them on, so the answers name `localEmulator` again.
+ */
+export function bridgeEmulator(origin: string) {
+  return `(() => {
+    const local = new URL(${JSON.stringify(localEmulator)}).hostname;
+    const peer = new URL(${JSON.stringify(origin)}).hostname;
+    const bridged = (url) => {
+      const to = new URL(url, location.href);
+      if (to.hostname === local) to.hostname = peer;
+      return to.href;
+    };
+    const roomHost = (host) => JSON.stringify("syncplayHost") + ":" + JSON.stringify(host);
+    const tearFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const response = await tearFetch(input instanceof Request ? input : bridged(url), init);
+      if (!new URL(url, location.href).pathname.startsWith("/rooms")) return response;
+      const body = (await response.text()).replaceAll(roomHost(peer), roomHost(local));
+      const { status, statusText, headers } = response;
+      return new Response(status === 204 ? null : body, { status, statusText, headers });
+    };
+    globalThis.WebSocket = new Proxy(globalThis.WebSocket, {
+      construct: (target, [url, ...rest]) => Reflect.construct(target, [bridged(String(url)), ...rest]),
+    });
+  })();`;
+}
+
+/**
  * tear bridges `fetch`, XHR, WebSockets, timers and Workers, but Chromium's native `MediaSource`
  * and `<video>` media pipeline run on an unvirtualized C++ thread that fires `sourceopen`,
  * `updateend` and `<video>` buffer events asynchronously during `observe()`. Bridge `MediaSource`
@@ -315,24 +350,24 @@ export function bridgeMedia() {
 }
 
 /**
- * The production build of `apps/web` (`bun --filter @multiplex/web build`), served as a single-page
+ * The production build of `apps/web`, made with `VITE_MPX_EMULATOR=1` and served as a single-page
  * app in headless Chromium. Its `fetch` and WebSockets to the emulator travel through tear's
  * switch; its clock, timers and randomness are tear's.
  */
 export const webHost = browser<void, WebAction, WebSnapshot>({
   dir: webDist,
   spa: true,
-  url: (ctx) => `/?emulator=${encodeURIComponent(ctx.urls["emulator"] ?? "")}`,
-  initScript: (ctx) => `${bridgeImages(Object.values(ctx.urls))}\n${bridgeMedia()}`,
+  url: `/?emulator=${encodeURIComponent(localEmulator)}`,
+  initScript: (ctx) =>
+    `${bridgeEmulator(ctx.urls["emulator"] ?? "")}\n${bridgeImages(Object.values(ctx.urls))}\n${bridgeMedia()}`,
   viewport: { width: 1024, height: 720 },
-  act: async (page, action, ctx) => {
+  act: async (page, action) => {
     switch (action.kind) {
       case "connect": {
         // Pre-warm the lazy hls.js chunk in V8's module cache so `start-room` never races
         // off-thread ES module compilation against tear's `observe()` quiet check.
         if (hlsChunk) await page.evaluate((path) => import(path).then(() => undefined), hlsChunk);
-        const origin = ctx.urls["emulator"] ?? "";
-        await page.fill("form[data-emulator-form] input", origin);
+        await page.fill("form[data-emulator-form] input", localEmulator);
         await page.click("form[data-emulator-form] button[type=submit]");
         return { done: true };
       }

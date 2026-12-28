@@ -300,6 +300,11 @@
     -ms-overflow-style: none; /* IE and Edge */
   }
 
+  /* The rule Base UI would put in a <style> element for the lists it scrolls itself. */
+  .base-ui-disable-scrollbar {
+    scrollbar-width: none;
+  }
+
   .scrollbar-hide::-webkit-scrollbar {
     display: none; /* Chrome, Safari and Opera */
   }
