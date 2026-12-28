@@ -426,6 +426,13 @@ fn trail(s: &DesktopState) -> Vec<Crumb> {
     }
 }
 
+/// What the page on screen is called: where its trail ends.
+pub(crate) fn page_name(s: &DesktopState) -> String {
+    trail(s)
+        .pop()
+        .map_or_else(|| "Home".into(), |here| here.label)
+}
+
 fn breadcrumbs(s: &DesktopState) -> Vec<El> {
     let trail = trail(s);
     let last = trail.len().saturating_sub(1);

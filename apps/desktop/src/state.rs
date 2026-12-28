@@ -36,6 +36,7 @@ mod room;
 mod search;
 mod sidebar;
 mod sign_in;
+mod title;
 mod titles;
 mod updates;
 pub use appearance::{AddTheme, ThemeSearch};
@@ -317,6 +318,8 @@ pub struct DesktopState {
     /// Whether a new room is being created, until its lobby opens or creation fails.
     creating_room: bool,
     pub(crate) watched: std::collections::HashSet<String>,
+    /// The name the window was last given.
+    window_title: String,
     pub status: String,
     pub server_name: Option<String>,
     pub user_name: Option<String>,
@@ -413,6 +416,7 @@ impl DesktopState {
             joining: None,
             creating_room: false,
             watched: Default::default(),
+            window_title: String::new(),
             status: String::new(),
             server_name: None,
             user_name: None,

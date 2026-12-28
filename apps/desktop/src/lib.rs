@@ -84,7 +84,9 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
         setup: Some(DesktopState::setup),
         poll: Some(|state, _, tx| {
             let changed = state.poll_live();
-            state.follow_sign_in(tx) || changed
+            let signed_in = state.follow_sign_in(tx);
+            state.follow_title(tx);
+            signed_in || changed
         }),
         scenes: &[
             ("home", |s: &mut DesktopState| {
