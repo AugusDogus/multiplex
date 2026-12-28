@@ -3903,6 +3903,87 @@ static void test_loader_guide(void) {
   EXPECT(app.guide.channel_count == 1u, "and is asked for again");
 }
 
+/* What can go wrong is told in words: whole at every size, also beside an open
+ * panel, and without numbers, addresses or JSON. */
+static void test_plain_errors(void) {
+  static const char *const whats[] = {
+      "", "The code on screen still works.", "The current track keeps playing.",
+      "You are still on the server you were using.",
+      "A Playlist With Rather a Long Name was not deleted."};
+  static const struct {
+    MpxStatus st;
+    uint16_t http;
+    const char *why;
+  } causes[] = {{MPX_ERR_IO, 0u, "could not be reached"},
+                {MPX_ERR_TIMEOUT, 200u, "could not be reached"},
+                {MPX_ERR_PROTOCOL, 403u, "does not allow"},
+                {MPX_ERR_NOT_FOUND, 404u, "no longer has this"},
+                {MPX_ERR_PROTOCOL, 429u, "is busy"},
+                {MPX_ERR_PROTOCOL, 500u, "ran into a problem"},
+                {MPX_ERR_PARSE, 200u, "could not read"}};
+  static const char *const fixed[] = {
+      "Plex could not be reached, so this is a demo and nothing in it plays. "
+      "Multiplex keeps trying to connect.",
+      "That server does not answer. You are still on the one you were using. Check "
+      "that it is on, then try again.",
+      "This server does not have what that room is watching. Ask the host to share "
+      "theirs, then join again.",
+      "This console could not get the video ready. You are still in the room, and "
+      "it tries again by itself.",
+      "The music stopped: this console lost its connection to your Plex server. "
+      "Check the network, then press Play."};
+  enum { WHATS = sizeof(whats) / sizeof(whats[0]),
+         CAUSES = sizeof(causes) / sizeof(causes[0]),
+         FIXED = sizeof(fixed) / sizeof(fixed[0]) };
+  size_t shown = 0u;
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (unsigned i = 0u; i < 4u * WHATS * CAUSES + FIXED; ++i)
+      for (int panel = 0; panel < 2; ++panel) {
+        char said[sizeof(app.message)];
+        start_demo(tiers[t]);
+        (void)mpx_app_set_screen(&app, MPX_SCREEN_LIBRARIES);
+        if (i < 4u * WHATS * CAUSES) {
+          const unsigned cause = i / 4u % CAUSES;
+          client.last_status = causes[cause].http;
+          client.last_plex = i % 2u != 0u;
+          mpx_plex_explain(&client, causes[cause].st, whats[i / 4u / CAUSES],
+                           i / 2u % 2u != 0u ? MPX_ITSELF_TRIES : MPX_VIEWER_TRIES,
+                           said, sizeof(said));
+          EXPECT(strstr(said, causes[cause].why) != NULL &&
+                     strstr(said, i % 2u != 0u ? "Plex " : "our Plex server ") != NULL,
+                 "says who and why: %s", said);
+        } else {
+          mpx_copy_text(said, sizeof(said), fixed[i - 4u * WHATS * CAUSES]);
+        }
+        EXPECT(said[strcspn(said, "0123456789/{}<>_")] == '\0', "plain: %s", said);
+        if (panel != 0)
+          mpx_panel_open(&app, MPX_PANEL_PROFILE);
+        mpx_app_say(&app, said);
+        render("a failure");
+        /* The last line drawn is the message's own, down to its last word. */
+        const char *last = "", *word = strrchr(said, ' ') + 1;
+        for (size_t k = 0u; k < list.cmd_count; ++k)
+          if (list.cmds[k].type == MPX_DRAW_GLYPH_RUN)
+            last = run_text(&list.cmds[k]);
+        const size_t n = strlen(last), w = strlen(word);
+        EXPECT(n >= w && !strcmp(last + n - w, word),
+               "tier %u%s shows all of '%s', to '%s'", (unsigned)tiers[t],
+               panel != 0 ? " beside a panel" : "", said, last);
+        ++shown;
+      }
+  start_demo(MPX_TIER_4);
+  app.is_demo_mode = false;
+  mpx_panel_open(&app, MPX_PANEL_INVITE);
+  app.request.kind = MPX_REQUEST_NONE;
+  render("no friends");
+  EXPECT(says_part("Friends you add"), "an empty list says what goes in it");
+  app.panel_failed = true;
+  render("friends that did not load");
+  EXPECT(!says_part("Friends you add") && says_part("could not be loaded"),
+         "one that did not load does not call itself empty");
+  printf("  [PASS] %zu messages of what went wrong\n", shown);
+}
+
 static void test_loader_tune(void) {
   Server server = {.tune = "{\"MediaContainer\":{\"message\":\"Could not tune "
                            "channel. No free tuner.\"}}"};
@@ -3927,6 +4008,13 @@ static void test_loader_tune(void) {
              strstr(app.message, "No free tuner") != NULL,
          "a refusal inside HTTP 200 stays on the guide and says why: %s",
          app.message);
+  server.tune = "{\"MediaContainer\":{\"message\":\"Error 0x80 at "
+                "/var/lib/tuner\"}}";
+  press(MPX_BTN_ACCEPT);
+  (void)step(&server, &event);
+  EXPECT(strstr(app.message, "Every tuner may be in use") != NULL &&
+             strstr(app.message, "0x80") == NULL,
+         "a reason that is not for people stays out: %s", app.message);
 
   server.tune = "{\"MediaContainer\":{\"MediaSubscription\":[{"
                 "\"MediaGrabOperation\":[{\"Metadata\":{\"key\":"
@@ -4614,6 +4702,7 @@ int main(void) {
   test_hints();
   test_skip_hints();
   test_artwork_budget();
+  test_plain_errors();
   test_loader_home();
   test_loader_pages();
   test_loader_people();

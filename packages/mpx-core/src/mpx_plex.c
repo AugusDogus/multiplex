@@ -359,6 +359,7 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
   if (resp.date_unix_s != 0)
     c->date_unix_s = resp.date_unix_s;
   c->last_status = resp.status_code;
+  c->last_plex = account || route == PIN;
   if (resp.status_code == 401) {
     if (route == PMS || route == PMS_ONCE)
       mpx_px_unauthorized(c);
@@ -374,6 +375,34 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
   if (body)
     *body = (MpxStrSlice){(const char *)buf, resp.body_len};
   return MPX_OK;
+}
+
+void mpx_plex_explain(const MpxPlexClient *c, MpxStatus st, const char *what,
+                      MpxTryAgain again, char *out, size_t cap) {
+  const char *who = c->last_plex ? "Plex" : "Your Plex server";
+  const char *why, *next = "Try again in a moment.";
+  if (st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT) {
+    why = "could not be reached.";
+    next = "Check your connection, then try again.";
+  } else if (c->last_status == 403) {
+    why = "does not allow this account to do that.";
+    next = c->last_plex ? "" : "The server's owner can change what it may do.";
+  } else if (st == MPX_ERR_NOT_FOUND) {
+    why = "no longer has this.";
+    next = "It may have been moved or removed.";
+  } else if (c->last_status == 429) {
+    why = "is busy.";
+    next = "Wait a minute, then try again.";
+  } else if (st == MPX_ERR_PROTOCOL) {
+    why = "ran into a problem.";
+  } else {
+    why = "sent an answer Multiplex could not read.";
+  }
+  if (again == MPX_ITSELF_TRIES)
+    next = "Multiplex keeps trying.";
+  snprintf(out, cap, "%s%s%s %s%s%s", what, *what ? " " : "", who, why,
+           *next ? " " : "", next);
+  mpx_copy_text(out, cap, out);
 }
 
 MpxStatus mpx_px_request_at(MpxPlexClient *c, PlexRoute route, const char *base,

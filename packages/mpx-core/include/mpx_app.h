@@ -617,11 +617,12 @@ typedef struct MpxApp {
   char panel_pin[8];
   char panel_name[MPX_APP_NAME_MAX]; /* Of a playlist being made. */
   uint8_t panel_filter; /* Whose values are listed. */
+  bool panel_failed; /* What it lists did not load. */
   bool panel_sure; /* Pressed once: the next press deletes. */
   MpxPerson people[MPX_APP_PEOPLE];
   size_t people_count;
   MpxRequest request;
-  char message[160]; /* What went wrong, until message_ms. */
+  char message[224]; /* What went wrong, until message_ms. */
   uint64_t message_ms;
 
   /* Focus inside the current page. row counts from the top; col is for rows

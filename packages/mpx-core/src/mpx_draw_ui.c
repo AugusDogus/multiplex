@@ -1221,17 +1221,34 @@ void mpx_ui_message(MpxUi *ui) {
   const MpxApp *app = ui->app;
   if (app->message[0] == '\0' || app->now_ms >= app->message_ms)
     return;
-  const int16_t line = mpx_ui_line(ui->font.body);
-  const int16_t lines =
-      mpx_ui_width(ui, app->message, ui->font.body) > ui->w ? 2 : 1;
-  const int16_t y = even(ui->safe.y + ui->safe.h - lines * line);
+  /* An open panel covers the page, so the message is at its foot. */
+  const bool panel = app->panel_depth > 0u;
+  const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
+  const int16_t end = (int16_t)(ui->safe.x + ui->safe.w);
+  const int16_t x = panel ? (int16_t)(end - ui->panel_w + pad) : ui->x;
+  const int16_t w = panel ? (int16_t)(end - x) : ui->w;
+  const int most = panel ? 7 : 3;
+  const int16_t h = mpx_ui_paragraph_h(ui, w, app->message, ui->font.body, most);
+  const int16_t y = even(ui->safe.y + ui->safe.h - h);
+  if (panel) {
+    const int16_t top = even(y - pad);
+    const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu);
+    /* To the edges of the screen, as the panel. */
+    mpx_ui_fade(ui,
+                (MpxRect){(int16_t)(x - pad), top, (int16_t)(ui->vp.w - x + pad),
+                          (int16_t)(ui->vp.h - top)},
+                face, face, face, face);
+    mpx_ui_paragraph(ui, (MpxRect){x, y, w, h}, app->message,
+                     MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, most);
+    return;
+  }
   const int16_t rise = even(ui->vp.h / 12);
   mpx_ui_shade(ui, (MpxRect){0, even(y - rise), ui->vp.w, rise}, 0u, 0u, 255u,
                255u);
   mpx_ui_shade(ui, (MpxRect){0, y, ui->vp.w, (int16_t)(ui->vp.h - y)}, 255u, 255u,
                255u, 255u);
-  mpx_ui_paragraph(ui, (MpxRect){ui->x, y, ui->w, line}, app->message,
-                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, lines);
+  mpx_ui_paragraph(ui, (MpxRect){x, y, w, h}, app->message,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, most);
 }
 
 /* The capital of a Greek, Cyrillic or Armenian letter, or the letter itself. */

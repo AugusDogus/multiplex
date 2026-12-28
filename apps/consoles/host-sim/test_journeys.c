@@ -1603,7 +1603,7 @@ static void journey_room(void) {
 static bool has_shelves(void) { return app()->shelf_count > 0u; }
 static bool demo(void) { return app()->is_demo_mode; }
 static bool complains(void) {
-  return app()->message_ms > app()->now_ms && says("not answering");
+  return app()->message_ms > app()->now_ms && says("could not be reached");
 }
 
 static void journey_away(void) {

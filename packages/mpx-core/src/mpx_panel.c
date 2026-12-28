@@ -373,6 +373,7 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
     app->panel_ms = app->now_ms;
   MpxPanelLevel *level = &app->panel[app->panel_depth++];
   *level = (MpxPanelLevel){.kind = kind};
+  app->panel_failed = false;
   app->people_count = kind == MPX_PANEL_PROFILE_PIN || kind == MPX_PANEL_NAME
                           ? app->people_count
                           : 0u;
@@ -854,6 +855,15 @@ static void render_row(MpxUi *ui, const Row *row, MpxRect area, uint32_t index,
                 ui->font.caption, MPX_ALIGN_RIGHT);
 }
 
+/* In place of a list without rows: that it has none, or did not load. */
+static void render_none(MpxUi *ui, MpxRect area, const char *none) {
+  mpx_ui_paragraph(ui, area,
+                   ui->app->panel_failed
+                       ? "This could not be loaded. Go back and open it again."
+                       : none,
+                   MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+}
+
 /* The values of a filter, as many as fit around the focused one. */
 /* Which of a list longer than the panel its first line shows. */
 static uint32_t first_line(uint32_t at, uint32_t fit, uint32_t total) {
@@ -890,9 +900,8 @@ static void render_values(MpxUi *ui, MpxRect area, uint32_t at) {
       mpx_ui_spinner(ui, (MpxRect){area.x, area.y, row_h, row_h},
                      MPX_COLOR_TEXT_PRIMARY_RGBA8);
     else
-      mpx_ui_paragraph(ui, (MpxRect){area.x, area.y, area.w, 0},
-                       "This library has none to choose from.",
-                       MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+      render_none(ui, (MpxRect){area.x, area.y, area.w, 0},
+                  "This library has none to choose from.");
     return;
   }
   const uint32_t fit = (uint32_t)((ui->hint_y - area.y) / (row_h + gap));
@@ -929,9 +938,8 @@ static void render_info(MpxUi *ui, MpxRect area, size_t first) {
       mpx_ui_spinner(ui, (MpxRect){area.x, y, ui->menu_row, ui->menu_row},
                      MPX_COLOR_TEXT_PRIMARY_RGBA8);
     else
-      mpx_ui_paragraph(ui, (MpxRect){area.x, y, area.w, 0},
-                       "No media information is available for this item.",
-                       MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+      render_none(ui, (MpxRect){area.x, y, area.w, 0},
+                  "No media information is available for this item.");
     return;
   }
   size_t i = first < app->info_count ? first : app->info_count - 1u;
@@ -1054,11 +1062,10 @@ void mpx_ui_panel(MpxUi *ui) {
       mpx_ui_spinner(ui, (MpxRect){x, y, row_h, row_h},
                      MPX_COLOR_TEXT_PRIMARY_RGBA8);
     else
-      mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0},
-                       level->kind == MPX_PANEL_INVITE
-                           ? "Friends you add on Plex can be invited here."
-                           : "Nothing to choose from on this account.",
-                       MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+      render_none(ui, (MpxRect){x, y, w, 0},
+                  level->kind == MPX_PANEL_INVITE
+                      ? "Friends you add on Plex can be invited here."
+                      : "Nothing to choose from on this account.");
     return;
   }
   const size_t fit = (size_t)((ui->hint_y - y) / (row_h + gap));
