@@ -273,7 +273,7 @@ private fun FriendPicker(
                 Remote.Idle, Remote.Loading -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
                     BusySpinner(Modifier.size(CheckSize).semantics { contentDescription = "Loading Plex friends" })
                 }
-                is Remote.Failed -> Gutters { InlineMessage(f.error.message, onRetry = viewModel::retryFriends) }
+                is Remote.Failed -> Gutters { InlineMessage(f.error, onRetry = viewModel::retryFriends) }
                 is Remote.Loaded -> {
                     val list = invitable(f.value, already)
                     if (list.isEmpty()) Gutters { InlineMessage(empty) }

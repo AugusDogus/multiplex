@@ -58,7 +58,7 @@ class OfflineConversions(private val http: PlexHttp) {
         val operation = "Prepare ${item.title} for offline playback"
         val audio = item.type == "track"
         val encodeVideo = !audio && item.media.firstOrNull()?.let(decoders::supportsVideo) == false
-        val refused = PlexResult.err(PlexError.Download(item.ratingKey, "${server.name} did not accept \"${item.title}\" for conversion to a format this device plays. Nothing was saved; it still streams."))
+        val refused = PlexResult.err(PlexError.Download(item.ratingKey, "${server.name} did not accept \"${item.title}\" for conversion to a format this device plays. Nothing was saved. It still streams."))
         return request(server, operation, "/downloadQueue", QueuesBody.serializer(), HttpMethod.POST).flatMap { queues ->
             val queue = queues.queues.firstOrNull()?.id ?: return refused
             val query = listOf(
@@ -85,7 +85,7 @@ class OfflineConversions(private val http: PlexHttp) {
             when (entry?.status) {
                 "available" -> return PlexResult.ok(Unit)
                 null, "error", "expired" -> return PlexResult.err(
-                    PlexError.Download(copy.item.ratingKey, "${server.name} could not convert \"${copy.item.title}\" to a format this device plays${entry?.error?.let { " ($it)" }.orEmpty()}. Nothing was saved; it still streams, so try the download again later."),
+                    PlexError.Download(copy.item.ratingKey, "${server.name} could not convert \"${copy.item.title}\" to a format this device plays. Nothing was saved. It still streams, so try the download again later.", entry?.error),
                 )
                 else -> onProgress(((entry.transcode?.progress ?: 0.0) / PERCENT).toFloat().coerceIn(0f, 1f))
             }

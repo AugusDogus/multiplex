@@ -208,7 +208,8 @@ class PlexSidebarPinsClient(private val context: PlexContext, private val http: 
         PlexError.Decode(
             operation,
             url,
-            "$operation failed: $why, so pins were not read and nothing was changed. Pin or unpin a library in Plex Web to repair it, then retry.",
+            why,
+            "Plex sent a list of pinned libraries Multiplex could not read. Pin or unpin a library in Plex's own web app to repair it, then try again.",
         ),
     )
 

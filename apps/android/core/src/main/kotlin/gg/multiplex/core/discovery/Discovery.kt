@@ -195,8 +195,7 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                 resource.name,
                 resource.clientIdentifier,
                 attempts,
-                "Could not verify \"${resource.name}\" on any of ${attempts.size} advertised connections. " +
-                    "Your account and libraries are unchanged; check the server is online, then retry.",
+                "${resource.name} does not answer. Your account and libraries are unchanged. Check that the server is on, then try again.",
                 answered = failures.any { it.answered },
             ),
         )
@@ -214,7 +213,7 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
             http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = identityTimeoutMs)
         }
         val observed = when (identity) {
-            is PlexResult.Err -> return failed(connection.uri, "unreachable: ${identity.error.message}", identity.error.message, answered = identity.error is PlexError.Http)
+            is PlexResult.Err -> return failed(connection.uri, "unreachable: ${identity.error.details ?: identity.error.message}", identity.error.message, answered = identity.error is PlexError.Http)
             is PlexResult.Ok -> identity.value.container.machineIdentifier
         }
         if (observed != resource.clientIdentifier) {
@@ -259,13 +258,13 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
     }
 
     private fun late(resource: Resource): UnreachableServer {
-        val message = "\"${resource.name}\" has not answered yet. Your other servers work; retry it in a moment."
+        val message = "${resource.name} has not answered yet. Your other servers work. Try it again in a moment."
         return UnreachableServer(resource, PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, emptyList(), message), late = true)
     }
 
     private fun noneVerified(failures: List<PlexError.ServerUnreachable>): PlexError {
         val first = failures.firstOrNull()
-            ?: return PlexError.NoServerFound("This Plex account has no media servers. Add or share a server at plex.tv, then sign in again.")
+            ?: return PlexError.NoServerFound("This Plex account has no server yet. Add or share one at plex.tv, then sign in again.")
         return if (failures.size == 1) {
             first
         } else {
@@ -273,8 +272,7 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                 failures.joinToString { it.name },
                 first.machineIdentifier,
                 failures.flatMap { it.attempts },
-                "None of your ${failures.size} media servers could be verified on any advertised connection. " +
-                    "Your account and libraries are unchanged; check a server is online, then retry.",
+                "None of your ${failures.size} Plex servers answers. Your account and libraries are unchanged. Check that one of them is on, then try again.",
             )
         }
     }

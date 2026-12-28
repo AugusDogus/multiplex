@@ -72,7 +72,7 @@ internal fun TvApp(viewModel: AppViewModel) {
                     }
                     TvSignIn(p.step, viewModel::startLink)
                 }
-                is Phase.Failed -> TvFailed(p.error.message, onRetry = viewModel::signInAgain)
+                is Phase.Failed -> TvFailed(p.error, onRetry = viewModel::signInAgain)
                 is Phase.Reaching -> TvReachServer(viewModel, p)
                 // Everything under the shell belongs to one profile and one selected server.
                 is Phase.Ready -> key(p.home.scope) {
@@ -125,10 +125,10 @@ private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
 private fun TvNotices(viewModel: AppViewModel, modifier: Modifier) {
     val message by viewModel.notice.collectAsStateWithLifecycle()
     val online by viewModel.online.collectAsStateWithLifecycle()
-    val notice = remember(message) { message?.let { Notice(it, viewModel::dismissNotice) } }
+    val notice = remember(message) { message?.let { Notice(it.message, onDismiss = viewModel::dismissNotice) } }
     if (notice != null) NoticeTimeout(notice)
     Column(modifier.padding(start = Tv.safeX, bottom = Tv.safeY), Arrangement.spacedBy(Tv.half)) {
-        listOfNotNull(OFFLINE.takeIf { !online }, message).forEach { text ->
+        listOfNotNull(OFFLINE.takeIf { !online }, message?.message).forEach { text ->
             AnimatedVisibility(true, enter = fadeIn(Multiplex.fadeSpec()), exit = fadeOut(Multiplex.fadeSpec())) {
                 Text(
                     text,

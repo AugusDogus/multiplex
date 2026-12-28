@@ -120,6 +120,8 @@ object SubtitleMime {
 }
 
 object PlaybackPlanner {
+    private const val BAD_ADDRESS = "your Plex server gave an address for it that does not work"
+
     /** Live sessions a real PMS opens when it tunes a channel. Only its transcoder can stream them. */
     private const val TUNED_SESSIONS = "/livetv/sessions/"
 
@@ -146,12 +148,12 @@ object PlaybackPlanner {
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
         val part = media?.parts?.firstOrNull()
-        if (media == null || part == null) return unsupported(item, "it has no playable media part")
+        if (media == null || part == null) return unsupported(item, "your Plex server lists no file for it")
         val container = (part.container ?: media.container ?: "").lowercase()
 
         if (item.type == "photo") {
             val url = LibraryClient.imageUrl(server, part.key, viewport.width, viewport.height)
-                ?: return unsupported(item, "the server address is invalid")
+                ?: return unsupported(item, BAD_ADDRESS)
             return PlexResult.ok(PlaybackIntent.Image(url))
         }
 
@@ -178,7 +180,7 @@ object PlaybackPlanner {
                     builder.setQueryParameter("maxVideoBitrate", cap.maxVideoBitrateKbps.toString())
                     builder.setQueryParameter("videoResolution", cap.resolution)
                 }
-            } ?: return unsupported(item, "the server address is invalid")
+            } ?: return unsupported(item, BAD_ADDRESS)
             return PlexResult.ok(PlaybackIntent.Hls(track, url, live = true, startMs = 0, transcodeSession = transcodeSession))
         }
 
@@ -188,7 +190,7 @@ object PlaybackPlanner {
                     builder.setQueryParameter("offset", (startMs / 1_000).toString())
                     builder.setQueryParameter("waitForSegments", "1")
                 }
-            } ?: return unsupported(item, "its media part key is not a path on ${server.name}")
+            } ?: return unsupported(item, BAD_ADDRESS)
             return PlexResult.ok(PlaybackIntent.Hls(track, url, live, startMs, subtitles))
         }
 
@@ -208,7 +210,7 @@ object PlaybackPlanner {
         if (cap == null && !burnAtOriginal && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
-                ?: return unsupported(item, "its media part key is not a path on ${server.name}")
+                ?: return unsupported(item, BAD_ADDRESS)
             return PlexResult.ok(PlaybackIntent.Direct(track, direct, container, subtitles))
         }
 
@@ -239,7 +241,7 @@ object PlaybackPlanner {
                 builder.setQueryParameter("videoBitrate", cap.maxVideoBitrateKbps.toString())
                 builder.setQueryParameter("videoResolution", cap.resolution)
             }
-        } ?: return unsupported(item, "the server address is invalid")
+        } ?: return unsupported(item, BAD_ADDRESS)
         return PlexResult.ok(
             PlaybackIntent.Hls(
                 track,
@@ -314,7 +316,7 @@ object PlaybackPlanner {
     private fun unsupported(item: MediaItem, why: String): PlexResult<Nothing> = PlexResult.err(
         PlexError.PlaybackUnsupported(
             item.ratingKey,
-            "Cannot play \"${item.title}\": $why. Try again, or ask the server owner to enable transcoding.",
+            "\"${item.title}\" cannot be played: $why. Pick something else, or ask the server's owner to check it.",
         ),
     )
 }

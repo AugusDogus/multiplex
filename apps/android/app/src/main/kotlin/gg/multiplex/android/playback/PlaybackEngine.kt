@@ -38,6 +38,8 @@ sealed interface PlaybackStatus {
         val sampledAtMs: Long,
         /** Why the player stopped, with recovery advice; null while playback is healthy. */
         val error: String? = null,
+        /** The technical side of [error], shown only when asked for. */
+        val errorDetails: String? = null,
         /** How far the player has buffered, on the same timeline as [positionMs]; defaults to nothing ahead. */
         val bufferedPositionMs: Long = positionMs,
         /** How far a live stream plays behind its broadcast. */

@@ -129,7 +129,7 @@ class ReconnectTest {
     }
 
     private fun http(status: Int) = PlexError.Http("Load", "https://haus", status, "HTTP $status")
-    private val network = PlexError.Network("Load", "https://haus", "unreachable")
+    private val network = PlexError.Network("Load", "https://haus", "refused", "unreachable")
 
     @Test
     fun `only a 401 from plex tv is a refused sign-in`() {

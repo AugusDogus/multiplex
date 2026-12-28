@@ -106,7 +106,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                     controller.value = player
                     while (pending.isNotEmpty()) pending.removeFirst().invoke(player)
                 } catch (e: ExecutionException) {
-                    _status.value = PlaybackStatus.Failed("Could not start the playback service (${e.cause?.message}). Restart the app to retry.")
+                    _status.value = PlaybackStatus.Failed("The player could not start. Close and reopen Multiplex to try again.")
                 } catch (_: CancellationException) {
                     // Released while still connecting; there is no controller to keep.
                 }
@@ -151,6 +151,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             hasNext = player.hasNextMediaItem(),
             sampledAtMs = SystemClock.elapsedRealtime(),
             error = player.playerError?.let(::describe),
+            errorDetails = player.playerError?.let { "${it.errorCodeName}: ${it.cause?.message ?: it.message}" },
             // Only a prepared player (`STATE_READY` / `STATE_ENDED`) can play what it buffered.
             bufferedPositionMs = when (player.playbackState) {
                 Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
@@ -320,8 +321,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
                 "Playback stopped: your Plex server would not send the rest of this stream. Your place is kept. Retry, or pick a lower quality."
             else ->
-                "Playback stopped: ${error.errorCodeName}. The server may have ended the stream or this device cannot decode it. " +
-                    "Retry, or pick a lower quality to have the server transcode it."
+                "Playback stopped: this device could not go on with this video. Your place is kept. " +
+                    "Retry, or pick a lower quality to have your server convert it."
         }
 
         fun Tracks.toPlayerTracks(): PlayerTracks {

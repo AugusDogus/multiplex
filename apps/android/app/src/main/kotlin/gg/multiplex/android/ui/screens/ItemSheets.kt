@@ -118,7 +118,7 @@ internal fun AddToPlaylistSheet(item: MediaItem, viewModel: AppViewModel, onDism
             }
             val targets = playlistTargets(item, playlists).orEmpty()
             when {
-                playlists is Remote.Failed -> Gutters { InlineMessage(playlists.error.message, onRetry = { viewModel.loadPlaylists(server) }) }
+                playlists is Remote.Failed -> Gutters { InlineMessage(playlists.error, onRetry = { viewModel.loadPlaylists(server) }) }
                 playlists !is Remote.Loaded -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
                     BusySpinner(Modifier.size(SheetGlyph).semantics { contentDescription = "Loading playlists" })
                 }
@@ -164,7 +164,7 @@ internal fun MediaInfoSheet(item: MediaItem, viewModel: AppViewModel, onDismiss:
             val hasStreams = versions.any { version -> version.parts.any { it.streams.isNotEmpty() } }
             when {
                 loading && !hasStreams -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { BusySpinner(Modifier.size(SheetGlyph).semantics { contentDescription = "Loading media info" }) }
-                versions.isEmpty() -> InlineMessage(details.error?.message ?: "No media information is available for this item.")
+                versions.isEmpty() -> InlineMessage(details.error?.message ?: "No media information is available for this item.", details = details.error?.details)
                 else -> versions.forEach { version ->
                     Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
                         Text(version.label, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)

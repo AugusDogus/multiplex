@@ -197,6 +197,9 @@ sealed interface TogetherState {
     ) : TogetherState
 }
 
+/** Something the app has to say. [details] is the technical part, shown only when asked for. */
+data class AppNotice(val message: String, val details: String? = null)
+
 data class Lightbox(val server: VerifiedServer, val photos: List<MediaItem>, val index: Int)
 
 /** A plex.tv list the UI loads on demand (Plex Home profiles, friends). */
@@ -315,8 +318,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _lightbox = MutableStateFlow<Lightbox?>(null)
     val lightbox: StateFlow<Lightbox?> = _lightbox.asStateFlow()
 
-    private val _notice = MutableStateFlow<String?>(null)
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _notice = MutableStateFlow<AppNotice?>(null)
+    val notice: StateFlow<AppNotice?> = _notice.asStateFlow()
 
     private val _search = MutableStateFlow<SearchState>(SearchState.Idle)
     val search: StateFlow<SearchState> = _search.asStateFlow()
@@ -453,10 +456,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         exo.connect()
-        viewModelScope.launch { graph.transcodes.errors.collect { notify(it) } }
+        viewModelScope.launch { graph.transcodes.errors.collect { notify("Your server was not told that the last video ended, so it may go on preparing it for a few minutes.", it) } }
         viewModelScope.launch {
             val loaded = graph.progress.load()
-            if (loaded is PlexResult.Err) notify(loaded.error.message)
+            if (loaded is PlexResult.Err) notify("Watch progress saved on this device could not be read.", loaded.error)
             monitorProgressSync()
         }
         viewModelScope.launch { exo.samplePositions() }
@@ -491,7 +494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val token = graph.credentials.token
             if (token == null) {
                 askForSignIn()
-                if (graph.credentials.isUnreadable) _notice.value = "This device can no longer read its saved sign-in. Nothing on your server changed. Sign in again to continue."
+                if (graph.credentials.isUnreadable) notify("This device can no longer read its saved sign-in. Nothing on your server changed. Sign in again to continue.")
             } else {
                 connect(token)
             }
@@ -501,7 +504,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var announced = emptySet<DownloadKey>()
             graph.downloads.states.collect { states ->
                 val failed = states.mapNotNull { (key, state) -> (state as? DownloadState.Failed)?.let { key to it } }
-                failed.filter { (key, _) -> key.scope == home?.scope && key !in announced }.forEach { (_, state) -> _notice.value = state.error.message }
+                failed.filter { (key, _) -> key.scope == home?.scope && key !in announced }.forEach { (_, state) -> notify(state.error) }
                 announced = failed.map { it.first }.toSet()
             }
         }
@@ -514,7 +517,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun notify(message: String) {
-        _notice.value = message
+        _notice.value = AppNotice(message)
+    }
+
+    private fun notify(error: PlexError) {
+        _notice.value = AppNotice(error.message, error.details)
+    }
+
+    /** [what] says what did not work and what that leaves as it was; [error] says why and what to do. */
+    private fun notify(what: String, error: PlexError) {
+        _notice.value = AppNotice("$what ${error.message}", error.details)
     }
 
     fun dismissNotice() {
@@ -649,7 +661,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is Attempt.Opened -> show(end.value)
             Attempt.Refused -> {
                 askForSignIn()
-                _notice.value = "Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue."
+                notify("Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue.")
             }
         }
         reconnect = null
@@ -715,18 +727,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _pinnedLibraries.value = when (val loaded = parts.pins) {
             is PlexResult.Ok -> PinnedLibraries(loaded.value)
             is PlexResult.Err -> {
-                _notice.value = "Pinned libraries are unavailable: ${loaded.error.message}"
+                notify("Your pinned libraries could not be loaded.", loaded.error)
                 PinnedLibraries.None
             }
         }
         val resume = when (val loaded = parts.continueWatching) {
             is PlexResult.Ok -> loaded.value
             is PlexResult.Err -> {
-                _notice.value = "Continue Watching is unavailable: ${loaded.error.message}"
+                notify("Continue Watching could not be loaded.", loaded.error)
                 emptyList()
             }
         }
-        parts.hubs.errorOrNull()?.let { _notice.value = "Some of Home is unavailable: ${it.message}" }
+        parts.hubs.errorOrNull()?.let { notify("Some of Home could not be loaded.", it) }
         _phase.value = Phase.Ready(Home(session, server, servers, parts.libraries, resume, shown(parts.liveTv), parts.hubs.valueOrNull().orEmpty()))
         loadPlaylists(server)
         loadShelves()
@@ -759,7 +771,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = home?.takeIf { it.scope == h.scope } ?: return
         when (found) {
             is PlexResult.Ok -> _phase.value = Phase.Ready(current.copy(libraries = found.value))
-            is PlexResult.Err -> notify("Watchlist titles on ${h.server.name} could not be looked up: ${found.error.message}")
+            is PlexResult.Err -> notify("Multiplex could not check which Watchlist titles are on ${h.server.name}.", found.error)
         }
     }
 
@@ -782,7 +794,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     is PlexResult.Ok -> current.confirm(change)
                     is PlexResult.Err -> {
                         val verb = if (change.add) "added to" else "removed from"
-                        notify("${entry.title} was not $verb your Watchlist: ${saved.error.message} Your Watchlist is unchanged.")
+                        notify("${entry.title} was not $verb your Watchlist, which is unchanged.", saved.error)
                         current.fail(change)
                     }
                 },
@@ -825,7 +837,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 true
             }
             is PlexResult.Err -> {
-                notify(created.error.message)
+                notify("The playlist was not created.", created.error)
                 false
             }
         }
@@ -839,7 +851,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 true
             }
             is PlexResult.Err -> {
-                notify(updated.error.message)
+                notify("${item.title} was not added to ${playlist.title}.", updated.error)
                 false
             }
         }
@@ -852,7 +864,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val deleted = graph.library.deletePlaylist(server, playlist)
             if (deleted is PlexResult.Err) {
                 setPlaylists(server, Remote.Loaded(removal.restore(playlistsOn(server)) { a, b -> a.ratingKey == b.ratingKey }))
-                notify("${playlist.title} was not deleted: ${deleted.error.message} The playlist is unchanged.")
+                notify("${playlist.title} was not deleted.", deleted.error)
             }
         }
     }
@@ -925,7 +937,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (home != null) {
             joinPendingRoom()
         } else {
-            if (_phase.value is Phase.SignIn) _notice.value = "Sign in with Plex to join the Watch Together room you opened."
+            if (_phase.value is Phase.SignIn) notify("Sign in with Plex to join the Watch Together room you opened.")
         }
     }
 
@@ -959,7 +971,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val switched = graph.plexHome.switch(h.session, user, pin)) {
                 is PlexResult.Err -> when (val error = switched.error) {
                     is PlexError.ProfilePin -> _profilePinError.value = error
-                    else -> _notice.value = error.message
+                    else -> notify("The profile was not switched. You are still ${h.session.user.title}.", error)
                 }
                 is PlexResult.Ok -> {
                     if (home?.scope != h.scope) return@launch
@@ -1010,7 +1022,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             when (val url = LibraryClient.downloadUrl(server, full)) {
-                is PlexResult.Err -> _notice.value = url.error.message
+                is PlexResult.Err -> notify("${full.title} was not downloaded.", url.error)
                 is PlexResult.Ok -> graph.downloads.start(scope.key(full.ratingKey), server.name, full, url.value)
             }
         }
@@ -1053,7 +1065,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Ok -> _pinnedLibraries.value.confirm(change, saved.value)
                 is PlexResult.Err -> {
                     val verb = if (change.pinned) "pinned" else "unpinned"
-                    notify("${library.title} was not $verb: ${saved.error.message} Your Plex pins are unchanged.")
+                    notify("${library.title} was not $verb. Your pins are unchanged.", saved.error)
                     _pinnedLibraries.value.fail(change)
                 }
             }
@@ -1071,14 +1083,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (current.scope != source.scope) return@launch
             when (loaded) {
                 is PlexResult.Ok -> _phase.value = Phase.Ready(current.withContinueWatching(loaded.value))
-                is PlexResult.Err -> _notice.value = "Continue Watching could not refresh: ${loaded.error.message}"
+                is PlexResult.Err -> notify("Continue Watching may be out of date.", loaded.error)
             }
         }
     }
 
     /** What loaded of Live TV; a guide that did not says why. */
     private fun shown(loaded: LiveTvLoad): LiveTv? {
-        loaded.guideError?.let { _notice.value = it.message }
+        loaded.guideError?.let { notify("The TV guide could not be loaded.", it) }
         return loaded.liveTv
     }
 
@@ -1120,7 +1132,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 true
             }
             is PlexResult.Err -> {
-                _notice.value = result.error.message
+                notify("${item.title} was not marked ${if (watched) "watched" else "unwatched"}.", result.error)
                 false
             }
         }
@@ -1161,7 +1173,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     taken?.let { (_, removal) ->
                         _phase.value = Phase.Ready(current.copy(continueWatching = removal.restore(current.continueWatching) { a, b -> a.ratingKey == b.ratingKey }))
                     }
-                    notify("${item.title} was not removed from Continue Watching: ${removed.error.message} Its resume point is kept.")
+                    notify("${item.title} was not removed from Continue Watching. Its place is kept.", removed.error)
                 }
             }
         }
@@ -1249,7 +1261,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
                 is PlexResult.Ok -> loaded.value
                 is PlexResult.Err -> {
-                    _notice.value = "Skip Intro, subtitles and track names are unavailable for \"${item.title}\": ${loaded.error.message}"
+                    notify("${item.title} plays without Skip Intro and a choice of subtitles.", loaded.error)
                     item
                 }
             }
@@ -1486,7 +1498,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun saveProgress(transform: (ProgressQueue) -> ProgressQueue) {
         val saved = graph.progress.update(transform)
-        if (saved is PlexResult.Err) notify(saved.error.message)
+        if (saved is PlexResult.Err) notify("Your place was not saved on this device.", saved.error)
     }
 
     /** Reconnect in the background so a local player never needs to exit to sync. */
@@ -1561,7 +1573,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val item = channelItem(airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
                     play(item, listOf(item), autoPlay = true, startMs = 0, server = server, live = live)
                 }
-                is PlexResult.Err -> _notice.value = tuned.error.message
+                is PlexResult.Err -> notify("${tuner.title} could not be opened.", tuned.error)
             }
         }
     }
@@ -1597,7 +1609,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f), _quality.value, tunedId = tunedId)
         return when (planned) {
             is PlexResult.Err -> {
-                _notice.value = planned.error.message
+                notify(planned.error)
                 null
             }
             is PlexResult.Ok -> {
@@ -1657,7 +1669,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val room = _together.value as? TogetherState.InRoom
         if (room != null && isPlayingRoomMedia(room)) {
             val sent = room.session.setPaused(paused, positionMs)
-            if (sent is PlexResult.Err) _notice.value = sent.error.message
+            if (sent is PlexResult.Err) notify(sent.error)
         }
         if (paused) engine.pause() else engine.play()
     }
@@ -1666,7 +1678,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val room = _together.value as? TogetherState.InRoom
         if (room != null && isPlayingRoomMedia(room)) {
             val sent = room.session.seek(positionMs)
-            if (sent is PlexResult.Err) _notice.value = sent.error.message
+            if (sent is PlexResult.Err) notify(sent.error)
         }
         engine.seekTo(positionMs)
     }
@@ -1773,7 +1785,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         requestRoom(RoomRequest.Starting(item.ratingKey)) {
             val input = WatchTogether.creation(item.title, SourceUri(server.machineIdentifier, item.key), invited)
             when (val created = graph.together.create(h.session, input)) {
-                is PlexResult.Err -> _notice.value = created.error.message
+                is PlexResult.Err -> notify("The room was not made.", created.error)
                 is PlexResult.Ok -> {
                     _friendPicker.value = null
                     enter(h, created.value, media, hostUsername = h.session.user.username)
@@ -1791,7 +1803,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val h = home ?: return
         viewModelScope.launch {
             when (val removed = graph.together.remove(h.session, room.id)) {
-                is PlexResult.Err -> _notice.value = "${room.title} was not removed. Only the person who made a room can remove it. ${removed.error.message}"
+                is PlexResult.Err -> notify("${room.title} was not removed. Only the person who made a room can remove it.", removed.error)
                 is PlexResult.Ok -> refreshRooms()
             }
         }
@@ -1807,13 +1819,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val h = home ?: return false
         if ((_together.value as? TogetherState.InRoom)?.room?.id == roomId) {
             // Rejoining would leave first, and a host leaving ends the room for everyone.
-            _notice.value = "You are already in this Watch Together room. Open it from Home."
+            notify("You are already in this Watch Together room. Open it from Home.")
             return true
         }
         return requestRoom(RoomRequest.Joining(roomId)) {
             val joined = when (val result = graph.together.join(h.session, roomId)) {
                 is PlexResult.Err -> {
-                    _notice.value = result.error.message
+                    notify("The room could not be opened.", result.error)
                     // The room may have ended; its card goes with the reload.
                     refreshRooms()
                     return@requestRoom
@@ -1824,11 +1836,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val media = resolveMedia(h, joined)
             if (media == null && source != null) {
                 val server = WatchTogether.serverFor(source, h.servers)
-                _notice.value = if (server == null) {
-                    "This room plays from a server your Plex account cannot reach. Ask the host to share that server, then rejoin the room."
-                } else {
-                    "This room’s video is unavailable on ${server.name}. Check your server access and rejoin the room."
-                }
+                notify(
+                    if (server == null) {
+                        "This room plays from a server your Plex account cannot reach. Ask the host to share that server, then rejoin the room."
+                    } else {
+                        "This room’s video is unavailable on ${server.name}. Check your server access and rejoin the room."
+                    },
+                )
             }
             // The host may be back after restarting the app.
             enter(h, joined, media, hostUsername = h.session.user.username.takeIf { joined.createdBy == h.session.user.id })
@@ -1860,7 +1874,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         leaveRoom()
         videoQueue.value = emptyList()
         val url = when (val resolved = graph.together.syncplayUrl(room)) {
-            is PlexResult.Err -> return run { _notice.value = resolved.error.message }
+            is PlexResult.Err -> return run { notify(resolved.error) }
             is PlexResult.Ok -> resolved.value
         }
         if (home?.scope != h.scope) return
@@ -1903,7 +1917,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             nudge.follow(event.step.action)
                         }
                     }
-                    is SyncPlayEvent.ProtocolError -> _notice.value = event.message
+                    is SyncPlayEvent.ProtocolError -> _notice.value = AppNotice("The room sent something Multiplex did not understand. Your video goes on. If you drift apart, leave the room and join it again.", event.details)
                     else -> Unit
                 }
             }
@@ -1917,7 +1931,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // The room is open; connecting to SyncPlay shows in the room itself.
             _roomRequest.value = null
             when (val connected = session.connect()) {
-                is PlexResult.Err -> _notice.value = connected.error.message
+                is PlexResult.Err -> notify(connected.error)
                 is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
             }
         }.join()
@@ -1936,9 +1950,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun rejoin(inRoom: TogetherState.InRoom) {
         viewModelScope.launch {
             if (!isIn(inRoom)) return@launch
-            _notice.value = "Lost the Watch Together connection. Reconnecting to the room."
+            notify("Lost the Watch Together connection. Reconnecting to the room.")
             when (val connected = inRoom.session.connect()) {
-                is PlexResult.Err -> if (isIn(inRoom)) _notice.value = connected.error.message
+                is PlexResult.Err -> if (isIn(inRoom)) notify(connected.error)
                 // Something else may be playing by now; only the room's video follows the room.
                 is PlexResult.Ok -> if (isIn(inRoom) && isPlayingRoomMedia(inRoom)) applyRoomSnapshot(inRoom.session)
             }
@@ -1964,7 +1978,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (users.isEmpty()) return false
         return when (val invited = graph.together.invite(h.session, room.room.id, users.sorted())) {
             is PlexResult.Err -> {
-                _notice.value = invited.error.message
+                notify("Nobody was invited.", invited.error)
                 false
             }
             is PlexResult.Ok -> {
@@ -1974,7 +1988,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (current?.room?.id == fresh.id) _together.value = current.copy(room = fresh)
                 }
                 val names = (_friends.value as? Remote.Loaded)?.value.orEmpty().filter { it.id in users }.map { it.displayName }
-                _notice.value = if (names.isEmpty()) "Invites sent." else "Invited ${names.joinToString()}."
+                notify(if (names.isEmpty()) "Invites sent." else "Invited ${names.joinToString()}.")
                 true
             }
         }
@@ -1989,7 +2003,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val position = (engine.status.value as? PlaybackStatus.Active)?.takeIf { playingRoomMedia }?.positionAt(SystemClock.elapsedRealtime())
             ?: snapshot.machine.projectedPositionMs(System.currentTimeMillis())
         when (val sent = room.session.setPaused(false, position)) {
-            is PlexResult.Err -> _notice.value = sent.error.message
+            is PlexResult.Err -> notify(sent.error)
             is PlexResult.Ok -> if (playingRoomMedia) engine.play()
         }
     }
@@ -2011,7 +2025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         graph.appScope.launch(Dispatchers.Main.immediate) {
             val left = if (live && hosting) graph.together.remove(h.session, current.room.id) else graph.together.leave(h.session, current.room.id)
             if (home?.scope == h.scope) {
-                if (left is PlexResult.Err) _notice.value = left.error.message
+                if (left is PlexResult.Err) notify("You left the room, but Plex was not told.", left.error)
                 refreshRooms()
             }
         }

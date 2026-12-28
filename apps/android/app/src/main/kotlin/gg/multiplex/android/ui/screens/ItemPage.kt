@@ -160,7 +160,7 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
         details.error?.let { error ->
             item(key = "error") {
                 val scope = rememberCoroutineScope()
-                Gutters { InlineMessage(error.message, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }) }
+                Gutters { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }) }
             }
         }
         // Wide screens have room for the summary beside the poster.

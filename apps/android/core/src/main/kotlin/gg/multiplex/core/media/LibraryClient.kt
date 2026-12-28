@@ -257,7 +257,8 @@ class LibraryClient(private val http: PlexHttp) {
                 PlexError.Decode(
                     operation,
                     server.uri,
-                    "$operation succeeded on ${server.name} but it returned no playlist. Reload playlists to see the change.",
+                    "no playlist in the answer",
+                    "${server.name} saved the playlist but did not send it back. Reopen the playlist to see the change.",
                 ),
             )
         }
@@ -309,7 +310,7 @@ class LibraryClient(private val http: PlexHttp) {
         pms(server, "Load $key", key, MetadataBody.serializer()).flatMap { body ->
             val first = body.metadata.firstOrNull()
             if (first == null) {
-                PlexResult.err(PlexError.ItemNotFound(key, "${server.name} has no item at $key. It may have been removed; pick something else to watch."))
+                PlexResult.err(PlexError.ItemNotFound(key, "${server.name} no longer has this. It may have been moved or removed. Pick something else to watch."))
             } else {
                 PlexResult.ok(first)
             }
@@ -365,7 +366,7 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun tune(server: VerifiedServer, dvr: Dvr, channelIdentifier: String, id: String): PlexResult<MediaItem> {
         val operation = "Tune channel $channelIdentifier on DVR ${dvr.key}"
         if (channelIdentifier.isBlank() || channelIdentifier in setOf(".", "..")) {
-            return PlexResult.err(PlexError.ItemNotFound(channelIdentifier, "The guide named no tunable channel. Nothing was tuned; pick another airing."))
+            return PlexResult.err(PlexError.ItemNotFound(channelIdentifier, "The guide does not say which channel this is on. Pick another program."))
         }
         val path = "/livetv/dvrs/${encode(dvr.key)}/channels/${encode(channelIdentifier)}/tune"
         suspend fun ask() = pms(server, operation, path, TuneBody.serializer(), HttpMethod.POST, TUNE_TIMEOUT_MS, mapOf(SESSION_HEADER to id))

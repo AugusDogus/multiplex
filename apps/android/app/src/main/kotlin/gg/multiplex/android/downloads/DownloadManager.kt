@@ -136,11 +136,11 @@ class DownloadManager(
     }
 
     private fun failed(item: MediaItem, error: PlexError): DownloadState =
-        DownloadState.Failed(error as? PlexError.Download ?: PlexError.Download(item.ratingKey, error.message))
+        DownloadState.Failed(error as? PlexError.Download ?: PlexError.Download(item.ratingKey, "${item.title} was not downloaded. ${error.message}", error.details))
 
     private fun run(key: DownloadKey, item: MediaItem, download: suspend () -> DownloadState) {
         if (key.ratingKey != item.ratingKey || key.profileUuid.isBlank() || key.serverMachineId.isBlank()) {
-            val error = PlexError.Download(key.ratingKey, "Download ownership could not be verified. Reopen this item from your server and retry.")
+            val error = PlexError.Download(key.ratingKey, "\"${item.title}\" was not downloaded, because Multiplex could not tell which profile it is for. Open it from your server, then try again.")
             _states.update { it + (key to DownloadState.Failed(error)) }
             return
         }
@@ -170,12 +170,12 @@ class DownloadManager(
 
     private suspend fun fetch(record: DownloadRecord, url: String): DownloadState {
         val (key, _, item) = record
-        val host = url.toHttpUrlOrNull()?.host ?: "the server"
-        fun failed(why: String) = DownloadState.Failed(
-            PlexError.Download(item.ratingKey, "Could not download \"${item.title}\" from $host ($why). Nothing was kept on this device; retry when the connection is stable."),
+        fun failed(why: String, details: String? = null) = DownloadState.Failed(
+            PlexError.Download(item.ratingKey, "\"${item.title}\" was not downloaded: $why Nothing was kept on this device.", details),
         )
+        val unwritable = "this device could not save it. Free up some space, then try again."
         val dir = scopeDir(key.scope)
-        if (!dir.isDirectory && !dir.mkdirs()) return failed("storage is not writable")
+        if (!dir.isDirectory && !dir.mkdirs()) return failed(unwritable)
         val part = partFile(key, item)
         val call = client.newCall(Request.Builder().url(url).build())
         // A stalled server leaves the read below blocked, where cancelling the download would wait for the network timeout.
@@ -188,7 +188,7 @@ class DownloadManager(
         }
         try {
             call.execute().use { response ->
-                if (!response.isSuccessful) return failed("HTTP ${response.code}")
+                if (!response.isSuccessful) return failed("your Plex server would not send it. Try again in a moment.", "HTTP ${response.code}")
                 val body = response.body
                 val total = body.contentLength().takeIf { it > 0 }
                 var received = 0L
@@ -211,20 +211,20 @@ class DownloadManager(
                 }
                 if (total != null && received != total) {
                     part.delete()
-                    return failed("received $received of $total bytes")
+                    return failed("the connection ended early. Try again when it is stable.", "received $received of $total bytes")
                 }
             }
             val media = mediaFile(key, item)
             if (!part.renameTo(media)) {
                 part.delete()
-                return failed("storage is not writable")
+                return failed(unwritable)
             }
             metadataFile(key).writeText(PlexJson.encodeToString(DownloadRecord.serializer(), record))
             return DownloadState.Done(record, media)
         } catch (e: IOException) {
             part.delete()
             currentCoroutineContext().ensureActive()
-            return failed(e.message ?: e.javaClass.simpleName)
+            return failed("the connection was lost, or this device has no space left. Check both, then try again.", e.message ?: e.javaClass.simpleName)
         } finally {
             hangUp.cancel()
         }

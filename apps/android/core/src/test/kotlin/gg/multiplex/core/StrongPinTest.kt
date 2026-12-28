@@ -81,7 +81,7 @@ class StrongPinTest {
         answers = listOf(null)
         val late = wait(auth(now = Long.MAX_VALUE))?.errorOrNull()
         assertTrue("was $late", late is PlexError.PinExpired)
-        assertEquals("Plex sign-in expired before it was completed. Nothing was saved; try signing in again.", late?.message)
+        assertEquals("The Plex sign-in ran out before it was finished. Nothing was saved. Try signing in again.", late?.message)
     }
 
     @Test

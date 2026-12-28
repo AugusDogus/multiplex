@@ -136,7 +136,7 @@ fun ImageSubtitles(cues: List<SubtitleCue>, videoAspectRatio: Float?, modifier: 
 
 /** Playback failure over the video, with the two recoveries the message names. */
 @Composable
-fun PlaybackErrorBanner(message: String, canLowerQuality: Boolean, onRetry: () -> Unit, onLowerQuality: () -> Unit, modifier: Modifier = Modifier) {
+fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Boolean, onRetry: () -> Unit, onLowerQuality: () -> Unit, modifier: Modifier = Modifier) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Column(
@@ -151,7 +151,7 @@ fun PlaybackErrorBanner(message: String, canLowerQuality: Boolean, onRetry: () -
             Icon(Icons.Default.ErrorOutline, null, tint = palette.warning)
             Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+        ErrorActions(details) {
             Button(onClick = onRetry) { Text("Retry") }
             if (canLowerQuality) FilledTonalButton(onClick = onLowerQuality) { Text("Lower quality") }
         }

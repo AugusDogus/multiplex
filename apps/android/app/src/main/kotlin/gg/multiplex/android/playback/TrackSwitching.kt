@@ -64,11 +64,11 @@ data class TrackLoad(
 
 /** Pure rules for applying Plex stream choices to the player or the transcoder. */
 object TrackSwitching {
-    const val NEEDS_SERVER = "Switching this track restarts the stream on the server, which is unreachable right now. " +
-        "The current track keeps playing; reconnect and try again."
-    private const val MISSING = "That track is no longer listed for this item. The current track keeps playing; reopen the item to refresh its tracks."
-    private const val NO_AUDIO_TRACKS = "The player cannot decode that track while its audio list is empty. Reopen the track picker and retry."
-    private const val FIXED = "This stream is served as-is, so that track cannot be switched. The current track keeps playing."
+    const val NEEDS_SERVER = "Your server has to prepare that track, and it does not answer right now. " +
+        "The current track keeps playing. Try again once you are connected."
+    private const val MISSING = "That track is no longer there. The current track keeps playing. Open the title again to see its tracks."
+    private const val NO_AUDIO_TRACKS = "The player is still reading the audio tracks. The current track keeps playing. Try again in a moment."
+    private const val FIXED = "The track of this stream cannot be changed. The current track keeps playing."
 
     /** How [request] reaches the screen given what plays now. */
     fun decide(request: TrackRequest, transport: Transport, part: Part?, tracks: PlayerTracks, canReplan: Boolean): TrackSwitch {

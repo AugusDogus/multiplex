@@ -145,7 +145,7 @@ class PlexAuth(
     }
 
     private fun expired(pin: Pin): PlexResult<Nothing> = PlexResult.err(
-        PlexError.PinExpired(pin.id, "Plex sign-in expired before it was completed. Nothing was saved; try signing in again."),
+        PlexError.PinExpired(pin.id, "The Plex sign-in ran out before it was finished. Nothing was saved. Try signing in again."),
     )
 
     /**
@@ -170,7 +170,7 @@ class PlexAuth(
                 status is PinStatus.Expired || clock() >= deadline -> return PlexResult.err(
                     PlexError.PinExpired(
                         pinId,
-                        "PIN ${pin.code} was not linked before it expired. Nothing was saved; request a new PIN and enter it at plex.tv/link.",
+                        "The code ${pin.code} ran out before it was entered. Nothing was saved. Get a new code and enter it at plex.tv/link.",
                     ),
                 )
             }

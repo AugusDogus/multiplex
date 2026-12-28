@@ -114,7 +114,7 @@ internal enum class ClaimRecovery { RollBack, KeepStale }
 
 sealed interface SyncPlayEvent {
     data class Playback(val step: SyncplayStep, val setBy: String?) : SyncPlayEvent
-    data class ProtocolError(val message: String) : SyncPlayEvent
+    data class ProtocolError(val details: String) : SyncPlayEvent
     data class Closed(val code: Int, val reason: String) : SyncPlayEvent
 }
 
@@ -226,7 +226,8 @@ class SyncPlaySession(
             PlexResult.err(
                 PlexError.SyncPlay(
                     SyncPlayFailure.Timeout,
-                    "SyncPlay did not answer Hello for room ${options.room} within ${timeoutMs}ms. Check the SyncPlay endpoint is reachable, then retry.",
+                    "The Watch Together room did not answer in time. Your video is still here. Check your connection, then join the room again.",
+                    "SyncPlay did not answer Hello for room ${options.room} within ${timeoutMs}ms",
                 ),
             )
         }
@@ -260,8 +261,8 @@ class SyncPlaySession(
     private fun notJoined(code: Int, reason: String): PlexResult<Unit> = PlexResult.err(
         PlexError.SyncPlay(
             SyncPlayFailure.ConnectFailed,
-            "SyncPlay closed before joining room ${options.room} (code $code${if (reason.isEmpty()) "" else ": $reason"}). " +
-                "Join the room over Watch Together first, then retry.",
+            "The Watch Together room could not be joined. It may have ended. Your video is still here. Try again, or ask the host for a new room.",
+            "SyncPlay closed before joining room ${options.room} (code $code${if (reason.isEmpty()) "" else ": $reason"})",
         ),
     )
 
@@ -338,7 +339,8 @@ class SyncPlaySession(
             return PlexResult.err(
                 PlexError.SyncPlay(
                     SyncPlayFailure.NotConnected,
-                    "Not connected to room ${options.room}; the action was not sent. Reconnect, then retry.",
+                    "You are not connected to the room right now, so the others did not see that. Reconnect from the room, then try again.",
+                    "Not connected to room ${options.room}",
                 ),
             )
         }
@@ -357,7 +359,7 @@ class SyncPlaySession(
             step = null
             snapshot.machine.step(event).also { step = it }.let { snapshot.withMachine(it.machine) }
         }
-        val applied = step ?: return PlexResult.err(PlexError.SyncPlay(SyncPlayFailure.NotConnected, "Local command was not applied."))
+        val applied = step ?: return PlexResult.err(PlexError.SyncPlay(SyncPlayFailure.NotConnected, "The room did not take that. Try again."))
         _events.tryEmit(SyncPlayEvent.Playback(applied, options.username))
         return PlexResult.ok(applied)
     }
