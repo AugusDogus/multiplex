@@ -755,7 +755,9 @@ static void photos(MpxApp *app) {
   list->total = 9u;
   list->load = MPX_LOAD_READY;
   for (uint32_t i = 0u; i < 9u; ++i) {
-    MpxCatalogItem item = {.type = i == 3u ? MPX_ITEM_PHOTO_ALBUM : MPX_ITEM_PHOTO,
+    MpxCatalogItem item = {.type = i == 3u   ? MPX_ITEM_PHOTO_ALBUM
+                                   : i == 5u ? MPX_ITEM_MOVIE
+                                             : MPX_ITEM_PHOTO,
                            .kind = MPX_MEDIA_PHOTO};
     snprintf(item.rating_key, sizeof(item.rating_key), "%u", 900u + (unsigned)i);
     strcpy(item.title, names[i]);

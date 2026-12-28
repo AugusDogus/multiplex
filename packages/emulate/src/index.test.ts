@@ -281,6 +281,7 @@ test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observ
     "track",
     "photoalbum",
     "photo",
+    "clip",
   ]);
   const room = S.decodeUnknownSync(S.Struct({ id: S.String }))(
     await (await request("/rooms", a, "POST", { title: "Together" })).json(),
@@ -995,15 +996,15 @@ test("sections sort before paging and episodes expose streams, art and markers",
     headers: { "X-Plex-Token": token, "X-Plex-Container-Start": "1", "X-Plex-Container-Size": "1" },
   });
   expect(await page.json()).toMatchObject({
-    MediaContainer: { size: 1, offset: 1, totalSize: 3, Metadata: [{ title: "Test Images" }] },
+    MediaContainer: { size: 1, offset: 1, totalSize: 4, Metadata: [{ title: "Harbor Walk" }] },
   });
   const read = async (path: string) => (await request(path, token)).json();
   expect(
     await read(
-      "/library/sections/5/all?sort=title:desc&X-Plex-Container-Start=2&X-Plex-Container-Size=5",
+      "/library/sections/5/all?sort=title:desc&X-Plex-Container-Start=3&X-Plex-Container-Size=5",
     ),
   ).toMatchObject({
-    MediaContainer: { size: 1, totalSize: 3, offset: 2, Metadata: [{ title: "Aperture" }] },
+    MediaContainer: { size: 1, totalSize: 4, offset: 3, Metadata: [{ title: "Aperture" }] },
   });
   expect((await request("/library/sections/1/all?X-Plex-Container-Size=-1", token)).status).toBe(
     400,

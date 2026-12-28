@@ -101,6 +101,8 @@ int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
 /* A tile the edge of its row cuts is not whole, and shows only its picture. */
 void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
                  const MpxCatalogItem *item, bool focused, bool whole);
+/* Tells an album and a video from the photos they lie among. */
+void mpx_ui_kind_badge(MpxUi *ui, MpxRect r, const MpxCatalogItem *item);
 /* From a tile's bottom to the name under it, past the outline when lifted. */
 int16_t mpx_ui_name_drop(const MpxUi *ui, MpxRect size);
 const char *mpx_ui_tile_name(MpxTileShape shape, const MpxCatalogItem *item);

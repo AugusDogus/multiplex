@@ -66,7 +66,7 @@ Not offered on consoles: downloads.
 
 ## Photos
 
-A photo library is one list of albums and photos. A photo opens as large as the screen, and Left and Right go through the list it was opened from (`mpx_page_photo.c`). The server is asked for all of it as a JPEG of 1920x1080, 1280x720, or 504x378 on SD consoles, whose textures are small: it is decoded from the top in strips, each in the buffer other artwork uses, and those are cut into tiles of 252x64 on SD (`console_artwork.h`). One photo is in memory at a time. Photos do not show on Home or in search.
+A photo library is one list of albums, photos and home videos. A video opens and plays like a film. A photo opens as large as the screen, and Left and Right go through the list it was opened from (`mpx_page_photo.c`). The server is asked for all of it as a JPEG of 1920x1080, 1280x720, or 504x378 on SD consoles, whose textures are small: it is decoded from the top in strips, each in the buffer other artwork uses, and those are cut into tiles of 252x64 on SD (`console_artwork.h`). One photo is in memory at a time. Photos do not show on Home or in search.
 
 ## Music
 
