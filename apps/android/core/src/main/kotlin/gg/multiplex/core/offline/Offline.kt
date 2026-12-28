@@ -8,8 +8,10 @@ import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
-import gg.multiplex.core.playback.ProgressAction
-import gg.multiplex.core.playback.ProgressTracker
+import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.ProgressReport
+import gg.multiplex.core.playback.WatchRule
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -37,15 +39,20 @@ data class PendingProgress(
     val key: DownloadKey,
     val positionMs: Long,
     val durationMs: Long?,
-    val scrobbled: Boolean,
+    /** Whether a viewing got far enough to count since the server last heard. */
+    @SerialName("scrobbled") val finished: Boolean,
+    /** Whether [positionMs] itself is that far in; null in entries saved before this was kept, which were all judged as videos. */
+    val atEnd: Boolean? = null,
 ) {
+    val isAtEnd: Boolean get() = atEnd ?: WatchRule.isWatched(MediaTrack.Video, positionMs, durationMs)
+
     /** Where to start playing: [positionMs], or the beginning again once it is far enough in to count as watched. */
-    val startMs: Long get() = if (durationMs != null && durationMs > 0 && positionMs >= durationMs * ProgressTracker.SCROBBLE_FRACTION) 0 else positionMs
+    val startMs: Long get() = if (isAtEnd) 0 else positionMs
 }
 
 /**
- * Offline watch progress waiting for connectivity: the newest position per item, and a scrobble
- * that is never dropped once earned. Persisted as JSON so it survives a cold start in airplane mode.
+ * Offline watch progress waiting for connectivity: the newest position per item, and a finished
+ * viewing that is never dropped. Persisted as JSON so it survives a cold start in airplane mode.
  */
 @Serializable
 data class ProgressQueue(
@@ -57,28 +64,24 @@ data class ProgressQueue(
 
     fun of(key: DownloadKey): PendingProgress? = entries.firstOrNull { it.key == key }
 
-    /** Folds a report that could not be delivered into the queue. */
-    fun record(key: DownloadKey, action: ProgressAction, downloaded: Boolean = false): ProgressQueue {
-        val current = resume(key)
-        val next = when (action) {
-            is ProgressAction.Timeline -> PendingProgress(key, maxOf(0, action.timeMs), action.durationMs ?: current?.durationMs, of(key)?.scrobbled == true)
-            is ProgressAction.Scrobble -> current?.copy(scrobbled = true) ?: PendingProgress(key, 0, null, scrobbled = true)
-        }
-        val queue = replace(key, next)
+    /**
+     * Folds a report that could not be delivered into the queue. One from the end leaves nothing to
+     * deliver unless the server still owes the viewing its view.
+     */
+    fun record(key: DownloadKey, report: ProgressReport, downloaded: Boolean = false, owed: Boolean = report.watched): ProgressQueue {
+        val next = PendingProgress(key, report.timeMs, report.durationMs, finished = report.watched || of(key)?.finished == true, atEnd = report.watched)
+        val queue = if (report.watched && !owed) this else replace(key, next)
         if (!downloaded) return queue
         return queue.copy(resumes = resumes.filterNot { it.key == key } + next)
     }
 
     /**
-     * Folds a report the server accepted. A delivered scrobble settles the item; a delivered
-     * timeline settles the position but keeps an undelivered scrobble queued.
+     * Folds a report the server accepted. It settles the position, and the viewing too when the server
+     * counts one for it; otherwise a finished viewing stays queued.
      */
-    fun acknowledge(key: DownloadKey, action: ProgressAction): ProgressQueue {
+    fun acknowledge(key: DownloadKey, report: ProgressReport): ProgressQueue {
         val current = of(key) ?: return this
-        return when (action) {
-            is ProgressAction.Scrobble -> replace(key, null)
-            is ProgressAction.Timeline -> replace(key, if (current.scrobbled) current.copy(positionMs = maxOf(0, action.timeMs)) else null)
-        }
+        return replace(key, if (current.finished && !report.watched) current.copy(positionMs = report.timeMs, atEnd = false) else null)
     }
 
     /**
@@ -88,7 +91,7 @@ data class ProgressQueue(
      */
     fun reset(key: DownloadKey, downloaded: Boolean): ProgressQueue = ProgressQueue(
         entries = entries.filterNot { it.key == key },
-        resumes = resumes.filterNot { it.key == key } + listOfNotNull(PendingProgress(key, 0, null, scrobbled = false).takeIf { downloaded }),
+        resumes = resumes.filterNot { it.key == key } + listOfNotNull(PendingProgress(key, 0, null, finished = false).takeIf { downloaded }),
     )
 
     /** Drops entries that were synced, unless they changed while the sync was in flight. */
@@ -107,25 +110,34 @@ data class SyncResult(val synced: List<PendingProgress>, val failures: List<Plex
 
 object OfflineSync {
     /**
-     * Sends every pending entry of [profileUuid] whose server is in [servers] as a `stopped`
-     * `/:/timeline` at the saved position, then `/:/scrobble` when the item was finished.
-     * Entries for other profiles or unreachable servers stay queued untouched. An entry saved before
-     * the player knew the duration takes it from the server, since PMS refuses a report without one.
+     * Sends every pending entry of [profileUuid] whose server is in [servers]. A finished viewing goes
+     * as one `/:/scrobble`, which is one view; a report from the end as well would count another. A
+     * place that is not at the end goes as a `stopped` `/:/timeline`, after the scrobble, which drops it.
+     * Entries for other profiles or unreachable servers stay queued untouched, and so does a finished
+     * viewing of [playing], whose own reports are still to come. An entry saved before the player knew
+     * the duration takes it from the server, since PMS refuses a report without one.
      */
-    suspend fun flush(library: LibraryClient, queue: ProgressQueue, profileUuid: String, servers: List<VerifiedServer>): SyncResult {
+    suspend fun flush(library: LibraryClient, queue: ProgressQueue, profileUuid: String, servers: List<VerifiedServer>, playing: DownloadKey? = null): SyncResult {
         val synced = mutableListOf<PendingProgress>()
         val failures = mutableListOf<PlexError>()
-        queue.entries.filter { it.key.profileUuid == profileUuid }.forEach { entry ->
+        queue.entries.filter { it.key.profileUuid == profileUuid && !(it.finished && it.key == playing) }.forEach { entry ->
             val server = servers.firstOrNull { it.machineIdentifier == entry.key.serverMachineId } ?: return@forEach
-            val duration = entry.durationMs?.takeIf { it > 0 }?.let { PlexResult.ok(it) }
-                ?: library.metadata(server, entry.key.ratingKey).map { it.duration }
-            val timeline = duration.flatMap { library.timeline(server, entry.key.ratingKey, TimelineState.Stopped, entry.positionMs, it) }
-            val outcome = if (timeline is PlexResult.Ok && entry.scrobbled) library.scrobble(server, entry.key.ratingKey) else timeline
-            when (outcome) {
-                is PlexResult.Ok -> synced += entry
-                is PlexResult.Err -> failures += outcome.error
+            val counted = if (entry.finished) library.scrobble(server, entry.key.ratingKey) else null
+            if (counted is PlexResult.Err) {
+                failures += counted.error
+                return@forEach
             }
+            val placed = if (entry.finished && entry.isAtEnd) null else place(library, server, entry)
+            if (placed is PlexResult.Err) failures += placed.error
+            // Sending a counted viewing again would count it twice, so its place is not worth a retry.
+            if (counted != null || placed is PlexResult.Ok) synced += entry
         }
         return SyncResult(synced, failures)
+    }
+
+    private suspend fun place(library: LibraryClient, server: VerifiedServer, entry: PendingProgress): PlexResult<Unit> {
+        val duration = entry.durationMs?.takeIf { it > 0 }?.let { PlexResult.ok(it) }
+            ?: library.metadata(server, entry.key.ratingKey).map { it.duration }
+        return duration.flatMap { library.timeline(server, entry.key.ratingKey, TimelineState.Stopped, entry.positionMs, it) }
     }
 }

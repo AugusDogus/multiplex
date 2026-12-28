@@ -26,7 +26,7 @@ import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
-import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.playback.ProgressReport
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.RoomUser
@@ -350,43 +350,55 @@ class OfflineTranscodeGuideTest {
     private val kid = OfflineScope("kid-uuid", "machine-1")
     private val owner = OfflineScope("owner-uuid", "machine-1")
 
+    private fun report(state: TimelineState, timeMs: Long, watched: Boolean = false) = ProgressReport("42", state, timeMs, 100_000, watched)
+
     @Test
-    fun `the queue keeps the newest position per item and never drops an earned scrobble`() {
+    fun `the queue keeps the newest position per item and never drops a finished viewing`() {
         val key = kid.key("42")
         val queue = ProgressQueue.Empty
-            .record(key, ProgressAction.Timeline("42", TimelineState.Playing, 10_000, 100_000))
-            .record(key, ProgressAction.Timeline("42", TimelineState.Playing, 92_000, null))
-            .record(key, ProgressAction.Scrobble("42"))
-            .record(key, ProgressAction.Timeline("42", TimelineState.Stopped, 95_000, 100_000))
-        assertEquals(listOf(PendingProgress(key, 95_000, 100_000, scrobbled = true)), queue.entries)
+            .record(key, report(TimelineState.Playing, 10_000))
+            .record(key, report(TimelineState.Playing, 92_000, watched = true))
+            .record(key, report(TimelineState.Stopped, 5_000))
+        assertEquals(listOf(PendingProgress(key, 5_000, 100_000, finished = true, atEnd = false)), queue.entries)
         // Same rating key on another server or profile is a different entry.
-        val other = queue.record(DownloadKey("kid-uuid", "machine-2", "42"), ProgressAction.Timeline("42", TimelineState.Paused, 1_000, null))
+        val other = queue.record(DownloadKey("kid-uuid", "machine-2", "42"), report(TimelineState.Paused, 1_000))
         assertEquals(2, other.entries.size)
-        // A delivered timeline keeps the scrobble queued; a delivered scrobble settles the item.
-        val afterTimeline = queue.acknowledge(key, ProgressAction.Timeline("42", TimelineState.Playing, 96_000, 100_000))
-        assertEquals(PendingProgress(key, 96_000, 100_000, scrobbled = true), afterTimeline.of(key))
-        assertNull(afterTimeline.acknowledge(key, ProgressAction.Scrobble("42")).of(key))
+        // A delivered place keeps the viewing queued; a report the server counts settles both.
+        val placed = queue.acknowledge(key, report(TimelineState.Playing, 6_000))
+        assertEquals(PendingProgress(key, 6_000, 100_000, finished = true, atEnd = false), placed.of(key))
+        assertNull(placed.acknowledge(key, report(TimelineState.Playing, 96_000, watched = true)).of(key))
         // Round-trips through JSON for airplane-mode cold starts.
         assertEquals(other, PlexJson.decodeFromString(ProgressQueue.serializer(), PlexJson.encodeToString(ProgressQueue.serializer(), other)))
     }
 
     @Test
+    fun `a stop that is lost after the server counted the viewing is not owed another view`() {
+        val key = kid.key("42")
+        val lost = ProgressQueue.Empty.record(key, report(TimelineState.Stopped, 95_000, watched = true), downloaded = true, owed = false)
+        assertNull(lost.of(key))
+        assertEquals(0L, lost.resume(key)?.startMs)
+    }
+
+    @Test
     fun `a download watched to the end starts over, and a half-watched one goes on`() {
         val key = kid.key("42")
-        fun start(positionMs: Long, durationMs: Long?) =
-            ProgressQueue.Empty.record(key, ProgressAction.Timeline("42", TimelineState.Stopped, positionMs, durationMs), downloaded = true)
+        fun start(positionMs: Long, watched: Boolean) =
+            ProgressQueue.Empty.record(key, report(TimelineState.Stopped, positionMs, watched), downloaded = true)
                 .let { it.without(it.entries) }.resume(key)?.startMs
-        assertEquals("the end", 0L, start(100_000, 100_000))
-        assertEquals("the credits, where Plex counts it watched", 0L, start(90_000, 100_000))
-        assertEquals(89_999L, start(89_999, 100_000))
-        assertEquals("an unknown length keeps the place", 95_000L, start(95_000, null))
+        assertEquals("the end", 0L, start(100_000, watched = true))
+        assertEquals("a song goes on from its last seconds", 97_000L, start(97_000, watched = false))
+        // Saved by a version that only kept the position.
+        fun old(positionMs: Long, durationMs: Long?) = PendingProgress(key, positionMs, durationMs, finished = false).startMs
+        assertEquals("the credits, where Plex counts it watched", 0L, old(90_000, 100_000))
+        assertEquals(89_999L, old(89_999, 100_000))
+        assertEquals("an unknown length keeps the place", 95_000L, old(95_000, null))
     }
 
     @Test
     fun `marking an item forgets its saved position, and a downloaded copy restarts from zero`() {
         val key = DownloadKey("uuid", "server", "1")
-        val other = PendingProgress(DownloadKey("uuid", "server", "2"), 9_000, 60_000, scrobbled = false)
-        val saved = PendingProgress(key, 30_000, 60_000, scrobbled = true)
+        val other = PendingProgress(DownloadKey("uuid", "server", "2"), 9_000, 60_000, finished = false)
+        val saved = PendingProgress(key, 30_000, 60_000, finished = true)
         val queue = ProgressQueue(entries = listOf(saved, other), resumes = listOf(saved, other))
         val streamed = queue.reset(key, downloaded = false)
         assertEquals(ProgressQueue(listOf(other), listOf(other)), streamed)
@@ -397,14 +409,14 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
-    fun `sync flushes only this profile's reachable entries as stopped timelines plus scrobbles`() = runTest {
+    fun `sync flushes only this profile's reachable entries as one request each`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
-            repeat(3) { pms.enqueue(MockResponse.Builder().code(200).build()) }
-            val finished = PendingProgress(kid.key("42"), 95_000, 100_000, scrobbled = true)
-            val partial = PendingProgress(kid.key("7"), 30_000, 100_000, scrobbled = false)
-            val otherProfile = PendingProgress(owner.key("42"), 5_000, 100_000, scrobbled = false)
-            val otherServer = PendingProgress(DownloadKey("kid-uuid", "machine-offline", "8"), 5_000, null, scrobbled = false)
+            repeat(2) { pms.enqueue(MockResponse.Builder().code(200).build()) }
+            val finished = PendingProgress(kid.key("42"), 95_000, 100_000, finished = true)
+            val partial = PendingProgress(kid.key("7"), 30_000, 100_000, finished = false)
+            val otherProfile = PendingProgress(owner.key("42"), 5_000, 100_000, finished = false)
+            val otherServer = PendingProgress(DownloadKey("kid-uuid", "machine-offline", "8"), 5_000, null, finished = false)
             val queue = ProgressQueue(listOf(finished, partial, otherProfile, otherServer))
 
             val result = OfflineSync.flush(LibraryClient(PlexHttp(OkHttpClient(), identity)), queue, "kid-uuid", listOf(pms.verified()))
@@ -412,14 +424,16 @@ class OfflineTranscodeGuideTest {
             assertEquals(listOf(finished, partial), result.synced)
             assertTrue(result.failures.isEmpty())
             assertEquals(listOf(otherProfile, otherServer), queue.without(result.synced).entries)
+            // One view, and nothing from the end that would count a second one.
+            val view = pms.takeRequest().url
+            assertEquals("/:/scrobble", view.encodedPath)
+            assertEquals("42", view.queryParameter("key"))
             val timeline = pms.takeRequest().url
             assertEquals("/:/timeline", timeline.encodedPath)
             assertEquals("stopped", timeline.queryParameter("state"))
-            assertEquals("95000", timeline.queryParameter("time"))
-            assertEquals("42", timeline.queryParameter("ratingKey"))
-            assertEquals("/:/scrobble", pms.takeRequest().url.encodedPath)
-            assertEquals("7", pms.takeRequest().url.queryParameter("ratingKey"))
-            assertEquals(3, pms.requestCount)
+            assertEquals("30000", timeline.queryParameter("time"))
+            assertEquals("7", timeline.queryParameter("ratingKey"))
+            assertEquals(2, pms.requestCount)
         }
     }
 
@@ -429,7 +443,7 @@ class OfflineTranscodeGuideTest {
             pms.start()
             pms.enqueue(MockResponse.Builder().code(200).body("""{"MediaContainer":{"Metadata":[{"ratingKey":"42","key":"/library/metadata/42","type":"movie","title":"Heat","duration":100000}]}}""").build())
             pms.enqueue(MockResponse.Builder().code(200).build())
-            val entry = PendingProgress(kid.key("42"), 5_000, null, scrobbled = false)
+            val entry = PendingProgress(kid.key("42"), 5_000, null, finished = false)
             val result = OfflineSync.flush(LibraryClient(PlexHttp(OkHttpClient(), identity)), ProgressQueue(listOf(entry)), "kid-uuid", listOf(pms.verified()))
             assertEquals(listOf(entry), result.synced)
             assertEquals("/library/metadata/42", pms.takeRequest().url.encodedPath)
@@ -440,11 +454,31 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
+    fun `a finished viewing started again sends its view before its new place, and waits while it plays`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(MockResponse.Builder().code(200).build())
+            pms.enqueue(MockResponse.Builder().code(500).build())
+            val entry = PendingProgress(kid.key("42"), 20_000, 100_000, finished = true, atEnd = false)
+            val client = LibraryClient(PlexHttp(OkHttpClient(), identity))
+            val waiting = OfflineSync.flush(client, ProgressQueue(listOf(entry)), "kid-uuid", listOf(pms.verified()), playing = entry.key)
+            assertTrue(waiting.synced.isEmpty() && waiting.failures.isEmpty())
+            assertEquals(0, pms.requestCount)
+            val result = OfflineSync.flush(client, ProgressQueue(listOf(entry)), "kid-uuid", listOf(pms.verified()))
+            assertEquals("/:/scrobble", pms.takeRequest().url.encodedPath)
+            assertEquals("20000", pms.takeRequest().url.queryParameter("time"))
+            // The view arrived, so it must not be sent again for the sake of the place.
+            assertEquals(listOf(entry), result.synced)
+            assertEquals(1, result.failures.size)
+        }
+    }
+
+    @Test
     fun `a failed sync keeps the entry queued and reports why`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
             pms.enqueue(MockResponse.Builder().code(500).build())
-            val entry = PendingProgress(kid.key("42"), 95_000, 100_000, scrobbled = true)
+            val entry = PendingProgress(kid.key("42"), 95_000, 100_000, finished = true)
             val queue = ProgressQueue(listOf(entry))
             val result = OfflineSync.flush(LibraryClient(PlexHttp(OkHttpClient(), identity)), queue, "kid-uuid", listOf(pms.verified()))
             assertTrue(result.synced.isEmpty())

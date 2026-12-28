@@ -15,9 +15,12 @@ import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.PlayerPrompt
-import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.ProgressReport
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
+import gg.multiplex.core.playback.ViewingReporter
 import gg.multiplex.core.playback.Skip
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -211,29 +214,29 @@ class DailyDriverTest {
     @Test
     fun `progress reports on load, every interval, on pause and seek, then stops`() {
         var tracker: ProgressTracker = ProgressTracker.Idle
-        fun feed(sample: ProgressSample?): List<ProgressAction> = tracker.step(sample).also { tracker = it.tracker }.actions
+        fun feed(sample: ProgressSample?): List<ProgressReport> = tracker.step(sample).also { tracker = it.tracker }.reports
 
-        assertEquals(listOf(ProgressAction.Timeline("1", TimelineState.Playing, 0, 100_000)), feed(sample(TimelineState.Playing, 0, 0)))
+        assertEquals(listOf(ProgressReport("1", TimelineState.Playing, 0, 100_000)), feed(sample(TimelineState.Playing, 0, 0)))
         assertTrue(feed(sample(TimelineState.Playing, 1_000, 1_000)).isEmpty())
-        assertEquals(TimelineState.Playing, (feed(sample(TimelineState.Playing, 10_000, 10_000)).single() as ProgressAction.Timeline).state)
-        assertEquals(TimelineState.Paused, (feed(sample(TimelineState.Paused, 11_000, 11_000)).single() as ProgressAction.Timeline).state)
-        assertEquals(40_000L, (feed(sample(TimelineState.Paused, 40_000, 12_000)).single() as ProgressAction.Timeline).timeMs)
-        assertEquals(listOf(ProgressAction.Timeline("1", TimelineState.Stopped, 40_000, 100_000)), feed(null))
+        assertEquals(TimelineState.Playing, feed(sample(TimelineState.Playing, 10_000, 10_000)).single().state)
+        assertEquals(TimelineState.Paused, feed(sample(TimelineState.Paused, 11_000, 11_000)).single().state)
+        assertEquals(40_000L, feed(sample(TimelineState.Paused, 40_000, 12_000)).single().timeMs)
+        assertEquals(listOf(ProgressReport("1", TimelineState.Stopped, 40_000, 100_000)), feed(null))
         assertTrue(feed(null).isEmpty())
     }
 
     @Test
     fun `nothing is reported until the player knows a positive duration`() {
         var tracker: ProgressTracker = ProgressTracker.Idle
-        fun feed(durationMs: Long?, nowMs: Long): List<ProgressAction> =
-            tracker.step(ProgressSample("1", TimelineState.Playing, 5_000, durationMs, nowMs)).also { tracker = it.tracker }.actions
+        fun feed(durationMs: Long?, nowMs: Long): List<ProgressReport> =
+            tracker.step(ProgressSample("1", TimelineState.Playing, 5_000, durationMs, nowMs)).also { tracker = it.tracker }.reports
 
         assertTrue(feed(null, 0).isEmpty())
         assertTrue(feed(0, 1_000).isEmpty())
-        assertTrue("unloading an unprepared item has nothing to stop", tracker.step(null).actions.isEmpty())
-        assertEquals(listOf(ProgressAction.Timeline("1", TimelineState.Playing, 5_000, 100_000)), feed(100_000, 2_000))
+        assertTrue("unloading an unprepared item has nothing to stop", tracker.step(null).reports.isEmpty())
+        assertEquals(listOf(ProgressReport("1", TimelineState.Playing, 5_000, 100_000)), feed(100_000, 2_000))
         assertTrue("a later gap keeps the known duration", feed(null, 3_000).isEmpty())
-        assertEquals(listOf(ProgressAction.Timeline("1", TimelineState.Stopped, 5_000, 100_000)), tracker.step(null).actions)
+        assertEquals(listOf(ProgressReport("1", TimelineState.Stopped, 5_000, 100_000)), tracker.step(null).reports)
     }
 
     @Test
@@ -248,18 +251,93 @@ class DailyDriverTest {
     }
 
     @Test
-    fun `auto scrobble fires once at ninety percent and switching items stops the previous one`() {
+    fun `reaching the end is reported at once, and a song that ran out stopped at its end`() {
         var tracker: ProgressTracker = ProgressTracker.Idle
-        fun feed(sample: ProgressSample?): List<ProgressAction> = tracker.step(sample).also { tracker = it.tracker }.actions
+        fun feed(sample: ProgressSample?): List<ProgressReport> = tracker.step(sample).also { tracker = it.tracker }.reports
 
         feed(sample(TimelineState.Playing, 89_000, 0))
-        assertEquals(listOf(ProgressAction.Scrobble("1")), feed(sample(TimelineState.Playing, 90_000, 1_000)))
-        assertTrue(feed(sample(TimelineState.Playing, 91_000, 2_000)).none { it is ProgressAction.Scrobble })
-        val switched = feed(sample(TimelineState.Playing, 0, 3_000, key = "2"))
-        assertEquals(
-            listOf(ProgressAction.Timeline("1", TimelineState.Stopped, 91_000, 100_000), ProgressAction.Timeline("2", TimelineState.Playing, 0, 100_000)),
-            switched,
-        )
+        assertEquals(listOf(ProgressReport("1", TimelineState.Playing, 90_000, 100_000, watched = true, finishes = true, placeMs = 89_000)), feed(sample(TimelineState.Playing, 90_000, 1_000)))
+        assertTrue(feed(sample(TimelineState.Playing, 91_000, 2_000)).isEmpty())
+        // Skipped early, the last one stopped where it was.
+        assertEquals(ProgressReport("1", TimelineState.Stopped, 91_000, 100_000, watched = true, placeMs = 89_000), feed(sample(TimelineState.Playing, 0, 3_000, key = "2")).first())
+
+        // Audio keeps its place almost to the end, and the player moves on by itself.
+        fun song(key: String, positionMs: Long, nowMs: Long) = sample(TimelineState.Playing, positionMs, nowMs, key).copy(track = MediaTrack.Audio)
+        feed(song("3", 97_000, 10_000))
+        assertTrue(feed(song("3", 98_500, 11_500)).isEmpty())
+        assertEquals(ProgressReport("3", TimelineState.Stopped, 100_000, 100_000, watched = true, finishes = true, placeMs = 98_500), feed(song("4", 200, 13_200)).first())
+    }
+
+    private val filmKey = DownloadKey("uuid", "server", "1")
+
+    /**
+     * Counts views as a real server was measured to: one for a scrobble, and one for a report past the
+     * threshold when the one before it was past the start and short of it.
+     */
+    private class CountingServer(private val threshold: Double) : Dispatcher() {
+        var views = 0
+
+        /** How many of the next requests get lost. */
+        var losing = 0
+        private var underway = false
+
+        override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this) {
+            if (losing-- > 0) return MockResponse.Builder().code(503).build()
+            fun number(name: String) = request.url.queryParameter(name)?.toDouble() ?: 0.0
+            when (request.url.encodedPath) {
+                "/:/scrobble" -> views++
+                "/:/timeline" -> {
+                    val reached = number("time") >= number("duration") * threshold
+                    if (reached && underway) views++
+                    underway = !reached && number("time") > 0
+                }
+            }
+            MockResponse.Builder().code(200).build()
+        }
+    }
+
+    @Test
+    fun `a film and a song played to the end count one view each, however short or hurried`() = runTest {
+        val whole = (0..100).map { it * 1_000L }
+        val seconds = (0..6).map { it * 1_000L }
+        val jumped = listOf(0L, 1_000L, 97_000L, 100_000L)
+        for ((track, threshold) in listOf(MediaTrack.Video to 0.9, MediaTrack.Audio to 0.991)) {
+            for (positions in listOf(whole, seconds, jumped)) {
+                MockWebServer().use { server ->
+                    val counting = CountingServer(threshold)
+                    server.dispatcher = counting
+                    server.start()
+                    var tracker: ProgressTracker = ProgressTracker.Idle
+                    val viewings = ViewingReporter(library)
+                    val played = positions.mapIndexed { i, at -> ProgressSample("1", TimelineState.Playing, at, positions.last(), i * 1_000L, track) }
+                    for (moment in played + null) {
+                        val step = tracker.step(moment)
+                        tracker = step.tracker
+                        for (report in step.reports) ok(viewings.send(server.verified(), filmKey, report))
+                    }
+                    assertEquals("$track to ${positions.last()}", 1, counting.views)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `reports lost on the way cost no view, and none is owed once one is counted`() = runTest {
+        MockWebServer().use { server ->
+            val counting = CountingServer(0.9)
+            server.dispatcher = counting
+            server.start()
+            val viewings = ViewingReporter(library)
+            suspend fun send(timeMs: Long) = ProgressReport("1", TimelineState.Playing, timeMs, 100_000, watched = timeMs >= 90_000, placeMs = 85_000)
+                .let { viewings.owes(filmKey, it) to viewings.send(server.verified(), filmKey, it) }
+            counting.losing = 1
+            assertTrue(send(50_000).second is PlexResult.Err)
+            // The server never heard of the middle, so the end is told with a place before it.
+            assertEquals(true, send(92_000).first)
+            assertEquals(1, counting.views)
+            assertEquals(false, send(95_000).first)
+            assertEquals(1, counting.views)
+        }
     }
 
     private val episode = MediaItem(
