@@ -108,6 +108,9 @@ static double fbm(double x, double y, uint32_t seed) {
 static RgbF synth_cinema_pixel(uint32_t tex_id, bool is_video, bool is_backdrop,
                                double u, double v) {
   uint32_t base_id = is_backdrop ? (tex_id % 1000u) : tex_id;
+  /* A bright sky and nothing in it, which shows every edge drawn over it. */
+  if (base_id == 199u)
+    return rgb_hex(0xF2F0EAu);
 
   /* --- 1. SOLARIS DRIFT: Hero Backdrop (1101), Video Frame, and Poster (101) --- */
   if (is_video || (is_backdrop && base_id == 101u) || base_id == 101u) {

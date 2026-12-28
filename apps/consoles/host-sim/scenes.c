@@ -37,6 +37,15 @@ static void fill_shelf(MpxShelf *shelf, const char *heading, MpxTileShape shape,
 
 static void home(MpxApp *app) { rest(app); }
 
+/* Over the brightest backdrop, where text is hardest to read and an edge in the
+ * shade is easiest to see. A new backdrop fades in once the page has rested. */
+static void home_light(MpxApp *app) {
+  press(app, MPX_BTN_DOWN);
+  strcpy(app->home[1].items[0].art, "#1199");
+  rest(app);
+  rest(app);
+}
+
 static void home_down(MpxApp *app) {
   press(app, MPX_BTN_DOWN);
   press(app, MPX_BTN_RIGHT);
@@ -192,6 +201,13 @@ static void movie_page(MpxApp *app) {
   press(app, MPX_BTN_ACCEPT);
   app->is_demo_mode = false;
   detail_fixture(app);
+  rest(app);
+}
+
+static void movie_light(MpxApp *app) {
+  movie_page(app);
+  strcpy(app->item.art, "#1199");
+  rest(app);
   rest(app);
 }
 
@@ -1313,6 +1329,8 @@ const Scene scenes[] = {
     {"reach-network", reach_network},
     {"reach-error", reach_error},
     {"home", home},
+    {"home-light", home_light},
+    {"movie-light", movie_light},
     {"home-down", home_down},
     {"home-pointer", home_pointer},
     {"home-loading", home_loading},
