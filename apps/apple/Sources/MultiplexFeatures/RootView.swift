@@ -276,6 +276,7 @@ struct ConfirmationBanner: View {
             } icon: {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(theme.palette.syncActive.color)
+                    .accessibilityHidden(true)
             }
             .font(theme.font(.overline))
             .padding(.horizontal, theme.gap * 0.8)

@@ -265,6 +265,7 @@ struct TVWatchedMark: View {
             .foregroundStyle(MultiplexTokens.dark.canvas.color, MultiplexTokens.dark.textPrimary.color)
             .padding(theme.gap / 3)
             .accessibilityLabel("Watched")
+            .accessibilityRemoveTraits(.isSelected)
     }
 }
 

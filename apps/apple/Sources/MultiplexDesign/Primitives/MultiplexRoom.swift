@@ -138,6 +138,7 @@ public struct MultiplexRoom: View {
         switch sync {
         case .inSync:
             Label("In sync", systemImage: "checkmark.circle.fill")
+                .accessibilityRemoveTraits(.isSelected)
                 .font(theme.font(.caption).weight(.medium))
                 .foregroundStyle(theme.palette.syncActive.color)
         case let .correcting(rate):
@@ -206,6 +207,7 @@ public struct MultiplexRoom: View {
         HStack(spacing: theme.gap / 3) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(theme.palette.syncActive.color)
+                .accessibilityHidden(true)
             Text(message)
                 .font(theme.font(.caption).weight(.medium))
                 .foregroundStyle(theme.palette.textPrimary.color)

@@ -192,6 +192,7 @@ private struct AccountDrawer: View {
             Image(systemName: symbol)
                 .font(theme.font(.overline))
                 .frame(width: theme.gap * 1.2)
+                .accessibilityHidden(true)
             Text(title).font(theme.font(.caption))
             Spacer(minLength: 0)
         }

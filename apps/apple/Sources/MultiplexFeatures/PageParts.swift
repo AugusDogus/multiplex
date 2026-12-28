@@ -144,7 +144,8 @@ struct ActionLabel: View {
 
     var body: some View {
         HStack(spacing: theme.gap / 3) {
-            Image(systemName: symbol)
+            // VoiceOver reads the title alone, and a checkmark would add that the button is selected.
+            Image(systemName: symbol).accessibilityHidden(true)
             Text(title)
         }
         .fixedSize()
