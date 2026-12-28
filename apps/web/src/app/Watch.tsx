@@ -893,7 +893,7 @@ export function TogetherSession(props: {
   const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
   const lobby =
     live && planned ? null : (
-      <main className="flex min-w-0 flex-1 flex-col gap-4 p-4 pb-24 md:pb-8">
+      <main className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-4 pb-24 md:px-8 md:pb-8">
         {banner}
         <Room
           title={title}

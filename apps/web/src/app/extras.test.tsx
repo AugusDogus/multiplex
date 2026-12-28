@@ -198,7 +198,7 @@ describe("Library tabs", () => {
 
   test("an opened collection is a grid of its items with a way back, and no delete", () => {
     const page = body({ kind: "Collection", collection });
-    expect(page).toContain("‹ All items");
+    expect(page).toContain("All items</button>");
     expect(page).toContain(">Sci-Fi Classics</h2>");
     expect(page).toContain(">2 items<");
     expect(page).toContain('aria-label="Sci-Fi Classics items"');

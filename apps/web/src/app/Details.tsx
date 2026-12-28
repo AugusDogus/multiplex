@@ -130,7 +130,7 @@ export function Details(
   useEffect(() => preloadEngine(props.item.type), [props.item.type]);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:pt-4 lg:gap-8 lg:pb-8">
+    <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:px-8 lg:gap-8 lg:pt-4 lg:pb-8">
       <Hero {...props} item={item} episodes={children} />
       {error === null ? null : (
         <p className="text-muted-foreground text-sm" role="status">
@@ -174,7 +174,7 @@ function Hero(props: HeroProps) {
   const code = Library.episodeCode(item);
 
   return (
-    <section className="relative isolate -mx-4 overflow-hidden lg:mx-0 lg:rounded-2xl">
+    <section className="relative isolate -mx-4 overflow-hidden md:-mx-8 lg:mx-0 lg:rounded-2xl">
       {backdrop ? (
         <img
           src={backdrop}
@@ -186,7 +186,7 @@ function Hero(props: HeroProps) {
       <div className="from-background via-background/96 to-background/75 lg:via-background/90 lg:to-background/40 absolute inset-0 -z-10 bg-linear-to-t lg:bg-linear-to-r" />
       <div className="from-background via-background/30 absolute inset-0 -z-10 hidden bg-linear-to-t to-transparent lg:block" />
 
-      <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
+      <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 md:px-8 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
         <div className="flex flex-col gap-2 self-start lg:row-span-2 lg:gap-3">
           <Poster src={poster} title={item.title} />
           {remaining ? (
@@ -467,7 +467,7 @@ function HeroActions(props: HeroProps) {
         <Button
           type="button"
           variant={watched.watched ? "secondary" : "outline"}
-          size="icon"
+          size="icon-lg"
           className={heroButton}
           aria-label={watchedLabel}
           title={watchedLabel}
@@ -480,14 +480,13 @@ function HeroActions(props: HeroProps) {
       <Button
         type="button"
         variant={share.state === "Copied" ? "secondary" : "outline"}
+        size="lg"
         className="min-h-11 lg:min-h-0"
         aria-label={share.state === "Copied" ? "Link copied" : "Copy share link"}
         onClick={() => void share.copy()}
       >
         {share.state === "Copied" ? <Check /> : <Share2 />}
-        <span className="min-w-14 text-center">
-          {share.state === "Copied" ? "Copied" : "Share"}
-        </span>
+        {share.state === "Copied" ? "Copied" : "Share"}
       </Button>
       {more.length > 0 ? <MoreMenu title={item.title} actions={more} /> : null}
       <Problem message={play.state.kind === "Failed" ? play.state.message : undefined} />
@@ -504,6 +503,7 @@ function HeroActions(props: HeroProps) {
   );
 }
 
+/** As tall as Play beside it, at every width. */
 const heroButton = "min-h-11 min-w-11 lg:min-h-0 lg:min-w-0";
 
 function Problem({ message }: { readonly message: string | undefined }) {
@@ -532,7 +532,7 @@ function MoreMenu(props: { readonly title: string; readonly actions: readonly Me
           <Button
             type="button"
             variant="outline"
-            size="icon"
+            size="icon-lg"
             className={heroButton}
             aria-label={`More options for ${props.title}`}
             aria-busy={busy || undefined}
@@ -684,11 +684,8 @@ function Synopsis({ summary }: { readonly summary: string }) {
   const [expanded, setExpanded] = useState(false);
   const long = summary.length > synopsisLength;
   return (
-    <section
-      aria-labelledby="details-synopsis"
-      className="bg-card ring-border/60 rounded-2xl p-5 shadow-sm ring-1 lg:hidden"
-    >
-      <h2 id="details-synopsis" className="mb-3 text-base font-semibold tracking-tight">
+    <section aria-labelledby="details-synopsis" className="bg-card rounded-xl border p-4 lg:hidden">
+      <h2 id="details-synopsis" className="mb-2 text-base font-semibold tracking-tight">
         About
       </h2>
       <p className="text-foreground/90 text-[15px] leading-7">
@@ -727,7 +724,7 @@ function CastGrid({ roles }: { readonly roles: readonly MetadataRole[] | undefin
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-2xl font-semibold tracking-tight">Cast &amp; Crew</h2>
-      <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:mx-0 md:px-0">
+      <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
         {roles.slice(0, 18).map((person) => (
           <CastMember key={`${person.tag}-${person.role ?? "role"}`} person={person} />
         ))}
@@ -787,7 +784,7 @@ function ItemChildren(props: {
     return (
       <section className="flex flex-col gap-4">
         <h2 className="text-2xl font-semibold tracking-tight">Seasons</h2>
-        <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:mx-0 md:px-0">
+        <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
           {children.value.map((season) => (
             <SeasonCard key={season.ratingKey} season={season} onSelect={props.onSelect} />
           ))}
@@ -821,7 +818,7 @@ function OtherChildren(props: {
 }) {
   return (
     <MediaCarousel
-      className="-mx-4"
+      className="-mx-4 md:-mx-8"
       header={
         <h2 className="text-2xl font-semibold tracking-tight">
           {Format.itemCount(props.items.length)}

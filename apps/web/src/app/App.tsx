@@ -1615,7 +1615,10 @@ export function App() {
         ? { kind: "Watch", ratingKey: stage.planned.item.ratingKey }
         : stage.kind === "Together"
           ? { kind: "Room", roomId: stage.joined.room.id }
-          : view;
+          : // `/library/movies` shows a library too, which the sidebar knows by its key.
+            view.kind === "Library" && activeSectionKey !== undefined
+            ? { kind: "Section", sectionKey: activeSectionKey }
+            : view;
 
   /** Up from an item: its library, then its show and season. */
   function itemCrumbs(row: MediaItem): readonly AppHeaderBreadcrumb[] {
@@ -2179,7 +2182,7 @@ export function RoomsView(props: {
 }) {
   const { rooms } = props;
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 px-4 py-6 pb-24 md:px-8">
+    <main className="flex w-full flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8">
       <header className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Watch Together</h1>
         <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>

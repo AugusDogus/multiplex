@@ -151,6 +151,9 @@ export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
       movePillToTab(active);
     }
 
+    // Tabs that do not all fit scroll, so the open one must not be the one cut off.
+    nav.scrollTo({ left: activeTab.offsetLeft - (nav.clientWidth - activeTab.offsetWidth) / 2 });
+
     const onResize = () => {
       if (slidingRef.current) return;
       const tab = tabRefs.current.get(active);
@@ -183,7 +186,7 @@ export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
     <nav
       ref={scrollRef}
       aria-label="Library views"
-      className="scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1"
+      className="scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 md:gap-0 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1"
     >
       <span
         ref={pillRef}

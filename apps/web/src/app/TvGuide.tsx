@@ -120,8 +120,14 @@ function GuideGrid(props: {
       className="bg-card text-card-foreground relative w-full overflow-hidden rounded-xl border shadow-sm"
     >
       <div className="flex">
-        <div className="bg-muted/20 flex w-20 shrink-0 flex-col border-r md:w-48">
-          <div className="flex h-8 items-center justify-center text-sm">Today</div>
+        <div className="bg-muted/20 flex w-20 shrink-0 flex-col border-r lg:w-48">
+          {/* Here rather than on the line below, where it would cover the hours. */}
+          <time
+            className="flex h-8 items-center justify-center text-xs font-semibold tabular-nums lg:text-sm"
+            aria-label={`Now ${clock(now)}`}
+          >
+            {clock(now)}
+          </time>
           {guides.map(({ channel }) => (
             <ChannelButton
               key={channel.id}
@@ -135,7 +141,7 @@ function GuideGrid(props: {
             {Guide.slots(window).map((slot) => (
               <div
                 key={slot}
-                className="flex min-w-0 flex-1 items-center justify-center border-l text-xs font-medium first:border-l-0 md:text-sm"
+                className="text-muted-foreground flex min-w-0 flex-1 items-center border-l pl-2 text-xs font-medium whitespace-nowrap first:border-l-0 lg:text-sm"
               >
                 {clock(slot)}
               </div>
@@ -153,13 +159,11 @@ function GuideGrid(props: {
           ))}
           {elapsed >= 0 && elapsed <= 1 ? (
             <div
-              className="pointer-events-none absolute inset-y-0 z-10"
+              aria-hidden="true"
+              className="bg-primary pointer-events-none absolute top-8 bottom-0 z-10 w-0.5 -translate-x-1/2"
               style={{ left: percent(elapsed) }}
             >
-              <div className="bg-primary text-primary-foreground absolute top-1 left-0 rounded px-2 py-1 text-xs whitespace-nowrap">
-                {clock(now)}
-              </div>
-              <div className="bg-primary absolute top-7 bottom-1 left-0 w-0.5" />
+              <div className="bg-primary absolute -top-1 left-1/2 size-2 -translate-x-1/2 rounded-full" />
             </div>
           ) : null}
         </div>
@@ -188,7 +192,7 @@ function ChannelButton(props: { readonly channel: Channel; readonly onClick: () 
       ) : (
         <img src={logo} alt="" className="size-10 shrink-0 rounded object-contain" />
       )}
-      <span className="hidden min-w-0 md:grid">
+      <span className="hidden min-w-0 lg:grid">
         <span className="truncate text-sm font-medium">{channel.title}</span>
         {channel.vcn === undefined ? null : (
           <span className="text-muted-foreground truncate text-xs">Channel {channel.vcn}</span>
@@ -277,11 +281,12 @@ function ProgramCell(props: {
           />
         }
       >
-        <span className="w-full truncate text-sm leading-tight font-semibold drop-shadow-sm">
+        {/* Over the line that marks now, which would strike the title through. */}
+        <span className="relative z-20 w-full truncate text-sm leading-tight font-semibold drop-shadow-sm">
           {program.title}
         </span>
         {program.code === undefined ? null : (
-          <span className="w-full truncate text-xs leading-tight text-white/90 drop-shadow-sm">
+          <span className="relative z-20 w-full truncate text-xs leading-tight text-white/90 drop-shadow-sm">
             {program.code}
           </span>
         )}

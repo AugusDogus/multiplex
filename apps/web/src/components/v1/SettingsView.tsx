@@ -53,7 +53,7 @@ export function SettingsView(props: SettingsViewProps) {
   const close = () => setDialog({ kind: "None" });
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-6 lg:px-8 lg:py-8">
+    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
       <h1 className="text-2xl font-semibold">Appearance</h1>
       <Group title="Color scheme">
         <AppearanceModes
