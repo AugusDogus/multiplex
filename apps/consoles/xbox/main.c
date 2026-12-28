@@ -119,7 +119,15 @@ static void log_memory(void) {
 #endif
 }
 
-/* mpx_console_app_run() with a log of what is played. */
+static void go_to_dashboard(void) {
+#ifdef MPX_XBOX_TARGET
+  XLaunchXBE(NULL);
+#endif
+}
+
+enum { LEAVE_US = 500 * 1000 };
+
+/* mpx_console_app_run() with a log of what is played, and a way out. */
 static int run(const MpxAppConfig *cfg) {
   MpxConsoleAppState *s = &mpx_console_state;
   const MpxDcMedia *media = mpx_xbox_hal_media();
@@ -132,12 +140,24 @@ static int run(const MpxAppConfig *cfg) {
                             NULL) != MPX_OK) {
     return 1;
   }
+  uint64_t leave_us = 0u;
   for (;;) {
     MpxInputState input = {0};
     if (g_hal.input.poll(g_hal.input.ctx, &input) != MPX_OK) {
       memset(&input, 0, sizeof(input));
     }
-    mpx_console_app_frame(s, &g_hal, cfg, input, now_us(NULL));
+    const uint64_t now = now_us(NULL);
+    /* Both triggers, Back and Start, as Xbox homebrew has it. */
+    const uint32_t leave =
+        MPX_BTN_L1 | MPX_BTN_R1 | MPX_BTN_MENU | MPX_BTN_PLAY_PAUSE;
+    if ((input.buttons_held & leave) != leave) {
+      leave_us = now + LEAVE_US;
+    } else if (now >= leave_us) {
+      mpx_console_app_finish(s, &g_hal);
+      go_to_dashboard();
+      return 0;
+    }
+    mpx_console_app_frame(s, &g_hal, cfg, input, now);
     if (mpx_console_log(g_xbox.sound_heard)) {
       log_memory();
     }

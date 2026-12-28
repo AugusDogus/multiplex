@@ -40,6 +40,8 @@ typedef struct MpxXboxContext {
   uint32_t input_last_held;
   /* true: E:\UDATA\4d50584d files; false: RAM key-value fallback. */
   bool storage_persistent;
+  /* The dashboard's setting. The TV makes the picture wider by a third. */
+  bool widescreen;
   uint32_t audio_submitted; /* AC97 DMA buffers handed over since the start */
   uint32_t sound_heard;     /* samples handed over that were not silence */
   uint32_t sound_padded;    /* frames of silence added for lack of sound */
