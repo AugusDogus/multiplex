@@ -200,8 +200,8 @@ function copyText(url: string): Promise<CopyOutcome> {
 }
 
 /**
- * Reports playback to the server: `/:/timeline` on a cadence and on state changes, one scrobble
- * past 90%, and `stopped` when the viewer leaves. Failures surface through `onError` once each;
+ * Reports playback to the server: `/:/timeline` on a cadence and on state changes, and `stopped`
+ * when the viewer leaves. The server counts the view from these. Failures surface through `onError` once each;
  * playback is never interrupted by them.
  */
 function useProgress(
@@ -211,34 +211,31 @@ function useProgress(
   onError: (message: string) => void,
 ) {
   const state = useRef<ProgressState>(Progress.initial);
+  /** The reports already on their way: the server makes sense of them only in order. */
+  const sending = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef({ client, server, item, onError });
   latest.current = { client, server, item, onError };
 
   const dispatch = useCallback((event: ProgressEvent) => {
     const current = latest.current;
     if (!Library.tracksProgress(current.item)) return Promise.resolve();
-    const { next, actions } = Progress.step(state.current, event);
+    const { next, reports } = Progress.step(state.current, event);
     state.current = next;
-    return Promise.all(
-      actions.map((action) =>
-        runResult(
-          action.kind === "Timeline"
-            ? current.client.timeline(current.server, {
-                ratingKey: current.item.ratingKey,
-                key: current.item.key,
-                state: action.state,
-                timeMs: action.timeMs,
-                durationMs: action.durationMs,
-              })
-            : current.client.scrobble(current.server, current.item.ratingKey),
-        ).then((result) => {
-          if (Result.isFailure(result))
-            current.onError(
-              `Watch progress was not saved to ${current.server.name}: ${describe(result.failure)} Playback continues.`,
-            );
-        }),
-      ),
-    ).then(() => undefined);
+    for (const report of reports)
+      sending.current = sending.current.then(async () => {
+        const result = await runResult(
+          current.client.timeline(current.server, {
+            ratingKey: current.item.ratingKey,
+            key: current.item.key,
+            ...report,
+          }),
+        );
+        if (Result.isFailure(result))
+          current.onError(
+            `Watch progress was not saved to ${current.server.name}: ${describe(result.failure)} Playback continues.`,
+          );
+      });
+    return sending.current;
   }, []);
 
   const onSample = useCallback(
@@ -249,7 +246,7 @@ function useProgress(
       void dispatch({
         kind: sample.kind,
         state: sample.paused ? "paused" : "playing",
-        timeMs: sample.positionMs,
+        timeMs: Progress.position({ ended: sample.ended, timeMs: sample.positionMs, durationMs }),
         durationMs,
         nowMs: Date.now(),
       });
@@ -272,21 +269,18 @@ function useProgress(
         flush: () => {
           const current = latest.current;
           if (!Library.tracksProgress(current.item)) return;
-          const { next, actions } = Progress.step(state.current, {
+          const { next, reports } = Progress.step(state.current, {
             kind: "Stopped",
             nowMs: Date.now(),
           });
           state.current = next;
-          for (const action of actions)
-            if (action.kind === "Timeline")
-              // The page is going away; there is no one left to show the outcome to.
-              void current.client.timelineOnExit(current.server, {
-                ratingKey: current.item.ratingKey,
-                key: current.item.key,
-                state: action.state,
-                timeMs: action.timeMs,
-                durationMs: action.durationMs,
-              });
+          for (const report of reports)
+            // The page is going away; there is no one left to show the outcome to.
+            void current.client.timelineOnExit(current.server, {
+              ratingKey: current.item.ratingKey,
+              key: current.item.key,
+              ...report,
+            });
         },
         // Restored from the back/forward cache: playback goes on, so reporting starts afresh.
         resume: () => {

@@ -64,6 +64,8 @@ export type SyncCommand = {
 export type PlaybackSample = {
   readonly kind: "Tick" | "Seeked";
   readonly paused: boolean;
+  /** Whether the stream has played out. */
+  readonly ended: boolean;
   readonly positionMs: number;
   readonly durationMs: number;
   /** How far a live stream plays behind the newest part the server has. */
@@ -490,6 +492,7 @@ export function Transport(props: TransportProps) {
       onSample.current?.({
         kind,
         paused: el.paused,
+        ended: el.ended,
         positionMs: el.currentTime * 1000,
         durationMs: el.duration * 1000,
         behindLiveMs:
@@ -857,6 +860,7 @@ export function Transport(props: TransportProps) {
     },
     onEnded: () => {
       sync();
+      sample("Tick");
       setEnded(true);
     },
     onError: () => {
