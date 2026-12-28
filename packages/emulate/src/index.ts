@@ -98,7 +98,11 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       }
       if (fixture === "stress" && token === "stress-offline-nas")
         return Response.json({ error: "Simulated unreachable stress server" }, { status: 503 });
-      const media = await streams(url, req.method === "GET" ? { transcodes, decided } : undefined);
+      const media = await streams(
+        url,
+        req.method === "GET" ? { transcodes, decided } : undefined,
+        req.headers.get("range"),
+      );
       if (media) return media;
     }
     const id = session.tokens.get(token);

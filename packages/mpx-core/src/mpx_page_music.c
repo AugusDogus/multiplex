@@ -39,6 +39,7 @@ static void take_song(MpxApp *app) {
   app->stream_path[0] = '\0';
   app->live_channel = 0u;
   app->scrobble = MPX_SCROBBLE_PENDING;
+  app->marker_count = app->chapter_count = 0u;
   if (song == NULL) {
     memset(&app->playing, 0, sizeof(app->playing));
     return;
@@ -48,8 +49,6 @@ static void take_song(MpxApp *app) {
   /* A server keeps the place of a spoken book. Near the end it starts over. */
   if (song->view_offset_ms < song->duration_ms - song->duration_ms / 10u)
     app->player_pos_ms = song->view_offset_ms;
-  if (song->duration_ms > MPX_APP_LONGEST_TRACK_MS)
-    mpx_music_failed(app, MPX_FAILURE_LENGTH);
 }
 
 void mpx_music_tick(MpxApp *app) {
@@ -162,8 +161,6 @@ void mpx_app_step_song(MpxApp *app, int by) {
 
 void mpx_app_pause_song(MpxApp *app) {
   if (!app->music_on)
-    return;
-  if (app->player_failed == MPX_FAILURE_LENGTH)
     return;
   if (app->player_failed != MPX_FAILURE_NONE)
     mpx_app_retry_player(app);
@@ -335,8 +332,23 @@ void mpx_page_album_render(MpxUi *ui) {
 
 /* ---- Now Playing ---------------------------------------------------------- */
 
-static size_t transport(const MpxApp *app) {
-  return app->songs.list.focus + 1u < app->songs.list.total ? 3u : 2u;
+enum { ROW_BAR = 0, ROW_BUTTONS = 1 };
+typedef enum Button {
+  BUTTON_PREVIOUS,
+  BUTTON_PLAY,
+  BUTTON_NEXT,
+  BUTTON_CHAPTERS
+} Button;
+
+static size_t transport(const MpxApp *app, Button out[4]) {
+  size_t n = 0u;
+  out[n++] = BUTTON_PREVIOUS;
+  out[n++] = BUTTON_PLAY;
+  if (app->songs.list.focus + 1u < app->songs.list.total)
+    out[n++] = BUTTON_NEXT;
+  if (app->chapter_count > 1u)
+    out[n++] = BUTTON_CHAPTERS;
+  return n;
 }
 
 void mpx_music_open(MpxApp *app) {
@@ -345,31 +357,53 @@ void mpx_music_open(MpxApp *app) {
     return;
   mpx_nav_push(app);
   mpx_nav_go(app, MPX_SCREEN_MUSIC);
-  app->col = 1u;
+  app->row = ROW_BUTTONS;
+  app->col = BUTTON_PLAY;
+}
+
+static void tick_button(MpxApp *app, Button button) {
+  if (button == BUTTON_PLAY)
+    mpx_app_pause_song(app);
+  else if (button == BUTTON_CHAPTERS)
+    mpx_panel_open(app, MPX_PANEL_CHAPTERS);
+  else
+    mpx_app_step_song(app, button == BUTTON_PREVIOUS ? -1 : 1);
 }
 
 void mpx_page_music_tick(MpxApp *app, uint32_t pressed) {
-  if (app->col >= transport(app))
-    app->col = 1u;
+  Button buttons[4];
+  const size_t n = transport(app, buttons);
+  const bool bar = app->row == ROW_BAR && app->player_failed == MPX_FAILURE_NONE;
+  if (app->col >= n)
+    app->col = BUTTON_PLAY;
   if ((pressed & MPX_BTN_BACK) != 0u) {
-    if (!mpx_nav_back(app))
+    if (app->scrubbing)
+      app->scrubbing = false;
+    else if (!mpx_nav_back(app))
       (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
   } else if ((pressed & (MPX_BTN_L1 | MPX_BTN_R1)) != 0u) {
     mpx_app_step_song(app, (pressed & MPX_BTN_L1) != 0u ? -1 : 1);
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
     if (app->playing.rating_key[0] != '\0')
       mpx_panel_options(app, &app->playing, true);
-  } else if ((pressed & MPX_BTN_LEFT) != 0u) {
-    if (app->col > 0u)
-      --app->col;
-  } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
-    if (app->col + 1u < transport(app))
+  } else if ((pressed & MPX_BTN_UP) != 0u) {
+    app->row = ROW_BAR;
+  } else if ((pressed & MPX_BTN_DOWN) != 0u) {
+    app->row = ROW_BUTTONS;
+  } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
+    const bool right = (pressed & MPX_BTN_RIGHT) != 0u;
+    /* Held down it runs, which mpx_player_scrubs sees to. */
+    if (bar && !app->repeating)
+      mpx_player_skip(app, right);
+    else if (!bar && right && app->col + 1u < n)
       ++app->col;
+    else if (!bar && !right && app->col > 0u)
+      --app->col;
   } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-    if (app->col == 1u)
-      mpx_app_pause_song(app);
+    if (bar && app->scrubbing)
+      mpx_player_seek(app, app->scrub_ms);
     else
-      mpx_app_step_song(app, app->col == 0u ? -1 : 1);
+      tick_button(app, bar ? BUTTON_PLAY : buttons[app->col]);
   }
 }
 
@@ -384,9 +418,6 @@ static const char *trouble(const MpxApp *app) {
   case MPX_FAILURE_PICTURE:
     return "The music stopped: this console cannot play what the server sent. Go "
            "on to the next track.";
-  case MPX_FAILURE_LENGTH:
-    return "This track is longer than two and a half hours. Consoles cannot play "
-           "one that long yet.";
   case MPX_FAILURE_NONE:
   default:
     return NULL;
@@ -403,7 +434,7 @@ void mpx_music_failed(MpxApp *app, MpxPlayerFailure why) {
 
 void mpx_page_music_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
-                                  {MPX_HINT_SHOULDERS, "Skip"},
+                                  {MPX_HINT_SHOULDERS, "Track"},
                                   {MPX_HINT_MENU, "Options"},
                                   {MPX_HINT_BACK, "Back"}};
   MpxApp *app = ui->app;
@@ -442,30 +473,62 @@ void mpx_page_music_render(MpxUi *ui) {
   } else {
     char at[24], of[24];
     const uint32_t dur = (uint32_t)app->player_dur_ms;
-    const uint32_t pos = app->player_pos_ms > dur ? dur : (uint32_t)app->player_pos_ms;
+    const uint64_t now = app->scrubbing ? app->scrub_ms : app->player_pos_ms;
+    const uint32_t pos = now > dur ? dur : (uint32_t)now;
+    const bool here = app->row == ROW_BAR;
     (void)mpx_format_clock(pos, at, sizeof(at));
     (void)mpx_format_clock(dur, of, sizeof(of));
     mpx_ui_progress(ui, (MpxRect){x, y, w, bar}, pos, dur > 0u ? dur : 1u);
+    /* The bar is thin; a line above and below it counts too. */
+    mpx_ui_touch(ui, (MpxTouchTarget){
+                         .rect = {x, (int16_t)(y - line), w, (int16_t)(2 * line + bar)},
+                         .kind = MPX_TOUCH_SEEK,
+                         .row = -1,
+                         .col = -1});
+    if (here) {
+      const int16_t knob = (int16_t)((ui->sd ? 14 : mpx_ui_px(ui, 28)) & ~1);
+      const int16_t to = (int16_t)(x + (int16_t)((uint64_t)w * pos / (dur > 0u ? dur : 1u)));
+      mpx_ui_fill(ui,
+                  (MpxRect){(int16_t)(to - knob / 2),
+                            (int16_t)((y + bar / 2 - knob / 2) & ~1), knob, knob},
+                  MPX_COLOR_ACCENT_RGBA8, (int16_t)(knob / 2));
+    }
     y = (int16_t)((y + bar + 8) & ~1);
-    mpx_ui_text(ui, (MpxRect){x, y, w, line}, at, MPX_COLOR_TEXT_SECONDARY_RGBA8,
+    mpx_ui_text(ui, (MpxRect){x, y, w, line}, at,
+                app->scrubbing ? MPX_COLOR_TEXT_PRIMARY_RGBA8
+                               : MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_LEFT);
+    if (app->chapter_count > 1u) {
+      const int16_t side = (int16_t)(mpx_ui_width(ui, of, ui->font.body) + 2 * bar);
+      mpx_ui_text(ui, (MpxRect){(int16_t)(x + side), y, (int16_t)(w - 2 * side), line},
+                  app->chapters[mpx_player_chapter(app, pos)].title,
+                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+                  MPX_ALIGN_CENTER);
+    }
     mpx_ui_text(ui, (MpxRect){x, y, w, line}, of, MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_RIGHT);
     y = (int16_t)((y + line + gap) & ~1);
   }
   const bool still = app->player_paused || wrong != NULL;
-  const char *const icons[] = {MPX_ICON_PREVIOUS,
-                               still ? MPX_ICON_PLAY : MPX_ICON_PAUSE,
-                               MPX_ICON_NEXT};
+  const char *const icons[] = {[BUTTON_PREVIOUS] = MPX_ICON_PREVIOUS,
+                               [BUTTON_PLAY] = still ? MPX_ICON_PLAY : MPX_ICON_PAUSE,
+                               [BUTTON_NEXT] = MPX_ICON_NEXT,
+                               [BUTTON_CHAPTERS] = MPX_ICON_TEXT};
+  Button buttons[4];
+  const size_t n = transport(app, buttons);
   int16_t button = x;
-  for (size_t i = 0u; i < transport(app); ++i) {
-    const bool busy = i == 1u && (app->player_waiting || app->player_late);
-    const int16_t wide = mpx_ui_button(ui, button, y, ui->action, icons[i], NULL,
-                                       app->col == i, busy);
+  for (size_t i = 0u; i < n; ++i) {
+    const bool busy = buttons[i] == BUTTON_PLAY &&
+                      (app->player_waiting || app->player_late);
+    /* The others are known by their symbols. */
+    const int16_t wide = mpx_ui_button(
+        ui, button, y, ui->action, icons[buttons[i]],
+        buttons[i] == BUTTON_CHAPTERS ? "Chapters" : NULL,
+        app->col == i && (app->row == ROW_BUTTONS || wrong != NULL), busy);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = {button, y, wide, ui->action},
                                       .kind = MPX_TOUCH_CELL,
                                       .press = MPX_BTN_ACCEPT,
-                                      .row = -1,
+                                      .row = ROW_BUTTONS,
                                       .col = (int16_t)i});
     button = (int16_t)(button + wide + mpx_ui_px(ui, 20));
   }

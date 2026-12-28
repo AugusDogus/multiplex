@@ -264,6 +264,12 @@ void mpx_page_home_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_album_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_album_render(MpxUi *ui);
 void mpx_page_music_tick(MpxApp *app, uint32_t pressed);
+/* The buttons that scrub, and going there once they have rested. */
+void mpx_player_scrubs(MpxApp *app, uint64_t delta_ms);
+void mpx_player_skip(MpxApp *app, bool ahead);
+void mpx_player_seek(MpxApp *app, uint64_t to_ms);
+/* The one that plays now, or an earlier time. */
+uint32_t mpx_player_chapter(const MpxApp *app, uint64_t at_ms);
 void mpx_page_music_render(MpxUi *ui);
 void mpx_page_home_render(MpxUi *ui);
 void mpx_page_library_tick(MpxApp *app, uint32_t pressed);

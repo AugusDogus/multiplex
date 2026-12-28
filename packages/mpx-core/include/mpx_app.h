@@ -28,14 +28,11 @@ enum {
   MPX_APP_PATH_MAX = 128,
   MPX_APP_INFO_ROWS = 72,
   MPX_INFO_VALUE_MAX = 112,
-  MPX_APP_CHAPTERS = 60,
+  MPX_APP_CHAPTERS = 400, /* A long book was seen to have 368. */
   MPX_APP_FILTERS = 32,
   MPX_APP_VALUES = 48, /* As many of a filter's as are loaded at once. */
   /* From here on a track is a book or a mix, and goes on where it was left. */
   MPX_APP_LONG_TRACK_MS = 20 * 60 * 1000,
-  /* A server lists a track by the second. The player's buffer has room for the
-   * list of one this long. */
-  MPX_APP_LONGEST_TRACK_MS = 150 * 60 * 1000,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
@@ -356,6 +353,7 @@ typedef enum MpxPanelKind {
   MPX_PANEL_SORT,
   MPX_PANEL_FILTER,
   MPX_PANEL_VALUES,
+  MPX_PANEL_CHAPTERS,
   MPX_PANEL_PLAYER,
   MPX_PANEL_QUALITY,
   MPX_PANEL_SUBTITLES,
@@ -442,8 +440,7 @@ typedef enum MpxPlayerFailure {
   MPX_FAILURE_NONE = 0,
   MPX_FAILURE_LINK,   /* The server cannot be reached. */
   MPX_FAILURE_SERVER, /* It would not send the stream, */
-  MPX_FAILURE_PICTURE, /* or sent one this console cannot play. */
-  MPX_FAILURE_LENGTH   /* A track over MPX_APP_LONGEST_TRACK_MS. */
+  MPX_FAILURE_PICTURE /* or sent one this console cannot play. */
 } MpxPlayerFailure;
 
 typedef struct MpxArtSlot {

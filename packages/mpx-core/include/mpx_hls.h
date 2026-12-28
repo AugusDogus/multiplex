@@ -124,6 +124,21 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
                               size_t len, const char *base_url,
                               size_t *out_added);
 
+/* What a part of a playlist held, in bytes from its beginning. */
+typedef struct MpxHlsPart {
+  size_t used;      /* Up to the first entry that was not taken. */
+  size_t entry_at;  /* Where its first entry is, */
+  uint32_t entry_ms; /* how long that lasts, */
+  size_t entry_len; /* and its bytes. 0 without one. */
+  uint64_t number;  /* Its name, such as 00412.ts, if that is one. */
+  bool even;        /* The entry after it is as long and has the next number. */
+} MpxHlsPart;
+
+/* Takes whole entries from a part of a VOD playlist, until the ring is full. */
+MpxStatus mpx_hls_parse_part(MpxHlsSegmentRing *ring, const char *text,
+                             size_t len, const char *base_url,
+                             MpxHlsPart *out);
+
 const MpxHlsSegment *mpx_hls_ring_peek(const MpxHlsSegmentRing *ring,
                                        size_t offset);
 

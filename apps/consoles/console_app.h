@@ -704,6 +704,13 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
       return st;
     }
   }
+  if (music && !reopen && app->player_dur_ms >= MPX_APP_LONG_TRACK_MS) {
+    /* Its chapters, which it can do without. */
+    MpxStatus st = mpx_plex_load_detail(&s->plex, key, NULL, NULL, NULL, app);
+    if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED) {
+      return st;
+    }
+  }
   char path[128];
   snprintf(path, sizeof(path), "%s%s", live ? "" : "/library/metadata/", key);
   const MpxQuality quality = mpx_app_quality(app);

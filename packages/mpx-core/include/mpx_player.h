@@ -74,6 +74,16 @@ typedef struct MpxMediaPlayer {
   uint32_t ahead_ms;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool restarting; /* The last new start did not get as far as a picture. */
+  /* Music: a server lists a track a second at a time, however long it is, so the
+   * list is read in parts. Entries of one length, named by numbers in order, say
+   * about where any second is, and which one was found there. */
+  struct {
+    bool on;
+    uint64_t next, first; /* Bytes: the next entry to read, and the first. */
+    size_t entry_len;     /* 0 when they are not like that. */
+    uint64_t number;      /* Of the first. */
+    uint32_t entry_ms;
+  } list;
   bool has_net_buf, full_window;
   uint8_t *net_buf;
   size_t net_buf_cap, media_len, wav_frames;

@@ -193,6 +193,7 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
   case MPX_PANEL_PROFILE_PIN:
   case MPX_PANEL_NAME:
   case MPX_PANEL_VALUES:
+  case MPX_PANEL_CHAPTERS:
     break;
   case MPX_PANEL_ITEM:
     item_rows(app, rows, &n);
@@ -324,6 +325,8 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
     return "Filter";
   case MPX_PANEL_VALUES:
     return app->filters[app->panel_filter].title;
+  case MPX_PANEL_CHAPTERS:
+    return "Chapters";
   case MPX_PANEL_PLAYER:
     return "Settings";
   case MPX_PANEL_QUALITY:
@@ -372,6 +375,8 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
     app->value_first = app->value_count = app->value_total = 0u;
     mpx_nav_request(app, MPX_REQUEST_VALUES);
     app->request.index = 0u;
+  } else if (kind == MPX_PANEL_CHAPTERS) {
+    level->at = mpx_player_chapter(app, app->player_pos_ms);
   } else if (kind == MPX_PANEL_NAME) {
     app->panel_name[0] = '\0';
     app->composing = false;
@@ -613,6 +618,21 @@ static const MpxFilterValue *value_at(const MpxApp *app, uint32_t i) {
 
 /* A filter can have thousands of values, so only those around the focused one
  * are loaded. */
+static void tick_chapters(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
+  if (level->at >= app->chapter_count) {
+    --app->panel_depth; /* Another track has begun. */
+    return;
+  }
+  if ((pressed & MPX_BTN_UP) != 0u && level->at > 0u)
+    --level->at;
+  else if ((pressed & MPX_BTN_DOWN) != 0u && level->at + 1u < app->chapter_count)
+    ++level->at;
+  if ((pressed & MPX_BTN_ACCEPT) == 0u)
+    return;
+  mpx_player_seek(app, app->chapters[level->at].start_ms);
+  --app->panel_depth;
+}
+
 static void tick_values(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
   if (app->value_total == 0u)
     return;
@@ -670,6 +690,10 @@ void mpx_panel_tick(MpxApp *app, uint32_t pressed) {
   }
   if (level->kind == MPX_PANEL_VALUES) {
     tick_values(app, level, pressed);
+    return;
+  }
+  if (level->kind == MPX_PANEL_CHAPTERS) {
+    tick_chapters(app, level, pressed);
     return;
   }
   if (level->kind == MPX_PANEL_INFO) {
@@ -807,6 +831,33 @@ static void render_row(MpxUi *ui, const Row *row, MpxRect area, uint32_t index,
 }
 
 /* The values of a filter, as many as fit around the focused one. */
+/* Which of a list longer than the panel its first line shows. */
+static uint32_t first_line(uint32_t at, uint32_t fit, uint32_t total) {
+  const uint32_t first = at + 2u > fit ? at + 2u - fit : 0u;
+  return first + fit <= total ? first : total > fit ? total - fit : 0u;
+}
+
+static void render_chapters(MpxUi *ui, MpxRect area, uint32_t at) {
+  const MpxApp *app = ui->app;
+  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 4;
+  const uint32_t total = (uint32_t)app->chapter_count;
+  const uint32_t fit = (uint32_t)((ui->hint_y - area.y) / (row_h + gap));
+  const uint32_t first = first_line(at, fit, total);
+  const uint32_t now = mpx_player_chapter(app, app->player_pos_ms);
+  for (uint32_t i = first; i < total && i < first + fit; ++i) {
+    char when[24];
+    (void)mpx_format_clock(app->chapters[i].start_ms, when, sizeof(when));
+    const Row row = {.label = app->chapters[i].title,
+                     .value = when,
+                     .action = ROW_FILTER,
+                     .checked = i == now};
+    render_row(ui, &row,
+               (MpxRect){area.x, (int16_t)(area.y + (int16_t)(i - first) * (row_h + gap)),
+                         area.w, row_h},
+               i, i == at);
+  }
+}
+
 static void render_values(MpxUi *ui, MpxRect area, uint32_t at) {
   const MpxApp *app = ui->app;
   const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 4;
@@ -821,9 +872,7 @@ static void render_values(MpxUi *ui, MpxRect area, uint32_t at) {
     return;
   }
   const uint32_t fit = (uint32_t)((ui->hint_y - area.y) / (row_h + gap));
-  uint32_t first = at + 2u > fit ? at + 2u - fit : 0u;
-  if (first + fit > app->value_total)
-    first = app->value_total > fit ? app->value_total - fit : 0u;
+  const uint32_t first = first_line(at, fit, app->value_total);
   const char *set = app->filters[app->panel_filter].set.key;
   for (uint32_t i = first; i < app->value_total && i < first + fit; ++i) {
     const MpxFilterValue *value = value_at(app, i);
@@ -954,6 +1003,10 @@ void mpx_ui_panel(MpxUi *ui) {
   }
   if (level->kind == MPX_PANEL_VALUES) {
     render_values(ui, (MpxRect){x, y, w, 0}, level->at);
+    return;
+  }
+  if (level->kind == MPX_PANEL_CHAPTERS) {
+    render_chapters(ui, (MpxRect){x, y, w, 0}, level->at);
     return;
   }
   if (level->kind == MPX_PANEL_INFO) {

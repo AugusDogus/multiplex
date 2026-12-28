@@ -713,6 +713,95 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
   return MPX_OK;
 }
 
+/* The number a file is named by, or UINT64_MAX. */
+static uint64_t name_number(const char *uri, size_t len) {
+  size_t from = len, end;
+  while (from > 0u && uri[from - 1u] != '/') {
+    from--;
+  }
+  for (end = from; end < len && uri[end] >= '0' && uri[end] <= '9'; ++end) {
+  }
+  uint64_t number;
+  return end < len && uri[end] == '.' &&
+                 parse_u64_slice(uri + from, end - from, &number)
+             ? number
+             : UINT64_MAX;
+}
+
+MpxStatus mpx_hls_parse_part(MpxHlsSegmentRing *ring, const char *text,
+                             size_t len, const char *base_url,
+                             MpxHlsPart *out) {
+  if (ring == NULL || text == NULL || out == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  *out = (MpxHlsPart){0};
+  const char *p = text, *line = NULL;
+  size_t line_len = 0u, entry_at = 0u, entries = 0u;
+  uint32_t dur_ms = 0u;
+  bool in_entry = false, discontinuity = false;
+  while (ring->count < MPX_HLS_MAX_SEGMENTS && !ring->endlist) {
+    const size_t at = (size_t)(p - text);
+    /* The end of the part cuts a line anywhere. */
+    if (memchr(p, '\n', len - at) == NULL ||
+        !next_line(&p, text + len, &line, &line_len)) {
+      break;
+    }
+    if (starts_with(line, line_len, "#EXTINF:")) {
+      if (!parse_seconds_to_ms(line + 8, line_len - 8u, &dur_ms) ||
+          dur_ms == 0u) {
+        return MPX_ERR_PARSE;
+      }
+      in_entry = true;
+      entry_at = at;
+      continue;
+    }
+    if (starts_with(line, line_len, "#EXT-X-START:TIME-OFFSET=")) {
+      (void)parse_seconds_to_ms(line + 25, line_len - 25u,
+                                &ring->start_offset_ms);
+    } else if (starts_with(line, line_len, "#EXT-X-DISCONTINUITY") &&
+               line_len == 20u) {
+      discontinuity = true;
+    } else if (starts_with(line, line_len, "#EXT-X-ENDLIST")) {
+      ring->endlist = true;
+    }
+    if (line_len == 0u || line[0] == '#' || !in_entry) {
+      if (!in_entry) {
+        out->used = (size_t)(p - text);
+      }
+      continue;
+    }
+    char rel[MPX_HLS_URI_MAX];
+    if (line_len + 1u > sizeof(rel)) {
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    }
+    copy_n_cstr(rel, sizeof(rel), line, line_len);
+    MpxHlsSegment seg;
+    memset(&seg, 0, sizeof(seg));
+    seg.media_sequence = ring->listed_to++;
+    seg.duration_ms = dur_ms;
+    seg.discontinuity = discontinuity;
+    MpxStatus st = mpx_hls_resolve_uri(base_url, rel, seg.uri, sizeof(seg.uri));
+    if (st != MPX_OK) {
+      return st;
+    }
+    ring_push_segment(ring, &seg);
+    in_entry = discontinuity = false;
+    out->used = (size_t)(p - text);
+    const size_t entry_len = out->used - entry_at;
+    if (entries++ == 0u) {
+      out->entry_at = entry_at;
+      out->entry_len = entry_len;
+      out->entry_ms = dur_ms;
+      out->number = name_number(rel, strlen(rel));
+    } else if (entries == 2u) {
+      out->even = entry_len == out->entry_len && dur_ms == out->entry_ms &&
+                  out->number != UINT64_MAX &&
+                  name_number(rel, strlen(rel)) == out->number + 1u;
+    }
+  }
+  return MPX_OK;
+}
+
 const MpxHlsSegment *mpx_hls_ring_peek(const MpxHlsSegmentRing *ring,
                                        size_t offset) {
   if (ring == NULL || offset >= ring->count) {
