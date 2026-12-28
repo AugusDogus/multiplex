@@ -466,7 +466,8 @@ typedef struct FbGlow {
 static uint8_t glow_alpha(const FbGlow *g, int32_t dx, int32_t dy) {
   const int32_t spread_q4 = g->spread * 16;
   int32_t d_q4;
-  if (dx >= 0 && dx < g->w && dy >= 0 && dy < g->h) {
+  if (g->radius > 0) {
+    /* Outside the box as well: the glow goes around its corners with it. */
     d_q4 = mpx_fb_round_box_q4(dx, dy, g->w, g->h, g->radius, MPX_CORNER_ALL);
   } else {
     const int32_t ox = dx < 0 ? -dx : dx >= g->w ? dx - g->w + 1 : 0;

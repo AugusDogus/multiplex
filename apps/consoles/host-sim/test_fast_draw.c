@@ -9,6 +9,7 @@
 #include "fake_art.h"
 #include "scenes.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -202,6 +203,29 @@ static void walk(MpxTier tier, const Scene *scene, int frames) {
   }
 }
 
+/* The glow keeps one distance from a rounded box, around its corners too. */
+static void round_glow(void) {
+  enum { W = 200, H = 140, SPREAD = 18, RADIUS = 21, ALPHA = 0x59 };
+  const FbRectI32 all = {0, 0, W, H};
+  const MpxFbTarget target = {got, W, H, W, MPX_FB_PIX_ARGB8888, false};
+  memset(got, 0, W * H * sizeof(*got));
+  mpx_fb_shadow(&target, all, all, 0xFFFFFF00u | ALPHA, RADIUS, SPREAD);
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      const double qx = fabs(x + 0.5 - W / 2.0) - (W / 2.0 - SPREAD - RADIUS);
+      const double qy = fabs(y + 0.5 - H / 2.0) - (H / 2.0 - SPREAD - RADIUS);
+      const double far = hypot(fmax(qx, 0.0), fmax(qy, 0.0)) +
+                         fmin(fmax(qx, qy), 0.0) - RADIUS;
+      const double t = 1.0 - fmin(fmax(far / SPREAD, 0.0), 1.0);
+      const double level = ALPHA * t * t * (3.0 - 2.0 * t);
+      const int shown = (int)(got[y * W + x] & 0xFFu);
+      if (fabs(shown - level) > 3.0) {
+        printf("FAIL glow at %d,%d: %d instead of %.0f\n", x, y, shown, level);
+        exit(1);
+      }
+    }
+}
+
 int main(int argc, char **argv) {
   const int tier = argc > 1 ? atoi(argv[1]) : 4;
   const int frames = argc > 2 ? atoi(argv[2]) : 40;
@@ -212,6 +236,7 @@ int main(int argc, char **argv) {
     chroma[1][i] = (uint8_t)(i * 11u + 40u);
   }
   every_color();
+  round_glow();
   every_scene((MpxTier)tier);
   for (size_t i = 0u; i < scene_count; ++i)
     walk((MpxTier)tier, &scenes[i], frames);
