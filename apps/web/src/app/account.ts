@@ -361,3 +361,5 @@ export function useAccount(page: Page, notices: Notices) {
     }),
   };
 }
+
+export type Account = ReturnType<typeof useAccount>;
