@@ -369,7 +369,7 @@ export function Room(props: RoomProps) {
               Watch Together
             </p>
             <div className="flex min-w-0 flex-col gap-1">
-              <h1 className="text-3xl font-semibold tracking-tight">{props.title}</h1>
+              <h1 className="text-3xl font-semibold tracking-tight wrap-anywhere">{props.title}</h1>
               {props.subtitle ? (
                 <p className="text-muted-foreground text-lg">{props.subtitle}</p>
               ) : null}

@@ -207,7 +207,7 @@ function Hero(props: HeroProps) {
             ) : null}
             <Badge variant="outline">{catalog.server.name}</Badge>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight text-pretty lg:text-5xl lg:text-balance">
+          <h1 className="text-xl font-semibold tracking-tight text-pretty wrap-anywhere lg:text-5xl lg:text-balance">
             {title}
           </h1>
           {subtitle ? (

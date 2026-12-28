@@ -118,8 +118,8 @@ function Setting(props: {
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-14 items-center justify-between gap-4 px-4 py-2.5">
-      <div className="min-w-0">
+    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5">
+      <div className="min-w-0 flex-1 basis-24">
         <p className="text-sm font-medium">{props.name}</p>
         {props.hint === undefined ? null : (
           <p className="text-muted-foreground text-xs text-pretty">{props.hint}</p>
