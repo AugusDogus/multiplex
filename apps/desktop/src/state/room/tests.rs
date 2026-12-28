@@ -1,0 +1,421 @@
+use super::*;
+use crate::{
+    live::{Controller, Update},
+    playback::{PlaybackBackend, TransportState},
+    state::{
+        Mode,
+        tests::{TestResult, deliver, online},
+    },
+};
+use rune::Key;
+
+#[test]
+fn room_navigation_and_lobby_controls_use_the_selected_seat()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let (control, commands, updates) = Controller::test_channels();
+    rt.state.mode = Mode::Online(control);
+    rt.state.server_name = Some("Home".into());
+    rt.state.room = WatchTogetherState::empty("desktop", &[]);
+    rt.state.open_rooms();
+    let Command::Rooms(request) = commands.try_recv()? else {
+        return Err("expected a rooms request".into());
+    };
+    let rooms = serde_json::from_value(serde_json::json!([
+        {"id":"one","title":"First Light"},{"id":"two","title":"Orbit"}
+    ]))?;
+    updates
+        .send(Update::Rooms(request, Ok(rooms)))
+        .map_err(|_| "rooms")?;
+    rt.update(|state, _| {
+        state.poll_live();
+    });
+    rt.frame(0.);
+    rt.state.handle_key(&Key::Down);
+    rt.state.handle_key(&Key::Enter);
+    assert!(matches!(commands.try_recv()?, Command::Join(id) if id=="two"));
+    rt.click("join-room-button-0");
+    assert!(matches!(commands.try_recv()?, Command::Join(id) if id=="one"));
+
+    let mut room = WatchTogetherState::demo();
+    room.phase = RoomPhase::Lobby;
+    room.local_user_id = 1002;
+    room.syncplay = SyncplayMachine::new("desktop", 0, true, 0, 0, DriftConfig::default());
+    rt.state.room = room;
+    rt.state.player = Some(("First Light".into(), rt.state.video.telemetry()));
+    rt.state.handle_key(&Key::Enter);
+    rt.state.handle_key(&Key::Text(" ".into()));
+    assert!(commands.try_recv().is_err());
+    rt.state.room.local_user_id = 1001;
+    rt.state.room.participants[1].is_ready = false;
+    rt.state.handle_key(&Key::Text(" ".into()));
+    assert!(commands.try_recv().is_err());
+    rt.state.room.participants[1].is_ready = true;
+    rt.state.handle_key(&Key::Enter);
+    assert!(matches!(commands.try_recv()?, Command::Pause(false)));
+
+    rt.update(|s, _| s.expand_player());
+    rt.frame(0.);
+    rt.click("room-invite");
+    assert!(matches!(commands.try_recv()?, Command::Friends));
+    updates
+        .send(Update::Friends(serde_json::from_value(
+            serde_json::json!([
+                {"id":1002,"title":"Maya"},{"id":3,"title":"Kim"},{"id":4,"title":"Jules"}
+            ]),
+        )?))
+        .map_err(|_| "friends")?;
+    rt.update(|state, _| {
+        state.poll_live();
+    });
+    rt.frame(0.);
+    assert!(rt.find("friend-1002").is_none());
+    assert!(rt.find("friend-3").is_some());
+    rt.click("friend-3");
+    rt.frame(0.);
+    rt.click("friend-4");
+    rt.frame(0.);
+    assert!(rt.find_by_role("button", "Invite 2").is_ok());
+    for key in [Key::Text("m".into()), Key::Right, Key::Text("l".into())] {
+        rt.state.handle_key(&key);
+    }
+    assert!(commands.try_recv().is_err());
+    rt.click("friends-confirm");
+    let Command::Invite(id, users) = commands.try_recv()? else {
+        return Err("missing invitations".into());
+    };
+    assert_eq!(id, rt.state.room.room_id);
+    assert_eq!(users.iter().map(|u| u.id).collect::<Vec<_>>(), [3, 4]);
+    // Two friends who may never come do not hold up the people already here.
+    let could_start = rt.state.room_can_start();
+    rt.state.room.invited(&users);
+    assert_eq!(rt.state.room_can_start(), could_start);
+    assert!(!rt.state.room.lobby.everyone_present());
+    Ok(())
+}
+
+#[test]
+fn start_waits_for_everyone_here_and_nobody_else() {
+    let mut state = DesktopState::demo();
+    state.room.phase = RoomPhase::Lobby;
+    let host = state.room.local_user_id;
+    for seat in &mut state.room.participants {
+        seat.is_host = seat.plex_user_id == host;
+        seat.is_present = true;
+        seat.is_ready = true;
+    }
+    assert!(state.room_can_start());
+    let guest = state.room.participants.iter().position(|p| !p.is_host);
+    let guest = guest.unwrap_or_default();
+    state.room.participants[guest].is_ready = false;
+    assert!(!state.room_can_start(), "a guest here is still buffering");
+    state.room.participants[guest].is_present = false;
+    assert!(
+        state.room_can_start(),
+        "a guest who never came is not waited for"
+    );
+    state.room.local_user_id = state.room.participants[guest].plex_user_id;
+    assert!(!state.room_can_start(), "only the host starts");
+}
+
+#[test]
+fn only_video_can_create_rooms() {
+    let mut state = DesktopState::demo();
+    state.mode = Mode::Snapshot;
+    state.room = WatchTogetherState::empty("desktop", &[]);
+    let mixed = state.shelves[1].items.clone();
+    for item in mixed {
+        let video = matches!(item.media_kind(), MediaKind::Movie | MediaKind::Tv);
+        state.open_metadata(&(&item).into());
+        state.status.clear();
+        state.watch_together(Some(item));
+        if !video {
+            assert_eq!(state.status, "Choose a movie or episode first.");
+        }
+        assert_eq!(matches!(state.panel, Panel::Friends { .. }), video);
+        state.panel = Panel::Closed;
+    }
+}
+
+#[test]
+fn rooms_ignore_stale_replies_and_never_borrow_another_servers_poster()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = DesktopState::new()?;
+    let (controller, commands, updates) = Controller::test_channels();
+    state.mode = Mode::Online(controller);
+    state.server_name = Some("Home".into());
+    state.machine_id = Some("here".into());
+    state.room = WatchTogetherState::empty("desktop", &[]);
+    let MediaItem::Movie(movie) = &mut state.shelves[0].items[0] else {
+        return Err("expected a demo movie".into());
+    };
+    movie.artwork.thumb = Some("/thumb/7".into());
+    let key = movie.rating_key.clone();
+    let rooms = |ids: &[(&str, &str, &str)]| -> Result<Vec<crate::net::Room>, _> {
+        serde_json::from_value(serde_json::Value::Array(
+            ids.iter()
+                .map(|(id, server, key)| {
+                    serde_json::json!({"id": id, "title": id, "sourceUri": format!(
+                        "server://{server}/com.plexapp.plugins.library/library/metadata/{key}"
+                    )})
+                })
+                .collect(),
+        ))
+    };
+
+    state.refresh_rooms();
+    let Command::Rooms(stale) = commands.try_recv()? else {
+        return Err("expected a rooms request".into());
+    };
+    state.refresh_rooms();
+    let Command::Rooms(current) = commands.try_recv()? else {
+        return Err("expected a rooms request".into());
+    };
+    updates
+        .send(Update::Rooms(stale, Ok(rooms(&[("old", "here", &key)])?)))
+        .map_err(|_| "stale rooms")?;
+    state.poll_live();
+    assert!(state.rooms().is_empty());
+
+    updates
+        .send(Update::Rooms(
+            current,
+            Ok(rooms(&[
+                ("shelf", "here", &key),
+                ("elsewhere", "there", &key),
+                ("unloaded", "here", "9000"),
+            ])?),
+        ))
+        .map_err(|_| "rooms")?;
+    state.poll_live();
+    let [shelf, elsewhere, _] = state.rooms() else {
+        return Err("expected three rooms".into());
+    };
+    assert_eq!(
+        state.room_shelf_title(shelf),
+        Some((key.as_str(), MediaKind::Movie))
+    );
+    assert_eq!(state.room_shelf_title(elsewhere), None);
+    // A title in a library is drawn with that library's own poster, asked for like any tile's.
+    state.room_poster(shelf);
+    state.room_poster(elsewhere);
+    let wanted = state.art.take_wanted();
+    assert!(
+        matches!(&wanted[..], [poster] if poster.key == key && poster.path == "/thumb/7"),
+        "{wanted:?}"
+    );
+    // Only a title on this server that no shelf has loaded needs its poster fetched.
+    assert!(matches!(
+        commands.try_recv()?,
+        Command::RoomPosters(_, missing) if missing == [("unloaded".into(), "9000".into())]
+    ));
+
+    // A second press on the same room waits for the first; a failure allows a retry.
+    state.open_home_room(0);
+    state.open_home_room(0);
+    assert!(matches!(commands.try_recv()?, Command::Join(id) if id == "shelf"));
+    assert!(commands.try_recv().is_err());
+    assert!(state.is_joining(&state.rooms()[0]));
+    updates
+        .send(Update::Status("Room is full.".into()))
+        .map_err(|_| "status")?;
+    state.poll_live();
+    assert!(!state.is_joining(&state.rooms()[0]));
+    Ok(())
+}
+
+#[test]
+fn watch_together_picks_friends_then_creates_a_room() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    rt.update(|state, _| state.select_tile(0, 0));
+    rt.frame(0.);
+    let open_picker = |rt: &mut rune::Runtime<DesktopState>| {
+        rt.click("details-more");
+        rt.frame(0.);
+        rt.click("menu-watch-together");
+        rt.frame(0.);
+    };
+    open_picker(&mut rt);
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Friends))
+    );
+    assert!(matches!(rt.state.panel, Panel::Friends { users: None, .. }));
+
+    // Closing the picker early drops the list that was on its way.
+    let friends = || serde_json::from_value(serde_json::json!([{"id":3,"title":"Kim"}]));
+    rt.state.handle_key(&Key::Escape);
+    deliver(&mut rt, &updates, Update::Friends(friends()?))?;
+    assert!(matches!(rt.state.panel, Panel::Closed));
+
+    open_picker(&mut rt);
+    deliver(&mut rt, &updates, Update::Friends(friends()?))?;
+    rt.click("friend-3");
+    rt.frame(0.);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("1 friend selected")
+    );
+    rt.click("friends-confirm");
+    let created = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            Command::Create(item, users) => Some((item.key().to_owned(), users)),
+            _ => None,
+        })
+        .ok_or("room creation")?;
+    assert_eq!(created, ("movie-blade-runner-2049".into(), vec![3]));
+    assert!(rt.state.is_creating_room());
+    // A room that fails leaves the choice on screen to try again.
+    deliver(&mut rt, &updates, Update::Status("Room failed.".into()))?;
+    assert!(!rt.state.is_creating_room());
+    assert!(matches!(&rt.state.panel, Panel::Friends { selected, .. } if selected.contains(&3)));
+
+    rt.click("friends-confirm");
+    let mut lobby = WatchTogetherState::demo();
+    lobby.phase = RoomPhase::Lobby;
+    deliver(&mut rt, &updates, Update::Room(Box::new(lobby)))?;
+    assert!(matches!(rt.state.panel, Panel::Closed));
+    assert!(rt.find("lobby-hero").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_room_waits_in_its_lobby_then_outlives_its_player() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let mut lobby = WatchTogetherState::demo();
+    lobby.phase = RoomPhase::Lobby;
+    lobby.participants[1].is_present = false;
+    let mut tel = rt.state.video.telemetry();
+    tel.state = TransportState::Paused;
+    deliver(&mut rt, &updates, Update::Room(Box::new(lobby.clone())))?;
+    rt.state.player = Some(("Blade Runner 2049".into(), tel));
+    rt.update(|_, _| {});
+    rt.frame(0.);
+    // The lobby is a page of its own that lists people who have not arrived.
+    assert!(rt.find("lobby-hero").is_some());
+    assert!(rt.find("video-surface").is_none());
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("In lobby") && tree.contains("Invited"));
+
+    // Elsewhere in the app, a bar leads back to it.
+    commands.try_iter().for_each(drop);
+    rt.click("nav-home");
+    rt.frame(0.);
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Leave | Command::Close))
+    );
+    rt.click("transport-expand");
+    rt.frame(0.);
+    assert!(rt.find("lobby-hero").is_some());
+
+    // The host's Start opens the player for everyone, wherever they are.
+    rt.click("nav-home");
+    rt.frame(0.);
+    let mut started = lobby;
+    started.phase = RoomPhase::Started;
+    deliver(&mut rt, &updates, Update::Room(Box::new(started)))?;
+    assert!(rt.state.player_open());
+    assert!(rt.find("player-top-bar").is_some());
+
+    rt.click("player-back");
+    rt.frame(0.);
+    assert!(rt.state.is_docked());
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Leave | Command::Close))
+    );
+    rt.click("transport-expand");
+    rt.frame(0.);
+    rt.click("transport-toggle-room");
+    rt.frame(0.);
+    rt.click("room-leave");
+    assert!(commands.try_iter().any(|cmd| matches!(cmd, Command::Leave)));
+    // Without a room, closing does stop playback.
+    let empty = WatchTogetherState::empty("", &[]);
+    deliver(&mut rt, &updates, Update::Room(Box::new(empty)))?;
+    rt.state.handle_key(&Key::Escape);
+    assert!(commands.try_iter().any(|cmd| matches!(cmd, Command::Close)));
+    Ok(())
+}
+
+#[test]
+fn home_watch_together_row_renders_active_rooms_and_joins_on_click()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let (controller, commands, updates) = Controller::test_channels();
+    rt.state.mode = Mode::Online(controller);
+    rt.state.server_name = Some("Home".into());
+    rt.state.room = WatchTogetherState::empty("desktop", &[]);
+    rt.frame(0.);
+    assert!(rt.find("home-watch-together").is_none());
+
+    let rooms: Vec<crate::net::Room> = serde_json::from_value(serde_json::json!([
+        {
+            "id": "room-alpha",
+            "title": "Friday Sci-Fi",
+            "sourceUri": "server://pms-home-theater-01/com.plexapp.plugins.library/library/metadata/movie-blade-runner-2049",
+            "users": [
+                {"id": 1, "title": "Augie"},
+                {"id": 2, "title": "Maya"}
+            ]
+        }
+    ]))?;
+    updates
+        .send(Update::Rooms(
+            Arc::downgrade(&rt.state.rooms_request),
+            Ok(rooms),
+        ))
+        .map_err(|_| "rooms update")?;
+    rt.update(|state, _| {
+        state.poll_live();
+    });
+    rt.frame(0.);
+    assert!(rt.find("home-watch-together").is_some());
+    assert!(rt.find("home-room-0").is_some());
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Friday Sci-Fi"));
+    assert!(tree.contains("Augie and Maya"));
+
+    rt.click("home-room-0");
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Join(id) if id == "room-alpha"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_room_above_the_selected_one_does_not_take_its_place() -> TestResult {
+    let (mut rt, commands, _updates) = online()?;
+    rt.state.open_rooms();
+    let rooms = |ids: &[&str]| -> serde_json::Result<Vec<crate::net::Room>> {
+        let rooms = ids
+            .iter()
+            .map(|id| serde_json::json!({"id": id, "title": id}));
+        serde_json::from_value(rooms.collect())
+    };
+    rt.state.show_invitations(rooms(&["one", "two", "three"])?);
+    rt.state.handle_key(&Key::Down);
+    rt.state
+        .show_invitations(rooms(&["new", "one", "two", "three"])?);
+    let joined = |state: &mut DesktopState| {
+        state.joining = None;
+        state.handle_key(&Key::Enter);
+        commands.try_iter().find_map(|cmd| match cmd {
+            Command::Join(id) => Some(id),
+            _ => None,
+        })
+    };
+    assert_eq!(joined(&mut rt.state).as_deref(), Some("two"));
+    // Once the room is gone, the selection stays in the list.
+    rt.state.show_invitations(rooms(&["one"])?);
+    assert_eq!(joined(&mut rt.state).as_deref(), Some("one"));
+    Ok(())
+}
