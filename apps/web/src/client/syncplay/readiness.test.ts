@@ -11,6 +11,17 @@ const at = (snapshot: Partial<BufferSnapshot>): BufferSnapshot => ({
 });
 
 describe("BufferReadiness", () => {
+  test("a player that seeks or waits for data is nowhere a room could correct", () => {
+    const playing = { seeking: false, readyState: 4, ended: false, currentTime: 12.5 };
+    const measured = (change: Partial<typeof playing>) =>
+      BufferReadiness.measuredPositionMs({ ...playing, ...change });
+    expect(measured({})).toBe(12_500);
+    expect(measured({ seeking: true })).toBeUndefined();
+    expect(measured({ readyState: 2 })).toBeUndefined();
+    // At its end a video has no more data to come, and is not loading.
+    expect(measured({ readyState: 2, ended: true })).toBe(12_500);
+  });
+
   test("HAVE_ENOUGH_DATA is ready while playback flows", () => {
     expect(BufferReadiness.of(at({ readyState: 4 }), flowing)).toBe(true);
   });

@@ -921,7 +921,13 @@ export function TogetherSession(props: {
     () => [...users, ...invited.filter((friend) => !users.some((user) => user.id === friend.id))],
     [users, invited],
   );
-  const view = useRoom(sync, props.room, props.session, members);
+  const view = useRoom(
+    sync,
+    props.room,
+    props.session,
+    members,
+    () => handle.current?.playing() === true,
+  );
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, notices);
@@ -945,7 +951,7 @@ export function TogetherSession(props: {
   });
 
   useEffect(() => {
-    probe.current = () => handle.current?.positionMs();
+    probe.current = () => handle.current?.measuredPositionMs();
     return () => {
       probe.current = () => undefined;
     };

@@ -2,6 +2,7 @@ import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useSt
 import { cn } from "~/lib/utils";
 import type { PlaybackIntent } from "../../client/playback";
 import type { ArbiterAction } from "../../client/syncplay/arbiter";
+import { BufferReadiness } from "../../client/syncplay/readiness";
 import { useFullscreen } from "./fullscreen";
 import { LiveBar, type LiveProgress } from "./LiveBar";
 import { type PlaybackSample, usePlayback } from "./playback";
@@ -76,9 +77,11 @@ export const ScrollLock = {
   },
 } as const;
 
-/** Measured player position for drift correction, exposed to the Watch Together layer. */
 export type TransportHandle = {
+  /** Where the player is, or is on its way to. */
   readonly positionMs: () => number | undefined;
+  /** Where the player is, for a room's drift correction; unset while it loads. */
+  readonly measuredPositionMs: () => number | undefined;
   /** Whether media is playing now (not paused or ended); unset before the element mounts. */
   readonly playing: () => boolean | undefined;
 };
@@ -194,6 +197,8 @@ export function Transport(props: TransportProps) {
 
   useImperativeHandle(props.handle, () => ({
     positionMs: () => (media.current ? media.current.currentTime * 1000 : undefined),
+    measuredPositionMs: () =>
+      media.current ? BufferReadiness.measuredPositionMs(media.current) : undefined,
     playing: () => (media.current ? !media.current.paused : undefined),
   }));
 

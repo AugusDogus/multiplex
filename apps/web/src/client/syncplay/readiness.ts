@@ -34,6 +34,15 @@ export const BufferReadiness = {
   endSlackSeconds: 2,
   /** A freshly loading element: nothing buffered, so it waits. */
   loading: { waiting: true, stalled: false, seeking: false } satisfies MediaActivity,
+  /**
+   * Where a media element is, or `undefined` while it loads: the room moves on meanwhile, and a
+   * correction for that would start the loading over, once a second and for good on a server that
+   * needs longer.
+   */
+  measuredPositionMs: (
+    el: Pick<HTMLMediaElement, "seeking" | "readyState" | "ended" | "currentTime">,
+  ) =>
+    el.seeking || (el.readyState < haveFutureData && !el.ended) ? undefined : el.currentTime * 1000,
   of: (snapshot: BufferSnapshot, activity: MediaActivity): boolean => {
     if (activity.waiting || activity.stalled || activity.seeking) return false;
     if (snapshot.readyState >= haveEnoughData) return true;

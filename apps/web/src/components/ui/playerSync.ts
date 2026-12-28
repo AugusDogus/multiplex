@@ -8,6 +8,8 @@ const endSlackSeconds = 0.5;
 /** A directive from the room: where playback should be and how to get there. */
 export type SyncCommand = {
   readonly seq: number;
+  /** When the room said so. A player that loads first carries it out later, and the room plays on. */
+  readonly atMs: number;
   readonly paused: boolean;
   readonly action: ArbiterAction;
 };
@@ -27,13 +29,13 @@ export function useRoomCommand(
     // Before metadata loads, seeks and play() are lost; onLoadedMetadata re-applies.
     if (!el || !target || el.readyState < HTMLMediaElement.HAVE_METADATA) return;
     const { action } = target;
+    const sinceMs = target.paused ? 0 : Math.max(0, Date.now() - target.atMs);
+    const seekTo = action.kind === "hard_seek" ? (action.positionMs + sinceMs) / 1000 : undefined;
     // The room's clock runs on past the end. Playing an ended video would start it over.
-    const beforeEnd =
-      action.kind === "hard_seek" && action.positionMs / 1000 < el.duration - endSlackSeconds;
+    const beforeEnd = seekTo !== undefined && seekTo < el.duration - endSlackSeconds;
     if (el.ended && !target.paused && !beforeEnd) return;
     // A reload (track or quality change) re-runs this on new metadata; never replay an old seek.
-    if (action.kind === "hard_seek" && appliedSeq.current !== target.seq)
-      el.currentTime = action.positionMs / 1000;
+    if (seekTo !== undefined && appliedSeq.current !== target.seq) el.currentTime = seekTo;
     appliedSeq.current = target.seq;
     clearTimeout(nudgeReset.current);
     el.playbackRate = action.kind === "soft_nudge" ? action.rate : 1;
