@@ -138,7 +138,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             if (_status.value !is PlaybackStatus.Failed) _status.value = PlaybackStatus.Idle
             return
         }
-        val duration = player.duration.takeIf { it > 0 && !entry.nowPlaying.live }
+        // The player forgets the length for a moment after a seek, and with it would go the bar and the skip buttons.
+        val known = (_status.value as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.ratingKey == entry.nowPlaying.ratingKey }?.durationMs
+        val duration = (player.duration.takeIf { it > 0 } ?: known).takeIf { !entry.nowPlaying.live }
         val behindLive = if (entry.nowPlaying.live) player.behindLiveMs() else 0
         if (player.isPlaying) nearestLiveMs = minOf(nearestLiveMs, maxOf(LIVE_SLACK_MS, behindLive))
         _status.value = PlaybackStatus.Active(
