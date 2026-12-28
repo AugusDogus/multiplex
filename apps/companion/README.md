@@ -1,6 +1,8 @@
 # Multiplex companion
 
-The optional Effect v4 and Bun service behind `https://multiplex.gg` provides Watch Together link previews, guest invitations and LAN stream plans. Clients can authenticate, discover servers, play media and sync directly with Plex without this service.
+An optional Effect v4 and Bun service that provides Watch Together link previews, guest invitations and LAN stream plans. Clients can authenticate, discover servers, play media and sync directly with Plex without this service.
+
+It is not deployed anywhere yet. `multiplex.gg` serves only the web app, so the addresses below that name it work only where you host the companion yourself.
 
 ## Self-host next to Plex
 
