@@ -14,6 +14,7 @@
  * xbox_one_uwp.cpp takes the place of the window, the pad and the sound.
  */
 #include "xbox_one_hal.h"
+#include "../shared/mpx_console_audio.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
@@ -424,15 +425,9 @@ static void x1_wave_drain(MpxXboxOneContext *ctx) {
       continue;
     }
     int16_t *pcm = g_x1_win.wave_pcm[i];
-    size_t frames = mpx_pcm_ring_pop(&ctx->audio_ctx, pcm, X1_WAVE_FRAMES);
-    if (frames == 0u) {
+    const size_t frames = X1_WAVE_FRAMES;
+    if (mpx_audio_next_grain(&ctx->audio_ctx, pcm, frames) == 0u) {
       return;
-    }
-    if (channels == 1u) {
-      for (size_t f = frames; f-- > 0u;) {
-        pcm[f * 2u + 1u] = pcm[f];
-        pcm[f * 2u] = pcm[f];
-      }
     }
     if (g_x1_win.wave_prepared[i]) {
       (void)waveOutUnprepareHeader(g_x1_win.wave, hdr, sizeof(*hdr));
@@ -580,11 +575,7 @@ static void x1_platform_shutdown(MpxXboxOneContext *ctx) {
 #endif /* MPX_X1_WIN32 */
 
 #if defined(MPX_X1_UWP)
-enum {
-  /* Sound starts once this much waits, so that one late frame is not heard. */
-  X1_SOUND_CUSHION = 2400, /* 50 ms */
-  X1_SOUND_PER_MS = 48
-};
+enum { X1_SOUND_PER_MS = 48 };
 
 static uint32_t x1_ring_frames(const MpxPcmRingAudio *ring) {
   return atomic_load_explicit(&ring->write_pos, memory_order_acquire) -
@@ -595,26 +586,19 @@ static void x1_uwp_drain_audio(MpxXboxOneContext *ctx) {
   static int16_t pcm[X1_UWP_AUDIO_FRAMES * 2];
   uint32_t lag = 0u;
   if (ctx->audio_ctx.open) {
-    const bool dry = x1_uwp_audio_queued() == 0u;
-    if (!dry || x1_ring_frames(&ctx->audio_ctx) >= X1_SOUND_CUSHION) {
-      ctx->sound_gaps += dry && ctx->sound_heard > 0u;
-      while (x1_uwp_audio_ready()) {
-        const size_t frames = mpx_pcm_ring_pop(&ctx->audio_ctx, pcm,
-                                               (size_t)X1_UWP_AUDIO_FRAMES);
-        if (frames == 0u) {
-          break;
-        }
-        if (ctx->audio_ctx.channels == 1u) {
-          for (size_t f = frames; f-- > 0u;) {
-            pcm[f * 2u + 1u] = pcm[f];
-            pcm[f * 2u] = pcm[f];
-          }
-        }
-        for (size_t i = 0u; i < frames * 2u; ++i) {
-          ctx->sound_heard += pcm[i] != 0;
-        }
-        x1_uwp_audio_write(pcm, frames);
+    bool dry = x1_uwp_audio_queued() == 0u;
+    while (x1_uwp_audio_ready()) {
+      const size_t sound = mpx_audio_next_grain(&ctx->audio_ctx, pcm,
+                                                (size_t)X1_UWP_AUDIO_FRAMES);
+      if (sound == 0u && x1_uwp_audio_queued() == 0u) {
+        break; /* Do not start with silence, which would only add delay. */
       }
+      ctx->sound_gaps += dry && ctx->sound_heard > 0u;
+      dry = false;
+      for (size_t i = 0u; i < sound * 2u; ++i) {
+        ctx->sound_heard += pcm[i] != 0;
+      }
+      x1_uwp_audio_write(pcm, (size_t)X1_UWP_AUDIO_FRAMES);
     }
     lag = x1_ring_frames(&ctx->audio_ctx) + x1_uwp_audio_queued() +
           x1_uwp_audio_device_lag();
@@ -883,6 +867,7 @@ MpxStatus mpx_xbox_one_hal_init(MpxXboxOneContext *ctx, MpxXboxOneModel model,
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* x1_uwp_drain_audio does. */
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 

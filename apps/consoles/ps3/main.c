@@ -19,18 +19,21 @@ static MpxPs3Context g_ps3;
 static MpxPlatformHal g_hal;
 
 #if defined(MPX_ENABLE_CODECS) && defined(MPX_LOG_MEDIA)
+#include "../smoke/console_log.h"
+#include <malloc.h>
 static MpxStatus step_and_log(void *ctx, uint32_t step_ms) {
-  static uint32_t since_ms;
-  MpxStatus st = mpx_player_step(&g_ps3.media_ctx, step_ms);
-  since_ms += step_ms;
-  if (since_ms >= 1000u) {
-    since_ms = 0u;
-    mpx_console_codec_log(ctx);
-    printf("MPX_AUDIO played=%u dropped=%llu\n",
-           atomic_load(&g_ps3.audio_ctx.read_pos),
-           (unsigned long long)g_ps3.audio_ctx.frames_dropped);
+  (void)ctx;
+  const MpxStatus st = mpx_player_step(&g_ps3.media_ctx, step_ms);
+  if (!mpx_console_log(0u)) {
+    return st;
   }
+  const struct mallinfo m = mallinfo();
+  printf("MPX_MEMORY used_kb=%u heap_kb=%u\n", (unsigned)(m.uordblks / 1024),
+         (unsigned)(m.arena / 1024));
   return st;
+}
+static uint64_t log_now_us(void) {
+  return mpx_console_time_us(&mpx_console_state);
 }
 #endif
 
@@ -63,6 +66,10 @@ int main(void) {
 #endif
   mpx_console_state.hooks.decoder_status = mpx_console_codec_status;
   mpx_console_state.hooks.reset_decoder = mpx_console_codec_reset;
+#endif
+#if defined(MPX_ENABLE_CODECS) && defined(MPX_LOG_MEDIA)
+  mpx_console_log_init(&g_hal, &mpx_console_state, &g_codec.media,
+                       &g_ps3.audio_ctx, log_now_us);
 #endif
   int rc =
       mpx_console_app_run(&g_hal, &g_ps3.media_ctx, &g_ps3.net_ctx, &cfg, NULL);

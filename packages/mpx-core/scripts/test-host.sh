@@ -203,6 +203,7 @@ $CC $CFLAGS -fsanitize=address,undefined "$CONSOLES_DIR/ps5/test_tiles.c" \
 "$BUILD_DIR/test_ps5_tiles"
 
 CC="$CC" sh "$CONSOLES_DIR/shared/test-console-bands.sh"
+CC="$CC" sh "$CONSOLES_DIR/shared/test-console-audio.sh"
 CC="$CC" sh "$CONSOLES_DIR/xbox360/tests/test-host.sh"
 if command -v pkg-config >/dev/null && pkg-config --exists libavcodec libavutil; then
   echo "Testing the FFmpeg decoders of the consoles that have one..."

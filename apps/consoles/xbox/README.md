@@ -22,7 +22,7 @@ In xemu, 20 minutes of a grainy 480x270 film at 24 pictures a second played with
 
 Drawing the interface on the CPU cost 198 million instructions a frame, about 3 frames a second, which is why the NV2A does it.
 
-The sound hardware is up to 0.2 s behind what was decoded, so the picture is chosen for the sound being heard.
+The sound hardware is up to 0.3 s behind what was decoded, so the picture is chosen for the sound being heard.
 
 On a console set to widescreen, a 16:9 film fills the screen in its right shape. The pages are drawn for 4:3 and come out wider.
 

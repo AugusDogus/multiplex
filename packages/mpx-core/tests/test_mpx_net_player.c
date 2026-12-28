@@ -214,6 +214,8 @@ static void test_pcm_play(void) {
   play_long(48043, 2048, 990, 5);
   play_long(48043, 1024, 980, 1); /* A room that is ahead, or behind. */
   play_long(47950, 1024, 1020, 1);
+  play_long(48000, 1024, 1030, 3); /* As far as a room nudges. */
+  play_long(48000, 2048, 970, 3);
 
   /* A queue that ran out is silent until some sound has gathered. */
   static MpxPcmRingAudio ring;
@@ -230,6 +232,18 @@ static void test_pcm_play(void) {
   OK(hal.submit_pcm16(hal.ctx, in, 5200));
   assert(mpx_pcm_ring_play(&ring, out, 1024) == 1024 && out[0] == 7 &&
          out[2047] == 7);
+  /* The start of a song is all played, even if it came at once. */
+  const unsigned at = atomic_load(&ring.read_pos);
+  assert(at >= 1000 && at <= 1050);
+  for (int i = 0; i < 8; ++i)
+    (void)mpx_pcm_ring_play(&ring, out, 1024);
+  assert(ring.times_dry == 1);
+  /* After a gap, what is late is skipped. */
+  for (int i = 0; i < 3; ++i)
+    OK(hal.submit_pcm16(hal.ctx, in, 5200));
+  assert(mpx_pcm_ring_play(&ring, out, 1024) == 1024);
+  const unsigned left = atomic_load(&ring.write_pos) - atomic_load(&ring.read_pos);
+  assert(left > 5000 && left < 5200);
   OK(hal.close(hal.ctx));
   assert(mpx_pcm_ring_play(&ring, out, 1024) == 0 && out[0] == 0);
 }

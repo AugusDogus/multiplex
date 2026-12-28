@@ -10,6 +10,7 @@
  * (input reports MPX_ERR_UNSUPPORTED).
  */
 #include "xbox360_hal.h"
+#include "../shared/mpx_console_audio.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
@@ -127,10 +128,10 @@ static void x360_target_drain_audio(MpxXbox360Context *ctx) {
     return;
   }
   while (xenon_sound_get_unplayed() < X360_SOUND_LOW_WATER_BYTES) {
-    size_t frames =
-        mpx_pcm_ring_pop(&ctx->audio_ctx, g_x360_pcm, X360_SOUND_CHUNK_FRAMES);
-    if (frames == 0u) {
-      return;
+    const size_t frames = X360_SOUND_CHUNK_FRAMES;
+    if (mpx_audio_next_grain(&ctx->audio_ctx, g_x360_pcm, frames) == 0u &&
+        xenon_sound_get_unplayed() == 0) {
+      return; /* Do not start with silence, which would only add delay. */
     }
     for (size_t i = 0u; i < frames * 2u; ++i) {
       g_x360_pcm[i] = (int16_t)__builtin_bswap16((uint16_t)g_x360_pcm[i]);
@@ -347,6 +348,7 @@ MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal) 
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* x360_target_drain_audio does. */
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 

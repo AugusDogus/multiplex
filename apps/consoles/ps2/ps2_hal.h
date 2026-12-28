@@ -28,6 +28,8 @@ enum {
   MPX_PS2_TEX_POOL_BYTES = MPX_ART_POOL_SD,
   MPX_PS2_AUDIO_RATE_HZ = 48000,
   MPX_PS2_AUDIO_CHANNELS = 2,
+  /* What audsrv has queued: ten chunks of 512 frames, less up to one that has gone. */
+  MPX_PS2_AUDIO_QUEUED_MS = 101,
   MPX_PS2_EE_RAM_BUDGET_BYTES = 32 * 1024 * 1024
 };
 

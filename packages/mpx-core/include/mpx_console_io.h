@@ -11,7 +11,9 @@ typedef atomic_uint MpxAtomicUInt;
 #endif
 
 enum {
-  MPX_PCM_RING_FRAMES = 8192,
+  /* 341 ms at 48 kHz. mpx_pcm_ring_play aims for 128 ms. The rest is for what
+   * comes at once after a slow picture, and for a player that is nudged. */
+  MPX_PCM_RING_FRAMES = 16384,
   MPX_KV_SLOTS = 8,
   MPX_KV_KEY_MAX = 48,
   MPX_KV_VALUE_MAX = 1024
@@ -26,7 +28,7 @@ typedef struct MpxPcmRingAudio {
   uint64_t frames_submitted, frames_dropped;
   /* Of mpx_pcm_ring_play: where it is between two frames, what the hardware asks
    * for at once, how full the queue has been, and how often it ran dry. */
-  uint32_t phase_q16, chunk, times_dry;
+  uint32_t phase_q16, chunk, times_dry, dry_at_open;
   int32_t fill_q4;
   bool flowing;
   bool open;
@@ -42,7 +44,7 @@ size_t mpx_pcm_ring_pop(MpxPcmRingAudio *ctx, int16_t *samples,
  * never exactly at 48 kHz (a GameCube's runs at 48,043), so the queue would
  * slowly run dry, or over. This plays a little faster or slower, as much as it
  * takes to keep it level. Once dry it waits for some sound to gather, since a
- * gap in every buffer would crackle. Returns the frames that are sound. */
+ * gap in every buffer would crackle, and skips what is late by then. Returns the frames that are sound. */
 size_t mpx_pcm_ring_play(MpxPcmRingAudio *ctx, int16_t *samples, size_t frames);
 /* How long after it was submitted a sound leaves the queue, on average. */
 uint32_t mpx_pcm_ring_delay_ms(const MpxPcmRingAudio *ctx);

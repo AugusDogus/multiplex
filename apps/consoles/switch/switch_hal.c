@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "switch_hal.h"
+#include "../shared/mpx_console_audio.h"
 #include "../shared/mpx_console_bands.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
@@ -18,10 +19,7 @@ static MpxBands g_switch_bands;
 enum {
   SW_AUDIO_BUFFERS = 4,
   SW_AUDIO_FRAMES = 2048,
-  SW_AUDIO_HZ = 48000,
-  /* Sound waits for this much before it starts, or starts again after running
-   * dry, so one slow picture cannot interrupt it. 43 ms. */
-  SW_AUDIO_PRIME_FRAMES = 2048
+  SW_AUDIO_HZ = 48000
 };
 _Alignas(0x1000) static int16_t g_pcm[SW_AUDIO_BUFFERS][SW_AUDIO_FRAMES * 2];
 static AudioOutBuffer g_buffers[SW_AUDIO_BUFFERS];
@@ -102,28 +100,23 @@ static MpxStatus sw_drain_audio(MpxSwitchContext *ctx) {
   for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
     playing = playing || g_buffers[i].data_size != 0u;
   }
-  const unsigned waiting =
-      atomic_load_explicit(&ctx->audio_ctx.write_pos, memory_order_acquire) -
-      atomic_load_explicit(&ctx->audio_ctx.read_pos, memory_order_relaxed);
-  if (!playing && waiting < SW_AUDIO_PRIME_FRAMES) {
-    return MPX_OK;
-  }
   for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
     AudioOutBuffer *buffer = &g_buffers[i];
     if (buffer->data_size != 0u) {
       continue;
     }
-    size_t frames =
-        mpx_pcm_ring_pop(&ctx->audio_ctx, g_pcm[i], SW_AUDIO_FRAMES);
-    if (frames == 0u) {
-      break;
+    const size_t sound =
+        mpx_audio_next_grain(&ctx->audio_ctx, g_pcm[i], SW_AUDIO_FRAMES);
+    if (sound == 0u && !playing) {
+      break; /* Do not start with silence, which would only add delay. */
     }
-    buffer->data_size = frames * 2u * sizeof(int16_t);
+    playing = true;
+    buffer->data_size = sizeof(g_pcm[i]);
     if (R_FAILED(audoutAppendAudioOutBuffer(buffer))) {
       buffer->data_size = 0u;
       return MPX_ERR_IO;
     }
-    ctx->sound_sent += frames;
+    ctx->sound_sent += SW_AUDIO_FRAMES;
   }
   return MPX_OK;
 }
@@ -510,6 +503,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
     mpx_switch_hal_stop_network(ctx);
     return st;
   }
+  ctx->media_ctx.stretches_sound = true; /* sw_drain_audio does. */
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 

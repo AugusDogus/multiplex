@@ -354,12 +354,11 @@ static bool ps2_audio_init(MpxPs2Context *ctx) {
 
 static void ps2_audio_main(void *arg) {
   MpxPs2Context *ctx = arg;
-  bool started = false;
   for (;;) {
     (void)WaitSema(g_ps2_audio_lock);
     const bool open = ctx->audio_ctx.open;
     mpx_audio_next_grain(&ctx->audio_ctx, g_ps2_pcm_chunk,
-                         MPX_PS2_AUDIO_CHUNK_FRAMES, &started);
+                         MPX_PS2_AUDIO_CHUNK_FRAMES);
     (void)SignalSema(g_ps2_audio_lock);
     if (!open) {
       (void)DelayThread(20 * 1000);
@@ -543,7 +542,10 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
   mpx_fb_renderer_set_video_position_ms(
       &ctx->artwork,
       mpx_player_heard_ms(&ctx->media_ctx,
-                          ctx->audio_ready ? MPX_AUDIO_LEAD_MS : 0u));
+                          ctx->audio_ready
+                              ? mpx_audio_lead_ms(&ctx->audio_ctx,
+                                                  MPX_PS2_AUDIO_QUEUED_MS)
+                              : 0u));
   const MpxFbTarget page = {
       NULL, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT, MPX_DC_FB_WIDTH,
       MPX_FB_PIX_ABGR8888_OVER_VIDEO, true};
@@ -749,6 +751,7 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
       ps2_audio_init(ctx) && ps2_audio_start(ctx, &out_hal->audio);
   /* The player took a copy before the lock was put around these. */
   ctx->audio_hal = ctx->media_ctx.audio = out_hal->audio;
+  ctx->media_ctx.stretches_sound = true; /* ps2_audio_main does. */
 #endif
 
 #if !MPX_PS2_HW

@@ -17,7 +17,7 @@
  * counts connections to the server, and whole_tls those that could not pick up
  * an earlier session.
  */
-#include "dreamcast_media.h"
+#include "../dreamcast/dreamcast_media.h"
 
 /* mpx_tls_mbedtls.h, whose build options main.c need not know. */
 void mpx_tls_mbedtls_counts(uint32_t *connections, uint32_t *whole);
