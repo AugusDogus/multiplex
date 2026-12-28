@@ -100,24 +100,32 @@ public struct DownloadKey: Codable, Sendable, Hashable {
     }
 }
 
-/// Playback progress persisted locally while offline and flushed to PMS
-/// (`/:/timeline` and `/:/scrobble`) automatically once the user reconnects.
+/// Playback progress persisted locally while offline and sent to PMS automatically once the user
+/// reconnects.
 public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiable {
-    public static let autoScrobbleThreshold = 0.90
-
     public let key: DownloadKey
     public let title: String
     public var positionMs: UInt64
     public var durationMs: UInt64
-    public var scrobbled: Bool
+    /// Whether a viewing got far enough to count since the server last heard.
+    public var isFinished: Bool
+    /// Whether `positionMs` itself is that far in; `nil` in records saved before this was kept, which
+    /// were all judged as videos.
+    private var atEnd: Bool?
     public var updatedAt: Date
 
     public var id: String { key.storageID }
 
-    public var shouldScrobble: Bool {
-        if scrobbled { return true }
-        guard durationMs > 0 else { return false }
-        return Double(positionMs) / Double(durationMs) >= Self.autoScrobbleThreshold
+    public var isAtEnd: Bool {
+        atEnd ?? WatchRule.isWatched(positionMs: positionMs, durationMs: durationMs, isAudio: false)
+    }
+
+    /// Where to start playing: `positionMs`, or the beginning again once it counts as watched.
+    public var startMs: UInt64 { isAtEnd ? 0 : positionMs }
+
+    enum CodingKeys: String, CodingKey {
+        case key, title, positionMs, durationMs, atEnd, updatedAt
+        case isFinished = "scrobbled"
     }
 
     public init(
@@ -125,14 +133,16 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
         title: String,
         positionMs: UInt64,
         durationMs: UInt64,
-        scrobbled: Bool,
+        isFinished: Bool,
+        isAtEnd: Bool? = nil,
         updatedAt: Date = Date()
     ) {
         self.key = key
         self.title = title
         self.positionMs = positionMs
         self.durationMs = durationMs
-        self.scrobbled = scrobbled
+        self.isFinished = isFinished
+        atEnd = isAtEnd
         self.updatedAt = updatedAt
     }
 
@@ -146,34 +156,41 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
         return servers.first { $0.machineIdentifier == key.serverMachineIdentifier }
     }
 
-    /// Flushes matching pending progress records to their owning PMS via `/:/timeline`
-    /// (and `/:/scrobble` when `shouldScrobble` is true). Records belonging to other profiles
-    /// or to servers absent from `servers` are skipped untouched and preserved locally.
+    /// Sends matching pending progress records to their owning PMS. A finished viewing goes as one
+    /// `/:/scrobble`, which is one view; a report from the end as well could count another. A place
+    /// that is not at the end goes as a `stopped` `/:/timeline`, after the scrobble, which drops it.
+    /// Records belonging to other profiles or to servers absent from `servers` are skipped untouched
+    /// and preserved locally, and so is a finished viewing of `playing`, whose own reports go on.
     public static func flush(
         _ records: [OfflinePlaybackProgress],
         profileUUID: String,
         servers: [VerifiedServer],
-        context: PlexContext
+        context: PlexContext,
+        playing: DownloadKey? = nil
     ) async -> OfflineProgressFlushResult {
         var flushedKeys: [DownloadKey] = []
         var failures: [OfflineProgressFlushFailure] = []
         for record in records {
-            guard let targetServer = record.matchingServer(forProfile: profileUUID, in: servers) else {
-                continue
-            }
+            guard let targetServer = record.matchingServer(forProfile: profileUUID, in: servers),
+                  !(record.isFinished && record.key == playing)
+            else { continue }
             do throws(PlexError) {
-                try await PlexLibrary.timeline(
-                    context,
-                    targetServer,
-                    ratingKey: record.key.ratingKey,
-                    state: .stopped,
-                    timeMs: record.positionMs,
-                    durationMs: record.durationMs
-                )
-                if record.shouldScrobble {
+                if record.isFinished {
                     try await PlexLibrary.scrobble(context, targetServer, ratingKey: record.key.ratingKey)
+                    // Sending a counted viewing again would count it twice, so its place is not worth a retry.
+                    flushedKeys.append(record.key)
                 }
-                flushedKeys.append(record.key)
+                if !record.isFinished || !record.isAtEnd {
+                    try await PlexLibrary.timeline(
+                        context,
+                        targetServer,
+                        ratingKey: record.key.ratingKey,
+                        state: .stopped,
+                        timeMs: record.positionMs,
+                        durationMs: record.durationMs
+                    )
+                    if !record.isFinished { flushedKeys.append(record.key) }
+                }
             } catch {
                 failures.append(OfflineProgressFlushFailure(key: record.key, error: error))
             }

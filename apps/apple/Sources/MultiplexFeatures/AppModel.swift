@@ -167,6 +167,9 @@ public final class AppModel {
             self.libraryRevision += 1
             Task { await self.refreshContinueWatching() }
         }
+        player.onWatched = { [weak self] item in
+            self?.updateCached(item.ratingKey) { $0.markingWatched(true) }
+        }
         player.liveTiming = { [weak self] now in
             guard let self, let program = self.liveProgram(at: now), program.isTimed else { return nil }
             let duration = program.endsAt.timeIntervalSince(program.beginsAt)
@@ -384,12 +387,13 @@ public final class AppModel {
         }
     }
 
-    /// Flushes any locally recorded offline resume positions and scrobbles to their matching PMS.
+    /// Flushes any locally recorded offline progress to their matching PMS.
     private func flushPendingOfflineProgress(profileUUID: String, servers: [VerifiedServer]) async {
         let failures = await downloads.flushPendingOfflineProgress(
             profileUUID: profileUUID,
             servers: servers,
-            context: context
+            context: context,
+            playing: player.playingKey
         )
         for failure in failures {
             Self.log.error("Deferred offline progress flush failed for \(failure.key.ratingKey, privacy: .public): \(failure.error.description, privacy: .public)")

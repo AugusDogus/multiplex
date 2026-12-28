@@ -6,13 +6,25 @@ import MultiplexDesignTokens
 import MultiplexMedia
 import Observation
 import os
+import UIKit
 
 private struct TimelineSnapshot: Sendable {
     let item: MediaItem
     let positionMs: UInt64
     let durationMs: UInt64
-    let alreadyScrobbled: Bool
+    let isWatched: Bool
+    let placeMs: UInt64?
     let downloadKey: DownloadKey?
+
+    /// Tells equal rating keys on two servers apart.
+    var viewingID: String { downloadKey?.storageID ?? item.ratingKey }
+
+    func report(_ state: TimelineState) -> ProgressReport {
+        ProgressReport(
+            ratingKey: item.ratingKey, state: state, positionMs: positionMs, durationMs: durationMs,
+            isWatched: isWatched, placeMs: placeMs
+        )
+    }
 }
 
 /// What is on screen in the player, and the queue behind it.
@@ -29,7 +41,8 @@ public final class PlayerModel {
 
     public static let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     static let timelineInterval = Duration.seconds(10)
-    static let autoScrobbleThreshold = 0.90
+    /// How often the playhead is looked at between reports.
+    static let progressTick = Duration.seconds(1)
     static let upNextLeadMs: UInt64 = 30_000
     static let upNextPostEndCountdownSeconds = 10
     static let noticeCooldown = Duration.seconds(30)
@@ -67,6 +80,8 @@ public final class PlayerModel {
     @ObservationIgnored var server: VerifiedServer?
     @ObservationIgnored weak var downloads: DownloadsManager?
     @ObservationIgnored var onProgressCommitted: (@MainActor () -> Void)?
+    /// Playback got far enough for Plex to count a view, before any server said so.
+    @ObservationIgnored var onWatched: (@MainActor (MediaItem) -> Void)?
     @ObservationIgnored var onNotice: (@MainActor (String) -> Void)?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private let identity: ClientIdentity
@@ -78,7 +93,10 @@ public final class PlayerModel {
     @ObservationIgnored private var enrichTask: Task<Void, Never>?
     @ObservationIgnored private var subtitleTask: Task<Void, Never>?
     @ObservationIgnored private var upNextCountdownTask: Task<Void, Never>?
-    @ObservationIgnored private var didAutoScrobble = false
+    @ObservationIgnored private var viewing = Viewing(isAudio: false)
+    @ObservationIgnored private let reporter = ViewingReporter()
+    /// The newest report under way. Plex makes sense of reports only in order, so each waits for the last.
+    @ObservationIgnored private var lastReport: Task<Void, Never>?
     @ObservationIgnored private var activeTranscodeSession: (id: String, server: VerifiedServer)?
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
     @ObservationIgnored private var isPlayingLocalFile = false
@@ -110,6 +128,16 @@ public final class PlayerModel {
         controller.onEnded = { [weak self] in self?.itemEnded() }
         controller.onTracksLoaded = { [weak self] in self?.handleTracksLoaded() }
         controller.onStreamLost = { [weak self] snapshot in self?.reopenLostStream(at: snapshot) ?? false }
+        // The app may be closed from here without another word.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // A room's title waiting in its lobby has not started: its resume point stays.
+                guard let self, self.controller.state.positionMs > 0 else { return }
+                self.reportTimelineNow(state: self.controller.state.isUnderWay ? .playing : .paused)
+            }
+        }
         trackSession.onVisibleStateChanged = { [weak self] visible in
             self?.applyVisibleTrackState(visible)
         }
@@ -308,8 +336,7 @@ public final class PlayerModel {
         followingEpisode = nil
 
         let offline = downloads?.offlineProgress(for: entry.key)
-        let resumeMs = offline?.positionMs ?? UInt64(max(0, item.viewOffset ?? 0))
-        let alreadyScrobbled = offline?.scrobbled ?? false
+        let resumeMs = offline?.startMs ?? UInt64(max(0, item.viewOffset ?? 0))
 
         if item.playable == .audio {
             queue = PlayQueue(items: [item])
@@ -318,8 +345,6 @@ public final class PlayerModel {
                 presentation: .music(item),
                 resumeAtMs: resumeMs,
                 autoplay: true,
-                preserveScrobble: false,
-                initialScrobbled: alreadyScrobbled,
                 downloadKey: entry.key
             )
         } else {
@@ -329,8 +354,6 @@ public final class PlayerModel {
                 presentation: .video(item),
                 resumeAtMs: resumeMs,
                 autoplay: true,
-                preserveScrobble: false,
-                initialScrobbled: alreadyScrobbled,
                 downloadKey: entry.key
             )
             isFullScreen = true
@@ -347,14 +370,12 @@ public final class PlayerModel {
     private func start(_ item: MediaItem, presentation: Presentation) {
         let scopedKey = currentScopedDownloadKey(for: item.ratingKey)
         let offline = scopedKey.flatMap { downloads?.offlineProgress(for: $0) }
-        let resumeMs = offline?.positionMs ?? UInt64(max(0, item.viewOffset ?? 0))
+        let resumeMs = offline?.startMs ?? UInt64(max(0, item.viewOffset ?? 0))
         start(
             item,
             presentation: presentation,
             resumeAtMs: resumeMs,
             autoplay: true,
-            preserveScrobble: false,
-            initialScrobbled: offline?.scrobbled ?? false,
             downloadKey: scopedKey
         )
     }
@@ -364,8 +385,7 @@ public final class PlayerModel {
         presentation: Presentation,
         resumeAtMs: UInt64,
         autoplay: Bool,
-        preserveScrobble: Bool = false,
-        initialScrobbled: Bool = false,
+        preserveViewing: Bool = false,
         downloadKey: DownloadKey? = nil,
         preserveTrackSelection: Bool = false
     ) {
@@ -379,8 +399,8 @@ public final class PlayerModel {
         subtitleTask?.cancel()
         let isSameItem = current?.ratingKey == item.ratingKey
             && (downloadKey == nil || activeDownloadKey == nil || activeDownloadKey == downloadKey)
-        if !(preserveScrobble && isSameItem) {
-            didAutoScrobble = initialScrobbled
+        if !(preserveViewing && isSameItem) {
+            viewing = Viewing(isAudio: item.playable == .audio)
         }
 
         let resolvedDownloadKey = downloadKey
@@ -626,22 +646,27 @@ public final class PlayerModel {
         return episodes.indices.contains(nextIndex) ? episodes[nextIndex] : nil
     }
 
-    // MARK: Timeline & Scrobble (zero swallowed errors)
+    // MARK: Timeline (zero swallowed errors)
 
     private func beginTimelineReporting(for item: MediaItem) {
         timelineTask?.cancel()
         guard item.playable != .live else { return beginLiveReporting() }
         let ratingKey = item.ratingKey
         timelineTask = Task { [weak self] in
+            var reportedAt = ContinuousClock.now
             while !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: Self.timelineInterval)
+                    try await Task.sleep(for: Self.progressTick)
                 } catch {
                     return
                 }
                 guard !Task.isCancelled, let self, self.current?.ratingKey == ratingKey else { return }
-                if self.controller.state.status == .playing, let snapshot = self.snapshotCurrentTimeline() {
-                    await self.sendTimeline(state: .playing, snapshot: snapshot)
+                guard self.controller.state.status == .playing else { continue }
+                let turn = self.notePlayhead()
+                let now = ContinuousClock.now
+                if turn != nil || now - reportedAt >= Self.timelineInterval, let snapshot = self.snapshotCurrentTimeline() {
+                    reportedAt = now
+                    self.send(.playing, snapshot, isTurn: turn == .watched)
                 }
             }
         }
@@ -665,9 +690,20 @@ public final class PlayerModel {
 
     public func reportTimelineNow(state: TimelineState) {
         guard let snapshot = snapshotCurrentTimeline() else { return }
-        Task { [weak self] in
-            await self?.sendTimeline(state: state, snapshot: snapshot)
-        }
+        send(state, snapshot)
+    }
+
+    /// What is loaded, by the key its progress is kept under.
+    var playingKey: DownloadKey? {
+        current.flatMap { activeDownloadKey ?? currentScopedDownloadKey(for: $0.ratingKey) }
+    }
+
+    /// Notes the playhead in the viewing. Returns the turn it took.
+    private func notePlayhead() -> Viewing.Turn? {
+        guard let item = current, let durationMs else { return nil }
+        let turn = viewing.note(positionMs: controller.state.positionMs, durationMs: durationMs)
+        if turn == .watched { onWatched?(item) }
+        return turn
     }
 
     /// The moment of the broadcast on screen at `now`: earlier than now once a channel was paused.
@@ -705,11 +741,15 @@ public final class PlayerModel {
         guard let item = current, item.playable != .live else { return nil }
         let durationMs = effectiveDurationMs(for: item)
         guard durationMs > 0 else { return nil }
+        let positionMs = WatchRule.reached(
+            positionMs: controller.state.positionMs, durationMs: durationMs, ended: controller.state.status == .ended
+        )
         return TimelineSnapshot(
             item: item,
-            positionMs: min(controller.state.positionMs, durationMs),
+            positionMs: positionMs,
             durationMs: durationMs,
-            alreadyScrobbled: didAutoScrobble,
+            isWatched: WatchRule.isWatched(positionMs: positionMs, durationMs: durationMs, isAudio: viewing.isAudio),
+            placeMs: viewing.placeMs,
             downloadKey: activeDownloadKey ?? currentScopedDownloadKey(for: item.ratingKey)
         )
     }
@@ -717,143 +757,53 @@ public final class PlayerModel {
     private func flushStopped(_ snapshot: TimelineSnapshot) {
         // Nothing was watched (a lobby left before it started): never overwrite the resume point.
         guard snapshot.positionMs > 0 else { return }
-        let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
-        let reachedScrobble = snapshot.alreadyScrobbled || progress >= Self.autoScrobbleThreshold
+        send(.stopped, snapshot)
+    }
 
-        guard let targetServer = targetServer(for: snapshot.downloadKey) else {
-            if let key = snapshot.downloadKey {
-                downloads?.recordOfflineProgress(
-                    key: key,
-                    title: snapshot.item.title,
-                    positionMs: snapshot.positionMs,
-                    durationMs: snapshot.durationMs,
-                    scrobbled: reachedScrobble
-                )
-            }
-            return
-        }
-        let context = self.context
-        let onCommit = onProgressCommitted
-        Task { [weak self] in
-            var syncFailed = false
-            do throws(PlexError) {
-                try await PlexLibrary.timeline(
-                    context,
-                    targetServer,
-                    ratingKey: snapshot.item.ratingKey,
-                    state: .stopped,
-                    timeMs: snapshot.positionMs,
-                    durationMs: snapshot.durationMs
-                )
-            } catch {
-                syncFailed = true
-                self?.reportNonFatal(
-                    error,
-                    key: "timeline-\(snapshot.item.ratingKey)",
-                    userMessage: "Could not save playback progress for \"\(snapshot.item.title)\" on \(targetServer.name)."
-                )
-            }
-            if !snapshot.alreadyScrobbled, progress >= Self.autoScrobbleThreshold {
-                do throws(PlexError) {
-                    try await PlexLibrary.scrobble(context, targetServer, ratingKey: snapshot.item.ratingKey)
-                } catch {
-                    syncFailed = true
-                    self?.reportNonFatal(
-                        error,
-                        key: "scrobble-\(snapshot.item.ratingKey)",
-                        userMessage: "Could not mark \"\(snapshot.item.title)\" as watched on \(targetServer.name)."
-                    )
-                }
-            }
-            if syncFailed, let key = snapshot.downloadKey {
-                self?.downloads?.recordOfflineProgress(
-                    key: key,
-                    title: snapshot.item.title,
-                    positionMs: snapshot.positionMs,
-                    durationMs: snapshot.durationMs,
-                    scrobbled: reachedScrobble
-                )
-            } else if !syncFailed, let key = snapshot.downloadKey {
-                self?.downloads?.clearOfflineProgress(for: key)
-            }
-            onCommit?()
+    /// Reports `snapshot` to its server, or keeps it on this device until there is one. Plex counts the
+    /// view from these reports: marking the item watched as well would count a second one.
+    /// - Parameter isTurn: Whether this is the report that makes the item watched.
+    private func send(_ state: TimelineState, _ snapshot: TimelineSnapshot, isTurn: Bool = false) {
+        // Decided now: the current server may be another one by the time the reports before this are through.
+        guard let targetServer = targetServer(for: snapshot.downloadKey) else { return keep(snapshot) }
+        let previous = lastReport
+        lastReport = Task { [weak self] in
+            await previous?.value
+            await self?.deliver(state, snapshot, to: targetServer, isTurn: isTurn)
         }
     }
 
-    private func sendTimeline(state: TimelineState, snapshot: TimelineSnapshot) async {
-        let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
-        guard let targetServer = targetServer(for: snapshot.downloadKey) else {
-            if progress >= Self.autoScrobbleThreshold, current?.ratingKey == snapshot.item.ratingKey {
-                didAutoScrobble = true
-            }
-            if let key = snapshot.downloadKey {
-                downloads?.recordOfflineProgress(
-                    key: key,
-                    title: snapshot.item.title,
-                    positionMs: snapshot.positionMs,
-                    durationMs: snapshot.durationMs,
-                    scrobbled: didAutoScrobble || progress >= Self.autoScrobbleThreshold
-                )
-            }
-            return
-        }
+    private func deliver(_ state: TimelineState, _ snapshot: TimelineSnapshot, to targetServer: VerifiedServer, isTurn: Bool) async {
         do throws(PlexError) {
-            try await PlexLibrary.timeline(
-                context,
-                targetServer,
-                ratingKey: snapshot.item.ratingKey,
-                state: state,
-                timeMs: snapshot.positionMs,
-                durationMs: snapshot.durationMs
-            )
-        } catch {
+            try await reporter.send(snapshot.report(state), id: snapshot.viewingID, context: context, server: targetServer)
             if let key = snapshot.downloadKey {
-                downloads?.recordOfflineProgress(
-                    key: key,
-                    title: snapshot.item.title,
-                    positionMs: snapshot.positionMs,
-                    durationMs: snapshot.durationMs,
-                    scrobbled: didAutoScrobble || progress >= Self.autoScrobbleThreshold
-                )
+                downloads?.acknowledgeProgress(for: key, isWatched: snapshot.isWatched, positionMs: snapshot.positionMs)
             }
+        } catch {
+            keep(snapshot)
             reportNonFatal(
                 error,
                 key: "timeline-\(snapshot.item.ratingKey)",
-                userMessage: "Could not sync playback progress with \(targetServer.name). Playback continues normally."
+                userMessage: state == .stopped
+                    ? "Could not save playback progress for \"\(snapshot.item.title)\" on \(targetServer.name)."
+                    : "Could not sync playback progress with \(targetServer.name). Playback continues normally."
             )
-            return
         }
+        if state == .stopped || isTurn { onProgressCommitted?() }
+    }
 
-        if progress >= Self.autoScrobbleThreshold, !didAutoScrobble, current?.ratingKey == snapshot.item.ratingKey {
-            do throws(PlexError) {
-                try await PlexLibrary.scrobble(context, targetServer, ratingKey: snapshot.item.ratingKey)
-                didAutoScrobble = true
-                if let key = snapshot.downloadKey {
-                    downloads?.clearOfflineProgress(for: key)
-                }
-                onProgressCommitted?()
-            } catch {
-                if let key = snapshot.downloadKey {
-                    downloads?.recordOfflineProgress(
-                        key: key,
-                        title: snapshot.item.title,
-                        positionMs: snapshot.positionMs,
-                        durationMs: snapshot.durationMs,
-                        scrobbled: true
-                    )
-                }
-                reportNonFatal(
-                    error,
-                    key: "scrobble-\(snapshot.item.ratingKey)",
-                    userMessage: "Could not mark \"\(snapshot.item.title)\" as watched on \(targetServer.name)."
-                )
-            }
-        } else if state == .stopped {
-            if let key = snapshot.downloadKey {
-                downloads?.clearOfflineProgress(for: key)
-            }
-            onProgressCommitted?()
-        }
+    /// Keeps `snapshot` on this device to send later.
+    private func keep(_ snapshot: TimelineSnapshot) {
+        guard let key = snapshot.downloadKey else { return }
+        // From the end of a viewing Plex has counted already, there is nothing left to say.
+        if snapshot.isWatched, !reporter.owes(snapshot.report(.stopped), id: snapshot.viewingID) { return }
+        downloads?.recordOfflineProgress(
+            key: key,
+            title: snapshot.item.title,
+            positionMs: snapshot.positionMs,
+            durationMs: snapshot.durationMs,
+            isAtEnd: snapshot.isWatched
+        )
     }
 
     private func reportNonFatal(_ error: PlexError, key: String, userMessage: String) {
@@ -1349,7 +1299,7 @@ public final class PlayerModel {
             presentation: presentation,
             resumeAtMs: snapshot.positionMs,
             autoplay: snapshot.autoplay,
-            preserveScrobble: true,
+            preserveViewing: true,
             preserveTrackSelection: true
         )
     }
@@ -1369,7 +1319,7 @@ public final class PlayerModel {
             presentation: presentation,
             resumeAtMs: snapshot.positionMs,
             autoplay: snapshot.autoplay,
-            preserveScrobble: true,
+            preserveViewing: true,
             preserveTrackSelection: true
         )
         if !state.isBurningSubtitles,
@@ -1520,7 +1470,6 @@ public final class PlayerModel {
         sidecarSubtitles = nil
         activeDownloadKey = nil
         isPlayingLocalFile = false
-        didAutoScrobble = false
         isFullScreen = false
     }
 
@@ -1537,16 +1486,8 @@ public final class PlayerModel {
             return
         }
         if let item = current, item.playable != .live {
-            let durationMs = effectiveDurationMs(for: item)
-            if durationMs > 0 {
-                let snapshot = TimelineSnapshot(
-                    item: item,
-                    positionMs: durationMs,
-                    durationMs: durationMs,
-                    alreadyScrobbled: didAutoScrobble,
-                    downloadKey: activeDownloadKey ?? currentScopedDownloadKey(for: item.ratingKey)
-                )
-                didAutoScrobble = true
+            if let snapshot = snapshotCurrentTimeline() {
+                if snapshot.isWatched { onWatched?(item) }
                 flushStopped(snapshot)
             }
             if upNextItem != nil, !upNextDismissed, !isRoomActive {

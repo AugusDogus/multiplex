@@ -1210,13 +1210,17 @@ struct AccountAndDeepLinkTests {
         #expect(!adminServerA.belongsTo(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-b"))
         #expect(!adminServerA.belongsTo(profileUUID: nil, serverMachineIdentifier: "srv-a"))
 
-        let progressMid = OfflinePlaybackProgress(key: adminServerA, title: "Patton", positionMs: 50_000, durationMs: 100_000, scrobbled: false)
-        #expect(!progressMid.shouldScrobble)
-        let progressEnd = OfflinePlaybackProgress(key: adminServerA, title: "Patton", positionMs: 92_000, durationMs: 100_000, scrobbled: false)
-        #expect(progressEnd.shouldScrobble)
+        let progressMid = OfflinePlaybackProgress(key: adminServerA, title: "Patton", positionMs: 50_000, durationMs: 100_000, isFinished: false)
+        #expect(progressMid.startMs == 50_000)
+        let progressEnd = OfflinePlaybackProgress(key: adminServerA, title: "Patton", positionMs: 92_000, durationMs: 100_000, isFinished: true, isAtEnd: true)
+        #expect(progressEnd.startMs == 0)
 
         let roundTripped = try JSONDecoder().decode(OfflinePlaybackProgress.self, from: JSONEncoder().encode(progressEnd))
         #expect(roundTripped == progressEnd)
+        // Saved by a version that kept a mark and the place only.
+        let saved = Data(#"{"key":{"profileUUID":"u","serverMachineIdentifier":"s","ratingKey":"1"},"title":"T","positionMs":95,"durationMs":100,"scrobbled":true,"updatedAt":0}"#.utf8)
+        let old = try JSONDecoder().decode(OfflinePlaybackProgress.self, from: saved)
+        #expect(old.isFinished && old.isAtEnd)
     }
 
     @Test func targetServerAndOfflineFlushNeverReportServerADownloadToServerB() async throws {
@@ -1250,14 +1254,14 @@ struct AccountAndDeepLinkTests {
             title: "Patton",
             positionMs: 92_000,
             durationMs: 100_000,
-            scrobbled: false
+            isFinished: true
         )
         let recordOtherProfile = OfflinePlaybackProgress(
             key: keyOtherProfile,
             title: "Kids Show",
             positionMs: 50_000,
             durationMs: 100_000,
-            scrobbled: false
+            isFinished: false
         )
 
         #expect(recordA.matchingServer(forProfile: "uuid-admin", in: [serverB]) == nil)
@@ -1280,7 +1284,7 @@ struct AccountAndDeepLinkTests {
         #expect(resultOnlyB.failures.isEmpty)
         #expect(await httpOnlyB.requests.isEmpty)
 
-        // Once Server A reconnects, flush sends timeline + scrobble strictly to Server A and ignores other profiles.
+        // Once Server A reconnects, flush sends the finished title strictly to Server A, as one view, and ignores other profiles.
         let httpBoth = FakeHTTP([
             "server-a.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
             "server-a.abc.plex.direct/:/scrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
@@ -1297,10 +1301,9 @@ struct AccountAndDeepLinkTests {
         #expect(resultBoth.flushedKeys == [keyServerA])
         #expect(resultBoth.failures.isEmpty)
         let requests = await httpBoth.requests
-        #expect(requests.count == 2)
         #expect(requests.allSatisfy { $0.url.host == "server-a.abc.plex.direct" })
         #expect(requests.allSatisfy { $0.headers["X-Plex-Token"] == "token-a" })
-        #expect(requests.map(\.url.path) == ["/:/timeline", "/:/scrobble"])
+        #expect(requests.map(\.url.path) == ["/:/scrobble"])
     }
 
     @Test func plexHomeListsUsersAndSwitchesWithPIN() async throws {
