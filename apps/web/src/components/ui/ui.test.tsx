@@ -25,6 +25,13 @@ const seats: readonly SeatView[] = [
   { name: "bob", host: false, you: false, ready: null },
 ];
 
+const seated = (name: string, ready: boolean, you = false): SeatView => ({
+  name,
+  host: you,
+  you,
+  ready,
+});
+
 describe("Transport", () => {
   const base: Omit<TransportProps, "intent"> = {
     title: "Multiplex TV",
@@ -364,6 +371,31 @@ describe("Room", () => {
     }
     // Who is still buffering is the status line's business, not each person's.
     expect(renderToStaticMarkup(<Room {...props} />)).toContain("Waiting for bob to buffer");
+  });
+
+  test("one person on two devices is in the room once, ready when both are", () => {
+    const invited = [
+      { name: "Ada", you: true },
+      { name: "Jo", you: false },
+      { name: "Sam", you: false },
+    ];
+    const here = (phoneReady: boolean) =>
+      People.here(
+        People.of(invited, [
+          seated("ada_", true),
+          seated("ada", true, true),
+          seated("jo", true),
+          seated("jo_", phoneReady),
+          seated("carol", true),
+          seated("carol_", true),
+        ]),
+      );
+    expect(here(true)).toEqual([
+      seated("Ada", true, true),
+      seated("Jo", true),
+      seated("carol", true),
+    ]);
+    expect(here(false).find((seat) => seat.name === "Jo")?.ready).toBe(false);
   });
 
   test("the lobby lists everyone invited, and who is here", () => {
