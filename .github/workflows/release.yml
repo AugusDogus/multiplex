@@ -150,8 +150,8 @@ jobs:
             <coder>Multiplex</coder>
             <version>$VERSION</version>
             <release_date>$(date -u +%Y%m%d%H%M%S)</release_date>
-            <short_description>Plex and Watch Together</short_description>
-            <long_description>Plays your Plex library, and joins Watch Together rooms. Not affiliated with or endorsed by Plex.</long_description>
+            <short_description>Your Plex library, alone or with friends</short_description>
+            <long_description>Watch your Plex library on the Wii, alone or together with friends. Not affiliated with or endorsed by Plex.</long_description>
           </app>
           EOF
           (cd release-stage/wii && zip -qr "$publish/multiplex-$VERSION-wii.zip" apps)

@@ -8,12 +8,12 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### New
 
-- **Apps of their own** for the desktop, Android, Android TV, iPhone, iPad and Apple TV, and for twelve consoles, next to the web app. They all talk to Plex directly, with no Multiplex server between.
-- **Watch Together in every app but the PlayStation 5's and Xbox 360's**: pick a title, invite friends, and start once everybody is ready.
+- **Apps of their own** for the desktop, Android, Android TV, iPhone, iPad and Apple TV, next to the web app, and for consoles: Dreamcast, GameCube, Wii, PlayStation 2, 3 and 4, the first Xbox, Xbox One and Nintendo Switch. None has run on a real console yet. The apps for PlayStation 5 and Xbox 360 are experiments that cannot be used. They all talk to Plex directly, with no Multiplex server between.
+- **Watch Together in every app that can be used**: pick a title, invite friends, and start once everybody is ready.
 - **Live TV**: a guide by time, what is on now and how long it still runs. You can go back on a channel and return to live.
 - **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
 - **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
-- **Offline**: the desktop, Android, iPhone and iPad apps can download a title and catch up on progress later.
+- **Offline**: the desktop, Android and Apple apps can download a title and catch up on progress later.
 - **Consoles**: pages in Chinese, Japanese, Korean, Cyrillic, Greek, Georgian, Armenian and Vietnamese, music that plays on while you browse, and films at 0.5 to 2 times the speed.
 
 ### Better
@@ -21,7 +21,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The desktop app** opens sooner, because it no longer loads every title first.
-- **The Android app** is much smaller to download: 3.7 MB instead of 19 MB.
+- **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 
 ### Fixed
 

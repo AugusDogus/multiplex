@@ -2,7 +2,7 @@
 
 Thank you for looking. The most useful things right now:
 
-- **Try it and say what went wrong.** [Open an issue](https://github.com/AugusDogus/multiplex/issues/new/choose).
+- **Try it and say what went wrong.** [Open an issue](https://github.com/AugusDogus/multiplex/issues/new/choose). What is known to be missing is in the readme under [Not there yet](README.md#not-there-yet), and on the pages it links to.
 - **Run a console app on a real console.** Nobody has yet. [How](apps/consoles/README.md).
 - **Fix a bug.** For something larger, open an issue first, so that nobody works for nothing.
 
@@ -59,7 +59,7 @@ They are welcome, and most of this project was [written that way](README.md). Th
 
 - **You understand the change** and can answer questions about it yourself.
 - **You have run it**, and the Verification section says what you saw, not what should happen.
-- **The last line names the tool**: `Created with <model> in <tool>.` Commits carry no such line.
+- **The last line names the tool**: `Created with <model> in <tool>.` Commits carry no such line, so the pull request is the only place that shows it.
 
 A pull request that nobody has run, or whose author cannot explain it, is closed.
 
