@@ -166,7 +166,7 @@ bars() {
     got=$($CONVERT "$OUT/$1.png[1x1+$x+$y]" -depth 8 -format \
       '%[fx:round(255*r)],%[fx:round(255*g)],%[fx:round(255*b)]' info:)
     off=$(echo "${bar#*:},$got" | awk -F, '{ for (i = 1; i < 4; i++) {
-      d = $i - $(i + 3); d = d < 0 ? -d : d; if (d > w) w = d } print w }')
+      d = $i - $(i + 3); d = d < 0 ? -d : d; if (d > w) w = d } print w + 0 }')
     echo "$1: ${bar#*:} is shown as $got"
     [ "$off" -le "$worst" ] || worst=$off
   done
