@@ -31,6 +31,8 @@ private struct PlayerContent: View {
     @State private var inviteVisible = false
     @State private var skipIndicator: SkipIndicator?
     @State private var dragOffset: CGFloat = 0
+    @State private var fillsScreen = false
+    @State private var bottomInset: CGFloat = 0
     /// Bumped by every touch on the controls, so they never fade while in use.
     @State private var activity = 0
     @GestureState private var isHeld = false
@@ -56,8 +58,13 @@ private struct PlayerContent: View {
     /// How far down, in points, a drag must go to leave the player.
     private static let dismissDistance: CGFloat = 110
 
-    /// A landscape phone's safe area already keeps the controls off its edges; an iPad has none.
-    private var sideMargin: CGFloat { verticalSizeClass == .compact ? 0 : theme.edgeInset }
+    /// How far the controls stay from each edge of the screen, so those in a corner have even gaps.
+    private var margin: CGFloat { theme.gap * 1.5 }
+
+    /// Lying down, a phone has nothing in its corners. Neither has an iPad, except in a window, which has buttons there.
+    private var reachesCorners: Bool {
+        verticalSizeClass == .compact || (UIDevice.current.userInterfaceIdiom == .pad && fillsScreen)
+    }
 
     private var item: MediaItem? { app.player.current }
     private var state: PlaybackState { app.player.controller.state }
@@ -110,8 +117,14 @@ private struct PlayerContent: View {
                 prompts
                 if chromeVisible { bottomBar.transition(.opacity) }
             }
+            .ignoresSafeArea(edges: reachesCorners ? .all : [])
             if roomVisible { roomDrawer }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
+        .onGeometryChange(for: CGSize.self) {
+            let insets = $0.safeAreaInsets
+            return CGSize(width: $0.size.width + insets.leading + insets.trailing, height: $0.size.height + insets.top + insets.bottom)
+        } action: { fillsScreen = PlayerOrientation.screenSize == $0 }
         .offset(y: dragOffset)
         .background(theme.palette.canvas.color.ignoresSafeArea())
         .environment(\.chromeBackdrop, state.isHDR ? .hdrVideo : .sdrVideo)
@@ -310,8 +323,8 @@ private struct PlayerContent: View {
             Spacer(minLength: 0)
             topButtons
         }
-        .padding(.top, theme.gap)
-        .padding(.horizontal, sideMargin)
+        .padding(.top, reachesCorners ? margin : theme.gap)
+        .padding(.horizontal, margin)
     }
 
     @ViewBuilder private var titleBlock: some View {
@@ -463,8 +476,8 @@ private struct PlayerContent: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.bottom, chromeVisible ? 0 : theme.gap * 1.5)
-        .padding(.horizontal, sideMargin)
+        .padding(.bottom, chromeVisible ? 0 : margin)
+        .padding(.horizontal, margin)
     }
 
     private var bottomBar: some View {
@@ -480,17 +493,15 @@ private struct PlayerContent: View {
                 }
             }
         }
-        .padding(.horizontal, theme.gap * 1.5)
-        .padding(.bottom, theme.gap / 2)
-        // Runs to the screen's own edges; the foot of a landscape phone has nothing to avoid.
-        .ignoresSafeArea(edges: .horizontal)
+        .padding(.horizontal, margin)
+        .padding(.bottom, theme.gap / 2 + (reachesCorners ? bottomInset : 0))
     }
 
     private var roomDrawer: some View {
         RoomPanel(onInvite: { inviteVisible = true })
             .frame(maxWidth: theme.posterWidth * 2.4)
             .padding(.vertical, theme.gap)
-            .padding(.horizontal, sideMargin)
+            .padding(.horizontal, verticalSizeClass == .compact ? 0 : theme.edgeInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .transition(.move(edge: .trailing).combined(with: .opacity))
     }

@@ -21,6 +21,11 @@ enum PlayerOrientation {
         return isInPlayer ? .landscape : .allButUpsideDown
     }
 
+    /// The size of the screen the app is on, as it is held now.
+    static var screenSize: CGSize? {
+        UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }.first
+    }
+
     /// Turns an iPhone to landscape for the player, and back upright after it. iPads stay put.
     static func setInPlayer(_ inPlayer: Bool) {
         guard UIDevice.current.userInterfaceIdiom == .phone, inPlayer != isInPlayer else { return }
