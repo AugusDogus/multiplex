@@ -26,6 +26,13 @@ with SwiftUI's `Glass`. Call sites write `MultiplexDesignTokens.Glass.isAvailabl
 UI targets compile only for iOS/tvOS (`#if os(iOS) || os(tvOS)`), so `swift build` and
 `swift test` work on Linux and on a macOS host.
 
+## Icons
+
+The iPhone and iPad icon, the layered Apple TV icon, its top shelf images and `MultiplexMark.swift`
+are drawn from `apps/android/icons/mark.svg` and `wordmark.svg` in token colors. To change the logo,
+replace `mark.svg` and run `bun apps/android/icons/make.ts` from the repository root. It needs
+`rsvg-convert`.
+
 ## Core tests (Linux or macOS)
 
 ```sh
