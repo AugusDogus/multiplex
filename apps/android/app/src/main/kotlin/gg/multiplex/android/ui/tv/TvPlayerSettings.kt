@@ -10,11 +10,14 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.ui.screens.AUTO_PLAY
 import gg.multiplex.android.ui.screens.NO_SUBTITLES
+import gg.multiplex.android.ui.screens.PLAYBACK
+import gg.multiplex.android.ui.screens.PLAYBACK_NOTE
 import gg.multiplex.android.ui.screens.PlaybackSpeeds
 import gg.multiplex.android.ui.screens.PlayerSettings
 import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.core.playback.PlaybackQuality
+import gg.multiplex.core.playback.PlaybackSetting
 
 /** The player's settings in the order every TV client lists them, under the names they share. */
 internal val TvSettings: List<Pair<SettingsPane, String>> = listOf(
@@ -78,4 +81,26 @@ internal fun PlayerSettingPanel(pane: SettingsPane, viewModel: AppViewModel, nav
             settings.tracks.subtitles.mapIndexed { index, track -> choice("subtitle:$index", track.label, track.selected) { viewModel.selectTrack(track.request) } }
     }
     TvPanelList(focus, active, nameOf(pane), entries, note = "This video has no subtitles.".takeIf { pane == SettingsPane.Subtitles && settings.tracks.subtitles.isEmpty() })
+}
+
+/** What every video starts with. */
+@Composable
+internal fun PlaybackPanel(viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+    val defaults by viewModel.playbackDefaults.collectAsStateWithLifecycle()
+    val autoPlay by viewModel.autoPlayEnabled.collectAsStateWithLifecycle()
+    val entries = PlaybackSetting.entries.map { setting -> PanelEntry(setting.name, setting.label, detail = setting.value(defaults), opens = true) { nav.openPanel(TvPanel.PlaybackChoices(setting)) } } +
+        PanelEntry("auto-play", AUTO_PLAY, value = if (autoPlay) "On" else "Off") { viewModel.setAutoPlay(!autoPlay) }
+    TvPanelList(focus, active, PLAYBACK, entries, subtitle = PLAYBACK_NOTE)
+}
+
+@Composable
+internal fun PlaybackChoicesPanel(setting: PlaybackSetting, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+    val defaults by viewModel.playbackDefaults.collectAsStateWithLifecycle()
+    val entries = setting.choices(defaults).map { choice ->
+        PanelEntry(choice.label, choice.label, checked = choice.selected) {
+            viewModel.setPlaybackDefaults(choice.result)
+            nav.popPanel()
+        }
+    }
+    TvPanelList(focus, active, setting.label, entries, subtitle = setting.detail)
 }

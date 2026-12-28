@@ -1,6 +1,5 @@
 package gg.multiplex.android
 
-import java.util.UUID
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -24,9 +23,6 @@ import gg.multiplex.core.auth.PinStatus
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.UnreachableServer
-import gg.multiplex.core.media.SearchResults
-import gg.multiplex.core.playback.AutoPlay
-import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
@@ -38,11 +34,15 @@ import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistTitle
+import gg.multiplex.core.media.SearchResults
+import gg.multiplex.core.media.StreamSelection
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.media.TunedSession
+import gg.multiplex.core.media.withSelection
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
@@ -53,15 +53,18 @@ import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.offline.OfflineSync
 import gg.multiplex.core.offline.ProgressQueue
+import gg.multiplex.core.playback.AutoPlay
+import gg.multiplex.core.playback.Language
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.PlaybackDefaults
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.ProgressReport
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
-import gg.multiplex.core.playback.ViewingReporter
 import gg.multiplex.core.playback.QueueKind
+import gg.multiplex.core.playback.ViewingReporter
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.reach.Attempt
 import gg.multiplex.core.reach.Reaching
@@ -69,12 +72,14 @@ import gg.multiplex.core.reach.Reconnect
 import gg.multiplex.core.reach.ServerChoice
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
-import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
+import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.SourceUri
 import gg.multiplex.tokens.MultiplexTokens
+import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -391,6 +396,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val online: StateFlow<Boolean> = graph.network.online
     val autoPlayEnabled: StateFlow<Boolean> = graph.preferences.autoPlay
+    val playbackDefaults: StateFlow<PlaybackDefaults> = graph.preferences.playback
 
     /** What Auto Play is about to do for the playing episode. */
     private val _autoPlay = MutableStateFlow<AutoPlay>(AutoPlay.Idle)
@@ -1281,8 +1287,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Plays [item] from [server]; photos open in the lightbox among their [siblings] instead. */
     fun open(server: VerifiedServer, item: MediaItem, siblings: List<MediaItem> = listOf(item), autoPlay: Boolean = true, startMs: Long? = null) {
-        if (item.type != "photo") videoQueue.value = emptyList()
+        if (item.type != "photo") {
+            videoQueue.value = emptyList()
+            startAtDefaultQuality(server)
+        }
         start(server, item, siblings, autoPlay, startMs)
+    }
+
+    /** A quality picked in the player lasts through what follows by itself, and ends with what the viewer opens next. */
+    private fun startAtDefaultQuality(server: VerifiedServer) {
+        _quality.value = playbackDefaults.value.quality(server)
     }
 
     /** [open], keeping what is queued. */
@@ -1306,7 +1320,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val resume = offlineProgress.value.resume(key)?.startMs ?: local.item.viewOffset ?: 0
         val entry = localEntry(local)
         startPlayback(key.scope, null, listOf(entry), 0, resume, true)
-        if (entry.nowPlaying.track == MediaTrack.Video) switcher.track(VideoPlayback(null, local.item, entry, _quality.value))
+        if (entry.nowPlaying.track == MediaTrack.Video) switcher.track(VideoPlayback(null, withPreferredTracks(key.scope, local.item), entry, _quality.value))
         _playing.value = PlayingDetails(local.item, next = null)
     }
 
@@ -1329,9 +1343,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A Watch Together room may play from another discovered server than the selected one.
         val h = server?.let { signedIn.copy(server = it) } ?: signedIn
         val local = graph.downloads.local(h.scope.key(item.ratingKey))
-        val full = resolved ?: local?.item ?: if (item.type == "movie" || item.type == "episode") {
+        val full = resolved ?: local?.item?.let { withPreferredTracks(h.scope, it) } ?: if (item.type == "movie" || item.type == "episode") {
             when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
-                is PlexResult.Ok -> loaded.value
+                is PlexResult.Ok -> withPreferredTracks(h.server, loaded.value)
                 is PlexResult.Err -> {
                     notify("${item.title} plays without Skip Intro and a choice of subtitles.", loaded.error)
                     item
@@ -1360,6 +1374,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * [item] with the tracks this device prefers, unless the viewer chose others for it in the player.
+     * They are saved on the server like any pick, since that is where a converted stream reads them.
+     */
+    private suspend fun withPreferredTracks(server: VerifiedServer, item: MediaItem): MediaItem {
+        val id = item.firstPart?.id ?: return item
+        val wanted = preferredTracks(server.machineIdentifier, item) ?: return item
+        return when (val saved = graph.library.selectStreams(server, id, wanted)) {
+            is PlexResult.Ok -> item.withSelection(wanted)
+            is PlexResult.Err -> {
+                notify("${item.title} plays with the audio and subtitles Plex chose, not the ones in your settings.", saved.error)
+                item
+            }
+        }
+    }
+
+    /** Null when [item] starts with the tracks it has already. */
+    private fun preferredTracks(machineIdentifier: String, item: MediaItem): StreamSelection? {
+        val part = item.firstPart ?: return null
+        val id = part.id ?: return null
+        if (graph.preferences.hasChosenTracks(machineIdentifier, id)) return null
+        return playbackDefaults.value.tracks(part, Language.of(Locale.getDefault().language)).takeIf { it != StreamSelection.of(part) }
+    }
+
+    /** A copy on this device holds every track, so nothing has to be asked of the server. */
+    private fun withPreferredTracks(scope: OfflineScope, copy: MediaItem): MediaItem =
+        preferredTracks(scope.serverMachineId, copy)?.let(copy::withSelection) ?: copy
+
     private fun startPlayback(scope: OfflineScope, server: VerifiedServer?, entries: List<QueueEntry>, start: Int, startMs: Long, autoPlay: Boolean, live: LiveChannel? = null) {
         flushProgress()
         show(live)
@@ -1374,6 +1416,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Auto Play
 
     fun setAutoPlay(enabled: Boolean) = graph.preferences.setAutoPlay(enabled)
+
+    fun setPlaybackDefaults(defaults: PlaybackDefaults) = graph.preferences.setPlayback(defaults)
 
     /** Keeps the credits rolling: Up Next stays out of the way for this video. */
     fun cancelAutoPlay() {
@@ -1642,6 +1686,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     // Nobody is left to watch it.
                     if (scopeOn(server) != scope) return@open release(live)
                     videoQueue.value = emptyList()
+                    startAtDefaultQuality(server)
                     val item = channelItem(airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
                     play(item, listOf(item), autoPlay = true, startMs = 0, server = server, live = live)
                 }
@@ -1773,7 +1818,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * once burned-in subtitles are turned off).
      */
     fun selectTrack(request: TrackRequest) {
-        viewModelScope.launch { switcher.select(request, graph.network.online.value)?.let(::notify) }
+        val before = switcher.video.value
+        viewModelScope.launch {
+            val message = switcher.select(request, graph.network.online.value)
+            message?.let(::notify)
+            val now = switcher.video.value?.takeIf { it.item.ratingKey == before?.item?.ratingKey } ?: return@launch
+            // A switch that failed leaves the settings in charge.
+            if (message == null || now.selection != before?.selection) rememberChosenTracks(now)
+        }
+    }
+
+    private fun rememberChosenTracks(video: VideoPlayback) {
+        val machine = playbackScope?.serverMachineId ?: return
+        val part = video.item.firstPart?.id ?: return
+        graph.preferences.rememberChosenTracks(machine, part)
     }
 
     fun disableSubtitles() = selectTrack(TrackRequest.SubtitlesOff)
@@ -1998,6 +2056,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
             if (media != null) {
                 playbackRequests.cancel()
+                startAtDefaultQuality(media.server)
                 play(media.item, listOf(media.item), autoPlay = false, startMs = 0, server = media.server)
             }
             // The room is open; connecting to SyncPlay shows in the room itself.

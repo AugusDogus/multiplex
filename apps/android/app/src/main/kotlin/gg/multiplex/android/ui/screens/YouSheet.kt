@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +71,8 @@ import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
+import gg.multiplex.android.ui.LocalNavigator
+import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.HomePin
@@ -120,6 +124,11 @@ internal fun YouSheet(home: Home, viewModel: AppViewModel, onDismiss: () -> Unit
         onDismiss()
         uri.openUri(url)
     }
+    val nav = LocalNavigator.current
+    val go: (Page) -> Unit = { page ->
+        onDismiss()
+        nav.push(page)
+    }
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     DisposableEffect(viewModel) { onDispose { viewModel.clearProfilePinError() } }
     MultiplexSheet(onDismiss) {
@@ -154,8 +163,11 @@ internal fun YouSheet(home: Home, viewModel: AppViewModel, onDismiss: () -> Unit
                 }
             }
             Divider()
-            DrawerRow("Account", Icons.Outlined.Verified) { open(ACCOUNT_URL) }
-            DrawerRow("Billing", Icons.Outlined.CreditCard) { open(BILLING_URL) }
+            DrawerRow(PLAYBACK, Icons.Outlined.PlayCircle) { go(Page.Playback) }
+            DrawerRow(ABOUT, Icons.Outlined.Info) { go(Page.About) }
+            Divider()
+            DrawerRow("Plex Account", Icons.Outlined.Verified) { open(ACCOUNT_URL) }
+            DrawerRow("Plex Billing", Icons.Outlined.CreditCard) { open(BILLING_URL) }
             Divider()
             DrawerRow("Log out", Icons.AutoMirrored.Filled.Logout) {
                 onDismiss()

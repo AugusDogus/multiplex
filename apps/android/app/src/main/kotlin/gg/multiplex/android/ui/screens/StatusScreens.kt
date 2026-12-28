@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -45,8 +46,16 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -113,6 +122,7 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> 
                     if (requesting) BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = "Connecting to Plex" })
                 }
             }
+            LegalLines(Modifier.padding(top = Multiplex.spacing.gutter))
         }
         is SignInStep.Browser -> {
             // Whoever closed the page, or came back from it, may be signed in already.
@@ -143,6 +153,27 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> 
         }
     }
 }
+
+/** Whose terms signing in accepts, and whose app this is not. */
+@Composable
+private fun LegalLines(modifier: Modifier) {
+    val links = TextLinkStyles(SpanStyle(color = Multiplex.palette.textPrimary, textDecoration = TextDecoration.Underline))
+    val text = buildAnnotatedString {
+        append("By signing in, you agree to ")
+        withLink(LinkAnnotation.Url(PLEX_TERMS_URL, links)) { append("Plex's Terms of Service") }
+        append(" and ")
+        withLink(LinkAnnotation.Url(PLEX_PRIVACY_URL, links)) { append("Plex's Privacy Policy") }
+        append(".")
+    }
+    // Lines of about the same length, so no word is left alone on the last one.
+    val style = MaterialTheme.typography.bodySmall.copy(color = Multiplex.palette.textSecondary, textAlign = TextAlign.Center, lineBreak = LineBreak.Heading)
+    Column(modifier.widthIn(max = LegalWidth), Arrangement.spacedBy(Multiplex.spacing.quarter), Alignment.CenterHorizontally) {
+        Text(text, style = style)
+        Text(NOT_AFFILIATED, style = style)
+    }
+}
+
+private val LegalWidth = 320.dp
 
 @Composable
 internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = Centered {

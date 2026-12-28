@@ -1,5 +1,6 @@
 package gg.multiplex.android.ui.tv
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.focusable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,7 +56,12 @@ import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.ui.ItemSheet
+import gg.multiplex.android.ui.screens.ABOUT
 import gg.multiplex.android.ui.screens.ItemAction
+import gg.multiplex.android.ui.screens.NOT_AFFILIATED
+import gg.multiplex.android.ui.screens.PLAYBACK
+import gg.multiplex.android.ui.screens.SOURCE_URL
+import gg.multiplex.android.ui.screens.VERSION
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.connectionLabel
@@ -98,6 +104,13 @@ internal fun TvPanelHost(panel: TvPanel, home: Home, viewModel: AppViewModel, na
         is TvPanel.Program -> ProgramPanel(panel, nav, focus, active)
         TvPanel.PlayerSettings -> PlayerSettingsPanel(viewModel, nav, focus, active)
         is TvPanel.PlayerSetting -> PlayerSettingPanel(panel.pane, viewModel, nav, focus, active)
+        TvPanel.Playback -> PlaybackPanel(viewModel, nav, focus, active)
+        is TvPanel.PlaybackChoices -> PlaybackChoicesPanel(panel.setting, viewModel, nav, focus, active)
+        TvPanel.About -> TvTextPanel(ABOUT, focus, active) {
+            item { Paragraph(VERSION) }
+            item { Paragraph(NOT_AFFILIATED) }
+            item { Paragraph("The source code is at ${SOURCE_URL.removePrefix("https://")}.") }
+        }
     }
 }
 
@@ -272,6 +285,8 @@ private fun AccountPanel(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
                 )
             }
         }
+        add(PanelEntry("playback", PLAYBACK, icon = Icons.Outlined.PlayCircle, opens = true, heading = "Settings") { nav.openPanel(TvPanel.Playback) })
+        add(PanelEntry("about", ABOUT, icon = Icons.Outlined.Info, opens = true) { nav.openPanel(TvPanel.About) })
         add(PanelEntry("sign-out", "Sign Out", icon = Icons.AutoMirrored.Filled.Logout, heading = "Account", onClick = viewModel::signOut))
     }
     TvPanelList(focus, active, user.title, entries, subtitle = listOfNotNull(user.email, user.plexPassLabel.takeIf { user.hasPlexPass }).joinToString(" · "))

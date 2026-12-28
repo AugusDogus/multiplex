@@ -181,7 +181,7 @@ private fun Track(choice: TrackChoice, onClick: () -> Unit) = Choice(choice.labe
 
 /** The active row carries a check, so the current choice reads at a glance without relying on color alone. */
 @Composable
-private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Row(

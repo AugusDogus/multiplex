@@ -50,7 +50,10 @@ import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexLogo
+import gg.multiplex.android.ui.screens.ABOUT
+import gg.multiplex.android.ui.screens.AboutPage
 import gg.multiplex.android.ui.screens.AddToPlaylistSheet
+import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.screens.ContinueWatchingSheet
 import gg.multiplex.android.ui.screens.GridPage
 import gg.multiplex.android.ui.screens.HomeScreen
@@ -61,7 +64,8 @@ import gg.multiplex.android.ui.screens.LibrarySwitcher
 import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
-import gg.multiplex.android.ui.screens.Avatar
+import gg.multiplex.android.ui.screens.PLAYBACK
+import gg.multiplex.android.ui.screens.PlaybackPage
 import gg.multiplex.android.ui.screens.QueueSheet
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.StartRoomSheet
@@ -205,6 +209,8 @@ private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, l
                 is Page.Item -> ServerScope(viewModel, page.server) { ItemPage(page, viewModel) }
                 is Page.Grid -> ServerScope(viewModel, page.server) { GridPage(page, viewModel) }
                 Page.Lobby -> LobbyPage(viewModel, home)
+                Page.Playback -> PlaybackPage(viewModel)
+                Page.About -> AboutPage()
                 null -> when (destination) {
                     Destination.Home -> HomeScreen(home, viewModel)
                     Destination.Library -> LibraryScreen(library, home, viewModel)
@@ -224,6 +230,8 @@ private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, libr
         }
         is Page.Grid -> BarTitle(page.title)
         Page.Lobby -> BarTitle("Watch Together")
+        Page.Playback -> BarTitle(PLAYBACK)
+        Page.About -> BarTitle(ABOUT)
         null -> when (nav.destination) {
             // The rail already carries the mark on wide screens.
             Destination.Home -> if (compact) Wordmark() else BarTitle(home.server.name)
