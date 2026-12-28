@@ -27,8 +27,9 @@ export function usePlayerKeys(player: {
     const onButton = Boolean(target?.closest("button"));
     switch (event.key) {
       case " ":
-        // Space on a focused button activates that button instead.
-        if (onButton || onSlider) return;
+        // Space on a focused button activates that button instead. A slider has no use for it, and
+        // keeps the focus after a click.
+        if (onButton) return;
         player.onPlayPause();
         break;
       case "k":
