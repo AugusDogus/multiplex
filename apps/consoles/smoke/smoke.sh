@@ -240,8 +240,7 @@ journey_title() {
   press r
   goes on 'R did not skip ahead'
   shot skipped
-  press back
-  press back
+  leave_player
   screen 20 2 'the title page after Back'
 }
 
@@ -329,11 +328,10 @@ leave_player() {
 
 # From the page of a title, or Home.
 open_channel() {
-  mark
-  for _ in 1 2 3; do
-    ! grep 'MPX_SCREEN' "$LOG" | tail -n 1 | grep -q 'id=1 ' || break
+  until grep 'MPX_SCREEN' "$LOG" | tail -n 1 | grep -q 'id=1 '; do
+    mark
     press back
-    sleep 0.7
+    wait_log 20 'MPX_SCREEN id=' 'the page before'
   done
   press left
   sleep 0.5

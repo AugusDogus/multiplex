@@ -2,24 +2,35 @@
 # line and answers each with "ok", then what was asked for, or with what failed.
 #   install <package>   the app's log file
 #   start, stop, remove
-#   down <key>, up <key>   virtual key codes
+#   tap <key>           a virtual key code
 #   shot <png>          the whole screen
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell has the Appx commands that pwsh may lack.
 Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue 3>$null 6>$null
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -Namespace Multiplex -Name Keys -MemberDefinition @'
-[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-[DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
+[StructLayout(LayoutKind.Explicit, Size = 40)] struct Input {
+  [FieldOffset(0)] public uint type;
+  [FieldOffset(8)] public ushort key;
+  [FieldOffset(10)] public ushort scan;
+  [FieldOffset(12)] public uint flags;
+}
+[DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+[DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+
+// Down and up in one piece. Between two calls a slow machine can take long
+// enough for the app to see a key that is held, and to repeat it.
+public static bool Tap(ushort key) {
+  const uint keyboard = 1, extended = 1, release = 2;
+  bool arrow = key >= 0x25 && key <= 0x28;
+  Input down = new Input { type = keyboard, key = key, scan = (ushort)MapVirtualKey(key, 0), flags = arrow ? extended : 0 };
+  Input up = down;
+  up.flags |= release;
+  return SendInput(2, new[] { down, up }, 40) == 2;
+}
 '@
 [void][Multiplex.Keys]::SetProcessDPIAware()
-
-function Send-Key([byte] $Key, [uint32] $Flags) {
-  # The arrows are extended keys.
-  if ($Key -ge 0x25 -and $Key -le 0x28) { $Flags = $Flags -bor 1 }
-  [Multiplex.Keys]::keybd_event($Key, [byte][Multiplex.Keys]::MapVirtualKey($Key, 0), $Flags, [UIntPtr]::Zero)
-}
 
 function Invoke-Step([string] $Name, [string] $Value) {
   switch ($Name) {
@@ -47,8 +58,11 @@ function Invoke-Step([string] $Name, [string] $Value) {
     }
     'stop' { Get-Process multiplex -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru | Wait-Process }
     'remove' { Remove-AppxPackage $app.PackageFullName }
-    'down' { Send-Key ([byte] $Value) 0 }
-    'up' { Send-Key ([byte] $Value) 2 }
+    'tap' {
+      if (-not [Multiplex.Keys]::Tap([uint16] $Value)) {
+        throw "Windows did not take key $Value (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+      }
+    }
     'shot' {
       $size = [Windows.Forms.Screen]::PrimaryScreen.Bounds.Size
       $image = [Drawing.Bitmap]::new($size.Width, $size.Height)

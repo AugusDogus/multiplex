@@ -2,6 +2,7 @@
  * Universal Windows Platform layer for Xbox One: CoreWindow,
  * Windows.Gaming.Input and XAudio2. Clean-room MIT implementation.
  */
+#include "xbox_one_keys.h"
 #include "xbox_one_uwp.h"
 
 #include <windows.h>
@@ -43,9 +44,7 @@ struct Sound {
 
 Sound g_sound;
 bool g_closed;
-/* Buttons that a keyboard holds, and those pressed since the last look: a key
- * can go down and up again within one frame. */
-uint32_t g_keys_held, g_keys_pressed;
+X1Keys g_keys;
 
 void log_failure(const char *what, const winrt::hresult_error &e) {
   std::printf("MPX_X1 %s=unavailable hresult=0x%08x\n", what,
@@ -129,12 +128,10 @@ struct App : winrt::implements<App, core::IFrameworkViewSource,
     std::printf("MPX_X1 window\n");
     window.Closed([](auto &&, auto &&) { g_closed = true; });
     window.KeyDown([](auto &&, const ui::KeyEventArgs &e) {
-      const uint32_t button = key_button(e.VirtualKey());
-      g_keys_pressed |= button & ~g_keys_held;
-      g_keys_held |= button;
+      x1_keys_event(&g_keys, key_button(e.VirtualKey()), true);
     });
     window.KeyUp([](auto &&, const ui::KeyEventArgs &e) {
-      g_keys_held &= ~key_button(e.VirtualKey());
+      x1_keys_event(&g_keys, key_button(e.VirtualKey()), false);
     });
     /* B is the interface's own Back; unhandled, it would leave the app. */
     ui::SystemNavigationManager::GetForCurrentView().BackRequested(
@@ -282,8 +279,7 @@ void x1_uwp_input(MpxInputState *out) {
       {B::Menu, MPX_BTN_MENU},       {B::View, MPX_BTN_MENU},
       {B::LeftShoulder, MPX_BTN_L1}, {B::RightShoulder, MPX_BTN_R1},
   };
-  out->buttons_held |= g_keys_held | g_keys_pressed;
-  g_keys_pressed = 0u;
+  out->buttons_held |= x1_keys_frame(&g_keys);
   constexpr double kStick = 0.5, kTrigger = 0.5;
   for (const gaming::Gamepad &pad : gaming::Gamepad::Gamepads()) {
     const gaming::GamepadReading r = pad.GetCurrentReading();

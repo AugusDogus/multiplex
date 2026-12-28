@@ -29,6 +29,7 @@ static const char *auth_url;
 #include "xbox360_hal.h"
 #include "xbox_hal.h"
 #include "xbox_one_hal.h"
+#include "xbox_one_keys.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -1446,7 +1447,29 @@ static void verify_rejoin_is_paced(void) {
   CHECK(s->app.request.kind == MPX_REQUEST_ROOM, "but asked for again later");
 }
 
+/* Two taps and the start of a third, all before the next frame. */
+static void verify_keys_keep_every_press(void) {
+  X1Keys keys = {0};
+  uint32_t before = 0u, down = 0u, accept = 0u;
+  for (int i = 0; i < 2; ++i) {
+    x1_keys_event(&keys, MPX_BTN_DOWN, true);
+    x1_keys_event(&keys, MPX_BTN_DOWN, true); /* Windows repeats it. */
+    x1_keys_event(&keys, MPX_BTN_DOWN, false);
+  }
+  x1_keys_event(&keys, MPX_BTN_ACCEPT, true);
+  for (int frame = 0; frame < 8; ++frame) {
+    const uint32_t held = x1_keys_frame(&keys);
+    down += (held & ~before & MPX_BTN_DOWN) != 0u;
+    accept += (held & ~before & MPX_BTN_ACCEPT) != 0u;
+    CHECK(accept == 0u || down == 2u, "keys keep their order");
+    before = held;
+  }
+  CHECK(down == 2u && accept == 1u, "every tap counts once");
+  CHECK(before == MPX_BTN_ACCEPT, "a key that stays down stays held");
+}
+
 int main(void) {
+  verify_keys_keep_every_press();
   verify_explicit_server();
   verify_opening_can_be_called_off();
   MpxPlatformHal hal;
