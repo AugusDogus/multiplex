@@ -52,7 +52,7 @@ emulated() {
   # --shm-size: the emulators map the console's memory there.
   env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 5 $((seconds + 10)) "$PODMAN" run --rm --init \
     --shm-size 512m -v "$ROOT_DIR:/workspace" -e MPX_SMOKE_PORT="$PORT" \
-    -e TZ=UTC -e MPX_LEAVE_TIMES -e MPX_LONG_MINUTES -e MPX_LONG_OF "$@"
+    -e TZ=UTC -e MPX_BARS_OFF -e MPX_LEAVE_TIMES -e MPX_LONG_MINUTES -e MPX_LONG_OF "$@"
 }
 
 # serve <out>: starts the emulator and stops it when the script ends.
@@ -61,6 +61,11 @@ serve() {
   case $PODMAN in *docker) listen=$HOST_ALIAS ;; esac
   local_url=https://$listen:$PORT
   tls="$1/tls"
+  # Clips with known colors for the title: the emulator's own with a few patches
+  # added, 0 and 1 in the colors of SD, 2 and 3 in those of HD.
+  if [ -z "${MPX_LONG_MINUTES:-}" ]; then
+    for clip in 0 1 2 3; do cp "$SMOKE_DIR/bars$clip.mpegts" "$1/clip$clip.ts"; done
+  fi
   emulator=
   trap '[ -z "$emulator" ] || kill "$emulator" 2>/dev/null || true' EXIT
   trap 'exit 130' HUP INT TERM
@@ -145,6 +150,38 @@ pixel() {
   near=$($CONVERT "$OUT/$1.png[1x1+$2+$3]" -format \
     "%[fx:abs(r-$4/255)<0.1&&abs(g-$5/255)<0.1&&abs(b-$6/255)<0.1]" info:)
   [ "$near" = 1 ] || fail "$1.png at $2,$3 is not rgb($4,$5,$6)"
+}
+
+# bars <name>: the test picture's colors, to within a few percent, at places in
+# the film, which is 160x90. FILM_TOP and FILM_HEIGHT say which lines of the
+# screen it takes: a widescreen console fills all 480 of them.
+bars() {
+  worst=0
+  for bar in 30,30:0,255,255 53,30:255,0,255 71,30:0,0,255 89,30:255,255,0 \
+    107,30:0,255,0 126,30:255,0,0 9,9:40,90,200 9,23:200,120,60 \
+    9,37:90,160,90 9,51:128,128,128 9,65:160,60,140; do
+    place=${bar%%:*}
+    x=$((${place%,*} * 4))
+    y=$((${FILM_TOP:-60} + ${place#*,} * ${FILM_HEIGHT:-360} / 90))
+    got=$($CONVERT "$OUT/$1.png[1x1+$x+$y]" -depth 8 -format \
+      '%[fx:round(255*r)],%[fx:round(255*g)],%[fx:round(255*b)]' info:)
+    off=$(echo "${bar#*:},$got" | awk -F, '{ for (i = 1; i < 4; i++) {
+      d = $i - $(i + 3); d = d < 0 ? -d : d; if (d > w) w = d } print w }')
+    echo "$1: ${bar#*:} is shown as $got"
+    [ "$off" -le "$worst" ] || worst=$off
+  done
+  [ "$worst" -le "${MPX_BARS_OFF:-12}" ] || fail "$1.png has wrong colors (off by $worst)"
+}
+
+# piece <from>: waits for the film to be that far, in ms, into its 8 seconds.
+piece() {
+  tries=120
+  until into=$(($(position) % 8000)) && [ "$into" -ge $(($1 + 300)) ] &&
+    [ "$into" -le $(($1 + 2300)) ]; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || fail 'the film does not go on'
+    sleep 0.1
+  done
 }
 
 # moved <name> <name> <geometry>: the picture there is not a still.
@@ -235,6 +272,12 @@ journey_title() {
   pixel player 356 200 255 255 0
   pixel player 428 200 0 255 0
   moved player player-later 576x320+32+80
+  piece 0
+  shot colors-sd
+  piece 4000
+  shot colors-hd
+  bars colors-sd
+  bars colors-hd
   mark
   at=$(position)
   press r

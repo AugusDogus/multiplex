@@ -2,6 +2,7 @@
  * Sega Dreamcast PVR2 / Maple / AICA HAL on KallistiOS.
  * Clean-room MIT C11 implementation (zero malloc).
  */
+#include "../shared/mpx_video_bt601.h"
 #include "dreamcast_hal.h"
 #include "mpx_fb_render.h"
 
@@ -163,15 +164,75 @@ static bool dc_pvr_start(MpxDreamcastContext *ctx) {
   return true;
 }
 
+enum {
+  DC_LEVEL_ROOM = 40, /* How far a restated level can leave 0 to 255. */
+  DC_LEVELS = 256 + 2 * DC_LEVEL_ROOM
+};
+
 /* The PVR expands YUV with full-range BT.601 factors, so broadcast-range
  * levels are stretched here or video would look washed out. */
-static void dc_level_tables(uint8_t luma[256], uint8_t chroma[256],
+static void dc_level_tables(uint8_t luma[DC_LEVELS], uint8_t chroma[DC_LEVELS],
                             bool full_range) {
-  for (int32_t i = 0; i < 256; ++i) {
-    int32_t y = full_range ? i : ((i - 16) * 255 + 109) / 219;
-    int32_t c = full_range ? i : 128 + (i - 128) * 255 / 224;
-    luma[i] = (uint8_t)(y < 0 ? 0 : (y > 255 ? 255 : y));
-    chroma[i] = (uint8_t)(c < 0 ? 0 : (c > 255 ? 255 : c));
+  for (int32_t at = 0; at < DC_LEVELS; ++at) {
+    const int32_t i = at - DC_LEVEL_ROOM;
+    luma[at] = mpx_bt601_clamp(full_range ? i : ((i - 16) * 255 + 109) / 219);
+    chroma[at] =
+        mpx_bt601_clamp(full_range ? i : 128 + (i - 128) * 255 / 224);
+  }
+}
+
+/* What U and V each add to a restated block, so that this chip's CPU only has
+ * to add two numbers: 10 bits of U, 10 of V and the rest for Y, as places in the
+ * level tables. */
+static void dc_hd_tables(uint32_t from_u[256], uint32_t from_v[256]) {
+  for (uint32_t i = 0u; i < 256u; ++i) {
+    const MpxBt601Block u = mpx_bt601_from_bt709((uint8_t)i, 128u);
+    const MpxBt601Block v = mpx_bt601_from_bt709(128u, (uint8_t)i);
+    from_u[i] = (uint32_t)(u.u + DC_LEVEL_ROOM) |
+                (uint32_t)u.v << 10 |
+                (uint32_t)(u.y_add + DC_LEVEL_ROOM) << 20;
+    /* 128 is in both. */
+    from_v[i] = (uint32_t)v.u + ((uint32_t)v.v << 10) +
+                ((uint32_t)(v.y_add + DC_LEVEL_ROOM) << 20) - 128u -
+                ((128u - DC_LEVEL_ROOM) << 10);
+  }
+}
+
+typedef struct DcVideoLine {
+  const uint8_t *y, *u, *v;
+  size_t width, pairs;
+  const uint8_t *luma, *chroma; /* level tables */
+} DcVideoLine;
+
+static void dc_line_sd(uint32_t *row, const DcVideoLine *l) {
+  const uint8_t *y = l->y, *u = l->u, *v = l->v, *ly = l->luma, *lc = l->chroma;
+  for (size_t i = 0u; i < l->pairs; ++i) {
+    size_t next = i * 2u + 1u < l->width ? i * 2u + 1u : i * 2u;
+    row[i] = lc[u[i]] | (uint32_t)ly[y[i * 2u]] << 8 |
+             (uint32_t)lc[v[i]] << 16 | (uint32_t)ly[y[next]] << 24;
+  }
+}
+
+/* Restates HD colors for the PVR. A line of chroma serves two of the picture, so
+ * it is only worked out for the first. */
+static void dc_line_hd(uint32_t *row, const DcVideoLine *l, bool same_chroma) {
+  static uint32_t uv[(MPX_DC_VIDEO_MAX_W + 1) / 2];
+  static const uint8_t *luma[(MPX_DC_VIDEO_MAX_W + 1) / 2];
+  static uint32_t from_u[256], from_v[256];
+  if (from_u[0] == 0u)
+    dc_hd_tables(from_u, from_v);
+  /* Both tables start at their first level, below 0. */
+  const uint8_t *chroma = l->chroma - DC_LEVEL_ROOM;
+  const uint8_t *bright = l->luma - 2 * DC_LEVEL_ROOM;
+  for (size_t i = 0u; !same_chroma && i < l->pairs; ++i) {
+    const uint32_t b = from_u[l->u[i]] + from_v[l->v[i]];
+    uv[i] = chroma[b & 1023u] | (uint32_t)chroma[b >> 10 & 1023u] << 16;
+    luma[i] = bright + (b >> 20);
+  }
+  for (size_t i = 0u; i < l->pairs; ++i) {
+    size_t next = i * 2u + 1u < l->width ? i * 2u + 1u : i * 2u;
+    row[i] = uv[i] | (uint32_t)luma[i][l->y[i * 2u]] << 8 |
+             (uint32_t)luma[i][l->y[next]] << 24;
   }
 }
 
@@ -179,29 +240,30 @@ static void dc_level_tables(uint8_t luma[256], uint8_t chroma[256],
  * once so bilinear sampling never reaches unused texels. */
 static void dc_upload_video(const MpxDcVideoFrame *f, pvr_ptr_t vram) {
   static _Alignas(32) uint32_t row[(MPX_DC_VIDEO_MAX_W + 32) / 2];
-  static uint8_t luma[2][256], chroma[2][256];
+  static uint8_t luma[2][DC_LEVELS], chroma[2][DC_LEVELS];
   static bool ready;
   if (!ready) {
     dc_level_tables(luma[0], chroma[0], false);
     dc_level_tables(luma[1], chroma[1], true);
     ready = true;
   }
-  const uint8_t *ly = luma[f->full_range], *lc = chroma[f->full_range];
-  size_t pairs = (f->width + 1u) / 2u;
-  size_t bytes = ((pairs + 1u) * 4u + 31u) & ~(size_t)31u;
+  DcVideoLine l = {.width = f->width,
+                   .pairs = (f->width + 1u) / 2u,
+                   .luma = luma[f->full_range] + DC_LEVEL_ROOM,
+                   .chroma = chroma[f->full_range] + DC_LEVEL_ROOM};
+  size_t bytes = ((l.pairs + 1u) * 4u + 31u) & ~(size_t)31u;
   for (uint32_t line = 0u; line <= f->height; ++line) {
     uint32_t src = line < f->height ? line : f->height - 1u;
-    const uint8_t *y = f->planes[0] + (ptrdiff_t)src * f->strides[0];
-    const uint8_t *u = f->planes[1] + (ptrdiff_t)(src / 2u) * f->strides[1];
-    const uint8_t *v = f->planes[2] + (ptrdiff_t)(src / 2u) * f->strides[2];
-    for (size_t i = 0u; i < pairs; ++i) {
-      size_t next = i * 2u + 1u < f->width ? i * 2u + 1u : i * 2u;
-      row[i] = lc[u[i]] | (uint32_t)ly[y[i * 2u]] << 8 |
-               (uint32_t)lc[v[i]] << 16 | (uint32_t)ly[y[next]] << 24;
-    }
-    uint32_t edge = row[pairs - 1u] >> 24;
-    row[pairs] = (row[pairs - 1u] & UINT32_C(0x00ff00ff)) | edge << 8 |
-                 edge << 24;
+    l.y = f->planes[0] + (ptrdiff_t)src * f->strides[0];
+    l.u = f->planes[1] + (ptrdiff_t)(src / 2u) * f->strides[1];
+    l.v = f->planes[2] + (ptrdiff_t)(src / 2u) * f->strides[2];
+    if (f->bt709)
+      dc_line_hd(row, &l, line % 2u != 0u || line == f->height);
+    else
+      dc_line_sd(row, &l);
+    uint32_t edge = row[l.pairs - 1u] >> 24;
+    row[l.pairs] = (row[l.pairs - 1u] & UINT32_C(0x00ff00ff)) | edge << 8 |
+                   edge << 24;
     pvr_txr_load(row, (uint8_t *)vram + line * MPX_DC_VIDEO_TEX_W * 2u, bytes);
   }
 }
