@@ -49,6 +49,18 @@ public final class PlayerModel {
     /// Speed while a press is held on the video.
     static let holdSpeed = 2.0
     private static let autoPlayDefaultsKey = "gg.multiplex.autoPlaysNextEpisode"
+    private static let defaultsKey = "gg.multiplex.playbackDefaults"
+    private static let chosenTracksKey = "gg.multiplex.chosenTracks"
+    /// How many videos keep the tracks chosen for them.
+    private static let chosenTracksLimit = 500
+
+    /// What a video starts with on this device.
+    var defaults = PlaybackDefaults(saved: UserDefaults.standard.dictionary(forKey: PlayerModel.defaultsKey) as? [String: String] ?? [:]) {
+        didSet { UserDefaults.standard.set(defaults.saved, forKey: Self.defaultsKey) }
+    }
+    @ObservationIgnored private var preparation: Task<Void, Never>?
+    /// The tracks playing from the settings, where the server has others selected.
+    @ObservationIgnored private var deviceChoice: StreamChoice?
 
     public private(set) var presentation: Presentation = .none
     /// What plays now and what the viewer lined up after it; `nil` for Live TV and in a room.
@@ -259,6 +271,7 @@ public final class PlayerModel {
         resetTrackSwitchState()
         activeDownloadKey = nil
         sidecarSubtitles = nil
+        startAtDefaultQuality(on: server)
         start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
         isFullScreen = presenting
         updateRemoteControls(for: item)
@@ -313,6 +326,7 @@ public final class PlayerModel {
             let nextInSeason = Self.nextEpisode(after: item, in: episodes)
             followingEpisode = nextInSeason
             upNextEpisodeQueue = nextInSeason != nil ? episodes : []
+            startAtDefaultQuality(on: server)
             start(item, presentation: .video(item))
             isFullScreen = true
         }
@@ -380,6 +394,82 @@ public final class PlayerModel {
         )
     }
 
+    /// The default quality for what the viewer opens. A quality picked in the player lasts through
+    /// what follows by itself.
+    private func startAtDefaultQuality(on server: VerifiedServer?) {
+        if let server { quality = defaults.quality(on: server) }
+    }
+
+    /// Where the tracks chosen for `item` in the player are remembered.
+    private func choiceID(for item: MediaItem, on machineIdentifier: String?) -> String? {
+        guard let machineIdentifier, let part = item.firstPart?.part.id else { return nil }
+        return "\(machineIdentifier)/\(part)"
+    }
+
+    private var chosenTracks: [String] { UserDefaults.standard.stringArray(forKey: Self.chosenTracksKey) ?? [] }
+
+    /// The defaults leave this video alone from now on.
+    private func rememberChosenTracks(for item: MediaItem) {
+        guard let id = choiceID(for: item, on: targetServerForPlayback?.machineIdentifier ?? activeDownloadKey?.serverMachineIdentifier) else { return }
+        UserDefaults.standard.set((chosenTracks.filter { $0 != id } + [id]).suffix(Self.chosenTracksLimit).map(\.self), forKey: Self.chosenTracksKey)
+    }
+
+    /// `nil` when `item` starts with the tracks it has already.
+    private func preferredTracks(of item: MediaItem, on machineIdentifier: String?) -> StreamChoice? {
+        guard defaults.choosesTracks, let id = choiceID(for: item, on: machineIdentifier), !chosenTracks.contains(id) else { return nil }
+        let wanted = defaults.tracks(of: item, device: .device)
+        return wanted == StreamChoice(item) ? nil : wanted
+    }
+
+    /// A copy on this device holds every track, so nothing has to be asked of the server.
+    private func withPreferredTracks(_ copy: MediaItem, key: DownloadKey) -> MediaItem {
+        preferredTracks(of: copy, on: key.serverMachineIdentifier).map(copy.selecting) ?? copy
+    }
+
+    /// `item` in full, with the tracks this device prefers, and what the server has selected where
+    /// that is something else. Like a pick in the player, the tracks are saved on the server only when
+    /// it makes the stream and reads them there: what other apps show does not change otherwise.
+    private func withPreferredTracks(_ item: MediaItem, on server: VerifiedServer, resumeAtMs: UInt64) async -> (item: MediaItem, onServer: StreamChoice?) {
+        var full = item
+        do throws(PlexError) {
+            full = try await PlexLibrary.metadata(context, server, ratingKey: item.ratingKey, includeMarkers: true)
+            guard let wanted = preferredTracks(of: full, on: server.machineIdentifier), let part = full.firstPart?.part.id else { return (full, nil) }
+            let chosen = full.selecting(wanted)
+            let intent = try plan(chosen, on: server, resumeAtMs: resumeAtMs, audio: MediaStream.effectiveAudio(in: chosen.audioStreams), subtitle: chosen.subtitleStreams.first(where: \.selected))
+            if case .direct = intent { return (chosen, StreamChoice(full)) }
+            // A stream the server passes on as it is cannot change its tracks, so it plays the ones Plex has selected.
+            guard intent.transcodeSessionID != nil else { return (full, nil) }
+            try await LibraryClient.selectStreams(context, server, partID: part, audioStreamID: wanted.audioID, subtitleStreamID: wanted.subtitleID ?? 0)
+            return (chosen, nil)
+        } catch {
+            reportNonFatal(
+                error,
+                key: "defaults-\(item.ratingKey)",
+                userMessage: "\"\(item.title)\" plays with the audio and subtitles Plex chose, not the ones in your settings."
+            )
+            return (full, nil)
+        }
+    }
+
+    private func plan(_ item: MediaItem, on server: VerifiedServer, resumeAtMs: UInt64, audio: MediaStream?, subtitle: MediaStream?) throws(PlexError) -> PlaybackIntent {
+        let capabilities = MultiplexTokens.capabilities(for: tier)
+        return try PlaybackPlanner.plan(
+            identity: identity,
+            server: server,
+            item: item,
+            decoder: controller.backend.decoder,
+            offsetSeconds: Double(resumeAtMs) / 1000,
+            viewport: (width: capabilities.logicalWidth, height: capabilities.logicalHeight),
+            quality: quality,
+            burnSubtitles: isBurningSubtitles,
+            subtitleMode: subtitleDeliveryMode,
+            selectedAudio: audio,
+            selectedSubtitle: subtitle,
+            forceHLSAudioRemux: forceHLSAudioRemux,
+            tuned: tunedSession?.id
+        )
+    }
+
     private func start(
         _ item: MediaItem,
         presentation: Presentation,
@@ -389,6 +479,46 @@ public final class PlayerModel {
         downloadKey: DownloadKey? = nil,
         preserveTrackSelection: Bool = false
     ) {
+        preparation?.cancel()
+        func begin(_ item: MediaItem, _ presentation: Presentation, onServer: StreamChoice? = nil) {
+            load(
+                item, presentation: presentation, resumeAtMs: resumeAtMs, autoplay: autoplay,
+                preserveViewing: preserveViewing, downloadKey: downloadKey, preserveTrackSelection: preserveTrackSelection,
+                onServer: onServer
+            )
+        }
+        guard !preserveTrackSelection, defaults.choosesTracks, item.playable == .video else { return begin(item, presentation) }
+        let key = downloadKey ?? currentScopedDownloadKey(for: item.ratingKey)
+        if let key, downloads?.localFileURL(for: key) != nil {
+            let copy = withPreferredTracks(item, key: key)
+            return begin(copy, .video(copy))
+        }
+        guard let server = targetServer(for: key) else { return begin(item, presentation) }
+        // Which tracks there are has to be known before the stream is planned.
+        stopActiveTranscodeSession()
+        timelineTask?.cancel()
+        enrichTask?.cancel()
+        subtitleTask?.cancel()
+        error = nil
+        self.presentation = presentation
+        controller.awaitItem()
+        preparation = Task { [weak self] in
+            guard let ready = await self?.withPreferredTracks(item, on: server, resumeAtMs: resumeAtMs), !Task.isCancelled, let self, self.current?.ratingKey == item.ratingKey else { return }
+            begin(ready.item, .video(ready.item), onServer: ready.onServer)
+        }
+    }
+
+    private func load(
+        _ item: MediaItem,
+        presentation: Presentation,
+        resumeAtMs: UInt64,
+        autoplay: Bool,
+        preserveViewing: Bool,
+        downloadKey: DownloadKey?,
+        preserveTrackSelection: Bool,
+        onServer: StreamChoice?
+    ) {
+        deviceChoice = onServer.map { _ in StreamChoice(item) }
         stopActiveTranscodeSession()
         if let tunedSession, tunedSession.item.key != item.key {
             release(tunedSession)
@@ -453,24 +583,7 @@ public final class PlayerModel {
             item.subtitleStreams.first(where: \.selected)
         }
         do throws(PlexError) {
-            let intent = try PlaybackPlanner.plan(
-                identity: identity,
-                server: targetServer,
-                item: item,
-                decoder: controller.backend.decoder,
-                offsetSeconds: Double(resumeAtMs) / 1000,
-                viewport: (
-                    width: MultiplexTokens.capabilities(for: tier).logicalWidth,
-                    height: MultiplexTokens.capabilities(for: tier).logicalHeight
-                ),
-                quality: quality,
-                burnSubtitles: isBurningSubtitles,
-                subtitleMode: subtitleDeliveryMode,
-                selectedAudio: selectedAudio,
-                selectedSubtitle: selectedSubtitle,
-                forceHLSAudioRemux: forceHLSAudioRemux,
-                tuned: tunedSession?.id
-            )
+            let intent = try plan(item, on: targetServer, resumeAtMs: resumeAtMs, audio: selectedAudio, subtitle: selectedSubtitle)
             isPlayingLocalFile = false
             if let sessionID = intent.transcodeSessionID {
                 activeTranscodeSession = (id: sessionID, server: targetServer)
@@ -483,7 +596,8 @@ public final class PlayerModel {
                     item,
                     selectedSubtitle: selectedSubtitle,
                     isLocalFile: false,
-                    hasActiveTranscodeSession: intent.transcodeSessionID != nil
+                    hasActiveTranscodeSession: intent.transcodeSessionID != nil,
+                    onServer: onServer
                 )
             } else if item.playable == .video, intent.transcodeSessionID != nil, selectedSubtitle != nil {
                 // Keep delivery flags aligned when an incompatible container (e.g. MKV) forces transcode
@@ -535,7 +649,7 @@ public final class PlayerModel {
         let existingQueue = episodeQueue
         let enrichGeneration = trackSession.generation
         enrichTask = Task { [weak self] in
-            let enriched: MediaItem
+            var enriched: MediaItem
             do throws(PlexError) {
                 enriched = try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
             } catch {
@@ -548,6 +662,9 @@ public final class PlayerModel {
                   let self,
                   self.current?.ratingKey == ratingKey,
                   self.targetServerForPlayback?.machineIdentifier == server.machineIdentifier else { return }
+            // A copy on this device plays the tracks chosen here, which the server does not hear of.
+            if self.isPlayingLocalFile, let key = self.activeDownloadKey { enriched = self.withPreferredTracks(enriched, key: key) }
+            if let deviceChoice = self.deviceChoice { enriched = enriched.selecting(deviceChoice) }
             if case .video = self.presentation {
                 self.presentation = .video(enriched)
                 if self.trackSession.syncMetadataStreamsIfUnchanged(from: enriched, expectedGeneration: enrichGeneration) {
@@ -1059,10 +1176,12 @@ public final class PlayerModel {
             },
             onCommitted: { [weak self] state in
                 guard let self, let targetServer else { return }
+                self.rememberChosenTracks(for: item)
                 self.applyCommittedLocalTracks(for: state, item: self.current ?? item, server: targetServer)
             },
             onReload: { [weak self] state, snapshot in
                 guard let self, let targetServer else { return }
+                self.rememberChosenTracks(for: item)
                 self.reloadAfterTrackSwitch(for: item, server: targetServer, state: state, snapshot: snapshot)
             }
         )
@@ -1108,10 +1227,12 @@ public final class PlayerModel {
             },
             onCommitted: { [weak self] state in
                 guard let self, let targetServer else { return }
+                self.rememberChosenTracks(for: item)
                 self.applyCommittedLocalTracks(for: state, item: self.current ?? item, server: targetServer)
             },
             onReload: { [weak self] state, snapshot in
                 guard let self, let targetServer else { return }
+                self.rememberChosenTracks(for: item)
                 self.reloadAfterTrackSwitch(for: item, server: targetServer, state: state, snapshot: snapshot)
             }
         )
@@ -1466,6 +1587,7 @@ public final class PlayerModel {
         isHoldingFastForward = false
         resetTrackSwitchState()
         sidecarSubtitles = nil
+        preparation?.cancel()
         activeDownloadKey = nil
         isPlayingLocalFile = false
         isFullScreen = false

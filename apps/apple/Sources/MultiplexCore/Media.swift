@@ -66,7 +66,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     /// Kilobits per second.
     public let bitrate: Double?
     public let audioChannelLayout: String?
-    public let selected: Bool
+    public fileprivate(set) var selected: Bool
     public let forced: Bool
     public let hearingImpaired: Bool
     public let isDefault: Bool
@@ -1286,7 +1286,7 @@ public struct MediaPart: Codable, Sendable, Hashable {
     public let file: String?
     /// Bytes.
     public let size: Double?
-    public let streams: [MediaStream]?
+    public fileprivate(set) var streams: [MediaStream]?
 
     enum CodingKeys: String, CodingKey {
         case id, key, container, duration, file, size
@@ -1345,7 +1345,7 @@ public struct MediaInfo: Codable, Sendable, Hashable {
     public let beginsAt: Int?
     public let endsAt: Int?
     public let onAir: Bool?
-    private let listedParts: [MediaPart]?
+    fileprivate var listedParts: [MediaPart]?
 
     /// Files or streams to play. Guide airings list none; a channel has one only once it is tuned.
     public var parts: [MediaPart] { listedParts ?? [] }
@@ -1500,7 +1500,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     private let rawChildCount: LenientNumber?
     public let leafCount: Int?
     public private(set) var viewedLeafCount: Int?
-    public let media: [MediaInfo]?
+    public private(set) var media: [MediaInfo]?
     public let markers: [MediaMarker]?
     public let genres: [MediaTag]?
     /// Credits come only with an item's own `/library/metadata/{id}`, never on list rows.
@@ -1579,6 +1579,22 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         copy.viewOffset = nil
         copy.viewCount = watched ? max(1, viewCount ?? 0) : nil
         copy.viewedLeafCount = leafCount.map { watched ? $0 : 0 }
+        return copy
+    }
+
+    /// This item with `choice` as the streams of its first file.
+    public func selecting(_ choice: StreamChoice) -> MediaItem {
+        guard let streams = firstPart?.part.streams else { return self }
+        var copy = self
+        copy.media?[0].listedParts?[0].streams = streams.map { stream in
+            var stream = stream
+            switch stream.kind {
+            case .audio: stream.selected = stream.id == choice.audioID
+            case .subtitle: stream.selected = stream.id == choice.subtitleID
+            case .video, .other: break
+            }
+            return stream
+        }
         return copy
     }
 

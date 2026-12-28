@@ -397,6 +397,11 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         publishTrackOptions(for: item)
     }
 
+    public func awaitItem() {
+        stop()
+        state.status = .loading
+    }
+
     public func stop() {
         loadGeneration &+= 1
         pendingResumeSeekMs = nil

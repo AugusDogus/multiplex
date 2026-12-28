@@ -100,9 +100,9 @@ public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable
     public var label: String {
         switch self {
         case .original: "Original"
-        case .p1080: "1080p (12 Mbps)"
-        case .p720: "720p (4 Mbps)"
-        case .p480: "480p (1.5 Mbps)"
+        case .p1080: "1080p · 12 Mbps"
+        case .p720: "720p · 4 Mbps"
+        case .p480: "480p · 1.5 Mbps"
         }
     }
 

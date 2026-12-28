@@ -197,6 +197,11 @@ public final class MPVPlaybackEngine: PlaybackController {
         state.rate = rate
     }
 
+    public func awaitItem() {
+        stop()
+        state.status = .loading
+    }
+
     public func stop() {
         opening?.cancel()
         opening = nil

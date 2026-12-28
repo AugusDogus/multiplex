@@ -82,11 +82,14 @@ struct SignInView: View {
             .multiplexButton(prominent: true)
             .disabled(isBusy)
             #if os(iOS)
-            Text("By continuing, you agree to the [Terms of Service](https://www.plex.tv/about/privacy-legal/plex-terms-of-service/) and [Privacy Policy](https://www.plex.tv/about/privacy-legal/).")
-                .font(theme.fineFont)
-                .foregroundStyle(theme.palette.textSecondary.color)
-                .tint(theme.palette.textPrimary.color)
-                .multilineTextAlignment(.center)
+            VStack(spacing: theme.gap / 4) {
+                Text("By signing in, you agree to [Plex's Terms of Service](\(PlexAccountPage.terms.absoluteString)) and [Plex's Privacy Policy](\(PlexAccountPage.privacy.absoluteString)).")
+                Text(AppleScreenCopy.notAffiliated)
+            }
+            .font(theme.fineFont)
+            .foregroundStyle(theme.palette.textSecondary.color)
+            .tint(theme.palette.textPrimary.color)
+            .multilineTextAlignment(.center)
             #endif
         }
     }

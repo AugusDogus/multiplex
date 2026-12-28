@@ -150,6 +150,8 @@ public protocol PlaybackController: AnyObject, Sendable {
     /// stream. Returns whether it is being reopened.
     var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)? { get set }
 
+    /// Leaves what played and shows that the next item is on its way.
+    func awaitItem()
     func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool)
     func play()
     func pause()
