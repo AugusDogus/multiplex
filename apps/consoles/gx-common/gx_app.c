@@ -146,10 +146,13 @@ static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
                                NULL);
 }
 
-int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
+int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *console) {
   MpxConsoleAppState *s = &mpx_console_state;
   if (mpx_gx_hal_init(&g_gx, model, &g_hal) != MPX_OK)
     return 1;
+  MpxAppConfig wide_or_not = *console;
+  wide_or_not.wide = g_gx.wide;
+  const MpxAppConfig *cfg = &wide_or_not;
 #ifdef MPX_GALLERY
   mpx_gallery(&g_hal, cfg);
 #endif

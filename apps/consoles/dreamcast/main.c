@@ -88,7 +88,7 @@ static int run(void) {
                        timer_us_gettime64);
 
   const MpxAppConfig cfg = {"dreamcast", "dreamcast-pvr2", MPX_TIER_4,
-                            MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
+                            MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST, false};
 #ifdef MPX_GALLERY
   mpx_gallery(&g_hal, &cfg);
 #endif

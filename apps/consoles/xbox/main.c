@@ -80,9 +80,12 @@ static MpxStatus draw_start_page(uint64_t now_us) {
                                      {0, 16},   {-11, 11}, {-16, 0}, {-11, -11}};
   static MpxDrawList list;
   enum { DOTS = 8, DOT_PX = 4, TURN_US = 5 * MPX_MOTION_LIFT_MS * 1000 };
-  const MpxRect screen = {0, 0, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT};
-  const MpxRect name = {0, 200, screen.w, 40};
   MpxStatus st = mpx_drawlist_reset(&list, MPX_TIER_4);
+  if (g_xbox.quads.wide) {
+    list.layout = mpx_layout_wide();
+  }
+  const MpxRect screen = list.layout.viewport;
+  const MpxRect name = {0, 200, screen.w, 40};
   if (st == MPX_OK) {
     st = mpx_draw_glyph_run(&list, name, "Multiplex", MPX_COLOR_TEXT_PRIMARY_RGBA8,
                             MPX_TIER4_FONT_PX_DISPLAY, MPX_ALIGN_CENTER, 0u);
@@ -183,7 +186,8 @@ int main(void) {
   printf("MPX_TLS init=%d\n", (int)mpx_xbox_tls_init(&g_xbox.net_ctx));
 #endif
   MpxAppConfig cfg = {"xbox", "xbox-nv2a-pbkit", MPX_TIER_4,
-                      MPX_XBOX_RAM_BUDGET_BYTES, MPX_PAD_XBOX_ORIGINAL};
+                      MPX_XBOX_RAM_BUDGET_BYTES, MPX_PAD_XBOX_ORIGINAL,
+                      g_xbox.quads.wide};
   mpx_console_state.hooks.decoder_status = decoder_status;
   mpx_console_state.hooks.now_us = now_us;
 #ifdef MPX_XBOX_CODECS

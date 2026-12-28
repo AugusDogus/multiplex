@@ -86,7 +86,7 @@ void mpx_touch_follow(MpxApp *app, const MpxInputState *input,
   }
   if (touch->held)
     return;
-  swipe(app, mpx_layout_for_tier(app->tier).viewport.h);
+  swipe(app, mpx_app_layout(app).viewport.h);
   if (!touch->moved && now_ms - touch->down_ms >= LONG_PRESS_MS) {
     touch->held = true;
     tap(touch, true);
@@ -220,7 +220,7 @@ static bool film_only(const MpxApp *app) {
 /* A tile is cut when part of it lies outside what the page shows. Which way it
  * goes on from there, or 0 for a whole one. */
 static uint32_t cut_towards(const MpxApp *app, const MpxTouchTarget *t) {
-  const MpxRect safe = mpx_layout_for_tier(app->tier).safe_rect;
+  const MpxRect safe = mpx_app_layout(app).safe_rect;
   if (t->rect.x + t->rect.w > safe.x + safe.w)
     return MPX_BTN_RIGHT;
   if (t->rect.x < safe.x)
@@ -281,7 +281,7 @@ static bool aim(MpxApp *app) {
 
 /* The row at the pointer's height, seen from the side it went out of. */
 static const MpxTouchTarget *row_beside(const MpxApp *app, bool right) {
-  const MpxRect safe = mpx_layout_for_tier(app->tier).safe_rect;
+  const MpxRect safe = mpx_app_layout(app).safe_rect;
   const int16_t inward = right ? -1 : 1;
   int16_t x = right ? (int16_t)(safe.x + safe.w - 1) : safe.x;
   for (; x >= safe.x && x < safe.x + safe.w; x = (int16_t)(x + 8 * inward)) {
@@ -296,7 +296,7 @@ static const MpxTouchTarget *row_beside(const MpxApp *app, bool right) {
  * tile that is cut off there. */
 static uint32_t edge_at(MpxApp *app) {
   const MpxPointer *p = &app->pointer;
-  const MpxRect safe = mpx_layout_for_tier(app->tier).safe_rect;
+  const MpxRect safe = mpx_app_layout(app).safe_rect;
   const bool sheet = app->panel_depth > 0u || app->menu_open;
   const bool typing = app->screen == MPX_SCREEN_SEARCH && app->row == 0u;
   if (!sheet && (typing || app->screen == MPX_SCREEN_PIN_AUTH ||
@@ -371,7 +371,7 @@ uint32_t mpx_pointer_follow(MpxApp *app, const MpxInputState *input,
     pointer_from(p, now_ms);
     return 0u;
   }
-  const int32_t height = mpx_layout_for_tier(app->tier).viewport.h;
+  const int32_t height = mpx_app_layout(app).viewport.h;
   const int32_t dx = p->x - p->from_x, dy = p->y - p->from_y;
   const int32_t least = p->shown          ? POINTER_STEP
                         : film_only(app) ? POINTER_WAKE_FILM

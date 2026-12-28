@@ -131,6 +131,15 @@ MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
   return m;
 }
 
+MpxLayoutMetrics mpx_layout_wide(void) {
+  MpxLayoutMetrics m = mpx_layout_for_tier(MPX_TIER_4);
+  /* The same share of the picture is safe on each side. */
+  m.safe_rect.x = (int16_t)(m.safe_rect.x * MPX_WIDE_W / m.viewport.w & ~1);
+  m.safe_rect.w = (int16_t)(MPX_WIDE_W - 2 * m.safe_rect.x);
+  m.viewport.w = MPX_WIDE_W;
+  return m;
+}
+
 /* ============================================================================
  * Geometry Helpers (Safe-Area Clamping & Even Scanline Alignment)
  * ============================================================================ */

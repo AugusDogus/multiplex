@@ -39,7 +39,7 @@ static MpxKeyValueStorage g_kv;
 static MpxMediaPlayer g_player;
 static MpxPlayerBuffer g_player_buffer;
 static const MpxAppConfig g_cfg = {"journey", "mpx-journey", MPX_TIER_2, 0u,
-                                   MPX_PAD_PLAYSTATION};
+                                   MPX_PAD_PLAYSTATION, false};
 
 /* The controller: one press each time the runner looks, and what is held. */
 static uint32_t g_press, g_held;

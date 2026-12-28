@@ -32,7 +32,7 @@ static MpxDrawList list;
 /* ---- Helpers ------------------------------------------------------------- */
 
 static void start(MpxTier tier) {
-  const MpxAppConfig cfg = {"gamecube", "gc-01", tier, 0u, MPX_PAD_GAMECUBE};
+  const MpxAppConfig cfg = {"gamecube", "gc-01", tier, 0u, MPX_PAD_GAMECUBE, false};
   EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "init");
 }
 
@@ -1131,6 +1131,29 @@ static void test_seek_to_end(void) {
   press(MPX_BTN_ACCEPT);
   EXPECT(app.player_seek && app.player_pos_ms + 1000u <= app.player_dur_ms,
          "Skip Credits stops there as well");
+}
+
+/* Skip Intro alone stands as far from the bottom as from the side, also on a
+ * wide TV, where a page has the same margin on both sides. */
+static void test_corner_gaps(void) {
+  for (size_t t = 0u; t <= TIERS; ++t) {
+    start_demo(t < TIERS ? tiers[t] : MPX_TIER_4);
+    app.wide = t == TIERS;
+    app.screen = MPX_SCREEN_PLAYER;
+    app.hud = MPX_HUD_HIDDEN;
+    app.marker_count = 1u;
+    app.markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0u, 1500000u};
+    render("Skip Intro alone");
+    const MpxRect vp = list.layout.viewport, safe = list.layout.safe_rect;
+    EXPECT(vp.w == (app.wide ? MPX_WIDE_W : mpx_layout_for_tier(app.tier).viewport.w) &&
+               safe.x == vp.w - safe.x - safe.w,
+           "the page is as wide as the TV, with even margins");
+    EXPECT(app.touch.count > 0u, "a button to press");
+    const MpxRect r = app.touch.targets[app.touch.count - 1u].rect;
+    const int side = vp.w - r.x - r.w, below = vp.h - r.y - r.h;
+    EXPECT(r.w < vp.w && side - below >= -1 && side - below <= 1,
+           "%d beside Skip Intro and %d under it", side, below);
+  }
 }
 
 static void test_player_frame(void) {
@@ -4451,6 +4474,7 @@ int main(void) {
   test_title_logo();
   test_player();
   test_seek_to_end();
+  test_corner_gaps();
   test_player_frame();
   test_live_skip();
   test_triggers();

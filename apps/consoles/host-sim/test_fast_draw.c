@@ -105,7 +105,7 @@ static void whole(const char *scene, MpxFbPixelFormat format) {
 }
 
 static void open_scene(MpxTier tier, const Scene *scene, bool artwork) {
-  const MpxAppConfig cfg = {"fast", "fast", tier, 0u, MPX_PAD_PLAYSTATION};
+  const MpxAppConfig cfg = {"fast", "fast", tier, 0u, MPX_PAD_PLAYSTATION, false};
   mpx_fb_renderer_init(&renderer, pool, sizeof(pool));
   mpx_fb_renderer_set_video_hook(&renderer, (MpxFbVideoHook){NULL, pull});
   (void)mpx_app_init(&app, &cfg, 1000u);

@@ -25,7 +25,7 @@ int main(void) {
   }
   printf("MPX_NET ready=%d\n", (int)g_ps5.network_ready);
   MpxAppConfig cfg = {"ps5", "ps5-prospero", MPX_TIER_2,
-                      MPX_PS5_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
+                      MPX_PS5_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION, false};
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);
   if (st == MPX_OK) {

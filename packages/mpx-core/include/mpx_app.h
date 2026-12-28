@@ -545,11 +545,13 @@ typedef struct MpxAppConfig {
   MpxTier tier;
   uint64_t mem_budget_bytes;
   MpxPad pad;
+  bool wide; /* An SD console on a 16:9 TV. */
 } MpxAppConfig;
 
 typedef struct MpxApp {
   char platform_name[MPX_PLATFORM_NAME_MAX];
   MpxTier tier;
+  bool wide; /* See mpx_layout_wide(). */
   MpxPad pad;
   bool system_dims; /* The console does it for pages that stand still. */
   /* When the viewer last did anything, or a film last played. */
@@ -842,6 +844,8 @@ enum { MPX_APP_GUIDE_SHOWN = 8 };
 
 /* The library is narrowed by something. */
 bool mpx_app_filtered(const MpxApp *app);
+/* What the pages are laid out in, for the TV they are on. */
+MpxLayoutMetrics mpx_app_layout(const MpxApp *app);
 /* Artwork slots. The texture ID is MPX_APP_ART_FIRST_ID plus the slot. */
 size_t mpx_app_art_slots(MpxTier tier);
 void mpx_app_art_reset(MpxApp *app);

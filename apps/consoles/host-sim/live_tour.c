@@ -401,7 +401,7 @@ bool live_tour(const TourOptions *options, MpxTier tier, MpxPad pad) {
   /* Tiers run at once, and a transcode session is named after the device. */
   static char device[24];
   snprintf(device, sizeof(device), "mpx-host-sim-%u", (unsigned)tier);
-  t.cfg = (MpxAppConfig){"host-sim", device, tier, 0u, pad};
+  t.cfg = (MpxAppConfig){"host-sim", device, tier, 0u, pad, false};
   MpxLayoutMetrics m = mpx_layout_for_tier(tier);
   if (!sim_init(&t.raster, (uint32_t)m.viewport.w, (uint32_t)m.viewport.h, sd))
     return false;

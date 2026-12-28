@@ -53,7 +53,7 @@ int main(void) {
 #endif
   printf("MPX_NET ready=%d\n", (int)g_ps3.network_ready);
   MpxAppConfig cfg = {"ps3", "ps3-rsx-gcm", g_ps3.tier,
-                      MPX_PS3_XDR_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START};
+                      MPX_PS3_XDR_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START, false};
 #ifdef MPX_PS3_SDK
   mpx_console_state.hooks.now_us = mpx_ps3_now_us;
 #endif

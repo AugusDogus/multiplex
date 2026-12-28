@@ -675,7 +675,8 @@ void mpx_page_player_render(MpxUi *ui) {
   if (!shown) {
     if (app->in_room)
       (void)render_chip(ui);
-    render_skip(ui, (int16_t)(ui->safe.y + ui->safe.h), true);
+    /* As far from the bottom as from the side. */
+    render_skip(ui, (int16_t)(ui->vp.h - ui->safe.x), true);
     return;
   }
 

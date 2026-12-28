@@ -321,7 +321,7 @@ static uint64_t color_of(uint32_t argb, bool textured) {
  * quad. Half a pixel to the left, that is its middle, or the last one of a letter
  * would lie past it, in the next letter on the sheet. */
 static int32_t column(const MpxPs2Gs *gs, int32_t x) {
-  return gs->wide ? ((x + MPX_WIDE_PAD) * 16 * MPX_DC_FB_WIDTH + MPX_WIDE_W / 2) /
+  return gs->wide ? (x * 16 * MPX_DC_FB_WIDTH + MPX_WIDE_W / 2) /
                             MPX_WIDE_W -
                         8
                   : x * 16;

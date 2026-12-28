@@ -80,7 +80,7 @@ int main(void) {
 #endif
   printf("MPX_NET ready=%d\n", (int)g_sw.network_ready);
   MpxAppConfig cfg = {"switch", "switch-libnx", MPX_TIER_3,
-                      MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH};
+                      MPX_SWITCH_RAM_BUDGET_BYTES, MPX_PAD_SWITCH, false};
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);
   if (st == MPX_OK) {

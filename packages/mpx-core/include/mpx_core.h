@@ -218,7 +218,12 @@ typedef struct MpxLayoutMetrics {
   bool even_scanlines;
 } MpxLayoutMetrics;
 
+/* An SD page on a 16:9 TV, which stretches the console's 640 columns over as much
+ * as 854 square pixels take. It is laid out in those, and the renderer squeezes
+ * it. */
+enum { MPX_WIDE_W = 854 };
 MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier);
+MpxLayoutMetrics mpx_layout_wide(void);
 
 typedef enum MpxDrawCmdType {
   MPX_DRAW_FILL_RECT = 0,

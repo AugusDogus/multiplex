@@ -1280,7 +1280,7 @@ static uint32_t sim_count_overscan(const SimRaster *r, MpxRect safe) {
   return count;
 }
 
-GateReport sim_gate_480i(const SimRaster *r, const char *label) {
+GateReport sim_gate_480i(const SimRaster *r, MpxRect safe, const char *label) {
   GateReport rep;
   memset(&rep, 0, sizeof(rep));
   rep.min_text_contrast = r->min_text_contrast;
@@ -1288,8 +1288,6 @@ GateReport sim_gate_480i(const SimRaster *r, const char *label) {
   rep.contrast_failures = r->contrast_failures;
   rep.text_faults = r->text_cut + r->text_crowded + r->text_crossed;
 
-  const MpxRect safe = {MPX_TIER4_ACTION_SAFE_X, MPX_TIER4_ACTION_SAFE_Y,
-                        MPX_TIER4_ACTION_SAFE_W, MPX_TIER4_ACTION_SAFE_H};
   rep.overscan_ui_violations = sim_count_overscan(r, safe);
 
   /* 480i Interlace flicker detector across entire 640x480 frame */
@@ -1398,7 +1396,7 @@ bool sim_check(SimRaster *r, const MpxDrawList *list, const char *label,
   if (sim_gfx_submit(r, list) != MPX_OK)
     return false;
   if (r->even_scanlines) {
-    GateReport rep = sim_gate_480i(r, label);
+    GateReport rep = sim_gate_480i(r, list->layout.safe_rect, label);
     ok = rep.passed;
     printf("  [480i GATE: %-18s] %s | cmds=%zu | overscan_ui_px=%u | "
            "flicker_1px=%u | text_faults=%u | min_text_CR=%.2f:1\n",

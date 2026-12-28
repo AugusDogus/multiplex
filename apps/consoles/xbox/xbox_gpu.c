@@ -325,13 +325,12 @@ void mpx_xbox_gpu_present(const MpxDcQuadList *q,
   }
   GpuVertex *v = g_gpu.vertices;
   /* The TV stretches the picture back to where the quads are. */
-  const float pad = q->wide ? MPX_WIDE_PAD : 0;
   const float narrow = q->wide ? (float)MPX_DC_FB_WIDTH / MPX_WIDE_W : 1.0f;
   for (size_t i = 0u; i < q->quad_count; ++i) {
     const MpxDcQuad *quad = &q->quads[i];
     const float w = q->textures[quad->texture].tex_w;
     const float h = q->textures[quad->texture].tex_h;
-    const float x0 = (quad->x0 + pad) * narrow, x1 = (quad->x1 + pad) * narrow;
+    const float x0 = quad->x0 * narrow, x1 = quad->x1 * narrow;
     const float y0 = quad->y0, y1 = quad->y1;
     const float u0 = quad->u0 * w, u1 = quad->u1 * w;
     const float v0 = quad->v0 * h, v1 = quad->v1 * h;

@@ -35,7 +35,7 @@ static bool points_elsewhere(MpxApp *app, const MpxInputState *input) {
     return false;
   const int32_t dx = input->pointer_x - app->idle_x;
   const int32_t dy = input->pointer_y - app->idle_y;
-  const int32_t far = POINTED * mpx_layout_for_tier(app->tier).viewport.h / 1000;
+  const int32_t far = POINTED * mpx_app_layout(app).viewport.h / 1000;
   if (dx * dx + dy * dy < far * far)
     return false;
   app->idle_x = input->pointer_x;

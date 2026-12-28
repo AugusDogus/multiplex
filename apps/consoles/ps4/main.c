@@ -78,7 +78,7 @@ int main(void) {
 #endif
   printf("MPX_NET ready=%d\n", (int)g_ps4.network_ready);
   MpxAppConfig cfg = {"ps4", "ps4-orbis-videoout", MPX_TIER_2,
-                      MPX_PS4_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION};
+                      MPX_PS4_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION, false};
 #ifdef MPX_ENABLE_CODECS
   st = mpx_console_codec_init(&g_codec);
   if (st == MPX_OK) {

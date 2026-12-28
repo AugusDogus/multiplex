@@ -1,22 +1,10 @@
-/* The Wii's controllers and widescreen, as test-gx.sh runs them on the host. */
+/* The Wii's controllers, as test-gx.sh runs them on the host. */
 #include "gx_hal.h"
 #include "gx_wii_pad.h"
-#include "../shared/mpx_wide.h"
 #include <assert.h>
 #include <stdio.h>
 
-static bool widens(MpxRect from, int x, int w) {
-  const MpxDrawCmd cmd = {.rect = from, .flags = MPX_DRAW_FLAG_FULL_BLEED};
-  MpxRect to = mpx_wide_rect(&cmd, 640);
-  return to.x == x && to.w == w && to.y == from.y && to.h == from.h;
-}
-
 int main(void) {
-  assert(widens((MpxRect){0, 0, 640, 480}, -107, 854));
-  assert(widens((MpxRect){0, 0, 200, 480}, -107, 307));
-  assert(widens((MpxRect){212, 0, 428, 270}, 212, 535)); /* The backdrop. */
-  assert(widens((MpxRect){212, 0, 300, 270}, 212, 300)); /* A shade inside. */
-
   MpxPad pad = MPX_PAD_WII;
   const MpxWiiPlugged none = MPX_WII_PLUGGED_NONE;
   assert(mpx_wii_buttons(MPX_WII_UP, none, &pad) == MPX_BTN_UP);
@@ -52,5 +40,5 @@ int main(void) {
   /* The Remote it hangs from still works. */
   assert(mpx_wii_buttons(MPX_WII_A, classic, &pad) == MPX_BTN_ACCEPT);
   assert(pad == MPX_PAD_WII);
-  puts("PASS: Wii widescreen, Remote, sideways, Nunchuk and Classic Controller");
+  puts("PASS: Wii Remote, sideways, Nunchuk and Classic Controller");
 }

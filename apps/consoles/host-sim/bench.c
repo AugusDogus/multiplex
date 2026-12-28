@@ -106,7 +106,7 @@ static void report(const char *what, size_t n) {
 }
 
 static void open_scene(MpxTier tier, const char *name, bool artwork) {
-  const MpxAppConfig cfg = {"bench", "bench", tier, 0u, MPX_PAD_PLAYSTATION};
+  const MpxAppConfig cfg = {"bench", "bench", tier, 0u, MPX_PAD_PLAYSTATION, false};
   mpx_fb_renderer_init(&renderer, pool, sizeof(pool));
   mpx_fb_renderer_set_video_hook(&renderer, (MpxFbVideoHook){NULL, pull});
   memset(&bands, 0, sizeof(bands));

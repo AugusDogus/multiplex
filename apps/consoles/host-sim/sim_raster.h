@@ -51,7 +51,7 @@ MpxGfxHal sim_gfx(SimRaster *r);
 MpxStatus sim_gfx_submit(void *ctx, const MpxDrawList *list);
 /* The next frame takes a fresh picture from the decoder. */
 void sim_forget_video(SimRaster *r);
-GateReport sim_gate_480i(const SimRaster *r, const char *label);
+GateReport sim_gate_480i(const SimRaster *r, MpxRect safe, const char *label);
 /* Draws the list, runs the 480i gate or the HD checks, and writes the PNG. */
 bool sim_check(SimRaster *r, const MpxDrawList *list, const char *label,
                const char *png_path);

@@ -56,7 +56,7 @@ static void home_down(MpxApp *app) {
 /* A remote points at the second tile. */
 static void home_pointer(MpxApp *app) {
   home_down(app);
-  const MpxRect vp = mpx_layout_for_tier(app->tier).viewport;
+  const MpxRect vp = mpx_app_layout(app).viewport;
   app->pointer = (MpxPointer){.shown = true,
                               .x = (int16_t)(vp.w * 2 / 5),
                               .y = (int16_t)(vp.h * 7 / 10)};

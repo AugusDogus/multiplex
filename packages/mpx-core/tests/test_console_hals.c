@@ -681,7 +681,7 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
   verify_real_hal_subsystems(name, hal, port);
 
   MpxAppConfig cfg = {name, name, tier, UINT64_C(64) * 1024u * 1024u,
-                      MPX_PAD_XBOX};
+                      MPX_PAD_XBOX, false};
   CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, name);
   verify_artwork(hal, &app, port);
   CHECK(mpx_app_seed_demo(&app) == MPX_OK, name);
@@ -882,7 +882,7 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
   static MpxDrawList list;
   CHECK(mpx_dc_quads_init(&fresh, sheet) == MPX_OK, "dreamcast sheet");
   MpxAppConfig cfg = {"dreamcast", "dreamcast", MPX_TIER_4,
-                      MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST};
+                      MPX_DC_MAIN_RAM_BYTES, MPX_PAD_DREAMCAST, false};
   ctx->quads.store_cell = store_cell;
   /* Every page host-sim draws, so nothing looks different on this GPU. */
   for (size_t i = 0u; i < scene_count; ++i) {
@@ -1050,7 +1050,7 @@ static void verify_ps2_pages(MpxPs2Context *ctx, MpxPlatformHal *hal) {
   static MpxApp app;
   static MpxDrawList list;
   static uint8_t rgba[7 * 3 * 4];
-  MpxAppConfig cfg = {"ps2", "ps2", MPX_TIER_4, 0u, MPX_PAD_PLAYSTATION_START};
+  MpxAppConfig cfg = {"ps2", "ps2", MPX_TIER_4, 0u, MPX_PAD_PLAYSTATION_START, false};
   CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK &&
             mpx_app_seed_demo(&app) == MPX_OK &&
             mpx_app_render(&app, &list, 16667u) == MPX_OK,
@@ -1107,7 +1107,7 @@ static void verify_explicit_server(void) {
   MpxPlatformHal hal = {.media = {.ctx = &player},
                         .net = {.ctx = &net, .http_request = auth_http}};
   MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u,
-                      MPX_PAD_XBOX};
+                      MPX_PAD_XBOX, false};
   MpxConsoleAppState *s = &mpx_console_state;
   const char *server = "http://pms.test";
   auth_url = "https://plex.tv";
@@ -1200,7 +1200,7 @@ static void start_runner(MpxPlatformHal *hal, MpxMediaPlayer *player) {
   s->hooks.now_us = slow_now;
   s->link = MPX_CONSOLE_LINK_ONLINE;
   const MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u,
-                            MPX_PAD_XBOX};
+                            MPX_PAD_XBOX, false};
   CHECK(mpx_app_init(&s->app, &cfg, 0u) == MPX_OK &&
             mpx_plex_init(&s->plex, hal->net, (MpxStorageHal){0},
                           "http://pms.test", "console", s->plex_io,

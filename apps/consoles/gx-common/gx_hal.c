@@ -6,7 +6,6 @@
  * MpxDrawList is emitted directly as GX_QUADS vertex streams into the GPU FIFO.
  */
 #include "gx_hal.h"
-#include "../shared/mpx_wide.h"
 #include "mpx_fb_render.h"
 #include "mpx_font_atlas.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
@@ -83,18 +82,12 @@ static GXRModeObj g_rmode_storage;
 static GXRModeObj *g_rmode = NULL;
 static bool g_widescreen = false;
 
-static MpxRect gx_full_bleed_rect(const MpxGxContext *ctx,
-                                  const MpxDrawCmd *cmd) {
-  return g_widescreen ? mpx_wide_rect(cmd, (int16_t)ctx->fb_width) : cmd->rect;
-}
-
 static void gx_set_scissor_logical(MpxRect r) {
   int32_t sx0 = r.x;
   int32_t sx1 = (int32_t)r.x + (int32_t)r.w;
   if (g_widescreen) {
-    sx0 = ((sx0 + MPX_WIDE_PAD) * (int32_t)g_rmode->fbWidth) / MPX_WIDE_W;
-    sx1 = ((sx1 + MPX_WIDE_PAD) * (int32_t)g_rmode->fbWidth + MPX_WIDE_W - 1) /
-          MPX_WIDE_W;
+    sx0 = sx0 * (int32_t)g_rmode->fbWidth / MPX_WIDE_W;
+    sx1 = (sx1 * (int32_t)g_rmode->fbWidth + MPX_WIDE_W - 1) / MPX_WIDE_W;
   }
   if (sx0 < 0) {
     sx0 = 0;
@@ -841,7 +834,7 @@ static uint64_t gx_heard_ms(const MpxGxContext *ctx) {
 
 /* The decoded picture at its own shape, on the plane's letterbox color. */
 static void gx_emit_video_quad(MpxGxContext *ctx, const MpxDrawCmd *cmd) {
-  MpxRect r = gx_full_bleed_rect(ctx, cmd);
+  MpxRect r = cmd->rect;
   MpxDcVideoFrame frame;
   if (ctx->decoder == NULL || ctx->media_ctx.state == MPX_PLAYER_IDLE ||
       mpx_dc_media_pull(ctx->decoder, gx_heard_ms(ctx), &frame) != MPX_OK) {
@@ -930,7 +923,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
 #if defined(__GAMECUBE__) || defined(__WII__)
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
   int clip_top = 0;
-  clip_stack[0].x = g_widescreen ? (int16_t)-MPX_WIDE_PAD : 0;
+  clip_stack[0].x = 0;
   clip_stack[0].y = 0;
   clip_stack[0].w =
       g_widescreen ? (int16_t)MPX_WIDE_W : (int16_t)g_rmode->fbWidth;
@@ -946,7 +939,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
       switch ((MpxDrawCmdType)c->type) {
       case MPX_DRAW_FILL_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_rect_with_border(gx_full_bleed_rect(ctx, c), c->color,
+        gx_emit_rect_with_border(c->rect, c->color,
                                  c->data.fill_rect.border_color, c->stroke_px,
                                  0);
 #endif
@@ -968,7 +961,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_GRADIENT_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_surface(gx_full_bleed_rect(ctx, c),
+        gx_emit_surface(c->rect,
                         (GxPaint){.tl = c->data.gradient_quad.color_tl,
                                   .tr = c->data.gradient_quad.color_tr,
                                   .bl = c->data.gradient_quad.color_bl,
@@ -980,7 +973,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_TEXTURE_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_cinema_texture_quad(ctx, c, gx_full_bleed_rect(ctx, c));
+        gx_emit_cinema_texture_quad(ctx, c, c->rect);
 #endif
         ctx->submitted_quads += 1u;
         break;
@@ -1150,11 +1143,9 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
   }
 #endif
 #if defined(__WII__)
-  /* The library smooths this, and knows where the sensor bar is. A wide screen
-   * goes on beside the page's 640 columns. */
+  /* The library smooths this, and knows where the sensor bar is. */
   out_state->pointing = remote->ir.valid != 0;
-  out_state->pointer_x =
-      (int16_t)(remote->ir.x - (g_widescreen ? MPX_WIDE_PAD : 0));
+  out_state->pointer_x = (int16_t)remote->ir.x;
   out_state->pointer_y = (int16_t)remote->ir.y;
 #endif
   if (sy > STICK) mapped |= MPX_BTN_UP;
@@ -1546,7 +1537,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   g_widescreen = false;
 #if defined(__WII__)
   if (CONF_GetAspectRatio() == CONF_ASPECT_16_9) {
-    g_widescreen = true;
+    g_widescreen = ctx->wide = true;
   }
   WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
   WPAD_SetVRes(WPAD_CHAN_0, g_widescreen ? MPX_WIDE_W : MPX_TIER4_LOGICAL_W,
@@ -1612,13 +1603,8 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   GX_SetCurrentMtx(GX_PNMTX0);
 
   Mtx44 ortho;
-  if (g_widescreen) {
-    guOrtho(ortho, 0.0f, (f32)ctx->fb_height, -(f32)MPX_WIDE_PAD,
-            (f32)(ctx->fb_width + MPX_WIDE_PAD), -1.0f, 1.0f);
-  } else {
-    guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f, (f32)ctx->fb_width, -1.0f,
-            1.0f);
-  }
+  guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f,
+          g_widescreen ? (f32)MPX_WIDE_W : (f32)ctx->fb_width, -1.0f, 1.0f);
   GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
 
   MpxStatus font_status = gx_init_font_atlas();

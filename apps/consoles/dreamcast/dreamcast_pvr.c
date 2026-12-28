@@ -648,23 +648,16 @@ static void dc_emit_video_plane(MpxDcQuadList *q, const MpxDrawCmd *cmd,
 
 MpxStatus mpx_dc_quads_append(MpxDcQuadList *q, const MpxDrawList *list) {
   if (q == NULL || list == NULL ||
-      list->layout.viewport.w != MPX_DC_FB_WIDTH ||
+      list->layout.viewport.w != (q->wide ? MPX_WIDE_W : MPX_DC_FB_WIDTH) ||
       list->layout.viewport.h != MPX_DC_FB_HEIGHT) {
     return MPX_ERR_INVALID_ARG;
   }
   uint32_t dropped = q->quads_dropped;
   DcBox clips[MPX_MAX_CLIP_DEPTH + 1];
   int depth = 0;
-  const int32_t pad = q->wide ? MPX_WIDE_PAD : 0;
-  clips[0] = (DcBox){-pad, 0, MPX_DC_FB_WIDTH + pad, MPX_DC_FB_HEIGHT};
+  clips[0] = (DcBox){0, 0, list->layout.viewport.w, MPX_DC_FB_HEIGHT};
   for (size_t i = 0u; i < list->cmd_count; ++i) {
-    MpxDrawCmd widened;
     const MpxDrawCmd *c = &list->cmds[i];
-    if (q->wide) {
-      widened = *c;
-      widened.rect = mpx_wide_rect(c, MPX_DC_FB_WIDTH);
-      c = &widened;
-    }
     DcBox clip = clips[depth];
     switch ((MpxDrawCmdType)c->type) {
     case MPX_DRAW_FILL_RECT:
