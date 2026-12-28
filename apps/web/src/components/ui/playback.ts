@@ -1,0 +1,315 @@
+/** What the player's media element is doing, and what can be done to it. */
+import { type RefObject, type SyntheticEvent, useEffect, useRef, useState } from "react";
+import type { PlaybackIntent } from "../../client/playback";
+import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
+import { useStream } from "./playerStream";
+import { type SyncCommand, useRoomCommand } from "./playerSync";
+import { SeekRange } from "./seekRange";
+import { Volume } from "./volume";
+
+/** How long the "+ 10" of a skip stays; skips within it add up. */
+const skipShownMs = 700;
+
+/** What the media element reports, for progress tracking. Times are milliseconds. */
+export type PlaybackSample = {
+  readonly kind: "Tick" | "Seeked";
+  readonly paused: boolean;
+  /** Whether the stream has played out. */
+  readonly ended: boolean;
+  readonly positionMs: number;
+  readonly durationMs: number;
+  /** How far a live stream plays behind the newest part the server has. */
+  readonly behindLiveMs: number;
+  /** Whether a live stream plays the newest part it can. */
+  readonly newest: boolean;
+};
+
+type Clock = {
+  readonly current: number;
+  readonly duration: number;
+  readonly buffered: number;
+  readonly paused: boolean;
+};
+
+function bufferedEnd(el: HTMLMediaElement) {
+  const t = el.currentTime;
+  for (let i = 0; i < el.buffered.length; i++)
+    if (el.buffered.start(i) <= t && t <= el.buffered.end(i)) return el.buffered.end(i);
+  return 0;
+}
+
+export function usePlayback(
+  media: RefObject<HTMLMediaElement | null>,
+  options: {
+    readonly intent: PlaybackIntent;
+    readonly startAtSeconds: number;
+    readonly autoplay: boolean;
+    /** What a Watch Together room says to do. It decides over `autoplay`. */
+    readonly command: SyncCommand | undefined;
+    /** Whether the viewer may choose a speed. */
+    readonly speedAllowed: boolean;
+    readonly onSeek: (positionMs: number) => void;
+    readonly onPlayPause: (paused: boolean, positionMs: number) => void;
+    readonly onSample: ((sample: PlaybackSample) => void) | undefined;
+    readonly onStreamLost: (() => boolean) | undefined;
+    readonly onReadiness: ((ready: boolean) => void) | undefined;
+  },
+) {
+  const { intent, startAtSeconds, autoplay, command, speedAllowed } = options;
+  const live = intent.kind === "Hls" && intent.live;
+  const [time, setTime] = useState<Clock>({ current: 0, duration: 0, buffered: 0, paused: true });
+  /** Which ways a live stream can skip from here. */
+  const [skips, setSkips] = useState(SeekRange.skips(undefined, 0));
+  /** Where the seek bar is being dragged to. */
+  const [scrub, setScrub] = useState<number | null>(null);
+  const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
+  const [waiting, setWaiting] = useState(true);
+  const [ended, setEnded] = useState(false);
+  const [rate, setRate] = useState(1);
+  /** The skip just made, shown over the picture for a moment. */
+  const [skipped, setSkipped] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (media.current && intent.kind !== "Image") setEnded(false);
+  }, [intent, startAtSeconds, autoplay]);
+  const stream = useStream(
+    media,
+    { intent, startAtSeconds, autoplay },
+    { isLed: () => command !== undefined, onLost: options.onStreamLost },
+  );
+  const follow = useRoomCommand(media, command, stream.setBlocked);
+  useEffect(() => {
+    const el = media.current;
+    if (el && speedAllowed) el.playbackRate = rate;
+  }, [rate, speedAllowed]);
+
+  const range = (el: HTMLMediaElement) =>
+    live
+      ? SeekRange.live(el.seekable, stream.liveEdge.current?.()?.atSeconds)
+      : SeekRange.recorded(el.duration);
+  const skipsFrom = (el: HTMLMediaElement) =>
+    SeekRange.skips(range(el), el.currentTime, stream.liveEdge.current?.()?.segmentSeconds);
+
+  const sync = () => {
+    const el = media.current;
+    if (!el) return;
+    setSkips(skipsFrom(el));
+    setTime({
+      current: el.currentTime,
+      duration: el.duration,
+      buffered: bufferedEnd(el),
+      paused: el.paused,
+    });
+  };
+  const syncVolume = () => {
+    const el = media.current;
+    if (el) setVolume({ level: el.volume, muted: el.muted });
+  };
+
+  const sample = (kind: PlaybackSample["kind"]) => {
+    const el = media.current;
+    if (el)
+      options.onSample?.({
+        kind,
+        paused: el.paused,
+        ended: el.ended,
+        positionMs: el.currentTime * 1000,
+        durationMs: el.duration * 1000,
+        behindLiveMs:
+          live && el.seekable.length > 0
+            ? Math.max(0, el.seekable.end(el.seekable.length - 1) - el.currentTime) * 1000
+            : 0,
+        // Browsers that play HLS themselves do not say how near live they can get.
+        newest: stream.liveEdge.current === undefined || !skipsFrom(el).forward,
+      });
+  };
+
+  const activity = useRef<MediaActivity>(BufferReadiness.loading);
+  const readiness = (change: Partial<MediaActivity> = {}) => {
+    activity.current = { ...activity.current, ...change };
+    const el = media.current;
+    if (el)
+      options.onReadiness?.(
+        BufferReadiness.of(
+          {
+            readyState: el.readyState,
+            currentTime: el.currentTime,
+            duration: el.duration,
+            bufferedEnd: bufferedEnd(el),
+          },
+          activity.current,
+        ),
+      );
+  };
+
+  function togglePlay() {
+    const el = media.current;
+    if (!el) return;
+    const paused = !el.paused;
+    if (paused) el.pause();
+    else
+      el.play().then(
+        () => stream.setBlocked(false),
+        () => stream.setBlocked(true),
+      );
+    options.onPlayPause(paused, el.currentTime * 1000);
+  }
+
+  function seekTo(seconds: number) {
+    setScrub(null);
+    const el = media.current;
+    const reach = el ? range(el) : undefined;
+    if (!el || reach === undefined) return;
+    const target = Math.min(reach.end, Math.max(reach.start, seconds));
+    el.currentTime = target;
+    // Hold the fill at the target until the element reports it, so it never snaps back.
+    setTime((t) => ({ ...t, current: target }));
+    if (!live) options.onSeek(target * 1000);
+  }
+
+  const skipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(skipTimer.current), []);
+  const skip = (seconds: number) => {
+    const el = media.current;
+    if (!el) return;
+    const ways = skipsFrom(el);
+    // A recording always skips, if only to its start or end.
+    if (live && !(seconds > 0 ? ways.forward : ways.back)) return;
+    seekTo(el.currentTime + seconds);
+    setSkipped((now) =>
+      now !== null && Math.sign(now) === Math.sign(seconds) ? now + seconds : seconds,
+    );
+    clearTimeout(skipTimer.current);
+    skipTimer.current = setTimeout(() => setSkipped(null), skipShownMs);
+  };
+
+  function toggleMute() {
+    const el = media.current;
+    if (el) el.muted = !el.muted;
+  }
+
+  function changeVolume(level: number) {
+    const el = media.current;
+    if (!el) return;
+    el.volume = level;
+    el.muted = level === 0;
+  }
+
+  /** For the media element. */
+  const events = {
+    onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
+      if (speedAllowed) event.currentTarget.playbackRate = rate;
+      follow();
+      sync();
+      syncVolume();
+      readiness();
+    },
+    onTimeUpdate: () => {
+      sync();
+      sample("Tick");
+    },
+    onDurationChange: sync,
+    onProgress: () => {
+      sync();
+      readiness({ stalled: false });
+    },
+    onPlay: () => {
+      sync();
+      sample("Tick");
+    },
+    onPause: () => {
+      sync();
+      sample("Tick");
+    },
+    onVolumeChange: syncVolume,
+    onLoadStart: () => {
+      setWaiting(true);
+      readiness(BufferReadiness.loading);
+    },
+    onEmptied: () => readiness(BufferReadiness.loading),
+    onWaiting: () => {
+      setWaiting(true);
+      readiness({ waiting: true });
+    },
+    onStalled: () => readiness({ stalled: true }),
+    onCanPlay: () => {
+      setWaiting(false);
+      readiness({ waiting: false, stalled: false });
+    },
+    onCanPlayThrough: () => readiness({ waiting: false, stalled: false }),
+    onSeeking: () => readiness({ seeking: true }),
+    onSeeked: () => {
+      setWaiting(false);
+      sample("Seeked");
+      readiness({ seeking: false });
+    },
+    onPlaying: () => {
+      setWaiting(false);
+      setEnded(false);
+      sync();
+      readiness({ waiting: false, stalled: false });
+    },
+    onEnded: () => {
+      sync();
+      sample("Tick");
+      setEnded(true);
+    },
+    onError: () => {
+      // A browser that plays HLS itself names no status, so its first failure may be a dropped
+      // session; `onStreamLost` refuses when the reopened stream fails too.
+      if (
+        intent.kind === "Hls" &&
+        intent.engine === "native" &&
+        !intent.live &&
+        options.onStreamLost?.()
+      ) {
+        setWaiting(true);
+        options.onReadiness?.(false);
+        return;
+      }
+      setWaiting(false);
+      stream.setFailure({
+        text: "This browser cannot play this file. Try another quality in the settings, or another browser.",
+        ...(media.current?.error === null || media.current?.error === undefined
+          ? {}
+          : { details: `Media error ${media.current.error.code}: ${media.current.error.message}` }),
+      });
+      // The element has nothing playable left until a new stream loads.
+      options.onReadiness?.(false);
+    },
+  };
+
+  return {
+    live,
+    time,
+    skips,
+    skipped,
+    scrub,
+    setScrub,
+    volume,
+    waiting,
+    ended,
+    rate,
+    setRate,
+    /** Plays at another speed for as long as the picture is held down; `null` ends it. */
+    holdRate: (held: number | null) => {
+      const el = media.current;
+      if (el) el.playbackRate = held ?? rate;
+    },
+    failure: stream.failure,
+    blocked: stream.blocked,
+    togglePlay,
+    seekTo,
+    skip,
+    toggleMute,
+    changeVolume,
+    /** Turns the volume with the wheel; answers whether there is anything to turn. */
+    scrollVolume: (event: WheelEvent) => {
+      const el = media.current;
+      if (!el) return false;
+      changeVolume(Volume.scrolled({ level: el.volume, muted: el.muted }, event));
+      return true;
+    },
+    events,
+  };
+}
