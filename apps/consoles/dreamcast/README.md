@@ -81,7 +81,7 @@ Film-like 256x144 video takes about 140 KB more heap than the test clip.
 ## Known limits
 
 - **Real hardware**: speed, video output, sound, the VMU, burned discs and the Broadband Adapter are all unproven on a console.
-- **Decode speed**: in Flycast, film-like 24 fps video at 256x144 and 300 kbps takes 24 ms a picture. 21 of 24 pictures a second are shown, with the dips while a segment downloads, and the sound never stops. At 320x180 and 500 kbps it was 7. Flycast does not model cache misses, so a console will be slower.
+- **Decode speed**: in Flycast, a film at 256x144 and 300 kbps shows 19 of its 24 pictures a second, 17 in the worst half minute. The sound has no gaps, and the picture stays with it. [ENGINEERING.md](../ENGINEERING.md#video-speed) has every console side by side. Flycast does not model cache misses, so a console will be slower.
 
 - **Without a memory card** the sign-in lasts until power off.
 

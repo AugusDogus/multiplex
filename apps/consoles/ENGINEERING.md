@@ -80,19 +80,48 @@ A song comes from `/music/:/transcode/universal` as stereo AAC in MPEG-TS, up to
 
 A console that draws with its CPU has about 128 ms of sound ahead of a frame that takes long. On a GameCube in Dolphin browsing never interrupts the music. On real hardware that has not been tried.
 
+## Video speed
+
+What each console asks the server for, and how it then plays a film of 24 pictures a second. **No real console has been measured, and one will be slower**: Flycast, Dolphin and PCSX2 do not model the processor's cache misses. RPCS3 and shadPS4 are as fast as the computer they run on, so they say little about a console.
+
+| Console       | Asks for at most                   | A widescreen film | Shown a second | In the worst half minute | Over 100 ms behind the sound | Worst        | Measured in                                                                                             |
+| ------------- | ---------------------------------- | ----------------- | -------------- | ------------------------ | ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------- |
+| Dreamcast     | 256x160, 300 kbps                  | 256x144           | 19             | 17                       | 1% of the time               | 0.3 s        | Flycast                                                                                                 |
+| GameCube      | 320x240, 500 kbps                  | 320x180           | 23             | 23                       | Never                        | 0.1 s        | Dolphin                                                                                                 |
+| Wii           | 320x240, 500 kbps                  | 320x180           | 23             | 23                       | Never                        | 0.1 s        | Dolphin                                                                                                 |
+| PlayStation 2 | 256x192, 300 kbps                  | 256x144           | 23             | 22                       | Never                        | 0.1 s        | PCSX2                                                                                                   |
+| PlayStation 3 | 720p, 4 Mbps, but starts at 480p   | 480p              | 23 to 24       | 23                       | 1% of the time               | 0.1 s        | RPCS3. There is an [estimate](ps3/README.md#video) for a console                                        |
+| PlayStation 4 | 1080p, 12 Mbps, but starts at 720p | 720p              | 24             | Not measured             | Never                        | 0.1 s        | shadPS4, in the seconds when it drew at least 30 times                                                  |
+| Xbox One      | 1080p, 12 Mbps                     | 1080p             | 24             | Not measured             | Not measured                 | Not measured | A Windows PC with four cores, earlier version                                                           |
+| Switch        | 720p, 4 Mbps                       | 720p              | Not measured   | Not measured             | Not measured                 | Not measured | Ryujinx is far too slow. There is an [estimate](switch/README.md#video) for a console                   |
+| Xbox          | 480x360, 1 Mbps                    | 480x270           | Not measured   | Not measured             | Not measured                 | Not measured | xemu, earlier version, played 20 minutes without an error. On a busy computer it is too slow to measure |
+| PlayStation 5 | 1080p, 12 Mbps                     | 1080p             | Not measured   | Not measured             | Not measured                 | Not measured | It has not played a film yet                                                                            |
+
+- Measured in December 2026 with two to three minutes of Tears of Steel. The Dreamcast, GameCube and Wii also played Sintel, and the table has the lower result. The sound had no gaps, except for 7 or 8 short ones in two minutes on the Wii. It had them before as well, and why is not known.
+- **Look at the pictures and at how late they are together.** A decoder can show more pictures only by letting them fall behind the sound. The Dreamcast showed 23 a second that way, and was over 100 ms late 40% of the time.
+- `MPX_LONG_FILM=<file>` with `MPX_LONG_MINUTES=4` measures it again and gives all of these numbers. It fails when the picture is over 100 ms late for more than a tenth of the time. Without a film it plays moving bars under noise, which are easier to decode.
+
+How `shared/mpx_media_decoder.c` keeps up on a slow console:
+
+- Playback goes on after every picture (`play_on` in `mpx_player.h`), so sound never waits for a second one.
+- A turn of the main loop shows only the last picture it decodes. So it decodes one, or more if they are quick.
+- When a picture comes late, those that no other needs are skipped.
+- Only when that is not enough, 80 ms behind, may a turn decode several. A console that draws fewer than 24 times a second needs that.
+- Faster than normal, most pictures are left out already (below), and a turn may always decode several.
+
 ## Playing faster or slower
 
 Films, episodes and long tracks play at 0.5x to 2x. `mpx_stretch.c` keeps the pitch (WSOLA: pieces of 20 ms, each placed where it fits the one before best) and always hands a console 48 frames for each real millisecond, so its sound queue never notices. A room's nudge of a few hundredths does not go through it.
 
-At a higher speed there are more pictures to decode. When a quarter of them go by unseen, the decoder leaves out the ones no other needs, and after that every B picture. What is left comes evenly, and the sound never waits for it. In emulators, with film-like 24 fps video at the size each console asks for:
+At a higher speed there are more pictures to decode. When a quarter of them go by unseen, the decoder leaves out the ones no other needs, and after that every B picture. What is left comes evenly. In emulators, at the size each console asks for:
 
-| Console               | Stretching sound | Pictures shown a second at 1x, 1.25x, 1.5x and 2x |
-| --------------------- | ---------------- | ------------------------------------------------- |
-| GameCube (Dolphin)    | 2% of the CPU    | 22, 25, 18, 15                                    |
-| PlayStation 2 (PCSX2) | 3% of the CPU    | 22, 19, 13, 16                                    |
-| Dreamcast (Flycast)   | 5% of the CPU    | 10, 8, 9, 10                                      |
+| Console                                | Stretching sound | Pictures shown a second at 1x, 1.25x, 1.5x and 2x |
+| -------------------------------------- | ---------------- | ------------------------------------------------- |
+| GameCube (Dolphin)                     | 2% of the CPU    | 22, 25, 18, 15                                    |
+| PlayStation 2 (PCSX2), earlier version | 3% of the CPU    | 22, 19, 13, 16                                    |
+| Dreamcast (Flycast)                    | 5% of the CPU    | 19, 12, 13, 11                                    |
 
-These emulators do not model cache misses, so a console will be slower. The Dreamcast row is of a clip that is hard for it at 1x as well.
+The Dreamcast played Tears of Steel. Its sound had 3 to 5 short gaps in a minute and a half at 1.25x and 1.5x, and one a second at 2x. The other two rows are from an earlier version.
 
 ## Playback settings
 
@@ -252,7 +281,7 @@ The atlas draws Latin letters with their accents, and outlines draw other script
 
 `make -C apps/consoles/<gamecube|wii|dreamcast> smoke` runs the app in Dolphin 2609 or Flycast 2.6, inside a container, with no window and no sound. CI does the same (`.github/workflows/ci.yml`). Each one signs in, shows Home with artwork, plays a title with moving pictures and sound, joins a Watch Together room, plays a channel, goes back in it and returns to live, starts again without a code, and asks for a new one when the server refuses the old. The steps are in [`smoke/smoke.sh`](smoke/smoke.sh).
 
-- `MPX_LONG_MINUTES=25` plays a film that long instead (`MPX_LONG_OF=channel` for live TV), and reports every two minutes what could grow or drift: memory, sound, pictures and connections. The _Long console playback_ workflow does that for all three.
+- `MPX_LONG_MINUTES=25` plays a film that long instead (`MPX_LONG_OF=channel` for live TV, `MPX_LONG_FILM=<file>` for a real film), and reports every two minutes what could grow or drift: memory, sound, pictures and connections. The _Long console playback_ workflow does that for all three.
 - `MPX_LEAVE_TIMES=20` opens and leaves videos that often.
 
 CI also installs the Xbox One app on Windows and uses it ([how](xbox-one/README.md#what-works)). The other consoles have a script in their `scripts` folder that starts their emulator. Those are run by hand.
@@ -285,5 +314,6 @@ Each console's own libraries come on top. `licenses.sh` refuses the consoles who
 So a PlayStation 4 or 5 build can only be passed on as a whole under the GPL-3.0, with all of its source. Our own code and the libraries above allow that, and all of ours is in this repository. The source itself stays under the MIT license.
 
 - `switch/Containerfile` removes devkitPro's own FFmpeg, which is built with `--enable-gpl`, so that nothing links it by accident.
+- **The Xbox is the only console whose C library is PDCLib**, which leaves out some of the standard: its `sscanf` crashes on `%*[`. The PS4 and PS5 use Sony's own, the Xbox One Microsoft's, and all others newlib.
 - Both libraries allocate memory, so the rule that nothing calls `malloc` holds for the core and the HALs, not for a finished app.
 - `host-sim` links the computer's own FFmpeg and Mbed TLS. It is a test tool and is not shipped.
