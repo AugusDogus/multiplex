@@ -116,7 +116,8 @@ public struct SyncplayMachine: Sendable, Equatable {
         }
     }
 
-    public let localDeviceID: String
+    /// This connection's name in the room. The server's Hello can change it, see `joined(as:)`.
+    public private(set) var localDeviceID: String
     public private(set) var commandID: UInt64
     public private(set) var paused: Bool
     public private(set) var positionMs: UInt64
@@ -155,6 +156,12 @@ public struct SyncplayMachine: Sendable, Equatable {
                 lastSenderDeviceID: nil
             )
             : nil
+    }
+
+    /// Goes by the name the server gave this connection. It is not the one asked for when another
+    /// device of the same person, or our own lost connection, still has that.
+    public mutating func joined(as name: String) {
+        localDeviceID = name
     }
 
     /// Shared timeline position at `nowMs`, without mutating state.

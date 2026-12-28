@@ -5,6 +5,17 @@ public struct Seat: Sendable, Equatable, Identifiable {
     public let username: String
     public let isReady: Bool?
     public var id: String { username }
+
+    /// Whether this is a seat of the person who joins as `name`: SyncPlay gives their second device
+    /// the same name with underscores.
+    public func isSeat(of name: String) -> Bool {
+        Self.bare(username) == Self.bare(name)
+    }
+
+    /// The name without the underscores SyncPlay appends to one already taken.
+    static func bare(_ name: String) -> String {
+        String(name.reversed().drop { $0 == "_" }.reversed())
+    }
 }
 
 /// Direct SyncPlay 1.6.4 peer over `syncplay.plex.tv` (or the emulator). Holds the arbitrated
@@ -24,6 +35,7 @@ public actor SyncPlaySession {
         /// Emulator only: live SyncPlay must never see the Plex token.
         public let token: String?
         public let room: String
+        /// The name to ask for. The server answers `Hello` with the one it gave: `machine.localDeviceID`.
         public let username: String
         public let drift: DriftConfig
         public let timeout: Duration
@@ -368,6 +380,7 @@ public actor SyncPlaySession {
     private func receive(_ frame: SyncPlayFrames.Inbound, on connection: any WebSocketConnection) async {
         switch frame {
         case let .hello(hello):
+            machine.joined(as: hello.username)
             continuation.yield(.welcome(username: hello.username))
         case let .state(state):
             latency.measure(state.ping, nowMs: now())
@@ -386,7 +399,7 @@ public actor SyncPlaySession {
                 )
             }
             if state.commandId.map({ $0 > 0 }) ?? (!state.playstate.paused || state.positionMs > 0) { authoritative = true }
-            guard let event = Self.remoteEvent(for: state, machine: machine, username: options.username, nowMs: now(), localPositionMs: measured, roomMs: roomMs) else {
+            guard let event = Self.remoteEvent(for: state, machine: machine, username: machine.localDeviceID, nowMs: now(), localPositionMs: measured, roomMs: roomMs) else {
                 return
             }
             let outcome = machine.apply(event)
@@ -439,7 +452,7 @@ public actor SyncPlaySession {
             throw .syncPlay(.notConnected(room: options.room))
         }
         let outcome = machine.apply(event)
-        continuation.yield(.playback(outcome, setBy: options.username))
+        continuation.yield(.playback(outcome, setBy: machine.localDeviceID))
         if case let .broadcast(commandID, paused, positionMs) = outcome.action {
             do throws(PlexError) {
                 let frame = switch options.wire {

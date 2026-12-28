@@ -19,6 +19,7 @@ export type SyncPlayOptions = {
   /** Emulator only: live SyncPlay must never see the Plex token. */
   readonly token?: string;
   readonly room: string;
+  /** The name to ask for. The server answers `Hello` with the one it gave, see `username()`. */
   readonly username: string;
   /** Defaults to {@link SyncPlayWire.fromUrl}: live Plex hosts never see Multiplex extensions. */
   readonly wire?: SyncPlayWire;
@@ -98,6 +99,11 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   let state: ArbiterState = Arbiter.initial(options.username, now());
   let confirmed: ArbiterState = state;
   /**
+   * This connection's name in the room, from the server's Hello. It is not the one asked for when
+   * another device of the same person, or our own lost connection, still has that.
+   */
+  let ownName = options.username;
+  /**
    * Whether the room has an authoritative timeline: a numbered command, or a live counter-only
    * State (which never carries `commandId`) that is already playing or past the start.
    */
@@ -135,12 +141,12 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     // sends that change to everybody with its own counter; any other server counter means a peer
     // changed playback; anything else is a heartbeat for the current state.
     const clientAck = ignoringOnTheFly?.client ?? 0;
-    const ours = clientAck > 0 && setBy === options.username;
+    const ours = clientAck > 0 && setBy === ownName;
     if ((ignoringOnTheFly?.server ?? 0) > 0 && !ours)
       return { ...base, fromDeviceId: setBy, commandId: current.commandId + 1 };
     if (clientAck > 0)
       return clientAck === current.commandId
-        ? { ...base, fromDeviceId: options.username, commandId: current.commandId }
+        ? { ...base, fromDeviceId: ownName, commandId: current.commandId }
         : undefined;
     if (current.authority.kind === "Claimed") return undefined;
     return { ...base, fromDeviceId: setBy, commandId: current.commandId };
@@ -157,10 +163,13 @@ export function connectSyncPlay(options: SyncPlayOptions) {
 
   function receive(frame: Inbound, reply: (frame: string) => void) {
     if ("Hello" in frame) {
+      ownName = frame.Hello.username;
+      state = { ...state, localDeviceId: ownName };
+      confirmed = { ...confirmed, localDeviceId: ownName };
       // As Plex clients do: ask for the seats, then name the room's item.
       reply(Frames.list());
       if (options.sourceUri !== undefined) reply(Frames.file(options.sourceUri));
-      return emit({ kind: "Welcome", username: frame.Hello.username });
+      return emit({ kind: "Welcome", username: ownName });
     }
     // Live SyncPlay has no Ping/Pong; answering one there would be an unknown command.
     if ("Ping" in frame) return wire === "Emulator" ? reply(Frames.pong(frame.Ping)) : undefined;
@@ -327,13 +336,13 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         Effect.tap(() =>
           Effect.sync(() => {
             state = step.state;
-            emit({ kind: "Playback", step, setBy: options.username });
+            emit({ kind: "Playback", step, setBy: ownName });
           }),
         ),
       );
     }
     state = step.state;
-    emit({ kind: "Playback", step, setBy: options.username });
+    emit({ kind: "Playback", step, setBy: ownName });
     return Effect.void;
   }
 
@@ -343,7 +352,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   }
 
   const session = {
-    username: options.username,
+    username: () => ownName,
     room: options.room,
     state: () => state,
     hasAuthoritativeState: () => authoritative || state.commandId > 0,

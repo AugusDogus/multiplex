@@ -25,7 +25,8 @@ are public, and the server binds to loopback.
 
 The server also accepts legacy SyncPlay usernames and
 `ignoringOnTheFly` counters. Playback positions use seconds. A late peer
-gets the latest playback state.
+gets the latest playback state. A username that is already connected gets an
+underscore, as on SyncPlay's server; `Hello` answers with the name in use.
 
 POST `{"latencyMs":50,"dropNext":1,"staleResources":true}` to
 `/emulate/fault` to replace fault settings. Drops consume the next HTTP

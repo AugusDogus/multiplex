@@ -13,3 +13,9 @@ test("a seat from a Plex app or a console shows its person, not its JSON", () =>
   expect(SeatName.shown("{broken", people)).toBe("Plex user");
   expect(SeatName.shown("viewer7", people)).toBe("viewer7");
 });
+
+test("a second device's seat is the same person's", () => {
+  expect(SeatName.same("alice_", "alice")).toBe(true);
+  expect(SeatName.same("alice", "alice__")).toBe(true);
+  expect(SeatName.same("alice", "al_ice")).toBe(false);
+});

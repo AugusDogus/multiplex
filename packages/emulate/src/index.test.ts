@@ -35,6 +35,8 @@ const metadata = S.decodeUnknownSync(
     }),
   }),
 );
+const RoomId = S.Struct({ id: S.String });
+const isHello = S.is(S.Struct({ Hello: S.Struct({ username: S.String }) }));
 async function client(username: string, room: string, token: string, commandId = 0) {
   const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws?X-Plex-Token=${token}`);
   const frames: Record<string, S.Json>[] = [];
@@ -211,6 +213,32 @@ test("SyncPlay requires an approved token and membership even with a claimed use
   });
   expect(code).toBe(1008);
   expect(await (await request("/emulate/status")).json()).toMatchObject({ clients: 0 });
+});
+test("a username already connected gets underscores, in any room and whatever its case", async () => {
+  const token = await approve();
+  const create = async () =>
+    S.decodeUnknownSync(RoomId)(await (await request("/rooms", token, "POST")).json()).id;
+  const [first, second] = [await create(), await create()];
+  const open: WebSocket[] = [];
+  const join = async (username: string, room: string) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws?X-Plex-Token=${token}`);
+    open.push(socket);
+    const { promise, resolve } = Promise.withResolvers<string>();
+    socket.addEventListener("message", ({ data }) => {
+      const frame: unknown = JSON.parse(String(data));
+      if (isHello(frame)) resolve(frame.Hello.username);
+    });
+    socket.addEventListener("open", () =>
+      socket.send(JSON.stringify({ Hello: { username, version: "1.6.4", room: { name: room } } })),
+    );
+    return promise;
+  };
+  expect(await join("alice", first)).toBe("alice");
+  expect(await join("alice", first)).toBe("alice_");
+  expect(await join("Alice", second)).toBe("Alice__");
+  // A client that asks again for the name it was given starts from the bare one.
+  expect(await join("alice_", second)).toBe("alice___");
+  for (const socket of open) socket.close();
 });
 test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observer", async () => {
   const preflight = await request("/api/v2/pins", "", "OPTIONS");

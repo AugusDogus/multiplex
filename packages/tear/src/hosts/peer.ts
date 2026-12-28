@@ -134,7 +134,7 @@ export function peerHost() {
           heartbeatTimeouts: peer.heartbeatTimeouts,
         };
       const state = sync.state();
-      const own = sync.seats().get(sync.username);
+      const own = sync.seats().get(sync.username());
       return {
         joined: true,
         open: sync.isOpen(),

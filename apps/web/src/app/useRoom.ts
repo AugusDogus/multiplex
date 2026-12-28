@@ -27,7 +27,7 @@ export function useRoom(
   const host = room.users.find((user) => user.id === hostId(room));
   const isHost = hostId(room) === session.user.id;
   // Seats without an account in their name leave a guest the name the room lists for the host.
-  const hostName = isHost ? sync.username : host?.title;
+  const hostName = isHost ? session.user.username : host?.title;
   const [seats, setSeats] = useState(() => sync.seats());
   const [live, setLive] = useState(() => sync.hasAuthoritativeState());
   const [connected, setConnected] = useState(() => sync.isOpen());
@@ -83,15 +83,18 @@ export function useRoom(
     [sync],
   );
 
+  const username = sync.username();
   const seatViews = useMemo(
     () =>
       Array.from(seats.values(), (seat) => ({
         name: SeatName.shown(seat.username, members),
-        you: seat.username === sync.username,
-        host: seat.username === hostName || SeatName.account(seat.username) === hostId(room),
+        you: seat.username === username,
+        host:
+          (hostName !== undefined && SeatName.same(seat.username, hostName)) ||
+          SeatName.account(seat.username) === hostId(room),
         ready: seat.isReady,
       })),
-    [seats, sync.username, hostName, room, members],
+    [seats, username, hostName, room, members],
   );
 
   return {

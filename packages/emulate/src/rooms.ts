@@ -195,6 +195,21 @@ function decodeFrame(message: string) {
 export function rooms() {
   const all = new Map<string, ReturnType<typeof createRoom>>();
   const active = new Map<Socket, ReturnType<typeof createRoom>>();
+  /**
+   * SyncPlay's server gives each connection a name of its own, across all rooms and whatever the
+   * case: one that is taken gets underscores (`findFreeUsername` in its `server.py`).
+   */
+  function freeName(wanted: string) {
+    const taken = new Set(
+      Array.from(all.values()).flatMap((room) =>
+        Array.from(room.peers.values(), (member) => member.username.toLowerCase()),
+      ),
+    );
+    let name = wanted;
+    if (taken.has(name.toLowerCase()) && name.endsWith("_")) name = name.replace(/_+$/, "") || "_";
+    while (taken.has(name.toLowerCase())) name += "_";
+    return name;
+  }
   let next = 1;
   async function route(req: Request, url: URL, userId: number) {
     const { pathname: path } = url;
@@ -256,7 +271,7 @@ export function rooms() {
     if ("Hello" in frame) {
       const room = all.get(frame.Hello.room.name);
       if (!room || current) return peer.close(1008, "Invalid room or duplicate Hello");
-      room.join(peer, frame.Hello.username);
+      room.join(peer, freeName(frame.Hello.username));
       if (room.peers.has(peer)) active.set(peer, room);
     } else if (current) current.receive(peer, frame);
     else peer.close(1008, "Send Hello first");

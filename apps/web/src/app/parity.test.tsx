@@ -478,7 +478,7 @@ async function planned(item: MediaItem): Promise<Planned> {
 
 /** A room member's SyncPlay session in the lobby: two seats, nothing playing yet. */
 const lobby: SyncPlaySession = fromPartial({
-  username: "augie",
+  username: () => "augie",
   room: liveRoom.id,
   seats: () =>
     new Map([

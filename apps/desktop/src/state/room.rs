@@ -9,7 +9,7 @@ use mpx_protocol::{
     ClientCapabilities, DriftConfig, LobbyStartPolicy, MediaItem, MediaKind, Participant,
     TierProfile,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomPhase {
@@ -29,10 +29,19 @@ pub struct WatchTogetherState {
     pub participants: Vec<Participant>,
     pub syncplay: SyncplayMachine,
     pub lobby: LobbyMachine,
+    /// Every connection in the room by its name, with the account it belongs to. One person can be
+    /// here on several devices, and has one seat.
+    pub connections: BTreeMap<String, Connection>,
     /// Plex user id of this desktop's seat, used for host-only controls.
     pub local_user_id: u64,
     pub last_drift_ms: i64,
     pub clock_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Connection {
+    pub user_id: u64,
+    pub is_ready: bool,
 }
 
 impl WatchTogetherState {
@@ -110,6 +119,7 @@ impl WatchTogetherState {
             participants,
             syncplay,
             lobby,
+            connections: BTreeMap::new(),
             local_user_id: 1001,
             last_drift_ms: 14,
             clock_ms: 12_000,

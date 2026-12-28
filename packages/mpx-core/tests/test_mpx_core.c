@@ -1658,6 +1658,22 @@ static void check_room_answer(const char *sent, JsonCursor want,
   }
 }
 
+/* Connects, and has the server answer with the name in at's "joinedAs". */
+static void join_room(MpxPlexClient *plex, MpxApp *app, LiveWireCapture *wire,
+                      JsonCursor at, const char *id) {
+  JsonCursor val;
+  char name[32] = {0}, hello[96];
+  MpxSyncEvent evt;
+  EXPECT(json_find_field(at, "joinedAs", &val) &&
+             json_parse_string(&val, name, sizeof(name)),
+         "%s: joinedAs", id);
+  snprintf(hello, sizeof(hello), "{\"Hello\":{\"username\":\"%s\"}}", name);
+  EXPECT(mpx_plex_ws_connect(plex, "room-1") == MPX_OK, "%s: connect", id);
+  wire->next_rx = hello;
+  EXPECT(mpx_plex_ws_poll_room(plex, app, 0u, &evt) == MPX_ERR_INCOMPLETE,
+         "%s: hello", id);
+}
+
 /* Plays spec/conformance/room.vectors.json through the real session. */
 static void run_room_vectors(JsonCursor root) {
   static MpxApp app;
@@ -1665,6 +1681,7 @@ static void run_room_vectors(JsonCursor root) {
   EXPECT(json_find_field(root, "roomVectors", &arr), "missing roomVectors");
   EXPECT(json_find_field(root, "silentLink", &val), "missing silentLink");
   uint64_t probe_after = room_u64(val, "probeAfterMs", "silentLink");
+  uint64_t give_up_after = room_u64(val, "giveUpAfterMs", "silentLink");
   bool first = true;
   size_t count = 0u;
   while (json_next_array_item(&arr, &first, &item)) {
@@ -1690,12 +1707,15 @@ static void run_room_vectors(JsonCursor root) {
                                       "https://syncplay.plex.tv") == MPX_OK,
            "%s: client", id);
     snprintf(plex.token, sizeof(plex.token), "live-token");
-    EXPECT(mpx_plex_ws_connect(&plex, "room-1") == MPX_OK, "%s: connect", id);
-    EXPECT(plex.ws_idle_ping_ms == probe_after, "silent link probe");
+    EXPECT(plex.ws_idle_ping_ms == probe_after &&
+               plex.ws_pong_timeout_ms == give_up_after,
+           "silent link");
     EXPECT(mpx_app_init(&app, NULL, 0u) == MPX_OK &&
                mpx_sync_init(&app.sync, "alice", 0u, true, 0u, 0u,
                              mpx_drift_config_default()) == MPX_OK,
            "%s: room", id);
+
+    join_room(&plex, &app, &wire, item, id);
 
     JsonCursor steps, step;
     EXPECT(json_find_field(item, "steps", &steps), "%s: steps", id);
@@ -1710,7 +1730,14 @@ static void run_room_vectors(JsonCursor root) {
              "%s: kind", label);
       MpxSyncEvent evt = {.now_ms = room_u64(step, "nowMs", label)};
       wire.count = 0u;
-      if (strcmp(kind, "server_state") == 0) {
+      bool rejoin = strcmp(kind, "rejoin") == 0;
+      if (rejoin) {
+        net.ws_poll = cap_ws_poll;
+        plex.net = net;
+        join_room(&plex, &app, &wire, step, label);
+        wire.count = 0u;
+      }
+      if (rejoin || strcmp(kind, "server_state") == 0) {
         JsonCursor player;
         uint64_t player_ms = 0u;
         EXPECT(json_find_field(step, "playerMs", &player), "%s: playerMs",
@@ -1732,9 +1759,11 @@ static void run_room_vectors(JsonCursor root) {
           evt.local_position_ms = player_ms;
           (void)mpx_sync_apply(&app.sync, &evt);
         }
-        EXPECT(json_find_field(step, "answer", &val) && wire.count == 1u,
+        /* A numbered frame needs no answer here. */
+        EXPECT(json_find_field(step, "answer", &val) &&
+                   wire.count == (*val.p == 'n' ? 0u : 1u),
                "%s: %zu answers", label, wire.count);
-        if (wire.count == 1u) {
+        if (wire.count == 1u && *val.p != 'n') {
           check_room_answer(wire.frames[0], val, label);
         }
       } else if (strcmp(kind, "local_seek") == 0) {
@@ -1968,6 +1997,36 @@ static void run_roster_tests(void) {
              app.seats[2].participant.plex_user_id == 9u,
          "someone the room did not list never shows as raw JSON: %s",
          app.seats[2].display_name);
+  /* This console reconnected while the server still held its lost connection,
+   * so it got an underscore. The old one leaving must not take the seat. */
+#define PS4_NAME "{\\\"userID\\\":\\\"8\\\",\\\"deviceIdentifier\\\":\\\"ps4-1\\\"}"
+  static const struct {
+    const char *frame;
+    bool here, ready;
+  } devices[] = {
+      {"{\"Hello\":{\"username\":\"" PS4_NAME "_\"}}", true, false},
+      {"{\"List\":{\"r\":{\"" PS4_NAME "\":{\"isReady\":false},\"" PS4_NAME
+       "_\":{\"isReady\":true}}}}",
+       true, false},
+      {"{\"Set\":{\"user\":{\"" PS4_NAME "\":{\"event\":{\"left\":true}}}}}",
+       true, true},
+      /* The same person's phone, which joins with a plain name. */
+      {"{\"Set\":{\"ready\":{\"username\":\"sam_\",\"isReady\":false}}}", true,
+       false},
+      {"{\"Set\":{\"user\":{\"sam_\":{\"event\":{\"left\":true}}}}}", true,
+       true},
+      {"{\"Set\":{\"user\":{\"" PS4_NAME "_\":{\"event\":{\"left\":true}}}}}",
+       false, false},
+  };
+#undef PS4_NAME
+  for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i) {
+    wire.next_rx = devices[i].frame;
+    (void)mpx_plex_ws_poll_room(&plex, &app, 3u, &event);
+    EXPECT(app.seat_count == 3u && app.local_seat_index == 1u &&
+               app.seats[1].participant.is_present == devices[i].here &&
+               app.seats[1].ready == devices[i].ready,
+           "one seat for a person on two devices, step %zu", i);
+  }
   EXPECT(mpx_plex_ws_close(&plex) == MPX_OK, "roster close");
 }
 

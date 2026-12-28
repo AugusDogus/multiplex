@@ -98,6 +98,13 @@ data class RoomSnapshot(
         copy(machine = next, confirmed = if (next.authority == Authority.Confirmed) next else confirmed)
 
     /**
+     * This connection's name in the room, from the server's Hello. It is not the one asked for when
+     * another device of the same person, or our own lost connection, still has that.
+     */
+    fun joinedAs(username: String): RoomSnapshot =
+        copy(machine = machine.copy(localDeviceId = username), confirmed = confirmed.copy(localDeviceId = username))
+
+    /**
      * Rolls an unacknowledged local claim back to the last server-confirmed state. The claim
      * belonged to a socket that is gone, so the room's replayed State on reconnect (which never
      * saw it) must not be rejected as stale.
@@ -124,6 +131,7 @@ data class SyncPlayOptions(
     /** Emulator only: live SyncPlay must never see the Plex token. */
     val token: String?,
     val room: String,
+    /** The name to ask for. The server answers `Hello` with the one it gave: [SyncplayMachine.localDeviceId]. */
     val username: String,
     /** `server://...` of what the room plays, announced with `Set.file` after `Hello`. */
     val sourceUri: String? = null,
@@ -360,7 +368,7 @@ class SyncPlaySession(
             snapshot.machine.step(event).also { step = it }.let { snapshot.withMachine(it.machine) }
         }
         val applied = step ?: return PlexResult.err(PlexError.SyncPlay(SyncPlayFailure.NotConnected, "The room did not take that. Try again."))
-        _events.tryEmit(SyncPlayEvent.Playback(applied, options.username))
+        _events.tryEmit(SyncPlayEvent.Playback(applied, applied.machine.localDeviceId))
         return PlexResult.ok(applied)
     }
 
@@ -375,6 +383,7 @@ class SyncPlaySession(
         }
         when (frame) {
             is InboundFrame.Hello -> {
+                _state.update { it.joinedAs(frame.username) }
                 // As Plex clients do: the roster (live only; the emulator got it with Hello) and what we play.
                 val socket = link.get()?.socket
                 if (wire == SyncPlayWire.Live) socket?.send(Frames.list())
@@ -428,11 +437,11 @@ class SyncPlaySession(
      */
     private fun remoteEvent(machine: SyncplayMachine, frame: InboundFrame.State, now: Long): SyncplayEvent.RemoteState? {
         val measured = localPositionMs()
-        val ours = frame.clientAck > 0 && frame.setBy == options.username
+        val ours = frame.clientAck > 0 && frame.setBy == machine.localDeviceId
         val (from, commandId) = when {
             frame.commandId != null -> frame.setBy to frame.commandId
             frame.serverAck > 0 && !ours -> frame.setBy to machine.commandId + 1
-            frame.clientAck > 0 -> if (frame.clientAck == machine.commandId) options.username to machine.commandId else return null
+            frame.clientAck > 0 -> if (frame.clientAck == machine.commandId) machine.localDeviceId to machine.commandId else return null
             machine.authority == Authority.Claimed -> return null
             else -> frame.setBy to machine.commandId
         }

@@ -110,7 +110,7 @@ fn self_echo_clears_the_probe_and_confirms_the_seek_before_disconnect() -> TestR
     let mut client = client.with_liveness(1, 1);
     client.control(19_000, None)?;
     let mut echo = read(&mut peer)?;
-    echo["State"]["playstate"]["setBy"] = json!(session.device());
+    echo["State"]["playstate"]["setBy"] = json!(client.state.syncplay.local_device_id());
     client.poll()?;
     // Reply with a State before reading the probe, so no automatic Pong is sent.
     peer.send(Message::text(echo.to_string()))?;

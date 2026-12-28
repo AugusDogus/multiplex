@@ -51,8 +51,11 @@ export type PersonView = {
   readonly seat?: SeatView | undefined;
 };
 
-/** SyncPlay seats use account names, rooms display names: "Viewer 36" is seated as "viewer36". */
-const seatKey = (name: string) => name.toLowerCase().replace(/\s+/g, "");
+/**
+ * SyncPlay seats use account names, rooms display names: "Viewer 36" is seated as "viewer36", and
+ * as "viewer36_" on a second device.
+ */
+const seatKey = (name: string) => name.toLowerCase().replace(/\s+|_+$/g, "");
 
 export const People = {
   /**
