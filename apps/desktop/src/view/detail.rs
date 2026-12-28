@@ -5,8 +5,8 @@ use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use super::{
     ART, PILL, a, backdrop,
     browse::{
-        Context, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, rail, scroller,
-        tile, title_tile,
+        Context, INSET, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, rail,
+        scroller, tile, title_tile,
     },
     c, clamp_words,
     controls::{
@@ -58,12 +58,21 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
         return el();
     };
     let item = &view.page.item;
-    let mut sections = vec![hero(s, view, width)];
+    let column = width - INSET * 2.0;
+    let inset = |section: El| el().w_full().px(INSET).child(section);
+    let mut sections = vec![inset(hero(s, view, column))];
     if let Load::Failed(error) = &view.load {
-        sections.push(failure(error, "retry-item", DesktopState::retry_item));
+        sections.push(inset(failure(
+            error,
+            "retry-item",
+            DesktopState::retry_item,
+        )));
     }
-    sections.extend(streams(item));
-    sections.extend(children(s, view, width));
+    sections.extend(streams(item).map(inset));
+    // Rows of tiles run to the page's edge, so they take its width and inset themselves.
+    let runs = matches!(item.kind(), Kind::Show | Kind::Artist) && !view.page.children.is_empty();
+    let inside = children(s, view, if runs { width } else { column });
+    sections.extend(inside.map(|section| if runs { section } else { inset(section) }));
     if !item.roles.is_empty() {
         sections.push(cast(s, item, width));
     }
@@ -274,6 +283,7 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
         let mark = square_button("details-watched", label, &ICON_CHECK, move |s| {
             s.send(Command::Watched(key.clone(), !watched))
         })
+        .size(BUTTON_H, BUTTON_H)
         .a11y_selected(watched);
         bar = bar.child(if watched {
             mark.fill(c(p().surface4))
@@ -299,7 +309,7 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
                 Tone::Secondary,
                 move |s| s.shared_key = Some(key.clone()),
             )
-            .min_w(space::XL * 4.0 + space::XS)
+            .h(BUTTON_H)
             .chain_on_press(move |_: &mut DesktopState, tx: &mut Tx| tx.copy(link.clone())),
         );
     }
@@ -311,7 +321,8 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
         "More actions",
         &ICON_MORE_HORIZONTAL,
         move |s| s.open_item_menu("details-more".into(), menu.clone()),
-    );
+    )
+    .size(BUTTON_H, BUTTON_H);
     bar.child(if open {
         more.fill(c(p().surface3))
     } else {
@@ -386,7 +397,7 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
             heading("Seasons"),
             tiles(Context::Child),
             POSTER_W,
-            (width, 0.0),
+            (width, INSET),
         ),
         Kind::Album => section("Tracks", tracks(children)),
         Kind::Artist => rail(
@@ -396,7 +407,7 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
             heading("Albums"),
             tiles(Context::Child),
             POSTER_W,
-            (width, 0.0),
+            (width, INSET),
         ),
         _ => section(
             "Items",
@@ -603,6 +614,6 @@ fn cast(s: &DesktopState, item: &Metadata, width: f32) -> El {
         heading("Cast & Crew"),
         people.collect(),
         CAST_W,
-        (width, 0.0),
+        (width, INSET),
     )
 }

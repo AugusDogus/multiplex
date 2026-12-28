@@ -316,6 +316,26 @@ pub(super) fn bottom_scrim(height: f32) -> El {
         )
 }
 
+/// Progress near the bottom of a poster, as far from its sides as from its edge.
+fn poster_progress(percent: u8) -> Vec<El> {
+    if percent == 0 {
+        return vec![];
+    }
+    let inset = Some(space::SM);
+    vec![
+        bottom_scrim(space::XL * 2.0).key("progress-scrim"),
+        progress_bar(
+            percent,
+            el().key("progress")
+                .pin(inset, None, inset, inset)
+                .radius(PILL)
+                .clip_rounded(space::XS / 2.0)
+                .fill(a(ART.text_primary, veil::TRACK)),
+            ART.accent,
+        ),
+    ]
+}
+
 /// Progress along the bottom edge of artwork.
 pub(super) fn edge_progress(percent: u8) -> Vec<El> {
     if percent == 0 {
@@ -381,7 +401,7 @@ pub(super) fn title_tile(
         .key(format!("tile-art-{}-{}", place.0, place.1))
         .role("img")
         .label(format!("{} artwork", item.heading()))
-        .children(edge_progress(match kind {
+        .children(poster_progress(match kind {
             // Shows and seasons keep their progress for their own page, as on Web.
             Kind::Show | Kind::Season => 0,
             _ => item.progress(),
@@ -649,12 +669,10 @@ fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -
         .on_press(move |state: &mut DesktopState| state.open_home_room(index))
 }
 
-/// Columns and column width of a poster grid `width` points wide.
-fn columns(width: f32) -> (usize, f32) {
+/// Columns of a poster grid on a page `width` points wide, as far apart as on the shelves.
+fn columns(width: f32) -> usize {
     let track = width - INSET * 2.0;
-    let count = (((track + GAP) / (POSTER_W + GAP)).floor() as usize).max(1);
-    let gaps = GAP * (count - 1) as f32;
-    (count, (track - gaps) / count as f32)
+    (((track + GAP) / (POSTER_W + GAP)).floor() as usize).max(1)
 }
 
 /// Every poster of a list, building only the rows in view. `build` draws the tile at an index.
@@ -666,7 +684,7 @@ pub(super) fn poster_grid(
     width: f32,
     build: fn(&DesktopState, usize) -> El,
 ) -> El {
-    let (across, column) = columns(width);
+    let across = columns(width);
     s.grid_columns.set(across);
     let palette = p();
     col()
@@ -679,18 +697,17 @@ pub(super) fn poster_grid(
         .virtual_grid_cols(across)
         .virtual_grid(
             count,
-            (column, poster_size(kind).1 + CAPTION_H),
+            (POSTER_W, poster_size(kind).1 + CAPTION_H),
             |_: &DesktopState, i| format!("cell-{i}").into(),
             // Rows are built after the page, once its palette is no longer set.
-            move |s: &DesktopState, i| {
-                with_palette(palette, || row().justify_center().child(build(s, i)))
-            },
+            move |s: &DesktopState, i| // The grid names each cell, so the tile inside keeps its own key.
+                with_palette(palette, || row().child(build(s, i))),
         )
 }
 
 /// Shape-matched stand-in for a poster grid or row.
 pub(super) fn grid_skeleton(what: &str, kind: MediaKind, width: f32) -> El {
-    let (across, _) = columns(width);
+    let across = columns(width);
     let (w, h) = poster_size(kind);
     row()
         .key("grid-loading")

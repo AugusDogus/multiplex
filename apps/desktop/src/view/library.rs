@@ -147,7 +147,9 @@ fn toolbar(s: &DesktopState) -> El {
         .w_full()
         .items_center()
         .gap(space::XS)
-        .px(INSET)
+        // The words, not the padding around them, start where the posters do.
+        .pl(INSET - space::SM)
+        .pr(INSET)
         .pt(space::LG)
         .pb(space::SM);
     if let (Some(active), Some(query)) = (view.active_type(), &view.query) {
@@ -345,9 +347,16 @@ fn playlist_tile(s: &DesktopState, playlist: &Playlist) -> El {
 fn categories(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
     let gap = space::LG;
     let columns = CATEGORY_COLUMNS as f32;
-    let w = ((width - gap * (columns - 1.0)) / columns).floor();
+    let w = ((width - INSET * 2.0 - gap * (columns - 1.0)) / columns).floor();
     let h = (w * 9.0 / 16.0).round();
-    let tiles = |tiles: Vec<El>| row().w_full().flex_wrap().gap(gap).children(tiles);
+    let tiles = |tiles: Vec<El>| {
+        row()
+            .w_full()
+            .px(INSET)
+            .flex_wrap()
+            .gap(gap)
+            .children(tiles)
+    };
     let Some(categories) = &s.library.categories else {
         let blank = || skeleton(el().size(w, h).radius(tokens::tile_radius()));
         return tiles((0..CATEGORY_COLUMNS * 2).map(|_| blank()).collect())
@@ -499,7 +508,7 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
         Load::Failed(error) => note(error.clone()),
     };
     scroller(
-        el().w_full().center().child(
+        el().w_full().px(INSET).child(
             col()
                 .w(width.min(PLAYLIST_W))
                 .gap(space::XL)

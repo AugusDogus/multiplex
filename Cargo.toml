@@ -5,7 +5,8 @@ resolver = "3"
 members = ["crates/*", "apps/desktop"]
 
 [workspace.package]
-version = "0.1.0"
+# The same for every app. The release workflow names it too.
+version = "2.0.0"
 edition = "2024"
 publish = false
 license = "MIT"

@@ -43,10 +43,10 @@ export const Account = {
   /** Account pages Plex hosts itself, each opening in a new tab. */
   links: [
     {
-      label: "Account",
+      label: "Plex Account",
       href: "https://app.plex.tv/desktop/#!/settings/account",
       icon: BadgeCheck,
     },
-    { label: "Billing", href: "https://clients.plex.tv/users/payments", icon: CreditCard },
+    { label: "Plex Billing", href: "https://clients.plex.tv/users/payments", icon: CreditCard },
   ] satisfies readonly AccountLink[],
 } as const;
