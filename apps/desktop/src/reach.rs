@@ -25,6 +25,8 @@ pub enum Why {
     /// The server does not answer, or only with an error.
     Server,
     ServerError,
+    /// The server refuses the access token that plex.tv gives for it.
+    Refused,
     NoServers,
 }
 
@@ -164,6 +166,9 @@ impl Reaching {
             Some(Why::ServerError) => {
                 "It answers, but only with an error. It may still be starting."
             }
+            Some(Why::Refused) => {
+                "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
+            }
             Some(Why::NoServers) => {
                 "This Plex account has no server yet. Add or share one at plex.tv."
             }
@@ -233,6 +238,9 @@ mod tests {
         assert!(card.reason().starts_with("It does not answer."));
         assert!(card.reason().ends_with("You are still signed in as Augie."));
         assert_eq!(card.status(), "Trying again in 3 s");
+        let refused = failed(Why::Refused);
+        assert_eq!(refused.title(), "Cannot reach Haus");
+        assert!(refused.reason().starts_with("It refuses this sign-in."));
         assert_eq!(failed(Why::NoServers).title(), "No server to connect to");
         let unknown = Reaching::first(None, None);
         assert_eq!(unknown.connecting(), "Connecting to your Plex server");
