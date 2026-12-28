@@ -7,7 +7,7 @@ The app draws 640x480, as 480i or as 480p over VGA, and is built with KallistiOS
 ## Layout
 
 - `dreamcast_pvr.c`: portable `MpxDrawList` to PowerVR2 quad translator. The host suite rasterizes its quads and compares them with `mpx_fb_render.c`. PS2 and Xbox use it too.
-- `dreamcast_media.c`: portable FFmpeg decoding of the player's MPEG-TS output.
+- `../shared/mpx_media_decoder.c`: portable FFmpeg decoding of the player's MPEG-TS output, for every console. Its default limits are this one's.
 - `dreamcast_vmu.c`: credential storage in one VMU file, with a portable payload codec.
 - `dreamcast_tls.c`, `dreamcast_jitter.h`: Mbed TLS setup and the entropy source with its health checks.
 - `dreamcast_hal.c`: KallistiOS HAL for the PVR, Maple, AICA and BSD sockets.

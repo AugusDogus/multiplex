@@ -2,6 +2,7 @@
 # podman-build provides it.
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+SHARED_DIR := $(CURDIR)/../shared
 include $(CORE_DIR)/sources.mk
 BUILD_DIR ?= $(CURDIR)/build
 CONTAINER := podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-kos
@@ -12,7 +13,7 @@ ENABLE_TLS ?= 1
 # KOS headers are not pedantic-clean: demote them to system headers.
 KOS_SYSTEM := $(patsubst -I%,-isystem %,$(filter -I%,$(KOS_INC_PATHS)))
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
-	-I$(CORE_DIR)/include -I$(CURDIR) $(KOS_SYSTEM) -isystem $(DC_LIBS)/include
+	-I$(CORE_DIR)/include -I$(CURDIR) -I$(SHARED_DIR) $(KOS_SYSTEM) -isystem $(DC_LIBS)/include
 
 # Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
@@ -21,7 +22,7 @@ CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var)
 SRCS := \
 	$(CURDIR)/main.c \
 	$(CURDIR)/dreamcast_hal.c \
-	$(CURDIR)/dreamcast_media.c \
+	$(SHARED_DIR)/mpx_media_decoder.c \
 	$(CURDIR)/dreamcast_pvr.c \
 	$(CURDIR)/dreamcast_vmu.c \
 	$(CORE_DIR)/src/mpx_fb_render.c \
@@ -65,7 +66,7 @@ $(BUILD_DIR)/main.o: CFLAGS += -DMPX_DC_LOG
 endif
 
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(SRCS)))
-vpath %.c $(CURDIR) $(CORE_DIR)/src $(ROOT_DIR)/apps/consoles/host-sim
+vpath %.c $(CURDIR) $(SHARED_DIR) $(CORE_DIR)/src $(ROOT_DIR)/apps/consoles/host-sim
 
 .PHONY: all clean image podman-build podman-cdi cdi smoke
 

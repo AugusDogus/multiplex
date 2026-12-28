@@ -40,7 +40,7 @@ LDFLAGS += $(addprefix $(XBOX_LIBS)/lib/,mbedtls.lib mbedx509.lib mbedcrypto.lib
 endif
 ifeq ($(ENABLE_CODECS),1)
 CFLAGS += -DMPX_XBOX_CODECS
-MPX_SRCS += $(CURDIR)/xbox_libm.c $(CURDIR)/../dreamcast/dreamcast_media.c
+MPX_SRCS += $(CURDIR)/xbox_libm.c $(CURDIR)/../shared/mpx_media_decoder.c
 # FFmpeg's nasm objects carry no SafeSEH mark, which the Xbox kernel ignores.
 LDFLAGS += -safeseh:no $(addprefix $(XBOX_LIBS)/lib/,avcodec.lib avutil.lib)
 endif

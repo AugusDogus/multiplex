@@ -13,7 +13,7 @@ build_test() {
   ${CC:-clang} -std=c11 -g -O1 -Wall -Wextra -Werror -pedantic \
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$core/include" \
-    -I../dreamcast "test_gx_$name.c" "$@" -o "$tmp/$name"
+    -I../shared "test_gx_$name.c" "$@" -o "$tmp/$name"
   "$tmp/$name"
 }
 build_test wii
@@ -25,5 +25,5 @@ for src in "$core"/src/*.c; do
   esac
 done
 # shellcheck disable=SC2046,SC2086
-build_test room gx_hal.c ../dreamcast/dreamcast_media.c $sources \
+build_test room gx_hal.c ../shared/mpx_media_decoder.c $sources \
   $(pkg-config --cflags --libs libavcodec libavutil) -lm

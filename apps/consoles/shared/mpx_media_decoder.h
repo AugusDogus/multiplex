@@ -1,10 +1,12 @@
-#ifndef MPX_DREAMCAST_MEDIA_H
-#define MPX_DREAMCAST_MEDIA_H
+#ifndef MPX_MEDIA_DECODER_H
+#define MPX_MEDIA_DECODER_H
 
 /*
- * FFmpeg H.264 / MPEG-2 / AAC decoding for the Dreamcast. No KallistiOS, so
- * scripts/test-host.sh runs it on the host, and ../shared/mpx_console_codec.h
- * gives it other limits for consoles with more memory.
+ * FFmpeg H.264 / MPEG-2 / AAC decoding, for every console that plays video. It
+ * was written for the Dreamcast, hence MpxDc in its names, and its default limits
+ * are that console's: a Makefile or mpx_console_codec.h gives it others. Nothing
+ * here belongs to one console, so ../dreamcast/scripts/test-host.sh runs it on the
+ * host.
  *
  * The player downloads a whole HLS segment at once. Decoding it on arrival
  * would need seconds of raw frames and stall the console, so this module queues
@@ -168,4 +170,4 @@ MpxStatus mpx_dc_media_cap_url(const char *url, char *out, size_t cap);
 }
 #endif
 
-#endif /* MPX_DREAMCAST_MEDIA_H */
+#endif /* MPX_MEDIA_DECODER_H */

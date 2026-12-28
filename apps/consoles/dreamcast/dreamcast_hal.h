@@ -1,7 +1,7 @@
 #ifndef MPX_DREAMCAST_HAL_H
 #define MPX_DREAMCAST_HAL_H
 
-#include "dreamcast_media.h"
+#include "mpx_media_decoder.h"
 #include "dreamcast_pvr.h"
 #include "mpx_console_io.h"
 #include "mpx_core.h"

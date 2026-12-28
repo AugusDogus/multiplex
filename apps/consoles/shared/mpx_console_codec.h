@@ -3,7 +3,7 @@
 
 /*
  * FFmpeg H.264 / MPEG-2 / AAC-LC decoder for consoles that draw with
- * MpxFbRenderer. It is the Dreamcast's queued decoder with this console's
+ * MpxFbRenderer. It is mpx_media_decoder.c with this console's
  * limits: segments wait compressed and are decoded just ahead of the playback
  * position. libavcodec allocates, so this lives outside packages/mpx-core/src
  * and *_hal.c, which the zero-malloc audit covers.
@@ -47,7 +47,7 @@
 #define MPX_DC_FIFO_UNITS MPX_CODEC_FIFO_UNITS
 #define MPX_DC_VIDEO_THREADS MPX_CODEC_THREADS
 #define MPX_DC_FAST_DECODE MPX_CODEC_FAST
-#include "../dreamcast/dreamcast_media.h"
+#include "mpx_media_decoder.h"
 
 #include "mpx_fb_render.h"
 
