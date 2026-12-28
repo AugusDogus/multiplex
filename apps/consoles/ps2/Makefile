@@ -30,6 +30,8 @@ IRX_C := $(addprefix $(BUILD_DIR)/,$(addsuffix _irx.c,audsrv ps2dev9 netman smap
 SRCS := \
 	$(CURDIR)/main.c \
 	$(CURDIR)/ps2_hal.c \
+	$(CURDIR)/ps2_gs.c \
+	$(CURDIR)/../dreamcast/dreamcast_pvr.c \
 	$(CURDIR)/ps2_card.c \
 	$(CURDIR)/ps2_card_io.c \
 	$(IRX_C) \

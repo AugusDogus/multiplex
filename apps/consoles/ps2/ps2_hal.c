@@ -1,9 +1,8 @@
 /*
- * PlayStation 2 Direct GS DMA/GIF Quad HAL + Hardware IPU MPEG-2 Hook
+ * PlayStation 2 HAL: the GS draws the shared quad list (ps2_gs.c)
  * Clean-room MIT C11 implementation (zero malloc).
  */
 #include "ps2_hal.h"
-#include "../../../packages/tokens/generated/mpx_tokens.h"
 #include "../dreamcast/dreamcast_jitter.h"
 #include "../shared/mpx_console_audio.h"
 #include "../shared/mpx_console_bands.h"
@@ -13,7 +12,7 @@
 #include <string.h>
 
 /* Real EE hardware path. Host contract builds (MPX_HOST_CONTRACT_CHECK) keep
- * the portable GIF accounting + software raster and stay honest about input. */
+ * the packets, which nobody sends, and stay honest about input. */
 #if defined(_EE) && !defined(MPX_HOST_CONTRACT_CHECK)
 #define MPX_PS2_HW 1
 #else
@@ -50,49 +49,34 @@ extern unsigned char smap_irx[];
 extern unsigned int size_smap_irx;
 #endif
 
-/* GS register addresses & GIF A+D tag helpers (EE Hardware Manual) */
-#define MPX_GS_REG_PRIM    UINT64_C(0x00)
-#define MPX_GS_REG_RGBAQ   UINT64_C(0x01)
-#define MPX_GS_REG_XYZ2    UINT64_C(0x05)
-#define MPX_GS_REG_SCISSOR UINT64_C(0x40)
-#define MPX_GS_PRIM_SPRITE UINT64_C(0x06)
-
 static MpxPlayerBuffer g_ps2_media_buf;
 
-_Static_assert(MPX_PS2_FB_WIDTH == MPX_TIER4_LOGICAL_W &&
-                   MPX_PS2_FB_HEIGHT == MPX_TIER4_LOGICAL_H,
-               "PS2 framebuffer must match the Tier 4 logical canvas");
-
-/* GS PSMCT32 software raster target. 128-byte alignment matches the EE
- * D-cache line so FlushCache + GIF DMA texture upload never split a line. */
-static _Alignas(128) uint32_t
-    g_ps2_fb_pixels[(size_t)MPX_PS2_FB_WIDTH * MPX_PS2_FB_HEIGHT];
-static _Alignas(128) uint8_t g_ps2_tex_pool[MPX_PS2_TEX_POOL_BYTES];
+/* What the GS is sent. DMA reads whole cache lines. */
+enum { PS2_FALLBACK_DIM = 64 };
+static _Alignas(64) uint8_t g_ps2_sheet[MPX_DC_SHEET_W * MPX_DC_SHEET_H];
+static _Alignas(64) uint32_t
+    g_ps2_fallback[MPX_DC_FALLBACK_SLOTS][PS2_FALLBACK_DIM * PS2_FALLBACK_DIM];
+static _Alignas(64) uint8_t g_ps2_tex_pool[MPX_PS2_TEX_POOL_BYTES];
+static _Alignas(64) uint32_t
+    g_ps2_film[MPX_PS2_GS_FILM_W * MPX_PS2_GS_FILM_H];
+static _Alignas(64) MpxPs2Qword g_ps2_words[MPX_PS2_GS_WORDS];
+static MpxPs2GsImage g_ps2_images[MPX_DC_TEX_COUNT];
+static MpxBands g_ps2_page;
 
 #if MPX_PS2_HW
 enum {
   MPX_PS2_AUDIO_CHUNK_FRAMES = 512,
   /* Lower numbers run first. Sound only wakes to refill the queue. */
   MPX_PS2_MAIN_PRIORITY = 0x40,
-  MPX_PS2_AUDIO_PRIORITY = 0x30,
-  /* The largest picture the decoder accepts (MPX_CODEC_MAX_W and _H). */
-  MPX_PS2_VIDEO_W = 256,
-  MPX_PS2_VIDEO_H = 192
+  MPX_PS2_AUDIO_PRIORITY = 0x30
 };
 
 static GSGLOBAL *g_ps2_gs;
-/* The GS scales video, which would take the EE most of a frame. */
-static MpxBands g_ps2_bands;
-static bool g_ps2_gs_video = true; /* The GS shows the film, not the EE. */
-static GSTEXTURE g_ps2_video_tex;
-static _Alignas(128) uint32_t
-    g_ps2_video_pixels[(size_t)MPX_PS2_VIDEO_W * MPX_PS2_VIDEO_H];
-static uint64_t g_ps2_video_pts = UINT64_MAX;
+static _Alignas(64) MpxPs2Qword g_ps2_chain[MPX_PS2_GS_SPANS + 3];
 /* Sound has its own thread, so a slow frame or download is not heard. */
 static _Alignas(16) uint8_t g_ps2_audio_stack[8192];
 static int g_ps2_audio_lock = -1;
 static MpxAudioHal g_ps2_ring; /* the ring's own functions */
-static GSTEXTURE g_ps2_fb_tex;
 static _Alignas(256) char g_ps2_pad_buf[256];
 static _Alignas(64) int16_t
     g_ps2_pcm_chunk[MPX_PS2_AUDIO_CHUNK_FRAMES * MPX_PS2_AUDIO_CHANNELS];
@@ -260,59 +244,67 @@ static bool ps2_network_init(void) {
 }
 
 #if MPX_PS2_HW
-/* gsKit owns the GS: NTSC/PAL interlaced (ROM-detected), PSMCT32 display
- * buffers, plus one PSMCT32 texture in VRAM that mirrors g_ps2_fb_pixels.
- * gsKit_init_global allocates its draw queues inside libgskit; this file
- * itself performs no heap allocation. */
-static bool ps2_gs_init(void) {
+/* Until DMA has read all of the last frame, its memory has to stay as it is. */
+static void ps2_gs_wait_sent(void) { (void)dmaKit_wait(DMA_CHANNEL_GIF, 0); }
+
+static void ps2_gs_send(const MpxPs2Gs *packets) {
+  enum { TAG_REF = 3, TAG_END = 7 };
+  size_t n = 0u;
+  for (; n < packets->head_count + packets->span_count; ++n) {
+    const MpxPs2GsSpan span = n < packets->head_count
+                                  ? packets->head[n]
+                                  : packets->spans[n - packets->head_count];
+    g_ps2_chain[n].lo = span.qwords | (uint64_t)TAG_REF << 28 |
+                        (uint64_t)(uint32_t)span.at << 32;
+  }
+  g_ps2_chain[n].lo = (uint64_t)TAG_END << 28;
+  FlushCache(0); /* DMA reads memory, not the EE's data cache. */
+  GS_SETREG_CSR_FINISH(1);
+  (void)dmaKit_send_chain(DMA_CHANNEL_GIF, g_ps2_chain, (u32)(n + 1u));
+}
+
+/* gsKit sets up the display: 480 lines, interlaced, NTSC or PAL as the console
+ * is. It puts the two frames at the start of video memory, where ps2_gs.h has
+ * them, and allocates its unused draw queues. This file allocates nothing. */
+static bool ps2_gs_init(MpxPs2Gs *packets) {
   GSGLOBAL *gs = gsKit_init_global();
   if (gs == NULL) {
     return false;
   }
   gs->PSM = GS_PSM_CT32;
-  gs->PSMZ = GS_PSMZ_16S;
+  gs->Width = MPX_DC_FB_WIDTH;
+  gs->Height = MPX_DC_FB_HEIGHT;
   gs->DoubleBuffering = GS_SETTING_ON;
   gs->ZBuffering = GS_SETTING_OFF;
-  gs->PrimAlphaEnable = GS_SETTING_OFF;
 
   dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC,
               D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
   dmaKit_chan_init(DMA_CHANNEL_GIF);
   gsKit_init_screen(gs);
+  g_ps2_gs = gs;
 
-  memset(&g_ps2_fb_tex, 0, sizeof(g_ps2_fb_tex));
-  g_ps2_fb_tex.Width = MPX_PS2_FB_WIDTH;
-  g_ps2_fb_tex.Height = MPX_PS2_FB_HEIGHT;
-  g_ps2_fb_tex.PSM = GS_PSM_CT32;
-  /* SDK boundary: EE newlib uint32_t is unsigned long, gsKit u32 is unsigned
-   * int (both 32-bit). gsKit only hands this address to GIF DMA. */
-  _Static_assert(sizeof(u32) == sizeof(uint32_t), "GS texel word size");
-  g_ps2_fb_tex.Mem = (u32 *)(void *)g_ps2_fb_pixels;
-  g_ps2_fb_tex.Filter = GS_FILTER_LINEAR;
-  g_ps2_fb_tex.Vram = gsKit_vram_alloc(
-      gs, gsKit_texture_size(MPX_PS2_FB_WIDTH, MPX_PS2_FB_HEIGHT, GS_PSM_CT32),
-      GSKIT_ALLOC_USERBUFFER);
-  if (g_ps2_fb_tex.Vram == GSKIT_ALLOC_ERROR) {
-    gsKit_deinit_global(gs);
+  ps2_gs_wait_sent();
+  mpx_ps2_gs_begin(packets, g_ps2_words);
+  mpx_ps2_gs_send_sheet(packets, g_ps2_sheet);
+  if (mpx_ps2_gs_end(packets) != MPX_OK) {
     return false;
   }
-
-  g_ps2_video_tex = g_ps2_fb_tex;
-  g_ps2_video_tex.Width = MPX_PS2_VIDEO_W;
-  g_ps2_video_tex.Height = MPX_PS2_VIDEO_H;
-  g_ps2_video_tex.Mem = (u32 *)(void *)g_ps2_video_pixels;
-  g_ps2_video_tex.Vram = gsKit_vram_alloc(
-      gs, gsKit_texture_size(MPX_PS2_VIDEO_W, MPX_PS2_VIDEO_H, GS_PSM_CT32),
-      GSKIT_ALLOC_USERBUFFER);
-  if (g_ps2_video_tex.Vram == GSKIT_ALLOC_ERROR) {
-    g_ps2_gs_video = false; /* The EE scales it after all. */
-  }
-
-  gsKit_mode_switch(gs, GS_ONESHOT);
-  gsKit_set_test(gs, GS_ZTEST_OFF);
-  gsKit_clear(gs, GS_SETREG_RGBAQ(0, 0, 0, 0, 0));
-  g_ps2_gs = gs;
+  ps2_gs_send(packets);
   return true;
+}
+
+/* Shows the frame before this one once it is drawn, and draws this one, if it is
+ * different, while the next is put together. */
+static void ps2_gs_present(MpxPs2Context *ctx) {
+  gsKit_finish();
+  gsKit_vsync_wait();
+  if (ctx->pages_built > 0u) {
+    GS_SET_DISPFB2((ctx->back ^ 1u) * MPX_PS2_GS_FRAME_PAGES,
+                   MPX_DC_FB_WIDTH / 64, GS_PSM_CT32, 0, 0);
+  }
+  if (ctx->changed) {
+    ps2_gs_send(&ctx->packets);
+  }
 }
 
 /* SIO2MAN + PADMAN from boot ROM pair with libpad (ps2sdk samples/rpc/pad).
@@ -413,8 +405,20 @@ static bool ps2_audio_start(MpxPs2Context *ctx, MpxAudioHal *hal) {
   return true;
 }
 
+/* DualShock analog axis 0..255 (128 = centre) -> signed full-scale int16 */
+static int16_t ps2_axis_to_i16(int centred) {
+  int32_t v = (int32_t)centred * 256;
+  if (v > INT16_MAX) {
+    v = INT16_MAX;
+  } else if (v < INT16_MIN) {
+    v = INT16_MIN;
+  }
+  return (int16_t)v;
+}
+#endif
+
 /* To the GS's 32-bit format, at the picture's own size. */
-static void ps2_convert_video(const MpxFbVideoFrame *f) {
+static void ps2_convert_film(const MpxFbVideoFrame *f) {
   static int32_t luma[256];
   /* The strongest blue reaches 19 + 271 below 0. */
   enum { BELOW = 320 };
@@ -433,7 +437,7 @@ static void ps2_convert_video(const MpxFbVideoFrame *f) {
     const uint8_t *row = f->y_or_rgba + (size_t)y * f->y_stride;
     const uint8_t *u = f->u_plane + (size_t)(y >> 1) * f->uv_stride;
     const uint8_t *v = f->v_plane + (size_t)(y >> 1) * f->uv_stride;
-    uint32_t *out = g_ps2_video_pixels + (size_t)y * MPX_PS2_VIDEO_W;
+    uint32_t *out = g_ps2_film + (size_t)y * f->width;
     for (uint32_t x = 0u; x < f->width; x += 2u) {
       const int32_t d = u[x >> 1] - 128, e = v[x >> 1] - 128;
       const uint8_t *r = clamped + BELOW + ((k.rv * e) >> 8);
@@ -448,139 +452,69 @@ static void ps2_convert_video(const MpxFbVideoFrame *f) {
   }
 }
 
-/* The film, scaled by the GS, with black around it. */
-static void ps2_draw_video(GSGLOBAL *gs) {
-  const MpxFbVideoFrame *f = &g_ps2_bands.video;
-  gsKit_prim_sprite(gs, 0.0f, 0.0f, (float)gs->Width, (float)gs->Height, 0,
-                    GS_SETREG_RGBAQ(0, 0, 0, 0x80, 0));
-  if (g_ps2_bands.video_status != MPX_OK || f->format != MPX_FB_VIDEO_YUV420P ||
-      f->width > MPX_PS2_VIDEO_W || f->height > MPX_PS2_VIDEO_H ||
+/* Has the picture that is due sent, if it is a new one. */
+static const MpxPs2GsImage *ps2_next_picture(MpxPs2Context *ctx) {
+  static uint64_t shown_ms;
+  static const uint8_t *shown;
+  MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_VIDEO];
+  MpxPs2GsImage *image = &g_ps2_images[MPX_DC_TEX_VIDEO];
+  const MpxFbVideoFrame *f = &g_ps2_page.video;
+  if (g_ps2_page.video_status != MPX_OK || f->format != MPX_FB_VIDEO_YUV420P ||
+      f->width > MPX_PS2_GS_FILM_W || f->height > MPX_PS2_GS_FILM_H ||
       f->aspect_w == 0u || f->aspect_h == 0u) {
-    return;
+    ctx->rebuild = ctx->rebuild || t->in_use;
+    *t = (MpxDcTexture){0};
+    return NULL;
   }
-  if (f->pts_ms != g_ps2_video_pts) {
-    g_ps2_video_pts = f->pts_ms;
-    ps2_convert_video(f);
-    SyncDCache(g_ps2_video_pixels,
-               g_ps2_video_pixels + (size_t)f->height * MPX_PS2_VIDEO_W);
-    gsKit_texture_upload(gs, &g_ps2_video_tex);
+  if (!t->in_use || t->width != f->width || t->height != f->height ||
+      ctx->quads.video_aspect_w != f->aspect_w ||
+      ctx->quads.video_aspect_h != f->aspect_h) {
+    *t = (MpxDcTexture){true, 0u, f->width, f->height, f->width, f->height};
+    ctx->quads.video_aspect_w = f->aspect_w;
+    ctx->quads.video_aspect_h = f->aspect_h;
+    ctx->rebuild = true;
+  } else if (f->pts_ms == shown_ms && f->y_or_rgba == shown) {
+    return NULL;
   }
-  float w = (float)MPX_PS2_FB_WIDTH;
-  float h = w * (float)f->aspect_h / (float)f->aspect_w;
-  if (h > (float)MPX_PS2_FB_HEIGHT) {
-    h = (float)MPX_PS2_FB_HEIGHT;
-    w = h * (float)f->aspect_w / (float)f->aspect_h;
-  }
-  const float scale = (float)gs->Height / (float)MPX_PS2_FB_HEIGHT;
-  const float x0 = ((float)MPX_PS2_FB_WIDTH - w) / 2.0f;
-  const float y0 = ((float)MPX_PS2_FB_HEIGHT - h) / 2.0f;
-  gsKit_prim_sprite_texture_3d(gs, &g_ps2_video_tex, x0, y0 * scale, 0, 0.0f,
-                               0.0f, x0 + w, (y0 + h) * scale, 0,
-                               (float)f->width, (float)f->height,
-                               GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0));
+  shown_ms = f->pts_ms;
+  shown = f->y_or_rgba;
+  ps2_convert_film(f);
+  *image = (MpxPs2GsImage){g_ps2_film, f->width, f->height, 1u};
+  return image;
 }
 
-/* Lays what the renderer drew over the video, in two passes, as one can not use
- * the picture's alpha to dim the video and add the picture whole. */
-static void ps2_draw_frame(GSGLOBAL *gs) {
-  /* To the GS 0x80 is one, so 0xff has to be about halved, and rounded up for
-   * nothing to be left of the video. */
-  static const struct {
-    uint64_t blend, tint;
-  } passes[] = {
-      /* screen - screen * alpha */
-      {GS_SETREG_ALPHA(2, 1, 0, 1, 0),
-       GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x41, 0)},
-      /* screen + picture */
-      {GS_SETREG_ALPHA(0, 2, 2, 1, 0x80),
-       GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0)},
-  };
-  gs->PrimAlphaEnable = GS_SETTING_ON;
-  for (size_t pass = 0u; pass < sizeof(passes) / sizeof(passes[0]); ++pass) {
-    gsKit_set_primalpha(gs, passes[pass].blend, 0);
-    gsKit_prim_sprite_texture_3d(gs, &g_ps2_fb_tex, 0.0f, 0.0f, 0, 0.0f, 0.0f,
-                                 (float)gs->Width, (float)gs->Height, 0,
-                                 (float)MPX_PS2_FB_WIDTH,
-                                 (float)MPX_PS2_FB_HEIGHT, passes[pass].tint);
+/* Bakes the placeholder art the software renderer paints for unknown ids. */
+static MpxStatus ps2_bake_fallback_art(MpxPs2Context *ctx) {
+  static MpxDrawList list;
+  static MpxFbRenderer renderer;
+  mpx_fb_renderer_init(&renderer, NULL, 0u);
+  const MpxRect full = {0, 0, PS2_FALLBACK_DIM, PS2_FALLBACK_DIM};
+  for (uint8_t i = 0u; i < MPX_DC_FALLBACK_SLOTS; ++i) {
+    const MpxFbTarget target = {g_ps2_fallback[i],
+                                PS2_FALLBACK_DIM,
+                                PS2_FALLBACK_DIM,
+                                PS2_FALLBACK_DIM,
+                                MPX_FB_PIX_ABGR8888,
+                                true};
+    memset(&list, 0, sizeof(list));
+    list.layout.viewport = full;
+    list.cmd_count = 1u;
+    list.cmds[0].type = (uint8_t)MPX_DRAW_TEXTURE_QUAD;
+    list.cmds[0].rect = full;
+    list.cmds[0].color = UINT32_C(0xFFFFFFFF);
+    list.cmds[0].data.texture_quad.texture_id = i < 8u ? i : 1000u + (i - 8u);
+    MpxStatus st = mpx_fb_render_drawlist(&renderer, &target, &list);
+    if (st != MPX_OK) {
+      return st;
+    }
+    const uint8_t slot = (uint8_t)(MPX_DC_TEX_FALLBACK + i);
+    ctx->quads.textures[slot] =
+        (MpxDcTexture){true,           0u, full.w, full.h, PS2_FALLBACK_DIM,
+                       PS2_FALLBACK_DIM};
+    g_ps2_images[slot] = (MpxPs2GsImage){g_ps2_fallback[i], PS2_FALLBACK_DIM,
+                                         PS2_FALLBACK_DIM, 1u};
   }
-  gs->PrimAlphaEnable = GS_SETTING_OFF;
-}
-
-/* DualShock analog axis 0..255 (128 = centre) -> signed full-scale int16 */
-static int16_t ps2_axis_to_i16(int centred) {
-  int32_t v = (int32_t)centred * 256;
-  if (v > INT16_MAX) {
-    v = INT16_MAX;
-  } else if (v < INT16_MIN) {
-    v = INT16_MIN;
-  }
-  return (int16_t)v;
-}
-#endif
-
-static bool ps2_gif_push(MpxPs2Context *ctx, uint64_t lo, uint64_t hi) {
-  if (ctx->gif_qword_count >= MPX_PS2_GIF_QWORDS_MAX) {
-    return false;
-  }
-  ctx->gif_buf[ctx->gif_qword_count].lo = lo;
-  ctx->gif_buf[ctx->gif_qword_count].hi = hi;
-  ctx->gif_qword_count += 1u;
-  return true;
-}
-
-/* Encodes a GS 12.4 fixed-point vertex coordinate with standard 2048 offset */
-static uint64_t ps2_gs_xyz2(int16_t x, int16_t y, uint32_t z) {
-  uint64_t fx = (uint64_t)((2048 + (int32_t)x) << 4) & UINT64_C(0xFFFF);
-  uint64_t fy = (uint64_t)((2048 + (int32_t)y) << 4) & UINT64_C(0xFFFF);
-  return fx | (fy << 16) | ((uint64_t)z << 32);
-}
-
-static uint64_t ps2_gs_rgbaq(MpxColor rgba) {
-  uint64_t r = (uint64_t)((rgba >> 24) & 0xFFu);
-  uint64_t g = (uint64_t)((rgba >> 16) & 0xFFu);
-  uint64_t b = (uint64_t)((rgba >> 8) & 0xFFu);
-  /* GS alpha range is 0x00..0x80 (128 == opaque) */
-  uint64_t a = (uint64_t)(((rgba & 0xFFu) + 1u) >> 1);
-  return r | (g << 8) | (b << 16) | (a << 24) | (UINT64_C(0x3F800000) << 32);
-}
-
-static void ps2_push_giftag_ad(MpxPs2Context *ctx, uint16_t nloop) {
-  /* Clear any prior EOP bit so only the final flushed GIFtag terminates DMA */
-  if (ctx->has_giftag && ctx->last_giftag_idx < ctx->gif_qword_count) {
-    ctx->gif_buf[ctx->last_giftag_idx].lo &= ~(UINT64_C(1) << 15);
-  }
-  ctx->last_giftag_idx = ctx->gif_qword_count;
-  ctx->has_giftag = true;
-  /* GIFTag: NLOOP=nloop, EOP=0 (set at flush), PRE=0, FLG=PACKED, NREG=1 (A+D) */
-  uint64_t tag_lo = (uint64_t)nloop | (UINT64_C(1) << 60);
-  uint64_t tag_hi = UINT64_C(0x0E);
-  (void)ps2_gif_push(ctx, tag_lo, tag_hi);
-}
-
-static void ps2_emit_gs_sprite(MpxPs2Context *ctx, MpxRect r, MpxColor rgba,
-                               uint8_t layer) {
-  if (ctx->gif_qword_count + 5u > MPX_PS2_GIF_QWORDS_MAX) {
-    return;
-  }
-  ps2_push_giftag_ad(ctx, 4u);
-  (void)ps2_gif_push(ctx, MPX_GS_PRIM_SPRITE | (UINT64_C(1) << 6),
-                     MPX_GS_REG_PRIM);
-  (void)ps2_gif_push(ctx, ps2_gs_rgbaq(rgba), MPX_GS_REG_RGBAQ);
-  (void)ps2_gif_push(ctx, ps2_gs_xyz2(r.x, r.y, (uint32_t)layer),
-                     MPX_GS_REG_XYZ2);
-  (void)ps2_gif_push(
-      ctx,
-      ps2_gs_xyz2((int16_t)(r.x + r.w), (int16_t)(r.y + r.h), (uint32_t)layer),
-      MPX_GS_REG_XYZ2);
-  ctx->submitted_sprites += 1u;
-}
-
-static void ps2_emit_gs_scissor(MpxPs2Context *ctx, uint64_t sc) {
-  if (ctx->gif_qword_count + 2u > MPX_PS2_GIF_QWORDS_MAX) {
-    return;
-  }
-  ps2_push_giftag_ad(ctx, 1u);
-  (void)ps2_gif_push(ctx, sc, MPX_GS_REG_SCISSOR);
+  return MPX_OK;
 }
 
 static MpxStatus ps2_begin_frame(void *vctx, MpxRect *out_vp) {
@@ -588,14 +522,7 @@ static MpxStatus ps2_begin_frame(void *vctx, MpxRect *out_vp) {
   if (ctx == NULL || out_vp == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  ctx->gif_qword_count = 0u;
-  ctx->last_giftag_idx = 0u;
-  ctx->has_giftag = false;
-  ctx->submitted_sprites = 0u;
-  out_vp->x = 0;
-  out_vp->y = 0;
-  out_vp->w = (int16_t)ctx->fb_width;
-  out_vp->h = (int16_t)ctx->fb_height;
+  *out_vp = (MpxRect){0, 0, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT};
   return MPX_OK;
 }
 
@@ -604,76 +531,59 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
   if (ctx == NULL || list == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxStatus vst = mpx_drawlist_validate_safe_area(list);
-  if (vst != MPX_OK) {
-    return vst;
+  MpxStatus st = mpx_drawlist_validate_safe_area(list);
+  if (st != MPX_OK) {
+    return st;
   }
-
-  for (size_t i = 0u; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *c = &list->cmds[i];
-    switch ((MpxDrawCmdType)c->type) {
-    case MPX_DRAW_FILL_RECT:
-    case MPX_DRAW_ROUND_RECT_9SLICE:
-    case MPX_DRAW_GRADIENT_QUAD:
-    case MPX_DRAW_SHADOW_RECT:
-    case MPX_DRAW_TEXTURE_QUAD:
-    case MPX_DRAW_GLYPH_RUN:
-      ps2_emit_gs_sprite(ctx, c->rect, c->color, c->layer);
-      break;
-    case MPX_DRAW_VIDEO_PLANE:
-      if (ctx->ipu_hook.present_csc_frame != NULL) {
-        (void)ctx->ipu_hook.present_csc_frame(ctx->ipu_hook.ctx, c->rect);
-      } else {
-        ps2_emit_gs_sprite(ctx, c->rect, c->color, c->layer);
-      }
-      ctx->ipu_frames_presented += 1u;
-      break;
-    case MPX_DRAW_CLIP_PUSH: {
-      uint64_t sc = (uint64_t)c->rect.x |
-                    ((uint64_t)(c->rect.x + c->rect.w - 1) << 16) |
-                    ((uint64_t)c->rect.y << 32) |
-                    ((uint64_t)(c->rect.y + c->rect.h - 1) << 48);
-      ps2_emit_gs_scissor(ctx, sc);
-      break;
-    }
-    case MPX_DRAW_CLIP_POP: {
-      uint64_t sc = ((uint64_t)(ctx->fb_width - 1u) << 16) |
-                    ((uint64_t)(ctx->fb_height - 1u) << 48);
-      ps2_emit_gs_scissor(ctx, sc);
-      break;
-    }
-    }
-  }
-
-  /* Mark EOP=1 ONLY on the final GIFtag at flush time */
-  if (ctx->has_giftag && ctx->last_giftag_idx < ctx->gif_qword_count) {
-    ctx->gif_buf[ctx->last_giftag_idx].lo |= (UINT64_C(1) << 15);
-  }
-
-  /* The GIF A+D ring stays the GS packet accounting record. Pixels come from
-   * the full software raster below: gsKit owns the GIF DMA channel on EE and
-   * scans g_ps2_fb_pixels out as one textured sprite in end_frame. */
-  MpxFbTarget target = {ctx->fb_pixels,
-                        ctx->fb_width,
-                        ctx->fb_height,
-                        ctx->fb_stride_px,
 #if MPX_PS2_HW
-                        g_ps2_gs_video
-                            ? MPX_FB_PIX_ABGR8888_OVER_VIDEO
-                            : MPX_FB_PIX_ABGR8888,
-#else
-                        MPX_FB_PIX_PS2_ABGR8888,
+  ps2_gs_wait_sent();
 #endif
-                        true};
+  /* The bands say whether the page changed, and hold the picture that is due.
+   * That a picture changed is no reason to build the page again. */
   mpx_fb_renderer_set_video_position_ms(
-      &ctx->fb_renderer,
+      &ctx->artwork,
       mpx_player_heard_ms(&ctx->media_ctx,
                           ctx->audio_ready ? MPX_AUDIO_LEAD_MS : 0u));
-#if MPX_PS2_HW
-  return mpx_bands_draw_alone(&g_ps2_bands, &ctx->fb_renderer, &target, list);
-#else
-  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
-#endif
+  const MpxFbTarget page = {
+      NULL, MPX_DC_FB_WIDTH, MPX_DC_FB_HEIGHT, MPX_DC_FB_WIDTH,
+      MPX_FB_PIX_ABGR8888_OVER_VIDEO, true};
+  st = mpx_bands_begin(&g_ps2_page, &ctx->artwork, &page, list);
+  if (st != MPX_OK) {
+    return st;
+  }
+  const MpxPs2GsImage *picture = ps2_next_picture(ctx);
+  ctx->changed = picture != NULL;
+  if (g_ps2_page.any_stale || ctx->rebuild) {
+    for (size_t i = 0u; i < MPX_DC_ART_SLOTS; ++i) {
+      const MpxFbTexSlot *from = &ctx->artwork.textures[i];
+      ctx->quads.textures[MPX_DC_TEX_ART + i] =
+          (MpxDcTexture){from->in_use, from->texture_id, from->width,
+                         from->height, from->width,      from->height};
+      g_ps2_images[MPX_DC_TEX_ART + i] =
+          (MpxPs2GsImage){g_ps2_tex_pool + from->pool_offset, from->width,
+                          from->height, from->version};
+    }
+    ctx->quads.quad_count = 0u;
+    ctx->quads.video_planes = 0u;
+    mpx_cjk_sheet_next(&ctx->quads.cjk);
+    mpx_ps2_gs_begin(&ctx->packets, g_ps2_words);
+    st = mpx_dc_quads_append(&ctx->quads, list);
+    mpx_ps2_gs_draw(&ctx->packets, &ctx->quads, g_ps2_images);
+    const MpxStatus built = mpx_ps2_gs_end(&ctx->packets);
+    st = st != MPX_OK ? st : built;
+    if (st != MPX_OK) { /* What was drawn last, and so on top, is missing. */
+      printf("MPX_GS page=too_full quads=%u words=%u\n",
+             (unsigned)ctx->quads.quad_count, (unsigned)ctx->packets.used);
+    }
+    /* Letters outside the sheet arrive a few a frame. */
+    ctx->rebuild = ctx->quads.cjk.now > 0u || ctx->packets.once;
+    ctx->changed = true;
+    ctx->pages_built += 1u;
+  }
+  if (ctx->changed) {
+    mpx_ps2_gs_aim(&ctx->packets, ctx->back, picture);
+  }
+  return st;
 }
 
 static MpxStatus ps2_end_frame(void *vctx) {
@@ -683,20 +593,13 @@ static MpxStatus ps2_end_frame(void *vctx) {
   }
 #if MPX_PS2_HW
   if (ctx->gs_ready) {
-    GSGLOBAL *gs = g_ps2_gs;
-    if (g_ps2_bands.any_stale) {
-      FlushCache(0); /* write back EE D-cache before GIF DMA reads fb_pixels */
-      gsKit_texture_upload(gs, &g_ps2_fb_tex);
-    }
-    if (g_ps2_gs_video) {
-      ps2_draw_video(gs);
-    }
-    ps2_draw_frame(gs);
-    gsKit_queue_exec(gs);
-    gsKit_sync_flip(gs);
+    ps2_gs_present(ctx);
   }
 #endif
-  ctx->fb_frames_presented += 1u;
+  if (ctx->changed) {
+    ctx->back ^= 1u;
+  }
+  ctx->frames_presented += 1u;
   return MPX_OK;
 }
 
@@ -706,7 +609,11 @@ static MpxStatus ps2_upload_tex(void *vctx, uint32_t id, uint16_t w, uint16_t h,
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  return mpx_fb_upload_texture(&ctx->fb_renderer, id, w, h, px, n);
+#if MPX_PS2_HW
+  ps2_gs_wait_sent();
+#endif
+  ctx->rebuild = true; /* The pool may move together. */
+  return mpx_fb_upload_texture(&ctx->artwork, id, w, h, px, n);
 }
 
 static MpxStatus ps2_destroy_tex(void *vctx, uint32_t id) {
@@ -714,7 +621,11 @@ static MpxStatus ps2_destroy_tex(void *vctx, uint32_t id) {
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  return mpx_fb_destroy_texture(&ctx->fb_renderer, id);
+#if MPX_PS2_HW
+  ps2_gs_wait_sent();
+#endif
+  ctx->rebuild = true;
+  return mpx_fb_destroy_texture(&ctx->artwork, id);
 }
 
 static MpxStatus ps2_input_poll(void *vctx, MpxInputState *out) {
@@ -788,9 +699,18 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   }
   memset(ctx, 0, sizeof(*ctx));
   memset(out_hal, 0, sizeof(*out_hal));
-  ctx->fb_width = MPX_TIER4_LOGICAL_W;
-  ctx->fb_height = MPX_TIER4_LOGICAL_H;
-  ctx->interlaced_480i = true;
+  MpxStatus st = mpx_dc_quads_init(&ctx->quads, g_ps2_sheet);
+  if (st == MPX_OK) {
+    st = ps2_bake_fallback_art(ctx);
+  }
+  if (st != MPX_OK) {
+    return st;
+  }
+  mpx_ps2_gs_init(&ctx->packets);
+  ctx->quads.store_cell = mpx_ps2_gs_store_cell;
+  ctx->quads.store_ctx = &ctx->packets;
+  mpx_fb_renderer_init(&ctx->artwork, g_ps2_tex_pool, sizeof(g_ps2_tex_pool));
+  ctx->artwork.tex_pool_align = sizeof(MpxPs2Qword);
 
 #if MPX_PS2_HW
   (void)ChangeThreadPriority(GetThreadId(), MPX_PS2_MAIN_PRIORITY);
@@ -799,7 +719,7 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
 #else
   ctx->network_ready = ps2_network_init();
 #endif
-  MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
+  st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
@@ -821,13 +741,8 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 
-  ctx->fb_pixels = g_ps2_fb_pixels;
-  ctx->fb_stride_px = MPX_PS2_FB_WIDTH;
-  mpx_fb_renderer_init(&ctx->fb_renderer, g_ps2_tex_pool,
-                       sizeof(g_ps2_tex_pool));
-
 #if MPX_PS2_HW
-  ctx->gs_ready = ps2_gs_init();
+  ctx->gs_ready = ps2_gs_init(&ctx->packets);
   ctx->pad_ready = ps2_pad_init();
   const MpxPs2CardIo *card = mpx_ps2_card_io();
   ctx->audio_ready =
@@ -862,14 +777,6 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   return MPX_OK;
 }
 
-MpxStatus mpx_ps2_hal_attach_ipu(MpxPs2Context *ctx, MpxPs2IpuHook hook) {
-  if (ctx == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  ctx->ipu_hook = hook;
-  return MPX_OK;
-}
-
 MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx) {
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -894,6 +801,7 @@ MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx) {
       ctx->pad_ready = false;
     }
     if (ctx->gs_ready) {
+      ps2_gs_wait_sent();
       gsKit_deinit_global(g_ps2_gs);
       g_ps2_gs = NULL;
       ctx->gs_ready = false;

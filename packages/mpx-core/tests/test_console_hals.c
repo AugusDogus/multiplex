@@ -702,51 +702,6 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
   CHECK(hal->gfx.end_frame(hal->gfx.ctx) == MPX_OK, name);
 }
 
-static void verify_ps2_gif_invariants(MpxPs2Context *ps2_ctx,
-                                      MpxPlatformHal *hal) {
-  /* Walk every GIFtag in gif_buf: EOP=1 MUST ONLY appear on the final GIFtag */
-  size_t pos = 0u;
-  size_t tag_count = 0u;
-  size_t eop_count = 0u;
-  bool last_tag_had_eop = false;
-
-  while (pos < ps2_ctx->gif_qword_count) {
-    uint64_t lo = ps2_ctx->gif_buf[pos].lo;
-    uint64_t hi = ps2_ctx->gif_buf[pos].hi;
-    uint16_t nloop = (uint16_t)(lo & 0x7FFFu);
-    bool eop = ((lo >> 15) & 1u) != 0u;
-    CHECK(hi == UINT64_C(0x0E), "ps2 giftag A+D descriptor");
-    CHECK(pos + 1u + (size_t)nloop <= ps2_ctx->gif_qword_count,
-          "ps2 giftag nloop fits inside gif_buf");
-    tag_count++;
-    if (eop) {
-      eop_count++;
-      CHECK(pos + 1u + (size_t)nloop == ps2_ctx->gif_qword_count,
-            "ps2 EOP=1 MUST NOT be set mid-buffer");
-      last_tag_had_eop = true;
-    } else {
-      last_tag_had_eop = false;
-    }
-    pos += 1u + (size_t)nloop;
-  }
-  CHECK(tag_count > 1u, "ps2 emitted multiple GIFtags");
-  CHECK(eop_count == 1u && last_tag_had_eop,
-        "ps2 exactly one EOP=1 on final GIFtag");
-
-  /* Scissor 2-qword bounds check: must not write dangling 1-qword tag */
-  static MpxDrawList clip_list;
-  CHECK(mpx_drawlist_reset(&clip_list, MPX_TIER_4) == MPX_OK, "ps2 clip reset");
-  MpxRect r = {40, 40, 100, 100};
-  CHECK(mpx_draw_clip_push(&clip_list, r, 0u) == MPX_OK, "ps2 clip push");
-  CHECK(mpx_draw_clip_pop(&clip_list, 0u) == MPX_OK, "ps2 clip pop");
-  ps2_ctx->gif_qword_count = MPX_PS2_GIF_QWORDS_MAX - 1u;
-  ps2_ctx->has_giftag = false;
-  CHECK(hal->gfx.submit_drawlist(hal->gfx.ctx, &clip_list) == MPX_OK,
-        "ps2 scissor near full");
-  CHECK(ps2_ctx->gif_qword_count == MPX_PS2_GIF_QWORDS_MAX - 1u,
-        "ps2 scissor bounds-checked 2-qword capacity without partial write");
-}
-
 static void verify_fb_pixels(const char *name, MpxPlatformHal *hal,
                              const uint32_t *pixels, uint32_t w, uint32_t h,
                              uint32_t stride) {
@@ -1030,6 +985,97 @@ static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
         "dreamcast reports quad overflow");
   CHECK(mpx_dreamcast_hal_open_video_decoder(ctx) == MPX_ERR_UNSUPPORTED,
         "dreamcast video decode stays unsupported");
+}
+
+/* A film's picture is sent with the colors the software renderer gives it. */
+static MpxStatus ps2_picture(void *ctx, uint64_t position_ms,
+                             MpxFbVideoFrame *out) {
+  (void)position_ms;
+  *out = *(const MpxFbVideoFrame *)ctx;
+  return MPX_OK;
+}
+static void verify_ps2_colors(MpxPs2Context *ctx, MpxPlatformHal *hal) {
+  enum { W = 64, H = 32 };
+  static uint8_t y[W * H], u[W * H / 4], v[W * H / 4];
+  static uint32_t want[W * H];
+  static MpxDrawList film, plane;
+  static MpxFbRenderer plain;
+  for (int i = 0; i < W * H; ++i)
+    y[i] = (uint8_t)(16 + i * 219 / (W * H - 1));
+  for (int i = 0; i < W * H / 4; ++i) { /* Every corner of the color space. */
+    u[i] = (uint8_t)(16 + i % (W / 2) * 224 / (W / 2 - 1));
+    v[i] = (uint8_t)(16 + i / (W / 2) * 224 / (H / 2 - 1));
+  }
+  MpxFbVideoFrame frame = {.format = MPX_FB_VIDEO_YUV420P, .y_or_rgba = y,
+                           .u_plane = u, .v_plane = v, .width = W, .height = H,
+                           .y_stride = W, .uv_stride = W / 2, .aspect_w = 2,
+                           .aspect_h = 1};
+  const MpxFbVideoHook kept = ctx->artwork.video_hook;
+  mpx_fb_renderer_set_video_hook(&ctx->artwork,
+                                 (MpxFbVideoHook){&frame, ps2_picture});
+  mpx_fb_renderer_init(&plain, NULL, 0u);
+  mpx_fb_renderer_set_video_hook(&plain, (MpxFbVideoHook){&frame, ps2_picture});
+  CHECK(mpx_drawlist_reset(&film, MPX_TIER_4) == MPX_OK &&
+            mpx_draw_video_plane_full_bleed(&film, 1u, 2u, 1u, 0xffu, 0u) == MPX_OK,
+        "ps2 film page");
+  plane = film;
+  plane.layout.viewport = plane.cmds[0].rect = (MpxRect){0, 0, W, H};
+  uint32_t seen[2] = {0u, 0u};
+  for (int hd = 0; hd < 2; ++hd) {
+    frame.bt709 = hd != 0;
+    frame.pts_ms += 40u;
+    const MpxFbTarget target = {want, W, H, W, MPX_FB_PIX_ABGR8888, true};
+    CHECK(mpx_fb_render_drawlist(&plain, &target, &plane) == MPX_OK &&
+              hal->gfx.submit_drawlist(hal->gfx.ctx, &film) == MPX_OK &&
+              hal->gfx.end_frame(hal->gfx.ctx) == MPX_OK &&
+              ctx->packets.head_count == 2u,
+          "ps2 sends the picture");
+    const uint32_t *sent = ctx->packets.head[1].at;
+    int worst = 0;
+    for (int i = 0; i < W * H; ++i)
+      for (int c = 0; c < 24; c += 8) {
+        const int off = (int)(sent[i] >> c & 255u) - (int)(want[i] >> c & 255u);
+        worst = off > worst ? off : -off > worst ? -off : worst;
+      }
+    CHECK(worst <= 2, "ps2 film colors");
+    seen[hd] = sent[W * H / 2 + 3];
+  }
+  CHECK(seen[0] != seen[1], "ps2 tells HD colors from SD ones");
+  mpx_fb_renderer_set_video_hook(&ctx->artwork, kept);
+}
+
+/* A page that did not change is not put together again, and artwork that did is
+ * noticed. */
+static void verify_ps2_pages(MpxPs2Context *ctx, MpxPlatformHal *hal) {
+  static MpxApp app;
+  static MpxDrawList list;
+  static uint8_t rgba[7 * 3 * 4];
+  MpxAppConfig cfg = {"ps2", "ps2", MPX_TIER_4, 0u, MPX_PAD_PLAYSTATION_START};
+  CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK &&
+            mpx_app_seed_demo(&app) == MPX_OK &&
+            mpx_app_render(&app, &list, 16667u) == MPX_OK,
+        "ps2 page");
+  uint32_t built = 0u;
+  for (int i = 0; i < 40; ++i) {
+    if (i == 30)
+      built = ctx->pages_built;
+    CHECK(hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK &&
+              hal->gfx.end_frame(hal->gfx.ctx) == MPX_OK,
+          "ps2 frame");
+  }
+  CHECK(ctx->pages_built == built && !ctx->changed, "ps2 rests on a still page");
+  const uint32_t back = ctx->back;
+  CHECK(hal->gfx.upload_texture(hal->gfx.ctx, 77u, 7u, 3u, rgba, sizeof(rgba)) ==
+                MPX_OK &&
+            hal->gfx.upload_texture(hal->gfx.ctx, 78u, 7u, 3u, rgba,
+                                    sizeof(rgba)) == MPX_OK &&
+            hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK &&
+            hal->gfx.end_frame(hal->gfx.ctx) == MPX_OK &&
+            ctx->pages_built == built + 1u && ctx->back != back,
+        "ps2 draws after an upload, to the other frame");
+  for (size_t i = 0u; i < MPX_FB_MAX_TEXTURES; ++i)
+    CHECK(ctx->artwork.textures[i].pool_offset % 16u == 0u,
+          "ps2 artwork starts where DMA can");
 }
 
 static unsigned auth_requests;
@@ -1540,16 +1586,15 @@ int main(void) {
         "wii quads + video plane");
   CHECK(mpx_gx_hal_shutdown(&wii_ctx) == MPX_OK, "wii shutdown");
 
-  /* 3. PlayStation 2 (GS DMA/GIF + IPU + gsKit CT32 framebuffer) */
+  /* 3. PlayStation 2 (GS quads). ps2/tests/test_gs.c looks at the pixels. */
   static MpxPs2Context ps2_ctx;
   CHECK(mpx_ps2_hal_init(&ps2_ctx, &hal) == MPX_OK, "ps2");
   verify_hal_contract("ps2", &hal, MPX_TIER_4, port);
-  CHECK(ps2_ctx.submitted_sprites > 0u && ps2_ctx.gif_qword_count > 0u &&
-            ps2_ctx.ipu_frames_presented == 1u,
-        "ps2 gif packets + ipu plane");
-  verify_fb_rendered("ps2-fb", &hal, &ps2_ctx.fb_renderer, ps2_ctx.fb_pixels,
-                     ps2_ctx.fb_width, ps2_ctx.fb_height, ps2_ctx.fb_stride_px);
-  verify_ps2_gif_invariants(&ps2_ctx, &hal);
+  CHECK(ps2_ctx.quads.quad_count > 0u && ps2_ctx.quads.video_planes == 1u &&
+            ps2_ctx.packets.span_count > 0u && !ps2_ctx.packets.full,
+        "ps2 gs packets + video plane");
+  verify_ps2_colors(&ps2_ctx, &hal);
+  verify_ps2_pages(&ps2_ctx, &hal);
   CHECK(mpx_ps2_hal_shutdown(&ps2_ctx) == MPX_OK, "ps2 shutdown");
 
   /* A small patch of color names a grey picture, and grey stays grey. */
@@ -1681,7 +1726,7 @@ int main(void) {
   }
   printf("  [PASS] All 12 console HAL contracts verified (loopback HTTP + "
          "RFC 6455 WS + fail-closed TLS, HLS/MPEG-TS media, PCM ring audio, "
-         "KV storage, honest host input, GPU draw-list state + PS2 GIF EOP + "
+         "KV storage, honest host input, GPU draw-list state + PS2 GS packets + "
          "Xbox NV2A quads + Dreamcast PVR quads vs software renderer)\n");
   return 0;
 }

@@ -60,7 +60,7 @@ int main(void) {
   st = mpx_console_codec_init(&g_codec);
   if (st == MPX_OK) {
     st = mpx_console_codec_attach(&g_codec, &g_ps2.media_ctx,
-                                  &g_ps2.fb_renderer);
+                                  &g_ps2.artwork);
   }
   if (st != MPX_OK) {
     printf("MPX_CODEC init=%d\n", (int)st);
