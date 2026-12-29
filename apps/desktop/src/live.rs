@@ -1199,6 +1199,29 @@ mod tests {
     }
 
     #[test]
+    fn a_download_that_breaks_off_goes_on_where_it_was() -> TestResult {
+        use std::io::Read;
+        with_fixture(|worker, _| {
+            let data: Vec<u8> = (0..1_000_000_u32).map(|i| (i / 7) as u8).collect();
+            // From a server that hangs up after this many bytes, every time.
+            let mut download = |limit: usize| -> TestResult<std::io::Result<Vec<u8>>> {
+                let file = crate::http_source::tests::file(data.clone(), limit)?;
+                let origin = url::Url::parse(&file)?.origin().ascii_serialization();
+                worker.session.endpoint.connection.uri = origin;
+                let key = "/library/parts/42/video.mp4";
+                let (size, mut file) = crate::downloads::transfer(&worker.session, key)?;
+                assert_eq!(size, 1_000_000);
+                let mut all = Vec::new();
+                Ok(file.read_to_end(&mut all).map(|_| all))
+            };
+            assert!(download(90_000)?? == data);
+            let gone = download(0)?.err().ok_or("it arrived")?;
+            assert_eq!(gone.kind(), std::io::ErrorKind::ConnectionAborted);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn queued_playlist_deletion_cannot_cross_catalogs() -> TestResult {
         with_fixture(|worker, fixture| {
             let old = uuid::Uuid::new_v4();

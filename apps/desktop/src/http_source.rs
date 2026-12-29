@@ -714,6 +714,26 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// As when the server hears that the title before it stopped just as this one is asked for.
+    #[test]
+    fn a_file_cut_before_it_begins_is_asked_for_again() -> TestResult {
+        for sent in ["", "HTTP/1.1 200 OK\r\nContent-Le"] {
+            let is_cut = AtomicBool::new(false);
+            let reader = Pipe::open(&serve(move |socket, start| {
+                if !is_cut.swap(true, Ordering::Relaxed) {
+                    return socket.write_all(sent.as_bytes());
+                }
+                assert_eq!(start, None);
+                let size = bytes().len();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n")?;
+                socket.write_all(&bytes())
+            })?)?;
+            reader.pipeline.set_state(gst::State::Playing)?;
+            assert!(reader.read_to_end() == bytes(), "cut after {sent:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_seek_reads_only_the_range_it_names() -> TestResult {
         let reader = Pipe::open(&file(bytes(), usize::MAX)?)?;

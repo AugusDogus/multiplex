@@ -37,6 +37,8 @@ POST `{"latencyMs":50,"dropNext":1,"staleResources":true}` to
 request (503) or incoming WebSocket frame (discarded). Stale discovery
 advertises an offline resource. POST `{}` to clear faults, or POST to
 `/emulate/reset` to disconnect peers and clear accounts, rooms and faults.
+`{"pieceMs":200}` sends the files of songs in pieces with that pause between
+them, which leaves time to do something while one is on its way.
 
 ## Library and playback
 
@@ -71,6 +73,11 @@ unreachable Local server.
   changes nothing any more, so use a fresh one for each replay. The optional emulator query parameter `sequence`
   orders updates within a session. Retries keep their original sequence.
   Progress is shared within an emulator instance. Reset restores the seed.
+- A `stopped` report ends every file under `/library/parts` that is being sent to the
+  same account, whatever title or client it is about, before it is answered. A real
+  server does this too, so open the next song only after the answer. Songs are small:
+  a request for bytes from 0 gets one in pieces, and other requests get theirs at once
+  unless `pieceMs` is set. Files need a token.
 - Start a tracked HLS session with `GET /video/:/transcode/universal/start.m3u8?session=film`
   and release it with `GET /video/:/transcode/universal/stop?session=film`.
   The same routes under `/music/` use the shared HLS fixture. Check

@@ -161,13 +161,15 @@ function episode(id: string, season: string, parentIndex: number, index: number)
     index,
   };
 }
+/** Where the file of a song is. The number in the middle is when it last changed. */
+export const partKey = (id: string) => `/library/parts/${id}/1700000000/file.mp3`;
 type Release = { id: string; title: string; by: string; artist: string };
 const signals: Release = { id: "402", title: "Signals", by: "The Oscillators", artist: "401" };
 /** A spoken book: libraries of music hold them, and one chapter can last a day. */
 const book: Release = { id: "408", title: "The Tide Tables", by: "Wren Aldous", artist: "407" };
 function song(id: string, title: string, index: number, duration: number, on = signals) {
   return {
-    ...playable(id, "track", title, "/fixtures/tone.mp3", "mp3", duration, on.id),
+    ...playable(id, "track", title, partKey(id), "mp3", duration, on.id),
     parentTitle: on.title,
     parentThumb: artworkOf("metadata", on.id),
     grandparentRatingKey: on.artist,

@@ -389,6 +389,60 @@ impl Read for Incoming {
     }
 }
 
+/// Breaks in a row, without a byte in between, before a transfer is given up.
+const BREAKS: u32 = 3;
+
+/// A file that goes on where it was when its connection breaks. A Plex server breaks off every file
+/// it is sending to an account when it hears that something the account played has stopped.
+struct Transfer<R, F> {
+    body: R,
+    /// Asks for the rest, from this byte on.
+    open: F,
+    at: u64,
+    size: u64,
+    breaks: u32,
+}
+
+impl<R: Read, F: FnMut(u64) -> Result<R>> Read for Transfer<R, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.body.read(buf) {
+                Ok(len) if len > 0 || self.at >= self.size => {
+                    self.at += len as u64;
+                    self.breaks = 0;
+                    return Ok(len);
+                }
+                _ if self.breaks == BREAKS => return Err(io::ErrorKind::ConnectionAborted.into()),
+                _ => {}
+            }
+            // At once the first time. A server or network that is gone gets a moment.
+            std::thread::sleep(Duration::from_secs(self.breaks.into()));
+            self.breaks += 1;
+            if let Ok(rest) = (self.open)(self.at) {
+                self.body = rest;
+            }
+        }
+    }
+}
+
+/// Opens the file of a part. Returns its size and what it holds.
+pub(crate) fn transfer(session: &Session, key: &str) -> Result<(u64, impl Read + Send + 'static)> {
+    let body = session.download_body(key, None)?;
+    let size = body
+        .content_length()
+        .filter(|n| *n > 0)
+        .ok_or(DownloadError::Verification)?;
+    let (session, key) = (session.clone(), key.to_owned());
+    let transfer = Transfer {
+        body: body.into_reader(),
+        open: move |at| Ok(session.download_body(&key, Some((at, size)))?.into_reader()),
+        at: 0,
+        size,
+        breaks: 0,
+    };
+    Ok((size, transfer))
+}
+
 pub(crate) fn download_with_progress(
     session: &Session,
     item: &MediaItem,
@@ -404,15 +458,11 @@ pub(crate) fn download_with_progress(
         return Err(DownloadError::Source.into());
     }
     let dir = scope.dir()?;
-    let body = session.download_body(key)?;
-    let size = body
-        .content_length()
-        .filter(|n| *n > 0)
-        .ok_or(DownloadError::Verification)?;
+    let (size, file) = transfer(session, key)?;
     let path = save(
         &dir,
         &identifier(&[item.key()]),
-        incoming(body.into_reader(), STALL),
+        incoming(file, STALL),
         size,
         |n| progress((n.saturating_mul(100) / size).min(100) as u8),
     )?;
