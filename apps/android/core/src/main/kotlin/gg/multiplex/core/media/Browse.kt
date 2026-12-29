@@ -146,5 +146,5 @@ data class LibraryQuery(
 
 private fun queryParameters(path: String): List<Pair<String, String>> =
     path.substringAfter('?', "").split('&').filter { '=' in it }.map { pair ->
-        URLDecoder.decode(pair.substringBefore('='), Charsets.UTF_8) to URLDecoder.decode(pair.substringAfter('='), Charsets.UTF_8)
+        URLDecoder.decode(pair.substringBefore('='), "UTF-8") to URLDecoder.decode(pair.substringAfter('='), "UTF-8")
     }

@@ -463,7 +463,7 @@ class LibraryClient(private val http: PlexHttp) {
             ),
         )
 
-        private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+        private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
         /**
          * `/{epgIdentifier}` with every segment percent-encoded except `:`. PMS provider ids such as

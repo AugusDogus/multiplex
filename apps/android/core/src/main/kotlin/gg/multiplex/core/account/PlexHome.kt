@@ -74,7 +74,7 @@ class PlexHomeClient(private val context: PlexContext, private val http: PlexHtt
     suspend fun switch(session: Session, user: HomeUser, pin: HomePin?): PlexResult<Session> {
         val operation = "Switch to ${user.title}"
         val query = pin?.let { "?pin=${it.digits}" } ?: ""
-        val path = "/api/v2/home/users/${URLEncoder.encode(user.uuid, Charsets.UTF_8)}/switch$query"
+        val path = "/api/v2/home/users/${URLEncoder.encode(user.uuid, "UTF-8")}/switch$query"
         val switched = resolveUrl(operation, context.endpoints.plexTv, path).flatMap { url ->
             http.json(operation, url, SwitchedUser.serializer(), token = session.token, method = HttpMethod.POST)
         }

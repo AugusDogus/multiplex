@@ -103,7 +103,7 @@ class WatchlistClient(private val context: PlexContext, private val http: PlexHt
     suspend fun remove(session: Session, key: DiscoverKey): PlexResult<Unit> = action(session, "Remove from your Watchlist", "/actions/removeFromWatchlist", key)
 
     private suspend fun action(session: Session, operation: String, path: String, key: DiscoverKey): PlexResult<Unit> =
-        resolveUrl(operation, context.endpoints.discover, "$path?ratingKey=${URLEncoder.encode(key.value, Charsets.UTF_8)}").flatMap { url ->
+        resolveUrl(operation, context.endpoints.discover, "$path?ratingKey=${URLEncoder.encode(key.value, "UTF-8")}").flatMap { url ->
             http.empty(operation, url, token = session.token, method = HttpMethod.PUT)
         }
 
