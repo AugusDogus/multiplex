@@ -12,17 +12,18 @@ import { Problem } from "../client/problem";
 import { LoadFailed } from "../components/ui/problem";
 import { useServerImage } from "./serverImages";
 
+/** Dark enough for white words on them in either color scheme: at least 4.5 to 1. */
 const programTones = [
-  "bg-blue-500/70 hover:bg-blue-400/80",
-  "bg-green-500/70 hover:bg-green-400/80",
-  "bg-purple-500/70 hover:bg-purple-400/80",
-  "bg-orange-500/70 hover:bg-orange-400/80",
-  "bg-pink-500/70 hover:bg-pink-400/80",
-  "bg-teal-500/70 hover:bg-teal-400/80",
-  "bg-red-500/70 hover:bg-red-400/80",
-  "bg-indigo-500/70 hover:bg-indigo-400/80",
-  "bg-yellow-500/70 hover:bg-yellow-400/80",
-  "bg-cyan-500/70 hover:bg-cyan-400/80",
+  "bg-blue-700 hover:bg-blue-800",
+  "bg-green-700 hover:bg-green-800",
+  "bg-purple-700 hover:bg-purple-800",
+  "bg-orange-700 hover:bg-orange-800",
+  "bg-pink-700 hover:bg-pink-800",
+  "bg-teal-700 hover:bg-teal-800",
+  "bg-red-700 hover:bg-red-800",
+  "bg-indigo-700 hover:bg-indigo-800",
+  "bg-yellow-700 hover:bg-yellow-800",
+  "bg-cyan-700 hover:bg-cyan-800",
 ] as const;
 
 const minuteMs = 60_000;
@@ -125,11 +126,8 @@ function GuideGrid(props: {
       <div className="flex">
         <div className="bg-muted/20 flex w-20 shrink-0 flex-col border-r lg:w-48">
           {/* Here rather than on the line below, where it would cover the hours. */}
-          <time
-            className="flex h-8 items-center justify-center text-xs font-semibold tabular-nums lg:text-sm"
-            aria-label={`Now ${clock(now)}`}
-          >
-            {clock(now)}
+          <time className="flex h-8 items-center justify-center text-[11px] font-semibold whitespace-nowrap tabular-nums lg:text-sm">
+            Now {clock(now)}
           </time>
           {guides.map(({ channel }) => (
             <ChannelButton
@@ -139,36 +137,39 @@ function GuideGrid(props: {
             />
           ))}
         </div>
-        <div className="relative min-w-0 flex-1">
-          <div className="flex h-8">
-            {Guide.slots(window).map((slot) => (
-              <div
-                key={slot}
-                className="text-muted-foreground flex min-w-0 flex-1 items-center border-l pl-2 text-xs font-medium whitespace-nowrap first:border-l-0 lg:text-sm"
-              >
-                {clock(slot)}
-              </div>
-            ))}
-          </div>
-          {guides.map((guide, row) => (
-            <Row
-              key={guide.channel.id}
-              guide={guide}
-              row={row}
-              window={window}
-              loading={props.loading}
-              onTune={props.onTune}
-            />
-          ))}
-          {elapsed >= 0 && elapsed <= 1 ? (
-            <div
-              aria-hidden="true"
-              className="bg-primary pointer-events-none absolute top-8 bottom-0 z-10 w-0.5 -translate-x-1/2"
-              style={{ left: percent(elapsed) }}
-            >
-              <div className="bg-primary absolute -top-1 left-1/2 size-2 -translate-x-1/2 rounded-full" />
+        {/* A narrow window shows fewer of the hours, and scrolls to the others. */}
+        <div className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
+          <div className="relative min-w-[45rem]">
+            <div className="flex h-8">
+              {Guide.slots(window).map((slot) => (
+                <div
+                  key={slot}
+                  className="text-muted-foreground flex min-w-0 flex-1 items-center border-l pl-2 text-xs font-medium whitespace-nowrap first:border-l-0 lg:text-sm"
+                >
+                  {clock(slot)}
+                </div>
+              ))}
             </div>
-          ) : null}
+            {guides.map((guide, row) => (
+              <Row
+                key={guide.channel.id}
+                guide={guide}
+                row={row}
+                window={window}
+                loading={props.loading}
+                onTune={props.onTune}
+              />
+            ))}
+            {elapsed >= 0 && elapsed <= 1 ? (
+              <div
+                aria-hidden="true"
+                className="bg-primary pointer-events-none absolute top-8 bottom-0 z-10 w-0.5 -translate-x-1/2"
+                style={{ left: percent(elapsed) }}
+              >
+                <div className="bg-primary absolute -top-1 left-1/2 size-2 -translate-x-1/2 rounded-full" />
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
     </section>
@@ -183,22 +184,26 @@ function ChannelButton(props: { readonly channel: Channel; readonly onClick: () 
       type="button"
       aria-label={`Watch ${channel.title}`}
       onClick={props.onClick}
-      className="hover:bg-muted/50 focus-visible:ring-ring flex h-16 w-full cursor-pointer items-center gap-3 border-t p-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset"
+      className="hover:bg-muted/50 focus-visible:ring-ring flex h-16 w-full cursor-pointer flex-col items-center justify-center gap-1 border-t p-1.5 text-center lg:flex-row lg:justify-start lg:gap-3 lg:p-2 lg:text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset"
     >
       {logo === undefined ? (
         <span
           aria-hidden="true"
-          className="bg-muted text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded text-sm font-bold"
+          className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded text-sm font-bold lg:size-10"
         >
           {channel.vcn ?? channel.title.slice(0, 1)}
         </span>
       ) : (
-        <img src={logo} alt="" className="size-10 shrink-0 rounded object-contain" />
+        <img src={logo} alt="" className="size-8 shrink-0 rounded object-contain lg:size-10" />
       )}
-      <span className="hidden min-w-0 lg:grid">
-        <span className="truncate text-sm font-medium">{channel.title}</span>
+      <span className="grid max-w-full min-w-0">
+        <span className="truncate text-[11px] leading-tight font-medium lg:text-sm lg:leading-normal">
+          {channel.title}
+        </span>
         {channel.vcn === undefined ? null : (
-          <span className="text-muted-foreground truncate text-xs">Channel {channel.vcn}</span>
+          <span className="text-muted-foreground hidden truncate text-xs lg:block">
+            Channel {channel.vcn}
+          </span>
         )}
       </span>
     </button>
@@ -278,23 +283,25 @@ function ProgramCell(props: {
             onClick={props.onClick}
             style={{ left: props.left, width: props.width }}
             className={cn(
-              "border-card focus-visible:ring-ring absolute inset-y-0 flex cursor-pointer flex-col items-start overflow-hidden rounded-md border-2 p-2 text-left text-white transition-colors outline-none focus-visible:ring-2",
+              "border-card focus-visible:ring-ring absolute inset-y-0 flex cursor-pointer flex-col items-start overflow-clip rounded-md border-2 p-2 text-left text-white transition-colors outline-none focus-visible:ring-2",
               props.tone,
             )}
           />
         }
       >
-        {/* Over the line that marks now, which would strike the title through. */}
-        <span className="relative z-20 w-full truncate text-sm leading-tight font-semibold drop-shadow-sm">
+        {/* Over the line that marks now, which would strike the title through, and in view for as
+            long as any of the program is. */}
+        <span className="sticky left-2 z-20 max-w-full truncate bg-inherit text-sm leading-tight font-semibold">
           {program.title}
         </span>
         {program.code === undefined ? null : (
-          <span className="relative z-20 w-full truncate text-xs leading-tight text-white/90 drop-shadow-sm">
+          <span className="sticky left-2 z-20 max-w-full truncate bg-inherit text-xs leading-tight">
             {program.code}
           </span>
         )}
       </TooltipTrigger>
-      <TooltipPopup className="max-w-sm">
+      {/* Below, since the hours are above the first channel. */}
+      <TooltipPopup side="bottom" className="max-w-sm">
         <span className="grid gap-0.5">
           <span className="font-semibold">{program.title}</span>
           {lines.map((line, index) => (
