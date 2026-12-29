@@ -1635,6 +1635,9 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         isShortSong ? 0 : saved ?? UInt64(max(0, viewOffset ?? 0))
     }
 
+    /// What the button that starts this says.
+    public var playVerb: String { placeMs() > 0 ? "Resume" : "Play" }
+
     /// How far along this is; `nil` when there is nothing to go on with.
     public var progressFraction: Double? {
         guard placeMs() > 0, let duration, duration > 0 else { return nil }

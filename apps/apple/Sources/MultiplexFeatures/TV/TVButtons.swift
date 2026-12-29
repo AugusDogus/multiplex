@@ -106,7 +106,7 @@ struct TVListActions<More: View>: View {
             // It holds its place, and focus, while the list loads.
             if isLoading || list.first != nil {
                 Button { app.play(list) } label: {
-                    Label { Text("Play") } icon: { if list.first == nil { ProgressView() } else { Image(systemName: "play.fill") } }
+                    Label { Text(list.playVerb) } icon: { if list.first == nil { ProgressView() } else { Image(systemName: "play.fill") } }
                 }
                 .buttonStyle(TVActionStyle(isMain: true))
                 .focused($isPlayFocused)
@@ -182,7 +182,7 @@ struct TVItemActions: View {
     }
 
     private var playLabel: String {
-        let verb = (target?.episode.viewOffset ?? 0) > 0 ? "Resume" : "Play"
+        let verb = target?.episode.playVerb ?? "Play"
         guard item.type == "show" || item.type == "season", let code = target?.episode.episodeCode else { return verb }
         return "\(verb) \(code)"
     }

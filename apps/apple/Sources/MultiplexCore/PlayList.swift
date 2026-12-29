@@ -13,6 +13,9 @@ public struct PlayList: Sendable, Equatable {
             ?? items.first { $0.playable == .audio || $0.playable == .video }
     }
 
+    /// What Play is called, as `first` may go on from a place.
+    public var playVerb: String { first?.playVerb ?? "Play" }
+
     /// The songs, when there is more than one to mix.
     public var shuffles: [MediaItem] {
         let songs = items.filter { $0.playable == .audio }
@@ -26,9 +29,11 @@ public struct PlayList: Sendable, Equatable {
         return one.flatMap { MediaFormat.count(items.count, $0) } ?? MediaFormat.itemCount(items.count)
     }
 
-    /// `4 songs · 11m`.
+    /// `4 songs · 11m`, and only `31h 18m` for a spoken book. Plex does not tell one from music, so its
+    /// long tracks may as well be concerts or mixes, and calling them chapters could be wrong too.
     public var summary: String {
         let length = MediaFormat.duration(ms: items.compactMap(\.duration).reduce(0, +))
+        if let length, !items.isEmpty, items.allSatisfy({ $0.type == "track" && !$0.isShortSong }) { return length }
         return [count, items.contains { $0.duration != nil } ? length : nil].compactMap(\.self).joined(separator: " · ")
     }
 }

@@ -152,6 +152,20 @@ struct MediaItemWatchProgressTests {
         #expect(try album(minutes: 4, places: [0, 60_000]).first?.ratingKey == "0")
         #expect(try album(minutes: 40, places: [0, 60_000]).first?.ratingKey == "1")
         #expect(try album(minutes: 40, places: [0, 0]).first?.ratingKey == "0")
+
+        #expect(try album(minutes: 40, places: [0, 60_000]).playVerb == "Resume")
+        #expect(try album(minutes: 40, places: [0, 0]).playVerb == "Play")
+        #expect(try album(minutes: 4, places: [60_000, 0]).playVerb == "Play", "a song starts over")
+        #expect(PlayList([]).playVerb == "Play", "nothing has loaded yet")
+    }
+
+    @Test func aBookIsNotCountedInSongs() throws {
+        func tracks(_ minutes: Int...) throws -> PlayList {
+            PlayList(try minutes.map { try Self.decodeItem(["type": "track", "duration": $0 * 60_000]) })
+        }
+        #expect(try tracks(31 * 60 + 18).summary == "31h 18m")
+        #expect(try tracks(40, 50).summary == "1h 30m")
+        #expect(try tracks(4, 40).summary == "2 songs · 44m", "a long song among short ones")
     }
 
     @Test func onlyVideoAndItsContainersTrackWatchedState() throws {

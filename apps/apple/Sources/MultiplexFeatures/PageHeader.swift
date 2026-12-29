@@ -92,7 +92,7 @@ struct ListActions: View {
         HStack(spacing: theme.gap / 2) {
             if isLoading || list.first != nil {
                 Button { app.play(list) } label: {
-                    ActionLabel("Play", "play.fill").frame(maxWidth: CardLayout.isCompact(sizeClass) ? .infinity : nil)
+                    ActionLabel(list.playVerb, "play.fill").frame(maxWidth: CardLayout.isCompact(sizeClass) ? .infinity : nil)
                 }
                 .multiplexButton(prominent: true)
                 .disabled(list.first == nil)
