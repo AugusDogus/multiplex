@@ -50,7 +50,7 @@ struct SubtitleOverlay: View {
     }
 }
 
-/// Playback stopped on a problem: retry, try another quality, or close.
+/// Playback stopped on a problem: try again, take a lower quality, or close.
 struct PlaybackErrorCard: View {
     let problem: Problem
     @State private var showsDetails = false
@@ -93,24 +93,17 @@ struct PlaybackErrorCard: View {
 
     /// Where the video goes on once it is opened again.
     private var resumption: String? {
-        if app.room.isActive, app.room.link == .connected { return "You will go on from where the room is." }
+        if app.room.isActive, app.room.link == .connected { return "Trying again goes on from where the room is." }
         guard app.player.current?.playable != .live, app.player.controller.state.positionMs > 0 else { return nil }
         return "Your place is kept."
     }
 
     @ViewBuilder private var recovery: some View {
-        Button("Retry", systemImage: "arrow.clockwise") { app.player.retryCurrent() }
+        Button(ReachCopy.tryAgain, systemImage: "arrow.clockwise") { app.player.retryCurrent() }
             .multiplexButton(prominent: true)
-        if app.player.hasMatchingPlaybackServer {
-            Menu {
-                ForEach(PlaybackQuality.allCases) { option in
-                    Button(option.label) { app.player.setQuality(option) }
-                }
-            } label: {
-                Label("Pick Quality", systemImage: "slider.horizontal.3")
-            }
-            .multiplexButton()
-            .accessibilityLabel("Pick Quality")
+        if app.player.hasMatchingPlaybackServer, app.player.current?.playable != .live, let lower = app.player.quality.lower {
+            Button("Lower Quality", systemImage: "slider.horizontal.3") { app.player.setQuality(lower) }
+                .multiplexButton()
         }
     }
 
@@ -251,18 +244,18 @@ extension AppModel {
     /// Everyone invited to the room, and anyone else who is in it.
     var roomParticipants: [LobbyParticipant] {
         guard let joined = room.room, let user = session?.user else { return [] }
-        return LobbyRoster.participants(room: joined, seats: room.roster, localUser: user, friends: friends)
+        return LobbyRoster.participants(room: joined, seats: room.roster, isPlaying: room.isRoomPlaying, localUser: user, friends: friends)
     }
 
     /// Who is in the room now, each person once however many devices they are here with.
     var roomSeats: [MultiplexRoom.Seat] {
-        roomParticipants.filter { $0.status == .inLobby }.map { .init(id: $0.id, name: $0.name, isReady: $0.isReady, isHost: $0.isHost) }
+        roomParticipants.filter { $0.status != .invited }.map { .init(id: $0.id, name: $0.name, isReady: $0.isReady, isHost: $0.isHost) }
     }
 
     /// Start shows while the room is paused: enabled for the host once everyone is ready,
     /// a waiting hint for guests.
     var roomStartControl: MultiplexRoom.StartControl {
-        guard room.link == .connected, player.controller.state.status != .playing else { return .hidden }
+        guard room.link == .connected, !room.isRoomPlaying, player.controller.state.status != .playing else { return .hidden }
         guard room.isHost else { return .waitingForHost }
         return .host(enabled: room.canStart, start: { self.room.startForEveryone() })
     }
@@ -307,7 +300,8 @@ public struct MiniPlayer: View {
                 control(state.isUnderWay ? "Pause" : "Play", state.isUnderWay ? "pause.fill" : "play.fill") { app.togglePlay() }
                 if isMusic {
                     control("Next", "forward.fill") { app.player.next() }
-                    control("Repeat", repeatSymbol) { app.player.cycleRepeat() }
+                    control("Repeat", repeatSymbol, isOn: repeats) { app.player.cycleRepeat() }
+                        .accessibilityValue(repeatWords)
                 } else {
                     control("Close", "xmark") { app.closePlayer() }
                 }
@@ -359,7 +353,7 @@ public struct MiniPlayer: View {
     private static let heightShare: CGFloat = 1
     #endif
 
-    private func control(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    private func control(_ label: String, _ symbol: String, isOn: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 #if os(iOS)
@@ -369,17 +363,29 @@ public struct MiniPlayer: View {
                 #else
                 .font(theme.font(.caption).weight(.semibold))
                 #endif
+                .foregroundStyle(isOn ? theme.palette.textPrimary.color : theme.palette.textTertiary.color)
                 .contentShape(Rectangle())
         }
         .multiplexPressStyle()
         .accessibilityLabel(label)
     }
 
+    /// Off is the same sign, dimmed: an arrow of its own read as another Next.
+    private var repeats: Bool { app.player.queue.map { $0.repeatMode != .off } ?? false }
+
+    private var repeatWords: String {
+        switch app.player.queue?.repeatMode {
+        case .one: "This song"
+        case .all: "Everything"
+        case .off, nil: "Off"
+        }
+    }
+
     private var repeatSymbol: String {
         switch app.player.queue?.repeatMode {
         case .one: "repeat.1"
         case .all: "repeat"
-        case .off, nil: "arrow.forward"
+        case .off, nil: "repeat"
         }
     }
 }

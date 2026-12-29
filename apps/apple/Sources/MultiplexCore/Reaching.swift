@@ -156,6 +156,14 @@ public struct Reaching: Sendable, Equatable {
     }
 }
 
+extension String {
+    /// With a space that does not break before the last word, which otherwise can stand on a line alone.
+    public var keepingLastWordsTogether: String {
+        guard let space = lastIndex(of: " ") else { return self }
+        return replacingCharacters(in: space...space, with: "\u{A0}")
+    }
+}
+
 /// The fixed words around `Reaching`.
 public enum ReachCopy {
     public static let tryAgain = "Try Again"

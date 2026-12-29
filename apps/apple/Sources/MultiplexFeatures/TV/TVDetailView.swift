@@ -87,7 +87,7 @@ struct TVDetailView: View {
             if children.isEmpty, isLoading {
                 TVSkeletonShelf()
             } else if !children.isEmpty {
-                TVShelf("Seasons", items: children) { TVItemTile(item: $0, captioned: true) }
+                TVShelf("Seasons", items: children) { TVItemTile(item: $0, captioned: true, namesItself: true) }
             }
         case "artist":
             if !children.isEmpty { TVShelf("Albums", items: children) { TVItemTile(item: $0, shape: .album, captioned: true) } }

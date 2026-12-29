@@ -115,19 +115,19 @@ public enum FileTransferEnd: Sendable, Equatable {
     public func reason(server: String, isConverted: Bool) -> String {
         switch self {
         case .cutOff where isConverted:
-            "the connection broke off, and a file that \(server) converted cannot go on from the middle. Retry starts it over."
+            "the connection broke off, and a file that \(server) converted cannot go on from the middle. Try again to start over."
         case .cutOff, .whole:
-            "the connection to \(server) kept breaking off. Retry goes on from where it stopped."
+            "the connection to \(server) kept breaking off. Try again to go on from where it stopped."
         case .replaced:
-            "the file on \(server) changed while it was on its way. Retry fetches the new one."
+            "the file on \(server) changed while it was on its way. Try again to fetch the new one."
         case .refused(status: 401), .refused(status: 403):
             "\(server) does not let this profile download it. The server's owner can change that."
         case .refused(status: 404), .refused(status: 410):
-            isConverted ? "\(server) no longer has the copy it converted. Retry has it converted again." : "\(server) no longer has this file."
+            isConverted ? "\(server) no longer has the copy it converted. Try again to have it converted again." : "\(server) no longer has this file."
         case let .refused(status):
-            "\(server) would not send it (HTTP \(status)). Retry in a moment."
+            "\(server) would not send it (HTTP \(status)). Try again in a moment."
         case .unwritable:
-            "this device could not save it. Free up some space, then retry."
+            "this device could not save it. Free up some space, then try again."
         }
     }
 }

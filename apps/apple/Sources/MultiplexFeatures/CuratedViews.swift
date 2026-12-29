@@ -69,7 +69,7 @@ struct CuratedListView: View {
             if items.contains(where: { $0.type == "track" }) {
                 TrackList(tracks: items)
             } else {
-                LazyVGrid(columns: grid.columns, spacing: theme.gap) {
+                LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
                     ForEach(items) { ItemCard(item: $0, shape: shape, width: grid.width) }
                 }
                 .padding(.horizontal, theme.edgeInset)

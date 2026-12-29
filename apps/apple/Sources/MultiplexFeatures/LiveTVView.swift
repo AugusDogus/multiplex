@@ -60,7 +60,8 @@ public struct LiveTVView: View {
         return GeometryReader { proxy in
             let isNarrow = proxy.size.width < proxy.size.height
             let hours = AppModel.guideSlots * MultiplexTokens.Primitive.epgSlotMinutes / Self.hour
-            let channelWidth = proxy.size.width * CGFloat(MultiplexTokens.Primitive.epgChannelColumnPct / 100)
+            // A share of a phone; on wider screens no more than a logo and a name take.
+            let channelWidth = min(proxy.size.width * CGFloat(MultiplexTokens.Primitive.epgChannelColumnPct / 100), theme.gap * Self.widestChannel)
             let available = proxy.size.width - theme.edgeInset * 2 - channelWidth
             let grid = Grid(
                 start: start,
@@ -89,6 +90,8 @@ public struct LiveTVView: View {
     }
 
     private nonisolated static let hour = 60
+    /// The channel column's widest, in gaps.
+    private static let widestChannel: CGFloat = 10
 
     private struct Grid {
         let start: Date
@@ -119,26 +122,31 @@ public struct LiveTVView: View {
                 .accessibilityLabel("Now \(now.formatted(date: .omitted, time: .shortened))")
             ForEach(app.channels) { channel in
                 Button { Task { await app.tune(channel) } } label: {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if channel.thumb != nil {
-                            AsyncImage(url: app.artwork(channel.thumb, width: grid.rowHeight * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) {
-                                $0.resizable().scaledToFit()
-                            } placeholder: {
-                                Color.clear
+                    VStack(alignment: .leading, spacing: theme.gap / 8) {
+                        // The number stands beside the logo, so that the name has two lines.
+                        HStack(spacing: theme.gap / 4) {
+                            if channel.thumb != nil {
+                                AsyncImage(url: app.artwork(channel.thumb, width: grid.rowHeight * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) {
+                                    $0.resizable().scaledToFit()
+                                } placeholder: {
+                                    Color.clear
+                                }
+                                .frame(width: theme.gap * 1.2, height: theme.gap * 1.2, alignment: .leading)
+                                .accessibilityHidden(true)
                             }
-                            .frame(width: theme.gap * 1.2, height: theme.gap * 1.2, alignment: .leading)
-                            .accessibilityHidden(true)
+                            if let number = channel.vcn {
+                                Text(number)
+                                    .font(theme.fineFont)
+                                    .foregroundStyle(theme.palette.textSecondary.color)
+                                    .lineLimit(1)
+                            }
                         }
                         Text(channel.displayName)
-                            .font(theme.font(.overline).weight(.medium))
+                            .font(theme.fineFont.weight(.medium))
                             .foregroundStyle(theme.palette.textPrimary.color)
-                        if let number = channel.vcn {
-                            Text(number)
-                                .font(theme.fineFont)
-                                .foregroundStyle(theme.palette.textSecondary.color)
-                        }
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
                     }
-                    .lineLimit(1)
                     .padding(.horizontal, theme.gap / 2)
                     .frame(width: grid.channelWidth, height: grid.rowHeight, alignment: .leading)
                     .contentShape(Rectangle())
@@ -169,8 +177,6 @@ public struct LiveTVView: View {
             }
         }
         .frame(width: grid.width, alignment: .leading)
-        // Behind the programs, whose tints let it through; over them it would strike their titles.
-        .background(alignment: .topLeading) { nowLine(grid, now: now) }
         .padding(.bottom, theme.gap / 4)
     }
 
@@ -188,15 +194,21 @@ public struct LiveTVView: View {
                 let isOn = cell.airing.isOn(at: now)
                 let fill = tint(row + column).opacity(isOn ? 0.5 : 0.25)
                 Button { Task { await app.watch(cell.airing) } } label: {
+                    let code = cell.airing.item.episodeCode
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(cell.airing.item.grandparentTitle ?? cell.airing.title)
-                            .font(theme.font(.overline).weight(.semibold))
-                        if let code = cell.airing.item.episodeCode { Text(code).font(theme.fineFont) }
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(cell.airing.item.grandparentTitle ?? cell.airing.title)
+                                .font(theme.font(.overline).weight(.semibold))
+                                .lineLimit(code == nil ? 2 : 1)
+                            if let code { Text(code).font(theme.fineFont).lineLimit(1) }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .padding(theme.gap / 3)
+                        .layoutPriority(1)
+                        // The line for now takes what the title leaves, so it never strikes through words.
+                        if isOn { nowLine(at: grid.offset(of: now) - cell.startSlot * grid.hourWidth) }
                     }
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .lineLimit(1)
-                    .background { theme.palette.surface1.color.overlay(fill) }
-                    .padding(theme.gap / 3)
                     .frame(
                         width: max(0, cell.spanSlots * grid.hourWidth - theme.gap / 6),
                         height: grid.rowHeight - theme.gap / 6,
@@ -225,11 +237,11 @@ public struct LiveTVView: View {
         return colors[index % colors.count].color
     }
 
-    private func nowLine(_ grid: Grid, now: Date) -> some View {
+    private func nowLine(at offset: CGFloat) -> some View {
         theme.palette.accent.color
             .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx))
-            .padding(.top, grid.headerHeight)
-            .offset(x: grid.offset(of: now))
+            .frame(maxHeight: .infinity)
+            .offset(x: offset)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

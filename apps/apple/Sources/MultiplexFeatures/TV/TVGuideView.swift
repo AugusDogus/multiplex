@@ -88,7 +88,7 @@ struct TVGuideView: View {
 
     private func header(_ start: Date) -> some View {
         HStack(spacing: 0) {
-            Text(start, format: .dateTime.weekday(.wide))
+            Text("Today")
                 .foregroundStyle(theme.palette.textSecondary.color)
                 .frame(width: Self.programsLeft - TVFrame.inset, alignment: .leading)
             ForEach(0..<AppModel.guideSlots, id: \.self) { slot in
@@ -173,11 +173,16 @@ private struct TVProgramLabel: View {
 
     var body: some View {
         HStack(spacing: theme.gap / 3) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(theme.font(.overline).weight(.semibold))
-                Text(detail).font(theme.fineFont).opacity(0.7)
+            // A short program gives its second line to its name. The title block has its time.
+            ViewThatFits(in: .horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(theme.font(.overline).weight(.semibold))
+                    Text(detail).font(theme.fineFont).opacity(0.7)
+                }
+                .lineLimit(1)
+                Text(title).font(theme.font(.overline).weight(.semibold)).lineLimit(2)
             }
-            .lineLimit(1)
+            .multilineTextAlignment(.leading)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { words = $0 }
             Spacer(minLength: 0)
             if isTuning { ProgressView() }

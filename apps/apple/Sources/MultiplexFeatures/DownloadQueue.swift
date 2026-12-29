@@ -411,7 +411,7 @@ extension DownloadsManager {
                         update(id) { $0.copy = nil }
                     case let .failed(why):
                         watches[id] = nil
-                        fail(id, "\(server.name) could not convert this file to one your device plays offline\(why.map { " (\($0))" } ?? ""). It still streams; retry later.")
+                        fail(id, "\(server.name) could not convert this file to one your device plays offline\(why.map { " (\($0))" } ?? ""). It still streams; try again later.")
                         return pump()
                     }
                 } catch {

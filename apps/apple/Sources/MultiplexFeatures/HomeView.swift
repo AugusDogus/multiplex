@@ -143,7 +143,7 @@ struct PagedGrid: View {
                     SkeletonGrid()
                 }
             }
-            LazyVGrid(columns: grid.columns, spacing: theme.gap) {
+            LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
                 ForEach(pages.items) { item in
                     ItemCard(item: item, shape: shape, width: grid.width)
                         .onAppear {

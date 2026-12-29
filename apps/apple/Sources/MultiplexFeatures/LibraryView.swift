@@ -84,7 +84,7 @@ private struct LibraryHeader<Tabs: View>: View {
                 .contentShape(Rectangle())
             }
             .multiplexPressStyle()
-            .accessibilityLabel("\(title) on \(subtitle)")
+            .accessibilityLabel("\(title), \(subtitle)")
             .accessibilityHint("Switches library")
             .layoutPriority(1)
             tabs()
@@ -218,6 +218,7 @@ private struct SectionView: View {
 /// Recommended, Library, Collections, Playlists, Categories.
 private struct LibraryTabs: View {
     let model: LibraryModel
+    @State private var overflow = Overflow()
     @Namespace private var pill
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -233,12 +234,38 @@ private struct LibraryTabs: View {
                 .padding(.trailing, theme.edgeInset)
             }
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: Overflow.self) { scroll in
+                Overflow(
+                    before: scroll.contentOffset.x > 1,
+                    after: scroll.contentOffset.x + scroll.containerSize.width < scroll.contentSize.width - 1
+                )
+            } action: { _, now in
+                overflow = now
+            }
+            .mask { fade }
             .onChange(of: model.tab) { _, tab in
                 withAnimation(reduceMotion ? nil : MultiplexMotion.transition) { scroller.scrollTo(tab, anchor: .center) }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Library views")
+    }
+
+    /// Whether there are tabs out of view on either side.
+    private struct Overflow: Equatable {
+        var before = false
+        var after = false
+    }
+
+    /// Tabs that go on out of view fade, instead of ending in the middle of a word.
+    private var fade: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(overflow.before ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: theme.gap * 1.5)
+            Color.black
+            LinearGradient(colors: [.black, .black.opacity(overflow.after ? 0 : 1)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: theme.gap * 1.5)
+        }
     }
 
     private func button(_ tab: LibraryTab) -> some View {
@@ -379,7 +406,7 @@ private struct CuratedGrid<Item: Identifiable, Card: View>: View {
 
     var body: some View {
         let grid = CardLayout.grid(for: .poster, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
-        LazyVGrid(columns: grid.columns, spacing: theme.gap) {
+        LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
             ForEach(items) { card($0, grid.width) }
         }
         .padding(.horizontal, theme.edgeInset)

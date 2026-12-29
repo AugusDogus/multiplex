@@ -1573,6 +1573,16 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    public enum Mark: Sendable, Equatable { case watched, unwatched }
+
+    /// The one mark a menu offers: a title begun but not finished is still to be watched. Its own
+    /// page has a check for that beside the menu, which can then still take back a title only begun.
+    public func markOffered(onOwnPage: Bool) -> Mark? {
+        guard tracksWatchedState else { return nil }
+        if onOwnPage { return hasWatchProgress && !isWatched ? .unwatched : nil }
+        return isWatched ? .unwatched : .watched
+    }
+
     /// This item as Plex reports it once marked watched or unwatched. Both clear the resume point.
     public func markingWatched(_ watched: Bool) -> MediaItem {
         var copy = self
@@ -1700,8 +1710,8 @@ public struct LiveChannel: Codable, Sendable, Equatable, Identifiable {
     public let vcn: String?
     public let thumb: String?
 
-    /// Call sign, title, channel number, or identifier, whichever the lineup provides first.
-    public var displayName: String { callSign ?? title ?? vcn ?? id }
+    /// Its name as viewers know it, else its call sign, number or identifier, whichever the lineup has.
+    public var displayName: String { title ?? callSign ?? vcn ?? id }
 
     public init(id: String, title: String? = nil, callSign: String? = nil, vcn: String? = nil, thumb: String? = nil) {
         self.id = id

@@ -30,7 +30,7 @@ struct TVLobbyView: View {
                 .padding(.leading, TVFrame.inset)
                 .frame(height: TVFrame.shelfTop + TVFrame.gap * 3, alignment: .bottomLeading)
                 VStack(alignment: .leading, spacing: theme.gap) {
-                    Text(app.room.room.map { WatchTogetherCopy.participantsSummary(for: $0.users) } ?? "")
+                    Text("Participants")
                         .font(theme.font(.body).weight(.bold))
                         .foregroundStyle(theme.palette.textPrimary.color)
                     HStack(alignment: .top, spacing: TVFrame.gap) {
@@ -67,7 +67,7 @@ struct TVLobbyView: View {
         case .idle, .connected:
             LobbyRoster.hint(
                 participants: people, isHost: app.room.isHost,
-                canStart: app.room.canStart || needsRejoin, isPlaying: app.room.isRoomPlaying
+                needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
             )
         }
     }
@@ -105,7 +105,7 @@ struct TVLobbyView: View {
     }
 
     private func person(_ person: LobbyParticipant) -> some View {
-        let isHere = person.status == .inLobby
+        let isHere = person.status != .invited
         return VStack(spacing: theme.gap / 2) {
             PersonAvatar(name: person.name, url: app.profilePhoto(person.thumb), size: TVFrame.avatar * 0.75)
                 .opacity(isHere ? 1 : MultiplexTokens.Primitive.sheetScrimOpacity)
@@ -116,7 +116,7 @@ struct TVLobbyView: View {
                 Text(person.isLocal ? "\(person.name) (You)" : person.name)
                     .font(theme.font(.overline).weight(.semibold))
                     .foregroundStyle(theme.palette.textPrimary.color)
-                Text(person.status.label)
+                Text(person.standing)
                     .font(theme.font(.overline))
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
