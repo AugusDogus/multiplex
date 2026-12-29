@@ -214,9 +214,7 @@ static bool tick_grid(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
     if (item != NULL && list->shape != MPX_SHAPE_CARD &&
-        item->kind != MPX_MEDIA_PHOTO &&
-        item->type != MPX_ITEM_COLLECTION &&
-        (item->type != MPX_ITEM_PLAYLIST || item->kind == MPX_MEDIA_MUSIC))
+        item->kind != MPX_MEDIA_PHOTO)
       mpx_nav_act(app, item, MPX_ACTION_PLAY);
     return true;
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
@@ -241,6 +239,28 @@ static void tick_letters(MpxApp *app, uint32_t pressed) {
     return;
   app->grid.list.focus = app->letters[at].offset;
   scroll_grid(app);
+}
+
+/* A grid of its own, under the header of a collection or a playlist. */
+static void tick_list(MpxApp *app, uint32_t pressed) {
+  const MpxCatalogItem *item = mpx_play_list_open(app);
+  MpxItemAction actions[5];
+  const size_t n = item != NULL ? mpx_nav_actions(app, item, actions) : 0u;
+  if (item == NULL || app->row > 0u) {
+    if (!tick_grid(app, pressed) && n > 0u)
+      app->row = app->col = 0u;
+  } else if ((pressed & MPX_BTN_DOWN) != 0u) {
+    if (app->grid.list.total > 0u)
+      app->row = 1u;
+  } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
+    mpx_play_list_play(app, item);
+  } else if ((pressed & MPX_BTN_MENU) != 0u) {
+    if (n > 0u && actions[n - 1u] == MPX_ACTION_MORE)
+      mpx_nav_act(app, item, MPX_ACTION_MORE);
+  } else if ((pressed & MPX_BTN_UP) == 0u &&
+             !mpx_nav_move_actions(app, item, pressed)) {
+    mpx_nav_open_menu(app);
+  }
 }
 
 void mpx_page_library_tick(MpxApp *app, uint32_t pressed) {
@@ -271,7 +291,7 @@ void mpx_page_library_tick(MpxApp *app, uint32_t pressed) {
     return;
   }
   if (!library) {
-    (void)tick_grid(app, pressed);
+    tick_list(app, pressed);
     return;
   }
   if (app->row == ROW_TABS) {
@@ -563,7 +583,9 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
                            .rect = r,
                            .kind = MPX_TOUCH_TILE,
                            .press = MPX_BTN_ACCEPT,
-                           .row = app->screen == MPX_SCREEN_LIBRARY ? ROW_GRID : -1,
+                           .row = app->screen == MPX_SCREEN_LIBRARY ? ROW_GRID
+                                  : mpx_play_list_open(app) != NULL ? 1
+                                                                    : -1,
                            .col = -1,
                            .index = i,
                            .list = list});
@@ -583,11 +605,31 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
     ui->status = mpx_draw_clip_pop(ui->list, ui->layer);
 }
 
+/* The name of a collection or a playlist, what is in it, and Play. Returns the y
+ * below. */
+static int16_t render_head(MpxUi *ui, const MpxCatalogItem *list) {
+  MpxApp *app = ui->app;
+  MpxItemAction actions[5];
+  const MpxCatalogItem head = mpx_play_list_head(app);
+  int16_t y = mpx_ui_title_block(ui, &head, ui->top, ui->sd ? 1 : 2);
+  if (mpx_nav_actions(app, list, actions) > 0u) {
+    y = (int16_t)((y + mpx_ui_px(ui, 20)) & ~1);
+    ui->row = 0;
+    (void)mpx_ui_actions(ui, list, y, app->row == 0u);
+    y = (int16_t)(y + ui->action);
+  }
+  return (int16_t)(y + mpx_ui_px(ui, 12));
+}
+
 void mpx_page_library_render(MpxUi *ui) {
   MpxApp *app = ui->app;
   bool peeks = false;
   const bool library = app->screen == MPX_SCREEN_LIBRARY;
-  mpx_ui_ambient(ui, library && app->tab == MPX_TAB_RECOMMENDED);
+  const bool on_grid =
+      library ? app->row == ROW_GRID && app->tab != MPX_TAB_RECOMMENDED
+              : app->row > 0u || mpx_play_list_open(app) == NULL;
+  const MpxCatalogItem *list = library ? NULL : mpx_play_list_open(app);
+  mpx_ui_ambient(ui, list != NULL || (library && app->tab == MPX_TAB_RECOMMENDED));
   if (library) {
     uint8_t tabs[MPX_TAB_COUNT];
     const char *labels[MPX_TAB_COUNT];
@@ -628,7 +670,9 @@ void mpx_page_library_render(MpxUi *ui) {
   } else {
     int16_t y = library ? (int16_t)(ui->top + ui->tab_h + mpx_ui_px(ui, 16))
                         : ui->top;
-    if (!library) {
+    if (list != NULL) {
+      y = render_head(ui, list);
+    } else if (!library) {
       int16_t h = mpx_ui_line(ui->font.title);
       mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, h}, app->grid.list.heading,
                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
@@ -644,13 +688,13 @@ void mpx_page_library_render(MpxUi *ui) {
                        ? "Nothing in this library matches its filters."
                        : "This list is empty on the server.");
     else
-      render_grid(ui, y, !library || app->row == ROW_GRID);
+      render_grid(ui, y, on_grid);
     if (has_letters(app))
       render_letters(ui, (int16_t)(y + 12));
   }
   mpx_ui_rail(ui);
-  const bool on_tile = !library || app->row == ROW_GRID ||
-                       (app->tab == MPX_TAB_RECOMMENDED && app->row > 0u);
+  const bool on_tile =
+      on_grid || (library && app->tab == MPX_TAB_RECOMMENDED && app->row > 0u);
   render_hints(ui, on_tile && has_options(app), true, library);
   if (library && app->tab == MPX_TAB_RECOMMENDED && app->row > 0u && !peeks &&
       app->row < app->shelf_count)

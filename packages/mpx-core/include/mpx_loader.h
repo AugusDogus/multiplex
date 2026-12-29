@@ -36,6 +36,8 @@ typedef struct MpxLoader {
   MpxPlexHub hubs[MPX_APP_HOME_SHELVES];
   size_t hub_count, hub_next;
   uint64_t retry_ms, channels_retry_ms;
+  MpxPlayList walk; /* Of a list too long to be loaded whole, */
+  uint32_t walk_turn; /* for this turn of app->play_list. */
   MpxCatalogItem rows[MPX_APP_GRID_PAGE];
 } MpxLoader;
 

@@ -102,41 +102,17 @@ void mpx_app_play_songs(MpxApp *app, const MpxList *from,
   take_song(app);
 }
 
-/* Everything of an artist, or an album or playlist that is not open. */
-static bool songs_path(const MpxCatalogItem *item, char *path, size_t cap) {
-  if (item->type == MPX_ITEM_PLAYLIST)
-    snprintf(path, cap, "/playlists/%s/items", item->rating_key);
-  else if (item->type != MPX_ITEM_ARTIST && item->type != MPX_ITEM_ALBUM)
-    return false;
-  else
-    snprintf(path, cap, "/library/metadata/%s/%s", item->rating_key,
-             item->type == MPX_ITEM_ARTIST ? "allLeaves" : "children");
-  return item->rating_key[0] != '\0';
-}
-
-/* The song to begin with: the first, or the one a spoken book is at. */
-static uint32_t first_song(const MpxApp *app) {
-  const MpxGrid *grid = &app->grid;
-  for (uint32_t i = 0u; i < grid->list.total && i < MPX_APP_GRID_ITEMS; ++i)
-    if (mpx_item_started(mpx_list_at(&grid->list, grid->items, i)))
-      return i;
-  return 0u;
-}
-
-static bool album_open(const MpxApp *app, const MpxCatalogItem *item) {
-  return app->screen == MPX_SCREEN_ALBUM &&
-         app->grid.list.load == MPX_LOAD_READY &&
-         !strcmp(app->item.rating_key, item->rating_key);
-}
-
-void mpx_music_play(MpxApp *app, const MpxCatalogItem *item) {
-  char path[224];
-  if (album_open(app, item)) {
-    mpx_app_play_songs(app, &app->grid.list, app->grid.items, first_song(app));
-  } else if (songs_path(item, path, sizeof(path))) {
-    queue_init(app, path, MPX_SOURCE_SERVER)->load = MPX_LOAD_WANTED;
-    take_song(app);
-  }
+void mpx_app_play_listed(MpxApp *app, const char *path, uint32_t total,
+                         uint32_t index, const MpxCatalogItem *song) {
+  if (app == NULL || path == NULL || song == NULL || index >= total ||
+      app->in_room)
+    return;
+  MpxList *list = queue_init(app, path, MPX_SOURCE_SERVER);
+  list->total = total;
+  list->focus = index;
+  list->load = MPX_LOAD_READY;
+  mpx_list_put(list, app->songs.items, index, song);
+  take_song(app);
 }
 
 void mpx_app_step_song(MpxApp *app, int by) {
@@ -210,7 +186,7 @@ void mpx_page_album_tick(MpxApp *app, uint32_t pressed) {
     if (!mpx_nav_back(app))
       (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
-    mpx_music_play(app, &app->item);
+    mpx_play_list_play(app, &app->item);
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
     const bool song_row = app->row == ROW_SONGS;
     if (!song_row || song != NULL)
@@ -227,7 +203,7 @@ void mpx_page_album_tick(MpxApp *app, uint32_t pressed) {
     mpx_nav_open_menu(app);
   } else if ((pressed & MPX_BTN_UP) != 0u) {
     if (list->focus == 0u)
-      app->row = ROW_ACTIONS;
+      app->row = app->col = 0u; /* Play. */
     else
       mpx_page_grid_focus(app, list->focus - 1u);
   } else if ((pressed & MPX_BTN_DOWN) != 0u) {
@@ -284,6 +260,15 @@ static void render_song(MpxUi *ui, MpxRect r, uint32_t index, bool focused) {
               ui->font.body, MPX_ALIGN_LEFT);
 }
 
+/* "Band · 2024 · 4 songs · 9m" without what is after the band. */
+static void drop_year(char *facts) {
+  static const char sep[] = " \xC2\xB7 ";
+  char *from = strstr(facts, sep);
+  const char *to = from != NULL ? strstr(from + 1, sep) : NULL;
+  if (to != NULL && strstr(to + 1, sep) != NULL)
+    memmove(from, to, strlen(to) + 1u);
+}
+
 void mpx_page_album_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Play"},
                                   {MPX_HINT_MENU, "More"},
@@ -299,7 +284,11 @@ void mpx_page_album_render(MpxUi *ui) {
   const int16_t w = (int16_t)(art.x - ui->x - (ui->sd ? 14 : mpx_ui_px(ui, 60)));
   if (ui->copy_w > w)
     ui->copy_w = w;
-  int16_t y = mpx_ui_title_block(ui, item, ui->top, 0);
+  MpxCatalogItem head = mpx_play_list_head(app);
+  if (item->type == MPX_ITEM_ALBUM &&
+      mpx_ui_width(ui, head.metadata, ui->font.body) > ui->copy_w)
+    drop_year(head.metadata);
+  int16_t y = mpx_ui_title_block(ui, &head, ui->top, 0);
   y = (int16_t)((y + mpx_ui_px(ui, 20)) & ~1);
   ui->row = ROW_ACTIONS;
   (void)mpx_ui_actions(ui, item, y, app->row == ROW_ACTIONS);

@@ -23,6 +23,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Downloads on iPhone and iPad** go on while you use other apps, with the screen off, and after a restart. They run one after the other, wait for the network or your server, and go on where they were. A notification says what is still on its way, with Cancel, and when a download is done. A file that your server has to convert first is fetched when you open the app again. On Apple TV, a download that breaks off goes on where it was too.
 - **Collections, playlists, albums and artists on iPhone, iPad and Apple TV** have a page with their cover and Play. Songs can be shuffled, and show how long they are.
 - **Consoles**: pages in Chinese, Japanese, Korean, Cyrillic, Greek, Georgian, Armenian and Vietnamese, music that plays on while you browse, and films at 0.5 to 2 times the speed.
+- **Collections and playlists on consoles** open with their name, how many titles they hold, how long those take, and Play. Their options and the Play button on their tile start them too.
 
 ### Better
 
@@ -84,3 +85,4 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: a page opens at its top, and Back returns to where you were on the page before.
 - Desktop: a photo opens. Before, it was handed to the video player, which closed again without a word. Play shows on the posters of Continue Watching.
 - Desktop: messages about something that failed say so in plain words, without codes.
+- Consoles: Play on a spoken book, or on whoever reads it, goes on with the chapter the book is at, however far in that is, instead of starting with the first one. A book's page says how long it is, not how many songs it has.

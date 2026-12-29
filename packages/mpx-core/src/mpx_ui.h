@@ -265,10 +265,20 @@ void mpx_pointer_draw(MpxUi *ui);
 size_t mpx_pointer_first(const MpxApp *app, uint16_t *kept, size_t derived,
                          size_t focus, size_t fit, size_t n);
 
+/* The album, collection or playlist whose page is open, or NULL. */
+const MpxCatalogItem *mpx_play_list_open(const MpxApp *app);
+/* What its page says at the top. */
+MpxCatalogItem mpx_play_list_head(const MpxApp *app);
+/* Whether Play has something to start, as far as is known. */
+bool mpx_play_list_plays(const MpxApp *app, const MpxCatalogItem *item);
+void mpx_play_list_play(MpxApp *app, const MpxCatalogItem *item);
+/* The open list is another, or a title in it was played. */
+void mpx_play_list_changed(MpxApp *app);
+/* Looks through a list that has loaded whole. */
+void mpx_play_list_tick(MpxApp *app);
+
 /* Music */
 void mpx_music_tick(MpxApp *app);
-/* Plays an artist, an album or a playlist of songs. */
-void mpx_music_play(MpxApp *app, const MpxCatalogItem *item);
 void mpx_music_stop(MpxApp *app);
 void mpx_music_failed(MpxApp *app, MpxPlayerFailure why);
 /* The page of the song that plays. */

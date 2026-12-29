@@ -510,7 +510,7 @@ static bool finds_collection(void) {
 }
 static bool lists_collection(void) {
   return app()->screen == MPX_SCREEN_LIST && says("Sci-Fi Classics") &&
-         app()->grid.list.load == MPX_LOAD_READY && app()->grid.list.total == 2u;
+         says("2 items \xC2\xB7 4m") && app()->grid.list.total == 2u;
 }
 
 static void choose_row(const char *label) {
@@ -623,7 +623,25 @@ static void journey_playlists(void) {
   while (strcmp(app()->shelves[app()->row - 1u].list.heading, "Collections"))
     press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
-  eventually(lists_collection, "which opens");
+  eventually(lists_collection, "which opens, and says how long it is");
+  /* Its first film has been begun on this server. */
+  CHECK(app()->row == 0u && says("Resume"), "with focus on Resume");
+  char first[MPX_APP_KEY_MAX];
+  strcpy(first, app()->grid.items[0].rating_key);
+  prompt(MPX_BTN_ACCEPT, in_player, "which plays");
+  eventually(playing, "its first film");
+  CHECK(!strcmp(app()->playing.rating_key, first), "not %s",
+        app()->playing.title);
+  while (in_player())
+    press(MPX_BTN_BACK);
+  eventually(lists_collection, "Back returns to it");
+  press(MPX_BTN_BACK);
+  while (strcmp(app()->shelves[app()->row - 1u].list.heading, "Collections"))
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_MENU);
+  choose_row("Play");
+  press(MPX_BTN_ACCEPT);
+  eventually(playing, "and its options play it too");
 }
 
 static uint64_t g_mark_ms;

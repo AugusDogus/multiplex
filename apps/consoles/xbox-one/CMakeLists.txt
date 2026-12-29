@@ -40,6 +40,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_format.c"
   "${MPX_CORE}/src/mpx_app.c"
   "${MPX_CORE}/src/mpx_nav.c"
+  "${MPX_CORE}/src/mpx_play_list.c"
   "${MPX_CORE}/src/mpx_fb_prims.c"
   "${MPX_CORE}/src/mpx_panel.c"
   "${MPX_CORE}/src/mpx_touch.c"

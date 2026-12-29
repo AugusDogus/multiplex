@@ -536,6 +536,7 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
   char wanted[MPX_APP_KEY_MAX];
   mpx_copy_text(wanted, sizeof(wanted), key);
   each_copy(app, wanted, mark_item, &action);
+  mpx_play_list_changed(app);
 
   for (size_t s = 0u; s < app->home_count; ++s) {
     MpxShelf *shelf = &app->home[s];
@@ -558,7 +559,7 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
 void mpx_app_drop_playlist(MpxApp *app, const char *key) {
   char wanted[MPX_APP_KEY_MAX];
   mpx_copy_text(wanted, sizeof(wanted), key);
-  if (app->screen == MPX_SCREEN_ALBUM &&
+  if (mpx_play_list_open(app) != NULL && app->item.type == MPX_ITEM_PLAYLIST &&
       !strcmp(app->item.rating_key, wanted)) {
     /* Its own page has nothing to show any more. */
     app->grid.list.path[0] = '\0';
@@ -585,6 +586,7 @@ void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms) {
   char wanted[MPX_APP_KEY_MAX];
   mpx_copy_text(wanted, sizeof(wanted), key);
   each_copy(app, wanted, move_item, &at_ms);
+  mpx_play_list_changed(app);
 }
 
 /* ---- Input --------------------------------------------------------------- */
@@ -657,6 +659,22 @@ uint32_t mpx_app_page_key(const MpxApp *app) {
   return hash;
 }
 
+/* A collection's own picture, or that of the first title in it that has one. */
+static const char *art_of_list(const MpxApp *app) {
+  const MpxGrid *grid = &app->grid;
+  if (app->item.art[0] != '\0')
+    return app->item.art;
+  for (uint32_t i = 0u; i < grid->list.total && i < grid->list.cap; ++i) {
+    const MpxCatalogItem *item = mpx_list_at(&grid->list, grid->items, i);
+    if (item == NULL)
+      break;
+    if (item->art[0] != '\0')
+      return item->art;
+  }
+  /* Scrolled away, or still on its way. */
+  return app->page_opened ? "" : app->ambient_next;
+}
+
 /* The artwork follows focus once it has rested for a moment. */
 static void follow_focus(MpxApp *app) {
   enum { SETTLE_MS = 250 };
@@ -668,6 +686,8 @@ static void follow_focus(MpxApp *app) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
     if (app->screen == MPX_SCREEN_DETAIL || app->screen == MPX_SCREEN_ALBUM)
       art = app->item.art;
+    else if (mpx_play_list_open(app) != NULL)
+      art = art_of_list(app);
     else if (item != NULL)
       art = item->art;
     else if (app->screen == MPX_SCREEN_SEASON)
@@ -793,6 +813,7 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
     pressed = 0u;
   }
   mpx_music_tick(app);
+  mpx_play_list_tick(app);
   if (mpx_music_has_button(app) && (pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     mpx_app_pause_song(app);
     pressed &= ~(uint32_t)MPX_BTN_PLAY_PAUSE;

@@ -3125,6 +3125,33 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     len += (size_t)snprintf(text + len, cap - len, "]}}");
     resp->body_len = len;
     return MPX_OK;
+  } else if (!strncmp(path, "/library/collections/70/children", 32) ||
+           !strncmp(path, "/library/collections/71/children", 32) ||
+           !strncmp(path, "/library/metadata/60/children", 29) ||
+           !strncmp(path, "/library/metadata/62/allLeaves", 30)) {
+    /* 70: 130 titles, of which the first twenty are shows. 71: three shows. 60: a
+     * book of a hundred half hours, heard up to the 81st. 62: an artist's songs. */
+    const unsigned what = path[9] == 'c' ? (path[22] == '1' ? 71u : 70u)
+                                         : (path[19] == '0' ? 60u : 62u);
+    const unsigned all = what == 70u ? 130u : what == 71u ? 3u : 100u;
+    size_t len = (size_t)snprintf(
+        text, cap, "{\"MediaContainer\":{\"totalSize\":%u,\"Metadata\":[", all);
+    for (unsigned i = from; i < from + count && i < all; ++i)
+      len += (size_t)snprintf(
+          text + len, cap - len,
+          "%s{\"ratingKey\":\"%u\",\"type\":\"%s\",\"title\":\"Title %u\","
+          "\"duration\":%u,\"viewOffset\":%u}",
+          i > from ? "," : "", what * 1000u + i,
+          what == 71u || (what == 70u && i < 20u) ? "show"
+          : what == 70u                          ? "movie"
+                                                 : "track",
+          i + 1u, what == 62u ? 180000u : 1800000u,
+          what == 60u && i == 80u ? 600000u : 0u);
+    len += (size_t)snprintf(text + len, cap - len, "]}}");
+    if (len >= cap)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    resp->body_len = len;
+    return MPX_OK;
   } else if (!strncmp(path, "/library/sections/1/firstCharacter", 34))
     json = "{\"MediaContainer\":{\"Directory\":["
            "{\"key\":\"A\",\"size\":400,\"title\":\"A\"},"
@@ -3655,6 +3682,237 @@ static void test_song_playlist(void) {
   app.panel_depth = 0u;
   mpx_app_drop_playlist(&app, "9");
   EXPECT(app.screen == MPX_SCREEN_HOME, "which leaves its page");
+}
+
+/* What Play starts, and what a list says of itself, as in the other apps
+ * (apps/desktop/src/play_list.rs). */
+static void test_play_list(void) {
+  enum { MINUTE = 60000 };
+  static const struct {
+    const char *what;
+    struct {
+      MpxItemType type;
+      uint32_t minutes, at;
+    } in[3];
+    uint32_t count, first;
+    bool begun;
+    const char *text;
+  } lists[] = {
+      {"films", {{MPX_ITEM_MOVIE, 15u, 0u}, {MPX_ITEM_MOVIE, 3u, 0u}}, 2u, 1u,
+       false, "2 items \xC2\xB7 18m"},
+      {"a film begun further down",
+       {{MPX_ITEM_MOVIE, 90u, 0u}, {MPX_ITEM_MOVIE, 90u, 5u}}, 2u, 1u, false,
+       "2 items \xC2\xB7 3h"},
+      {"a show, a photo and a film",
+       {{MPX_ITEM_SHOW, 45u, 0u}, {MPX_ITEM_PHOTO, 0u, 0u}, {MPX_ITEM_MOVIE, 90u, 9u}},
+       3u, 3u, true, "3 items"},
+      {"a show", {{MPX_ITEM_SHOW, 45u, 0u}}, 1u, 0u, false, "1 item"},
+      {"an album", {{MPX_ITEM_ALBUM, 0u, 0u}}, 1u, 0u, false, "1 album"},
+      {"songs", {{MPX_ITEM_TRACK, 4u, 0u}, {MPX_ITEM_TRACK, 4u, 1u}}, 2u, 1u,
+       false, "2 songs \xC2\xB7 8m"},
+      {"a book", {{MPX_ITEM_TRACK, 40u, 0u}, {MPX_ITEM_TRACK, 50u, 1u}}, 2u, 2u,
+       true, "1h 30m"},
+      {"a book of one part", {{MPX_ITEM_TRACK, 1878u, 0u}}, 1u, 1u, false,
+       "31h 18m"},
+      {"a chapter that has ended",
+       {{MPX_ITEM_TRACK, 40u, 40u}, {MPX_ITEM_TRACK, 40u, 0u}}, 2u, 1u, false,
+       "1h 20m"},
+      {"a long song among short ones",
+       {{MPX_ITEM_TRACK, 4u, 0u}, {MPX_ITEM_TRACK, 40u, 0u}}, 2u, 1u, false,
+       "2 songs \xC2\xB7 44m"},
+      {"nothing", {{MPX_ITEM_UNKNOWN, 0u, 0u}}, 0u, 0u, false, "0 items"}};
+  for (size_t i = 0u; i < sizeof(lists) / sizeof(lists[0]); ++i) {
+    MpxPlayList is = {0};
+    for (uint32_t k = 0u; k < lists[i].count; ++k) {
+      MpxCatalogItem item = title(lists[i].in[k].type, "1", "One");
+      item.duration_ms = lists[i].in[k].minutes * MINUTE;
+      item.view_offset_ms = lists[i].in[k].at * MINUTE;
+      mpx_play_list_add(&is, &item);
+    }
+    char text[64];
+    mpx_play_list_text(&is, lists[i].count, text, sizeof(text));
+    EXPECT(is.first == lists[i].first && is.begun == lists[i].begun &&
+               !strcmp(text, lists[i].text),
+           "%s: Play starts %u%s, '%s'", lists[i].what, (unsigned)is.first,
+           is.begun ? " where it was" : "", text);
+  }
+}
+
+static void fill_list(const MpxCatalogItem *items, uint32_t count) {
+  for (uint32_t i = 0u; i < count; ++i)
+    mpx_list_put(&app.grid.list, app.grid.items, i, &items[i]);
+  app.grid.list.total = count;
+  app.grid.list.load = MPX_LOAD_READY;
+  wait_ms(16u);
+}
+
+/* Something on the page has focus, and only one thing. */
+static size_t lit(void) {
+  size_t n = 0u;
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    n += list.cmds[i].type == MPX_DRAW_ROUND_RECT_9SLICE &&
+         (list.cmds[i].color == MPX_COLOR_ACCENT_RGBA8 ||
+          list.cmds[i].color == MPX_FOCUS_OUTLINE_RGBA8);
+  return n;
+}
+
+static void test_collection_page(void) {
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (int playlist = 0; playlist < 2; ++playlist) {
+      start_live(tiers[t]);
+      MpxCatalogItem films[2] = {title(MPX_ITEM_MOVIE, "1", "Afterglow"),
+                                 title(MPX_ITEM_MOVIE, "2", "Tideline")};
+      films[0].duration_ms = 900000u;
+      films[1].duration_ms = 180000u;
+      strcpy(films[0].art, "/art/1");
+      MpxCatalogItem of = title(playlist ? MPX_ITEM_PLAYLIST : MPX_ITEM_COLLECTION,
+                                "70", "Harbor Films");
+      of.kind = MPX_MEDIA_MOVIE;
+      of.duration_ms = 0u;
+      strcpy(of.metadata, "2 items");
+      mpx_app_open_item(&app, &of);
+      render("while its titles load");
+      EXPECT(says("Harbor Films") && says("2 items") && says("Play") && lit() == 1u,
+             "the header is there at once, with focus on Play, tier %u",
+             (unsigned)tiers[t]);
+      fill_list(films, 2u);
+      render("its titles");
+      EXPECT(says("2 items \xC2\xB7 18m") && says("Play") && says("Afterglow") &&
+                 lit() == 1u,
+             "how many and how long, tier %u", (unsigned)tiers[t]);
+      wait_ms(400u);
+      EXPECT(!strcmp(app.ambient, "/art/1"), "with a picture behind it");
+      press(MPX_BTN_DOWN);
+      render("on its first title");
+      EXPECT(!strcmp(mpx_app_focused_item(&app)->rating_key, "1") && lit() == 1u,
+             "Down leads to the first title");
+      press(MPX_BTN_RIGHT);
+      press(MPX_BTN_ACCEPT);
+      EXPECT(app.screen == MPX_SCREEN_DETAIL, "which opens");
+      press(MPX_BTN_BACK);
+      render("back from a title");
+      EXPECT(app.screen == MPX_SCREEN_LIST && app.row == 1u &&
+                 app.grid.list.focus == 1u && says("Harbor Films"),
+             "and Back returns to it");
+      press(MPX_BTN_UP);
+      press(MPX_BTN_ACCEPT);
+      EXPECT(app.screen == MPX_SCREEN_PLAYER &&
+                 !strcmp(app.playing.rating_key, "1") && app.player_pos_ms == 0u,
+             "Play starts the first");
+      mpx_app_apply_progress(&app, "1", 300000u);
+      mpx_app_stop_player(&app);
+      wait_ms(16u);
+      render("after some of it");
+      EXPECT(app.screen == MPX_SCREEN_LIST && app.row == 0u && says("Resume"),
+             "and goes on with it later, tier %u", (unsigned)tiers[t]);
+      press(MPX_BTN_PLAY_PAUSE);
+      EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms == 300000u,
+             "as the Play button does");
+      mpx_app_stop_player(&app);
+      press(MPX_BTN_BACK);
+      EXPECT(app.screen == MPX_SCREEN_HOME, "Back leaves");
+    }
+}
+
+/* Shows have pages of their own, so a collection of them has no Play. */
+static void test_collection_of_shows(void) {
+  for (size_t t = 0u; t < TIERS; ++t)
+    for (int said = 0; said < 2; ++said) {
+      start_live(tiers[t]);
+      const MpxCatalogItem shows[2] = {title(MPX_ITEM_SHOW, "1", "Orbital"),
+                                       title(MPX_ITEM_SHOW, "2", "Low Water")};
+      MpxCatalogItem of = title(MPX_ITEM_COLLECTION, "71", "Slow Shows");
+      of.duration_ms = 0u;
+      of.holds = said ? MPX_ITEM_SHOW : MPX_ITEM_UNKNOWN;
+      mpx_app_open_item(&app, &of);
+      render("while its shows load");
+      EXPECT(says("Play") == !said && lit() == 1u,
+             "Play is there unless the server said that it holds shows");
+      fill_list(shows, 2u);
+      render("its shows");
+      EXPECT(!says("Play") && says("2 items") && lit() == 1u && app.row == 1u,
+             "no Play, no length, and focus on the first show, tier %u",
+             (unsigned)tiers[t]);
+      press(MPX_BTN_UP);
+      render("nothing above");
+      EXPECT(lit() == 1u && app.row == 1u, "and nothing above it to get lost on");
+      press(MPX_BTN_BACK);
+    }
+  /* None at all. */
+  start_live(MPX_TIER_4);
+  const MpxCatalogItem of = title(MPX_ITEM_COLLECTION, "72", "Empty");
+  mpx_app_open_item(&app, &of);
+  fill_list(NULL, 0u);
+  render("an empty collection");
+  EXPECT(!says("Play") && says("Nothing here"), "an empty one says so");
+  static const uint32_t all[] = {MPX_BTN_UP, MPX_BTN_DOWN, MPX_BTN_ACCEPT,
+                                 MPX_BTN_PLAY_PAUSE, MPX_BTN_MENU};
+  for (size_t i = 0u; i < 5u; ++i)
+    press(all[i]);
+  EXPECT(app.screen == MPX_SCREEN_LIST && app.request.kind == MPX_REQUEST_NONE,
+         "and no button does anything there");
+}
+
+/* From its tile. */
+static void test_collection_tile(void) {
+  for (int how = 0; how < 3; ++how) {
+    start_live(MPX_TIER_4);
+    MpxCatalogItem of = title(MPX_ITEM_COLLECTION, "70", "Harbor Films");
+    of.duration_ms = 0u;
+    of.holds = how == 2 ? MPX_ITEM_SHOW : MPX_ITEM_UNKNOWN;
+    mpx_nav_open_list(&app, "/library/sections/1/collections", "Collections",
+                      MPX_ITEM_COLLECTION);
+    fill_list(&of, 1u);
+    if (how == 0) {
+      press(MPX_BTN_PLAY_PAUSE);
+    } else {
+      press(MPX_BTN_MENU);
+      render("its options");
+      EXPECT(says("Details") && says("Play") == (how == 1),
+             "its options offer Play unless it holds shows");
+      if (how == 2)
+        continue;
+      choose_row("Play");
+    }
+    EXPECT(app.request.kind == MPX_REQUEST_PLAY &&
+               app.request.list == MPX_ITEM_COLLECTION &&
+               !strcmp(app.request.key, "70"),
+           "Play asks for what it starts with");
+  }
+}
+
+/* An album of several long parts, whose page lies open under the music. */
+static void test_book_page(void) {
+  open_songs(MPX_TIER_2, 3u);
+  for (uint32_t i = 0u; i < 3u; ++i)
+    app.grid.items[i].duration_ms = 1800000u;
+  strcpy(app.item.metadata, "Band \xC2\xB7 2023 \xC2\xB7 3 tracks");
+  app.item.leaf_count = 3u;
+  wait_ms(16u);
+  render("a book");
+  EXPECT(says("Band \xC2\xB7 2023 \xC2\xB7 1h 30m") && says("Play"),
+         "a book says how long it is, not how many songs");
+  mpx_app_apply_progress(&app, "s1", 600000u);
+  wait_ms(16u);
+  render("a book begun");
+  EXPECT(says("Resume"), "Resume, once a part was heard");
+  press(MPX_BTN_ACCEPT);
+  EXPECT(!strcmp(app.playing.rating_key, "s1") && app.player_pos_ms == 600000u,
+         "goes on with that part");
+  open_songs(MPX_TIER_2, 3u);
+  strcpy(app.item.metadata, "Band \xC2\xB7 2024 \xC2\xB7 3 tracks");
+  app.item.leaf_count = 3u;
+  wait_ms(16u);
+  render("an album");
+  EXPECT(says("Band \xC2\xB7 2024 \xC2\xB7 3 songs \xC2\xB7 9m"),
+         "an album says both");
+  open_songs(MPX_TIER_4, 3u);
+  strcpy(app.item.metadata, "The Oscillators \xC2\xB7 2024 \xC2\xB7 3 tracks");
+  app.item.leaf_count = 3u;
+  wait_ms(16u);
+  render("an album on SD");
+  EXPECT(says("The Oscillators \xC2\xB7 3 songs \xC2\xB7 9m"),
+         "without the year where that has no room");
 }
 
 /* A book of 31 hours, with as many chapters as one was seen to have. */
@@ -4214,6 +4472,72 @@ static void test_plain_errors(void) {
   EXPECT(!says_part("Friends you add") && says_part("could not be loaded"),
          "one that did not load does not call itself empty");
   printf("  [PASS] %zu messages of what went wrong\n", shown);
+}
+
+static void play_from_tile(Server *server, MpxItemType type, const char *key) {
+  MpxCatalogItem of = title(type, key, "A List");
+  if (type == MPX_ITEM_ALBUM || type == MPX_ITEM_ARTIST)
+    of.kind = MPX_MEDIA_MUSIC;
+  connect_loader(server, MPX_TIER_4);
+  settle(server);
+  mpx_nav_act(&app, &of, MPX_ACTION_PLAY);
+  settle(server);
+}
+
+/* What Play starts can be far down a list that is not open. */
+static void test_loader_play_list(void) {
+  Server server = {0};
+  play_from_tile(&server, MPX_ITEM_COLLECTION, "70");
+  EXPECT(app.screen == MPX_SCREEN_PLAYER &&
+             !strcmp(app.playing.rating_key, "70020"),
+         "a collection starts with its first film, after twenty shows, not %s",
+         app.playing.rating_key);
+  play_from_tile(&server, MPX_ITEM_COLLECTION, "71");
+  EXPECT(app.screen == MPX_SCREEN_HOME &&
+             says_part("There is nothing here to play"),
+         "one of shows says that there is nothing to play");
+  play_from_tile(&server, MPX_ITEM_ALBUM, "60");
+  EXPECT(app.music_on && !strcmp(app.playing.rating_key, "60080") &&
+             app.player_pos_ms == 600000u,
+         "a book goes on with the chapter it is at, not %s",
+         app.playing.rating_key);
+  mpx_app_finish_player(&app);
+  settle(&server);
+  EXPECT(!strcmp(app.playing.rating_key, "60081"), "and then with the next");
+  play_from_tile(&server, MPX_ITEM_ARTIST, "62");
+  EXPECT(!strcmp(app.playing.rating_key, "62000") && app.player_pos_ms == 0u,
+         "an artist starts with the first song");
+
+  /* Its page looks through all of it, and Play need not wait for that. */
+  for (int early = 0; early < 2; ++early) {
+    connect_loader(&server, MPX_TIER_4);
+    settle(&server);
+    MpxCatalogItem of = title(MPX_ITEM_COLLECTION, "70", "A Long List");
+    of.duration_ms = 0u;
+    mpx_app_open_item(&app, &of);
+    if (early == 0) {
+      settle(&server);
+      render("a long collection");
+      EXPECT(says("130 items") && says("Play"), "a show among them has no length");
+    }
+    press(MPX_BTN_ACCEPT);
+    settle(&server);
+    EXPECT(app.screen == MPX_SCREEN_PLAYER &&
+               !strcmp(app.playing.rating_key, "70020"),
+           "Play starts the twenty-first, not %s", app.playing.rating_key);
+  }
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  MpxCatalogItem book = title(MPX_ITEM_ALBUM, "60", "A Long Book");
+  book.kind = MPX_MEDIA_MUSIC;
+  mpx_app_open_item(&app, &book);
+  settle(&server);
+  render("a long book");
+  EXPECT(says("50h") && says("Resume"), "a book of a hundred parts says 50h: %s",
+         mpx_play_list_head(&app).metadata);
+  press(MPX_BTN_ACCEPT);
+  settle(&server);
+  EXPECT(!strcmp(app.playing.rating_key, "60080"), "and resumes at the 81st");
 }
 
 /* A list that did not load says so where it would be, and nowhere else. */
@@ -4981,6 +5305,11 @@ int main(void) {
   test_songs();
   test_back_past_the_music();
   test_song_playlist();
+  test_play_list();
+  test_collection_page();
+  test_collection_of_shows();
+  test_collection_tile();
+  test_book_page();
   test_long_song();
   test_speeds();
   test_left_alone();
@@ -4989,6 +5318,7 @@ int main(void) {
   test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();
+  test_loader_play_list();
   test_loader_list_failed();
   test_loader_tune();
   test_loader_history();

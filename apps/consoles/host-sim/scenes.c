@@ -832,14 +832,40 @@ static void photos_last(MpxApp *app) {
   rest(app);
 }
 
-static void list_last(MpxApp *app) {
-  mpx_nav_open_list(app, "/library/collections/1/children", "Harbor Films",
-                    MPX_ITEM_MOVIE);
+/* A collection of films, or of shows, whose page has no Play. */
+static void open_collection(MpxApp *app, const char *name, MpxItemType holds) {
+  MpxCatalogItem of = {.type = MPX_ITEM_COLLECTION, .holds = holds};
+  strcpy(of.rating_key, "1");
+  mpx_copy_text(of.title, sizeof(of.title), name);
+  strcpy(of.summary, "Boats, tides and the people who wait on the quay for either "
+                     "of them to come back in before the winter does.");
+  mpx_app_open_item(app, &of);
   app->is_demo_mode = false;
   app->grid.list.total = 6u;
   app->grid.list.load = MPX_LOAD_READY;
-  for (uint32_t i = 0u; i < 6u; ++i)
-    mpx_list_put(&app->grid.list, app->grid.items, i, movie(app, i));
+  for (uint32_t i = 0u; i < 6u; ++i) {
+    MpxCatalogItem item = *movie(app, i);
+    item.type = holds;
+    mpx_list_put(&app->grid.list, app->grid.items, i, &item);
+  }
+  rest(app);
+}
+
+static void collection(MpxApp *app) {
+  open_collection(app, "Harbor Films", MPX_ITEM_MOVIE);
+}
+
+static void collection_long(MpxApp *app) {
+  open_collection(app, awkward[0], MPX_ITEM_MOVIE);
+}
+
+static void collection_shows(MpxApp *app) {
+  open_collection(app, "Slow Shows", MPX_ITEM_SHOW);
+}
+
+static void list_last(MpxApp *app) {
+  collection(app);
+  press(app, MPX_BTN_DOWN);
   for (int i = 0; i < 5; ++i)
     press(app, MPX_BTN_RIGHT);
   rest(app);
@@ -1515,6 +1541,9 @@ const Scene scenes[] = {
     {"photo", photo},
     {"photos-last", photos_last},
     {"list-last", list_last},
+    {"collection", collection},
+    {"collection-long", collection_long},
+    {"collection-shows", collection_shows},
     {"season-long", season_long},
     {"search-start", search_start},
     {"search-nothing", search_nothing},

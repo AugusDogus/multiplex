@@ -85,7 +85,9 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
   const bool song = item->type == MPX_ITEM_TRACK;
   /* A page has buttons for the most common of these. */
   const bool page = app->panel_on_page;
-  if ((titled || music) && item->type != MPX_ITEM_COLLECTION && !page)
+  const bool list =
+      item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST;
+  if ((titled || music || list) && mpx_play_list_plays(app, item) && !page)
     add(rows, n, (Row){.label = mpx_item_started(item) ? "Resume" : "Play",
                        .icon = MPX_ICON_PLAY,
                        .action = ROW_PLAY});
