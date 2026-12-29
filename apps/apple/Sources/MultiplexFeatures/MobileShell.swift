@@ -98,6 +98,7 @@ private struct PageStack<Root: View>: View {
         case let .item(item): DetailView(item: item)
         case let .hub(title, key): HubPage(title: title, key: key)
         case let .curated(list): CuratedListView(list: list)
+        case let .person(person): PersonPage(person: person)
         case .lobby: LobbyView()
         }
     }

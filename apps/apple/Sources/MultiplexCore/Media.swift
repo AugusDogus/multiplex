@@ -1363,11 +1363,22 @@ public struct MediaTag: Codable, Sendable, Hashable {
     public let tag: String
     public let role: String?
     public let thumb: String?
+    /// The listing parameter for everything with this tag, such as `actor=5`.
+    public let filter: String?
+    private let id: LenientNumber?
 
-    public init(tag: String, role: String? = nil, thumb: String? = nil) {
+    /// The server's number for a member of a cast, by which it lists what else they are in.
+    public var personID: String? {
+        if let match = filter?.wholeMatch(of: /actor=(\d{1,20})/) { return String(match.1) }
+        return id?.value.map { String(Int($0)) }
+    }
+
+    public init(tag: String, role: String? = nil, thumb: String? = nil, filter: String? = nil) {
         self.tag = tag
         self.role = role
         self.thumb = thumb
+        self.filter = filter
+        id = nil
     }
 }
 
@@ -2238,6 +2249,18 @@ public enum LibraryClient {
     public static func sections(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [LibrarySection] {
         try await get(ctx, server, "List library sections", path: "/library/sections", as: Sections.self)
             .MediaContainer.Directory ?? []
+    }
+
+    /// Everything of `type` in a library with `person` in it, newest first.
+    static func titles(
+        _ ctx: PlexContext, _ server: VerifiedServer, in section: LibrarySection, ofType type: Int, with person: String
+    ) async throws(PlexError) -> [MediaItem] {
+        try await get(
+            ctx, server, "List what person \(person) is in",
+            path: "/library/sections/\(PlexURL.encodePathSegment(section.key))/all",
+            query: [("type", String(type)), ("actor", person), ("sort", "originallyAvailableAt:desc")],
+            as: Metadata.self
+        ).MediaContainer.Metadata ?? []
     }
 
     /// Every song of an artist, album after album.

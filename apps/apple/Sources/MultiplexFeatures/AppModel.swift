@@ -1496,6 +1496,11 @@ public final class AppModel {
         }
     }
 
+    /// What the current server has with `person` in it.
+    func appearances(of person: Person) async -> Loadable<Appearances> {
+        Loadable(await fetch { ctx, server throws(PlexError) in try await Appearances.load(ctx, server, person: person.id) })
+    }
+
     /// Every song of an artist.
     func songs(by artist: MediaItem) async -> [MediaItem] {
         Loadable(await fetch { ctx, server throws(PlexError) in
