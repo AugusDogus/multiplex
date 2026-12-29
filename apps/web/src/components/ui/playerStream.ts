@@ -1,5 +1,6 @@
 /** Attaching a stream to the player's media element, and what happens when it breaks. */
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { Farewells } from "../../client/farewells";
 import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
 
@@ -153,9 +154,16 @@ export function useStream(
     const start = () => {
       void begin(startAtSeconds > 0 && !live ? startAtSeconds : undefined);
     };
-    el.src = intent.url;
+    let cancelled = false;
+    const open = () => {
+      if (!cancelled) el.src = intent.url;
+    };
+    const farewells = intent.kind === "Direct" ? Farewells.settled() : undefined;
+    if (farewells === undefined) open();
+    else void farewells.then(open);
     el.addEventListener("loadedmetadata", start, { once: true });
     return () => {
+      cancelled = true;
       el.removeEventListener("loadedmetadata", start);
       el.removeAttribute("src");
       el.load();

@@ -283,13 +283,13 @@ export function usePlayback(
     },
     onError: () => {
       // A browser that plays HLS itself names no status, so its first failure may be a dropped
-      // session; `onStreamLost` refuses when the reopened stream fails too.
-      if (
-        intent.kind === "Hls" &&
-        intent.engine === "native" &&
-        !intent.live &&
-        options.onStreamLost?.()
-      ) {
+      // session. A file can break off before it has begun, when something else of the viewer's
+      // stops. `onStreamLost` refuses when the reopened stream fails too.
+      const mayBeDropped =
+        intent.kind === "Hls"
+          ? intent.engine === "native" && !intent.live
+          : intent.kind === "Direct" && !hasOpened();
+      if (mayBeDropped && options.onStreamLost?.()) {
         setWaiting(true);
         options.onReadiness?.(false);
         return;

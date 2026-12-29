@@ -19,6 +19,7 @@ import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/play
 import { Preferences } from "../client/playbackPreferences";
 import { type Described, Problem } from "../client/problem";
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
+import { Farewells } from "../client/farewells";
 import { Markers, resolveUpNext, Streams } from "../client/streams";
 import { type SubtitlePlan, Subtitles } from "../client/subtitles";
 import { ReadyPublisher } from "../client/syncplay/readiness";
@@ -306,6 +307,7 @@ export function useProgress(
             details: result.failure.detail ?? result.failure.message,
           });
       });
+    if (event.kind === "Stopped" && reports.length > 0) Farewells.add(sending.current);
     return sending.current;
   }, []);
 
