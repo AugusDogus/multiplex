@@ -22,6 +22,18 @@ data class NowPlaying(
 
 data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying)
 
+/** Why the player stopped. */
+enum class PlaybackProblem(private val cause: String, private val advice: String, private val orElse: String = "") {
+    LostConnection("this device lost its connection to your Plex server.", "Check the network, then retry"),
+    Refused("your Plex server would not send the rest of this stream.", "Retry", ", or pick a lower quality"),
+    CannotPlay("this device could not go on with this video.", "Retry", ", or pick a lower quality to have your server convert it"),
+    ;
+
+    /** What happened and what to do. A room plays on meanwhile, so there no place is kept: Retry goes to where the room is. */
+    fun message(inRoom: Boolean = false): String =
+        if (inRoom) "Playback stopped: $cause $advice to go on from where the room is$orElse." else "Playback stopped: $cause Your place is kept. $advice$orElse."
+}
+
 sealed interface PlaybackStatus {
     data object Idle : PlaybackStatus
     data class Active(
@@ -34,8 +46,8 @@ sealed interface PlaybackStatus {
         val hasNext: Boolean,
         /** `SystemClock.elapsedRealtime()` when [positionMs] was read from the player. */
         val sampledAtMs: Long,
-        /** Why the player stopped, with recovery advice; null while playback is healthy. */
-        val error: String? = null,
+        /** Null while playback is healthy. */
+        val error: PlaybackProblem? = null,
         /** The technical side of [error], shown only when asked for. */
         val errorDetails: String? = null,
         /** How far the player has buffered, on the same timeline as [positionMs]; defaults to nothing ahead. */

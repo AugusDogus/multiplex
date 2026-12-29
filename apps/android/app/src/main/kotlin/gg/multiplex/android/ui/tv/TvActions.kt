@@ -29,12 +29,12 @@ import gg.multiplex.android.PlayState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.MultiplexBadge
-import gg.multiplex.android.ui.screens.ItemAction
 import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
 import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.canMark
+import gg.multiplex.android.ui.screens.canWatchTogether
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.itemMenu
 import gg.multiplex.android.ui.screens.kindOf
@@ -61,7 +61,7 @@ internal enum class TvItemAction(val label: String) {
 internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?): List<TvItemAction> = buildList {
     if (target != PlayState.Nothing) add(TvItemAction.Play)
     val menu = itemMenu(item, watchlist, canQueue = false, download = null)
-    if (menu.any { it.action == ItemAction.WatchTogether }) add(TvItemAction.WatchTogether)
+    if (canWatchTogether(item)) add(TvItemAction.WatchTogether)
     // Music counts plays too, but nobody marks an album watched.
     if (canMark(item) && kindOf(item) != MediaKind.Music) add(TvItemAction.Watched)
     if (watchlist != null) add(TvItemAction.Watchlist)

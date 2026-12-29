@@ -18,13 +18,11 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Better
 
-- **Watch Together** is a button beside Play on the page of a movie or an episode in the web app, instead of an entry in the menu.
+- **Watch Together** is a button beside Play on the page of a movie, show or episode, instead of an entry in the menu, in the web, desktop, Android, iPhone and iPad apps.
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
-- **The iPhone and iPad apps** have Watch Together beside Play on the page of a movie, show or episode.
 - **The desktop app** opens sooner, because it no longer loads every title first.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
-- **Watch Together** is a button beside Play on a title's page in the desktop app, instead of an entry in the menu.
 
 ### Fixed
 
@@ -32,4 +30,5 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Search finds collections.
 - iPhone, iPad and Apple TV: a video that stops because the server is gone says so, instead of blaming the device. If the server only stays silent, the app says that too, after half a minute. In a Watch Together room, Retry goes on from where the room is.
 - Watch Together: two seeks in quick succession end at the second one. The first no longer comes back and undoes it.
+- Android: a video that stopped in a Watch Together room no longer says that it is syncing and that your place is kept. Retry goes on from where the room is.
 - Desktop: 10-bit films show a picture on Linux. Holding an arrow key no longer freezes a film. Subtitles come on time and in the chosen language.

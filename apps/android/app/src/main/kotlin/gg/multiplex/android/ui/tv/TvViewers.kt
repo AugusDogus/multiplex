@@ -102,7 +102,7 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
                     Transport("play", if (paused) "Play" else "Pause", if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, busy = song == null || song.buffering, onClick = { song?.let { viewModel.setPaused(!it.paused, it.positionMs) } })
                     if (song?.hasNext == true) Transport("next", "Next", Icons.Default.SkipNext, viewModel.engine::skipNext)
                 }
-                song?.error?.let { Text(it, style = type.bodyMedium, color = palette.warning) }
+                song?.error?.let { Text(it.message(), style = type.bodyMedium, color = palette.warning) }
             }
         }
     }

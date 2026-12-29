@@ -128,7 +128,7 @@ class TrackSwitcher(
             val latest = if (decision is TrackSwitch.Native) decide() else decision
             val localOnly = saveError is PlexError.Network && latest is TrackSwitch.Native
             val failure = if (saveError != null && !localOnly) {
-                "The track was not switched. The current track keeps playing. ${saveError.message}"
+                "The track was not switched. ${saveError.message}"
             } else {
                 applySelection(current.copy(item = current.item.withSelection(next)), latest, mine)
             }
@@ -191,7 +191,7 @@ class TrackSwitcher(
         }
         if (!order.isCurrent(mine)) return null
         val intent = when (planned) {
-            is PlexResult.Err -> return "${planned.error.message} What was playing goes on."
+            is PlexResult.Err -> return "${planned.error.message} Nothing was changed."
             is PlexResult.Ok -> planned.value
         }
         val active = engine.status.value as? PlaybackStatus.Active
@@ -209,7 +209,7 @@ class TrackSwitcher(
         action()
         when (val status = engine.status.value) {
             is PlaybackStatus.Failed -> status.message
-            is PlaybackStatus.Active -> status.error
+            is PlaybackStatus.Active -> status.error?.message()
             PlaybackStatus.Idle -> null
         }
     } catch (cancelled: CancellationException) {

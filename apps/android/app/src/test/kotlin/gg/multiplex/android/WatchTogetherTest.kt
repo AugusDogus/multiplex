@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import gg.multiplex.android.playback.NowPlaying
+import gg.multiplex.android.playback.PlaybackProblem
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.screens.homeRooms
 import gg.multiplex.android.ui.screens.roomParticipants
@@ -42,7 +43,7 @@ class WatchTogetherTest {
         bufferedPositionMs: Long = positionMs,
         durationMs: Long? = 10_200_000,
         buffering: Boolean = false,
-        error: String? = null,
+        error: PlaybackProblem? = null,
         nowPlaying: NowPlaying = roomItem,
     ) = PlaybackStatus.Active(
         nowPlaying = nowPlaying,
@@ -65,7 +66,7 @@ class WatchTogetherTest {
         assertTrue(WatchTogether.seatReady(LinkState.Open, active(60_000, 60_000 + WatchTogether.READY_BUFFER_MS), roomItem.ratingKey))
         assertFalse("not enough buffered", WatchTogether.seatReady(LinkState.Open, active(bufferedPositionMs = WatchTogether.READY_BUFFER_MS - 1), roomItem.ratingKey))
         assertFalse("STATE_BUFFERING", WatchTogether.seatReady(LinkState.Open, buffered.copy(buffering = true), roomItem.ratingKey))
-        assertFalse("STATE_IDLE after an error", WatchTogether.seatReady(LinkState.Open, buffered.copy(error = "Playback stopped"), roomItem.ratingKey))
+        assertFalse("STATE_IDLE after an error", WatchTogether.seatReady(LinkState.Open, buffered.copy(error = PlaybackProblem.LostConnection), roomItem.ratingKey))
         assertFalse("nothing loaded", WatchTogether.seatReady(LinkState.Open, PlaybackStatus.Idle, roomItem.ratingKey))
         assertFalse("other media", WatchTogether.seatReady(LinkState.Open, buffered.copy(nowPlaying = roomItem.copy(ratingKey = "2")), roomItem.ratingKey))
         assertFalse("no room item", WatchTogether.seatReady(LinkState.Open, buffered, null))
@@ -117,6 +118,7 @@ class WatchTogetherTest {
         assertEquals("nudging small drift", SyncStatus.Syncing, status(machine = playing.copy(playbackRate = 1.02)))
         assertEquals("our command is unconfirmed", SyncStatus.Syncing, status(machine = playing.copy(authority = Authority.Claimed)))
         assertEquals(SyncStatus.Syncing, status(playback = onTime.copy(buffering = true)))
+        assertEquals("stopped by a problem", SyncStatus.Connected, status(playback = onTime.copy(positionMs = 30_000, error = PlaybackProblem.LostConnection)))
         assertEquals("the room plays while this player is paused", SyncStatus.Syncing, status(playback = onTime.copy(paused = true)))
         assertEquals(SyncStatus.Paused, status(machine = playing.copy(paused = true)))
         assertEquals("not playing the room's video", SyncStatus.Connected, status(playback = PlaybackStatus.Idle))

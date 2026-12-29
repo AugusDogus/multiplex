@@ -316,7 +316,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                 }
             }
         }
-        status.error?.let { PlaybackFailed(it, status.errorDetails, canLower, viewModel, Modifier.align(Alignment.Center)) }
+        status.error?.let { PlaybackFailed(it.message(inRoom = room != null), status.errorDetails, canLower, viewModel, Modifier.align(Alignment.Center)) }
     }
 }
 

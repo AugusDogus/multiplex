@@ -88,15 +88,18 @@ private val HAS_FILES = setOf("movie", "episode", "clip", "track")
 /** Whether watched and unwatched mean anything for [item]. */
 fun canMark(item: MediaItem): Boolean = item.type in WATCHABLE
 
+/** Whether a room can be made for [item]: itself, or what Play starts on a show or season. */
+fun canWatchTogether(item: MediaItem): Boolean = item.type in WATCHED_TOGETHER
+
 /** Only an item with a resume point is on Continue Watching. */
 fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L
 
 /**
- * What [item]'s menu offers. Its own page ([onPage]) has a watched button beside the menu, so only
- * cards and rows list Mark Watched. Queue actions show while something like it plays ([canQueue]).
+ * What [item]'s menu offers. Its own page ([onPage]) has buttons for Watch Together and watched beside
+ * the menu, so only cards and rows list those. Queue actions show while something like it plays ([canQueue]).
  */
 fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?, onPage: Boolean = false): List<MenuEntry> = buildList {
-    if (item.type in WATCHED_TOGETHER) add(MenuEntry(ItemAction.WatchTogether))
+    if (canWatchTogether(item) && !onPage) add(MenuEntry(ItemAction.WatchTogether))
     if (canQueue) {
         add(MenuEntry(ItemAction.PlayNext))
         add(MenuEntry(ItemAction.AddToQueue))

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -288,21 +290,75 @@ internal fun Badges(content: @Composable () -> Unit) {
 /** Text this much larger than usual leaves no room for every button on a phone's one row. */
 private const val LARGE_TEXT = 1.3f
 
-/** One row: Play or Resume, the watched check, Share, and everything else in a menu. With large text on a phone, Play has a row of its own. */
+/**
+ * Play or Resume and Watch Together, then the watched check, Share, and everything else in a menu. A
+ * phone gives the first two a line of their own, and with large text one each. What nobody watches
+ * together, such as an album, has everything on one line for as long as it fits.
+ */
 @Composable
 private fun Actions(details: ItemDetails, viewModel: AppViewModel) {
     val spacing = Multiplex.spacing
     val expanded = Multiplex.viewport.isExpanded
-    val stacked = !expanded && LocalDensity.current.fontScale > LARGE_TEXT
-    val play = @Composable { modifier: Modifier -> Play(details, modifier) }
-    Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-        if (stacked) play(Modifier.fillMaxWidth())
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            if (!stacked) play(if (expanded) Modifier else Modifier.weight(1f))
-            OtherActions(details.item, viewModel)
+    val item = details.item
+    val gap = Arrangement.spacedBy(spacing.half)
+    Column(verticalArrangement = gap) {
+        when {
+            expanded -> FlowRow(horizontalArrangement = gap, verticalArrangement = gap, itemVerticalAlignment = Alignment.CenterVertically) {
+                Play(details, Modifier)
+                if (canWatchTogether(item)) WatchTogetherButton(item, viewModel)
+                OtherActions(item, viewModel)
+            }
+            canWatchTogether(item) -> {
+                SideBySideOrStacked(spacing.half) {
+                    Play(details, Modifier)
+                    WatchTogetherButton(item, viewModel)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) { OtherActions(item, viewModel) }
+            }
+            else -> {
+                val stacked = LocalDensity.current.fontScale > LARGE_TEXT
+                if (stacked) Play(details, Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+                    if (!stacked) Play(details, Modifier.weight(1f))
+                    OtherActions(item, viewModel)
+                }
+            }
         }
-        DownloadLine(LocalDownloads.current[details.item.ratingKey])
+        DownloadLine(LocalDownloads.current[item.ratingKey])
     }
+}
+
+/** Fills one line, the first of [content] taking what the others leave. When their labels do not all fit, each fills a line of its own. */
+@Composable
+private fun SideBySideOrStacked(gap: Dp, content: @Composable () -> Unit) {
+    Layout(content) { buttons, constraints ->
+        val space = gap.roundToPx()
+        val wanted = buttons.map { it.maxIntrinsicWidth(constraints.maxHeight) }
+        val fits = wanted.sum() + space * (buttons.size - 1) <= constraints.maxWidth
+        val rest = constraints.maxWidth - wanted.drop(1).sumOf { it + space }
+        val placed = buttons.mapIndexed { index, button ->
+            val width = if (!fits) constraints.maxWidth else if (index == 0) rest else wanted[index]
+            button.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = 0))
+        }
+        val height = if (fits) placed.maxOfOrNull { it.height } ?: 0 else placed.sumOf { it.height } + space * (placed.size - 1)
+        layout(constraints.maxWidth, height) {
+            var at = 0
+            placed.forEach {
+                if (fits) it.placeRelative(at, 0) else it.placeRelative(0, at)
+                at += space + if (fits) it.width else it.height
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchTogetherButton(item: MediaItem, viewModel: AppViewModel) {
+    val server = LocalServer.current
+    FilledTonalButton(
+        onClick = { viewModel.pickFriends(server, item) },
+        modifier = Modifier.heightIn(min = PlayHeight),
+        contentPadding = PaddingValues(horizontal = Multiplex.spacing.gutter),
+    ) { ButtonLabel(ItemAction.WatchTogether.label, ItemAction.WatchTogether.icon) }
 }
 
 @Composable
