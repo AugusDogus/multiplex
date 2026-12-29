@@ -1,6 +1,7 @@
 export type { LiveProgress } from "./LiveBar";
 export type { PlaybackSample } from "./playback";
 export type { SyncCommand } from "./playerSync";
+export type { Flow } from "./playerTrouble";
 export { UpNext, type UpNextPrompt } from "./UpNextCard";
 export { type ImageSource, ImageSourceContext } from "./Img";
 export { PlayerSettings, type SettingsGroup } from "./PlayerSettings";

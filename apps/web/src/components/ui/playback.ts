@@ -4,6 +4,7 @@ import type { PlaybackIntent } from "../../client/playback";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
 import { useStream } from "./playerStream";
 import { type SyncCommand, useFollower } from "./playerSync";
+import { unplayable } from "./playerTrouble";
 import { SeekRange } from "./seekRange";
 import { Volume } from "./volume";
 
@@ -64,6 +65,9 @@ export function usePlayback(
   const [scrub, setScrub] = useState<number | null>(null);
   const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
   const [waiting, setWaiting] = useState(true);
+  const [seeking, setSeeking] = useState(false);
+  /** Whether a stream of this title has opened, so it is one this browser can play. */
+  const hasOpened = useRef(false);
   const [ended, setEnded] = useState(false);
   const [rate, setRate] = useState(1);
   /** The skip just made, shown over the picture for a moment. */
@@ -94,12 +98,19 @@ export function usePlayback(
     const el = media.current;
     if (!el) return;
     setSkips(skipsFrom(el));
-    setTime({
+    const next = {
       current: el.currentTime,
       duration: el.duration,
       buffered: bufferedEnd(el),
       paused: el.paused,
-    });
+    };
+    const isOpen = el.readyState >= HTMLMediaElement.HAVE_METADATA;
+    // Until a stream started again opens, the bar stays where the title goes on.
+    setTime((shown) =>
+      isOpen || !(shown.duration > 0)
+        ? next
+        : { ...next, current: startAtSeconds, duration: shown.duration },
+    );
   };
   const syncVolume = () => {
     const el = media.current;
@@ -198,6 +209,7 @@ export function usePlayback(
   /** For the media element. */
   const events = {
     onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
+      hasOpened.current = true;
       if (speedAllowed) event.currentTarget.playbackRate = rate;
       follower.apply(command);
       sync();
@@ -224,6 +236,7 @@ export function usePlayback(
     },
     onVolumeChange: syncVolume,
     onLoadStart: () => {
+      setSeeking(false);
       setWaiting(true);
       readiness(BufferReadiness.loading);
     },
@@ -240,10 +253,12 @@ export function usePlayback(
     },
     onCanPlayThrough: () => readiness({ waiting: false, stalled: false }),
     onSeeking: () => {
+      setSeeking(true);
       follower.seeking();
       readiness({ seeking: true });
     },
     onSeeked: () => {
+      setSeeking(false);
       setWaiting(false);
       follower.loaded();
       sample("Seeked");
@@ -275,12 +290,8 @@ export function usePlayback(
         return;
       }
       setWaiting(false);
-      stream.setFailure({
-        text: "This browser cannot play this file. Try another quality in the settings, or another browser.",
-        ...(media.current?.error === null || media.current?.error === undefined
-          ? {}
-          : { details: `Media error ${media.current.error.code}: ${media.current.error.message}` }),
-      });
+      const error = media.current?.error ?? undefined;
+      stream.setFailure(unplayable(error, hasOpened.current));
       // The element has nothing playable left until a new stream loads.
       options.onReadiness?.(false);
     },
@@ -303,7 +314,10 @@ export function usePlayback(
       const el = media.current;
       if (el) el.playbackRate = held ?? rate;
     },
+    /** Whether there is no picture for this moment: it loads, or the server does not send it. */
+    isStuck: (waiting || seeking) && stream.failure === null && !stream.blocked,
     failure: stream.failure,
+    fail: stream.setFailure,
     blocked: stream.blocked,
     togglePlay,
     seekTo,

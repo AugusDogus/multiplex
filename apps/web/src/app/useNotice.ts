@@ -53,6 +53,7 @@ export function useNotice(initial: Notice | null = null) {
   return useMemo(
     () => ({
       problem: notice?.problem ?? null,
+      topic: notice?.topic ?? null,
       /** Something the viewer did went wrong. */
       say,
       /** Something in the background keeps going wrong: silent once dismissed, until it works. */

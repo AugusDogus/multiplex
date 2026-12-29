@@ -1,6 +1,7 @@
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 import type { PlaybackIntent } from "../../client/playback";
+import type { Problem } from "../../client/problem";
 import type { ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness } from "../../client/syncplay/readiness";
 import { useFullscreen } from "./fullscreen";
@@ -9,11 +10,11 @@ import { type PlaybackSample, usePlayback } from "./playback";
 import { usePlayerChrome } from "./playerChrome";
 import { usePlayerKeys, usePlayerWheel } from "./playerKeys";
 import type { SyncCommand } from "./playerSync";
+import { type Flow, Trouble, useTrouble } from "./playerTrouble";
 import { type UpNextPrompt, UpNextCard, useUpNext } from "./UpNextCard";
 import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./PlayerSettings";
-import { ProblemText } from "./problem";
 import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
 import { SeatDots, type SeatView } from "./Room";
 import { SeekBar, VolumeSlider } from "./Scrubber";
@@ -134,6 +135,10 @@ export type TransportProps = {
    * as a new `intent`; otherwise the player says that playback stopped.
    */
   readonly onStreamLost?: () => boolean;
+  /** Starts the stream again where it stopped. Resolves to why it did not, if it did not. */
+  readonly onRetry?: () => Promise<Problem | undefined>;
+  /** Whether the picture moves, stands still for data, or has stopped. */
+  readonly onFlow?: (flow: Flow) => void;
   /**
    * Whether the media can play smoothly now, re-read on every buffer and network event (repeats
    * included). Watch Together publishes it as SyncPlay `Set.ready`.
@@ -187,6 +192,7 @@ export function Transport(props: TransportProps) {
     onReadiness: props.onReadiness,
   });
   const { time, skips, scrub, volume, failure, blocked, togglePlay, seekTo, skip } = playback;
+  const trouble = useTrouble(playback, props.onFlow);
   const chrome = usePlayerChrome();
   const fullscreen = useFullscreen(root);
   const upNext = useUpNext(live ? undefined : props.upNext, time, playback.ended);
@@ -196,7 +202,16 @@ export function Transport(props: TransportProps) {
   const lastSubtitle = useRef<string | undefined>(undefined);
 
   useImperativeHandle(props.handle, () => ({
-    positionMs: () => (media.current ? media.current.currentTime * 1000 : undefined),
+    positionMs: () => {
+      const el = media.current;
+      if (!el) return undefined;
+      // A stream that never opened is still on its way to where it starts.
+      const seconds =
+        el.readyState < HTMLMediaElement.HAVE_METADATA && el.currentTime === 0
+          ? props.startAtSeconds
+          : el.currentTime;
+      return seconds * 1000;
+    },
     measuredPositionMs: () =>
       media.current ? BufferReadiness.measuredPositionMs(media.current) : undefined,
     playing: () => (media.current ? !media.current.paused : undefined),
@@ -277,7 +292,7 @@ export function Transport(props: TransportProps) {
     popover !== "None" ||
     chrome.isInUse ||
     blocked ||
-    failure !== null;
+    trouble !== null;
 
   const layout = usePhoneLayout();
   // Photos and music have no picture to lay controls over, or to turn.
@@ -569,12 +584,14 @@ export function Transport(props: TransportProps) {
             <PlayerSettings groups={settingsGroups} toggles={toggles} />
           ) : null}
           {popover === "Room" ? props.roomPanel : null}
-          {failure ? (
-            <ProblemText
-              problem={failure}
-              className="rounded-lg bg-red-500/20 px-3 py-2 text-red-200"
+          {trouble === null ? null : (
+            <Trouble
+              problem={trouble}
+              hasStopped={failure !== null}
+              onRetry={props.onRetry}
+              onFailed={playback.fail}
             />
-          ) : null}
+          )}
           {live ? (
             <LiveBar program={props.live} />
           ) : (
