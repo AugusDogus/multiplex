@@ -14,7 +14,10 @@ use mpx_protocol::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
-use ureq::{Agent, RequestExt, http::Request};
+use ureq::{
+    Agent, RequestExt,
+    http::{Request, Response},
+};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
@@ -1326,8 +1329,12 @@ impl Session {
             .read_to_string()
             .map_err(|_| Error::SubtitleRead)
     }
-    /// The file of a part, or what is left of it from `from.0` when it has `from.1` bytes.
-    pub(crate) fn download_body(&self, key: &str, from: Option<(u64, u64)>) -> Result<ureq::Body> {
+    /// The file of a part, or what is left of `from.1` from `from.0` on.
+    pub(crate) fn download_file(
+        &self,
+        key: &str,
+        from: Option<(u64, &crate::downloads::Version)>,
+    ) -> Result<Response<ureq::Body>> {
         let url = self.media_url(key)?;
         if !url.path().starts_with("/library/parts/")
             || url.path().ends_with(".m3u8")
@@ -1358,10 +1365,8 @@ impl Session {
         if status != if from.is_some() { 206 } else { 200 } {
             return Err(Error::Status("media download".into(), status));
         }
-        let range = response.headers().get("content-range");
-        if let Some((at, size)) = from
-            && range.and_then(|v| v.to_str().ok())
-                != Some(&format!("bytes {at}-{}/{size}", size.saturating_sub(1)))
+        if let Some((at, version)) = from
+            && !version.goes_on(at, response.headers())
         {
             // The file is another one by now, or this is another piece of it.
             return Err(Error::Invalid("media download".into()));
@@ -1376,7 +1381,7 @@ impl Session {
         {
             return Err(crate::downloads::DownloadError::Source.into());
         }
-        Ok(response.into_body())
+        Ok(response)
     }
 
     /// Index in `servers` of the server with this machine identifier.

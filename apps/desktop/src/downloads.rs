@@ -1,7 +1,7 @@
 //! Only complete, verified direct parts are published. No account tokens,
 //! remote playlists or PMS URLs are saved with the file.
 use crate::{
-    net::{Result, Session},
+    net::{Error, Result, Session},
     playback::{PlaybackTelemetry, counts_as_watched, reached},
     state::{media_item_duration_ms, media_item_title},
 };
@@ -17,6 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 use thiserror::Error;
+use ureq::http::{
+    HeaderMap, HeaderValue,
+    header::{CONTENT_RANGE, ETAG, LAST_MODIFIED},
+};
 use url::Url;
 
 #[derive(Debug, Error)]
@@ -418,24 +422,62 @@ impl<R: Read, F: FnMut(u64) -> Result<R>> Read for Transfer<R, F> {
             // At once the first time. A server or network that is gone gets a moment.
             std::thread::sleep(Duration::from_secs(self.breaks.into()));
             self.breaks += 1;
-            if let Ok(rest) = (self.open)(self.at) {
-                self.body = rest;
+            match (self.open)(self.at) {
+                Ok(rest) => self.body = rest,
+                // Asking again would not bring the first file back.
+                Err(Error::Invalid(_)) => return Err(io::ErrorKind::InvalidData.into()),
+                Err(_) => {}
             }
         }
     }
 }
 
+/// What a server says of a file, to tell the rest of it from the rest of another. Plex ignores
+/// `If-Range`: after a file was replaced, it sends the rest of the new one.
+pub(crate) struct Version {
+    size: u64,
+    etag: Option<HeaderValue>,
+    modified: Option<HeaderValue>,
+}
+
+impl Version {
+    fn of(size: u64, headers: &HeaderMap) -> Self {
+        Self {
+            size,
+            etag: headers.get(ETAG).cloned(),
+            modified: headers.get(LAST_MODIFIED).cloned(),
+        }
+    }
+
+    /// Whether an answer with these headers is the rest of this file from `at` on.
+    pub(crate) fn goes_on(&self, at: u64, headers: &HeaderMap) -> bool {
+        let range = format!("bytes {at}-{}/{}", self.size.saturating_sub(1), self.size);
+        let modified = headers.get(LAST_MODIFIED);
+        headers.get(CONTENT_RANGE).is_some_and(|v| *v == range)
+            && (self.etag.is_none() || self.etag.as_ref() == headers.get(ETAG))
+            // Next to an ETag, an answer may leave the date out.
+            && (self.modified.is_none()
+                || self.modified.as_ref() == modified
+                || (self.etag.is_some() && modified.is_none()))
+    }
+}
+
 /// Opens the file of a part. Returns its size and what it holds.
 pub(crate) fn transfer(session: &Session, key: &str) -> Result<(u64, impl Read + Send + 'static)> {
-    let body = session.download_body(key, None)?;
-    let size = body
+    let response = session.download_file(key, None)?;
+    let size = response
+        .body()
         .content_length()
         .filter(|n| *n > 0)
         .ok_or(DownloadError::Verification)?;
+    let version = Version::of(size, response.headers());
     let (session, key) = (session.clone(), key.to_owned());
     let transfer = Transfer {
-        body: body.into_reader(),
-        open: move |at| Ok(session.download_body(&key, Some((at, size)))?.into_reader()),
+        body: response.into_body().into_reader(),
+        open: move |at| {
+            let rest = session.download_file(&key, Some((at, &version)))?;
+            Ok(rest.into_body().into_reader())
+        },
         at: 0,
         size,
         breaks: 0,
