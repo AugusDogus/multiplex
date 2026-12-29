@@ -98,6 +98,11 @@ press() {
   ask tap "$(key "$1")"
 }
 
+# Windows has no key that stays down here, so as many taps as a menu has rows.
+hold() {
+  for _ in $(seq 24); do press "$1"; done
+}
+
 # While a video plays, Back may only hide the controls, and those also go by
 # themselves. From a paused one it leaves at once. A room has its lobby next.
 leave_player() {
