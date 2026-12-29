@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { MediaItem } from "../client/library";
-import { canRemoveFromContinueWatching, defaultSeason, resumeEpisode } from "./Details";
+import { canRemoveFromContinueWatching } from "./Details";
+import { defaultSeason, resumeEpisode } from "./nextEpisode";
 
 const season = (ratingKey: string, index: number, viewed: number): MediaItem => ({
   ratingKey,

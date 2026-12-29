@@ -28,10 +28,12 @@ import { MusicPlayer } from "./MusicPlayer";
 import { navigation } from "./navigation";
 import { home, idle, type Page, routeOf, type View } from "./page";
 import { usePageActions } from "./pageActions";
+import { nextEpisode, resumeEpisode } from "./nextEpisode";
 import { PagedGrid } from "./PagedGrid";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { Panels } from "./Panels";
+import { PeoplePictures } from "./pictures";
 import { PersonPage } from "./PersonPage";
 import { PhotoViewer } from "./PhotoViewer";
 import { usePins } from "./pins";
@@ -124,11 +126,35 @@ export function SignedIn(props: {
   const saved = Storage.library(here);
   const lastLibrary = saved !== undefined && LibraryTabs.has(catalog, saved) ? saved : undefined;
 
+  /** Picks friends for `item`, or for the episode that a show or season goes on with. */
+  async function inviteTo(item: MediaItem) {
+    if (item.type !== "show" && item.type !== "season")
+      return page.setModal({ kind: "Invite", item });
+    const resume = resumeEpisode(item, catalog.continueWatching);
+    if (resume !== undefined) return page.setModal({ kind: "Invite", item: resume });
+    const turn = page.begin();
+    page.setStatus(`Finding the next episode of ${item.title}`);
+    const found = await runResult(nextEpisode(client, catalog.server, item));
+    if (turn.isOver()) return;
+    page.setStatus(null);
+    if (Result.isSuccess(found) && found.success !== undefined) {
+      notices.settle("Room");
+      return page.setModal({ kind: "Invite", item: found.success });
+    }
+    notices.say(
+      "Room",
+      Result.isFailure(found)
+        ? Problem.of(found.failure, { before: `${item.title} could not be opened together.` })
+        : Problem.say(`${item.title} has no episodes to watch yet.`),
+    );
+  }
+  const watchTogether = (item: MediaItem) => void inviteTo(item);
+
   const pageActions = usePageActions({
     onSelect: (item) => items.open(item),
     onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
     onPlay: play,
-    onWatchTogether: (item) => page.setModal({ kind: "Invite", item }),
+    onWatchTogether: watchTogether,
     onOpenHub: ({ key, title }) => {
       if (key !== undefined) nav.open({ kind: "Hub", key, title });
     },
@@ -242,264 +268,269 @@ export function SignedIn(props: {
 
   return (
     <ServerImages client={client} server={catalog.server}>
-      <PosterActionsProvider value={posterActions}>
-        <PlayingSongProvider value={music.isPlaying}>
-          <PageTitle name={modal.kind === "Palette" ? PageName.search : stageName} />
-          <OfflineBanner />
-          <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
-            {/* The player and a photo cover the page, which nobody can use until they close. */}
-            <SidebarProvider
-              className="h-full min-h-0 overflow-hidden"
-              inert={
-                stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo"
-              }
-            >
-              <AppSidebar
-                session={session}
-                server={catalog.server}
-                current={current}
-                {...libraryPicker}
-                onNavigate={navigate}
-                onSettings={(to) => nav.open({ kind: "Settings", page: to })}
-                onSignOut={account.signOut}
-              />
-
-              <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
-                <AppHeader
-                  breadcrumbs={crumbs}
-                  center={
-                    activeSectionKey !== undefined && libraryRoute !== undefined ? (
-                      <LibraryPivotTabs
-                        active={LibraryTabs.pivot(libraryRoute)}
-                        onSelect={(pivot) =>
-                          nav.go({ kind: "Section", sectionKey: activeSectionKey, pivot })
-                        }
-                      />
-                    ) : undefined
-                  }
-                  mobile={
-                    activeLibraryTitle ? (
-                      <LibraryHeaderDropdown
-                        libraryTitle={activeLibraryTitle}
-                        server={catalog.server}
-                        current={current}
-                        {...libraryPicker}
-                      />
-                    ) : undefined
-                  }
-                  trailing={page.status ? <Spinner label={page.status} /> : undefined}
-                  onSearch={() => page.setModal({ kind: "Palette" })}
-                  onHome={() => navigate("Home")}
+      <PeoplePictures client={client} session={session} homeUsers={homeUsers}>
+        <PosterActionsProvider value={posterActions}>
+          <PlayingSongProvider value={music.isPlaying}>
+            <PageTitle name={modal.kind === "Palette" ? PageName.search : stageName} />
+            <OfflineBanner />
+            <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
+              {/* The player and a photo cover the page, which nobody can use until they close. */}
+              <SidebarProvider
+                className="h-full min-h-0 overflow-hidden"
+                inert={
+                  stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo"
+                }
+              >
+                <AppSidebar
+                  session={session}
+                  server={catalog.server}
+                  current={current}
+                  {...libraryPicker}
+                  onNavigate={navigate}
+                  onSettings={(to) => nav.open({ kind: "Settings", page: to })}
+                  onSignOut={account.signOut}
                 />
 
-                {account.reaching === null ? null : (
-                  <ReachBanner
-                    state={account.reaching}
-                    waiting={{ server: catalog.server.name }}
-                    {...account.reachActions(client, session.token)}
+                <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
+                  <AppHeader
+                    breadcrumbs={crumbs}
+                    center={
+                      activeSectionKey !== undefined && libraryRoute !== undefined ? (
+                        <LibraryPivotTabs
+                          active={LibraryTabs.pivot(libraryRoute)}
+                          onSelect={(pivot) =>
+                            nav.go({ kind: "Section", sectionKey: activeSectionKey, pivot })
+                          }
+                        />
+                      ) : undefined
+                    }
+                    mobile={
+                      activeLibraryTitle ? (
+                        <LibraryHeaderDropdown
+                          libraryTitle={activeLibraryTitle}
+                          server={catalog.server}
+                          current={current}
+                          {...libraryPicker}
+                        />
+                      ) : undefined
+                    }
+                    trailing={page.status ? <Spinner label={page.status} /> : undefined}
+                    onSearch={() => page.setModal({ kind: "Palette" })}
+                    onHome={() => navigate("Home")}
                   />
-                )}
 
-                <PageNotice problem={notices.problem} onDismiss={notices.dismiss} />
-                <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
+                  {account.reaching === null ? null : (
+                    <ReachBanner
+                      state={account.reaching}
+                      waiting={{ server: catalog.server.name }}
+                      {...account.reachActions(client, session.token)}
+                    />
+                  )}
 
-                {stage.kind === "Together" ? (
-                  <ServerImages client={client} server={stage.joined.server}>
-                    <TogetherSession
-                      key={stage.joined.room.id}
+                  <PageNotice problem={notices.problem} onDismiss={notices.dismiss} />
+                  <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
+
+                  {stage.kind === "Together" ? (
+                    <ServerImages client={client} server={stage.joined.server}>
+                      <TogetherSession
+                        key={stage.joined.room.id}
+                        client={client}
+                        server={stage.joined.server}
+                        session={session}
+                        room={stage.joined.room}
+                        sync={stage.joined.sync}
+                        item={stage.joined.item}
+                        probe={stage.joined.probe}
+                        onClose={() => nav.back()}
+                        onLeave={() => {
+                          seats.leave(stage.joined.room.id);
+                          nav.back();
+                        }}
+                        onProgressSaved={progress.refresh}
+                      />
+                    </ServerImages>
+                  ) : opened !== undefined ? (
+                    <Details
+                      key={opened.ratingKey}
                       client={client}
-                      server={stage.joined.server}
-                      session={session}
-                      room={stage.joined.room}
-                      sync={stage.joined.sync}
-                      item={stage.joined.item}
-                      probe={stage.joined.probe}
-                      onClose={() => nav.back()}
-                      onLeave={() => {
-                        seats.leave(stage.joined.room.id);
-                        nav.back();
-                      }}
-                      onProgressSaved={progress.refresh}
-                    />
-                  </ServerImages>
-                ) : opened !== undefined ? (
-                  <Details
-                    key={opened.ratingKey}
-                    client={client}
-                    catalog={catalog}
-                    item={opened}
-                    watchlist={watchlist.state}
-                    onSelect={items.open}
-                    onPlay={play}
-                    onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
-                    onOpenPerson={(person) => nav.open(person)}
-                    onChanged={progress.refresh}
-                    onLoaded={setDetailed}
-                    onSetWatchlist={watchlist.set}
-                    onRemoveFromContinueWatching={progress.removeFromContinueWatching}
-                  />
-                ) : view.kind === "Settings" ? (
-                  <SettingsView
-                    page={view.page}
-                    onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
-                    session={session}
-                    server={catalog.server}
-                    servers={servers}
-                    homeUsers={homeUsers}
-                    onSwitchServer={(id) => void elsewhere.switchTo(id)}
-                    onSwitchProfile={switchToProfile}
-                  />
-                ) : view.kind === "Library" || view.kind === "Section" ? (
-                  <LibraryView
-                    client={client}
-                    catalog={catalog}
-                    route={view}
-                    onRoute={(route, mode) => nav.go(route, idle, mode)}
-                    onSelect={items.open}
-                    onPlay={play}
-                    onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
-                    onOpenCollection={({ ratingKey, title }, sectionKey) => {
-                      shelve(ratingKey, sectionKey);
-                      nav.open({ kind: "Collection", ratingKey, title });
-                    }}
-                    onTune={player.tune}
-                  />
-                ) : view.kind === "Hub" ? (
-                  <GridPage startsWith="Posters">
-                    <HiddenHeading>{viewName}</HiddenHeading>
-                    <PagedGrid
-                      listKey={`${catalog.server.machineIdentifier}:${view.key}`}
-                      load={(options) => client.hubPage(catalog.server, view.key, options)}
-                      label={view.title}
-                      shape="poster"
-                      emptyMessage={`${view.title} is empty.`}
-                      onSelect={items.open}
-                      onPlay={play}
-                      onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
-                    />
-                  </GridPage>
-                ) : view.kind === "Collection" ? (
-                  <GridPage startsWith="Words">
-                    <ListView
-                      key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
-                      client={client}
-                      server={catalog.server}
-                      list={{ kind: "Collection", collection: view }}
-                      heading="h1"
-                      shape="poster"
-                      onBack={() => nav.back(home)}
-                      onLoaded={(titles) => {
-                        const section = titles.find((item) => item.librarySectionID !== undefined);
-                        if (section?.librarySectionID !== undefined)
-                          shelve(view.ratingKey, String(section.librarySectionID));
-                      }}
-                      onSelect={items.open}
-                      onPlay={play}
-                      onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
-                    />
-                  </GridPage>
-                ) : view.kind === "Person" ? (
-                  <PersonPage
-                    key={`${catalog.server.machineIdentifier}:${view.id}`}
-                    client={client}
-                    catalog={catalog}
-                    person={view}
-                    onSelect={items.open}
-                    onPlay={play}
-                    onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
-                  />
-                ) : view.kind === "Watchlist" ? (
-                  <GridPage startsWith="Posters">
-                    <HiddenHeading>{viewName}</HiddenHeading>
-                    <WatchlistGrid
+                      catalog={catalog}
+                      item={opened}
                       watchlist={watchlist.state}
-                      onSelect={(entry) => void items.openWatchlisted(entry)}
+                      onSelect={items.open}
+                      onPlay={play}
+                      onWatchTogether={watchTogether}
+                      onOpenPerson={(person) => nav.open(person)}
+                      onChanged={progress.refresh}
+                      onLoaded={setDetailed}
+                      onSetWatchlist={watchlist.set}
+                      onRemoveFromContinueWatching={progress.removeFromContinueWatching}
                     />
-                  </GridPage>
-                ) : view.kind === "Rooms" ? (
-                  <Rooms
-                    client={client}
-                    session={session}
-                    revision={seats.revision}
-                    onOpen={(id) => void rooms.open(id, "push")}
+                  ) : view.kind === "Settings" ? (
+                    <SettingsView
+                      page={view.page}
+                      onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
+                      session={session}
+                      server={catalog.server}
+                      servers={servers}
+                      homeUsers={homeUsers}
+                      onSwitchServer={(id) => void elsewhere.switchTo(id)}
+                      onSwitchProfile={switchToProfile}
+                    />
+                  ) : view.kind === "Library" || view.kind === "Section" ? (
+                    <LibraryView
+                      client={client}
+                      catalog={catalog}
+                      route={view}
+                      onRoute={(route, mode) => nav.go(route, idle, mode)}
+                      onSelect={items.open}
+                      onPlay={play}
+                      onWatchTogether={watchTogether}
+                      onOpenCollection={({ ratingKey, title }, sectionKey) => {
+                        shelve(ratingKey, sectionKey);
+                        nav.open({ kind: "Collection", ratingKey, title });
+                      }}
+                      onTune={player.tune}
+                    />
+                  ) : view.kind === "Hub" ? (
+                    <GridPage startsWith="Posters">
+                      <HiddenHeading>{viewName}</HiddenHeading>
+                      <PagedGrid
+                        listKey={`${catalog.server.machineIdentifier}:${view.key}`}
+                        load={(options) => client.hubPage(catalog.server, view.key, options)}
+                        label={view.title}
+                        shape="poster"
+                        emptyMessage={`${view.title} is empty.`}
+                        onSelect={items.open}
+                        onPlay={play}
+                        onWatchTogether={watchTogether}
+                      />
+                    </GridPage>
+                  ) : view.kind === "Collection" ? (
+                    <GridPage startsWith="Words">
+                      <ListView
+                        key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
+                        client={client}
+                        server={catalog.server}
+                        list={{ kind: "Collection", collection: view }}
+                        heading="h1"
+                        shape="poster"
+                        onBack={() => nav.back(home)}
+                        onLoaded={(titles) => {
+                          const section = titles.find(
+                            (item) => item.librarySectionID !== undefined,
+                          );
+                          if (section?.librarySectionID !== undefined)
+                            shelve(view.ratingKey, String(section.librarySectionID));
+                        }}
+                        onSelect={items.open}
+                        onPlay={play}
+                        onWatchTogether={watchTogether}
+                      />
+                    </GridPage>
+                  ) : view.kind === "Person" ? (
+                    <PersonPage
+                      key={`${catalog.server.machineIdentifier}:${view.id}`}
+                      client={client}
+                      catalog={catalog}
+                      person={view}
+                      onSelect={items.open}
+                      onPlay={play}
+                      onWatchTogether={watchTogether}
+                    />
+                  ) : view.kind === "Watchlist" ? (
+                    <GridPage startsWith="Posters">
+                      <HiddenHeading>{viewName}</HiddenHeading>
+                      <WatchlistGrid
+                        watchlist={watchlist.state}
+                        onSelect={(entry) => void items.openWatchlisted(entry)}
+                      />
+                    </GridPage>
+                  ) : view.kind === "Rooms" ? (
+                    <Rooms
+                      client={client}
+                      session={session}
+                      revision={seats.revision}
+                      servers={servers}
+                      onOpen={(id) => void rooms.open(id, "push")}
+                    />
+                  ) : (
+                    <HomeWithRooms
+                      client={client}
+                      session={session}
+                      revision={seats.revision}
+                      catalog={catalog}
+                      watchlist={watchlist.state}
+                      onOpenRoom={pageActions.onOpenRoom}
+                      onSelect={pageActions.onSelect}
+                      onSelectWatchlist={pageActions.onSelectWatchlist}
+                      onPlay={pageActions.onPlay}
+                      onWatchTogether={pageActions.onWatchTogether}
+                      onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
+                      onOpenHub={pageActions.onOpenHub}
+                      onOpenWatchlist={pageActions.onOpenWatchlist}
+                    />
+                  )}
+                  <MusicPlayer
+                    music={music}
+                    isOpen={stage.kind === "Listening"}
+                    onOpen={() => {
+                      if (song !== undefined) nav.go(view, { kind: "Listening", ratingKey: song });
+                    }}
+                    onMinimize={() => nav.back()}
+                    onProgressSaved={() => void progress.refresh("Quiet")}
                   />
-                ) : (
-                  <HomeWithRooms
-                    client={client}
-                    session={session}
-                    revision={seats.revision}
-                    catalog={catalog}
-                    watchlist={watchlist.state}
-                    onOpenRoom={pageActions.onOpenRoom}
-                    onSelect={pageActions.onSelect}
-                    onSelectWatchlist={pageActions.onSelectWatchlist}
-                    onPlay={pageActions.onPlay}
-                    onWatchTogether={pageActions.onWatchTogether}
-                    onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
-                    onOpenHub={pageActions.onOpenHub}
-                    onOpenWatchlist={pageActions.onOpenWatchlist}
-                  />
-                )}
-                <MusicPlayer
-                  music={music}
-                  isOpen={stage.kind === "Listening"}
-                  onOpen={() => {
-                    if (song !== undefined) nav.go(view, { kind: "Listening", ratingKey: song });
-                  }}
-                  onMinimize={() => nav.back()}
-                  onProgressSaved={() => void progress.refresh("Quiet")}
+                </SidebarInset>
+
+                <MobileNav
+                  session={session}
+                  server={catalog.server}
+                  servers={servers}
+                  current={current}
+                  {...libraryPicker}
+                  lastLibrary={lastLibrary}
+                  homeUsers={homeUsers}
+                  onSwitchProfile={switchToProfile}
+                  onNavigate={navigate}
+                  onSearch={() => page.setModal({ kind: "Palette" })}
+                  onSettings={() => nav.open({ kind: "Settings", page: "appearance" })}
+                  onSwitchServer={(id) => void elsewhere.switchTo(id)}
+                  onSignOut={account.signOut}
                 />
-              </SidebarInset>
+              </SidebarProvider>
 
-              <MobileNav
-                session={session}
-                server={catalog.server}
-                servers={servers}
-                current={current}
-                {...libraryPicker}
-                lastLibrary={lastLibrary}
-                homeUsers={homeUsers}
-                onSwitchProfile={switchToProfile}
-                onNavigate={navigate}
-                onSearch={() => page.setModal({ kind: "Palette" })}
-                onSettings={() => nav.open({ kind: "Settings", page: "appearance" })}
-                onSwitchServer={(id) => void elsewhere.switchTo(id)}
-                onSignOut={account.signOut}
+              {stage.kind === "Playing" ? (
+                <SoloPlayer
+                  key={stage.planned.item.ratingKey}
+                  client={client}
+                  server={catalog.server}
+                  planned={stage.planned}
+                  onClose={() => nav.back()}
+                  onPlayNext={player.playNext}
+                  onProgressSaved={progress.refresh}
+                />
+              ) : null}
+              {stage.kind === "Photo" ? (
+                <PhotoViewer
+                  client={client}
+                  server={catalog.server}
+                  photo={stage.photo}
+                  list={stage.list}
+                  onTurn={(photo) => items.open(photo, stage.list, "replace")}
+                  onClose={() => items.closePhoto(stage.photo)}
+                />
+              ) : null}
+              <Panels
+                ready={ready}
+                modal={modal}
+                actions={paletteActions}
+                onFound={elsewhere.openFound}
+                onStartRoom={rooms.start}
+                onClose={page.closeModal}
               />
-            </SidebarProvider>
-
-            {stage.kind === "Playing" ? (
-              <SoloPlayer
-                key={stage.planned.item.ratingKey}
-                client={client}
-                server={catalog.server}
-                planned={stage.planned}
-                onClose={() => nav.back()}
-                onPlayNext={player.playNext}
-                onProgressSaved={progress.refresh}
-              />
-            ) : null}
-            {stage.kind === "Photo" ? (
-              <PhotoViewer
-                client={client}
-                server={catalog.server}
-                photo={stage.photo}
-                list={stage.list}
-                onTurn={(photo) => items.open(photo, stage.list, "replace")}
-                onClose={() => items.closePhoto(stage.photo)}
-              />
-            ) : null}
-            <Panels
-              ready={ready}
-              modal={modal}
-              actions={paletteActions}
-              onFound={elsewhere.openFound}
-              onStartRoom={rooms.start}
-              onClose={page.closeModal}
-            />
-          </div>
-        </PlayingSongProvider>
-      </PosterActionsProvider>
+            </div>
+          </PlayingSongProvider>
+        </PosterActionsProvider>
+      </PeoplePictures>
     </ServerImages>
   );
 }

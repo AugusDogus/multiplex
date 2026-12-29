@@ -1,4 +1,4 @@
-import { Effect, Result } from "effect";
+import { Result } from "effect";
 import {
   Bookmark,
   BookmarkCheck,
@@ -46,6 +46,7 @@ import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
 import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
+import { firstToWatch, nextEpisode, resumeEpisode } from "./nextEpisode";
 import { gridClass } from "./PagedGrid";
 import { usePosterActions, useProgressRevision } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
@@ -357,17 +358,6 @@ function Poster(props: {
   );
 }
 
-/** The Continue Watching episode a show's own page resumes, if there is one. */
-export function resumeEpisode(
-  show: MediaItem,
-  continueWatching: readonly MediaItem[],
-): MediaItem | undefined {
-  if (show.type !== "show") return undefined;
-  return continueWatching.find(
-    (i) => i.type === "episode" && i.grandparentRatingKey === show.ratingKey,
-  );
-}
-
 /** Applies to an item in the Continue Watching row, or one with its own resume point. */
 export function canRemoveFromContinueWatching(
   item: MediaItem,
@@ -378,26 +368,6 @@ export function canRemoveFromContinueWatching(
     Boolean(item.viewOffset && item.viewOffset > 0)
   );
 }
-
-/**
- * What Play starts. A show or season plays its first unwatched episode, else its first one; a
- * show already in Continue Watching picks up there.
- */
-const nextEpisode = (client: WebClient, server: VerifiedServer, item: MediaItem) =>
-  client.children(server, item.ratingKey).pipe(
-    Effect.flatMap((children) => {
-      if (item.type === "season") return Effect.succeed(firstToWatch(children));
-      const season = defaultSeason(children);
-      return season === undefined
-        ? Effect.succeed(undefined)
-        : client.children(server, season.ratingKey).pipe(Effect.map(firstToWatch));
-    }),
-  );
-
-const firstToWatch = (episodes: readonly MediaItem[]) => {
-  const playable = episodes.filter(Library.isPlayable);
-  return playable.find((episode) => !Library.isWatched(episode)) ?? playable[0];
-};
 
 function usePlay(props: HeroProps) {
   const { client, catalog, item, episodes } = props;
@@ -1012,11 +982,6 @@ function OtherChildren(props: {
       ))}
     </MediaCarousel>
   );
-}
-
-/** The season to open first: the earliest one with something left to watch. */
-export function defaultSeason(seasons: readonly MediaItem[]) {
-  return seasons.find((s) => !Library.isWatched(s) && s.index !== 0) ?? seasons[0];
 }
 
 function SeasonCard(props: {
