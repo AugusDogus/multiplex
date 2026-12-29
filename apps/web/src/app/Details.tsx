@@ -405,13 +405,6 @@ function HeroActions(props: HeroProps) {
 
   const watchedLabel = watched.watched ? "Mark Unwatched" : "Mark Watched";
   const more: MenuAction[] = [];
-  if (canWatchTogether(item))
-    more.push({
-      id: "together",
-      label: "Watch Together",
-      icon: <Users />,
-      run: () => props.onWatchTogether(item),
-    });
   if (posterActions !== null && Playlists.typeOf(item) !== undefined)
     more.push({
       id: "playlist",
@@ -472,6 +465,19 @@ function HeroActions(props: HeroProps) {
           {play.label}
         </Button>
       ) : null}
+      {canWatchTogether(item) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          className={worded}
+          title="Watch Together"
+          onClick={() => props.onWatchTogether(item)}
+        >
+          <Users />
+          <span className={words}>Watch Together</span>
+        </Button>
+      ) : null}
       {watched.applies ? (
         <Button
           type="button"
@@ -490,12 +496,13 @@ function HeroActions(props: HeroProps) {
         type="button"
         variant={share.state === "Copied" ? "secondary" : "outline"}
         size="lg"
-        className="min-h-11 lg:min-h-0"
+        className={worded}
+        title="Share"
         aria-label={share.state === "Copied" ? "Link copied" : "Copy share link"}
         onClick={() => void share.copy()}
       >
         {share.state === "Copied" ? <Check /> : <Share2 />}
-        {share.state === "Copied" ? "Copied" : "Share"}
+        <span className={words}>{share.state === "Copied" ? "Copied" : "Share"}</span>
       </Button>
       {more.length > 0 ? <MoreMenu title={item.title} actions={more} /> : null}
       <ActionProblem problem={play.state.kind === "Failed" ? play.state.problem : undefined} />
@@ -518,6 +525,10 @@ function HeroActions(props: HeroProps) {
 
 /** As tall as Play beside it, at every width. */
 const heroButton = "min-h-11 min-w-11 lg:min-h-0 lg:min-w-0";
+
+/** A button with words, of which a phone shows only the icon, so that the row stays one line. */
+const worded = "min-h-11 min-w-11 lg:min-h-0";
+const words = "sr-only sm:not-sr-only";
 
 /** Why one of the hero's buttons did not do what it says, on a line of its own under them. */
 function ActionProblem({ problem }: { readonly problem: Problem | undefined }) {

@@ -18,6 +18,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Better
 
+- **Watch Together** is a button beside Play on the page of a movie or an episode in the web app, instead of an entry in the menu.
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The desktop app** opens sooner, because it no longer loads every title first.
