@@ -395,7 +395,7 @@ struct ItemTile: View {
             subtitle: subtitle,
             artwork: app.artwork(Self.artworkPath(for: item, shape: shape), width: tileWidth * displayScale, aspect: shape.aspect),
             shape: shape,
-            progress: progress,
+            progress: item.progressFraction,
             badge: item.playable == .live ? .live : nil,
             width: width,
             action: action
@@ -433,11 +433,6 @@ struct ItemTile: View {
         case "photo", "channel": return nil
         default: return item.year.map(String.init) ?? item.typeLabel
         }
-    }
-
-    private var progress: Double? {
-        guard let offset = item.viewOffset, let duration = item.duration, duration > 0 else { return nil }
-        return offset / duration
     }
 
     static func shape(for kind: MediaKind) -> MultiplexTile.Shape {

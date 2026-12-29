@@ -64,9 +64,10 @@ struct HomeView: View {
         app.room.rooms.isEmpty && app.continueWatching.isEmpty && app.watchlist.isEmpty && app.homeHubs.isEmpty
     }
 
-    /// A phone asks what to do first; wider screens play straight away, like v1.
+    /// A phone asks what to do first; wider screens play straight away, like v1. A song has no place
+    /// to choose, so it always does.
     private func resume(_ item: MediaItem) {
-        if CardLayout.isCompact(sizeClass) {
+        if CardLayout.isCompact(sizeClass), !item.isShortSong {
             app.router.sheet = .continueWatching(item)
         } else if item.playable == nil {
             app.open(item)

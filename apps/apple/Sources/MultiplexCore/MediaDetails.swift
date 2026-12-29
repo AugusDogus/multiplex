@@ -92,8 +92,9 @@ extension MediaItem {
 
     /// `45m left` while there is a resume point.
     public var timeLeft: String? {
-        guard let viewOffset, viewOffset > 0, let duration, viewOffset < duration else { return nil }
-        return MediaFormat.remaining(durationMs: duration, viewOffsetMs: viewOffset)
+        let place = Double(placeMs())
+        guard place > 0, let duration, place < duration else { return nil }
+        return MediaFormat.remaining(durationMs: duration, viewOffsetMs: place)
     }
 
     /// Poster art: the show's for an episode.
