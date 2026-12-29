@@ -1,14 +1,23 @@
 #if os(iOS)
 import UIKit
 
-/// Lets the player hold an iPhone in landscape. SwiftUI has no way to ask for an orientation, so
-/// both app entry points install this delegate.
+/// Lets the player hold an iPhone in landscape, and hears of downloads that finished without the app.
+/// SwiftUI has no way to ask for an orientation, so both app entry points install this delegate.
 public final class MultiplexAppDelegate: NSObject, UIApplicationDelegate {
     public func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
         PlayerOrientation.supported
+    }
+
+    /// The system started or woke the app because its downloads are done.
+    public func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        FileTransfers.onHeardAll = completionHandler
     }
 }
 

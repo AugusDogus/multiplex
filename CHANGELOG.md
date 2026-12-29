@@ -16,6 +16,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Photos in the web app** fill the window, and turn with the arrow keys, a swipe or the buttons at the sides.
 - **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
 - **Offline**: the desktop, Android and Apple apps can download a title and catch up on progress later.
+- **Downloads on iPhone and iPad** go on while you use other apps, with the screen off, and after a restart. They run one after the other, wait for the network or your server, and go on where they were. A notification says what is still on its way, with Cancel, and when a download is done. A file that your server has to convert first is fetched when you open the app again. On Apple TV, a download that breaks off goes on where it was too.
 - **Consoles**: pages in Chinese, Japanese, Korean, Cyrillic, Greek, Georgian, Armenian and Vietnamese, music that plays on while you browse, and films at 0.5 to 2 times the speed.
 
 ### Better

@@ -1,18 +1,49 @@
 import Foundation
 
 public enum DownloadStatus: Codable, Sendable, Equatable {
+    /// Waits for its turn, or for the server. What has arrived is kept.
+    case queued(progress: Double)
     /// The server is repackaging the file into one this device plays.
     case preparing(progress: Double)
     case downloading(progress: Double)
     case completed(fileName: String, byteCount: Int64)
     case failed(message: String)
 
-    /// The status once nothing is working on the download any more: the app quit, or the viewer
-    /// signed out. One still under way can only be started again.
-    public var stopped: DownloadStatus {
+    /// How much of it is done, while it is under way.
+    public var progress: Double? {
         switch self {
-        case .preparing, .downloading: .failed(message: "Download interrupted. Tap retry to resume.")
-        case .completed, .failed: self
+        case let .queued(progress), let .preparing(progress), let .downloading(progress): progress
+        case .completed, .failed: nil
+        }
+    }
+
+    public var isFailed: Bool {
+        if case .failed = self { true } else { false }
+    }
+
+    /// Where the copy stands, in the words every screen uses. `wait` is what holds it up.
+    public func summary(waitingFor wait: DownloadWait?) -> String {
+        let percent = progress.map { "\(Int(($0 * 100).rounded(.down)))%" } ?? ""
+        switch self {
+        case .queued(0): return (wait ?? .turn).summary
+        case .queued: return "\((wait ?? .turn).summary), \(percent)"
+        case .preparing: return "\(wait?.summary ?? "Preparing"), \(percent)"
+        case .downloading: return "\(wait?.summary ?? "Downloading"), \(percent)"
+        case .completed: return "Downloaded to this device"
+        case let .failed(message): return message
+        }
+    }
+}
+
+/// What a download that is not moving waits for.
+public enum DownloadWait: Sendable, Equatable {
+    case turn, network, server
+
+    var summary: String {
+        switch self {
+        case .turn: "Waiting to download"
+        case .network: "Waiting for a network"
+        case .server: "Waiting for your Plex server"
         }
     }
 }

@@ -204,15 +204,9 @@ struct DetailView: View {
     /// Where this item's copy stands; the menu starts, cancels and removes it.
     @ViewBuilder private var downloadLine: some View {
         if let entry = app.downloads.entry(for: shown.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier) {
-            let (text, color) = switch entry.status {
-            case let .preparing(progress): ("Preparing, \(Int((progress * 100).rounded()))%", theme.palette.textSecondary.color)
-            case let .downloading(progress): ("Downloading, \(Int((progress * 100).rounded()))%", theme.palette.textSecondary.color)
-            case .completed: ("Downloaded to this device", theme.palette.textSecondary.color)
-            case let .failed(message): (message, theme.palette.warning.color)
-            }
-            Text(text)
+            Text(app.standing(of: entry))
                 .font(theme.font(.caption).monospacedDigit())
-                .foregroundStyle(color)
+                .foregroundStyle(entry.status.isFailed ? theme.palette.warning.color : theme.palette.textSecondary.color)
         }
     }
 

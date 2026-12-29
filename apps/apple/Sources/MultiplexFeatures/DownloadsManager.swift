@@ -10,6 +10,8 @@ public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
     public let item: MediaItem
     public var status: DownloadStatus
     public let addedAt: Date
+    /// The server's converted copy, until this device has it and the server has dropped it.
+    var copy: OfflineConversion?
 
     public var id: String { key.storageID }
 
@@ -30,7 +32,7 @@ public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
 
 /// Stores verified Plex media parts under `Application Support/Multiplex/Downloads/`
 /// scoped strictly by `(profileUUID, serverMachineIdentifier, ratingKey)`, plus
-/// persisted offline playback resume positions flushed on reconnect.
+/// persisted offline playback resume positions flushed on reconnect. `DownloadQueue.swift` fetches them.
 @MainActor
 @Observable
 public final class DownloadsManager {
@@ -39,27 +41,49 @@ public final class DownloadsManager {
 
     public private(set) var activeProfileUUID: String?
     public private(set) var activeServerMachineIdentifier: String?
-    private var allEntries: [Entry] = []
+    var allEntries: [Entry] = []
+    /// Downloads that wait for their server, though it is their turn.
+    var unanswered: Set<String> = []
     public private(set) var pendingProgress: [OfflinePlaybackProgress] = []
 
-    @ObservationIgnored private var activeTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private let downloadsDirectory: URL
+    /// The account's servers that answer. Downloads from any other wait.
+    @ObservationIgnored var servers: [VerifiedServer] = [] { didSet { pump() } }
+    @ObservationIgnored let context: PlexContext
+    @ObservationIgnored let transfers: FileTransfers
+    #if os(iOS)
+    @ObservationIgnored let notices = DownloadNotices()
+    #endif
+    /// What the system is fetching: the transfer's number and when it last moved.
+    @ObservationIgnored var running: [String: (number: Int, movedAt: ContinuousClock.Instant)] = [:]
+    /// Conversions being watched.
+    @ObservationIgnored var watches: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var patience: [String: DownloadPatience] = [:]
+    @ObservationIgnored var dropping: Set<String> = []
+    /// Whether the transfers of the last start are known yet, and which of them ended before that.
+    @ObservationIgnored var isOpen = false
+    @ObservationIgnored var endedEarly: Set<Int> = []
+    @ObservationIgnored var isLeaving = false
+    @ObservationIgnored let downloadsDirectory: URL
     @ObservationIgnored private let manifestURL: URL
     @ObservationIgnored private let progressURL: URL
-    nonisolated private static let log = Logger(subsystem: "gg.multiplex", category: "DownloadsManager")
+    nonisolated static let log = Logger(subsystem: "gg.multiplex", category: "DownloadsManager")
 
-    public init() {
+    init(context: PlexContext) {
+        self.context = context
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = base
             .appendingPathComponent("Multiplex", isDirectory: true)
             .appendingPathComponent("Downloads", isDirectory: true)
         self.downloadsDirectory = dir
+        self.transfers = FileTransfers(directory: dir)
         self.manifestURL = dir.appendingPathComponent("manifest.json", isDirectory: false)
         self.progressURL = dir.appendingPathComponent("offline-progress.json", isDirectory: false)
         ensureDirectoryExists()
         loadManifest()
         loadPendingProgress()
+        removeStrayParts()
+        openQueue()
     }
 
     /// Updates the active Plex Home profile and server scope. Switching profiles immediately
@@ -67,8 +91,13 @@ public final class DownloadsManager {
     public func setScope(profileUUID: String?, serverMachineIdentifier: String?) {
         let cleanedProfile = profileUUID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedServer = serverMachineIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
-        activeProfileUUID = (cleanedProfile?.isEmpty == false) ? cleanedProfile : nil
+        let profile = (cleanedProfile?.isEmpty == false) ? cleanedProfile : nil
+        // The servers known so far were opened with the token of the profile that was left.
+        if profile != activeProfileUUID { servers = [] }
+        activeProfileUUID = profile
         activeServerMachineIdentifier = (cleanedServer?.isEmpty == false) ? cleanedServer : nil
+        if activeProfileUUID != nil { parkOtherProfiles() }
+        pump()
     }
 
     /// All download entries belonging to the active Plex Home profile.
@@ -111,149 +140,6 @@ public final class DownloadsManager {
         let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         return fileURL
-    }
-
-    public func startDownload(_ item: MediaItem, server: VerifiedServer, context: PlexContext, profileUUID: String? = nil) {
-        guard let profile = profileUUID ?? activeProfileUUID, !profile.isEmpty else {
-            Self.log.error("Refused download for \(item.ratingKey, privacy: .public): no active Plex profile UUID.")
-            return
-        }
-        let key = DownloadKey(
-            profileUUID: profile,
-            serverMachineIdentifier: server.machineIdentifier,
-            ratingKey: item.ratingKey
-        )
-        guard let found = item.firstPart else {
-            upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "\"\(item.title)\" has no file to download. Pick a movie, an episode or a song.")))
-            return
-        }
-        let taskID = key.storageID
-        activeTasks[taskID]?.cancel()
-
-        let stem = key.fileStem
-        let converts = OfflineConversion.isNeeded(for: item)
-        let tempDestination = downloadsDirectory.appendingPathComponent("\(stem).part", isDirectory: false)
-
-        ensureDirectoryExists()
-        upsert(Entry(key: key, serverName: server.name, item: item, status: converts ? .preparing(progress: 0) : .downloading(progress: 0)))
-        saveManifest()
-
-        activeTasks[taskID] = Task { [weak self] in
-            var conversion: OfflineConversion?
-            do {
-                let url: URL
-                let ext: String
-                if converts {
-                    let copy = try await OfflineConversion.start(context, server, item: item)
-                    conversion = copy
-                    try await Self.waitUntilReady(copy, context: context, server: server) { [weak self] progress in
-                        self?.updateStatus(for: key, to: .preparing(progress: progress))
-                    }
-                    url = try copy.fileURL(context, server)
-                    ext = copy.fileExtension
-                } else {
-                    url = try PlexURL.server(
-                        server.uri,
-                        key: found.part.key,
-                        items: [("X-Plex-Token", server.accessToken)],
-                        operation: "Download \(item.title)"
-                    )
-                    ext = Self.sanitizedExtension(found.part.container ?? found.media.container)
-                }
-                guard let directory = self?.downloadsDirectory else { return }
-                let fileName = "\(stem).\(ext)"
-                let bytes = try await Self.streamToDisk(
-                    request: URLRequest(url: url),
-                    tempURL: tempDestination,
-                    finalURL: directory.appendingPathComponent(fileName, isDirectory: false),
-                    retagsHEVC: ext == "mp4" && converts
-                ) { [weak self] progress in
-                    Task { @MainActor [weak self] in
-                        self?.updateStatus(for: key, to: .downloading(progress: progress))
-                    }
-                }
-                Self.discard(conversion, context: context, server: server)
-                guard !Task.isCancelled, let self else { return }
-                self.activeTasks[taskID] = nil
-                self.upsert(Entry(key: key, serverName: server.name, item: item, status: .completed(fileName: fileName, byteCount: bytes)))
-                self.saveManifest()
-            } catch {
-                Self.discard(conversion, context: context, server: server)
-                Self.removeFileIfPresent(tempDestination)
-                // A cancelled request fails with its own error; the entry is already gone.
-                guard !Task.isCancelled, let self else { return }
-                let known = error as? PlexError
-                Self.log.error("Download failed for \(taskID, privacy: .public): \(known?.description ?? error.localizedDescription, privacy: .public)")
-                self.activeTasks[taskID] = nil
-                self.upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "\"\(item.title)\" was not downloaded. \(known?.userFacingMessage ?? "The connection was lost, or this device has no space left. Check both, then try again.")")))
-                self.saveManifest()
-            }
-        }
-    }
-
-    private static func waitUntilReady(
-        _ copy: OfflineConversion,
-        context: PlexContext,
-        server: VerifiedServer,
-        onProgress: @MainActor (Double) -> Void
-    ) async throws {
-        if case let .failed(reason) = try await copy.outcome(context, server, onProgress: onProgress) {
-            throw ConversionFailed(server: server.name, reason: reason)
-        }
-    }
-
-    private struct ConversionFailed: LocalizedError {
-        let server: String
-        let reason: String?
-        var errorDescription: String? {
-            "\(server) could not convert this file to one your device plays offline\(reason.map { " (\($0))" } ?? ""). It still streams; try the download again later."
-        }
-    }
-
-    /// Outlives a cancelled download, so the server never keeps converting for nobody.
-    private static func discard(_ copy: OfflineConversion?, context: PlexContext, server: VerifiedServer) {
-        guard let copy else { return }
-        Task {
-            do throws(PlexError) {
-                try await copy.discard(context, server)
-            } catch {
-                log.error("Could not remove a prepared copy: \(error.userFacingMessage, privacy: .public)")
-            }
-        }
-    }
-
-    public func cancelDownload(key: DownloadKey) {
-        let taskID = key.storageID
-        activeTasks[taskID]?.cancel()
-        activeTasks[taskID] = nil
-        let tempURL = downloadsDirectory.appendingPathComponent("\(key.fileStem).part", isDirectory: false)
-        Self.removeFileIfPresent(tempURL)
-        allEntries.removeAll { $0.key == key }
-        saveManifest()
-    }
-
-    public func deleteDownload(key: DownloadKey) {
-        let taskID = key.storageID
-        activeTasks[taskID]?.cancel()
-        activeTasks[taskID] = nil
-        if let existing = allEntries.first(where: { $0.key == key }),
-           case let .completed(fileName, _) = existing.status {
-            let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
-            Self.removeFileIfPresent(fileURL)
-        }
-        let tempURL = downloadsDirectory.appendingPathComponent("\(key.fileStem).part", isDirectory: false)
-        Self.removeFileIfPresent(tempURL)
-        allEntries.removeAll { $0.key == key }
-        saveManifest()
-    }
-
-    public func cancelAllActiveDownloads() {
-        for task in activeTasks.values {
-            task.cancel()
-        }
-        activeTasks.removeAll()
-        for index in allEntries.indices { allEntries[index].status = allEntries[index].status.stopped }
-        saveManifest()
     }
 
     // MARK: Offline Resume & Progress Persistence
@@ -345,16 +231,13 @@ public final class DownloadsManager {
 
     // MARK: Manifest Persistence
 
-    /// Moves a running download along. A late report never revives a finished or removed one.
-    private func updateStatus(for key: DownloadKey, to status: Status) {
-        guard let idx = allEntries.firstIndex(where: { $0.key == key }) else { return }
-        switch allEntries[idx].status {
-        case .preparing, .downloading: allEntries[idx].status = status
-        case .completed, .failed: break
-        }
+    /// Moves a download along that is still there, whatever became of it meanwhile.
+    func update(_ id: String, _ change: (inout Entry) -> Void) {
+        guard let index = allEntries.firstIndex(where: { $0.id == id }) else { return }
+        change(&allEntries[index])
     }
 
-    private func upsert(_ entry: Entry) {
+    func upsert(_ entry: Entry) {
         if let idx = allEntries.firstIndex(where: { $0.key == entry.key }) {
             allEntries[idx] = entry
         } else {
@@ -362,7 +245,7 @@ public final class DownloadsManager {
         }
     }
 
-    private func ensureDirectoryExists() {
+    func ensureDirectoryExists() {
         do {
             try FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         } catch {
@@ -375,21 +258,9 @@ public final class DownloadsManager {
         do {
             let data = try Data(contentsOf: manifestURL)
             let decoded = try JSONDecoder().decode([Entry].self, from: data)
-            // Any in-flight download from a previous launch is no longer running.
-            allEntries = decoded.compactMap { entry in
-                switch entry.status {
-                case let .completed(fileName, _):
-                    let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
-                    return FileManager.default.fileExists(atPath: fileURL.path) ? entry : nil
-                case .preparing, .downloading, .failed:
-                    return Entry(
-                        key: entry.key,
-                        serverName: entry.serverName,
-                        item: entry.item,
-                        status: entry.status.stopped,
-                        addedAt: entry.addedAt
-                    )
-                }
+            allEntries = decoded.filter { entry in
+                guard case let .completed(fileName, _) = entry.status else { return true }
+                return FileManager.default.fileExists(atPath: downloadsDirectory.appendingPathComponent(fileName, isDirectory: false).path)
             }
         } catch {
             // Pre-scoping manifests without profileUUID/serverMachineIdentifier are intentionally not loaded
@@ -399,7 +270,7 @@ public final class DownloadsManager {
         }
     }
 
-    private func saveManifest() {
+    func saveManifest() {
         do {
             ensureDirectoryExists()
             let data = try JSONEncoder().encode(allEntries)
@@ -430,33 +301,18 @@ public final class DownloadsManager {
         }
     }
 
-    nonisolated private static func streamToDisk(
-        request: URLRequest,
-        tempURL: URL,
-        finalURL: URL,
-        retagsHEVC: Bool,
-        onProgress: @escaping @Sendable (Double) -> Void
-    ) async throws -> Int64 {
-        let delegate = DownloadProgressDelegate(onProgress: onProgress)
-        let (downloadedURL, response) = try await URLSessionHTTPTransport.guarded.download(for: request, delegate: delegate)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            removeFileIfPresent(downloadedURL)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw PlexError.httpStatus(operation: "Download media", url: request.url?.absoluteString ?? "", status: status)
+    /// What arrived just as the app was ended, and was never matched to its download.
+    private func removeStrayParts() {
+        do {
+            for file in try FileManager.default.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) where file.pathExtension == "part" {
+                Self.removeFileIfPresent(file)
+            }
+        } catch {
+            Self.log.error("Could not look for stray downloads: \(error.localizedDescription, privacy: .public)")
         }
-        try Task.checkCancellation()
-        removeFileIfPresent(tempURL)
-        removeFileIfPresent(finalURL)
-        try FileManager.default.moveItem(at: downloadedURL, to: tempURL)
-        if retagsHEVC { try OfflineConversion.retagHEVC(at: tempURL) }
-        try FileManager.default.moveItem(at: tempURL, to: finalURL)
-        let attrs = try FileManager.default.attributesOfItem(atPath: finalURL.path)
-        let byteCount = (attrs[.size] as? NSNumber)?.int64Value ?? max(0, response.expectedContentLength)
-        onProgress(1.0)
-        return byteCount
     }
 
-    nonisolated private static func removeFileIfPresent(_ url: URL) {
+    nonisolated static func removeFileIfPresent(_ url: URL) {
         if FileManager.default.fileExists(atPath: url.path) {
             do {
                 try FileManager.default.removeItem(at: url)
@@ -466,46 +322,11 @@ public final class DownloadsManager {
         }
     }
 
-    private static func sanitizedExtension(_ container: String?) -> String {
+    static func sanitizedExtension(_ container: String?) -> String {
         let raw = (container ?? "mp4").lowercased()
         let allowed = CharacterSet.alphanumerics
         let cleaned = String(raw.unicodeScalars.filter { allowed.contains($0) })
         return cleaned.isEmpty ? "mp4" : cleaned
     }
-}
-
-private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
-    let onProgress: @Sendable (Double) -> Void
-
-    init(onProgress: @escaping @Sendable (Double) -> Void) {
-        self.onProgress = onProgress
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        onProgress(min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {}
 }
 #endif
