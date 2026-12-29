@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FastForward
@@ -31,6 +32,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import gg.multiplex.android.playback.CueLayout
 import gg.multiplex.android.playback.SubtitleCue
@@ -69,7 +71,7 @@ fun PromptPill(prompt: PlayerPrompt, onSkipTo: (Long) -> Unit, onPlayNext: (Medi
             Icon(Icons.Default.SkipNext, null)
             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
             Text(
-                listOfNotNull("Up next:", episodeNumber(prompt.next), prompt.next.title).joinToString(" "),
+                listOfNotNull("Up Next:", episodeNumber(prompt.next), prompt.next.title).joinToString(" "),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -134,6 +136,8 @@ fun ImageSubtitles(cues: List<SubtitleCue>, videoAspectRatio: Float?, modifier: 
     }
 }
 
+private val BannerWidth = 480.dp
+
 /** Playback failure over the video, with the two recoveries the message names. */
 @Composable
 fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Boolean, onRetry: () -> Unit, onLowerQuality: () -> Unit, modifier: Modifier = Modifier) {
@@ -142,6 +146,7 @@ fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Bool
     Column(
         modifier
             .padding(spacing.gutter)
+            .widthIn(max = BannerWidth)
             .clip(Multiplex.sheetShape)
             .background(palette.surface2)
             .padding(spacing.gutter),
@@ -152,8 +157,8 @@ fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Bool
             Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
         }
         ErrorActions(details) {
-            Button(onClick = onRetry) { Text("Retry") }
-            if (canLowerQuality) FilledTonalButton(onClick = onLowerQuality) { Text("Lower quality") }
+            Button(onClick = onRetry) { Text("Try Again") }
+            if (canLowerQuality) FilledTonalButton(onClick = onLowerQuality) { Text("Lower Quality") }
         }
     }
 }

@@ -90,7 +90,7 @@ class PlexHomeClient(private val context: PlexContext, private val http: PlexHtt
                     PlexResult.err(
                         PlexError.ProfilePin(
                             user.uuid,
-                            "The PIN for ${user.title} was not accepted. You are still signed in as ${session.user.title}; re-enter the 4-digit PIN to switch.",
+                            "Plex did not accept that PIN for ${user.title}. You are still signed in as ${session.user.title}. Check the PIN, then try again.",
                         ),
                     )
                 } else {

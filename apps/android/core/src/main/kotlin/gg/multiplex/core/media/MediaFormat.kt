@@ -28,4 +28,11 @@ object MediaFormat {
 
     /** `0 items`, `1 item`, `42 items`. */
     fun itemCount(count: Int): String = if (count == 1) "1 item" else "$count items"
+
+    /** How many [items] there are, by what they are: `4 songs`, `1 album`; mixed ones are items. */
+    fun count(items: List<MediaItem>): String = when (items.map { it.type }.distinct().singleOrNull()) {
+        "track" -> if (items.size == 1) "1 song" else "${items.size} songs"
+        "album" -> if (items.size == 1) "1 album" else "${items.size} albums"
+        else -> itemCount(items.size)
+    }
 }

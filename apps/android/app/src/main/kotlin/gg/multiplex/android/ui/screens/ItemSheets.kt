@@ -158,7 +158,7 @@ internal fun MediaInfoSheet(item: MediaItem, viewModel: AppViewModel, onDismiss:
     val spacing = Multiplex.spacing
     val versions = MediaReport.of(details.item)
     MultiplexSheet(onDismiss) {
-        SheetTitle("Media Info", item.title, Modifier.padding(bottom = spacing.half))
+        SheetTitle(ItemAction.GetInfo.label, item.title, Modifier.padding(bottom = spacing.half))
         HorizontalDivider(color = palette.surface4)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
             val hasStreams = versions.any { version -> version.parts.any { it.streams.isNotEmpty() } }

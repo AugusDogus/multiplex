@@ -375,7 +375,7 @@ internal fun FilterValuesPanel(panel: TvPanel.FilterValues, viewModel: AppViewMo
                 nav.popPanel()
                 browser.browse(query.select(filter, value))
             }
-        } + if (values is Remote.Failed) listOf(PanelEntry("retry", "Retry") { browser.loadValues(listOf(filter)) }) else emptyList(),
+        } + if (values is Remote.Failed) listOf(PanelEntry("retry", "Try Again") { browser.loadValues(listOf(filter)) }) else emptyList(),
         waiting = "Loading ${filter.title}".takeIf { values == null || values is Remote.Loading || values is Remote.Idle },
         note = (values as? Remote.Failed)?.error?.message,
     )

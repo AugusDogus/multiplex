@@ -156,7 +156,7 @@ private fun OptionsPanel(panel: TvPanel.Options, viewModel: AppViewModel, nav: T
             add(PanelEntry("details", "Details", icon = Icons.Outlined.Info) { nav.push(TvPage.Item(server, item)) })
         }
         if (resuming) add(PanelEntry("restart", "Start Over", icon = Icons.Default.Replay) { nav.play(server, target, startMs = 0) })
-        if (panel.onPage && stage.summary != null) add(PanelEntry("summary", "Read Summary", icon = Icons.AutoMirrored.Outlined.Article) { nav.openPanel(TvPanel.Summary(stage)) })
+        if (panel.onPage && (stage.summary?.length ?: 0) > SUMMARY_FITS) add(PanelEntry("summary", "Read Summary", icon = Icons.AutoMirrored.Outlined.Article) { nav.openPanel(TvPanel.Summary(stage)) })
         if (panel.onPage && item.type == "episode") {
             item.grandparentRatingKey?.let { show ->
                 val title = item.grandparentTitle ?: "Show"
@@ -164,8 +164,8 @@ private fun OptionsPanel(panel: TvPanel.Options, viewModel: AppViewModel, nav: T
             }
         }
         itemMenu(item, watchlist, canQueue, download, onPage = panel.onPage)
-            // These have buttons of their own beside this menu.
-            .filterNot { panel.onPage && (it.action in setOf(ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist) || (it.action == ItemAction.MarkUnwatched && item.isWatched)) }
+            // The Watchlist has a button of its own beside this menu.
+            .filterNot { panel.onPage && it.action in setOf(ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist) }
             .forEach { (action, enabled) ->
                 val warn = action == ItemAction.DeleteDownload && confirming
                 add(
@@ -243,7 +243,7 @@ private fun PlaylistsPanel(panel: TvPanel.Playlists, viewModel: AppViewModel, na
                 },
             )
         }
-        if (playlists is Remote.Failed) add(PanelEntry("retry", "Retry", icon = Icons.Default.Replay) { viewModel.loadPlaylists(server) })
+        if (playlists is Remote.Failed) add(PanelEntry("retry", "Try Again", icon = Icons.Default.Replay) { viewModel.loadPlaylists(server) })
     }
     TvPanelList(
         focus,
@@ -377,7 +377,7 @@ private fun FriendsPanel(title: String, subtitle: String, empty: String, already
                 ) { picked = if (on) picked - friend.id else picked + friend.id },
             )
         }
-        if (friends is Remote.Failed) add(PanelEntry("retry", "Retry", icon = Icons.Default.Replay, onClick = viewModel::retryFriends))
+        if (friends is Remote.Failed) add(PanelEntry("retry", "Try Again", icon = Icons.Default.Replay, onClick = viewModel::retryFriends))
     }
     TvPanelList(
         focus,
@@ -485,8 +485,8 @@ private fun InfoPanel(panel: TvPanel.Info, viewModel: AppViewModel, focus: TvFoc
     }
     val versions = MediaReport.of(details.item)
     val ready = versions.any { version -> version.parts.any { it.streams.isNotEmpty() } }
-    if (loading && !ready) return TvPanelList(focus, active, "Media Info", emptyList(), subtitle = MediaFacts.title(details.item), waiting = "Loading media info")
-    TvTextPanel("Media Info", focus, active) {
+    if (loading && !ready) return TvPanelList(focus, active, ItemAction.GetInfo.label, emptyList(), subtitle = MediaFacts.title(details.item), waiting = "Loading media info")
+    TvTextPanel(ItemAction.GetInfo.label, focus, active) {
         if (versions.isEmpty()) item { Paragraph(details.error?.message ?: "No media information is available for this item.") }
         versions.forEach { version ->
             item { Heading(version.label) }

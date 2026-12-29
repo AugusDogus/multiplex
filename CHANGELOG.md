@@ -33,7 +33,8 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 - **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits, and the audio track of a title stands beside its buttons.
 - **The desktop app** fills the width of its window with posters and always shows the name of the page you are on. Its menus have pictures beside their entries, and the player's menus open above the seek bar.
-- **The lobby** of a Watch Together room says who has not joined yet, and when everybody you invited is ready, in the web and desktop apps.
+- **The lobby** of a Watch Together room says who has not joined yet, and when everybody you invited is ready, in the web, desktop and Android apps.
+- **The TV guide** on Android phones: names of channels and programs are no longer broken in the middle of a word or cut after a few letters, and the line for now stays clear of the titles.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed
@@ -57,6 +58,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - iPhone, iPad and Apple TV: the next song or episode no longer stays silent for half a minute now and then, and a song or film that the server cuts off in the middle goes on after a few seconds. When the server is gone, Retry goes on from the same place instead of the beginning.
 - Consoles: in the TV guide, a step past a channel's last program no longer lands on nothing, and the line for the current time no longer touches the names. Button hints can be read over a bright picture after playback has stopped. The menu marks All Libraries, not Home, while you are in a library that is not pinned. A title's page no longer opens with the picture of the page before it.
 - Web and desktop: a season names its show and leads to it, and a title offers to mark it as watched or as unwatched, not both.
+- Android: a menu offers one mark too, and a title you have only begun is still to be watched. Rooms on Home show the pictures of the people in them. An album says who it is by. In the player, the title and the bar keep the same distance from the edges, on phones and on TV.
 - Web: error pages look alike and say what to do. A collection stays in its library, and Play on an artist plays everything by them.
 - Web: a page opens at its top, and Back returns to where you were on the page before.
 - Desktop: a photo opens. Before, it was handed to the video player, which closed again without a word. Play shows on the posters of Continue Watching.

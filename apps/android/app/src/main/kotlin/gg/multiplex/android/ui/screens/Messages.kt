@@ -39,7 +39,7 @@ internal fun Message(error: PlexError, onRetry: () -> Unit) {
 internal fun InlineMessage(message: String, onRetry: (() -> Unit)? = null, details: String? = null) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
         Text(message, style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
-        ErrorActions(details) { if (onRetry != null) OutlinedButton(onClick = onRetry) { Text("Retry") } }
+        ErrorActions(details) { if (onRetry != null) OutlinedButton(onClick = onRetry) { Text("Try Again") } }
     }
 }
 

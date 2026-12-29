@@ -95,7 +95,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
                     item(key = RETRY) {
                         Column(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.half)) {
                             Text(failed.message, Modifier.width(Tv.copyWidth), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.warning)
-                            TvButton(FocusSpot(RETRY, RETRY), "Retry", { scope.launch { viewModel.loadDetails(server, page.item) } })
+                            TvButton(FocusSpot(RETRY, RETRY), "Try Again", { scope.launch { viewModel.loadDetails(server, page.item) } })
                         }
                     }
                 }

@@ -56,13 +56,15 @@ class AppUnitTest {
     @Test
     fun `a stopped video says what is true alone and in a room`() {
         assertEquals(
-            "Playback stopped: this device lost its connection to your Plex server. Your place is kept. Check the network, then retry.",
+            "Playback stopped because the server no longer answers. Your place is kept.",
             PlaybackProblem.LostConnection.message(),
         )
         assertEquals(
-            "Playback stopped: this device lost its connection to your Plex server. Check the network, then retry to go on from where the room is.",
+            "Playback stopped because the server no longer answers. Trying again goes on from where the room is.",
             PlaybackProblem.LostConnection.message(inRoom = true),
         )
+        assertEquals("This device cannot play this file. Your place is kept.", PlaybackProblem.CannotPlay.message())
+        assertTrue("a way out is named only while it is there", "lower quality" in PlaybackProblem.CannotPlay.message(canLowerQuality = true))
         PlaybackProblem.entries.forEach { assertFalse(it.message(inRoom = true).contains("kept")) }
     }
 

@@ -95,7 +95,7 @@ internal fun SearchScreen(viewModel: AppViewModel) {
             },
             singleLine = true,
             shape = CircleShape,
-            placeholder = { Text("Search every server", maxLines = 1) },
+            placeholder = { Text("Search", maxLines = 1) },
             leadingIcon = { Icon(Icons.Default.Search, null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {

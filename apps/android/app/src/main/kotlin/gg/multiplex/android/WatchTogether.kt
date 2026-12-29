@@ -8,6 +8,7 @@ import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.SyncPlaySession
+import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
 import kotlin.math.abs
@@ -60,19 +61,23 @@ object WatchTogether {
     fun creation(title: String, source: SourceUri, invited: Set<Long> = emptySet()): RoomInput =
         RoomInput(title, source.toString(), invited.sorted())
 
-    /**
-     * The lobby's status line. It says what is being waited for, and only promises what will
-     * happen. [everyoneHere] is whether everyone invited is connected.
-     */
-    fun lobbyHint(start: RoomStart, alone: Boolean, everyoneHere: Boolean, playing: Boolean): String = when {
-        start == RoomStart.Reconnect -> "Lost the connection to the room. Reconnect to sync again."
-        playing -> "Playing now. Join to catch up."
-        alone -> "Invite a friend to start watching together."
-        start == RoomStart.WaitingForHost -> "Waiting for the host to start."
-        !everyoneHere && start == RoomStart.Ready -> "Waiting for everyone to join. You can start without them."
-        !everyoneHere -> "Waiting for everyone to join."
-        start == RoomStart.Ready -> "Everyone is here. Press Start when you are ready."
-        else -> "Getting the stream ready."
+    /** The lobby's status line, in the words every app uses: who Start still waits for, else who has not come yet. */
+    internal fun lobbyHint(start: RoomStart, seats: List<Seat>, playing: Boolean): String {
+        if (start == RoomStart.Reconnect) return "Lost the connection to the room. Reconnect to sync again."
+        if (playing) return "Playing now. Join to catch up."
+        if (start == RoomStart.WaitingForHost) return "Waiting for the host to start"
+        val (missing, here) = seats.partition { it.participant.status == ParticipantStatus.Invited }
+        val waiting = here.filterNot { it.ready }
+        fun named(people: List<Seat>) = people.joinToString(" and ") { if (it.participant.isYou) "you" else it.participant.name }
+        return when {
+            waiting.size > 1 && waiting.size == here.size -> "Waiting for everyone to buffer"
+            waiting.size > 2 -> "Waiting for ${waiting.size} viewers to buffer"
+            waiting.isNotEmpty() -> "Waiting for ${named(waiting)} to buffer"
+            seats.size <= 1 -> "Nobody else is invited yet. Invite friends, or start alone."
+            missing.isEmpty() -> "Everyone you invited is ready. Start when you like."
+            missing.size > 2 -> "${missing.size} friends have not joined yet. You can start without them."
+            else -> "${named(missing)} ${if (missing.size == 1) "has" else "have"} not joined yet. You can start without them."
+        }
     }
 
     /** The discovered server a room's `sourceUri` names, whichever one is selected. */

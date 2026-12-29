@@ -112,7 +112,7 @@ private val ProfilePhotoSize = 32.dp
 
 /**
  * The account drawer, over whatever is on screen: who is signed in, their Plex Pass, the Plex Home
- * profiles and servers when there is more than one of either, Plex's account pages, and Log out.
+ * profiles and servers when there is more than one of either, Plex's account pages, and Sign Out.
  */
 @Composable
 internal fun YouSheet(home: Home, viewModel: AppViewModel, onDismiss: () -> Unit) {
@@ -169,7 +169,7 @@ internal fun YouSheet(home: Home, viewModel: AppViewModel, onDismiss: () -> Unit
             DrawerRow("Plex Account", Icons.Outlined.Verified) { open(ACCOUNT_URL) }
             DrawerRow("Plex Billing", Icons.Outlined.CreditCard) { open(BILLING_URL) }
             Divider()
-            DrawerRow("Log out", Icons.AutoMirrored.Filled.Logout) {
+            DrawerRow("Sign Out", Icons.AutoMirrored.Filled.Logout) {
                 onDismiss()
                 viewModel.signOut()
             }
@@ -285,7 +285,7 @@ private fun PinEntry(user: HomeUser, error: String?, onSubmit: (String) -> Unit,
     Column(Modifier.padding(horizontal = spacing.gutter, vertical = spacing.quarter), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
         OutlinedSecureTextField(
             state = pin,
-            label = { Text("PIN for ${user.title}") },
+            label = { Text("Enter PIN for ${user.title}") },
             isError = error != null,
             supportingText = error?.let { message -> { Text(message) } },
             inputTransformation = PinDigits.then(InputTransformation.maxLengthReject(PIN_DIGITS)),

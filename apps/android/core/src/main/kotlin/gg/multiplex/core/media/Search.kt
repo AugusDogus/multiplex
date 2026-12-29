@@ -24,7 +24,8 @@ data class SearchResults(val groups: List<SearchGroup>, val failures: List<PlexE
 
         private val GROUPS = listOf(
             "Movies" to setOf("movie"),
-            "TV Shows & Episodes" to setOf("show", "season", "episode"),
+            "TV Shows" to setOf("show", "season"),
+            "Episodes" to setOf("episode"),
             "Music" to setOf("artist", "album", "track"),
             "Collections" to setOf("collection"),
             "Photos" to setOf("photo", "photoalbum"),

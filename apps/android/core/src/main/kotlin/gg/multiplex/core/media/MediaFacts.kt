@@ -29,8 +29,9 @@ object MediaFacts {
         else -> null
     } ?: item.title
 
-    /** The episode's or season's own name under [title]; null when it would only repeat it. */
-    fun secondaryTitle(item: MediaItem): String? = item.title.takeIf { it != title(item) }
+    /** The episode's or season's own name under [title], or who an album is by; null when there is nothing to add. */
+    fun secondaryTitle(item: MediaItem): String? =
+        if (item.type == "album") item.parentTitle?.takeIf(String::isNotBlank) else item.title.takeIf { it != title(item) }
 
     /** `Directed by Mara Voss`. */
     fun directedBy(item: MediaItem): String? =
@@ -74,14 +75,15 @@ object MediaFacts {
         runtime(item),
     )
 
-    /** `Watched today`, `Watched 3 days ago`; [date] words anything a week or older. */
+    /** `Watched today`, `Watched 3 days ago`, or `Played` for a song; [date] words anything a week or older. */
     fun lastWatched(item: MediaItem, nowMs: Long, date: (Long) -> String): String? {
         val watched = item.lastViewedAt?.takeIf { it > 0 }?.times(1_000) ?: return null
+        val verb = if (item.type == "track") "Played" else "Watched"
         return when (val days = (nowMs - watched).coerceAtLeast(0) / DAY_MS) {
-            0L -> "Watched today"
-            1L -> "Watched yesterday"
-            in 2L..6L -> "Watched $days days ago"
-            else -> "Watched ${date(watched)}"
+            0L -> "$verb today"
+            1L -> "$verb yesterday"
+            in 2L..6L -> "$verb $days days ago"
+            else -> "$verb ${date(watched)}"
         }
     }
 

@@ -54,6 +54,7 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomDeepLink
 import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.RoomStart
+import gg.multiplex.android.Seat
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.LocalNavigator
@@ -64,8 +65,6 @@ import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.syncplay.LinkState
-import gg.multiplex.core.together.LobbyRoster
-import gg.multiplex.core.together.Participant
 import gg.multiplex.core.together.ParticipantStatus
 
 const val COPY_ROOM_LINK = "Copy Room Link"
@@ -97,9 +96,9 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
     val friends by viewModel.friends.collectAsStateWithLifecycle()
     var inviting by remember(room.room.id) { mutableStateOf(false) }
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
-    val roster = LobbyRoster.of(room.room.users, snapshot.seats.keys, playing, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
+    val roster = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
     val start = WatchTogether.start(snapshot, room.hosting)
-    val hint = WatchTogether.lobbyHint(start, alone = roster.size <= 1, everyoneHere = roster.none { it.status == ParticipantStatus.Invited }, playing = playing)
+    val hint = WatchTogether.lobbyHint(start, roster, playing)
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val type = MaterialTheme.typography
@@ -174,7 +173,7 @@ private val LabelGlyph = 18.dp
 
 /** Everyone invited, connected or not. */
 @Composable
-private fun Participants(roster: List<Participant>) {
+private fun Participants(roster: List<Seat>) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val columns = if (Multiplex.viewport.isExpanded) 3 else 1
@@ -199,7 +198,8 @@ private val ParticipantPhoto = 44.dp
 private val StatusDot = 12.dp
 
 @Composable
-private fun ParticipantCard(participant: Participant, modifier: Modifier) {
+private fun ParticipantCard(seat: Seat, modifier: Modifier) {
+    val participant = seat.participant
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val dot = when (participant.status) {
@@ -221,7 +221,7 @@ private fun ParticipantCard(participant: Participant, modifier: Modifier) {
                 Text(participant.name, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (participant.isYou) Text(" (You)", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, maxLines = 1)
             }
-            Text(participant.status.label, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+            Text(seat.status, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
         }
     }
 }

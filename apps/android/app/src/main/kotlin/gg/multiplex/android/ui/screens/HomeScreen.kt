@@ -113,12 +113,16 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
     ) {
         if (rooms.isNotEmpty()) {
             item(key = "watch-together") {
+                // Whose faces are on the rooms.
+                LaunchedEffect(Unit) { viewModel.loadFriends() }
+                val friends by viewModel.friends.collectAsStateWithLifecycle()
                 WatchTogetherShelf(
                     rooms = rooms,
                     active = together as? TogetherState.InRoom,
                     media = roomMedia,
                     request = roomRequest,
                     you = home.session.user,
+                    friends = friends,
                     onJoin = viewModel::joinRoom,
                     onRemove = viewModel::removeRoom,
                     onOpenActiveRoom = { nav.push(Page.Lobby) },

@@ -13,6 +13,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.LiveTv
+import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.TogetherState
@@ -21,7 +22,9 @@ import gg.multiplex.android.ui.screens.CONTINUE_WATCHING
 import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.screens.homeRooms
+import gg.multiplex.android.ui.screens.roomPeople
 import gg.multiplex.android.ui.screens.watchlistShelf
+import gg.multiplex.core.account.Friend
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
@@ -66,14 +69,14 @@ internal fun homeShelves(
     watchlist: List<WatchlistItem>,
     nowMs: Long,
     awaiting: String?,
+    friends: Remote<List<Friend>> = Remote.Idle,
 ): List<TvShelf> {
     val server = home.server
-    val you = home.session.user.id
     val rooms = homeRooms(together).map { room ->
         TvCardModel.OpenRoom(
             room,
             media[room.id],
-            people = room.users.sortedByDescending { it.id == you }.map { it.title },
+            people = roomPeople(room, home.session.user, friends),
             joined = (together as? TogetherState.InRoom)?.room?.id == room.id,
             opening = request == RoomRequest.Joining(room.id),
         )
@@ -133,6 +136,10 @@ internal fun TvHomePage(home: Home, viewModel: AppViewModel, nav: TvNavigator, a
     }
     // What is on changes while nobody presses anything, and the guide it is read from runs out.
     LaunchedEffect(home.scope, now / LiveTv.MAX_AGE_MS) { if (home.liveTv != null) viewModel.liveTv(home.server) }
-    val shelves = remember(home, together, media, request, watchlist, now, nav.awaiting) { homeShelves(home, together, media, request, watchlistShelf(watchlist), now, nav.awaiting) }
+    val friends by viewModel.friends.collectAsStateWithLifecycle()
+    val hasRooms = homeRooms(together).isNotEmpty()
+    // Whose faces are on the rooms.
+    LaunchedEffect(hasRooms) { if (hasRooms) viewModel.loadFriends() }
+    val shelves = remember(home, together, media, request, watchlist, now, nav.awaiting, friends) { homeShelves(home, together, media, request, watchlistShelf(watchlist), now, nav.awaiting, friends) }
     TvShelfPage(nav.focus(TvPage.Home), active, shelves, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
 }

@@ -69,7 +69,7 @@ internal fun searchShelves(results: SearchResults, several: Boolean): List<TvShe
     val people = results.people.map { TvCardModel.Person(it.server, it.name, listOfNotNull(it.library, it.server.name.takeIf { _ -> several }).joinToString(" · "), it.thumb, it.path, key = "${it.server.machineIdentifier}/${it.path}") }
     return listOf(
         shelf("Movies", "movie"),
-        shelf("Shows", "show", "season"),
+        shelf("TV Shows", "show", "season"),
         shelf("Episodes", "episode"),
         shelf("Music", "artist", "album", "track"),
         TvShelf("found:People", "People", people, captioned = true),
@@ -114,7 +114,7 @@ internal fun TvSearchPage(home: Home, viewModel: AppViewModel, nav: TvNavigator,
             TvTextField(
                 FocusSpot(ENTRY, "field"),
                 field,
-                "Titles and people",
+                "Search",
                 // Done with typing: on to what was found.
                 onDone = { shelves.firstOrNull()?.let { focus.go(FocusSpot(it.key, it.cards.first().key)) } },
                 options = KeyboardOptions(imeAction = ImeAction.Search),
@@ -127,7 +127,7 @@ internal fun TvSearchPage(home: Home, viewModel: AppViewModel, nav: TvNavigator,
                 is SearchState.Searching -> if (shelves.isEmpty()) BusySpinner(Modifier.size(Tv.railItem).align(Alignment.TopStart).semantics { contentDescription = "Searching" })
                 is SearchState.Failed -> Column(verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
                     Text(s.error.message, style = type.bodyLarge, color = palette.textPrimary)
-                    TvButton(FocusSpot(MESSAGE, MESSAGE), "Retry", { viewModel.search(s.query) })
+                    TvButton(FocusSpot(MESSAGE, MESSAGE), "Try Again", { viewModel.search(s.query) })
                 }
                 is SearchState.Results -> if (shelves.isEmpty()) Text("No results for \"${s.query}\"", style = type.bodyLarge, color = palette.textSecondary)
             }

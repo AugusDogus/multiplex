@@ -288,24 +288,24 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         if (room != null) Fade(controls || status.paused, Modifier.align(Alignment.TopEnd)) { RoomChip(room, viewModel) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (controls) Tv.half else Tv.safeX))
-            Prompt(prompt, countdown, prompts, viewModel, Modifier.padding(end = Tv.safeX, bottom = if (controls) Tv.half else Tv.safeX))
+            Prompt(prompt, countdown, prompts, viewModel, Modifier.padding(end = Tv.inset, bottom = if (controls) Tv.half else Tv.inset))
             Fade(controls) {
                 Column(
                     Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Multiplex.palette.canvas.copy(alpha = 0f), Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity)))).padding(top = Tv.gap, bottom = Tv.safeY),
                     Arrangement.spacedBy(Tv.half),
                 ) {
                     if (onBelow) {
-                        ShelfTitle(belowTitle(playing?.item), Modifier.padding(start = Tv.safeX))
-                        TvRow(BELOW, below, key = { it.key }, inset = Tv.safeX) { entry ->
+                        ShelfTitle(belowTitle(playing?.item), Modifier.padding(start = Tv.inset))
+                        TvRow(BELOW, below, key = { it.key }, inset = Tv.inset) { entry ->
                             val width = Tv.still * BELOW_SCALE
                             TvCard(FocusSpot(BELOW, entry.key), entry.title, CardShape.Still, serverImage(server, entry.image, width, width / CardShape.Still.aspect.ratio), onClick = entry.onOpen, width = width, lines = listOfNotNull(entry.line), captioned = true)
                         }
                     } else {
-                        PlayerButtons(playerButtons(synced), nav, Modifier.padding(horizontal = Tv.safeX))
+                        PlayerButtons(playerButtons(synced), nav, Modifier.padding(horizontal = Tv.inset))
                         Scrubber(status, liveView, scrub, duration, togglePause, onCommit = {
                             scrub?.let { viewModel.seek(it.targetMs) }
                             scrub = null
-                        }, Modifier.padding(horizontal = Tv.safeX))
+                        }, Modifier.padding(horizontal = Tv.inset))
                         // Says there is more below, and holds its place when there is not.
                         Row(Modifier.align(Alignment.CenterHorizontally).height(Tv.gap), Arrangement.spacedBy(Tv.quarter), Alignment.CenterVertically) {
                             if (below.isNotEmpty()) {
@@ -317,7 +317,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                 }
             }
         }
-        status.error?.let { PlaybackFailed(it.message(inRoom = room != null), status.errorDetails, canLower, viewModel, Modifier.align(Alignment.Center)) }
+        status.error?.let { PlaybackFailed(it.message(inRoom = room != null, canLower), status.errorDetails, canLower, viewModel, Modifier.align(Alignment.Center)) }
     }
 }
 
@@ -371,7 +371,7 @@ private fun Heading(item: MediaItem?, status: PlaybackStatus.Active, live: LiveV
     val type = MaterialTheme.typography
     val stage = if (live != null) live.title to live.detail.orEmpty() else item?.let { MediaFacts.title(it) to listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)).joinToString(" · ").ifBlank { MediaFacts.facts(it).joinToString(" · ") } }
     Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity), palette.canvas.copy(alpha = 0f))))) {
-        Column(Modifier.padding(start = Tv.safeX, top = Tv.safeY, bottom = Tv.gap * 3).widthIn(max = Multiplex.viewport.width / 2)) {
+        Column(Modifier.padding(start = Tv.inset, top = Tv.safeY * 2, bottom = Tv.gap * 3).widthIn(max = Multiplex.viewport.width / 2)) {
             Text(stage?.first ?: status.nowPlaying.title, style = type.headlineLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             (stage?.second ?: status.nowPlaying.subtitle)?.takeIf(String::isNotBlank)?.let { Text(it, style = type.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
@@ -384,7 +384,7 @@ private fun RoomChip(room: TogetherState.InRoom, viewModel: AppViewModel) {
     val sync = roomSyncStatus(viewModel, room)
     val people = seatsHere(room, viewModel).size
     Row(
-        Modifier.padding(top = Tv.safeY, end = Tv.safeX).background(Multiplex.palette.surface2, CircleShape).height(Tv.tab).padding(horizontal = Tv.half + Tv.quarter).semantics(mergeDescendants = true) {},
+        Modifier.padding(top = Tv.safeY * 2, end = Tv.inset).background(Multiplex.palette.surface2, CircleShape).height(Tv.tab).padding(horizontal = Tv.half + Tv.quarter).semantics(mergeDescendants = true) {},
         Arrangement.spacedBy(Tv.half + Tv.quarter),
         Alignment.CenterVertically,
     ) {
@@ -503,7 +503,7 @@ private fun PlaybackFailed(message: String, details: String?, canLower: Boolean,
     Column(modifier.width(Tv.copyWidth).background(Multiplex.palette.surface2, Tv.panelShape).padding(Tv.gap), Arrangement.spacedBy(Tv.gap)) {
         Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
-            TvButton(FocusSpot(PLAYER_ERROR, "retry"), "Retry", viewModel::retryPlayback)
+            TvButton(FocusSpot(PLAYER_ERROR, "retry"), "Try Again", viewModel::retryPlayback)
             if (canLower) TvButton(FocusSpot(PLAYER_ERROR, "lower"), "Lower Quality", viewModel::lowerQuality)
             if (details != null) TvButton(FocusSpot(PLAYER_ERROR, "details"), DETAILS, { open = !open })
         }

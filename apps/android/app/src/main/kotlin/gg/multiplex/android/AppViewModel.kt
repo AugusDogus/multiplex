@@ -1764,7 +1764,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun nowPlaying(h: Home?, item: MediaItem, track: MediaTrack, live: Boolean): NowPlaying {
         val art = h?.let { home -> (item.thumb ?: item.art)?.let { LibraryClient.imageUrl(home.server, it, ART_PX, ART_PX) } }
-        return NowPlaying(item.ratingKey, item.title, item.grandparentTitle ?: item.parentTitle, art, track, live)
+        return NowPlaying(item.ratingKey, item.title, item.grandparentTitle ?: item.parentTitle ?: item.year?.toString()?.takeIf { item.type == "movie" }, art, track, live)
     }
 
     private fun plan(h: Home, item: MediaItem, tunedId: String? = null): QueueEntry? {

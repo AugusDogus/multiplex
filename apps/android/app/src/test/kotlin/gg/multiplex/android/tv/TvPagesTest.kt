@@ -237,7 +237,7 @@ class TvPagesTest {
             emptyList(),
             listOf(PersonHit(den, "Al Pacino", "/x", null, "Movies")),
         )
-        assertEquals(listOf("Movies", "Shows", "Episodes", "People"), searchShelves(results, several = true).map { it.title })
+        assertEquals(listOf("Movies", "TV Shows", "Episodes", "People"), searchShelves(results, several = true).map { it.title })
         assertEquals(listOf("1995", "Den"), searchShelves(results, several = true).first().cards.single().lines)
         assertEquals(listOf("1995"), searchShelves(results, several = false).first().cards.single().lines)
     }

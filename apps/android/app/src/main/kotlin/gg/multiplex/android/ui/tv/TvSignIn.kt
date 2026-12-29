@@ -179,10 +179,7 @@ private fun TvServerChoices(viewModel: AppViewModel, state: Reaching, onBack: ()
             Text("Choose Server", Modifier.semantics { heading() }, style = type.headlineMedium, color = palette.textPrimary)
             if (servers.isEmpty()) Text(NO_SERVER_LIST, style = type.bodyLarge, color = palette.textSecondary)
             servers.forEach { server ->
-                Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap), verticalAlignment = Alignment.CenterVertically) {
-                    TvButton(FocusSpot(server.machineIdentifier, "server"), server.name, { viewModel.pickServer(server) })
-                    Text(serverLine(server, pick), style = type.titleSmall, color = palette.textSecondary)
-                }
+                TvRowItem(FocusSpot(server.machineIdentifier, "server"), server.name, { viewModel.pickServer(server) }, Modifier.width(Tv.panel).height(Tv.menuItem + Tv.half), detail = serverLine(server, pick))
             }
             TvButton(FocusSpot("back", "back"), "Back", onBack)
         }

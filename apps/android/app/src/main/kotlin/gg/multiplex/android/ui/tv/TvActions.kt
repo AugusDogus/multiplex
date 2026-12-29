@@ -34,16 +34,15 @@ import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
 import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.WatchlistToggle
-import gg.multiplex.android.ui.screens.canMark
 import gg.multiplex.android.ui.screens.canWatchTogether
 import gg.multiplex.android.ui.screens.episodeNumber
+import gg.multiplex.android.ui.screens.hasWatchedCheck
 import gg.multiplex.android.ui.screens.itemMenu
-import gg.multiplex.android.ui.screens.kindOf
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
-import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Playlist
 import kotlinx.coroutines.launch
@@ -59,15 +58,20 @@ internal enum class TvItemAction(val label: String) {
     More("More"),
 }
 
+/** A summary up to this long is on the page in full, so there is nothing more to read. */
+internal const val SUMMARY_FITS = 160
+
+/** Titles that hold others, whose first one says nothing about the rest. */
+private val MIXED = setOf("photoalbum", MediaCollection.TYPE, Playlist.TYPE)
+
 internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?): List<TvItemAction> = buildList {
     if (target != PlayState.Nothing) add(TvItemAction.Play)
-    val menu = itemMenu(item, watchlist, canQueue = false, download = null)
+    val menu = itemMenu(item, watchlist = null, canQueue = false, download = null, onPage = true)
     if (canWatchTogether(item)) add(TvItemAction.WatchTogether)
-    // Music counts plays too, but nobody marks an album watched.
-    if (canMark(item) && kindOf(item) != MediaKind.Music) add(TvItemAction.Watched)
+    if (hasWatchedCheck(item)) add(TvItemAction.Watched)
     if (watchlist != null) add(TvItemAction.Watchlist)
     // A photo album has nothing more to offer, and an empty panel would have nothing to focus.
-    if (menu.isNotEmpty() || !item.summary.isNullOrBlank() || item.type == Playlist.TYPE) add(TvItemAction.More)
+    if (menu.isNotEmpty() || (item.summary?.length ?: 0) > SUMMARY_FITS || item.type == Playlist.TYPE) add(TvItemAction.More)
 }
 
 internal fun actionsRow(actions: List<TvItemAction>, start: Boolean = true) = FocusRow(ACTIONS, actions.map { it.name }, start = start)
@@ -135,7 +139,7 @@ internal fun TvActions(
         }
         Spacer(Modifier.weight(1f))
         downloadLine(server, item, viewModel)?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1) }
-        MediaReport.strip(ready ?: item).forEach { MultiplexBadge(it.value) }
+        if (item.type !in MIXED) MediaReport.strip(ready ?: item).forEach { MultiplexBadge(it.value) }
     }
 }
 

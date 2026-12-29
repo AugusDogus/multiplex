@@ -11,6 +11,8 @@ import gg.multiplex.core.together.Room
 
 /** Someone in a room, or asked to it. [ready] is whether their player has loaded enough to play. */
 internal data class Seat(val participant: Participant, val ready: Boolean) {
+    /** How they are doing in the lobby. */
+    val status: String get() = if (participant.status == ParticipantStatus.InLobby && ready) "Ready" else participant.status.label
     val name: String get() = if (participant.isYou) "${participant.name} (You)" else participant.name
 
     companion object {

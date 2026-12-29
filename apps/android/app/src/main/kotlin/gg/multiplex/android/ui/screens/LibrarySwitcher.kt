@@ -83,9 +83,9 @@ internal fun LibrarySwitcher(home: Home, viewModel: AppViewModel, shelves: List<
     MultiplexSheet(onDismiss) {
         BackHandler(enabled = all && pinned.isNotEmpty()) { all = false }
         Row(Modifier.padding(horizontal = spacing.gutter).padding(bottom = spacing.half), verticalAlignment = Alignment.CenterVertically) {
-            if (all && pinned.isNotEmpty()) IconButton(onClick = { all = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to favorites") }
+            if (all && pinned.isNotEmpty()) IconButton(onClick = { all = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to pinned libraries") }
             Column {
-                Text(if (all) "All Libraries" else "Favorite Libraries", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, modifier = Modifier.semantics { heading() })
+                Text(if (all) "All Libraries" else "Pinned Libraries", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, modifier = Modifier.semantics { heading() })
                 if (!all) Text("Quick access to the libraries you've pinned.", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
             }
         }
@@ -123,13 +123,13 @@ private fun Shelf(shelf: ServerShelf, current: LibrarySource?, pins: PinnedLibra
             Remote.Idle, Remote.Loading -> BusySpinner(Modifier.size(RowGlyph).semantics { contentDescription = "Connecting to ${shelf.name}" })
             is Remote.Failed -> {
                 Icon(Icons.Default.Warning, null, Modifier.size(RowGlyph), tint = Multiplex.palette.warning)
-                IconButton(onClick = { viewModel.retryShelf(shelf.id) }) { Icon(Icons.Default.Refresh, "Retry ${shelf.name}") }
+                IconButton(onClick = { viewModel.retryShelf(shelf.id) }) { Icon(Icons.Default.Refresh, "Try ${shelf.name} again") }
             }
             is Remote.Loaded -> Unit
         }
     }
     when {
-        libraries is Remote.Failed -> Note("This server did not answer. Its libraries are unchanged.")
+        libraries is Remote.Failed -> Note("${shelf.name} does not answer. It may be off, or on a network this device cannot get to.")
         libraries is Remote.Loaded && libraries.value.isEmpty() -> Note("No libraries found")
         libraries is Remote.Loaded -> libraries.value.forEach { SourceRow(it, it == current, pins, viewModel, onOpen) }
     }

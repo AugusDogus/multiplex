@@ -108,7 +108,7 @@ class CurationUiTest {
     }
 
     @Test
-    fun `Mark Unwatched and Remove from Continue Watching show only when they would do something`() {
+    fun `a menu offers one mark, and Remove from Continue Watching only when it would do something`() {
         assertEquals("Mark Watched", MARK_WATCHED)
         assertEquals("Mark Unwatched", MARK_UNWATCHED)
         assertFalse(ItemAction.MarkUnwatched in actions(movie))
@@ -120,12 +120,18 @@ class CurationUiTest {
         assertFalse(ItemAction.WatchTogether in onPage)
         assertTrue(canWatchTogether(movie))
         assertFalse(canWatchTogether(track))
-        assertEquals(listOf(ItemAction.MarkUnwatched, ItemAction.Download, ItemAction.GetInfo, ItemAction.RemoveFromContinueWatching), actions(episode).takeLast(4))
+        assertEquals("a title begun is still to be watched", listOf(ItemAction.MarkWatched, ItemAction.Download, ItemAction.GetInfo, ItemAction.RemoveFromContinueWatching), actions(episode).takeLast(4))
+        val begun = itemMenu(episode, null, canQueue = false, download = null, onPage = true).map { it.action }
+        assertTrue("beside its check, the page's menu can still take it back", ItemAction.MarkUnwatched in begun && ItemAction.MarkWatched !in begun)
+        val album = itemMenu(track.copy(type = "album"), null, canQueue = false, download = null, onPage = true).map { it.action }
+        assertTrue("music has no check on its page, so its menu has the mark", ItemAction.MarkWatched in album)
         val watched = actions(movie.copy(viewCount = 1))
         assertTrue(ItemAction.MarkUnwatched in watched)
         assertFalse(ItemAction.MarkWatched in watched)
         assertFalse(ItemAction.RemoveFromContinueWatching in watched)
-        assertTrue(ItemAction.MarkUnwatched in actions(show.copy(leafCount = 10, viewedLeafCount = 3)))
+        listOf(movie, episode, show, show.copy(leafCount = 10, viewedLeafCount = 3), show.copy(leafCount = 10, viewedLeafCount = 10)).forEach { item ->
+            assertEquals(item.toString(), 1, actions(item).count { it == ItemAction.MarkWatched || it == ItemAction.MarkUnwatched })
+        }
     }
 
     @Test
