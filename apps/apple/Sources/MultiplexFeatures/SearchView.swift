@@ -8,8 +8,10 @@ import SwiftUI
 struct SearchView: View {
     @State private var query = ""
     @State private var state = SearchState.idle
+    @FocusState private var isTyping: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private enum SearchState {
         case idle
@@ -25,6 +27,13 @@ struct SearchView: View {
 
     /// Lets typing settle before asking every server.
     private static let settle = Duration.milliseconds(300)
+
+    /// In its usual place an iPad folds the field into a magnifying glass, beside the one just pressed.
+    private var fieldPlacement: SearchFieldPlacement {
+        isCompact ? .automatic : .navigationBarDrawer(displayMode: .always)
+    }
+
+    private var isCompact: Bool { CardLayout.isCompact(sizeClass) }
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -58,7 +67,16 @@ struct SearchView: View {
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: AppleScreenCopy.searchPrompt)
+        .searchable(text: $query, placement: fieldPlacement, prompt: AppleScreenCopy.searchPrompt)
+        .searchFocused($isTyping)
+        // Else an iPad's tab bar is gone while typing, and with it the way to another page.
+        .searchPresentationToolbarBehavior(isCompact ? .automatic : .avoidHidingContent)
+        .onChange(of: app.router.tab, initial: true) { _, tab in
+            // On iPhone the tab bar turns into the field and does this by itself.
+            if tab == .search, app.router.search.isEmpty, !isCompact { isTyping = true }
+        }
+        // Clearing the field there closes the keyboard.
+        .onChange(of: query) { if query.isEmpty, !isCompact { isTyping = true } }
         .task(id: SearchKey(query: trimmed, servers: app.servers.map(\.machineIdentifier))) {
             guard !trimmed.isEmpty else { return state = .idle }
             // Never show the previous query's results for this one.
