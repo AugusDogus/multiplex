@@ -2068,6 +2068,19 @@ public enum TimelineState: String, Sendable, Equatable, Codable {
 }
 
 /// One grouped result hub from `/hubs/search`.
+/// Someone search found, in one library. `key` lists what they are in there.
+public struct HubPerson: Codable, Sendable, Equatable {
+    public let tag: String
+    public let key: String
+    public let thumb: String?
+    public let librarySectionTitle: String?
+
+    /// The server's number for them, by which their page finds everything they are in. Directors have none there.
+    var personID: String? {
+        key.firstMatch(of: /[?&]actor=(\d{1,20})(?:&|$)/).map { String($0.1) }
+    }
+}
+
 public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
     public let hubIdentifier: String?
     public let type: String?
@@ -2078,12 +2091,14 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
     /// Whether the server holds more than `items`.
     public let more: Bool
     public let items: [MediaItem]
+    /// People, whom search lists instead of items.
+    public let people: [HubPerson]
 
     /// A copy with `transform` applied to the item `ratingKey`.
     public func updatingItem(_ ratingKey: String, _ transform: (MediaItem) -> MediaItem) -> SearchHub {
         SearchHub(
             hubIdentifier: hubIdentifier, type: type, title: title, size: size, key: key, more: more,
-            items: items.map { $0.ratingKey == ratingKey ? transform($0) : $0 }
+            items: items.map { $0.ratingKey == ratingKey ? transform($0) : $0 }, people: people
         )
     }
 
@@ -2115,9 +2130,10 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case hubIdentifier, type, title, size, key, more
         case items = "Metadata"
+        case people = "Directory"
     }
 
-    public init(hubIdentifier: String? = nil, type: String? = nil, title: String, size: Int? = nil, key: String? = nil, more: Bool = false, items: [MediaItem]) {
+    public init(hubIdentifier: String? = nil, type: String? = nil, title: String, size: Int? = nil, key: String? = nil, more: Bool = false, items: [MediaItem], people: [HubPerson] = []) {
         self.hubIdentifier = hubIdentifier
         self.type = type
         self.title = title
@@ -2125,6 +2141,7 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
         self.key = key
         self.more = more
         self.items = items
+        self.people = people
     }
 
     public init(from decoder: Decoder) throws {
@@ -2136,6 +2153,7 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
         key = try c.decodeIfPresent(String.self, forKey: .key)
         more = try c.decodeFlexibleBool(forKey: .more)
         items = try c.decodeIfPresent(LossyArray<MediaItem>.self, forKey: .items)?.elements ?? []
+        people = try c.decodeIfPresent(LossyArray<HubPerson>.self, forKey: .people)?.elements ?? []
     }
 }
 
@@ -2384,7 +2402,7 @@ public enum LibraryClient {
             query: [("query", trimmed), ("includeCollections", "1")],
             as: HubMetadata.self
         ).MediaContainer.Hub ?? []
-        return hubs.filter { !$0.items.isEmpty }
+        return hubs.filter { !$0.items.isEmpty || !$0.people.isEmpty }
     }
 
     /// Reports playback progress to PMS (`/:/timeline`).

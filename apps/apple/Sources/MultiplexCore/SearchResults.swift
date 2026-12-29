@@ -28,6 +28,38 @@ public struct SearchResult: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Somebody search found on `server`. `path` lists what they are in there, in the `libraries` that know them.
+public struct PersonResult: Sendable, Equatable, Identifiable {
+    public let name: String
+    /// The server's number for them; `nil` for directors, who have no page of their own.
+    public let personID: String?
+    public let path: String
+    public let thumb: String?
+    public let libraries: [String]
+    public let server: VerifiedServer
+    public var id: String { "\(server.machineIdentifier):\(personID ?? path)" }
+
+    /// Each library lists the people it knows, and their page is about all of them.
+    static func each(of people: [HubPerson], on server: VerifiedServer) -> [PersonResult] {
+        var order: [String] = []
+        var same: [String: [HubPerson]] = [:]
+        for person in people {
+            let id = person.personID ?? person.key
+            if same[id] == nil { order.append(id) }
+            same[id, default: []].append(person)
+        }
+        return order.compactMap { id in
+            guard let entries = same[id], let first = entries.first else { return nil }
+            var libraries: [String] = []
+            for title in entries.compactMap(\.librarySectionTitle) where !libraries.contains(title) { libraries.append(title) }
+            return PersonResult(
+                name: first.tag, personID: first.personID, path: first.key,
+                thumb: entries.compactMap(\.thumb).first, libraries: libraries, server: server
+            )
+        }
+    }
+}
+
 /// Search hits from every connected server, grouped by kind.
 public struct SearchResults: Sendable, Equatable {
     public enum Group: String, CaseIterable, Sendable {
@@ -48,6 +80,14 @@ public struct SearchResults: Sendable, Equatable {
             case .collections: "Collections"
             case .photos: "Photos"
             case .liveTV: "Live TV"
+            }
+        }
+
+        /// People are listed between the titles and what titles are gathered in.
+        var isAbovePeople: Bool {
+            switch self {
+            case .movies, .shows, .episodes, .music: true
+            case .collections, .photos, .liveTV: false
             }
         }
 
@@ -74,6 +114,9 @@ public struct SearchResults: Sendable, Equatable {
     public static let groupLimit = 10
 
     public let sections: [Section]
+    public let people: [PersonResult]
+    public var sectionsAbovePeople: [Section] { sections.filter(\.group.isAbovePeople) }
+    public var sectionsBelowPeople: [Section] { sections.filter { !$0.group.isAbovePeople } }
     /// Servers that did not answer, so their libraries are missing from the results.
     public let unreachable: [String]
 
@@ -98,10 +141,14 @@ public struct SearchResults: Sendable, Equatable {
             }
             return Section(group: group, results: Array(merged.prefix(Self.groupLimit)))
         }
+        let found = answers.flatMap { answer in
+            PersonResult.each(of: answer.hubs.filter { ["actor", "director"].contains($0.type) }.flatMap(\.people), on: answer.server)
+        }
+        people = Array(found.prefix(Self.groupLimit))
         self.unreachable = unreachable
     }
 
-    public var isEmpty: Bool { sections.isEmpty }
+    public var isEmpty: Bool { sections.isEmpty && people.isEmpty }
 }
 
 extension LibraryClient {

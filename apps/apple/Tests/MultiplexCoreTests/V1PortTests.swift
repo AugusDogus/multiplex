@@ -396,6 +396,29 @@ struct SearchAcrossServersTests {
         #expect(PlexCollection(try #require(found.sections.last?.results.first?.item)) == nil)
     }
 
+    @Test func peopleAreFoundEachOnceWithTheLibrariesTheyAreIn() async throws {
+        let http = FakeHTTP([
+            "\(pms)/hubs/search": FakeHTTP.json(#"""
+            {"MediaContainer":{"Hub":[
+              {"type":"actor","title":"Actors","Directory":[
+                {"tag":"Ana Reyes","key":"/library/sections/1/all?actor=5","librarySectionTitle":"Movies"},
+                {"tag":"Ana Reyes","key":"/library/sections/2/all?actor=5","librarySectionTitle":"TV Shows","thumb":"https://people/5.jpg"},
+                {"tag":"No Page"}]},
+              {"type":"director","title":"Directors","Directory":[{"tag":"Ana Reyes","key":"/library/sections/1/all?director=5","librarySectionTitle":"Movies"}]},
+              {"type":"genre","title":"Genres","Directory":[{"tag":"Anarchy","key":"/library/sections/1/all?genre=9"}]},
+              {"type":"collection","title":"Collections","Metadata":[{"ratingKey":"901","key":"/k","type":"collection","title":"Ana"}]},
+              {"type":"movie","title":"Movies","Metadata":[{"ratingKey":"101","key":"/k","type":"movie","title":"Anabel"}]}]}}
+            """#),
+        ])
+        let found = try await LibraryClient.search(context(http), [Fixtures.server], query: "ana")
+        #expect(found.people.map(\.name) == ["Ana Reyes", "Ana Reyes"])
+        #expect(found.people.map(\.personID) == ["5", nil])
+        #expect(found.people.map(\.libraries) == [["Movies", "TV Shows"], ["Movies"]])
+        #expect(found.people.first?.thumb == "https://people/5.jpg")
+        #expect(found.people.last?.path == "/library/sections/1/all?director=5")
+        #expect(found.sectionsAbovePeople.map(\.group) == [.movies] && found.sectionsBelowPeople.map(\.group) == [.collections])
+    }
+
     @Test func oneServerDownStillShowsTheRest() async throws {
         let http = FakeHTTP(["\(pms)/hubs/search": FakeHTTP.json(Self.hubs)])
         let found = try await LibraryClient.search(context(http), [Fixtures.server, archive], query: "light")
