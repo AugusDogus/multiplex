@@ -316,3 +316,41 @@ fn a_wheel_turns_the_volume_and_a_channel_skips_only_where_it_can() -> TestResul
     assert_eq!(resolve(58_000, SKIP_MS), None);
     Ok(())
 }
+
+#[test]
+fn a_lost_stream_offers_to_try_again_on_the_player() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let tel = rt.state.video.telemetry();
+    let title = || "First Light".to_owned();
+    deliver(&mut rt, &updates, Update::Player(title(), tel, None))?;
+    assert!(rt.find("player-trouble").is_none());
+    let lost = || Update::Flow(Flow::Stopped("Playback stopped.".into()));
+    deliver(&mut rt, &updates, lost())?;
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Playback stopped.")
+    );
+    commands.try_iter().for_each(drop);
+    rt.click("player-try-again");
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Reopen))
+    );
+    // One press is enough until it is answered.
+    rt.frame(0.);
+    rt.click("player-try-again");
+    assert!(commands.try_iter().next().is_none());
+    // The server is still gone: the button is there for another go.
+    deliver(&mut rt, &updates, lost())?;
+    rt.click("player-try-again");
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Reopen))
+    );
+    deliver(&mut rt, &updates, Update::Flow(Flow::Playing))?;
+    assert!(rt.find("player-trouble").is_none());
+    Ok(())
+}

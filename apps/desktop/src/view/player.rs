@@ -9,7 +9,7 @@ use super::{
     ART, PILL, PRESS_SCALE, a,
     browse::item_art,
     c,
-    controls::{Art, Tone, art_box, button, floating},
+    controls::{Art, Tone, art_box, busy, button, floating},
     font, format_mmss,
     icons::*,
     kind_icon,
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     artwork::ArtSlot,
-    live::Command,
+    live::{Command, Flow},
     metadata::{Kind, Metadata},
     playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState, VideoSurface},
     prefs::CaptionSize,
@@ -75,7 +75,8 @@ pub(super) fn screen(
                     s.hold(drag.phase != Phase::Up)
                 }),
         );
-    if tel.state == TransportState::Playing && tel.presented_frames == 0 {
+    let is_waiting = matches!(s.cinema.flow, Flow::Waiting | Flow::Slow);
+    if is_waiting || (tel.state == TransportState::Playing && tel.presented_frames == 0) {
         root = root.child(
             fill().inert().center().child(
                 spinner(space::XL * 2.0)
@@ -127,7 +128,59 @@ pub(super) fn screen(
     if let Some(caption) = &s.cinema.caption {
         root = root.child(caption_box(caption, s.prefs.caption_size, lift));
     }
-    root.children(prompts(s, tel))
+    root.children(prompts(s, tel)).children(trouble(s))
+}
+
+/// What there is to say when no picture comes, and the way to ask for it again.
+fn trouble(s: &DesktopState) -> Option<El> {
+    let why = match &s.cinema.flow {
+        Flow::Playing | Flow::Waiting => return None,
+        Flow::Slow => "The server is taking a long time to answer. Multiplex keeps trying.",
+        Flow::Stopped(why) => why,
+    };
+    let again = button(
+        "player-try-again",
+        "Try Again",
+        None,
+        Tone::Secondary,
+        |s| {
+            s.reopen_stream();
+        },
+    );
+    let again = if s.cinema.is_reopening {
+        busy(again)
+    } else {
+        again
+    };
+    let card = row()
+        .key("player-trouble")
+        .role("alert")
+        .label(why.to_owned())
+        .max_w(space::XL * 30.0)
+        .items_center()
+        .gap(space::LG)
+        .pl(space::LG)
+        .pr(space::SM)
+        .py(space::SM)
+        .radius(tokens::tile_radius())
+        // The picture behind it can be of any brightness.
+        .fill(c(p().surface1))
+        .border(space::LINE, a(p().text_primary, veil::RAISED))
+        .child(
+            text(why.to_owned())
+                .shrink()
+                .min_w(0.0)
+                .wrap()
+                .font(font(TypeRole::Body, 0.0))
+                .color(c(p().text_primary)),
+        )
+        .child(again);
+    Some(
+        row()
+            .pin(Some(0.0), None, Some(0.0), Some(CONTROLS_H))
+            .justify_center()
+            .child(card),
+    )
 }
 
 fn hold_badge() -> El {

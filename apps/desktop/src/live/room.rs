@@ -200,17 +200,15 @@ impl Worker {
         Ok(())
     }
 
-    fn detach_room(&mut self) -> Option<WatchTogetherState> {
+    pub(super) fn detach_room(&mut self) -> Option<WatchTogetherState> {
         let room = self.room.take()?;
         self.last_progress = None;
         (self.send)(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
         Some(room.state.clone())
     }
 
-    pub(super) fn leave(&mut self) -> Result<()> {
-        let Some(room) = self.detach_room() else {
-            return Ok(());
-        };
+    /// Tells Plex that this viewer left a room, or that its host closed it.
+    pub(super) fn leave(&self, room: &WatchTogetherState) -> Result<()> {
         if room.is_host() && self.session.emulator_origin().is_none() {
             self.session.delete(&room.room_id)
         } else {

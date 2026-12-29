@@ -1,5 +1,5 @@
 //! Starting a title, following its player, and stopping it.
-use super::{Finish, ServerTracks, Update, Worker};
+use super::{Finish, Flow, ServerTracks, Update, Worker};
 use crate::{
     catalog::{PlaybackDetails, resume_ms},
     in_window::{InWindowPlayer, LivePlayer, Setting},
@@ -82,16 +82,25 @@ impl Worker {
     }
 
     pub(super) fn stop(&mut self) {
-        if let Err(error) = self.leave() {
-            (self.send)(Update::Status(error.to_string()));
-        }
+        let left = self.detach_room();
         self.pending_switch = None;
-        self.stop_transcode();
-        if self.player.is_some() {
-            self.report(true);
-            self.player = None;
+        // The player closes at once. What Plex has to hear can take long, if it does not answer.
+        let report = self.due_report(true);
+        self.flow = Flow::default();
+        self.moved = None;
+        if self.player.take().is_some() {
             (self.send)(Update::Stopped);
         }
+        if let Some(room) = left
+            && let Err(error) = self.leave(&room)
+        {
+            (self.send)(Update::Status(error.to_string()));
+        }
+        self.stop_transcode();
+        if let Some(report) = report {
+            self.reports.push(report);
+        }
+        self.reports.finish();
         self.release_tuner();
     }
 
@@ -194,6 +203,7 @@ impl Worker {
         }
         self.finish = Finish::default();
         self.underway = false;
+        self.flows_anew();
         (self.send)(Update::Details(details, surface));
         if video {
             (self.send)(Update::Setting(Setting::Quality(self.quality)));

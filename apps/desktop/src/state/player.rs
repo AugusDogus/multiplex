@@ -3,7 +3,7 @@ use super::{DesktopState, FocusTarget, Mode, Panel, RoomPhase, Screen};
 use crate::{
     catalog::PlaybackDetails,
     in_window::Setting,
-    live::Command,
+    live::{Command, Flow},
     playback::{PlaybackBackend, SeekTarget, TransportState},
 };
 use mpx_protocol::{MediaItem, MediaKind};
@@ -82,6 +82,9 @@ pub(crate) struct Cinema {
     pub holding: bool,
     /// When the open channel's stream began, once it shows a picture.
     pub(super) live_since_ms: Option<u64>,
+    pub flow: Flow,
+    /// Whether the viewer asked for the stream again and has no answer yet.
+    pub is_reopening: bool,
     activity: Option<std::time::Instant>,
 }
 
@@ -146,6 +149,12 @@ impl DesktopState {
         } else {
             self.send(Command::Close);
         }
+    }
+
+    /// Asks for a stream again that was lost or does not come.
+    pub(crate) fn reopen_stream(&mut self) {
+        self.cinema.is_reopening = true;
+        self.send(Command::Reopen);
     }
 
     /// Keeps playing in the bar under the library, so more can be found to queue.

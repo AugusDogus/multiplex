@@ -6,12 +6,15 @@ use super::{
 };
 use crate::{
     catalog::Catalog,
-    live::{Command, Installed, Update},
+    live::{Command, Flow, Installed, Update},
     playback::PlaybackBackend,
     servers::Libraries,
 };
 use mpx_protocol::MediaKind;
 use std::sync::Arc;
+
+/// Until Plex answers again, or the viewer dismisses it.
+const UNSAVED: &str = "Your place is not being saved right now. Multiplex keeps trying.";
 
 impl DesktopState {
     pub fn poll_live(&mut self) -> bool {
@@ -397,6 +400,22 @@ impl DesktopState {
                         self.panel = Panel::Closed;
                     }
                     self.focus = FocusTarget::HeroCta;
+                }
+                Update::Flow(flow) => {
+                    // The player's own card says it, unless the player is a bar under the library.
+                    if let Flow::Stopped(why) = &flow
+                        && !self.player_open()
+                    {
+                        self.status = why.clone();
+                    }
+                    self.cinema.is_reopening = false;
+                    self.cinema.flow = flow;
+                }
+                Update::Unsaved(true) => self.status = UNSAVED.into(),
+                Update::Unsaved(false) => {
+                    if self.status == UNSAVED {
+                        self.status.clear();
+                    }
                 }
                 Update::Player(title, tel, caption) => {
                     self.cinema.caption = caption;
