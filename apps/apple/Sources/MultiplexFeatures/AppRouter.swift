@@ -77,6 +77,14 @@ struct Person: Hashable, Sendable {
         thumb = credit.thumb
     }
 
+    /// Somebody search found; `nil` for a director, whom servers list by library only.
+    init?(_ found: PersonResult) {
+        guard let id = found.personID else { return nil }
+        self.id = id
+        name = found.name
+        thumb = found.thumb
+    }
+
     /// Said when a server lists nothing for somebody it named.
     func nothing(on server: String?) -> String { "\(server ?? "This server") has nothing with \(name) in it." }
 }

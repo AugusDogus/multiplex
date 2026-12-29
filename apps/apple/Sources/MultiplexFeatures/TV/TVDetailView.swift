@@ -73,6 +73,14 @@ struct TVDetailView: View {
         }
     }
 
+    /// Somebody the server has no number for still takes focus, so the row can be read through.
+    private func castTile(_ person: MediaTag) -> some View {
+        TVPersonTile(name: person.tag, detail: person.role, photo: person.thumb.flatMap(URL.init(string:))) {
+            if let page = Person(person) { app.router.push(.person(page)) }
+        }
+        .accessibilityLabel([person.tag, person.role].compactMap { $0 }.joined(separator: " as "))
+    }
+
     @ViewBuilder private var contents: some View {
         switch item.type {
         case "show":
@@ -97,7 +105,7 @@ struct TVDetailView: View {
         }
         if let cast = full?.cast, !cast.isEmpty {
             TVShelf("Cast & Crew", items: cast.prefix(Self.maxCast).enumerated().map { Credit(id: $0.offset, person: $0.element) }) {
-                TVPersonTile(person: $0.person)
+                castTile($0.person)
             }
         }
         ForEach(related) { TVHubShelf(hub: $0) }
@@ -198,23 +206,24 @@ struct TVTrackList: View {
     }
 }
 
-/// Someone in the cast: a round portrait, their name and their part.
-private struct TVPersonTile: View {
-    let person: MediaTag
-    @Environment(AppModel.self) private var app
+/// Someone: a round portrait, their name, and their part or where they were found.
+struct TVPersonTile: View {
+    let name: String
+    let detail: String?
+    let photo: URL?
+    let action: () -> Void
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        // Somebody the server has no number for still takes focus, so the row can be read through.
-        Button { if let page = Person(person) { app.router.push(.person(page)) } } label: {
+        Button(action: action) {
             VStack(spacing: theme.gap / 2) {
-                PersonAvatar(name: person.tag, url: person.thumb.flatMap(URL.init(string:)), size: TVFrame.avatar)
+                PersonAvatar(name: name, url: photo, size: TVFrame.avatar)
                     .hoverEffect(.highlight)
                 VStack(spacing: 0) {
-                    Text(person.tag)
+                    Text(name)
                         .font(theme.font(.overline).weight(.semibold))
                         .foregroundStyle(theme.palette.textPrimary.color)
-                    Text(person.role ?? " ")
+                    Text(detail ?? " ")
                         .font(theme.font(.overline))
                         .foregroundStyle(theme.palette.textSecondary.color)
                 }
@@ -225,7 +234,7 @@ private struct TVPersonTile: View {
         }
         .buttonStyle(.borderless)
         .buttonBorderShape(.circle)
-        .accessibilityLabel([person.tag, person.role].compactMap { $0 }.joined(separator: " as "))
+        .accessibilityLabel([name, detail ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }
 

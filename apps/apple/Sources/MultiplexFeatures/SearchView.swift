@@ -43,17 +43,11 @@ struct SearchView: View {
                     LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
-                    ForEach(results.sections) { section in
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(section.group.label)
-                                .font(theme.font(.overline))
-                                .foregroundStyle(theme.palette.textSecondary.color)
-                                .padding(.horizontal, theme.edgeInset)
-                                .padding(.bottom, theme.gap / 4)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(section.results) { SearchRow(result: $0) }
-                        }
+                    ForEach(results.sectionsAbovePeople) { section(of: $0) }
+                    if !results.people.isEmpty {
+                        group("People") { ForEach(results.people) { PersonRow(person: $0) } }
                     }
+                    ForEach(results.sectionsBelowPeople) { section(of: $0) }
                     if !results.unreachable.isEmpty {
                         message("\(results.unreachable.formatted(.list(type: .and))) did not answer, so its libraries are missing here.")
                     }
@@ -72,6 +66,22 @@ struct SearchView: View {
             try? await Task.sleep(for: Self.settle)
             guard !Task.isCancelled else { return }
             await search()
+        }
+    }
+
+    private func section(of section: SearchResults.Section) -> some View {
+        group(section.group.label) { ForEach(section.results) { SearchRow(result: $0) } }
+    }
+
+    private func group(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(theme.font(.overline))
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .padding(.horizontal, theme.edgeInset)
+                .padding(.bottom, theme.gap / 4)
+                .accessibilityAddTraits(.isHeader)
+            rows()
         }
     }
 
@@ -106,34 +116,76 @@ private struct SearchRow: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let size = theme.gap * 2.4
-        Button { app.open(result.item, on: result.server) } label: {
-            HStack(spacing: theme.gap * 0.7) {
-                theme.palette.surface3.color
-                    .frame(width: size, height: size)
-                    .overlay {
-                        AsyncImage(url: app.artwork(
-                            result.item.posterPath, width: size * displayScale,
-                            aspect: MultiplexTokens.Primitive.tileAlbum, from: result.server
-                        )) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Text(result.item.typeLabel.prefix(1))
-                                .font(theme.fineFont)
-                                .foregroundStyle(theme.palette.textSecondary.color)
-                        }
+        let size = FoundRow<EmptyView>.artSize(theme)
+        FoundRow(title: result.item.title, detail: result.detail, server: result.server.name) {
+            app.open(result.item, on: result.server)
+        } art: {
+            theme.palette.surface3.color
+                .frame(width: size, height: size)
+                .overlay {
+                    AsyncImage(url: app.artwork(
+                        result.item.posterPath, width: size * displayScale,
+                        aspect: MultiplexTokens.Primitive.tileAlbum, from: result.server
+                    )) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Text(result.item.typeLabel.prefix(1))
+                            .font(theme.fineFont)
+                            .foregroundStyle(theme.palette.textSecondary.color)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius / 2))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius / 2))
+        }
+    }
+}
+
+private struct PersonRow: View {
+    let person: PersonResult
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let size = FoundRow<EmptyView>.artSize(theme)
+        FoundRow(title: person.name, detail: person.libraries.joined(separator: " · "), server: person.server.name) {
+            app.open(person)
+        } art: {
+            PersonAvatar(
+                name: person.name,
+                url: app.artwork(person.thumb, width: size * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum, from: person.server),
+                size: size
+            )
+        }
+    }
+}
+
+/// One result: its picture, what it is, and the server that has it.
+private struct FoundRow<Art: View>: View {
+    let title: String
+    let detail: String
+    let server: String
+    let action: () -> Void
+    @ViewBuilder let art: Art
+    @Environment(\.multiplexTheme) private var theme
+
+    static func artSize(_ theme: MultiplexTheme) -> CGFloat { theme.gap * 2.4 }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: theme.gap * 0.7) {
+                art
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(result.item.title)
+                    Text(title)
                         .font(theme.font(.overline).weight(.medium))
                         .foregroundStyle(theme.palette.textPrimary.color)
-                    Text(result.detail)
-                        .font(theme.fineFont)
-                        .foregroundStyle(theme.palette.textSecondary.color)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(theme.fineFont)
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
                 }
                 Spacer(minLength: theme.gap / 2)
-                Text(result.server.name)
+                Text(server)
                     .font(theme.fineFont)
                     .foregroundStyle(theme.palette.textSecondary.color)
                     .layoutPriority(1)

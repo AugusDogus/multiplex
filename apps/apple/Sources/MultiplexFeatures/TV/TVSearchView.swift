@@ -10,6 +10,7 @@ struct TVSearchView: View {
     @State private var state = SearchState.idle
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
 
     private enum SearchState {
         case idle
@@ -41,11 +42,16 @@ struct TVSearchView: View {
                         .padding(.leading, TVFrame.inset)
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
-                    ForEach(results.sections) { section in
-                        TVShelf(section.group.label, items: section.results) { result in
-                            TVItemTile(item: result.item, shape: Self.shape(for: result.item), captioned: true, source: result.server)
+                    ForEach(results.sectionsAbovePeople) { shelf(of: $0) }
+                    if !results.people.isEmpty {
+                        TVShelf("People", items: results.people) { person in
+                            TVPersonTile(
+                                name: person.name, detail: person.libraries.joined(separator: " · "),
+                                photo: app.artwork(person.thumb, width: TVFrame.avatar * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum, from: person.server)
+                            ) { app.open(person) }
                         }
                     }
+                    ForEach(results.sectionsBelowPeople) { shelf(of: $0) }
                     if !results.unreachable.isEmpty {
                         message("\(results.unreachable.formatted(.list(type: .and))) did not answer, so its libraries are missing here.")
                     }
@@ -63,6 +69,12 @@ struct TVSearchView: View {
             try? await Task.sleep(for: Self.settle)
             guard !Task.isCancelled else { return }
             await search()
+        }
+    }
+
+    private func shelf(of section: SearchResults.Section) -> some View {
+        TVShelf(section.group.label, items: section.results) { result in
+            TVItemTile(item: result.item, shape: Self.shape(for: result.item), captioned: true, source: result.server)
         }
     }
 
