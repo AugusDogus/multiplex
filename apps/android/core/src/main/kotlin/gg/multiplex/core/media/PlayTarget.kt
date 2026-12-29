@@ -3,9 +3,9 @@ package gg.multiplex.core.media
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.net.PlexResult
 
-/** What Play starts on a show or a season. */
+/** What Play starts on something that holds titles. */
 object PlayTarget {
-    private val MediaItem.inProgress: Boolean get() = !isWatched && (viewOffset ?: 0) > 0
+    private val MediaItem.inProgress: Boolean get() = !isWatched && resumeMs > 0
 
     /** The episode being watched, else the first unwatched one; null when every one has been seen. */
     fun unfinished(episodes: List<MediaItem>): MediaItem? {
@@ -15,6 +15,12 @@ object PlayTarget {
 
     /** [unfinished], else the first episode to watch again. */
     fun of(episodes: List<MediaItem>): MediaItem? = unfinished(episodes) ?: episodes.firstOrNull { it.isPlayable }
+
+    /** The first title of an album, an artist or a playlist, or the chapter a spoken book is at. Photos open instead. */
+    fun ofList(items: List<MediaItem>): MediaItem? {
+        val playable = items.filter { it.isPlayable && it.type != "photo" }
+        return playable.firstOrNull { it.type == "track" && it.resumeMs > 0 } ?: playable.firstOrNull()
+    }
 
     /** Seasons in watching order: Specials (season 0) come after the numbered ones. */
     fun order(seasons: List<MediaItem>): List<MediaItem> = seasons.sortedBy { if (it.index == 0) Int.MAX_VALUE else it.index ?: 1 }

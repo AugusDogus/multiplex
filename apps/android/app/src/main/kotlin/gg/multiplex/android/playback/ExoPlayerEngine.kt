@@ -2,6 +2,7 @@ package gg.multiplex.android.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -295,6 +296,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             .setTitle(nowPlaying.title)
             .setArtist(nowPlaying.subtitle)
             .setArtworkUri(nowPlaying.artworkUrl?.toUri())
+            .setExtras(Bundle().apply { putLong(PlaybackService.PLACE, placeMs) })
             .build()
         val builder = MediaItem.Builder().setMediaId(nowPlaying.ratingKey).setMediaMetadata(metadata)
         return when (val i = intent) {

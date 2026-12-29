@@ -319,14 +319,14 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             return state.update { current ->
                 when (songs) {
                     is PlexResult.Err -> current.copy(target = PlayState.Nothing, error = songs.error)
-                    is PlexResult.Ok -> current.copy(songs = songs.value, target = songs.value.firstOrNull { it.isPlayable }?.let(PlayState::Ready) ?: PlayState.Nothing)
+                    is PlexResult.Ok -> current.copy(songs = songs.value, target = PlayTarget.ofList(songs.value)?.let(PlayState::Ready) ?: PlayState.Nothing)
                 }
             }
         }
         val target = when (item.type) {
             "show" -> PlayTarget.ofShow(client, server, loaded)
             "season" -> PlexResult.ok(PlayTarget.of(loaded))
-            else -> PlexResult.ok(loaded.firstOrNull { it.isPlayable && it.type != "photo" })
+            else -> PlexResult.ok(PlayTarget.ofList(loaded))
         }
         state.update { current ->
             when (target) {

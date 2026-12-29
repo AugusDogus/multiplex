@@ -251,16 +251,25 @@ data class MediaItem(
 
     val isPlayable: Boolean get() = type in PLAYABLE_TYPES && firstPart != null
 
-    /** Progress in 0..1 for resume bars; null when nothing has been watched. */
+    /** Whether Play always starts this from the beginning. Music libraries hold spoken books too, whose place is worth keeping. */
+    val isShortSong: Boolean get() = type == "track" && (duration ?: 0) < LONG_SONG_MS
+
+    /** Where Play goes on from, with [savedMs] as the place kept somewhere, or 0. */
+    fun placeOf(savedMs: Long?): Long = if (isShortSong) 0 else savedMs ?: 0
+
+    /** Where Play goes on from by what the server knows, or 0. */
+    val resumeMs: Long get() = placeOf(viewOffset)
+
+    /** Progress in 0..1 for resume bars; null when there is nothing to go on with. */
     val progress: Float?
         get() {
             val total = duration ?: return null
-            val offset = viewOffset ?: return null
-            return if (total <= 0) null else (offset.toFloat() / total).coerceIn(0f, 1f)
+            return if (total <= 0 || resumeMs <= 0) null else (resumeMs.toFloat() / total).coerceIn(0f, 1f)
         }
 
     companion object {
         private val PLAYABLE_TYPES = setOf("movie", "episode", "track", "photo", "channel", "clip")
+        private const val LONG_SONG_MS = 20 * 60 * 1000L
     }
 }
 
