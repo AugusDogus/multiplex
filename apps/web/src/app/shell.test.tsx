@@ -206,7 +206,7 @@ describe("Library", () => {
     const html = render(catalog({ channels: [channel] }), "liveTv");
     expect(html).toContain('aria-label="TV guide"');
     expect(html).toContain('aria-label="Watch Multiplex TV"');
-    expect(html).toContain('aria-label="Now ');
+    expect(html).toMatch(/>Now (<!-- -->)?\d/);
     expect(html).not.toContain("Sort by");
   });
 
