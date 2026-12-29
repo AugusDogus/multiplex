@@ -98,6 +98,7 @@ const details = (item: MediaItem, data: Catalog, watchlist: WatchlistState) =>
       onSelect={noop}
       onPlay={noop}
       onWatchTogether={noop}
+      onOpenPerson={noop}
       onChanged={noop}
       onSetWatchlist={accepted}
       onRemoveFromContinueWatching={accepted}

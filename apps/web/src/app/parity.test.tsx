@@ -557,6 +557,7 @@ const screens: readonly Screen[] = [
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}
+        onOpenPerson={noop}
         onChanged={noop}
         watchlist={{ kind: "Unknown" }}
         onSetWatchlist={() => Promise.resolve(true)}
@@ -575,6 +576,7 @@ const screens: readonly Screen[] = [
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}
+        onOpenPerson={noop}
         onChanged={noop}
         watchlist={{ kind: "Unknown" }}
         onSetWatchlist={() => Promise.resolve(true)}
@@ -593,6 +595,7 @@ const screens: readonly Screen[] = [
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}
+        onOpenPerson={noop}
         onChanged={noop}
         watchlist={{ kind: "Unknown" }}
         onSetWatchlist={() => Promise.resolve(true)}

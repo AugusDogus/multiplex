@@ -32,6 +32,7 @@ import { PagedGrid } from "./PagedGrid";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { Panels } from "./Panels";
+import { PersonPage } from "./PersonPage";
 import { PhotoViewer } from "./PhotoViewer";
 import { usePins } from "./pins";
 import { playing } from "./playing";
@@ -331,6 +332,7 @@ export function SignedIn(props: {
                     onSelect={items.open}
                     onPlay={play}
                     onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
+                    onOpenPerson={(person) => nav.open(person)}
                     onChanged={progress.refresh}
                     onLoaded={setDetailed}
                     onSetWatchlist={watchlist.set}
@@ -396,6 +398,16 @@ export function SignedIn(props: {
                       onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
                     />
                   </GridPage>
+                ) : view.kind === "Person" ? (
+                  <PersonPage
+                    key={`${catalog.server.machineIdentifier}:${view.id}`}
+                    client={client}
+                    catalog={catalog}
+                    person={view}
+                    onSelect={items.open}
+                    onPlay={play}
+                    onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
+                  />
                 ) : view.kind === "Watchlist" ? (
                   <GridPage startsWith="Posters">
                     <HiddenHeading>{viewName}</HiddenHeading>

@@ -13,13 +13,14 @@ import { MediaKind } from "../client/library";
  *   picks its tab, and `&sort=`, `&type=` and any filter narrow the Library tab
  * - `/hub?key=:key&title=:title` everything in one Home row
  * - `/collection/:ratingKey?title=:title` the items in one collection
+ * - `/person/:id?name=:name` what one member of a cast is in
  * - `/watchlist` the whole Plex watchlist
  * - `/rooms` Watch Together rooms
  * - `/settings` or `/settings/appearance` Appearance, profile and server; `/settings/playback` Playback
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
  *
- * Section, row, collection, item and playback addresses name their server with `&server=`, its
+ * Section, row, collection, person, item and playback addresses name their server with `&server=`, its
  * machine identifier, because every server numbers its own things from 1. Without it they mean the
  * server being browsed. The format is shared with the other apps: see `spec/links.md`.
  *
@@ -51,6 +52,15 @@ export type Route =
       readonly title: string;
       readonly server?: string;
     }
+  /** What one member of a cast is in. */
+  | {
+      readonly kind: "Person";
+      readonly id: string;
+      readonly name: string;
+      /** Known when they were opened from a title. An address does not have it. */
+      readonly picture?: string | undefined;
+      readonly server?: string;
+    }
   /** The whole Plex watchlist. */
   | { readonly kind: "Watchlist" }
   | { readonly kind: "Rooms" }
@@ -70,7 +80,7 @@ export const settingsPages = [
 export type Destination = "Home" | "Library" | "Rooms";
 
 const keyPattern = /^[A-Za-z0-9_-]{1,128}$/;
-const keyedPath = /^\/(item|watch|room|r|collection)\/([^/]+)\/?$/;
+const keyedPath = /^\/(item|watch|room|r|collection|person)\/([^/]+)\/?$/;
 const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
 const watchlistPath = /^\/watchlist\/?$/;
 const roomsPath = /^\/rooms\/?$/;
@@ -146,8 +156,8 @@ const decodeSegment = (segment: string) => {
   }
 };
 
-const titleParam = (params: URLSearchParams, fallback: string) =>
-  params.get("title")?.slice(0, 120) || fallback;
+const titleParam = (params: URLSearchParams, fallback: string, name = "title") =>
+  params.get(name)?.slice(0, 120) || fallback;
 
 const isKey = (value: string | undefined): value is string =>
   value !== undefined && keyPattern.test(value);
@@ -156,6 +166,8 @@ function keyed(prefix: string, key: string, params: URLSearchParams): Route | un
   switch (prefix) {
     case "collection":
       return { kind: "Collection", ratingKey: key, title: titleParam(params, "Collection") };
+    case "person":
+      return { kind: "Person", id: key, name: titleParam(params, "Cast", "name") };
     case "item":
       return { kind: "Item", ratingKey: key };
     case "watch":
@@ -200,6 +212,7 @@ const isOnServer = (route: Route): route is OnServer => {
     case "Section":
     case "Hub":
     case "Collection":
+    case "Person":
     case "Item":
     case "Watch":
       return true;
@@ -258,6 +271,8 @@ export const Route = {
         return `/hub?${new URLSearchParams({ key: route.key, title: route.title, ...serverParam(route) })}`;
       case "Collection":
         return `/collection/${encodeURIComponent(route.ratingKey)}?${new URLSearchParams({ title: route.title, ...serverParam(route) })}`;
+      case "Person":
+        return `/person/${encodeURIComponent(route.id)}?${new URLSearchParams({ name: route.name, ...serverParam(route) })}`;
       case "Rooms":
         return "/rooms";
       case "Settings":

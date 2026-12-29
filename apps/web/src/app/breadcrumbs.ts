@@ -79,6 +79,8 @@ export function breadcrumbs(
       return [{ label: library ?? view.title }];
     case "Hub":
       return [{ label: view.title }];
+    case "Person":
+      return [{ label: view.name }];
     case "Watchlist":
       return [{ label: "Watchlist" }];
     case "Rooms":
