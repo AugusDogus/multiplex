@@ -286,6 +286,24 @@ class DownloadManagerTest {
     }
 
     @Test
+    fun `trying again finds a file that has another address now, and takes nothing of the first`() = check {
+        halfway()
+        refusal = 404
+        val app = app()
+        app.work()
+        app.until<DownloadState.Failed>(key)
+        refusal = null
+        bytes = ByteArray(bytes.size) { 7 }
+        asked.clear()
+        val moved = item("42").let { film -> film.copy(media = film.media.map { it.copy(parts = listOf(Part(key = "/library/parts/43/file.mp4", container = "mp4"))) }) }
+        app.start(key, "Den", moved)
+        assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+        assertEquals(listOf("/library/parts/43/file.mp4"), asked.map { it.url.encodedPath })
+        assertNull(asked.single().headers["Range"])
+        assertEquals("nothing of the first is left", 2, files().size)
+    }
+
+    @Test
     fun `one runs at a time, in the order they were asked for`() = check {
         val app = app()
         val keys = listOf("42", "7", "9").map(owner::key)
