@@ -935,7 +935,7 @@ static bool chapters_shown(void) {
   return app()->hud == MPX_HUD_CHAPTERS && says("Chapters") && says("The Signal");
 }
 static bool tells_info(void) {
-  return says("Media Info") && says("Container") && says("H.264");
+  return says("Get Info") && says("Container") && says("H.264");
 }
 static bool on_title(void) { return on_detail() && app()->panel_depth == 0u; }
 
@@ -977,7 +977,7 @@ static void journey_trouble(void) {
   while (!mpx_panel_focused(app(), "Get Info"))
     press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
-  eventually(tells_info, "Media Info");
+  eventually(tells_info, "Get Info");
   press(MPX_BTN_BACK);
   prompt(MPX_BTN_BACK, on_title, "Back closes them");
 }

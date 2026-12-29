@@ -409,7 +409,7 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
   case MPX_PANEL_SORT:
     return "Sort";
   case MPX_PANEL_INFO:
-    return "Media Info";
+    return "Get Info";
   case MPX_PANEL_PLAYLISTS:
     return "Add to Playlist";
   case MPX_PANEL_NAME:

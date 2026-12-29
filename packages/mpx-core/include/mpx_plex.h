@@ -220,7 +220,7 @@ MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, bool music, MpxPerson *
 MpxStatus mpx_plex_add_to_playlist(MpxPlexClient *client, const char *playlist,
                                    const char *name, const char *key, bool music);
 MpxStatus mpx_plex_delete_playlist(MpxPlexClient *client, const char *playlist);
-/* What Media Info lists. No rows for a title without files. */
+/* What Get Info lists. No rows for a title without files. */
 MpxStatus mpx_plex_load_info(MpxPlexClient *client, const char *key,
                              MpxInfoRow *rows, size_t cap, size_t *count);
 MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
