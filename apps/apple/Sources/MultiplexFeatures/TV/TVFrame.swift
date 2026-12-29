@@ -167,7 +167,8 @@ struct TVPage<Content: View>: View {
     }
 }
 
-/// The focused item's backdrop, top right, fading into the canvas; its own colors tint the rest.
+/// The focused item's backdrop, top right, fading into the canvas; its own color tints the rest, a
+/// little stronger toward the far corner.
 private struct TVAmbient: View {
     let url: URL?
     let isTintOnly: Bool
@@ -178,6 +179,7 @@ private struct TVAmbient: View {
     private struct Loaded: Equatable {
         let url: URL
         let image: UIImage
+        let color: AmbientColor?
     }
 
     /// Focus passes over items on its way somewhere; only where it rests changes the picture.
@@ -190,11 +192,11 @@ private struct TVAmbient: View {
             canvas
             if let shown {
                 ZStack(alignment: .topTrailing) {
-                    Image(uiImage: shown.image)
-                        .resizable()
-                        .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight)
-                        .blur(radius: TVFrame.inset, opaque: true)
-                        .opacity(MultiplexTokens.Primitive.frameAmbientTint)
+                    if let color = shown.color {
+                        let tint = Color(red: color.red, green: color.green, blue: color.blue)
+                        let strong = MultiplexTokens.Primitive.frameAmbientTint
+                        LinearGradient(colors: [tint.opacity(strong / 3), tint.opacity(strong)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
                     if !isTintOnly { picture(shown.image) }
                 }
                 .id(shown.url)
@@ -209,7 +211,7 @@ private struct TVAmbient: View {
             if shown != nil { try? await Task.sleep(for: Self.settle) }
             guard !Task.isCancelled else { return }
             var next: Loaded?
-            if let url, let image = await TVImage.load(url) { next = Loaded(url: url, image: image) }
+            if let url, let image = await TVImage.load(url) { next = Loaded(url: url, image: image, color: TVImage.color(of: image)) }
             guard !Task.isCancelled, next != shown else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { shown = next }
         }
@@ -231,6 +233,22 @@ private struct TVAmbient: View {
 }
 
 enum TVImage {
+    /// The color `image` is named by, from a copy of it a few pixels wide.
+    static func color(of image: UIImage) -> AmbientColor? {
+        let (width, height) = (32, 18)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let picture = image.cgImage, let context = CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return drawn ? AmbientColor(rgba: pixels) : nil
+    }
+
     static func load(_ url: URL) async -> UIImage? {
         guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
         guard let image = UIImage(data: data) else { return nil }

@@ -548,3 +548,43 @@ struct AccountAndQueueTests {
         #expect(!RemoteControls.areAvailable(for: try track("1"), isInRoom: true))
     }
 }
+
+@Suite("Lists that play")
+struct PlayListTests {
+    private func item(_ fields: String) throws -> MediaItem {
+        try JSONDecoder().decode(MediaItem.self, from: Data(#"{"ratingKey":"1","key":"/library/metadata/1","title":"T",\#(fields)}"#.utf8))
+    }
+
+    private let song = #""type":"track","duration":214000,"Media":[{"container":"mp3","Part":[{"key":"/p/1","container":"mp3"}]}]"#
+
+    @Test func aListPlaysFromItsFirstTitleThatPlays() throws {
+        let list = PlayList([try item(#""type":"album""#), try item(song), try item(song)])
+        #expect(list.first?.type == "track")
+        #expect(list.shuffles.count == 2)
+        #expect(PlayList([try item(song)]).shuffles.isEmpty, "one song has no order to change")
+        #expect(PlayList([try item(#""type":"show""#)]).first == nil)
+    }
+
+    @Test func aListIsCountedByWhatItHolds() throws {
+        #expect(PlayList([try item(song), try item(song)]).summary == "2 songs · 8m")
+        #expect(PlayList([try item(#""type":"album""#)]).summary == "1 album")
+        #expect(PlayList([try item(#""type":"album""#), try item(song)]).count == "2 items")
+        #expect(PlayList([]).count == "0 items")
+    }
+
+    @Test func aSongIsPlayedAndAnAlbumSaysWhoItIsBy() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        #expect(try item(#""type":"track","lastViewedAt":999000"#).lastWatchedLabel(now: now) == "Played today")
+        #expect(try item(#""type":"movie","lastViewedAt":999000"#).lastWatchedLabel(now: now) == "Watched today")
+        #expect(try item(#""type":"album","parentTitle":"The Herd""#).detailSubtitle == "The Herd")
+    }
+
+    @Test func aPageIsTintedByTheColorNotTheGrey() throws {
+        let grey: [UInt8] = [90, 90, 90, 255], red: [UInt8] = [200, 20, 20, 255]
+        let mixed = try #require(AmbientColor(rgba: grey + grey + grey + red))
+        #expect(mixed.red > 0.7 && mixed.green < 0.12)
+        let plain = try #require(AmbientColor(rgba: grey + grey))
+        #expect(abs(plain.red - plain.blue) < 0.001)
+        #expect(AmbientColor(rgba: []) == nil)
+    }
+}

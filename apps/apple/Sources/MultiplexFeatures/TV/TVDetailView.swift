@@ -10,6 +10,8 @@ struct TVDetailView: View {
     let item: MediaItem
     @State private var full: MediaItem?
     @State private var children: [MediaItem] = []
+    /// An artist's songs, which the albums on the page only stand for.
+    @State private var songs: [MediaItem] = []
     @State private var target: NextEpisode.Target?
     @State private var related: [SearchHub] = []
     @State private var isLoading = true
@@ -30,7 +32,7 @@ struct TVDetailView: View {
     var body: some View {
         let spotlight = app.spotlight(for: shown)
         TVPage(resting: spotlight, isPinned: true) { _ in
-            if item.type == "album" { cover }
+            if item.type == "album" { TVCover(path: shown.thumb) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap * 1.5) {
                     header(spotlight)
@@ -48,7 +50,9 @@ struct TVDetailView: View {
             TVTitleBlock(spotlight: spotlight, showsCredit: true)
                 .frame(height: Self.headerHeight - TVFrame.inset / 2, alignment: .bottomLeading)
                 .padding(.top, TVFrame.inset / 2)
-            if !["artist", "album", "photoalbum"].contains(item.type) {
+            if ["artist", "album"].contains(item.type) {
+                TVListActions(list: PlayList(item.type == "artist" ? songs : children), isLoading: isLoading)
+            } else if item.type != "photoalbum" {
                 HStack(spacing: theme.gap) {
                     TVItemActions(item: shown, target: target)
                     Spacer(minLength: 0)
@@ -58,18 +62,6 @@ struct TVDetailView: View {
             }
         }
         .padding(.horizontal, TVFrame.inset)
-    }
-
-    /// Albums have no backdrop, so the cover stands on the right.
-    private var cover: some View {
-        MultiplexTileArt(
-            artwork: app.artwork(shown.thumb, width: TVFrame.still, aspect: MultiplexTile.Shape.album.aspect),
-            shape: .album
-        )
-        .frame(width: TVFrame.still)
-        .padding(.leading, TVFrame.screenWidth - TVFrame.inset - TVFrame.still)
-        .padding(.top, TVFrame.inset)
-        .accessibilityHidden(true)
     }
 
     private var technicalFacts: some View {
@@ -122,6 +114,7 @@ struct TVDetailView: View {
         async let metadata = app.metadata(for: item.ratingKey)
         if item.playable == .video { target = NextEpisode.Target(episode: shown, season: target?.season ?? []) }
         if item.playable == nil { children = await app.children(of: item) }
+        if item.type == "artist" { songs = await app.songs(by: item) }
         if let loaded = await metadata { full = loaded }
         guard !Task.isCancelled else { return }
         switch item.type {
@@ -148,27 +141,47 @@ struct TVDetailView: View {
     }
 }
 
-/// An album's tracks. They play on from the one chosen, and the one playing is marked.
-private struct TVTrackList: View {
+/// A cover on the right, for music, which has no backdrop.
+struct TVCover: View {
+    let path: String?
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        MultiplexTileArt(artwork: app.artwork(path, width: TVFrame.still, aspect: MultiplexTile.Shape.album.aspect), shape: .album)
+            .frame(width: TVFrame.still)
+            .padding(.leading, TVFrame.screenWidth - TVFrame.inset - TVFrame.still)
+            .padding(.top, TVFrame.inset)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The songs of an album or a playlist. They play on from the one chosen, and the one playing is marked.
+struct TVTrackList: View {
     let tracks: [MediaItem]
+    /// A playlist has songs by anybody.
+    var showsArtist = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(tracks) { track in
+            // The same song can be on a playlist twice, so a row is its place in the list.
+            ForEach(Array(tracks.enumerated()), id: \.offset) { offset, track in
                 Button { app.play(track, queue: tracks) } label: {
                     HStack(spacing: theme.gap / 2) {
-                        Text(track.index.map(String.init) ?? "")
+                        Text("\(showsArtist ? offset + 1 : track.index ?? offset + 1)")
                             .font(theme.font(.overline).monospacedDigit())
                             .opacity(0.7)
                             .frame(width: theme.gap * 1.25, alignment: .trailing)
                         Text(track.title).font(theme.font(.caption).weight(.semibold))
+                        if showsArtist, let artist = track.grandparentTitle ?? track.parentTitle {
+                            Text(artist).font(theme.font(.overline)).opacity(0.7)
+                        }
                         Spacer(minLength: theme.gap / 2)
                         if app.player.current?.ratingKey == track.ratingKey {
                             Image(systemName: "speaker.wave.2.fill").accessibilityLabel("Playing")
-                        } else if let length = track.runtimeLabel {
-                            Text(length).font(theme.font(.overline)).opacity(0.7)
+                        } else if let length = track.duration, length > 0 {
+                            Text(PlaybackClock.text(UInt64(length))).font(theme.font(.overline).monospacedDigit()).opacity(0.7)
                         }
                     }
                     .lineLimit(1)

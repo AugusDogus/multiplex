@@ -452,54 +452,6 @@ struct TVHubPage: View {
     }
 }
 
-/// Every item in one collection or playlist. Playlists of music play as a queue.
-struct TVCuratedPage: View {
-    let list: CuratedList
-    @State private var items = Loadable<[MediaItem]>.loading
-    @State private var confirmingDelete = false
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        TVItemGrid(
-            title: list.title,
-            items: items.value ?? [],
-            isLoading: items.isLoading,
-            failure: items.failure,
-            loadMore: { if items.value == nil { await load() } }
-        ) {
-            if case .playlist = list {
-                Button("Delete Playlist", systemImage: "trash") { confirmingDelete = true }
-                    .buttonStyle(TVChipStyle())
-            }
-        }
-        .task { await load() }
-        .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            if case let .playlist(playlist) = list {
-                Button("Delete Playlist", role: .destructive) {
-                    Task {
-                        if await app.delete(playlist) { app.router.pop() }
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The playlist is removed from Plex. The items in it stay in your libraries.")
-        }
-    }
-
-    private func load() async {
-        let list = list
-        items = Loadable(await app.fetch { ctx, server throws(PlexError) in
-            switch list {
-            case let .collection(collection):
-                try await LibraryClient.collectionItems(ctx, server, collection: collection.ratingKey)
-            case let .playlist(playlist):
-                try await PlaylistClient.items(ctx, server, playlist: playlist.ratingKey)
-            }
-        })
-    }
-}
-
 /// A titled grid of library items.
 struct TVItemGrid<Controls: View>: View {
     let title: String
