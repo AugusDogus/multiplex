@@ -519,7 +519,7 @@ pub fn serve_all(
                 "Metadata":[{"ratingKey":"101","type":"movie","title":"First Light","thumb":"/thumb/0","art":"/art/0"}]
             }]}}),
             ("GET", "/hubs/search") => {
-                assert_eq!(query, "query=Time+%26+Space&includeCollections=1");
+                assert_eq!(query, "query=Time+%26+Space&limit=20&includeCollections=1");
                 json!({"MediaContainer":{"Hub":[{"Metadata":[{"type":"show","ratingKey":"201","title":"Time & Space"}]},{"type":"collection","Metadata":[{"type":"collection","ratingKey":"901","key":"/library/collections/901/children","title":"Time & Space","childCount":"2"}]}]}})
             }
             ("GET", "/library/metadata/201/children") => json!({"MediaContainer":{"Metadata":[

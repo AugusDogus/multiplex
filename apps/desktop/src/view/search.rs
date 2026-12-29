@@ -212,8 +212,10 @@ fn hit_row(s: &DesktopState, hit: &Hit) -> El {
         }
         Found::Person(person) => (
             person.name.as_str(),
-            "Person".to_owned(),
-            browse::face(s, &person.name, person.thumb.as_deref(), size),
+            person.libraries.join(" · "),
+            // A selected row has the fill of a face without a picture.
+            browse::face(s, &person.name, person.thumb.as_deref(), size)
+                .border(space::LINE, a(p().text_primary, veil::RAISED)),
         ),
     };
     row()

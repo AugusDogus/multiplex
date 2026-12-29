@@ -4,7 +4,7 @@ use crate::{
     artwork::{ArtRequest, ArtworkCache},
     catalog::{
         Appearances, Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page,
-        PlaybackDetails, Playlist, PlaylistType, SearchPage, Watchlist,
+        Person, PlaybackDetails, Playlist, PlaylistType, SearchPage, Watchlist,
     },
     downloads::{Saved, Scope},
     in_window::Setting,
@@ -50,7 +50,8 @@ pub(crate) enum Opening {
     /// A library section's key.
     Library(String),
     Item(Box<Metadata>),
-    List(String, ListSource),
+    /// Somebody search found.
+    Person(Person),
 }
 
 pub(crate) enum LibraryCommand {

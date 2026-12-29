@@ -72,6 +72,8 @@ struct Directory {
     #[serde(rename = "type")]
     kind: String,
     thumb: Option<String>,
+    #[serde(rename = "librarySectionTitle")]
+    library: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -317,6 +319,8 @@ pub fn resume_ms(item: &MediaItem) -> u64 {
 }
 /// Tiles in one Home row. Its heading opens the rest.
 const HUB_TILES: usize = 12;
+/// Results of each kind that search asks a server for.
+const SEARCH_LIMIT: &str = "20";
 /// Titles asked for at once when a grid loads.
 const PAGE_SIZE: usize = 120;
 const GUIDE_HOUR: u64 = 3600;
@@ -448,11 +452,50 @@ pub struct SearchPage {
     pub people: Vec<Person>,
 }
 
+/// Somebody search found on one server.
 pub struct Person {
     pub name: String,
     pub thumb: Option<String>,
-    /// Lists the titles this person is in.
+    /// The server's number for them, by which their page finds all they are in. Directors have none.
+    pub number: Option<u64>,
+    /// Lists the titles they are in, in the first of the libraries.
     pub key: String,
+    pub libraries: Vec<String>,
+}
+
+/// The people in search hubs, each of them once. Plex lists somebody for every library that knows
+/// them, and other hubs, such as genres, hold what is not a person.
+fn people(hubs: &mut [RawHub]) -> Vec<Person> {
+    let mut people: Vec<Person> = vec![];
+    let hubs = hubs
+        .iter_mut()
+        .filter(|hub| matches!(hub.kind.as_deref(), Some("actor" | "director")));
+    for entry in hubs.flat_map(|hub| hub.directory.drain(..)) {
+        let Some(name) = entry.tag.filter(|_| entry.key.starts_with('/')) else {
+            continue;
+        };
+        let number = crate::metadata::actor_number(&entry.key);
+        let known = people.iter_mut().find(|known| match number {
+            Some(number) => known.number == Some(number),
+            None => known.key == entry.key,
+        });
+        match known {
+            Some(known) => {
+                known.thumb = known.thumb.take().or(entry.thumb);
+                known
+                    .libraries
+                    .extend(entry.library.filter(|l| !known.libraries.contains(l)));
+            }
+            None => people.push(Person {
+                name,
+                thumb: entry.thumb,
+                number,
+                key: entry.key,
+                libraries: entry.library.into_iter().collect(),
+            }),
+        }
+    }
+    people
 }
 
 /// Channels and what they air, read together because each names the other.
@@ -1496,27 +1539,16 @@ impl Session {
         Ok(())
     }
 
-    /// Plex leaves collections out of its results unless asked for them.
+    /// Plex answers with three of each kind unless asked for more, and leaves collections out unless
+    /// asked for them.
     pub fn search(&self, query: &str) -> Result<SearchPage> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("query", query.trim())
+            .append_pair("limit", SEARCH_LIMIT)
             .append_pair("includeCollections", "1")
             .finish();
         let mut data = self.pms::<Response>(&format!("/hubs/search?{query}"))?.data;
-        let mut people: Vec<Person> = vec![];
-        for entry in data.hub.iter_mut().flat_map(|hub| hub.directory.drain(..)) {
-            // Plex lists a person once per library they appear in.
-            if let Some(name) = entry.tag
-                && entry.key.starts_with('/')
-                && !people.iter().any(|person| person.name == name)
-            {
-                people.push(Person {
-                    name,
-                    thumb: entry.thumb,
-                    key: entry.key,
-                });
-            }
-        }
+        let people = people(&mut data.hub);
         Ok(SearchPage {
             items: data.items(),
             people,
@@ -1827,6 +1859,39 @@ mod tests {
         assert_eq!(hubs[1].path.as_deref(), Some("/library/sections/1/all"));
         // Only the server's own paths are followed.
         assert_eq!(hubs[2].path, None);
+        Ok(())
+    }
+
+    #[test]
+    fn search_finds_each_person_once_with_the_libraries_they_are_in() -> serde_json::Result<()> {
+        let listed = |name: &str, path: &str, library: &str| {
+            json!({"tag": name, "key": format!("/library/sections/{path}"),
+                "librarySectionTitle": library})
+        };
+        let mut response: Response = serde_json::from_value(json!({"MediaContainer":{"Hub":[
+            {"type":"actor","Directory":[
+                listed("Ana Reyes", "1/all?actor=5", "Movies"),
+                {"tag":"Ana Reyes","key":"/library/sections/2/all?actor=5",
+                 "librarySectionTitle":"TV Shows","thumb":"https://people.invalid/5.jpg"},
+                listed("Ana Reyes", "2/all?actor=6", "TV Shows"),
+                {"tag":"No Page"}]},
+            {"type":"director","Directory":[listed("Ana Reyes", "1/all?director=5", "Movies")]},
+            {"type":"genre","Directory":[listed("Anarchy", "1/all?genre=9", "Movies")]}
+        ]}}))?;
+        let found = people(&mut response.data.hub);
+        let found: Vec<_> = found
+            .iter()
+            .map(|p| (p.name.as_str(), p.number, p.libraries.join(", ")))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Ana Reyes", Some(5), "Movies, TV Shows".to_owned()),
+                // Somebody else by the same name.
+                ("Ana Reyes", Some(6), "TV Shows".to_owned()),
+                ("Ana Reyes", None, "Movies".to_owned()),
+            ]
+        );
         Ok(())
     }
 

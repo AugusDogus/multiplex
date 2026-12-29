@@ -185,6 +185,75 @@ fn search_opens_titles_here_or_on_the_server_that_has_them() -> TestResult {
 }
 
 #[test]
+fn a_found_person_opens_their_page_on_the_server_that_knows_them() -> TestResult {
+    use crate::catalog::Person;
+    let (mut rt, commands, updates) = online()?;
+    rt.state.machine_id = Some("here".into());
+    let person = |number: Option<u64>, key: &str| Person {
+        name: "Ana Reyes".into(),
+        thumb: None,
+        number,
+        key: key.into(),
+        libraries: vec!["Movies".into(), "TV Shows".into()],
+    };
+    let open = |rt: &mut rune::Runtime<DesktopState>, machine: &str, person| -> TestResult {
+        rt.state.pages.clear();
+        rt.state.search_for("ana");
+        let request = commands.try_iter().find_map(|cmd| match cmd {
+            Command::Search(request, _) => Some(request),
+            _ => None,
+        });
+        let page = crate::catalog::SearchPage {
+            items: vec![],
+            people: vec![person],
+        };
+        let request = request.ok_or("search request")?;
+        deliver(
+            rt,
+            &updates,
+            Update::Found(request, machine.into(), Ok(page)),
+        )?;
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("Movies · TV Shows")
+        );
+        rt.state.handle_key(&Key::Enter);
+        Ok(())
+    };
+    for machine in ["here", "there"] {
+        open(
+            &mut rt,
+            machine,
+            person(Some(5), "/library/sections/1/all?actor=5"),
+        )?;
+        if machine == "there" {
+            assert!(rt.state.page().is_none());
+            let elsewhere = commands.try_iter().find_map(|cmd| match cmd {
+                Command::OpenElsewhere(server, open) if server == "there" => Some(open),
+                _ => None,
+            });
+            rt.state.machine_id = Some("there".into());
+            rt.state.open_now(elsewhere.ok_or("switch to the server")?);
+        }
+        assert!(matches!(
+            rt.state.page(),
+            Some(Page::Person { number: 5, .. })
+        ));
+    }
+    // The server has no number for a director, only a list.
+    let list = "/library/sections/1/all?director=7";
+    open(&mut rt, "there", person(None, list))?;
+    assert!(matches!(rt.state.page(), Some(Page::Titles { title, .. }) if title == "Ana Reyes"));
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::List(_, ListSource::Path(path)) if path == list))
+    );
+    Ok(())
+}
+
+#[test]
 fn a_found_collection_opens_its_titles_on_the_server_that_has_it() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     rt.state.machine_id = Some("here".into());
