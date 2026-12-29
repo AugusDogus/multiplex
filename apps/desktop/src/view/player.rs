@@ -2,6 +2,7 @@
 //! leads back to a player left open behind the library.
 use std::f32::consts::PI;
 
+use mpx_protocol::MediaKind;
 use mpx_tokens::{TypeRole, focus, primitive};
 use rune::{El, Icon, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 
@@ -9,7 +10,7 @@ use super::{
     ART, PILL, PRESS_SCALE, a,
     browse::item_art,
     c,
-    controls::{Art, Tone, art_box, busy, button, floating},
+    controls::{Art, Tone, art_box, busy, button, card_shadow, enabled, floating},
     font, format_mmss,
     icons::*,
     kind_icon,
@@ -31,6 +32,8 @@ use crate::{
 const BUTTON: f32 = space::XL + space::SM;
 const TIME_W: f32 = space::XL * 2.0;
 const PAD: f32 = space::XL;
+/// An album's cover in the player, as large as on Web.
+const COVER: f32 = space::XL * 13.0 + space::SM;
 /// Room the controls take under captions, prompts and Up Next.
 const CONTROLS_H: f32 = space::XL * 4.0;
 const DOCK_THUMB_H: f32 = space::XL * 2.0;
@@ -77,8 +80,14 @@ pub(super) fn screen(
                     s.hold(drag.phase != Phase::Up)
                 }),
         );
+    let is_music = tel.media_kind == MediaKind::Music;
+    if is_music {
+        root = root.children(cover(s));
+    }
     let is_waiting = matches!(s.cinema.flow, Flow::Waiting | Flow::Slow);
-    if is_waiting || (tel.state == TransportState::Playing && tel.presented_frames == 0) {
+    // Music has no picture to wait for.
+    let is_blank = tel.state == TransportState::Playing && tel.presented_frames == 0 && !is_music;
+    if is_waiting || is_blank {
         root = root.child(
             fill().inert().center().child(
                 spinner(space::XL * 2.0)
@@ -131,6 +140,22 @@ pub(super) fn screen(
         root = root.child(caption_box(caption, s.prefs.caption_size, lift));
     }
     root.children(prompts(s, tel)).children(trouble(s))
+}
+
+/// The cover of the album that plays, where a film has its picture.
+fn cover(s: &DesktopState) -> Option<El> {
+    let song = s.cinema.details.item.as_deref()?;
+    Some(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .inert()
+            .center()
+            .child(
+                card_shadow(art_box(&item_art(s, song, ArtSlot::Tile), COVER, COVER))
+                    .key("player-cover")
+                    .role("img")
+                    .label(format!("Cover of {}", song.title)),
+            ),
+    )
 }
 
 /// What there is to say when no picture comes, and the way to ask for it again.
@@ -242,6 +267,17 @@ fn heading(s: &DesktopState, title: &str) -> El {
             .color(c(p().text_primary)),
         );
     block = block.children(live.and_then(|live| live.detail).map(fact));
+    if let Some(line) = item.and_then(Metadata::song_line) {
+        return top_bar(
+            block.child(
+                text(line)
+                    .key("player-song-line")
+                    .font(font(TypeRole::Body, 0.0))
+                    .color(white(0.9))
+                    .truncate(),
+            ),
+        );
+    }
     if let Some(item) = item {
         if item.kind() == Kind::Episode {
             block = block.child(
@@ -291,6 +327,10 @@ fn heading(s: &DesktopState, title: &str) -> El {
                 .children(library.map(fact)),
         );
     }
+    top_bar(block)
+}
+
+fn top_bar(block: El) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), None)
         .key("player-top-bar")
         .inert()
@@ -531,9 +571,34 @@ fn transport(s: &DesktopState) -> El {
         .key("transport-controls")
         .items_center()
         .gap(space::MD)
+        .children(s.is_playing_music().then(|| {
+            track_button(
+                "transport-previous",
+                "Previous track",
+                &ICON_PREVIOUS,
+                |s| s.send(Command::Previous),
+            )
+        }))
         .child(transport_button(s, TransportControl::SeekBack))
         .child(transport_button(s, TransportControl::PlayPause))
         .child(transport_button(s, TransportControl::SeekForward))
+        .children(s.is_playing_music().then(|| {
+            enabled(
+                track_button("transport-next", "Next track", &ICON_NEXT, |s| {
+                    s.send(Command::Next)
+                }),
+                !s.cinema.queue.is_empty(),
+            )
+        }))
+}
+
+fn track_button(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    icon_control(key, label, glyph, space::LG, press)
 }
 
 fn side() -> El {
@@ -544,7 +609,7 @@ fn side() -> El {
 fn queue_button(s: &DesktopState) -> Option<El> {
     let button = icon_control(
         "player-queue",
-        "Queue",
+        "Up Next",
         &ICON_PLAYLIST,
         space::LG + space::XS,
         |s| s.panel = Panel::Menu(Menu::Player(PlayerPane::Queue)),
@@ -694,7 +759,15 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
         ("credits", "skip-credits", "Skip Credits"),
         ("commercial", "skip-commercial", "Skip Commercial"),
     ] {
-        if let Some(end) = details.marker_end(kind, tel.position_ms) {
+        // The card that leads to the next title takes the place of the way past the credits.
+        let is_led_on = kind == "credits" && !s.in_room() && {
+            let next = s.cinema.next(s.prefs.auto_play);
+            next.is_some() && details.countdown(tel).is_some()
+        };
+        if let Some(end) = details
+            .marker_end(kind, tel.position_ms)
+            .filter(|_| !is_led_on)
+        {
             let skip = button(key, label, None, Tone::Secondary, move |s| {
                 s.seek(SeekTarget::Absolute(end))
             });
@@ -709,7 +782,9 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
         }
     }
     let next = s.cinema.next(s.prefs.auto_play).filter(|_| !s.in_room());
+    // The next song simply follows, as it does on a record.
     if let Some(next) = next
+        && tel.media_kind != MediaKind::Music
         && let Some(remaining) = details.countdown(tel)
     {
         let line = up_next_line(&Metadata::from(next));
@@ -803,7 +878,12 @@ pub(super) fn dock(s: &DesktopState) -> El {
             .find(|item| item.key() == tel.media_key)
             .map(Metadata::from)
     });
-    let thumb_w = DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32;
+    let song_line = item.as_ref().and_then(Metadata::song_line);
+    let thumb_w = if tel.media_kind == MediaKind::Music {
+        DOCK_THUMB_H
+    } else {
+        DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32
+    };
     let thumb = match (s.is_live(), item) {
         (true, Some(item)) => art_box(&item_art(s, &item, ArtSlot::Tile), thumb_w, DOCK_THUMB_H)
             .key("transport-artwork")
@@ -829,11 +909,14 @@ pub(super) fn dock(s: &DesktopState) -> El {
         format!("Watch Together · {}", s.room.sync_status())
     } else if s.is_offline() {
         "Offline".to_owned()
+    } else if let Some(line) = song_line {
+        line
     } else if let Some(server) = &s.server_name {
         format!("On {server}")
     } else {
         "Playing".to_owned()
     };
+    let about = format!("{playing}, {detail}");
     let mut info = side().gap(space::MD).child(thumb).child(
         col()
             .shrink()
@@ -861,7 +944,7 @@ pub(super) fn dock(s: &DesktopState) -> El {
         info = info
             .key("transport-expand")
             .role("button")
-            .label(label)
+            .label(format!("{label}: {about}"))
             .help(label)
             .focusable(true)
             .on_press(DesktopState::expand_player);
@@ -872,7 +955,11 @@ pub(super) fn dock(s: &DesktopState) -> El {
         .children(queue_button(s))
         .child(transport_button(s, TransportControl::ToggleMute))
         .child(volume(s))
-        .children((!s.is_offline()).then(|| transport_button(s, TransportControl::ToggleRoom)))
+        // Only a room has anybody to show.
+        .children(
+            (s.in_room() || !s.is_live())
+                .then(|| transport_button(s, TransportControl::ToggleRoom)),
+        )
         .children((s.is_docked() && !s.in_room()).then(|| {
             icon_control(
                 "transport-close",

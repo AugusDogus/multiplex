@@ -4,10 +4,12 @@ use crate::{
     catalog::PlaybackDetails,
     in_window::Setting,
     live::{Command, Flow},
+    metadata::{Kind, Metadata},
     playback::{PlaybackBackend, SeekTarget, TransportState},
 };
 use mpx_protocol::{MediaItem, MediaKind};
 use rune::Key;
+use std::sync::Arc;
 
 /// How far the skip buttons, arrow keys and scrubber steps move, shared with Web.
 pub const SKIP_MS: i64 = 10_000;
@@ -76,7 +78,8 @@ pub(crate) struct Cinema {
     pub quality: crate::quality::Quality,
     pub external: Option<u64>,
     pub caption: Option<String>,
-    /// What the viewer queued. It plays before the following episode, whatever Auto Play says.
+    /// What plays next: the rest of an album, and what the viewer queued. It plays before the
+    /// following episode, whatever Auto Play says.
     pub queue: Vec<MediaItem>,
     /// Whether the video is being held to play at double speed.
     pub holding: bool,
@@ -208,7 +211,10 @@ impl DesktopState {
         let previous = self.show_transport_overlay;
         if !self.player_open() {
             self.show_transport_overlay = true;
-        } else if tel.state != TransportState::Playing || !matches!(self.panel, Panel::Closed) {
+        } else if tel.state != TransportState::Playing
+            || tel.media_kind == MediaKind::Music
+            || !matches!(self.panel, Panel::Closed)
+        {
             self.reveal_controls();
         } else if self
             .cinema
@@ -232,6 +238,16 @@ impl DesktopState {
 
     pub fn play_selected(&mut self) {
         if self.is_live() {
+            if let Some(view) = self.open_item() {
+                match view.page.item.kind() {
+                    Kind::Album => return self.play_album(),
+                    Kind::Artist => {
+                        let artist = view.page.item.rating_key.clone();
+                        return self.play_artist(artist);
+                    }
+                    _ => {}
+                }
+            }
             if let Some(item) = self.featured_item().cloned() {
                 self.play(item);
             }
@@ -240,10 +256,77 @@ impl DesktopState {
         }
     }
 
+    /// The open album, from the song Play starts with.
+    fn play_album(&mut self) {
+        let Some(view) = self.open_item() else {
+            return;
+        };
+        let first = view.page.target.as_deref().map(MediaItem::key);
+        let songs = view.page.children.clone();
+        let place = songs.iter().position(|s| Some(&*s.rating_key) == first);
+        self.play_songs(&songs, place.unwrap_or_default());
+    }
+
+    /// Asks for every song of an artist. They play once they are here.
+    fn play_artist(&mut self, artist: String) {
+        self.songs_request = Arc::new(());
+        let request = Arc::downgrade(&self.songs_request);
+        self.send_online(Command::Songs(request, artist));
+    }
+
+    /// Whether the songs of the open artist are on their way.
+    pub(crate) fn is_finding_songs(&self) -> bool {
+        Arc::weak_count(&self.songs_request) > 0
+    }
+
+    pub(super) fn songs_arrived(&mut self, songs: crate::net::Result<Vec<Metadata>>) {
+        match songs {
+            Ok(songs) if songs.is_empty() => {
+                self.status = "There are no songs to play here yet.".into();
+            }
+            Ok(songs) => self.play_songs(&songs, 0),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Plays the song at `place` in a list and goes on through the rest, in the bar under the page.
+    pub(crate) fn play_songs(&mut self, songs: &[Metadata], place: usize) {
+        let machine = self.machine_id.clone().unwrap_or_default();
+        let wanted = songs.get(place).map(|song| song.rating_key.clone());
+        let list: Vec<_> = songs
+            .iter()
+            .filter_map(|song| song.clone().playable(&machine))
+            .collect();
+        let place = list
+            .iter()
+            .position(|song| Some(song.key()) == wanted.as_deref());
+        let Some(place) = place else {
+            self.status =
+                "This song cannot be played. Its file is in a format that Multiplex does not know."
+                    .into();
+            return;
+        };
+        self.panel = Panel::Closed;
+        if self.in_room() {
+            self.status = "Leave Watch Together before playing another title.".into();
+            return;
+        }
+        // A player that is open stays open, and one that is a bar stays a bar.
+        self.docked |= self.player.is_none() || !self.is_playing_music();
+        self.send(Command::PlaySongs(list, place));
+    }
+
+    pub(crate) fn is_playing_music(&self) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|(_, tel)| tel.media_kind == MediaKind::Music)
+    }
+
     pub(crate) fn play(&mut self, item: MediaItem) {
         self.panel = Panel::Closed;
         if self.room.room_id.is_empty() {
-            self.docked = false;
+            // Music plays in the bar under the page.
+            self.docked = matches!(item, MediaItem::Music(_));
             self.send(Command::Play(Box::new(item)));
         } else if self
             .player

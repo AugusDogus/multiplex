@@ -336,6 +336,9 @@ impl DesktopState {
             }
             return true;
         }
+        if self.photo.is_some() && !help {
+            return self.photo_key(key);
+        }
         if matches!(self.panel, Panel::Closed) {
             if help {
                 self.overlays.shortcuts = true;

@@ -1318,6 +1318,20 @@ impl Session {
         })
     }
 
+    /// Every song of an artist, album after album.
+    pub fn songs(&self, artist: &str) -> Result<Vec<Metadata>> {
+        let path = format!("{}/allLeaves", metadata_path(artist)?);
+        let mut songs = vec![];
+        loop {
+            let page = self.list(&path, songs.len())?;
+            let is_last = page.items.is_empty();
+            songs.extend(page.items);
+            if is_last || songs.len() >= page.total {
+                return Ok(songs);
+            }
+        }
+    }
+
     /// The episode a show plays, reading no more seasons than it takes to find it. Specials are
     /// season zero, and wait until every numbered season is watched.
     fn show_target(&self, seasons: &[Metadata]) -> Result<Option<Metadata>> {

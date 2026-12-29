@@ -363,6 +363,10 @@ struct Worker {
     last_progress: Option<(u64, Instant)>,
     /// Titles the viewer lined up, ahead of the following episode.
     queue: VecDeque<MediaItem>,
+    /// What played before, the last one last, for the way back through an album.
+    before: Vec<MediaItem>,
+    /// What plays.
+    now: Option<MediaItem>,
     auto_play: bool,
     defaults: PlaybackDefaults,
     picks: Picks,
@@ -423,6 +427,8 @@ impl Worker {
             download: None,
             syncing: None,
             queue: VecDeque::new(),
+            before: vec![],
+            now: None,
             auto_play: true,
             defaults: PlaybackDefaults::default(),
             picks: Picks::default(),
@@ -583,6 +589,7 @@ impl Worker {
                 | Command::HomeHubs(_)
                 | Command::Recent
                 | Command::Item(..)
+                | Command::Songs(..)
                 | Command::List(..)
                 | Command::Guide(_)
                 | Command::Xml(..)
@@ -643,6 +650,16 @@ impl Worker {
                     .ok_or(Error::Discovery)?;
                 self.install(self.session.switched(index)?, false, Some(open))?
             }
+            Command::PlaySongs(songs, place) => {
+                if self.room.is_some() {
+                    return Err(Error::Media);
+                }
+                self.play_songs(songs, place)?
+            }
+            Command::Songs(request, artist) => self.ask(request, move |session, request| {
+                Update::Songs(request, session.songs(&artist))
+            }),
+            Command::Previous => self.play_previous()?,
             Command::Next => self.play_next()?,
             Command::Dismiss => {
                 self.queue.clear();
@@ -865,7 +882,8 @@ impl Worker {
                     return self.handle(Command::Pause(false));
                 }
                 self.picked_quality = None;
-                self.load_from(&item, VecDeque::new())?
+                self.load_from(&item, VecDeque::new())?;
+                self.before.clear();
             }
             Command::Create(item, users) => {
                 if self.room.is_some() || !matches!(*item, MediaItem::Movie(_) | MediaItem::Tv(_)) {

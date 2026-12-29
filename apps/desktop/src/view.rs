@@ -22,6 +22,7 @@ mod icons;
 mod library;
 mod lobby;
 mod menus;
+mod photo;
 mod player;
 mod search;
 mod settings;
@@ -179,6 +180,9 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
             let root = player::screen(s, title, tel, cx.is_full_screen());
             overlaid(s, root)
         });
+    }
+    if let Some(view) = &s.photo {
+        return tokens::with_palette(ART, || overlaid(s, photo::screen(s, view)));
     }
     if let Some(sign_in) = &s.sign_in {
         return overlaid(s, sign_in::screen(s, sign_in)).children(offline_banner(s));

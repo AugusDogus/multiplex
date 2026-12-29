@@ -171,6 +171,10 @@ impl Worker {
         self.picking = false;
         self.server_tracks = ServerTracks::from_details(&details);
         self.details = details.clone();
+        if matches!(item, MediaItem::Music(_)) {
+            // The player names the artist and the album, and shows the cover.
+            self.details.item = Some(Box::new(item.into()));
+        }
         self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
         let url = if video {
@@ -229,6 +233,7 @@ impl Worker {
         self.reset_rate = None;
         self.player = Some(player);
         self.playing = media_item_title(item);
+        self.now = Some(item.clone());
         self.played = !paused;
         self.report(false);
         Ok(())

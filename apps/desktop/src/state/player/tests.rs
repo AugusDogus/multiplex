@@ -354,3 +354,68 @@ fn a_lost_stream_offers_to_try_again_on_the_player() -> TestResult {
     assert!(rt.find("player-trouble").is_none());
     Ok(())
 }
+
+#[test]
+fn a_song_plays_in_the_bar_with_the_rest_of_its_album_and_names_its_artist() -> TestResult {
+    use crate::{
+        catalog::ItemPage,
+        metadata::{Kind, Metadata},
+        state::{ItemView, Load, Page},
+    };
+    let (mut rt, commands, updates) = online()?;
+    let song = |key: &str, title: &str| -> Result<Metadata, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "ratingKey": key, "type": "track", "title": title, "duration": 200_000,
+            "parentTitle": "Signals", "grandparentTitle": "The Oscillators",
+            "Media": [{"container": "mp3", "audioCodec": "mp3", "Part": [{"key": format!("/{key}.mp3")}]}]
+        }))
+    };
+    let songs = vec![song("1", "One")?, song("2", "Two")?, song("3", "Three")?];
+    let view = ItemView {
+        page: ItemPage {
+            item: Metadata::named(Kind::Album, "album", "Signals"),
+            children: songs.clone(),
+            target: None,
+        },
+        load: Load::Ready,
+    };
+    rt.state.item_views.insert("album".into(), view);
+    rt.state.pages.push(Page::Item("album".into()));
+    rt.frame(0.);
+    rt.click("track-1");
+    let sent = commands.try_iter().find_map(|command| match command {
+        Command::PlaySongs(list, place) => Some((list.len(), place)),
+        _ => None,
+    });
+    assert_eq!(sent, Some((3, 1)));
+
+    let playing = songs[1].clone().playable("").ok_or("a song")?;
+    let details = PlaybackDetails {
+        item: Some(Box::new(Metadata::from(&playing))),
+        ..Default::default()
+    };
+    let mut tel = rt.state.video.telemetry();
+    tel.media_kind = MediaKind::Music;
+    tel.state = TransportState::Playing;
+    tel.presented_frames = 0;
+    updates.send(Update::Details(details, rune::NativeSurface::new()))?;
+    updates.send(Update::Player("Two".into(), tel, None))?;
+    rt.update(|state, _| {
+        state.poll_live();
+    });
+    rt.frame(0.);
+    // The page stays, with the song in a bar under it.
+    assert!(rt.state.is_docked());
+    let words = |rt: &rune::Runtime<DesktopState>| rt.accessibility_json().to_string();
+    assert!(words(&rt).contains("The Oscillators · Signals"));
+    rt.update(|state, _| state.expand_player());
+    rt.frame(0.);
+    for shown in ["player-song-line", "player-cover", "transport-next"] {
+        assert!(rt.find(shown).is_some(), "{shown}");
+    }
+    // There is no picture to wait for.
+    assert!(rt.find("player-buffering").is_none());
+    rt.click("transport-previous");
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Previous)));
+    Ok(())
+}

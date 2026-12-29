@@ -23,6 +23,8 @@ pub enum Kind {
     Track,
     Photo,
     PhotoAlbum,
+    /// A home video, which lies among the photos.
+    Clip,
     Collection,
     Playlist,
     Channel,
@@ -41,6 +43,7 @@ impl Kind {
             "track" => Self::Track,
             "photo" => Self::Photo,
             "photoalbum" => Self::PhotoAlbum,
+            "clip" => Self::Clip,
             "collection" => Self::Collection,
             "playlist" => Self::Playlist,
             "channel" => Self::Channel,
@@ -59,6 +62,7 @@ impl Kind {
             Self::Track => "track",
             Self::Photo => "photo",
             Self::PhotoAlbum => "photoalbum",
+            Self::Clip => "clip",
             Self::Collection => "collection",
             Self::Playlist => "playlist",
             Self::Channel => "channel",
@@ -77,6 +81,7 @@ impl Kind {
             Self::Track => "Track",
             Self::Photo => "Photo",
             Self::PhotoAlbum => "Photo Album",
+            Self::Clip => "Video",
             Self::Collection => "Collection",
             Self::Playlist => "Playlist",
             Self::Channel => "Live TV",
@@ -89,7 +94,7 @@ impl Kind {
         match self {
             Self::Show | Self::Season | Self::Episode => MediaKind::Tv,
             Self::Artist | Self::Album | Self::Track => MediaKind::Music,
-            Self::Photo | Self::PhotoAlbum => MediaKind::Photo,
+            Self::Photo | Self::PhotoAlbum | Self::Clip => MediaKind::Photo,
             Self::Channel => MediaKind::LiveTv,
             Self::Movie | Self::Collection | Self::Playlist | Self::Other => MediaKind::Movie,
         }
@@ -430,7 +435,12 @@ impl Metadata {
                     .or_else(|| count(self.leaf_count, "episode"))
                     .unwrap_or_else(|| kind.label().into()),
             ],
-            Kind::Artist | Kind::Photo | Kind::PhotoAlbum | Kind::Channel | Kind::Other => {
+            Kind::Artist
+            | Kind::Photo
+            | Kind::PhotoAlbum
+            | Kind::Clip
+            | Kind::Channel
+            | Kind::Other => {
                 vec![match year {
                     Some(year) => format!("{} · {year}", kind.label()),
                     None => kind.label().into(),
@@ -445,6 +455,13 @@ impl Metadata {
             .then_some(self.parent_index.zip(self.index))
             .flatten()
             .map(|(season, episode)| crate::view::episode_code(season, episode))
+    }
+
+    /// Who a song is by, and the album it is on.
+    pub fn song_line(&self) -> Option<String> {
+        let parts = [&self.grandparent_title, &self.parent_title];
+        let line: Vec<_> = parts.into_iter().flatten().map(String::as_str).collect();
+        (self.kind() == Kind::Track && !line.is_empty()).then(|| line.join(" · "))
     }
 
     /// Year, runtime and rating, or how much a show or season holds.
@@ -663,8 +680,13 @@ impl Metadata {
         let rating_key = self.rating_key;
         let server_machine_id = machine.to_owned();
         let title = self.title;
+        // A song without a cover of its own has that of its album.
+        let cover = self.thumb.or(match kind {
+            Kind::Track => self.parent_thumb.or(self.grandparent_thumb.clone()),
+            _ => None,
+        });
         let artwork = ArtworkRef {
-            thumb: self.thumb,
+            thumb: cover,
             art: self.art,
             ..Default::default()
         };
@@ -672,7 +694,8 @@ impl Metadata {
         let view_offset_ms = self.view_offset.unwrap_or_default();
         let container = media.container.as_deref().unwrap_or_default();
         Some(match kind {
-            Kind::Movie => MediaItem::Movie(MovieItem {
+            // A home video plays as any other video does.
+            Kind::Movie | Kind::Clip => MediaItem::Movie(MovieItem {
                 rating_key,
                 server_machine_id,
                 title,

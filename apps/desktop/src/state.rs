@@ -31,6 +31,7 @@ mod downloads;
 mod keys;
 mod live_now;
 mod pages;
+mod photo;
 mod player;
 mod room;
 mod search;
@@ -47,6 +48,7 @@ pub use downloads::{Downloads, Transfer};
 pub use keys::FocusTarget;
 pub(crate) use live_now::{LiveNow, airing};
 pub use pages::{ItemView, Listing, Load, Page};
+pub(crate) use photo::PhotoView;
 pub(crate) use player::Cinema;
 use player::HOLD_RATE;
 pub use player::{PlayerPane, SKIP_MS, TransportControl};
@@ -269,6 +271,10 @@ pub struct DesktopState {
     watchlist_titles: HashMap<String, Metadata>,
     watchlist_request: Arc<()>,
     pub(crate) watchlist: Vec<WatchlistItem>,
+    /// Alive while the songs of an artist are wanted.
+    songs_request: Arc<()>,
+    /// The photo in the whole window, and the ones to turn to.
+    pub(crate) photo: Option<PhotoView>,
     /// The account's pins on every server, in Plex order.
     pinned_sources: Vec<PinnedSource>,
     /// Whether a pin change was saved since the catalog loaded, making `pinned_sources` newer
@@ -387,6 +393,8 @@ impl DesktopState {
             watchlist_titles: HashMap::new(),
             watchlist_request: Arc::new(()),
             watchlist: vec![],
+            songs_request: Arc::new(()),
+            photo: None,
             pinned_sources: vec![],
             pins_edited: false,
             pending_pin: None,
