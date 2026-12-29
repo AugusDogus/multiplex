@@ -121,7 +121,7 @@ export function useStream(
             }
             if (intent.live && latest.current.onLost?.()) return;
             setFailure({
-              text: "Playback stopped because the server no longer answers, or cannot play this. Close the player, then play it again.",
+              text: "Playback stopped because the server no longer answers, or cannot play this.",
               details: `${data.type}: ${data.details}`,
             });
           });

@@ -22,6 +22,7 @@ import { Progress, type ProgressEvent, type ProgressState } from "../client/prog
 import { Markers, resolveUpNext, Streams } from "../client/streams";
 import { type SubtitlePlan, Subtitles } from "../client/subtitles";
 import { ReadyPublisher } from "../client/syncplay/readiness";
+import { Arbiter } from "../client/syncplay/arbiter";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import { Button } from "../components/ui/button";
@@ -37,6 +38,7 @@ import {
 import { cn } from "../lib/utils";
 import { itemPosterThumb } from "./Home";
 import {
+  type Flow,
   type CopyOutcome,
   People,
   type PlaybackSample,
@@ -408,12 +410,15 @@ type TrackSettings = {
   readonly restore: () => void;
   /** Re-plans a stream the server dropped; false when one just reopened was dropped again. */
   readonly reopen: () => boolean;
+  /** Re-plans because the viewer asked for it, and plays on. Resolves to why not, if it cannot. */
+  readonly retry: () => Promise<Problem | undefined>;
 };
 const noSettings: TrackSettings = {
   groups: [],
   textTrack: undefined,
   restore: () => {},
   reopen: () => false,
+  retry: () => Promise.resolve(undefined),
 };
 
 /**
@@ -421,7 +426,7 @@ const noSettings: TrackSettings = {
  * and a stopped stream (page restore, or dropped by the server) always re-plan what plays, putting
  * its pair back on the server first.
  */
-type SwitchReason = "Track" | "Quality" | "PageRestore" | "StreamLost";
+type SwitchReason = "Track" | "Quality" | "PageRestore" | "StreamLost" | "Retry";
 
 /** What a failed switch leaves playing, and how to try again. */
 function switchFailed(
@@ -441,6 +446,8 @@ function switchFailed(
         before: "The server stopped playback, and it did not start again.",
         after: retry,
       });
+    case "Retry":
+      return Problem.of(outcome.error, { before: "Playback did not start again." });
     case "Quality":
       return Problem.of(outcome.error, {
         before: "The quality did not change, and playback continues as before.",
@@ -479,6 +486,8 @@ function useTrackSettings(args: {
   readonly handle: RefObject<TransportHandle | null>;
   readonly onReplanned: (planned: Planned, resume: Resume) => void;
   readonly notices: Notices;
+  /** Where a stream started again goes on, when that is not where it stopped. */
+  readonly retryAt?: () => number;
 }): TrackSettings {
   const { client, server, planned, handle } = args;
   /** Picks the server is known to stream; unset means the part's own selection. */
@@ -594,7 +603,12 @@ function useTrackSettings(args: {
    * thereby puts back what plays before it plans, and no re-plan starts while an earlier write is
    * in flight.
    */
-  function switchTo(to: TrackSelection, next: Prefs, reason: SwitchReason, commit: () => void) {
+  function attempt(
+    to: TrackSelection,
+    next: Prefs,
+    reason: SwitchReason,
+    commit: () => void,
+  ): Promise<Problem | undefined> {
     const replan: Replan = reason === "Track" ? "IfChanged" : "Always";
     // The server holds `to` once the switcher saved it, and planning reads the part's flags.
     const nextItem = Streams.withSelection(item, {
@@ -602,7 +616,7 @@ function useTrackSettings(args: {
       subtitleId: to.subtitleId,
     });
     // `selectStreams` and planning fail differently; both carry a reader-facing message.
-    void switcher
+    return switcher
       .run<PlaybackIntent, Described>({
         from: playing,
         to,
@@ -618,24 +632,32 @@ function useTrackSettings(args: {
       .then((outcome) => {
         switch (outcome.kind) {
           case "Superseded":
-            return;
+            return undefined;
           case "Failed":
-            return args.notices.say("Stream", switchFailed(reason, outcome, hasQualityPicker));
+            return switchFailed(reason, outcome, hasQualityPicker);
           case "Replanned":
             // The player kept going (or stayed paused) while the new stream was planned: resume
             // from where it is now, in the same play state.
             args.onReplanned(
               { item: nextItem, intent: outcome.planned, prefs: next },
-              resumeFrom(handle),
+              reason === "Retry"
+                ? { atSeconds: args.retryAt?.() ?? resumeFrom(handle).atSeconds, autoplay: true }
+                : resumeFrom(handle),
             );
             args.notices.settle("Stream");
-            return commit();
+            commit();
+            return undefined;
           case "Kept":
             args.notices.settle("Stream");
-            return commit();
+            commit();
+            return undefined;
         }
       });
   }
+  const switchTo = (...how: Parameters<typeof attempt>) =>
+    void attempt(...how).then((problem) => {
+      if (problem !== undefined) args.notices.say("Stream", problem);
+    });
 
   // The restored page re-plans through the switcher like a quality change, so the server holds
   // what plays (a dropped write may have left another pair) before the new transcode starts.
@@ -645,7 +667,8 @@ function useTrackSettings(args: {
     switchTo(playing, prefs, "StreamLost", () => {});
     return true;
   };
-  if (!hasQualityPicker) return { groups: [], textTrack, restore, reopen };
+  const retry = () => attempt(playing, prefs, "Retry", () => {});
+  if (!hasQualityPicker) return { groups: [], textTrack, restore, reopen, retry };
 
   const groups: SettingsGroup[] = [];
   if (partId !== undefined && audio.length > 0)
@@ -710,15 +733,18 @@ function useTrackSettings(args: {
         switchTo(playing, { ...prefs, quality, qualityPicked: true }, "Quality", () => {});
     },
   });
-  return { groups, textTrack, restore, reopen };
+  return { groups, textTrack, restore, reopen, retry };
 }
 
 const noticeCard =
   "bg-popover text-popover-foreground flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg";
 
-function PlayerNotice({ notices }: { readonly notices: Notices }) {
-  const { problem } = notices;
-  return problem === null ? null : (
+function PlayerNotice(props: { readonly notices: Notices; readonly flow: Flow }) {
+  const { notices } = props;
+  const { problem, topic } = notices;
+  // It says that playback continues, so it goes once the picture stands still.
+  const isUntrue = topic === "Progress" && props.flow !== "Playing";
+  return problem === null || isUntrue ? null : (
     <div className={cn(noticeCard, "items-start")} role="alert">
       <div className="min-w-0 py-1">
         <p className="text-pretty">{problem.text}</p>
@@ -766,6 +792,7 @@ export function SoloPlayer(props: {
   const [next, setNext] = useState<MediaItem | undefined>(undefined);
   const [autoPlay, setAutoPlay] = useState(Storage.autoPlay);
   const handle = useRef<TransportHandle>(null);
+  const [flow, setFlow] = useState<Flow>("Playing");
   const { say } = notices;
   const { item, intent } = planned;
   // A re-plan swaps in the item with its new stream pair; the episode itself never changes here.
@@ -807,19 +834,21 @@ export function SoloPlayer(props: {
     };
   }, [client, server, opened, say]);
 
+  async function retune(channel: LiveChannel) {
+    const outcome = await retuned(client, server, channel, (stream) =>
+      prepareLive(client, server, channel.channel, stream),
+    );
+    if (Result.isFailure(outcome)) return outcome.failure;
+    notices.settle("Stream");
+    onReplanned(outcome.success, { atSeconds: 0, autoplay: true });
+    return undefined;
+  }
+  const { live: channel } = planned;
   const live = useLiveChannel({
     client,
     server,
-    live: planned.live,
-    onRetune: async (channel) => {
-      const outcome = await retuned(client, server, channel, (stream) =>
-        prepareLive(client, server, channel.channel, stream),
-      );
-      if (Result.isFailure(outcome)) return outcome.failure;
-      notices.settle("Stream");
-      onReplanned(outcome.success, { atSeconds: 0, autoplay: true });
-      return undefined;
-    },
+    live: channel,
+    onRetune: retune,
     onError: (problem) => say("Stream", problem),
   });
 
@@ -876,6 +905,8 @@ export function SoloPlayer(props: {
       {...(upNext ? { upNext } : {})}
       onSample={live?.onSample ?? progress.onSample}
       onStreamLost={live?.onStreamLost ?? settings.reopen}
+      onRetry={channel === undefined ? settings.retry : () => retune(channel)}
+      onFlow={setFlow}
       onSeek={() => {}}
       onPlayPause={() => {}}
       onClose={() => {
@@ -884,7 +915,7 @@ export function SoloPlayer(props: {
       }}
     >
       <OverPicture>
-        <PlayerNotice notices={notices} />
+        <PlayerNotice notices={notices} flow={flow} />
       </OverPicture>
     </Transport>
   );
@@ -910,6 +941,7 @@ export function TogetherSession(props: {
   // The player loads paused behind the lobby; the room's commands decide when it plays.
   const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: false });
   const notices = useNotice();
+  const [flow, setFlow] = useState<Flow>("Playing");
   const { say } = notices;
   const [picking, setPicking] = useState(false);
   /** Friends invited since the room was opened; the room itself lists the ones before. */
@@ -936,6 +968,8 @@ export function TogetherSession(props: {
     handle,
     onReplanned,
     notices,
+    // The room went on meanwhile.
+    retryAt: () => Arbiter.positionAt(sync.state(), Date.now()) / 1000,
   });
   useTranscodeSession({
     client,
@@ -983,7 +1017,9 @@ export function TogetherSession(props: {
   const disconnected = view.connected ? null : (
     <div className={noticeCard} role="status">
       <span>
-        Disconnected from the room. Playback continues locally; reconnect to sync with it again.
+        {flow === "Playing"
+          ? "Disconnected from the room. Playback continues here; reconnect to join it again."
+          : "Disconnected from the room. Reconnect to join it again."}
       </span>
       <Button
         type="button"
@@ -998,7 +1034,7 @@ export function TogetherSession(props: {
   );
   const banner = (
     <>
-      <PlayerNotice notices={notices} />
+      <PlayerNotice notices={notices} flow={flow} />
       {disconnected}
     </>
   );
@@ -1094,6 +1130,8 @@ export function TogetherSession(props: {
         skips={skips(item)}
         onSample={progress.onSample}
         onStreamLost={settings.reopen}
+        onRetry={settings.retry}
+        onFlow={setFlow}
         onReadiness={ready.report}
         onSeek={(ms) => act(sync.seek(ms))}
         onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}

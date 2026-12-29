@@ -29,3 +29,4 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Search finds collections.
 - Watch Together: two seeks in quick succession end at the second one. The first no longer comes back and undoes it.
 - Desktop: 10-bit films show a picture on Linux. Holding an arrow key no longer freezes a film. Subtitles come on time and in the chosen language.
+- Web: when the server goes away during a film, the player says so within ten seconds instead of showing a spinner for forty, and **Try Again** goes on from the same place. In a room it goes on where the room is. "Playback continues" no longer stands beside a picture that has stopped.
