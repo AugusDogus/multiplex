@@ -39,9 +39,6 @@ import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.tokens.MultiplexTokens
 
-/** What to say about someone in the lobby. */
-private val Seat.line: String get() = if (participant.status == ParticipantStatus.InLobby) (if (ready) "Ready" else "Getting ready") else participant.status.label
-
 /** The lobby's actions in order: a dropped room is rejoined first, Start is the host's, and only a room with a video can be opened. */
 internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean): List<String> = listOfNotNull(
     when {
@@ -68,7 +65,7 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val people = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
     val start = WatchTogether.start(snapshot, room.hosting)
-    val hint = WatchTogether.lobbyHint(start, alone = people.size <= 1, everyoneHere = people.none { it.participant.status == ParticipantStatus.Invited }, playing = playing)
+    val hint = WatchTogether.lobbyHint(start, people, playing)
     val actions = lobbyActions(start, playing, hasVideo = shown != null)
     val stage = shown?.let { TvStage.of(it.server, it.item, page = true) } ?: TvStage(null, room.room.title.ifBlank { WATCH_TOGETHER }, summary = "This room's video is not available to you, so playback cannot open here.")
     OnStage(stage)
@@ -90,9 +87,10 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
                         else -> TvButton(spot, action, openPlayer, icon = Icons.Default.PlayArrow)
                     }
                 }
-                Text(hint, Modifier.padding(start = Tv.half), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary, maxLines = 1)
             }
-            ShelfTitle("Who's Here")
+            // On a line of its own: beside the buttons it ran on over the picture.
+            Text(hint, style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary, maxLines = 1)
+            ShelfTitle("Participants")
             Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) { people.take(MAX_SEATS).forEach { Person(it) } }
         }
     }
@@ -115,7 +113,7 @@ private fun Person(seat: Seat) {
         Text(seat.name, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tv.quarter)) {
             Box(Modifier.size(Tv.half).background(color, CircleShape))
-            Text(seat.line, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1)
+            Text(seat.status, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1)
         }
     }
 }

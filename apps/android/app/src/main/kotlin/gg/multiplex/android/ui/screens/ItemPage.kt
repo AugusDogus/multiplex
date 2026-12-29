@@ -226,7 +226,8 @@ private fun Backdrop(item: MediaItem, modifier: Modifier) {
     val path = MediaFacts.backdrop(item) ?: return
     val url = with(LocalDensity.current) { LocalImages.current.url(path, viewport.width.toPx(), (viewport.width / if (viewport.isExpanded) MultiplexTokens.Primitive.HeroBackdrop.ratio else 1f).toPx()) }
     Box(modifier) {
-        AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.matchParentSize())
+        // Short of the bottom, where rounding would let a line of the picture show under the fade.
+        AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.matchParentSize().padding(bottom = 1.dp))
         Box(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(0f to canvas.copy(alpha = 0.55f), 0.3f to canvas.copy(alpha = 0.45f), 0.7f to canvas.copy(alpha = 0.85f), 1f to canvas),
@@ -379,7 +380,7 @@ private fun OtherActions(item: MediaItem, viewModel: AppViewModel) {
     val server = LocalServer.current
     val context = LocalContext.current
     var menu by remember(item.ratingKey) { mutableStateOf(false) }
-    if (canMark(item)) WatchedToggle(item, viewModel)
+    if (hasWatchedCheck(item)) WatchedToggle(item, viewModel)
     if (kindOf(item) != null || item.type == MediaCollection.TYPE) {
         OutlinedButton(
             onClick = {
@@ -464,6 +465,6 @@ private fun DeletePlaylistButton(item: MediaItem, viewModel: AppViewModel) {
 
 fun deletePlaylistLabel(confirming: Boolean): String = if (confirming) CONFIRM_DELETE else "Delete Playlist"
 
-/** `12 items · 2h 10m`, under a list's heading. */
+/** `12 songs · 48m`, under a list's heading. */
 internal fun listSummary(items: List<MediaItem>): String =
-    listOfNotNull(MediaFormat.itemCount(items.size), items.sumOf { it.duration ?: 0 }.takeIf { it > 0 }?.let(MediaFormat::duration)).joinToString(" · ")
+    listOfNotNull(MediaFormat.count(items), items.sumOf { it.duration ?: 0 }.takeIf { it > 0 }?.let(MediaFormat::duration)).joinToString(" · ")

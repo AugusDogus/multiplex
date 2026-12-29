@@ -346,10 +346,11 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         if (heldFrom != null) HoldPill(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = spacing.half))
         val error = status.error
         if (error != null) {
+            val canLower = canPickQuality && quality.lower() != null
             PlaybackErrorBanner(
-                error.message(inRoom = synced),
+                error.message(inRoom = synced, canLower),
                 status.errorDetails,
-                canLowerQuality = canPickQuality && quality.lower() != null,
+                canLowerQuality = canLower,
                 onRetry = viewModel::retryPlayback,
                 onLowerQuality = viewModel::lowerQuality,
                 modifier = Modifier.align(Alignment.Center).safeDrawingPadding(),
@@ -374,13 +375,14 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                     Modifier.fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Multiplex.palette.canvas.copy(alpha = 0f), Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity))))
                         .displayCutoutPadding()
-                        .padding(horizontal = spacing.gutter, vertical = spacing.half),
+                        .padding(start = spacing.gutter, top = spacing.half, end = spacing.gutter, bottom = spacing.gutter),
                 ) { MultiplexScrubber(status, liveView, onSeek = viewModel::seek, onScrubbing = { scrubbing = it }) }
             }
         }
         // Over everything, so they stay in reach whatever else is showing.
         Fading(controls, Modifier.align(Alignment.TopEnd)) {
-            Row(Modifier.safeDrawingPadding().padding(spacing.quarter)) {
+            // The last glyph is as far from the top as from the side, on the same margin as the title.
+            Row(Modifier.safeDrawingPadding().padding((spacing.gutter - IconMargin).coerceAtLeast(0.dp))) {
                 if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running) }
                 if (room != null) {
                     PlayerIcon(Icons.Default.Groups, ROOM) {
@@ -442,6 +444,9 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
 
 private val IconTarget = 48.dp
 
+/** Between the edge of a button and the glyph in it. */
+private val IconMargin = 12.dp
+
 /** A full touch target, so no invisible margin is added below it and the gaps stay even. */
 private val PromptHeight = 48.dp
 
@@ -462,7 +467,7 @@ private fun TitleBar(item: MediaItem?, status: PlaybackStatus.Active, live: Live
         Modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity), palette.canvas.copy(alpha = 0f))))
             .safeDrawingPadding()
-            .padding(start = spacing.gutter, top = spacing.half, end = spacing.gutter, bottom = spacing.gutter * 2),
+            .padding(start = spacing.gutter, top = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter * 2),
     ) {
         val detail = if (live != null) live.detail else item?.let { listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)) }?.joinToString(" · ")
         Column(Modifier.fillMaxWidth(TITLE_FRACTION), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {

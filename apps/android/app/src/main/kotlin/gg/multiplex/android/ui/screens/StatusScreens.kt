@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -247,6 +248,9 @@ internal fun serverLine(server: ServerChoice, pick: ServerPick?): String = when 
     else -> "Not reachable"
 }
 
+/** Between the edge of an icon button and its glyph. */
+private val ArrowMargin = 12.dp
+
 internal const val NO_SERVER_LIST = "plex.tv lists your servers, and it has not answered yet."
 
 @Composable
@@ -256,7 +260,8 @@ private fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -
     val spacing = Multiplex.spacing
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().safeDrawingPadding(), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        // The arrow, the title and the servers' icons start on one line down the page.
+        IconButton(onClick = onBack, Modifier.padding(start = (spacing.gutter - ArrowMargin).coerceAtLeast(0.dp))) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         Text("Choose Server", Modifier.padding(horizontal = spacing.gutter).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
         if (servers.isEmpty()) Text(NO_SERVER_LIST, Modifier.padding(horizontal = spacing.gutter), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
         LazyColumn(Modifier.weight(1f)) {
@@ -267,6 +272,7 @@ private fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -
                     leadingContent = { Icon(Icons.Default.Dns, null) },
                     trailingContent = if (opening) ({ BusySpinner(Modifier.size(spacing.gutter)) }) else null,
                     supportingContent = { Text(serverLine(server, pick)) },
+                    contentPadding = PaddingValues(horizontal = spacing.gutter, vertical = spacing.half),
                 ) { Text(server.name) }
             }
         }

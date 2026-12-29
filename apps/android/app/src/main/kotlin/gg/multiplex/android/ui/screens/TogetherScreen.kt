@@ -74,6 +74,8 @@ import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.syncplay.RoomSnapshot
+import gg.multiplex.core.together.LobbyRoster
+import gg.multiplex.core.together.Participant
 import gg.multiplex.core.together.Room
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.flow.combine
@@ -86,6 +88,10 @@ fun homeRooms(together: TogetherState): List<Room> = when (together) {
     is TogetherState.Lobby -> together.rooms
     is TogetherState.InRoom -> listOf(together.room)
 }
+
+/** Everyone [room] was made for, you first, with the photo Plex has of them. */
+internal fun roomPeople(room: Room, you: PlexUser, friends: Remote<List<Friend>>): List<Participant> =
+    LobbyRoster.of(room.users, seats = emptyList(), playing = false, you, (friends as? Remote.Loaded)?.value.orEmpty())
 
 /** Participant summary for a Watch Together room tile. */
 fun roomParticipants(users: List<String>): String {
@@ -110,6 +116,7 @@ internal fun WatchTogetherShelf(
     media: Map<String, RoomMedia>,
     request: RoomRequest?,
     you: PlexUser,
+    friends: Remote<List<Friend>>,
     onJoin: (Room) -> Unit,
     onRemove: (Room) -> Unit,
     onOpenActiveRoom: () -> Unit,
@@ -120,8 +127,7 @@ internal fun WatchTogetherShelf(
         RoomCard(
             room = room,
             media = media[room.id],
-            // You lead your own rooms' names, as you do in the lobby.
-            people = room.users.sortedByDescending { it.id == you.id }.map { it.title },
+            people = roomPeople(room, you, friends),
             joined = joined,
             opening = request == RoomRequest.Joining(room.id),
             onClick = { if (joined) onOpenActiveRoom() else onJoin(room) },
@@ -132,7 +138,7 @@ internal fun WatchTogetherShelf(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun RoomCard(room: Room, media: RoomMedia?, people: List<String>, joined: Boolean, opening: Boolean, onClick: () -> Unit, onRemove: (() -> Unit)?) {
+private fun RoomCard(room: Room, media: RoomMedia?, people: List<Participant>, joined: Boolean, opening: Boolean, onClick: () -> Unit, onRemove: (() -> Unit)?) {
     val aspect = MultiplexTokens.Primitive.TilePoster
     val title = media?.let { MediaFacts.title(it.item) } ?: room.title.ifBlank { WATCH_TOGETHER }
     var menu by remember(room.id) { mutableStateOf(false) }
@@ -149,7 +155,7 @@ private fun RoomCard(room: Room, media: RoomMedia?, people: List<String>, joined
                 width = posterWidth(aspect),
                 onClick = onClick,
                 onClickLabel = if (joined) "Open room" else "Join room",
-                lines = listOf(roomParticipants(people)),
+                lines = listOf(roomParticipants(people.map { it.name })),
                 badge = { RoomBadge(joined) },
                 menu = if (onRemove == null) null else ({ CardMenuButton(title) { menu = true } }),
                 overlay = {
@@ -176,9 +182,9 @@ private fun RoomCard(room: Room, media: RoomMedia?, people: List<String>, joined
 
 private const val OPENING_SCRIM_ALPHA = 0.6f
 
-/** Up to [MAX_AVATARS] overlapping initials over a vignette. The names are in the caption, so TalkBack skips these. */
+/** Up to [MAX_AVATARS] overlapping faces over a vignette. The names are in the caption, so TalkBack skips these. */
 @Composable
-private fun AvatarStack(people: List<String>, modifier: Modifier = Modifier) {
+private fun AvatarStack(people: List<Participant>, modifier: Modifier = Modifier) {
     if (people.isEmpty()) return
     val palette = Multiplex.darkPalette
     val spacing = Multiplex.spacing
@@ -190,7 +196,7 @@ private fun AvatarStack(people: List<String>, modifier: Modifier = Modifier) {
             .clearAndSetSemantics {},
         horizontalArrangement = Arrangement.spacedBy(-AvatarOverlap),
     ) {
-        people.take(MAX_AVATARS).forEach { Avatar(it, null, AvatarSize, Modifier.border(AvatarRing, palette.canvas, CircleShape)) }
+        people.take(MAX_AVATARS).forEach { Avatar(it.name, it.thumb, AvatarSize, Modifier.border(AvatarRing, palette.canvas, CircleShape)) }
     }
 }
 

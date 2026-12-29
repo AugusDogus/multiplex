@@ -236,7 +236,7 @@ private fun LazyListScope.posters(children: List<MediaItem>, viewModel: AppViewM
         val spacing = Multiplex.spacing
         val width = gridTileWidth()
         val columns = if (Multiplex.viewport.isExpanded) ((Multiplex.viewport.width * WIDE_CONTENT_FRACTION) / (width + spacing.half)).toInt().coerceAtLeast(2) else ((Multiplex.viewport.width - spacing.gutter) / (width + spacing.half)).toInt().coerceAtLeast(2)
-        Titled(MediaFormat.itemCount(children.size)) {
+        Titled(MediaFormat.count(children)) {
             Column(Modifier.padding(horizontal = spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
                 children.chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
@@ -283,7 +283,8 @@ private fun ItemRow(item: MediaItem, siblings: List<MediaItem>, viewModel: AppVi
         if (showArt) Poster(item, RowArt)
         Column(Modifier.weight(1f)) {
             Text(MediaFacts.title(item), style = type.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            MediaFacts.cardLines(item).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" · "), style = type.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            // On an album every song would only repeat the name at the top of the page.
+            MediaFacts.cardLines(item).takeIf { it.isNotEmpty() && number == null }?.let { Text(it.joinToString(" · "), style = type.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         item.duration?.takeIf { it > 0 }?.let { Text(MediaFormat.duration(it), style = type.bodySmall, color = palette.textSecondary) }
         Box {

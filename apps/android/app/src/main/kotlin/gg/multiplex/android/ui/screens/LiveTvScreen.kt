@@ -31,9 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -62,6 +65,9 @@ private const val HOUR_MINUTES = 60
 
 /** Slots of [MultiplexTokens.Primitive.EpgSlotMinutes] in the hour each column of the guide stands for. */
 private const val SLOTS_PER_HOUR = HOUR_MINUTES / MultiplexTokens.Primitive.EpgSlotMinutes
+
+/** An hour on a phone, in channel columns: half an hour has room for a word or two. */
+private const val PHONE_HOUR = 2.4f
 
 /** What the guide has loaded for the server on screen. */
 internal sealed interface Guide {
@@ -110,7 +116,7 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     val viewport = Multiplex.viewport
     val slotMinutes = MultiplexTokens.Primitive.EpgSlotMinutes
     val channelColumn = viewport.width * (MultiplexTokens.Primitive.EpgChannelColumnPct / 100f)
-    val hourWidth = channelColumn * if (viewport.isExpanded) 1f else 1.5f
+    val hourWidth = channelColumn * if (viewport.isExpanded) 1f else PHONE_HOUR
     val slotWidth = hourWidth / SLOTS_PER_HOUR
     val rowHeight = viewport.vh(MultiplexTokens.Primitive.EpgRowHeightVh)
     val headerHeight = spacing.gutter * 2
@@ -172,9 +178,12 @@ private fun ChannelCell(channel: Channel, height: Dp) {
     val server = LocalServer.current
     Column(Modifier.fillMaxWidth().height(height).padding(horizontal = Multiplex.spacing.half), verticalArrangement = Arrangement.Center) {
         val size = Multiplex.spacing.gutter
-        channel.thumb?.let { serverImage(server, it, size, size) }?.let { AsyncImage(it, null, Modifier.size(size), contentScale = ContentScale.Fit) }
-        Text(channel.title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = if (channel.thumb == null) 2 else 1, overflow = TextOverflow.Ellipsis)
-        channel.vcn?.let { Text("Channel $it", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        // The number beside the logo leaves the name two lines, enough for most to be read in full.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter)) {
+            channel.thumb?.let { serverImage(server, it, size, size) }?.let { AsyncImage(it, null, Modifier.size(size), contentScale = ContentScale.Fit) }
+            channel.vcn?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1) }
+        }
+        Text(channel.title, style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -196,9 +205,20 @@ private fun ProgramCell(cell: EpgCell, slotWidth: Dp, nowOffset: Dp, live: Boole
             .clickable(enabled = live, role = Role.Button, onClickLabel = "Watch", onClick = onTune),
     ) {
         if (live) NowLine(Modifier.offset(x = nowOffset - start - gap).fillMaxHeight())
-        Text(cell.airing.title, modifier = Modifier.padding(spacing.half).background(fill), style = MaterialTheme.typography.titleSmall, color = if (live) palette.textPrimary else palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val style = MaterialTheme.typography.titleSmall
+        val lines = titleLines(cell.airing.title, style, slotWidth * cell.spanSlots - gap * 2 - spacing.half * 2)
+        // Its own background, a little larger than the words, so that the line for now stops short of them.
+        Text(cell.airing.title, Modifier.padding(spacing.quarter).background(fill).padding(spacing.quarter), style = style, color = if (live) palette.textPrimary else palette.textSecondary, maxLines = lines, overflow = TextOverflow.Ellipsis)
         if (tuning) BusySpinner(Modifier.align(Alignment.BottomEnd).padding(spacing.half).size(spacing.gutter).semantics { contentDescription = "Tuning ${cell.airing.title}" })
     }
+}
+
+/** Two lines for a [title] whose every word fits in [width], else one: a word is cut at its end, never broken in the middle. */
+@Composable
+private fun titleLines(title: String, style: TextStyle, width: Dp): Int {
+    val measurer = rememberTextMeasurer()
+    val room = with(LocalDensity.current) { width.toPx() }
+    return remember(title, style, room) { if (title.split(' ').all { measurer.measure(it, style, softWrap = false).size.width <= room }) 2 else 1 }
 }
 
 /** The present, as a line down the guide. */

@@ -176,9 +176,9 @@ class BrowseTest {
                 val cabin = cabinBase.copy(name = "Cabin", machineIdentifier = "cabin")
                 val down = den.copy(name = "Attic", machineIdentifier = "attic", uri = "http://127.0.0.1:1")
                 val results = ok(SearchResults.search(library, listOf(den, cabin, down), "light"))
-                assertEquals(listOf("Movies", "TV Shows & Episodes"), results.groups.map { it.title })
+                assertEquals(listOf("Movies", "TV Shows", "Episodes"), results.groups.map { it.title })
                 assertEquals(listOf("Den", "Cabin"), results.groups[0].hits.map { it.server.name })
-                assertEquals(listOf("Lights Out", "Lightyear"), results.groups[1].hits.map { it.item.title })
+                assertEquals(listOf("Lightyear", "Lights Out"), results.groups.drop(1).flatMap { it.hits }.map { it.item.title })
                 assertEquals(1, results.failures.size)
                 assertTrue(SearchResults.search(library, listOf(down), "light") is PlexResult.Err)
             }

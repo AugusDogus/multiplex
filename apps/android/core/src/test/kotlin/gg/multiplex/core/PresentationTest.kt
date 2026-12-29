@@ -5,6 +5,7 @@ import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Subscription
 import gg.multiplex.core.media.InfoRow
 import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.net.PlexJson
@@ -63,11 +64,20 @@ class PresentationTest {
     }
 
     @Test
+    fun `music is called what it is, and an album says who it is by`() {
+        val album = MediaItem("5", "/library/metadata/5", "album", "Llamigos", parentTitle = "The Herd")
+        val song = MediaItem("6", "/library/metadata/6", "track", "Spit", parentTitle = "Llamigos", grandparentTitle = "The Herd")
+        assertEquals("The Herd", MediaFacts.secondaryTitle(album))
+        assertEquals(listOf("1 album", "2 songs", "1 song", "2 items", "0 items"), listOf(listOf(album), listOf(song, song), listOf(song), listOf(song, album), emptyList()).map(MediaFormat::count))
+    }
+
+    @Test
     fun `last watched counts days, then gives the date`() {
         val day = 86_400_000L
         val watched = movie.copy(lastViewedAt = 1_000_000)
         fun at(days: Long) = MediaFacts.lastWatched(watched, 1_000_000_000L + days * day) { "Jan 12" }
         assertEquals(listOf("Watched today", "Watched yesterday", "Watched 3 days ago", "Watched Jan 12"), listOf(0L, 1L, 3L, 9L).map(::at))
+        assertEquals("a song is not watched", "Played today", MediaFacts.lastWatched(watched.copy(type = "track"), 1_000_000_000L) { "" })
         assertNull(MediaFacts.lastWatched(movie.copy(lastViewedAt = 0), 0) { "" })
     }
 

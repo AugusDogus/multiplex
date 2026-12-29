@@ -51,6 +51,7 @@ import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.PlaylistType
 
 const val MARK_WATCHED = "Mark Watched"
@@ -96,9 +97,15 @@ fun canWatchTogether(item: MediaItem): Boolean = item.type in WATCHED_TOGETHER
 /** Only an item with a resume point is on Continue Watching. */
 fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L
 
+/** Whether [item]'s page has a check for watched. Nobody ticks off songs as they do films, so music is marked in its menu. */
+fun hasWatchedCheck(item: MediaItem): Boolean = canMark(item) && kindOf(item) != MediaKind.Music
+
+/** The one mark a menu offers. A title begun but not finished is still to be watched. */
+private fun markOffered(item: MediaItem): ItemAction = if (item.isWatched) ItemAction.MarkUnwatched else ItemAction.MarkWatched
+
 /**
  * What [item]'s menu offers. Its own page ([onPage]) has buttons for Watch Together and watched beside
- * the menu, so only cards and rows list those. Queue actions show while something like it plays ([canQueue]).
+ * the menu, so only cards and rows list those; there the menu can still take back a title that is only begun. Queue actions show while something like it plays ([canQueue]).
  */
 fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?, onPage: Boolean = false): List<MenuEntry> = buildList {
     if (canWatchTogether(item) && !onPage) add(MenuEntry(ItemAction.WatchTogether))
@@ -108,8 +115,11 @@ fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, do
     }
     if (PlaylistType.forItem(item) != null) add(MenuEntry(ItemAction.AddToPlaylist))
     if (watchlist != null) add(MenuEntry(if (watchlist.onList) ItemAction.RemoveFromWatchlist else ItemAction.AddToWatchlist, enabled = !watchlist.saving))
-    if (canMark(item) && !item.isWatched && !onPage) add(MenuEntry(ItemAction.MarkWatched))
-    if (canMark(item) && item.hasWatchProgress) add(MenuEntry(ItemAction.MarkUnwatched))
+    if (onPage && hasWatchedCheck(item)) {
+        if (item.hasWatchProgress && !item.isWatched) add(MenuEntry(ItemAction.MarkUnwatched))
+    } else if (canMark(item)) {
+        add(MenuEntry(markOffered(item)))
+    }
     if (item.type in DOWNLOADABLE) {
         when (download) {
             null -> add(MenuEntry(ItemAction.Download))

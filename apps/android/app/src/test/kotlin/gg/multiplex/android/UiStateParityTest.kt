@@ -26,6 +26,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.together.Participant
 import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
@@ -41,12 +42,14 @@ import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.together.Room
+import gg.multiplex.core.together.RoomUser
 import gg.multiplex.core.together.SourceUri
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import gg.multiplex.android.ui.screens.roomPeople
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -122,8 +125,12 @@ class UiStateParityTest {
         link = link,
     )
 
+    private fun person(name: String, status: ParticipantStatus = ParticipantStatus.InLobby, ready: Boolean = true) =
+        gg.multiplex.android.Seat(Participant(name, name, null, isYou = name == "Augie", status), ready)
+
     private fun lobbyHints(): List<String> = listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost, RoomStart.Reconnect).flatMap { start ->
-        listOf(true, false).flatMap { a -> listOf(true, false).flatMap { b -> listOf(true, false).map { c -> WatchTogether.lobbyHint(start, alone = a, everyoneHere = b, playing = c) } } }
+        val rooms = listOf(listOf(person("Augie")), listOf(person("Augie", ready = false), person("Jo")), listOf(person("Augie"), person("Jo", ParticipantStatus.Invited)))
+        rooms.flatMap { seats -> listOf(true, false).map { WatchTogether.lobbyHint(start, seats, playing = it) } }
     }
 
     /** Each screen's reachable states, as the text they render. */
@@ -238,15 +245,27 @@ class UiStateParityTest {
     }
 
     @Test
+    fun `a room on Home shows the photos of the people in it, you first`() {
+        val users = listOf(RoomUser(81, "Sam & Jo"), RoomUser(1, "augie"), RoomUser(9, "Stranger"))
+        val people = roomPeople(room.copy(users = users), session.user.copy(thumb = "/you.png"), Remote.Loaded(listOf(Friend(81, "Sam & Jo", "samjo", "/sam.png"))))
+        assertEquals(listOf("Augie" to "/you.png", "Sam & Jo" to "/sam.png", "Stranger" to null), people.map { it.name to it.thumb })
+    }
+
+    @Test
     fun `the lobby says what it is waiting for and never promises more`() {
-        fun hint(start: RoomStart, alone: Boolean = false, here: Boolean = true, playing: Boolean = false) = WatchTogether.lobbyHint(start, alone, here, playing)
-        assertEquals("Invite a friend to start watching together.", hint(RoomStart.Ready, alone = true))
-        assertEquals("Waiting for everyone to join.", hint(RoomStart.WaitingForReady, here = false))
-        assertEquals("Everyone is here. Press Start when you are ready.", hint(RoomStart.Ready))
-        assertEquals("Getting the stream ready.", hint(RoomStart.WaitingForReady))
-        assertEquals("Waiting for the host to start.", hint(RoomStart.WaitingForHost, here = false))
-        assertEquals("Playing now. Join to catch up.", hint(RoomStart.WaitingForHost, playing = true))
-        assertEquals("Lost the connection to the room. Reconnect to sync again.", hint(RoomStart.Reconnect, alone = true))
+        val you = person("Augie")
+        fun hint(vararg others: gg.multiplex.android.Seat, start: RoomStart = RoomStart.Ready, playing: Boolean = false) = WatchTogether.lobbyHint(start, listOf(you) + others, playing)
+        fun missing(name: String) = person(name, ParticipantStatus.Invited, ready = false)
+        assertEquals("Nobody else is invited yet. Invite friends, or start alone.", hint())
+        assertEquals("Jo has not joined yet. You can start without them.", hint(missing("Jo")))
+        assertEquals("Jo and Sam have not joined yet. You can start without them.", hint(missing("Jo"), missing("Sam")))
+        assertEquals("3 friends have not joined yet. You can start without them.", hint(missing("Jo"), missing("Sam"), missing("Kim")))
+        assertEquals("Waiting for Jo to buffer", hint(person("Jo", ready = false), missing("Sam"), start = RoomStart.WaitingForReady))
+        assertEquals("Waiting for everyone to buffer", WatchTogether.lobbyHint(RoomStart.WaitingForReady, listOf(person("Augie", ready = false), person("Jo", ready = false)), playing = false))
+        assertEquals("Everyone you invited is ready. Start when you like.", hint(person("Jo")))
+        assertEquals("Waiting for the host to start", hint(missing("Jo"), start = RoomStart.WaitingForHost))
+        assertEquals("Playing now. Join to catch up.", hint(start = RoomStart.WaitingForHost, playing = true))
+        assertEquals("Lost the connection to the room. Reconnect to sync again.", hint(start = RoomStart.Reconnect))
     }
 
     @Test

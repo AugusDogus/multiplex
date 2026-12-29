@@ -75,8 +75,8 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
                             Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
                                 ServerName(shelf.name)
                                 Row(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.gap), Alignment.CenterVertically) {
-                                    TvButton(FocusSpot("${shelf.id}:retry", "retry"), "Retry", { viewModel.retryShelf(shelf.id) })
-                                    Text("This server did not answer. Its libraries are unchanged.", style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
+                                    TvButton(FocusSpot("${shelf.id}:retry", "retry"), "Try Again", { viewModel.retryShelf(shelf.id) })
+                                    Text("${shelf.name} does not answer. It may be off, or on a network this device cannot get to.", style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
                                 }
                             }
                         }

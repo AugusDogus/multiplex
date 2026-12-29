@@ -43,6 +43,7 @@ import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.offline.DownloadTicket
+import gg.multiplex.core.together.Participant
 import gg.multiplex.core.together.Room
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -78,15 +79,16 @@ internal sealed interface TvCardModel {
     }
 
     /** An open Watch Together room, with who is in it. */
-    data class OpenRoom(val room: Room, val media: RoomMedia?, val people: List<String>, val joined: Boolean, val opening: Boolean) : TvCardModel {
+    data class OpenRoom(val room: Room, val media: RoomMedia?, val people: List<Participant>, val joined: Boolean, val opening: Boolean) : TvCardModel {
         override val key: String get() = "room:${room.id}"
         override val shape: CardShape get() = CardShape.Still
         override val server: VerifiedServer? get() = media?.server
         override val label: String get() = media?.let { MediaFacts.title(it.item) } ?: room.title.ifBlank { WATCH_TOGETHER }
-        override val lines: List<String> get() = listOf(roomParticipants(people))
+        private val names: String get() = roomParticipants(people.map { it.name })
+        override val lines: List<String> get() = listOf(names)
         override val image: String? get() = media?.let { still(it.item) }
         override val stage: TvStage
-            get() = (media?.let { TvStage.of(it.server, it.item) } ?: TvStage(null, label)).copy(subtitle = roomParticipants(people))
+            get() = (media?.let { TvStage.of(it.server, it.item) } ?: TvStage(null, label)).copy(subtitle = names)
     }
 
     /** A Watchlist title that is not on this server. */
@@ -217,12 +219,12 @@ private const val MAX_FACES = 5
 
 /** Everyone in a room, as overlapping faces over the bottom of its picture. */
 @Composable
-private fun People(people: List<String>, modifier: Modifier) {
+private fun People(people: List<Participant>, modifier: Modifier) {
     val canvas = Multiplex.palette.canvas
     Row(
         modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(canvas.copy(alpha = 0f), canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity)))).padding(Tv.half + Tv.quarter),
         horizontalArrangement = Arrangement.spacedBy(-Tv.half),
     ) {
-        people.take(MAX_FACES).forEach { Avatar(it, null, Tv.railItem, Modifier.background(canvas, CircleShape).padding(Tv.quarter / 4)) }
+        people.take(MAX_FACES).forEach { Avatar(it.name, it.thumb, Tv.railItem, Modifier.background(canvas, CircleShape).padding(Tv.quarter / 4)) }
     }
 }

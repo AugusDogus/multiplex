@@ -23,15 +23,18 @@ data class NowPlaying(
 data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying)
 
 /** Why the player stopped. */
-enum class PlaybackProblem(private val cause: String, private val advice: String, private val orElse: String = "") {
-    LostConnection("this device lost its connection to your Plex server.", "Check the network, then retry"),
-    Refused("your Plex server would not send the rest of this stream.", "Retry", ", or pick a lower quality"),
-    CannotPlay("this device could not go on with this video.", "Retry", ", or pick a lower quality to have your server convert it"),
+enum class PlaybackProblem(private val cause: String) {
+    LostConnection("Playback stopped because the server no longer answers."),
+    Refused("Playback stopped because the server did not send the rest of this stream."),
+    CannotPlay("This device cannot play this file."),
     ;
 
-    /** What happened and what to do. A room plays on meanwhile, so there no place is kept: Retry goes to where the room is. */
-    fun message(inRoom: Boolean = false): String =
-        if (inRoom) "Playback stopped: $cause $advice to go on from where the room is$orElse." else "Playback stopped: $cause Your place is kept. $advice$orElse."
+    /** What happened, what may help, and where trying again goes on: in a room, which plays on meanwhile, that is where the room is. */
+    fun message(inRoom: Boolean = false, canLowerQuality: Boolean = false): String = listOfNotNull(
+        cause,
+        "Your server can convert it to a lower quality.".takeIf { this == CannotPlay && canLowerQuality },
+        if (inRoom) "Trying again goes on from where the room is." else "Your place is kept.",
+    ).joinToString(" ")
 }
 
 sealed interface PlaybackStatus {
