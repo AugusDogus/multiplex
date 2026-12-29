@@ -11,10 +11,13 @@ public struct MultiplexRoom: View {
         public let name: String
         public let isReady: Bool?
         public let isHost: Bool
+        /// Their account's photo; their initial stands in without one.
+        public let photo: URL?
 
-        public init(id: String, name: String, isReady: Bool?, isHost: Bool) {
+        public init(id: String, name: String, isReady: Bool?, isHost: Bool, photo: URL? = nil) {
             self.id = id
             self.name = name
+            self.photo = photo
             self.isReady = isReady
             self.isHost = isHost
         }
@@ -263,11 +266,16 @@ public struct MultiplexRoom: View {
     private func seatRow(_ seat: Seat) -> some View {
         let avatar = theme.vh(MultiplexTokens.Primitive.roomAvatarVh)
         return HStack(spacing: theme.gap * 0.6) {
-            Text(seat.name.prefix(1).uppercased())
-                .font(theme.font(.body).weight(.semibold))
-                .foregroundStyle(theme.palette.textPrimary.color)
+            AsyncImage(url: seat.photo) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Text(seat.name.prefix(1).uppercased())
+                    .font(theme.font(.body).weight(.semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+            }
                 .frame(width: avatar, height: avatar)
-                .background(theme.palette.surface3.color, in: Circle())
+                .background(theme.palette.surface3.color)
+                .clipShape(Circle())
                 .overlay {
                     Circle().strokeBorder(ringColor(seat), lineWidth: CGFloat(MultiplexTokens.Focus.outlineWidthPx))
                 }

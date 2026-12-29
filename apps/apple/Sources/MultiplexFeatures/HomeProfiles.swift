@@ -1,6 +1,7 @@
 #if os(iOS) || os(tvOS)
 import MultiplexCore
 import MultiplexDesign
+import MultiplexDesignTokens
 import SwiftUI
 
 /// Plex Home profiles, shown only when there is more than one. A protected profile asks for its
@@ -36,7 +37,7 @@ struct HomeProfileRows: View {
         if user.isAdmin { tags.append("Admin") }
         if user.isRestricted { tags.append("Managed") }
         if user.isGuest { tags.append("Guest") }
-        if user.isProtected { tags.append("PIN Protected") }
+        if user.isProtected { tags.append("PIN") }
         return tags.isEmpty ? nil : tags.joined(separator: " · ")
     }
 }
@@ -86,6 +87,17 @@ struct HomePinForm: View {
                 #if os(iOS)
                 .padding(theme.gap * 0.6)
                 .background(theme.palette.surface3.color, in: RoundedRectangle(cornerRadius: theme.tileRadius))
+                #else
+                // The system draws no prompt in a secure field on Apple TV, which leaves an empty pill.
+                .overlay {
+                    if pin.isEmpty {
+                        Text(AppleScreenCopy.homePinPrompt)
+                            .font(theme.font(.caption))
+                            .foregroundStyle(theme.palette.textPrimary.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 #endif
                 .onChange(of: pin) { _, next in
                     // Digits only, at most four: Plex Home PINs are exactly 4 digits.
@@ -97,12 +109,12 @@ struct HomePinForm: View {
                 .font(theme.font(.overline))
                 .foregroundStyle(pinError == nil ? theme.palette.textSecondary.color : theme.palette.warning.color)
             HStack(spacing: theme.gap / 2) {
-                Button("Back", action: cancel)
+                Button("Cancel", action: cancel)
                     .multiplexButton()
                 Button(action: submit) {
                     HStack(spacing: theme.gap / 2) {
                         if isSubmitting { ProgressView().tint(theme.palette.onAccent.color) }
-                        Text("Switch Profile")
+                        Text("Switch")
                     }
                 }
                 .multiplexButton(prominent: true)

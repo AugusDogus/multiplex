@@ -88,17 +88,20 @@ final class TVStage {
         let origin: CGPoint
         /// It is the one that had focus last.
         let wasLast: Bool
+        /// It is the choice in effect.
+        let isChosen: Bool
         let take: () -> Void
     }
 
-    /// Gives focus back to what had it last, or, `fromTop` or when that is gone, to whatever is
-    /// nearest the page's top left.
+    /// Gives focus to the choice in effect, else back to what had it last. The system has by then put it
+    /// on the first row of a list that just opened. `fromTop`, or when there is neither, it goes to
+    /// whatever is nearest the page's top left.
     func requestFocus(fromTop: Bool = false) async {
         offers = []
         focusRequests += 1
         try? await Task.sleep(for: .milliseconds(50))
         let first = offers.min { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }
-        (fromTop ? first : offers.first(where: \.wasLast) ?? first)?.take()
+        (fromTop ? first : offers.first(where: \.isChosen) ?? offers.first(where: \.wasLast) ?? first)?.take()
         offers = []
     }
 

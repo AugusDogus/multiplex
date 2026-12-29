@@ -627,7 +627,7 @@ private struct PlayerSettingsMenu: View {
                 case .speed:
                     back
                     ForEach(PlayerModel.availableSpeeds, id: \.self) { speed in
-                        option(Self.label(speed: speed), isSelected: speed == player.playbackSpeed) { player.setPlaybackSpeed(speed) }
+                        option(PlaybackSpeed.label(speed), isSelected: speed == player.playbackSpeed) { player.setPlaybackSpeed(speed) }
                     }
                 case .audio:
                     back
@@ -652,7 +652,7 @@ private struct PlayerSettingsMenu: View {
         }
         // A local speed would pull this viewer out of a room's sync.
         if !app.room.isActive {
-            link(.speed, value: Self.label(speed: player.playbackSpeed))
+            link(.speed, value: PlaybackSpeed.label(player.playbackSpeed))
         }
         link(.audio, value: audio.first(where: \.isSelected)?.title ?? "Default", isEnabled: audio.count > 1)
         link(.subtitles, value: subtitles.first(where: \.isSelected)?.title ?? "None", isEnabled: subtitles.count > 1)
@@ -760,11 +760,6 @@ private struct PlayerSettingsMenu: View {
                 isSelected: player.selectedPlexSubtitleID == stream.id
             ) { player.selectPlexSubtitleStream(stream.id) }
         }
-    }
-
-    private static func label(speed: Double) -> String {
-        if speed == 1 { return "Normal" }
-        return speed.rounded() == speed ? "\(Int(speed))×" : "\(speed)×"
     }
 }
 

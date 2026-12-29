@@ -207,10 +207,10 @@ private struct TVDownloadsView: View {
                 }
                 .contextMenu {
                     if case .completed = entry.status {
-                        Button("Remove Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
+                        Button("Delete Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
                     } else if case .failed = entry.status {
-                        Button("Retry Download", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
-                        Button("Remove Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
+                        Button("Resume Download", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
+                        Button("Delete Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
                     } else {
                         Button("Cancel Download", systemImage: "stop.circle") { app.downloads.deleteDownload(key: entry.key) }
                     }

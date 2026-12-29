@@ -222,7 +222,7 @@ struct SkeletonGrid: View {
 
     var body: some View {
         let grid = CardLayout.grid(for: .poster, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
-        LazyVGrid(columns: grid.columns, spacing: theme.gap) {
+        LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
             ForEach(0..<6, id: \.self) { _ in
                 SkeletonBlock(height: (grid.width ?? theme.posterWidth) / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
             }

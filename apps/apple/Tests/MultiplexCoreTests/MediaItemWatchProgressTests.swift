@@ -18,6 +18,14 @@ struct MediaItemWatchProgressTests {
         return try JSONDecoder().decode(MediaItem.self, from: data)
     }
 
+    @Test func aMenuOffersOneMark() throws {
+        func show(watched: Int) throws -> MediaItem { try Self.decodeItem(["type": "show", "leafCount": 10, "viewedLeafCount": watched]) }
+        #expect(try [0, 3, 10].map { try show(watched: $0).markOffered(onOwnPage: false) } == [.watched, .watched, .unwatched])
+        // Beside its check, the page's menu can still take back a title only begun.
+        #expect(try [0, 3, 10].map { try show(watched: $0).markOffered(onOwnPage: true) } == [nil, .unwatched, nil])
+        #expect(try Self.decodeItem(["type": "album"]).markOffered(onOwnPage: false) == nil)
+    }
+
     @Test func unwatchedLeafHasNoWatchProgress() throws {
         let movie = try Self.decodeItem(["type": "movie", "duration": 7_200_000])
         #expect(!movie.isWatched)

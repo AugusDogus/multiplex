@@ -208,6 +208,8 @@ struct TVItemTile: View {
     var shape: MultiplexTile.Shape = .poster
     var width: CGFloat?
     var captioned = false
+    /// The page already says what this belongs to, so a season is "Season 2" rather than its show.
+    var namesItself = false
     var source: VerifiedServer?
     /// Replaces opening the item, for Continue Watching.
     var action: (() -> Void)?
@@ -242,14 +244,14 @@ struct TVItemTile: View {
     private func caption(_ item: MediaItem) -> TVCaption {
         let detail = switch item.type {
         case "episode": [item.episodeCode, item.title].compactMap { $0 }.joined(separator: " · ")
-        case "season": item.title
+        case "season": namesItself ? item.leafCount.flatMap { MediaFormat.count($0, "episode") } ?? "" : item.title
         case "album", "track": item.parentTitle ?? item.grandparentTitle ?? ""
         case "collection": item.childCount.map(MediaFormat.itemCount) ?? ""
         default: item.year.map(String.init) ?? ""
         }
         let server = source.flatMap { app.servers.count > 1 ? $0.name : nil }
         return TVCaption(
-            title: item.detailTitle,
+            title: namesItself ? item.title : item.detailTitle,
             detail: [detail, server].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         )
     }
@@ -309,6 +311,8 @@ struct TVHubShelf: View {
 
 /// Answers the page's search for something to focus.
 struct OffersFocus: ViewModifier {
+    /// The choice that is in effect, where a list of choices opens.
+    var isChosen = false
     /// Not view state: scrolling must not redraw every tile.
     private final class Place { var origin: CGPoint? }
 
@@ -325,7 +329,7 @@ struct OffersFocus: ViewModifier {
             }
             .onChange(of: stage?.focusRequests) {
                 guard let stage, let origin = place.origin, origin.x >= 0, origin.y >= 0 else { return }
-                stage.offer(.init(origin: origin, wasLast: stage.lastFocused == ObjectIdentifier(place)) { isFocused = true })
+                stage.offer(.init(origin: origin, wasLast: stage.lastFocused == ObjectIdentifier(place), isChosen: isChosen) { isFocused = true })
             }
     }
 }

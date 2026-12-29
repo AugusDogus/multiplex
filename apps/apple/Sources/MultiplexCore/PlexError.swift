@@ -103,7 +103,7 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         case .homePinMalformed:
             "Plex Home PINs are exactly 4 digits. Nothing was sent; enter the profile's 4-digit PIN."
         case let .homePinRejected(profile):
-            "That PIN is not correct for \(profile). You are still on your current profile; check the 4-digit PIN and try again."
+            "Plex did not accept that PIN for \(profile). You are still signed in as before. Check the PIN, then try again."
         case let .itemNotFound(key, server):
             "\(server) has no item at \(key). It may have been removed; pick something else to watch."
         case let .tuneRefused(channel, server, reason):
@@ -172,7 +172,7 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         case .homePinMalformed:
             "A Plex Home PIN has exactly 4 digits. Enter the 4-digit PIN of the profile."
         case let .homePinRejected(profile):
-            "That PIN is not correct for \(profile). You are still on your current profile. Check the 4-digit PIN, then try again."
+            "Plex did not accept that PIN for \(profile). You are still signed in as before. Check the PIN, then try again."
         case let .itemNotFound(_, server):
             "\(server) no longer has this. It may have been moved or removed. Pick something else to watch."
         case let .tuneRefused(channel, server, reason):

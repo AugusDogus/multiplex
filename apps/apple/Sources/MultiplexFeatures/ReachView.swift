@@ -61,7 +61,7 @@ struct ReachView: View {
             Text(state.title)
                 .font(theme.font(.title))
                 .accessibilityAddTraits(.isHeader)
-            Text(state.reason)
+            Text(state.reason.keepingLastWordsTogether)
                 .font(theme.font(.body))
             if let other = state.failure?.other {
                 Text(ReachCopy.answers(other))
@@ -181,7 +181,8 @@ private struct ReachButtons<Content: View>: View {
     var body: some View {
         #if os(tvOS)
         // Wider than the words above it, which wrap.
-        HStack(spacing: theme.gap / 2, content: content)
+        // Room for the lift of the focused one, which made the gap beside it look smaller.
+        HStack(spacing: theme.gap, content: content)
             .fixedSize()
         #else
         VStack(spacing: theme.gap / 2, content: content)

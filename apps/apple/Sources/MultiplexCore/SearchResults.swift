@@ -32,7 +32,8 @@ public struct SearchResult: Sendable, Equatable, Identifiable {
 public struct SearchResults: Sendable, Equatable {
     public enum Group: String, CaseIterable, Sendable {
         case movies
-        case tv
+        case shows
+        case episodes
         case music
         case collections
         case photos
@@ -41,7 +42,8 @@ public struct SearchResults: Sendable, Equatable {
         public var label: String {
             switch self {
             case .movies: "Movies"
-            case .tv: "TV Shows & Episodes"
+            case .shows: "TV Shows"
+            case .episodes: "Episodes"
             case .music: "Music"
             case .collections: "Collections"
             case .photos: "Photos"
@@ -52,7 +54,8 @@ public struct SearchResults: Sendable, Equatable {
         init?(type: String) {
             switch type {
             case "movie", "clip": self = .movies
-            case "show", "season", "episode": self = .tv
+            case "show", "season": self = .shows
+            case "episode": self = .episodes
             case "artist", "album", "track": self = .music
             case "collection": self = .collections
             case "photo", "photoalbum": self = .photos

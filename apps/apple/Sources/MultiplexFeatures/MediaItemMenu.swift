@@ -56,15 +56,13 @@ struct MediaItemMenu: View {
             }
             .disabled(app.watchlistChangeInFlight != nil)
         }
-        if item.tracksWatchedState, !item.isWatched, !onOwnPage {
-            Button("Mark Watched", systemImage: "checkmark") {
-                Task { await app.setWatched(true, for: item) }
-            }
-        }
-        if item.tracksWatchedState, item.hasWatchProgress {
-            Button("Mark Unwatched", systemImage: "eye.slash") {
-                Task { await app.setWatched(false, for: item) }
-            }
+        switch item.markOffered(onOwnPage: onOwnPage) {
+        case .watched?:
+            Button("Mark Watched", systemImage: "checkmark") { Task { await app.setWatched(true, for: item) } }
+        case .unwatched?:
+            Button("Mark Unwatched", systemImage: "eye.slash") { Task { await app.setWatched(false, for: item) } }
+        case nil:
+            EmptyView()
         }
         DownloadMenuItems(app: app, item: item)
         if hasInfo {
@@ -94,11 +92,11 @@ private struct DownloadMenuItems: View {
             Button("Play Download", systemImage: "arrow.down.circle.fill") {
                 if let entry { app.playDownloaded(entry) }
             }
-            Button("Remove Download", systemImage: "trash", role: .destructive) {
+            Button("Delete Download", systemImage: "trash", role: .destructive) {
                 if let entry { app.downloads.deleteDownload(key: entry.key) }
             }
         case .failed?:
-            Button("Retry Download", systemImage: "arrow.down.circle") {
+            Button("Resume Download", systemImage: "arrow.down.circle") {
                 if let entry { app.downloads.retryDownload(key: entry.key) }
             }
         case nil:

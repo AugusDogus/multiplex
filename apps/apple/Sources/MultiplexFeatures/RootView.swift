@@ -243,7 +243,7 @@ struct OfflineDownloadsCover: View {
                         Button("Close", action: dismiss)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Retry") {
+                        Button(ReachCopy.tryAgain) {
                             app.tryAgain()
                             dismiss()
                         }

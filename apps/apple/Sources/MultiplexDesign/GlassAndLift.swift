@@ -125,6 +125,26 @@ private struct SquareLayout: Layout {
     }
 }
 
+/// Places a label at its full width when it only just does not fit. Text can measure a fraction of a
+/// point narrower than it draws, and in a row of buttons that cuts "Back" to "Ba…".
+private struct WholeLabel: Layout {
+    /// More than any rounding, and less than a letter.
+    private static let slack: CGFloat = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let label = subviews.first else { return .zero }
+        let size = label.sizeThatFits(proposal)
+        return CGSize(width: size.width.rounded(.up), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let label = subviews.first else { return }
+        let whole = label.sizeThatFits(.unspecified).width
+        let isTight = whole > bounds.width - 1 && whole <= bounds.width + Self.slack
+        label.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: isTight ? .unspecified : ProposedViewSize(bounds.size))
+    }
+}
+
 #if os(iOS)
 /// Apple's minimum touch target; every Multiplex button is at least this tall.
 private let minButtonHeight: CGFloat = 44
@@ -235,7 +255,7 @@ private struct ButtonBody<Surface: ViewModifier>: View {
         let verticalPad = theme.gap * 0.5
         switch shape {
         case .capsule:
-            configuration.label
+            WholeLabel { configuration.label }
                 .padding(.horizontal, theme.gap * 0.9)
                 .padding(.vertical, verticalPad)
                 .frame(minHeight: minButtonHeight)

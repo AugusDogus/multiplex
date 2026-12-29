@@ -329,7 +329,7 @@ struct DetailView: View {
         case "album":
             TrackList(tracks: children)
         case "photoalbum":
-            LazyVGrid(columns: CardLayout.grid(for: .photo, theme: theme, isCompact: isCompact).columns, spacing: theme.gap) {
+            LazyVGrid(columns: CardLayout.grid(for: .photo, theme: theme, isCompact: isCompact).columns, alignment: .leading, spacing: theme.gap) {
                 ForEach(children) {
                     ItemCard(item: $0, shape: .photo, width: CardLayout.grid(for: .photo, theme: theme, isCompact: isCompact).width)
                 }
@@ -470,12 +470,14 @@ struct PageCard<Content: View>: View {
 struct SectionTitle: View {
     let text: String
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(_ text: String) { self.text = text }
 
     var body: some View {
+        // The size of a shelf's heading, which stands on the same page.
         Text(text)
-            .font(theme.font(.body).weight(.bold))
+            .font(sizeClass == .compact ? theme.font(.body).weight(.bold) : theme.font(.title))
             .foregroundStyle(theme.palette.textPrimary.color)
             .padding(.horizontal, theme.edgeInset)
             .accessibilityAddTraits(.isHeader)

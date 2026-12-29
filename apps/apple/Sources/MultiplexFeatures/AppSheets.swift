@@ -158,7 +158,7 @@ private struct AccountDrawer: View {
                 app.router.sheet = nil
                 app.signOut()
             } label: {
-                row("Log out", "rectangle.portrait.and.arrow.right")
+                row("Sign Out", "rectangle.portrait.and.arrow.right")
             }
             .multiplexPressStyle()
         }
@@ -222,7 +222,7 @@ private struct LibrarySwitcher: View {
                 // A pin Plex would not save is reported here, not behind the sheet.
                 NoticeBanner()
                 VStack(alignment: .leading, spacing: theme.gap / 4) {
-                    Text("Favorite Libraries")
+                    Text("Pinned Libraries")
                         .font(theme.font(.body).weight(.semibold))
                         .foregroundStyle(theme.palette.textPrimary.color)
                         .accessibilityAddTraits(.isHeader)
@@ -272,7 +272,7 @@ private struct LibrarySwitcher: View {
                     .accessibilityLabel("Loading libraries on \(libraries.server.name)")
             case .failed:
                 HStack {
-                    Text("This server did not answer.")
+                    Text("\(libraries.server.name) does not answer. It may be off, or on a network this device cannot get to.")
                         .font(theme.font(.overline))
                         .foregroundStyle(theme.palette.textSecondary.color)
                     Spacer()
@@ -476,7 +476,7 @@ private struct ContinueWatchingDrawer: View {
             HStack(spacing: theme.gap * 0.6) {
                 if hasProgress {
                     Button { leave { app.restart(item) } } label: {
-                        Label("Start over", systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
+                        Label("Start Over", systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
                     }
                     .multiplexButton()
                     .disabled(item.playable == nil)
@@ -531,7 +531,7 @@ private struct MediaInfoSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: "Media Info", detail: item.title, dismiss: dismiss)
+            SheetHeader(title: "Get Info", detail: item.title, dismiss: dismiss)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: theme.gap * 1.3) {
@@ -833,7 +833,7 @@ struct InviteSheet: View {
 
     private var confirmTitle: String {
         if case .activeRoom = purpose { return WatchTogetherCopy.sendInvites(count: selected.count) }
-        return WatchTogetherCopy.createRoom
+        return WatchTogetherCopy.createRoom(inviting: selected.count)
     }
 
     /// A new room can start empty; inviting nobody to an open one does nothing.
