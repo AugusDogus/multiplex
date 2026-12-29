@@ -22,9 +22,8 @@ type Prefetched = {
 };
 
 /**
- * Asks Plex for a PIN while the viewer is signed out, so that "Sign in with Plex" opens at once.
- * The answer takes that PIN: at once if it is there, which keeps the window Plex opens in from
- * being blocked, else a promise of it. `undefined` means that a new one is needed.
+ * Asks Plex for a PIN while the viewer is signed out, so that "Sign in with Plex" goes to Plex's
+ * page at once. The answer takes that PIN if it is there, else a promise of it. `undefined` means that a new one is needed.
  */
 export function usePrefetchedPin(isSignedOut: boolean) {
   const prefetched = useRef<Prefetched | null>(null);

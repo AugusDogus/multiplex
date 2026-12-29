@@ -13,6 +13,7 @@ import { waitingFor } from "./firstScreen";
 import { unknownPage } from "./linkProblems";
 import { usePage } from "./page";
 import { Linking } from "./Linking";
+import { LoadingShell } from "./Loading";
 import { SignedIn } from "./SignedIn";
 
 export function App() {
@@ -52,6 +53,8 @@ export function App() {
       />
     );
   }
+
+  if (screen.kind === "Returning") return <LoadingShell />;
 
   if (screen.kind === "Linking")
     return (

@@ -403,17 +403,6 @@ main:has([data-ambience]) {
   }
 }
 
-/* A poster comes a little closer to the pointer. */
-@media (hover: hover) and (pointer: fine) {
-  .mpx-lift {
-    transition: scale 200ms var(--ease-out);
-  }
-
-  .mpx-lift:hover {
-    scale: var(--mpx-focus-hover-scale);
-  }
-}
-
 @supports not (backdrop-filter: blur(1px)) {
   :root {
     --glass-opacity: 100%;

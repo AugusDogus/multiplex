@@ -277,3 +277,25 @@ describe("tracks picked in the player", () => {
     expect(Storage.hasChosenTracks("attic", 1)).toBe(false);
   });
 });
+
+const tabStorage = (value: globalThis.Storage | undefined) =>
+  Object.defineProperty(globalThis, "sessionStorage", { value, configurable: true });
+
+describe("coming back from Plex's sign-in page", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "sessionStorage");
+  });
+
+  test("the PIN is there again, until it is used", () => {
+    tabStorage(new MemoryStorage());
+    expect(Storage.savePendingAuth({ id: 7, code: "abc" })).toBe(true);
+    expect(Storage.pendingAuth()).toEqual({ id: 7, code: "abc" });
+    Storage.savePendingAuth(null);
+    expect(Storage.pendingAuth()).toBeUndefined();
+  });
+
+  test("a browser that keeps nothing says so before anyone is sent to Plex", () => {
+    tabStorage(undefined);
+    expect(Storage.savePendingAuth({ id: 7, code: "abc" })).toBe(false);
+  });
+});
