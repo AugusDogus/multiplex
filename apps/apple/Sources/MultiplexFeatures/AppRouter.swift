@@ -63,11 +63,30 @@ enum CuratedList: Hashable, Sendable {
     }
 }
 
+/// A member of a cast, as their page needs them.
+struct Person: Hashable, Sendable {
+    let id: String
+    let name: String
+    let thumb: String?
+
+    /// `nil` when the server has no number for them, and so nothing to list.
+    init?(_ credit: MediaTag) {
+        guard let id = credit.personID else { return nil }
+        self.id = id
+        name = credit.tag
+        thumb = credit.thumb
+    }
+
+    /// Said when a server lists nothing for somebody it named.
+    func nothing(on server: String?) -> String { "\(server ?? "This server") has nothing with \(name) in it." }
+}
+
 /// A page a tab's navigation stack can show.
 enum AppRoute: Hashable, Sendable {
     case item(MediaItem)
     case hub(title: String, key: String)
     case curated(CuratedList)
+    case person(Person)
     case lobby
     #if os(tvOS)
     /// A library opened from All Libraries.

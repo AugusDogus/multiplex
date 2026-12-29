@@ -201,11 +201,12 @@ struct TVTrackList: View {
 /// Someone in the cast: a round portrait, their name and their part.
 private struct TVPersonTile: View {
     let person: MediaTag
+    @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        // Focusable so the row can be read through; Plex has no page to open for a person.
-        Button {} label: {
+        // Somebody the server has no number for still takes focus, so the row can be read through.
+        Button { if let page = Person(person) { app.router.push(.person(page)) } } label: {
             VStack(spacing: theme.gap / 2) {
                 PersonAvatar(name: person.tag, url: person.thumb.flatMap(URL.init(string:)), size: TVFrame.avatar)
                     .hoverEffect(.highlight)

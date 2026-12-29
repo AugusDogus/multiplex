@@ -260,6 +260,26 @@ struct LibraryBrowseTests {
         #expect(hubs.map(\.title) == ["Related Movies"])
     }
 
+    @Test func aPersonIsLookedForInFilmsAndShowsAndInEpisodesOnlyWhenInNeither() async throws {
+        let sections = #"{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"},{"key":"2","type":"show","title":"TV"},{"key":"3","type":"artist","title":"Music"}]}}"#
+        func rows(_ title: String?, _ type: String) -> String {
+            let row = title.map { #"{"ratingKey":"\#($0)","key":"/k","type":"\#(type)","title":"\#($0)"}"# } ?? ""
+            return #"{"MediaContainer":{"Metadata":[\#(row)]}}"#
+        }
+        func http(film: String?) -> FakeHTTP {
+            FakeHTTP([
+                "\(pms)/library/sections": FakeHTTP.json(sections),
+                "\(pms)/library/sections/1/all": FakeHTTP.json(rows(film, "movie")),
+                "\(pms)/library/sections/2/all": FakeHTTP.json(rows(film == nil ? "Guest" : nil, "episode")),
+            ])
+        }
+        let actor = try await Appearances.load(context(http(film: "Heat")), Fixtures.server, person: "5")
+        #expect(actor.rows.map(\.title) == ["Movies"])
+        #expect(actor.rows.flatMap(\.items).map(\.title) == ["Heat"])
+        let credit = try JSONDecoder().decode([MediaTag].self, from: Data(#"[{"tag":"Al","filter":"actor=5","id":7},{"tag":"Bo","id":"9"},{"tag":"Cy"}]"#.utf8))
+        #expect(credit.map(\.personID) == ["5", "9", nil])
+    }
+
     @Test func lettersFindWhereTheirTitlesStart() async throws {
         let http = FakeHTTP(["\(pms)/library/sections/1/firstCharacter": FakeHTTP.json(
             ##"{"MediaContainer":{"Directory":[{"title":"#","size":9,"key":"%23"},{"title":"A","size":63},{"title":"C","size":4}]}}"##
