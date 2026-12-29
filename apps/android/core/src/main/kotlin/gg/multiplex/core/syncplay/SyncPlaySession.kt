@@ -214,7 +214,7 @@ class SyncPlaySession(
             next
         }
         val separator = if ('?' in options.url) '&' else '?'
-        val url = options.token?.let { "${options.url}${separator}X-Plex-Token=${URLEncoder.encode(it, Charsets.UTF_8)}" } ?: options.url
+        val url = options.token?.let { "${options.url}${separator}X-Plex-Token=${URLEncoder.encode(it, "UTF-8")}" } ?: options.url
         val listener = Listener(mine)
         val opened = transport.open(url, listener)
         val current = synchronized(lock) { (generation.get() == mine).also { if (it) link.set(Link(mine, opened)) } }

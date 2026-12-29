@@ -68,7 +68,7 @@ private val HOST = Regex("^[A-Za-z0-9.-]+$")
 
 /** Direct `together.plex.tv` room CRUD. No Multiplex service sits in between. */
 class TogetherClient(private val context: PlexContext, private val http: PlexHttp) {
-    private fun roomPath(id: String) = "/rooms/${URLEncoder.encode(id, Charsets.UTF_8)}"
+    private fun roomPath(id: String) = "/rooms/${URLEncoder.encode(id, "UTF-8")}"
 
     suspend fun create(session: Session, input: RoomInput): PlexResult<Room> =
         resolveUrl("Create Watch Together room", context.endpoints.together, "/rooms").flatMap {
