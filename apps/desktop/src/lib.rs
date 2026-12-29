@@ -16,6 +16,7 @@ pub mod metadata;
 pub mod net;
 mod network;
 mod overlays;
+mod play_list;
 pub mod playback;
 pub mod playback_defaults;
 pub mod prefs;

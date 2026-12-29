@@ -9,9 +9,10 @@ use super::{
     browse::{self, Context, INSET, listing, rail, scroller, sized_tile, tile, title_tile},
     c,
     controls::{
-        Art, CONTROL_H, Tone, art_box, button, card_shadow, enabled, field, floating, icon_button,
+        Art, BUTTON_H, CONTROL_H, Tone, art_box, button, card_shadow, enabled, field, floating,
+        icon_button,
     },
-    failure, font, heading,
+    failure, font,
     icons::*,
     instant, item_count, kind_icon, note, skeleton,
 };
@@ -417,43 +418,26 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
     let delete = playlist.clone();
     let editable = !playlist.smart;
     let renamed = rename.text.trim();
-    let count = if list.load == Load::Ready {
-        list.total
-    } else {
-        playlist.leaf_count.unwrap_or(list.items.len())
-    };
-    let panel = |e: El| {
-        e.w_full()
-            .padding(space::XL)
-            .radius(space::MD)
-            .border(space::LINE, a(p().text_primary, veil::SOFT))
-    };
-    let header = panel(col().gap(space::LG))
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(space::LG)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(space::XS)
-                        .child(heading(playlist.title.clone()))
-                        .child(note(if playlist.smart {
-                            format!("{} · Smart playlist", item_count(count))
-                        } else {
-                            item_count(count)
-                        })),
-                )
-                .child(button(
-                    "delete-playlist",
-                    "Delete playlist",
-                    Some(&ICON_TRASH),
-                    Tone::Secondary,
-                    move |s| s.panel = Panel::ConfirmDelete(delete.clone()),
-                )),
-        )
+    let delete = button(
+        "delete-playlist",
+        "Delete playlist",
+        Some(&ICON_TRASH),
+        Tone::Secondary,
+        move |s| s.panel = Panel::ConfirmDelete(delete.clone()),
+    )
+    .h(BUTTON_H);
+    let column = width.min(PLAYLIST_W);
+    let header = col()
+        .w_full()
+        .gap(space::LG)
+        .child(super::detail::list_hero(
+            s,
+            &Metadata::from(playlist),
+            list,
+            playlist.smart.then_some("Smart playlist"),
+            vec![delete],
+            column,
+        ))
         .children(editable.then(|| {
             row()
                 .w_full()
@@ -503,13 +487,9 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
         Load::Failed(error) => note(error.clone()),
     };
     scroller(
-        el().w_full().px(INSET).child(
-            col()
-                .w(width.min(PLAYLIST_W))
-                .gap(space::XL)
-                .child(header)
-                .child(rows),
-        ),
+        el().w_full()
+            .px(INSET)
+            .child(col().w(column).gap(space::XL).child(header).child(rows)),
     )
 }
 

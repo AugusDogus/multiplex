@@ -21,7 +21,8 @@ use crate::{
     artwork::ArtSlot,
     live::Command,
     metadata::{Kind, Metadata, count},
-    state::{DesktopState, FocusTarget, ItemView, Load, Menu, Panel},
+    play_list,
+    state::{DesktopState, FocusTarget, ItemView, Listing, Load, Menu, Panel},
     tokens::{self, palette as p, space, veil, with_palette},
 };
 
@@ -91,7 +92,8 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
 /// Covers keep the shape they were made in: square for music, wide for photos and home videos.
 fn hero_h(kind: Kind) -> f32 {
     let ratio = match kind {
-        Kind::Artist | Kind::Album | Kind::Track => 1.0,
+        // Plex draws a playlist from four of its titles, which makes a square.
+        Kind::Artist | Kind::Album | Kind::Track | Kind::Playlist => 1.0,
         Kind::Photo | Kind::PhotoAlbum => 3.0 / 4.0,
         Kind::Clip => 9.0 / 16.0,
         _ => 3.0 / 2.0,
@@ -105,23 +107,35 @@ fn title_style() -> TextStyle {
     tight(TextStyle::new((base.size * 1.2).round(), 700.0))
 }
 
-fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
-    let item = &view.page.item;
-    let beside = width >= SIDE_BY_SIDE_W;
-    let text_w = if beside {
+/// Width of the text beside or below the poster, on a page `width` wide.
+fn hero_text_w(width: f32) -> f32 {
+    if width >= SIDE_BY_SIDE_W {
         (width - PAD * 2.0 - HERO_POSTER_W - space::XL).min(TEXT_W)
     } else {
         width - PAD * 2.0
-    };
+    }
+}
+
+/// What heads a page: `item`'s art behind its cover, `words` and `actions` beside that.
+fn hero_frame(
+    s: &DesktopState,
+    item: &Metadata,
+    under_cover: Option<El>,
+    words: El,
+    actions: El,
+    width: f32,
+) -> El {
     let mut hero = el()
         .key("item-hero")
         .w_full()
         .radius(space::LG)
         .clip_rounded(space::LG);
-    if let Art::Image(pixels) = item_art(s, item, ArtSlot::Backdrop) {
+    // A playlist has no art of its own, and its cover would be stretched over the page.
+    if item.kind() != Kind::Playlist
+        && let Art::Image(pixels) = item_art(s, item, ArtSlot::Backdrop)
+    {
         hero = hero.children(backdrop(&pixels, (0.9, 0.4)));
     }
-
     let poster = card_shadow(
         art_box(
             &item_art(s, item, ArtSlot::Tile),
@@ -133,6 +147,37 @@ fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
         .role("img")
         .label(format!("{} poster", item.title)),
     );
+    let body = if width >= SIDE_BY_SIDE_W {
+        row()
+    } else {
+        col()
+    };
+    hero.child(
+        body.key("item-hero-body")
+            .w_full()
+            .items_start()
+            .gap(space::XL)
+            .padding(PAD)
+            .child(col().gap(space::MD).child(poster).children(under_cover))
+            .child(
+                col()
+                    .w(hero_text_w(width))
+                    .gap(space::LG + space::XS)
+                    .child(words)
+                    .child(actions)
+                    .children(item.summary.as_ref().map(|summary| {
+                        text(summary.clone())
+                            .key("item-summary")
+                            .wrap()
+                            .font(relaxed(TypeRole::Body, 1.5))
+                            .color(c(p().text_secondary))
+                    })),
+            ),
+    )
+}
+
+fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
+    let item = &view.page.item;
     let left = item.time_left().map(|left| {
         text(left)
             .key("time-left")
@@ -144,29 +189,80 @@ fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
             .font(font(TypeRole::Caption, 100.0))
             .color(c(p().text_primary))
     });
-    let body = if beside { row() } else { col() };
-    hero.child(
-        body.key("item-hero-body")
-            .w_full()
-            .items_start()
-            .gap(space::XL)
-            .padding(PAD)
-            .child(col().gap(space::MD).child(poster).children(left))
-            .child(
-                col()
-                    .w(text_w)
-                    .gap(space::LG + space::XS)
-                    .child(titles(s, item, text_w))
-                    .child(actions(s, view))
-                    .children(item.summary.as_ref().map(|summary| {
-                        text(summary.clone())
-                            .key("item-summary")
-                            .wrap()
-                            .font(relaxed(TypeRole::Body, 1.5))
-                            .color(c(p().text_secondary))
-                    })),
-            ),
-    )
+    let words = titles(s, item, hero_text_w(width));
+    hero_frame(s, item, left, words, actions(s, view), width)
+}
+
+/// Heads a collection or a playlist: its cover, how much is in it, Play, and Shuffle for songs.
+/// `remark` ends the line that counts, and `more` follows the buttons.
+pub(super) fn list_hero(
+    s: &DesktopState,
+    about: &Metadata,
+    list: &Listing,
+    remark: Option<&str>,
+    more: Vec<El>,
+    width: f32,
+) -> El {
+    let badges = row()
+        .flex_wrap()
+        .items_center()
+        .gap(space::SM)
+        .child(badge(about.kind().label(), true))
+        .children(s.server_name.clone().map(|name| badge(name, false)));
+    let is_known = list.is_settled() || !list.items.is_empty();
+    let facts: Vec<_> = is_known
+        .then(|| play_list::size(&list.items, list.total))
+        .into_iter()
+        .chain(play_list::length(&list.items).filter(|_| list.is_settled()))
+        .chain(remark.map(str::to_owned))
+        .collect();
+    let words = col()
+        .w_full()
+        .gap(space::SM)
+        .child(badges)
+        .child(hero_title(&about.title, hero_text_w(width)))
+        .child(note(facts.join(" · ")).key("list-facts"));
+
+    let first = play_list::first(&list.items);
+    let mut bar = row().items_center().flex_wrap().gap(space::SM);
+    if first.is_some() || !list.is_settled() {
+        let label = if first.is_some_and(|item| item.resume_ms() > 0) {
+            "Resume"
+        } else {
+            "Play"
+        };
+        let play = button(
+            "list-play",
+            label,
+            Some(&ICON_PLAY),
+            Tone::Primary,
+            DesktopState::play_list,
+        );
+        // Until all of it is here, songs would stop in the middle.
+        bar = bar.child(enabled(play.h(BUTTON_H), list.is_settled()));
+    }
+    if play_list::songs(&list.items).len() > 1 {
+        let shuffle = button(
+            "list-shuffle",
+            "Shuffle",
+            Some(&ICON_SHUFFLE),
+            Tone::Secondary,
+            DesktopState::shuffle_list,
+        );
+        bar = bar.child(enabled(shuffle.h(BUTTON_H), list.is_settled()));
+    }
+    hero_frame(s, about, None, words, bar.children(more), width)
+}
+
+fn hero_title(title: &str, width: f32) -> El {
+    text(clamp_words(title, title_style(), width, TITLE_LINES))
+        .key("item-title")
+        .role("heading")
+        .label(title.to_owned())
+        .wrap()
+        .max_lines(TITLE_LINES)
+        .font(title_style())
+        .color(c(p().text_primary))
 }
 
 /// Prose, with its lines further apart than a label's.
@@ -218,14 +314,7 @@ fn titles(s: &DesktopState, item: &Metadata, width: f32) -> El {
         .gap(space::SM)
         .child(badges)
         .child({
-            let heading = text(clamp_words(&title, title_style(), width, TITLE_LINES))
-                .key("item-title")
-                .role("heading")
-                .label(title)
-                .wrap()
-                .max_lines(TITLE_LINES)
-                .font(title_style())
-                .color(c(p().text_primary));
+            let heading = hero_title(&title, width);
             match series {
                 Some((key, name)) => heading
                     .focusable(true)

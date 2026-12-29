@@ -36,6 +36,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 - **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits, and the audio track of a title stands beside its buttons.
 - **The desktop app** fills the width of its window with posters and always shows the name of the page you are on. Its menus have pictures beside their entries, and the player's menus open above the seek bar.
+- **Collections and playlists in the desktop app** have a page like a film's: the cover, how much is in it and how long that takes, Play, and Shuffle for songs.
 - **The lobby** of a Watch Together room says who has not joined yet, and when everybody you invited is ready, in the web, desktop, phone and TV apps.
 - **The TV guide** on Android phones: names of channels and programs are no longer broken in the middle of a word or cut after a few letters, and the line for now stays clear of the titles.
 - **Search in the web app** finds people too, each of them once, with the libraries they are in.

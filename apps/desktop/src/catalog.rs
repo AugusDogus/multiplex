@@ -518,7 +518,7 @@ fn optional_count<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Collection {
     pub rating_key: String,
@@ -526,6 +526,8 @@ pub struct Collection {
     #[serde(default, deserialize_with = "optional_count")]
     pub child_count: Option<usize>,
     pub thumb: Option<String>,
+    pub art: Option<String>,
+    pub summary: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1765,10 +1767,8 @@ fn inherit(child: &mut Metadata, parent: &Metadata) {
 /// not, and a spoken book at the chapter it is at.
 fn play_first(children: &[Metadata]) -> Option<Metadata> {
     let playable: Vec<_> = children.iter().filter(|c| c.is_playable()).collect();
-    let first = *playable.first()?;
-    if first.kind() == Kind::Track {
-        let begun = playable.iter().find(|track| track.resume_ms() > 0);
-        return Some(begun.map_or(first, |track| *track).clone());
+    if playable.first()?.kind() == Kind::Track {
+        return crate::play_list::first(children).cloned();
     }
     let progress: Vec<_> = playable.iter().map(|c| c.episode_progress()).collect();
     playable

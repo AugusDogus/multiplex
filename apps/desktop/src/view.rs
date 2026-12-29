@@ -254,7 +254,14 @@ fn page(s: &DesktopState, width: f32) -> El {
     let column = width - browse::INSET * 2.0;
     body.child(match (s.page(), s.screen) {
         (Some(Page::Item(_)), _) => detail::page(s, width),
-        (Some(Page::Titles { title, list }), _) => browse::titles(s, title, list, width),
+        (
+            Some(Page::Titles {
+                title,
+                collection,
+                list,
+            }),
+            _,
+        ) => browse::titles(s, title, collection.as_deref(), list, width),
         (Some(Page::Watchlist), _) => browse::watchlist(s, width),
         (Some(Page::Person { .. }), _) => person::page(s, width),
         (Some(Page::Playlist { .. }), _) => library::playlist_page(s, column),

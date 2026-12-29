@@ -8,6 +8,7 @@ use crate::{
     catalog::{Appearances, Hub, ItemPage, Page as Titles, Playlist, WatchlistItem},
     live::{Command, LibraryCommand, ListSource, Opening, QueueEnd, Update},
     metadata::{Kind, Metadata},
+    play_list,
 };
 
 /// Something being read from the server. What is already known stays on screen meanwhile.
@@ -41,6 +42,8 @@ pub struct Listing {
     /// How many there are in all, which can be more than have arrived.
     pub total: usize,
     pub load: Load,
+    /// Whether the last of them has arrived.
+    is_whole: bool,
     pub(super) request: Arc<()>,
 }
 
@@ -50,6 +53,7 @@ impl Listing {
             total: items.len(),
             items,
             load: Load::Ready,
+            is_whole: true,
             ..Default::default()
         }
     }
@@ -57,9 +61,16 @@ impl Listing {
     pub(super) fn extend(&mut self, page: crate::net::Result<Titles>) {
         // A page that fails keeps the titles before it.
         if let Some(page) = self.load.settle(page) {
+            let is_last = page.items.is_empty();
             self.items.extend(page.items);
+            self.is_whole = is_last || self.items.len() >= page.total;
             self.total = page.total.max(self.items.len());
         }
+    }
+
+    /// Whether nothing more is coming: it is all here, or the rest failed.
+    pub fn is_settled(&self) -> bool {
+        self.is_whole || matches!(self.load, Load::Failed(_))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -88,6 +99,8 @@ pub enum Page {
     /// A hub's or collection's titles.
     Titles {
         title: String,
+        /// Heads the page of a collection, which a hub has nothing for.
+        collection: Option<Box<Metadata>>,
         list: Listing,
     },
     Playlist {
@@ -120,7 +133,8 @@ impl DesktopState {
         match item.kind() {
             Kind::Collection => {
                 let source = ListSource::Collection(item.rating_key.clone());
-                self.open_titles(item.title.clone(), source);
+                let collection = Some(Box::new(item.clone()));
+                self.open_list(item.title.clone(), collection, source);
                 return;
             }
             Kind::Channel => {
@@ -238,9 +252,47 @@ impl DesktopState {
     }
 
     pub(crate) fn open_titles(&mut self, title: String, source: ListSource) {
+        self.open_list(title, None, source);
+    }
+
+    fn open_list(&mut self, title: String, collection: Option<Box<Metadata>>, source: ListSource) {
         let list = Listing::default();
         self.send_online(Command::List(Arc::downgrade(&list.request), source));
-        self.show_page(Page::Titles { title, list });
+        self.show_page(Page::Titles {
+            title,
+            collection,
+            list,
+        });
+    }
+
+    /// Titles of the open collection or playlist, once they are all here.
+    fn listed(&self) -> &[Metadata] {
+        match self.pages.last() {
+            Some(Page::Titles { list, .. } | Page::Playlist { list, .. }) if list.is_settled() => {
+                &list.items
+            }
+            _ => &[],
+        }
+    }
+
+    /// Plays the open collection or playlist. Songs go on through it.
+    pub(crate) fn play_list(&mut self) {
+        let Some(first) = play_list::first(self.listed()).cloned() else {
+            return;
+        };
+        if first.kind() != Kind::Track {
+            return self.play_metadata(&first);
+        }
+        let songs = play_list::songs(self.listed());
+        let place = songs.iter().position(|s| s.rating_key == first.rating_key);
+        self.play_songs(&songs, place.unwrap_or_default());
+    }
+
+    pub(crate) fn shuffle_list(&mut self) {
+        let songs = play_list::shuffled(self.listed());
+        if !songs.is_empty() {
+            self.play_songs(&songs, 0);
+        }
     }
 
     /// Opens a hub's full grid.
