@@ -8,6 +8,7 @@ import SwiftUI
 public struct MultiplexRootView<Ready: View>: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     let ready: () -> Ready
 
     public init(@ViewBuilder ready: @escaping () -> Ready) {
@@ -46,6 +47,7 @@ public struct MultiplexRootView<Ready: View>: View {
             }
         }
         .task { await app.start() }
+        .onChange(of: scenePhase, initial: true) { _, phase in app.downloads.follow(phase) }
     }
 }
 

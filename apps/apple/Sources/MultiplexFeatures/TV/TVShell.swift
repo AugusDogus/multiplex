@@ -199,7 +199,7 @@ private struct TVDownloadsView: View {
                     artwork: app.artwork(entry.item.posterPath, width: TVFrame.still, aspect: MultiplexTile.Shape.poster.aspect),
                     shape: .poster,
                     width: TVFrame.columnWidth(),
-                    progress: progress(entry),
+                    progress: entry.status.progress,
                     caption: TVCaption(title: entry.item.detailTitle, detail: status(entry)),
                     spotlight: app.spotlight(for: entry.item)
                 ) {
@@ -209,14 +209,10 @@ private struct TVDownloadsView: View {
                     if case .completed = entry.status {
                         Button("Remove Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
                     } else if case .failed = entry.status {
-                        if let server = app.server, server.machineIdentifier == entry.key.serverMachineIdentifier {
-                            Button("Retry Download", systemImage: "arrow.clockwise") {
-                                app.downloads.startDownload(entry.item, server: server, context: app.context)
-                            }
-                        }
+                        Button("Retry Download", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
                         Button("Remove Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
                     } else {
-                        Button("Cancel Download", systemImage: "stop.circle") { app.downloads.cancelDownload(key: entry.key) }
+                        Button("Cancel Download", systemImage: "stop.circle") { app.downloads.deleteDownload(key: entry.key) }
                     }
                 }
             }
@@ -225,20 +221,9 @@ private struct TVDownloadsView: View {
 
     private static let empty = "Nothing downloaded. Hold a movie or episode, then choose Download, to watch it here without a connection."
 
-    private func progress(_ entry: DownloadEntry) -> Double? {
-        switch entry.status {
-        case let .preparing(progress), let .downloading(progress): progress
-        case .completed, .failed: nil
-        }
-    }
-
     private func status(_ entry: DownloadEntry) -> String {
-        switch entry.status {
-        case let .preparing(progress): "Preparing, \(Int((progress * 100).rounded()))%"
-        case let .downloading(progress): "Downloading, \(Int((progress * 100).rounded()))%"
-        case .completed: entry.item.episodeCode ?? entry.item.year.map(String.init) ?? "Ready"
-        case let .failed(message): message
-        }
+        guard case .completed = entry.status else { return app.standing(of: entry) }
+        return entry.item.episodeCode ?? entry.item.year.map(String.init) ?? "Ready"
     }
 }
 #endif

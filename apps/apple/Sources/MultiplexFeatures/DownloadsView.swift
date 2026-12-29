@@ -81,9 +81,9 @@ public struct DownloadsView: View {
             }
             Spacer(minLength: 0)
             switch entry.status {
-            case .preparing, .downloading:
+            case .queued, .preparing, .downloading:
                 Button("Cancel", systemImage: "xmark.circle") {
-                    app.downloads.cancelDownload(key: entry.key)
+                    app.downloads.deleteDownload(key: entry.key)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -99,13 +99,11 @@ public struct DownloadsView: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
             case .failed:
-                if let server = app.server, server.machineIdentifier == entry.key.serverMachineIdentifier {
-                    Button("Retry", systemImage: "arrow.clockwise") {
-                        app.downloads.startDownload(entry.item, server: server, context: app.context)
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
+                Button("Retry", systemImage: "arrow.clockwise") {
+                    app.downloads.retryDownload(key: entry.key)
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     app.downloads.deleteDownload(key: entry.key)
                 }
@@ -129,11 +127,10 @@ public struct DownloadsView: View {
     @ViewBuilder
     private func statusLabel(for entry: DownloadEntry) -> some View {
         switch entry.status {
-        case let .preparing(progress), let .downloading(progress):
-            let verb = if case .preparing = entry.status { "Preparing" } else { "Downloading" }
+        case let .queued(progress), let .preparing(progress), let .downloading(progress):
             VStack(alignment: .leading, spacing: theme.gap / 4) {
                 ProgressView(value: progress)
-                Text("\(verb) \(Int((progress * 100).rounded()))%")
+                Text(app.standing(of: entry))
                     .font(theme.font(.caption).monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
@@ -153,7 +150,6 @@ public struct DownloadsView: View {
             Text(message)
                 .font(theme.font(.caption))
                 .foregroundStyle(theme.palette.warning.color)
-                .lineLimit(2)
         }
     }
 }

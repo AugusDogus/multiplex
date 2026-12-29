@@ -5,7 +5,7 @@ import Foundation
 /// Originals are often Matroska or carry DTS, neither of which AVFoundation opens. The server copies
 /// the video as it is into an MP4 (or music into an MP3), converting only audio it must. Text subtitles
 /// come along; picture subtitles have no place in an MP4 and stay behind.
-public struct OfflineConversion: Sendable, Equatable {
+public struct OfflineConversion: Codable, Sendable, Equatable {
     public enum Status: Sendable, Equatable {
         /// 0...1.
         case preparing(progress: Double)
@@ -134,14 +134,9 @@ public struct OfflineConversion: Sendable, Equatable {
         }
     }
 
-    /// The finished file. The queue belongs to this device, so its identity travels with the request.
-    public func fileURL(_ ctx: PlexContext, _ server: VerifiedServer) throws(PlexError) -> URL {
-        try PlexURL.server(
-            server.uri,
-            key: "/downloadQueue/\(queue)/item/\(id)/media",
-            items: PlaybackPlanner.sessionParams(identity: ctx.identity, server: server),
-            operation: "Download the offline copy"
-        )
+    /// The finished file. The queue belongs to this device, so ask for it with `PlexContext.fileRequest`.
+    public func fileURL(_ server: VerifiedServer) throws(PlexError) -> URL {
+        try PlexURL.server(server.uri, key: "/downloadQueue/\(queue)/item/\(id)/media", operation: "Download the offline copy")
     }
 
     /// Drops the prepared copy from the server, ending the conversion if it is still running.

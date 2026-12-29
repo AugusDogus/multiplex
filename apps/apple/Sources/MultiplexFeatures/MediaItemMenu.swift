@@ -86,9 +86,9 @@ private struct DownloadMenuItems: View {
     var body: some View {
         let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier)
         switch entry?.status {
-        case let .preparing(progress)?, let .downloading(progress)?:
-            Button("Cancel Download (\(Int((progress * 100).rounded()))%)", systemImage: "stop.circle") {
-                if let entry { app.downloads.cancelDownload(key: entry.key) }
+        case let .queued(progress)?, let .preparing(progress)?, let .downloading(progress)?:
+            Button("Cancel Download (\(Int((progress * 100).rounded(.down)))%)", systemImage: "stop.circle") {
+                if let entry { app.downloads.deleteDownload(key: entry.key) }
             }
         case .completed?:
             Button("Play Download", systemImage: "arrow.down.circle.fill") {
@@ -97,10 +97,14 @@ private struct DownloadMenuItems: View {
             Button("Remove Download", systemImage: "trash", role: .destructive) {
                 if let entry { app.downloads.deleteDownload(key: entry.key) }
             }
-        case .failed?, nil:
+        case .failed?:
+            Button("Retry Download", systemImage: "arrow.down.circle") {
+                if let entry { app.downloads.retryDownload(key: entry.key) }
+            }
+        case nil:
             if item.playable == .video || item.playable == .audio, let server = app.server {
-                Button(entry == nil ? "Download" : "Retry Download", systemImage: "arrow.down.circle") {
-                    app.downloads.startDownload(item, server: server, context: app.context)
+                Button("Download", systemImage: "arrow.down.circle") {
+                    app.downloads.startDownload(item, server: server)
                 }
             }
         }

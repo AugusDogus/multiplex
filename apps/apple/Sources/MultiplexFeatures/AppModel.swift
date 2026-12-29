@@ -27,7 +27,7 @@ public final class AppModel {
 
     public private(set) var phase: Phase = .restoring
     public private(set) var session: PlexSession?
-    public private(set) var servers: [VerifiedServer] = []
+    public private(set) var servers: [VerifiedServer] = [] { didSet { downloads.servers = servers } }
     public private(set) var server: VerifiedServer?
     public private(set) var continueWatching: [MediaItem] = []
     /// The current server's home hubs, under Plex's own titles.
@@ -60,6 +60,8 @@ public final class AppModel {
     /// Playlists on the current server.
     public private(set) var playlists: [PlexPlaylist] = []
     public private(set) var pendingDeepLink: MultiplexDeepLink?
+    /// A download's notice was pressed before the account was open.
+    @ObservationIgnored private var opensDownloads = false
     public var requestedTab: AppTab?
     /// Non-fatal problem worth showing once (the app keeps working).
     public private(set) var notice: Problem?
@@ -170,7 +172,7 @@ public final class AppModel {
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
         context = PlexContext(endpoints: endpoints, identity: identity)
         store = TokenStore(scope: endpoints.credentialScope)
-        downloads = DownloadsManager()
+        downloads = DownloadsManager(context: context)
         #if DEBUG
         let hasStoredCredential = store.load() != nil || debugToken != nil
         #else
@@ -185,6 +187,9 @@ public final class AppModel {
         room = RoomModel(context: context)
         room.player = player
         player.downloads = downloads
+        #if os(iOS)
+        downloads.notices.onOpen = { [weak self] in self?.showDownloads() }
+        #endif
         player.onProgressCommitted = { [weak self] in
             guard let self else { return }
             self.libraryRevision += 1
@@ -258,6 +263,14 @@ public final class AppModel {
             if activate(server) { Task { await refresh() } }
             router.push(.curated(.collection(PlexCollection(ratingKey: key, key: "/library/collections/\(PlexURL.encodePathSegment(key))/children", title: title))))
         }
+    }
+
+    /// Opens the page of downloads, for a press on a download's notice.
+    private func showDownloads() {
+        opensDownloads = phase != .ready
+        guard phase == .ready else { return }
+        uncoverPages()
+        openLibrary(.downloads)
     }
 
     /// Finds the title a link names on its own server, then hands both to `open`.
@@ -415,7 +428,7 @@ public final class AppModel {
     private func leaveAccount() {
         notice = nil
         stopReaching()
-        downloads.cancelAllActiveDownloads()
+        downloads.stopForSignOut()
         downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
         player.stop()
         player.server = nil
@@ -560,6 +573,7 @@ public final class AppModel {
         } else if server?.machineIdentifier != selected.machineIdentifier {
             clearServerState()
         }
+        downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: selected.machineIdentifier)
         self.session = session
         servers = opened.servers
         server = selected
@@ -568,7 +582,6 @@ public final class AppModel {
             UserDefaults.standard.set(session.user.title, forKey: userNameDefaultsKey)
         }
         remember(selected)
-        downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: selected.machineIdentifier)
         player.server = selected
         room.session = session
         room.server = selected
@@ -581,6 +594,7 @@ public final class AppModel {
             // A newer sign-in or profile switch owns the phase now.
             guard accountScope == scope.account, reconnect == nil else { return }
             phase = .ready
+            if opensDownloads { showDownloads() }
             loadServerLibraries()
             refreshWatchlistInBackground()
             await refreshGuide()
@@ -1507,6 +1521,11 @@ public final class AppModel {
     public func closePlayer() {
         room.detachPlayer()
         player.stop()
+    }
+
+    /// Where a download stands, in the words every screen uses.
+    func standing(of entry: DownloadEntry) -> String {
+        entry.status.summary(waitingFor: downloads.wait(of: entry, isOffline: connectivity.isOffline))
     }
 
     /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,
