@@ -43,6 +43,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Collections and playlists** in the web app have a page like a film's: the cover, how much is in it and how long that takes, Play, Shuffle for songs, and Share for a collection.
 - **Search in the web app** finds people too, each of them once, with the libraries they are in.
 - **iPhone, iPad and Apple TV**: buttons no longer cut their own word short, posters on iPad start where the page does, and in the TV guide no line runs through the titles and channels go by their name. On Apple TV a list opens on the entry that is chosen.
+- **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at. Posters are larger and stay uncovered, with a small play button in the corner.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed

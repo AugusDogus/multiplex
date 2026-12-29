@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "../../../../packages/tokens/generated/multiplex.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -277,6 +278,74 @@
   --card-foreground: var(--foreground);
   --accent: color-mix(in srgb, var(--foreground) 6%, transparent);
   --accent-foreground: var(--foreground);
+}
+
+/* The light of a poster behind a page of them. It is drawn small and then enlarged, which costs a
+   fraction of blurring it at its full size. */
+.ambience {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: min(44rem, 90svh);
+  overflow: hidden;
+  pointer-events: none;
+  opacity: var(--mpx-frame-ambient-tint);
+  mask-image: linear-gradient(black, transparent);
+}
+
+.ambience img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 10%;
+  height: 10%;
+  object-fit: cover;
+  filter: blur(8px) saturate(1.5);
+  transform: scale(12);
+  transform-origin: 4% 4%;
+  animation: ambience-in 700ms var(--ease-out);
+}
+
+@keyframes ambience-in {
+  from {
+    opacity: 0;
+  }
+}
+
+main:has([data-ambience]) {
+  isolation: isolate;
+}
+
+/* The header lets that light through until the page is scrolled under it. A page too short to
+   scroll has no timeline, and keeps it that way. */
+@supports (animation-timeline: scroll()) {
+  main:has([data-ambience]) > header {
+    border-color: transparent;
+    background-color: transparent;
+    background-image: none;
+    animation: header-frost linear both;
+    animation-timeline: scroll(nearest);
+    animation-range: 0 4rem;
+  }
+
+  @keyframes header-frost {
+    to {
+      border-color: var(--toolbar-border);
+      background-color: var(--toolbar-background);
+      background-image: var(--surface-grain);
+    }
+  }
+}
+
+/* A poster comes a little closer to the pointer. */
+@media (hover: hover) and (pointer: fine) {
+  .mpx-lift {
+    transition: scale 200ms var(--ease-out);
+  }
+
+  .mpx-lift:hover {
+    scale: var(--mpx-focus-hover-scale);
+  }
 }
 
 @supports not (backdrop-filter: blur(1px)) {

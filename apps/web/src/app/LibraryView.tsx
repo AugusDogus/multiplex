@@ -24,6 +24,7 @@ import { Button } from "../components/ui/button";
 import { LibraryControls } from "../components/v1/LibraryControls";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
+import { Ambience } from "./Ambience";
 import { type Catalog, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { GridSkelly, ListSkelly } from "./Loading";
@@ -157,7 +158,11 @@ export function LibraryView(
     [catalog, route],
   );
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8 md:pb-10">
+    <Ambience
+      // Another library starts with its own light.
+      key={current?.kind === "Section" ? current.library.section.key : current?.kind}
+      className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8 md:pb-10"
+    >
       <HiddenHeading>
         {current === undefined ? "Library" : LibraryTabs.label(current)}
       </HiddenHeading>
@@ -190,7 +195,7 @@ export function LibraryView(
           onWatchTogether={props.onWatchTogether}
         />
       )}
-    </div>
+    </Ambience>
   );
 }
 

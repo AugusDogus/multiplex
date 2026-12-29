@@ -223,7 +223,7 @@ export function MediaPosterCard({
       data-shape={shape}
     >
       {/* Without `min-h-0` a picture of another shape stretches the tile to its own. */}
-      <div className={cn("group relative min-h-0 w-full", ART_CLASSES[shape])}>
+      <div className={cn("mpx-lift group relative min-h-0 w-full", ART_CLASSES[shape])}>
         {href ? (
           <a
             href={href}
@@ -247,7 +247,7 @@ export function MediaPosterCard({
         {hasMenu ? (
           <div
             className={cn(
-              "absolute top-2 right-2 z-20 flex items-center gap-1 transition-opacity duration-150 ease-out",
+              "absolute top-1.5 right-1.5 z-20 flex md:top-2 md:right-2 items-center gap-1 transition-opacity duration-150 ease-out",
               menuOpen
                 ? "opacity-100"
                 : "md:pointer-fine:pointer-events-none md:pointer-fine:opacity-0 md:pointer-fine:group-focus-within:pointer-events-auto md:pointer-fine:group-focus-within:opacity-100 md:pointer-fine:group-hover:pointer-events-auto md:pointer-fine:group-hover:opacity-100",
@@ -273,7 +273,7 @@ export function MediaPosterCard({
                     variant="glass"
                     size="icon-sm"
                     aria-label={`Options for ${title}`}
-                    className="rounded-full shadow-lg transition-transform duration-150 ease-out active:scale-[0.97]"
+                    className="rounded-full shadow-lg transition-transform duration-150 ease-out active:scale-[0.97] max-md:size-7 max-md:after:absolute max-md:after:-inset-2"
                   />
                 }
               >
@@ -354,12 +354,14 @@ export function MediaPosterCard({
         ) : null}
 
         {near && onPlay ? (
-          <div className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-md bg-black/60 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:flex">
+          <div className="pointer-events-none absolute inset-0 hidden items-end rounded-md bg-linear-to-t from-black/60 to-transparent to-45% p-3 opacity-0 transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100 md:flex">
             <Button
               type="button"
-              variant="secondary"
               size="icon"
-              className="pointer-events-auto size-12 rounded-full"
+              className={cn(
+                "pointer-events-auto size-10 rounded-full border-0 bg-white text-black hover:bg-white/90",
+                progressPercent > 0 && "mb-3",
+              )}
               onClick={onPlay}
               aria-label={`Play ${title}`}
             >
