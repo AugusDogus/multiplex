@@ -5,6 +5,7 @@ import {
   EyeOff,
   FileText,
   Film,
+  ImageIcon,
   Info,
   ListEnd,
   ListPlus,
@@ -27,7 +28,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/compone
 import { cn } from "~/lib/utils";
 import { MediaProgressBar } from "./MediaProgressBar";
 
-export type PosterCardShape = "poster" | "square" | "channel";
+export type PosterCardShape = "poster" | "square" | "photo" | "channel";
 
 export interface MediaPosterCardProps {
   readonly title: string;
@@ -58,18 +59,21 @@ export interface MediaPosterCardProps {
 const ART_CLASSES: Record<PosterCardShape, string> = {
   poster: "aspect-[160/240]",
   square: "aspect-square",
+  photo: "aspect-[4/3]",
   channel: "aspect-[240/136]",
 };
 
 const WIDTH_CLASSES: Record<PosterCardShape, string> = {
   poster: "w-[160px]",
   square: "w-[160px]",
+  photo: "w-[240px]",
   channel: "w-[240px]",
 };
 
 const PLACEHOLDER_ICONS: Record<PosterCardShape, LucideIcon> = {
   poster: Film,
   square: Music,
+  photo: ImageIcon,
   channel: Radio,
 };
 
@@ -218,7 +222,8 @@ export function MediaPosterCard({
       className={cn("mpx-tile relative flex shrink-0 flex-col gap-2", WIDTH_CLASSES[shape])}
       data-shape={shape}
     >
-      <div className={cn("group relative w-full", ART_CLASSES[shape])}>
+      {/* Without `min-h-0` a picture of another shape stretches the tile to its own. */}
+      <div className={cn("group relative min-h-0 w-full", ART_CLASSES[shape])}>
         {href ? (
           <a
             href={href}

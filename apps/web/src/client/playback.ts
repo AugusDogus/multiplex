@@ -3,7 +3,7 @@ import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { type HttpStatusError, type NetworkError, PlaybackUnsupported } from "./errors";
 import { RequestFailure, requestJson } from "./http";
-import { Library, type MediaItem } from "./library";
+import type { MediaItem } from "./library";
 import { ServerPath } from "./serverPath";
 import { Streams } from "./streams";
 
@@ -122,8 +122,7 @@ export type PlaybackIntent =
       readonly media: "video" | "audio";
       readonly url: string;
       readonly mimeType: string;
-    }
-  | { readonly kind: "Image"; readonly url: string };
+    };
 
 const videoCodecs: Record<string, string> = {
   h264: "avc1.640028",
@@ -312,7 +311,7 @@ const unsupported = (item: MediaItem, why: string) =>
 /**
  * Decide how this browser plays an item: direct when `navigator.mediaCapabilities` says the
  * file's video and current audio decode smoothly and its first audio track is the one Plex plays
- * for the part, HLS (native or hls.js) otherwise, images for photos. A video's current audio is
+ * for the part, HLS (native or hls.js) otherwise. A video's current audio is
  * copied or direct played only when `decodingInfo` confirms the browser decodes its codec on its
  * own (and, for a copy played through hls.js, that MSE accepts it); any other audio (unmapped,
  * missing, or rejected) is converted by the transcoder.
@@ -332,12 +331,6 @@ export function planPlayback(
     if (Result.isFailure(partUrl))
       return yield* unsupported(item, `its media part key ${partUrl.failure}`);
     const container = (part.container ?? media.container ?? "").toLowerCase();
-
-    if (item.type === "photo")
-      return {
-        kind: "Image",
-        url: Library.imageUrl(server, part.key, options.viewport.width, options.viewport.height),
-      } satisfies PlaybackIntent;
 
     const isAudio = item.type === "track";
     const kind = isAudio ? "audio" : "video";

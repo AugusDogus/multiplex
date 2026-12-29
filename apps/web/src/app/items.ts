@@ -5,7 +5,8 @@ import { Problem } from "../client/problem";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import type { Ready } from "./catalogCache";
 import type { Navigation } from "./navigation";
-import type { Page } from "./page";
+import type { Page, Stage } from "./page";
+import { Route } from "./router";
 import { runResult } from "./run";
 import type { Notices } from "./useNotice";
 
@@ -33,21 +34,39 @@ export function itemPages(
     return result;
   }
 
-  function open(item: MediaItem) {
+  /** What an item opens as: a page of its own, or for a photo the photo. */
+  function stageOf(item: MediaItem, list?: readonly MediaItem[]): Stage {
+    if (item.type !== "photo") return { kind: "Details", item };
+    const now = page.latestStage();
+    const behind =
+      now.kind === "Details" ? now.item : now.kind === "Photo" ? now.behind : undefined;
+    return { kind: "Photo", photo: item, list, behind };
+  }
+
+  /** Opens an item, which `list` was shown with when it is not the album it is in. */
+  function open(item: MediaItem, list?: readonly MediaItem[], mode: "push" | "replace" = "push") {
     remember(item);
     notices.settle("Open");
-    nav.go(page.view, { kind: "Details", item });
+    nav.go(page.view, stageOf(item, list), mode);
   }
 
   /** Open an item known only by key, such as an episode's show. */
-  async function openByKey(ratingKey: string) {
+  async function openByKey(ratingKey: string, mode: "push" | "replace" = "push") {
     const turn = page.begin();
     const result = await resolve(ratingKey);
     if (turn.isOver()) return;
     page.setStatus(null);
     if (Result.isFailure(result))
       return notices.say("Open", Problem.of(result.failure, { before: "That page did not open." }));
-    open(result.success);
+    open(result.success, undefined, mode);
+  }
+
+  /** Leaves a photo for what is behind it, or for its album when it was opened by a link. */
+  function closePhoto(photo: MediaItem) {
+    const isLink = Route.depth(window.history.state) === 0;
+    if (isLink && photo.parentRatingKey !== undefined)
+      void openByKey(photo.parentRatingKey, "replace");
+    else nav.back();
   }
 
   /**
@@ -83,7 +102,7 @@ export function itemPages(
     );
   }
 
-  return { remember, resolve, open, openByKey, openWatchlisted };
+  return { remember, resolve, stageOf, open, openByKey, openWatchlisted, closePhoto };
 }
 
 export type ItemPages = ReturnType<typeof itemPages>;

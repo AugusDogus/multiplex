@@ -51,7 +51,8 @@ export function PagedGrid(props: {
   readonly shape: GridShape;
   readonly emptyMessage: string;
   readonly onTotal?: ((total: number) => void) | undefined;
-  readonly onSelect: (item: MediaItem) => void;
+  /** Opens an item; a photo turns to the others in `list`. */
+  readonly onSelect: (item: MediaItem, list: readonly MediaItem[]) => void;
   readonly onPlay?: ((item: MediaItem) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
 }) {
@@ -112,6 +113,11 @@ export function PagedGrid(props: {
     });
   }, [pages]);
 
+  const items = useRef<readonly MediaItem[]>([]);
+  items.current = pages.kind === "Loaded" ? pages.items : [];
+  // The same function for as long as the grid is there, or every page would draw every card again.
+  const select = useCallback((item: MediaItem) => latest.current.onSelect(item, items.current), []);
+
   const end = useRef<HTMLDivElement>(null);
   const waiting = pages.kind === "Loaded" && pages.more === "Idle" && pages.next < pages.totalSize;
   useEffect(() => {
@@ -150,7 +156,7 @@ export function PagedGrid(props: {
           <li key={item.ratingKey}>
             <ItemTile
               item={item}
-              onSelect={props.onSelect}
+              onSelect={select}
               onPlay={props.onPlay}
               onWatchTogether={props.onWatchTogether}
             />

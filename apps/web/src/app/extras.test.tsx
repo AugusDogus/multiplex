@@ -8,8 +8,9 @@ import type { Collection, MediaItem } from "../client/library";
 import type { Playlist } from "../client/playlists";
 import type { WatchlistEntry } from "../client/watchlist";
 import { canRemoveFromContinueWatching, Details, isListed } from "./Details";
-import { type Catalog, Home, type WatchlistState } from "./Home";
+import { type Catalog, Home, ItemTile, type WatchlistState } from "./Home";
 import { HubRows, ListBody, type OpenList } from "./LibraryView";
+import { photosAround } from "./PhotoViewer";
 import { PlayingSongProvider } from "./posterActions";
 import { TrackList } from "./TrackList";
 
@@ -245,6 +246,31 @@ describe("Music", () => {
     const page = details(movie("1", { type: "album", parentTitle: "Aldous" }), catalog(), known());
     expect(page).toContain(">Aldous<");
     expect(page).not.toContain('aria-label="Mark Watched"');
+  });
+});
+
+const photo = (ratingKey: string) => movie(ratingKey, { type: "photo" });
+
+describe("Photos", () => {
+  const [a, b, c] = [photo("a"), photo("b"), photo("c")];
+
+  test("a photo turns to the photos around it, passing over a home video", () => {
+    const list = [a, movie("walk", { type: "clip" }), b, c];
+    expect(photosAround(b, list)).toEqual({
+      previous: a,
+      next: c,
+      place: { number: 2, count: 3 },
+    });
+    expect(photosAround(a, list).previous).toBeUndefined();
+    expect(photosAround(c, list).next).toBeUndefined();
+  });
+
+  test("before its album is known there is nothing to turn to", () => {
+    expect(photosAround(a, [])).toEqual({ previous: undefined, next: undefined, place: undefined });
+  });
+
+  test("the card of a photo has no Play", () => {
+    expect(html(<ItemTile item={a} onSelect={noop} onPlay={noop} />)).not.toContain("Play Movie a");
   });
 });
 

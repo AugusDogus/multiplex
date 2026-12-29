@@ -32,6 +32,7 @@ import { PagedGrid } from "./PagedGrid";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { Panels } from "./Panels";
+import { PhotoViewer } from "./PhotoViewer";
 import { usePins } from "./pins";
 import { playing } from "./playing";
 import { PlayingSongProvider, PosterActionsProvider } from "./posterActions";
@@ -94,9 +95,7 @@ export function SignedIn(props: {
     void (item.type === "track" ? music.play(item, list) : player.play(item));
 
   // A film, a channel or a room takes the place of the music.
-  const takesOver =
-    stage.kind === "Together" ||
-    (stage.kind === "Playing" && stage.planned.intent.kind !== "Image");
+  const takesOver = stage.kind === "Together" || stage.kind === "Playing";
   const stopMusic = useRef(music.stop);
   stopMusic.current = music.stop;
   useEffect(() => {
@@ -124,7 +123,7 @@ export function SignedIn(props: {
   const lastLibrary = saved !== undefined && LibraryTabs.has(catalog, saved) ? saved : undefined;
 
   const pageActions = usePageActions({
-    onSelect: items.open,
+    onSelect: (item) => items.open(item),
     onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
     onPlay: play,
     onWatchTogether: (item) => page.setModal({ kind: "Invite", item }),
@@ -174,8 +173,11 @@ export function SignedIn(props: {
       void pins.toggle(source, isPinned ? "unpin" : "pin"),
     onRetryServer: serverLibraries.retry,
   };
+  /** The page of an item, which stays as it was behind a photo opened from it. */
+  const opened =
+    stage.kind === "Details" ? stage.item : stage.kind === "Photo" ? stage.behind : undefined;
   const activeLibraryTab =
-    stage.kind !== "Details" &&
+    opened === undefined &&
     stage.kind !== "Together" &&
     (view.kind === "Library" || view.kind === "Section")
       ? LibraryTabs.select(LibraryTabs.of(catalog), view)
@@ -204,6 +206,8 @@ export function SignedIn(props: {
         return viewName;
       case "Details":
         return PageName.item(detailed?.ratingKey === stage.item.ratingKey ? detailed : stage.item);
+      case "Photo":
+        return PageName.item(stage.photo);
       case "Playing":
         return PageName.playing(PageName.item(stage.planned.item));
       case "Listening":
@@ -231,10 +235,12 @@ export function SignedIn(props: {
           <PageTitle name={modal.kind === "Palette" ? PageName.search : stageName} />
           <OfflineBanner />
           <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
-            {/* The player covers the page, which nobody can use until it closes. */}
+            {/* The player and a photo cover the page, which nobody can use until they close. */}
             <SidebarProvider
               className="h-full min-h-0 overflow-hidden"
-              inert={stage.kind === "Playing" || stage.kind === "Listening"}
+              inert={
+                stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo"
+              }
             >
               <AppSidebar
                 session={session}
@@ -305,12 +311,12 @@ export function SignedIn(props: {
                       onProgressSaved={progress.refresh}
                     />
                   </ServerImages>
-                ) : stage.kind === "Details" ? (
+                ) : opened !== undefined ? (
                   <Details
-                    key={stage.item.ratingKey}
+                    key={opened.ratingKey}
                     client={client}
                     catalog={catalog}
-                    item={stage.item}
+                    item={opened}
                     watchlist={watchlist.state}
                     onSelect={items.open}
                     onPlay={play}
@@ -442,6 +448,16 @@ export function SignedIn(props: {
                 onClose={() => nav.back()}
                 onPlayNext={player.playNext}
                 onProgressSaved={progress.refresh}
+              />
+            ) : null}
+            {stage.kind === "Photo" ? (
+              <PhotoViewer
+                client={client}
+                server={catalog.server}
+                photo={stage.photo}
+                list={stage.list}
+                onTurn={(photo) => items.open(photo, stage.list, "replace")}
+                onClose={() => items.closePhoto(stage.photo)}
               />
             ) : null}
             <Panels

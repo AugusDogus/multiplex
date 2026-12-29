@@ -10,7 +10,7 @@ import { runViewTransition } from "./viewTransition";
 
 /** Pages that take the whole window appear at once; the others blend into each other. */
 const fillsWindow = ({ kind }: Stage) =>
-  kind === "Playing" || kind === "Listening" || kind === "Together";
+  kind === "Playing" || kind === "Listening" || kind === "Together" || kind === "Photo";
 
 export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, notices: Notices) {
   const here = catalog.server.machineIdentifier;
