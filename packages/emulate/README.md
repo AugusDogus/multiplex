@@ -40,6 +40,11 @@ advertises an offline resource. POST `{}` to clear faults, or POST to
 `{"pieceMs":200}` sends the files of songs in pieces with that pause between
 them, which leaves time to do something while one is on its way.
 
+POST `{"key":"/library/parts/403/1700000000/file.mp3"}` to `/emulate/replace` to put another
+file where that song's was, also while the first is being sent. It has the same size, or
+the number of `bytes` you add, and is not music: every byte is the number of its version. Reset brings
+the first one back.
+
 ## Library and playback
 
 Discovery advertises Multiplex Local and Multiplex Archive at one origin.
@@ -78,6 +83,9 @@ unreachable Local server.
   server does this too, so open the next song only after the answer. Songs are small:
   a request for bytes from 0 gets one in pieces, and other requests get theirs at once
   unless `pieceMs` is set. Files need a token.
+- Files have a strong `ETag` and a `Last-Modified`, but `If-Range` is ignored, as on a real
+  server. After a file was replaced, the rest of the old one is answered with `206` and the
+  rest of the new one, so a client has to compare the `ETag` itself.
 - Start a tracked HLS session with `GET /video/:/transcode/universal/start.m3u8?session=film`
   and release it with `GET /video/:/transcode/universal/stop?session=film`.
   The same routes under `/music/` use the shared HLS fixture. Check
