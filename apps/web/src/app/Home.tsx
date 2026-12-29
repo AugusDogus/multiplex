@@ -51,6 +51,11 @@ function cardShape(item: MediaItem): PosterCardShape {
     case "album":
     case "track":
       return "square";
+    case "photo":
+    case "photoalbum":
+    // A home video lies among the photos.
+    case "clip":
+      return "photo";
     default:
       return "poster";
   }
@@ -138,7 +143,11 @@ export const ItemTile = memo(function ItemTile(props: {
       }
       onWatchlist={watchlisted}
       onAddToPlaylist={actions ? () => actions.onAddToPlaylist(item) : undefined}
-      onGetInfo={actions && Library.isPlayable(item) ? () => actions.onGetInfo(item) : undefined}
+      onGetInfo={
+        actions && (Library.isPlayable(item) || item.type === "photo")
+          ? () => actions.onGetInfo(item)
+          : undefined
+      }
       onQueue={actions?.canQueue(item) ? (end) => actions.onQueue(item, end) : undefined}
     />
   );

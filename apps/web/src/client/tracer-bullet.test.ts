@@ -6,7 +6,7 @@ import { ClientIdentity, Endpoints, type EmulatorEndpoints } from "./config";
 import { Discovery } from "./discovery";
 import { PinExpired, ServerUnreachable } from "./errors";
 import { createWebClient, type WebClient } from "./index";
-import type { MediaItem } from "./library";
+import { Library, type MediaItem } from "./library";
 import { SidebarPins } from "./pinnedSources";
 import type { MediaEnvironment } from "./playback";
 
@@ -92,11 +92,13 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
   expect(manifest).toContain("#EXT-X-ENDLIST");
   expect(manifest).toContain("TIME-OFFSET=1.5");
   const plans = await Promise.all(
-    [episodes[0] ?? show, find(items, "channel"), find(items, "track"), find(items, "photo")].map(
-      (item) => run(alice.plan(server, item, browser, { offsetSeconds: 0, viewport })),
+    [episodes[0] ?? show, find(items, "channel"), find(items, "track")].map((item) =>
+      run(alice.plan(server, item, browser, { offsetSeconds: 0, viewport })),
     ),
   );
-  expect(plans.map((p) => p.kind)).toEqual(["Hls", "Hls", "Direct", "Image"]);
+  expect(plans.map((p) => p.kind)).toEqual(["Hls", "Hls", "Direct"]);
+  const photo = Library.photoUrl(server, find(items, "photo"), viewport);
+  expect((await run(alice.image(server, photo ?? ""))).type).toStartWith("image/");
   expect(plans[1]).toMatchObject({ live: true });
   expect(plans[2]).toMatchObject({ media: "audio", mimeType: "audio/mpeg" });
   expect((await fetch(plans[1]?.kind === "Hls" ? plans[1].url : "")).ok).toBe(true);

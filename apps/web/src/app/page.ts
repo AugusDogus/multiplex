@@ -24,6 +24,13 @@ export type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;
 export type Stage =
   | { readonly kind: "None" }
   | { readonly kind: "Details"; readonly item: MediaItem }
+  /** A photo in the whole window. Its album, or the list it is in, stays as it was behind it. */
+  | {
+      readonly kind: "Photo";
+      readonly photo: MediaItem;
+      readonly list?: readonly MediaItem[] | undefined;
+      readonly behind?: MediaItem | undefined;
+    }
   | { readonly kind: "Playing"; readonly planned: Planned }
   /** The whole window for the music that plays; it goes on when this closes. */
   | { readonly kind: "Listening"; readonly ratingKey: string }
@@ -58,6 +65,8 @@ export function routeOf(view: View, stage: Stage): Route {
   switch (stage.kind) {
     case "Details":
       return { kind: "Item", ratingKey: stage.item.ratingKey };
+    case "Photo":
+      return { kind: "Item", ratingKey: stage.photo.ratingKey };
     case "Playing":
       return { kind: "Watch", ratingKey: stage.planned.item.ratingKey };
     case "Listening":

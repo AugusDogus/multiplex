@@ -55,7 +55,12 @@ export function GridSkelly(props: {
   readonly shape: "poster" | "square" | "photo" | "category";
   readonly label: string;
 }) {
-  const boxClass = props.shape === "square" ? "aspect-square" : "aspect-[160/240]";
+  const boxClass =
+    props.shape === "square"
+      ? "aspect-square"
+      : props.shape === "photo"
+        ? "aspect-[4/3]"
+        : "aspect-[160/240]";
   return (
     <Skelly name={props.name} loading visual="shimmer">
       <div aria-busy="true">

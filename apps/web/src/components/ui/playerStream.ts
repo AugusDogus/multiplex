@@ -66,7 +66,7 @@ export function useStream(
 
   useEffect(() => {
     const el = media.current;
-    if (!el || intent.kind === "Image") return;
+    if (!el) return;
     setFailure(null);
     // A room command, when present, decides play state once metadata loads (`apply`).
     const begin = (atSeconds: number | undefined) =>
