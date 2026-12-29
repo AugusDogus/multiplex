@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.ui.UpNextCard
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.RoomPanel
@@ -100,6 +102,20 @@ class PhoneScreensTest {
         compose.onNodeWithContentDescription("Next track").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Position").performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
         assertEquals(listOf("previous", "pause", "seek 200"), pressed)
+    }
+
+    @Test
+    fun `Up Next says when it starts, only if it starts by itself, and can be dismissed`() {
+        val next = MediaItem("3", "/library/metadata/3", "episode", "Freedom Day", grandparentTitle = "Silo", parentIndex = 1, index = 2)
+        val pressed = mutableListOf<String>()
+        var seconds by mutableStateOf<Int?>(12)
+        compose.setContent { MultiplexTheme { UpNextCard(next, seconds, { pressed += "dismiss" }, { pressed += "play" }) } }
+        compose.onNodeWithText("Playing in 12s").assertExists()
+        compose.onNodeWithText("Dismiss").performClick()
+        compose.onNodeWithText("Play Now").performClick()
+        assertEquals(listOf("dismiss", "play"), pressed)
+        seconds = null
+        compose.onAllNodesWithText("Playing in", substring = true).assertCountEquals(0)
     }
 
     @Test

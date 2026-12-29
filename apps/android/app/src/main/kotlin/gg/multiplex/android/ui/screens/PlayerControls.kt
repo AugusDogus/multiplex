@@ -56,9 +56,9 @@ fun speedLabel(rate: Double): String = when (rate) {
 /** Short label: "Original", or the capped resolution ("720p"). */
 fun qualityLabel(quality: PlaybackQuality): String = quality.cap?.let { "${it.height}p" } ?: "Original"
 
-/** Floating Skip Intro / Skip Credits / Up Next pill. */
+/** Floating Skip Intro / Skip Credits pill. */
 @Composable
-fun PromptPill(prompt: PlayerPrompt, onSkipTo: (Long) -> Unit, onPlayNext: (MediaItem) -> Unit, modifier: Modifier = Modifier) {
+fun PromptPill(prompt: PlayerPrompt, onSkipTo: (Long) -> Unit, modifier: Modifier = Modifier) {
     when (prompt) {
         PlayerPrompt.None -> Unit
         is PlayerPrompt.SkipIntro -> Button(onClick = { onSkipTo(prompt.marker.endTimeOffset) }, modifier = modifier) {
@@ -67,15 +67,8 @@ fun PromptPill(prompt: PlayerPrompt, onSkipTo: (Long) -> Unit, onPlayNext: (Medi
         is PlayerPrompt.SkipCredits -> Button(onClick = { onSkipTo(prompt.marker.endTimeOffset) }, modifier = modifier) {
             ButtonLabel("Skip Credits", Icons.Default.FastForward)
         }
-        is PlayerPrompt.UpNext -> Button(onClick = { onPlayNext(prompt.next) }, modifier = modifier) {
-            Icon(Icons.Default.SkipNext, null)
-            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-            Text(
-                listOfNotNull("Up Next:", episodeNumber(prompt.next), prompt.next.title).joinToString(" "),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        // The player has a card for it.
+        is PlayerPrompt.UpNext -> Unit
     }
 }
 

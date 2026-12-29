@@ -112,6 +112,7 @@ import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
 
 /**
  * Playback status changes several times a second while playing, so it is collected only in these
@@ -202,6 +203,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     val quality by viewModel.quality.collectAsStateWithLifecycle()
     val autoPlayEnabled by viewModel.autoPlayEnabled.collectAsStateWithLifecycle()
     val autoPlay by viewModel.autoPlay.collectAsStateWithLifecycle()
+    var upNextDismissed by remember(status.nowPlaying) { mutableStateOf(false) }
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
     val transport = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }?.transport
     val tracks = remember(rawTracks, playing?.item, transport) { TrackMenu.of(playing?.item?.firstPart, rawTracks, transport) }
@@ -364,11 +366,24 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = spacing.half))
             // As far from the bottom as from the side.
             val corner = Modifier.displayCutoutPadding().padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter)
-            when (val next = autoPlay) {
-                is AutoPlay.Countdown -> if (!synced) UpNextCard(next, onCancel = viewModel::cancelAutoPlay, onPlay = { viewModel.playNext(next.next) }, corner)
-                else -> if (controls || prompt !is PlayerPrompt.UpNext) {
-                    PromptPill(prompt, onSkipTo = viewModel::seek, onPlayNext = viewModel::playNext, modifier = corner.height(PromptHeight))
+            // The countdown runs to the very end, which can be past the credits.
+            val following = (prompt as? PlayerPrompt.UpNext)?.next ?: (autoPlay as? AutoPlay.Countdown)?.takeUnless { synced }?.next
+            if (following != null) {
+                if (!upNextDismissed) {
+                    val startsItself = autoPlayEnabled || upNext.isNotEmpty()
+                    UpNextCard(
+                        following,
+                        seconds = status.durationMs?.takeIf { startsItself }?.let { ceil((it - status.positionMs).coerceAtLeast(0) / 1_000.0).toInt() },
+                        onDismiss = {
+                            upNextDismissed = true
+                            viewModel.cancelAutoPlay()
+                        },
+                        onPlay = { viewModel.playNext(following) },
+                        corner,
+                    )
                 }
+            } else {
+                PromptPill(prompt, onSkipTo = viewModel::seek, modifier = corner.height(PromptHeight))
             }
             Fading(controls) {
                 Box(
@@ -556,23 +571,21 @@ private fun HoldPill(modifier: Modifier = Modifier) {
 
 private val UpNextWidth = 300.dp
 
-/** The countdown to the next episode, with a way out of it. */
+/** The next episode, over the credits: when it starts by itself, if it does, and a way out of it. */
 @Composable
-private fun UpNextCard(countdown: AutoPlay.Countdown, onCancel: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UpNextCard(next: MediaItem, seconds: Int?, onDismiss: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
-    val next = countdown.next
+    val type = MaterialTheme.typography
     Column(modifier.widthIn(max = UpNextWidth).clip(Multiplex.sheetShape).background(palette.surface2).padding(spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Up Next", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
-                Text(listOfNotNull(episodeNumber(next), next.title).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(countdown.seconds.toString(), style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+        Column {
+            Text("Up Next", style = type.labelLarge, color = palette.textSecondary)
+            Text(listOfNotNull(episodeNumber(next), next.title).joinToString(" · "), style = type.titleMedium, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (seconds != null) Text("Playing in ${seconds}s", style = type.bodySmall, color = palette.textSecondary)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
             Button(onClick = onPlay, modifier = Modifier.weight(1f)) { Text("Play Now") }
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Dismiss") }
         }
     }
 }
