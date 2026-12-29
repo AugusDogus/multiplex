@@ -15,6 +15,11 @@ class AppPreferences(context: Context, endpoints: Endpoints) {
     private val prefs = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
     private val libraryKey = "lastLibrary:${CredentialStore.tokenKey(endpoints)}"
 
+    /** Whether the viewer was asked once if notices may be shown. */
+    var hasAskedForNotices: Boolean
+        get() = prefs.getBoolean(KEY_ASKED_FOR_NOTICES, false)
+        set(value) = prefs.edit().putBoolean(KEY_ASKED_FOR_NOTICES, value).apply()
+
     private val _autoPlay = MutableStateFlow(prefs.getBoolean(KEY_AUTO_PLAY, true))
 
     /** Whether the next episode starts by itself. On until turned off. */
@@ -73,6 +78,7 @@ class AppPreferences(context: Context, endpoints: Endpoints) {
 
     private companion object {
         const val KEY_AUTO_PLAY = "autoPlay"
+        const val KEY_ASKED_FOR_NOTICES = "askedForNotices"
         const val KEY_HOME_QUALITY = "homeQuality"
         const val KEY_AWAY_QUALITY = "awayQuality"
         const val KEY_AUDIO = "audioLanguage"

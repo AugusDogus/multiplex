@@ -28,6 +28,7 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.PlayState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
@@ -144,9 +145,8 @@ private fun downloadLine(server: VerifiedServer, item: MediaItem, viewModel: App
     val states by viewModel.downloads.collectAsStateWithLifecycle()
     return when (val state = viewModel.scopeOn(server)?.let { DownloadManager.scoped(states, it)[item.ratingKey] }) {
         null -> null
-        is DownloadState.Preparing -> "Preparing, ${(state.fraction * 100).toInt()}%"
-        is DownloadState.Running -> state.fraction?.let { "Downloading, ${(it * 100).toInt()}%" } ?: "Downloading"
         is DownloadState.Done -> "Downloaded"
         is DownloadState.Failed -> "Download failed"
+        is DownloadState.Waiting, is DownloadState.Preparing, is DownloadState.Running -> downloadStatus(state)
     }
 }

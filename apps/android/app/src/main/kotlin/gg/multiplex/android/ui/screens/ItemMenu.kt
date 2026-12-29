@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Info
@@ -70,6 +71,7 @@ enum class ItemAction(val label: String, val icon: ImageVector) {
     MarkWatched(MARK_WATCHED, Icons.Default.Done),
     MarkUnwatched(MARK_UNWATCHED, Icons.Default.RemoveDone),
     Download("Download", Icons.Default.Download),
+    ResumeDownload("Resume Download", Icons.Default.Refresh),
     CancelDownload("Cancel Download", Icons.Default.Close),
     DeleteDownload("Delete Download", Icons.Default.Delete),
     GetInfo("Get Info", Icons.Outlined.Info),
@@ -109,15 +111,16 @@ fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, do
     if (canMark(item) && !item.isWatched && !onPage) add(MenuEntry(ItemAction.MarkWatched))
     if (canMark(item) && item.hasWatchProgress) add(MenuEntry(ItemAction.MarkUnwatched))
     if (item.type in DOWNLOADABLE) {
-        add(
-            MenuEntry(
-                when (download) {
-                    null, is DownloadState.Failed -> ItemAction.Download
-                    is DownloadState.Preparing, is DownloadState.Running -> ItemAction.CancelDownload
-                    is DownloadState.Done -> ItemAction.DeleteDownload
-                },
-            ),
-        )
+        when (download) {
+            null -> add(MenuEntry(ItemAction.Download))
+            is DownloadState.Waiting, is DownloadState.Preparing, is DownloadState.Running -> add(MenuEntry(ItemAction.CancelDownload))
+            is DownloadState.Done -> add(MenuEntry(ItemAction.DeleteDownload))
+            is DownloadState.Failed -> {
+                // Without a byte kept there is nothing to resume, nor to remove.
+                add(MenuEntry(if (download.keptBytes > 0) ItemAction.ResumeDownload else ItemAction.Download))
+                if (download.keptBytes > 0) add(MenuEntry(ItemAction.CancelDownload))
+            }
+        }
     }
     if (item.type in HAS_FILES) add(MenuEntry(ItemAction.GetInfo))
     if (canRemoveFromContinueWatching(item)) add(MenuEntry(ItemAction.RemoveFromContinueWatching))
@@ -147,7 +150,7 @@ internal fun runItemAction(action: ItemAction, server: VerifiedServer, item: Med
         ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
         ItemAction.MarkWatched -> viewModel.markWatched(server, item, true)
         ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
-        ItemAction.Download -> viewModel.download(server, item)
+        ItemAction.Download, ItemAction.ResumeDownload -> viewModel.download(server, item)
         ItemAction.CancelDownload, ItemAction.DeleteDownload -> viewModel.deleteDownload(server, item)
         ItemAction.GetInfo -> onSheet(ItemSheet.Info(server, item))
         ItemAction.RemoveFromContinueWatching -> viewModel.removeFromContinueWatching(server, item)

@@ -123,6 +123,16 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
         if (play) nav.play(server, item) else nav.open(server, item)
     }
 
+    val downloadsAsked by viewModel.downloadsAsked.collectAsStateWithLifecycle()
+    LaunchedEffect(downloadsAsked) {
+        if (!downloadsAsked) return@LaunchedEffect
+        viewModel.downloadsOpened()
+        viewModel.closeLightbox()
+        nav.closeSheets()
+        nav.playerOpen = false
+        nav.openLibrary(LibrarySource.Downloads)
+    }
+
     // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
     val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.half, bottom = bottomChrome.shellPx.toDp()) }
 

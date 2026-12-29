@@ -1,7 +1,9 @@
 package gg.multiplex.android
 
+import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -35,6 +37,9 @@ class MainActivity : ComponentActivity() {
     private val signInPage = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (SignInPage.browser(this) != null) viewModel.signInPageClosed()
     }
+
+    /** Downloads run whatever the answer is. */
+    private val noticePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { viewModel.askedForNotices() }
 
     internal var inPictureInPicture by mutableStateOf(false)
         private set
@@ -101,6 +106,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         val television = isTelevision(this)
+        // A television shows no notices.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !television) {
+            lifecycleScope.launch { viewModel.noticeRequests.collect { noticePermission.launch(Manifest.permission.POST_NOTIFICATIONS) } }
+        }
         setContent {
             if (television) TvTheme { TvApp(viewModel) } else MultiplexTheme { MultiplexApp(viewModel) }
         }
@@ -113,6 +122,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent?) {
+        if (intent?.action == OPEN_DOWNLOADS) viewModel.askForDownloads()
         consumeDebugToken(intent)
         consumeLink(intent)
     }
@@ -144,10 +154,14 @@ class MainActivity : ComponentActivity() {
         if (!token.isNullOrEmpty()) viewModel.signInWithToken(token)
     }
 
-    private companion object {
-        const val DEBUG_TOKEN_EXTRA = "mpx_debug_token"
+    internal companion object {
+        private const val DEBUG_TOKEN_EXTRA = "mpx_debug_token"
+        private const val OPEN_DOWNLOADS = "gg.multiplex.android.OPEN_DOWNLOADS"
 
         /** Android's own line between phones and tablets. */
-        const val TABLET_WIDTH_DP = 600
+        private const val TABLET_WIDTH_DP = 600
+
+        fun openDownloads(context: Context): Intent =
+            Intent(context, MainActivity::class.java).setAction(OPEN_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

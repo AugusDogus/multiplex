@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -262,14 +263,18 @@ internal fun downloadedItems(home: Home, viewModel: AppViewModel): List<Pair<Ver
     }
 }
 
-/** Finished downloads; they play from the copy on this device. */
+/** What is on its way, then the finished downloads; they play from the copy on this device. */
 @Composable
 private fun DownloadsGrid(home: Home, viewModel: AppViewModel) {
     val nav = LocalNavigator.current
     val width = gridTileWidth()
     val copies = downloadedItems(home, viewModel)
-    if (copies.isEmpty()) return Message("Nothing downloaded yet. Choose Download in a movie or episode's menu to keep it on this device.")
+    val unfinished = unfinishedDownloads(home, viewModel)
+    if (copies.isEmpty() && unfinished.isEmpty()) return Message("Nothing downloaded yet. Choose Download in a movie or episode's menu to keep it on this device.")
     PosterGrid {
+        items(unfinished, key = { (ticket, _) -> "unfinished/${ticket.key}" }, span = { GridItemSpan(maxLineSpan) }) { (ticket, state) ->
+            UnfinishedDownload(ticket, state, onResume = { viewModel.retryDownload(ticket) }, onCancel = { viewModel.cancelDownload(ticket.key) })
+        }
         items(copies, key = { (server, item) -> "${server.machineIdentifier}/${item.ratingKey}" }) { (server, item) ->
             ServerScope(viewModel, server) { ItemTile(item, viewModel, width = width, onClick = { nav.play(server, item) }) }
         }

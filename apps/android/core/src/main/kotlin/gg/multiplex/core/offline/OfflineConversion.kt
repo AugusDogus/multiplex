@@ -18,7 +18,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** A copy the server is repackaging in its download queue. [item] describes the file it will hand over. */
-data class OfflineConversion(val queue: Long, val id: Long, val item: MediaItem)
+data class OfflineConversion(val queue: Long, val id: Long, val item: MediaItem) {
+    val place: ConversionPlace get() = ConversionPlace(queue, id)
+}
 
 @Serializable
 private data class Reply<T>(@SerialName("MediaContainer") val container: T)

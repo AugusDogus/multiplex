@@ -24,6 +24,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The desktop app** opens sooner, because it no longer loads every title first.
+- **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 
 ### Fixed
