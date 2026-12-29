@@ -210,7 +210,10 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
             FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (onOffline != null) FilledTonalButton(onClick = onOffline) { Text("Open Offline Downloads") }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterHorizontally)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
+        ) {
             OutlinedButton(onClick = { onChoosing(true) }) { Text("Choose Server") }
             OutlinedButton(onClick = viewModel::signOut) { Text("Sign Out") }
         }
