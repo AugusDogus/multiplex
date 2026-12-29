@@ -1,5 +1,5 @@
 //! Watch Together: rooms, invitations, the lobby and the seats in it.
-use super::{DesktopState, Menu, Panel, Screen};
+use super::{DesktopState, Load, Menu, Panel, Screen};
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource},
     live::Command,
@@ -334,8 +334,6 @@ impl DesktopState {
         self.creating_room = self.status.is_empty();
     }
 
-    /// Watch Together on a title: pick friends, then wait in the room's lobby. A room that is
-    /// already open comes back to the front instead.
     /// Watch Together from a tile. Which episode a show goes on with is read first, if it is not
     /// known yet.
     pub(crate) fn watch_together_later(&mut self, item: &Metadata) {
@@ -354,16 +352,21 @@ impl DesktopState {
             return;
         }
         self.together_with = None;
-        let title = self.item_view(key).map(|view| view.page.item.title.clone());
-        match self.play_target(key).cloned() {
-            Some(target) => self.watch_together(Some(target)),
-            None => {
-                let title = title.unwrap_or_else(|| "This title".into());
-                self.status = format!("{title} has nothing to watch together yet.");
-            }
+        if let Some(target) = self.play_target(key).cloned() {
+            return self.watch_together(Some(target));
         }
+        let Some(view) = self.item_view(key) else {
+            return;
+        };
+        let title = &view.page.item.title;
+        self.status = match &view.load {
+            Load::Failed(why) => format!("{title} could not be opened together. {why}"),
+            Load::Loading | Load::Ready => format!("{title} has nothing to watch together yet."),
+        };
     }
 
+    /// Watch Together on a title: pick friends, then wait in the room's lobby. A room that is
+    /// already open comes back to the front instead.
     pub(crate) fn watch_together(&mut self, item: Option<MediaItem>) {
         if self.in_room() {
             self.expand_player();

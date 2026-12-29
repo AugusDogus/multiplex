@@ -79,7 +79,6 @@ impl LibraryView {
     }
 }
 
-/// Fills a list with what the server sent. A failure leaves it empty, not loading.
 /// Fills a view's list. One that was read before stays when it cannot be read again.
 fn read<T>(
     slot: &mut Option<Vec<T>>,
@@ -94,6 +93,7 @@ fn read<T>(
     }
 }
 
+/// Fills a list with what the server sent. A failure leaves it empty, not loading.
 fn settle<T>(
     slot: &mut Option<Vec<T>>,
     result: crate::net::Result<Vec<T>>,
