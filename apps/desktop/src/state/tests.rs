@@ -421,6 +421,35 @@ fn a_playlist_has_the_same_header_and_keeps_its_rows() -> TestResult {
 }
 
 #[test]
+fn an_album_of_long_tracks_gives_its_length_and_counts_no_songs() -> TestResult {
+    use crate::{catalog::ItemPage, metadata::Kind};
+    let heading = |minutes: u64| -> Result<String, Box<dyn std::error::Error>> {
+        let (mut rt, _commands, _updates) = online()?;
+        let track = serde_json::from_value(serde_json::json!({
+            "ratingKey": "one", "type": "track", "title": "One", "duration": minutes * 60_000,
+            "Media": [{"Part": [{"key": "/file.mp3"}]}]
+        }))?;
+        let page = ItemPage {
+            item: Metadata::named(Kind::Album, "album", "Tides"),
+            children: vec![track],
+            target: None,
+        };
+        let load = Load::Ready;
+        rt.update(|state, _| {
+            let view = ItemView { page, load };
+            state.item_views.insert("album".into(), view);
+            state.show_page(Page::Item("album".into()));
+        });
+        rt.frame(0.);
+        Ok(rt.accessibility_json().to_string())
+    };
+    let book = heading(31 * 60 + 18)?;
+    assert!(book.contains("\"31h 18m\"") && !book.contains("1 song"));
+    assert!(heading(4)?.contains("\"1 song\""));
+    Ok(())
+}
+
+#[test]
 fn a_search_drops_answers_to_what_was_typed_before() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     rt.state.search_for("one");

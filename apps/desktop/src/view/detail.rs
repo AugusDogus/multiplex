@@ -212,6 +212,7 @@ pub(super) fn list_hero(
     let is_known = list.is_settled() || !list.items.is_empty();
     let facts: Vec<_> = is_known
         .then(|| play_list::size(&list.items, list.total))
+        .flatten()
         .into_iter()
         .chain(play_list::length(&list.items).filter(|_| list.is_settled()))
         .chain(remark.map(str::to_owned))
@@ -536,7 +537,9 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
             (width, INSET),
         ),
         Kind::Album => section(
-            &count(Some(children.len() as u64), "song").unwrap_or_default(),
+            &play_list::size(children, children.len())
+                .or_else(|| play_list::length(children))
+                .unwrap_or_default(),
             tracks(children),
         ),
         Kind::Artist => rail(
