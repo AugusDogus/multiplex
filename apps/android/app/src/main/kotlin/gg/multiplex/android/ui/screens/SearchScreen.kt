@@ -53,9 +53,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.SearchState
 import gg.multiplex.android.ui.LocalNavigator
+import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.ServerScope
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.PersonHit
+import gg.multiplex.core.media.SearchGroup
 import gg.multiplex.core.media.SearchHit
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
@@ -118,22 +121,16 @@ internal fun SearchScreen(viewModel: AppViewModel) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus),
         )
         when (val s = state) {
-            SearchState.Idle -> Gutters { InlineMessage("Find movies, shows, episodes, music and more on every server you can reach.") }
+            SearchState.Idle -> Gutters { InlineMessage("Find movies, shows, episodes, music and people on every server you can reach.") }
             is SearchState.Searching -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
                 LoadingIndicator(Modifier.semantics { contentDescription = "Searching" })
             }
             is SearchState.Failed -> Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) }
             is SearchState.Results -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance())) {
-                if (s.results.groups.isEmpty()) item(key = "none") { Gutters { InlineMessage("No results for “${s.query}”") } }
-                s.results.groups.forEach { group ->
-                    item(key = group.title) {
-                        Text(
-                            group.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = palette.textSecondary,
-                            modifier = Modifier.padding(start = spacing.gutter, end = spacing.gutter, top = spacing.half, bottom = spacing.quarter).semantics { heading() },
-                        )
-                    }
+                if (s.results.isEmpty) item(key = "none") { Gutters { InlineMessage("No results for “${s.query}”") } }
+                val (above, below) = s.results.aroundPeople
+                fun groups(groups: List<SearchGroup>) = groups.forEach { group ->
+                    item(key = group.title) { GroupTitle(group.title) }
                     items(group.hits, key = { "${it.server.machineIdentifier}/${it.item.ratingKey}" }) { hit ->
                         ServerScope(viewModel, hit.server) {
                             Hit(hit) {
@@ -143,6 +140,17 @@ internal fun SearchScreen(viewModel: AppViewModel) {
                         }
                     }
                 }
+                groups(above)
+                if (s.results.people.isNotEmpty()) item(key = "People") { GroupTitle("People") }
+                items(s.results.people, key = { "${it.server.machineIdentifier}/${it.path}" }) { person ->
+                    ServerScope(viewModel, person.server) {
+                        PersonRow(person) {
+                            keyboard?.hide()
+                            nav.push(person.id?.let { Page.Person(person.server, it, person.name, person.thumb) } ?: Page.Grid(person.server, person.name, person.path))
+                        }
+                    }
+                }
+                groups(below)
                 s.results.failures.firstOrNull()?.let { failure ->
                     item(key = "failures") { Box(Modifier.padding(top = spacing.half)) { Gutters { InlineMessage("Some servers did not answer. ${failure.message}", onRetry = { viewModel.search(s.query) }, failure.details) } } }
                 }
@@ -152,7 +160,27 @@ internal fun SearchScreen(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun Hit(hit: SearchHit, onClick: () -> Unit) {
+private fun GroupTitle(title: String) {
+    val spacing = Multiplex.spacing
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        color = Multiplex.palette.textSecondary,
+        modifier = Modifier.padding(start = spacing.gutter, end = spacing.gutter, top = spacing.half, bottom = spacing.quarter).semantics { heading() },
+    )
+}
+
+@Composable
+private fun Hit(hit: SearchHit, onClick: () -> Unit) =
+    ResultRow(hit.item.title, MediaFacts.searchLine(hit.item), hit.server.name, onClick) { Poster(hit.item, HitArt) }
+
+@Composable
+internal fun PersonRow(person: PersonHit, onClick: () -> Unit) =
+    ResultRow(person.name, person.libraries.joinToString(" · "), person.server.name, onClick) { Avatar(person.name, person.thumb, HitArt) }
+
+/** One result: its picture, what it is, and the server that has it. */
+@Composable
+private fun ResultRow(title: String, detail: String, server: String, onClick: () -> Unit, art: @Composable () -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Row(
@@ -160,13 +188,13 @@ private fun Hit(hit: SearchHit, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
     ) {
-        Box(Modifier.size(HitArt, HitHeight), contentAlignment = Alignment.Center) { Poster(hit.item, HitArt) }
+        Box(Modifier.size(HitArt, HitHeight), contentAlignment = Alignment.Center) { art() }
         Column(Modifier.weight(1f)) {
-            Text(hit.item.title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(MediaFacts.searchLine(hit.item), style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
-            hit.server.name,
+            server,
             style = MaterialTheme.typography.bodySmall,
             color = palette.textSecondary,
             maxLines = 1,

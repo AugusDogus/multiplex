@@ -235,7 +235,7 @@ class TvPagesTest {
         val results = SearchResults(
             listOf(SearchGroup("Movies", listOf(SearchHit(den, movie))), SearchGroup("TV Shows & Episodes", listOf(SearchHit(cabin, episode), SearchHit(den, movie.copy(ratingKey = "5", type = "show"))))),
             emptyList(),
-            listOf(PersonHit(den, "Al Pacino", "/x", null, "Movies")),
+            listOf(PersonHit(den, "Al Pacino", "/x", null, listOf("Movies"))),
         )
         assertEquals(listOf("Movies", "TV Shows", "Episodes", "People"), searchShelves(results, several = true).map { it.title })
         assertEquals(listOf("1995", "Den"), searchShelves(results, several = true).first().cards.single().lines)

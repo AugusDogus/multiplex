@@ -20,6 +20,7 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.UpNextCard
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.PersonRow
 import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SongControls
@@ -32,6 +33,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.PersonHit
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
@@ -148,6 +150,17 @@ class PhoneScreensTest {
         compose.onNodeWithText("Open Plex sign-in").performClick()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals("being back in front asks Plex first", listOf("back", "page", "cancel"), pressed)
+    }
+
+    @Test
+    fun `a person found by search says which libraries they are in, and opens`() {
+        val den = VerifiedServer("Den", "den", "https://den", "t", local = true, relay = false)
+        var opened = 0
+        compose.setContent { MultiplexTheme { PersonRow(PersonHit(den, "Ana Reyes", "/all?actor=5", null, listOf("Movies", "TV Shows"))) { opened++ } } }
+        compose.onNodeWithText("Movies · TV Shows").assertExists()
+        compose.onNodeWithText("Den").assertExists()
+        compose.onNodeWithText("Ana Reyes").performClick()
+        assertEquals(1, opened)
     }
 
     @Test
