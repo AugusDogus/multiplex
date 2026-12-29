@@ -123,8 +123,17 @@ class ReconnectTest {
         for (why in ReachWhy.entries) {
             val card = first.copy(failure = Unreached(why), next = NextTry.Waiting(3_000))
             assertTrue(card.reason.endsWith("You are still signed in as Augie."))
-            assertEquals(if (why == ReachWhy.NoServers) "No server to connect to" else "Cannot reach Haus", card.title)
+            val title = when (why) {
+                ReachWhy.NoServers -> "No server to connect to"
+                ReachWhy.Plex, ReachWhy.PlexError -> "Cannot reach plex.tv"
+                else -> "Cannot reach Haus"
+            }
+            assertEquals(title, card.title)
         }
+        assertEquals(
+            "It says where your servers are, and it does not answer. Check this device's network connection. You are still signed in as Augie.",
+            first.copy(failure = Unreached(ReachWhy.Plex)).reason,
+        )
         assertEquals("Trying again in 3 s", first.copy(next = NextTry.Waiting(3_000)).status(1))
     }
 
