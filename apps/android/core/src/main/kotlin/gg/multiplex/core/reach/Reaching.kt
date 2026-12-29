@@ -93,6 +93,7 @@ data class Reaching(
         get() = when {
             failure == null -> "Waiting for $serverName"
             failure.why == ReachWhy.NoServers -> "No server to connect to"
+            failure.why == ReachWhy.Plex || failure.why == ReachWhy.PlexError -> "Cannot reach plex.tv"
             else -> "Cannot reach $serverName"
         }
 
@@ -101,8 +102,8 @@ data class Reaching(
         get() {
             val why = when (failure?.why) {
                 null -> "It is taking a long time to answer."
-                ReachWhy.Plex -> "plex.tv, which says where your server is, does not answer. Check this device's network connection."
-                ReachWhy.PlexError -> "plex.tv, which says where your server is, answers only with an error. It may work again soon."
+                ReachWhy.Plex -> "It says where your servers are, and it does not answer. Check this device's network connection."
+                ReachWhy.PlexError -> "It says where your servers are, and it answers only with an error. It may work again soon."
                 ReachWhy.Server -> "It does not answer. It may be off, or on a network this device cannot get to."
                 ReachWhy.ServerError -> "It answers, but only with an error. It may still be starting."
                 ReachWhy.Refused -> "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
