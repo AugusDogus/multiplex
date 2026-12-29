@@ -377,7 +377,7 @@ fn empty() -> El {
                 .color(c(p().text_primary)),
         )
         .child(note(
-            "Open a movie or episode and choose Watch Together from its More menu.",
+            "Open a movie or episode and choose Watch Together beside Play.",
         ))
 }
 

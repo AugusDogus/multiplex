@@ -22,6 +22,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The desktop app** opens sooner, because it no longer loads every title first.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
+- **Watch Together** is a button beside Play on a title's page in the desktop app, instead of an entry in the menu.
 
 ### Fixed
 

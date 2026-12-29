@@ -273,6 +273,16 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
         bar = bar.child(enabled(ringed(play, ring), target.is_some()));
     }
     if is_markable(item) {
+        let room = target.cloned();
+        let together = button(
+            "details-watch-together",
+            "Watch Together",
+            Some(&ICON_USERS),
+            Tone::Secondary,
+            move |s| s.watch_together(room.clone()),
+        )
+        .h(BUTTON_H);
+        bar = bar.child(enabled(together, target.is_some()));
         let watched = item.is_watched();
         let key = item.rating_key.clone();
         let label = if watched {
