@@ -585,8 +585,18 @@ private struct CastMember: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
+        if let page = Person(person) {
+            Button { app.router.push(.person(page)) } label: { face.contentShape(Rectangle()) }
+                .multiplexPressStyle()
+                .accessibilityHint("Shows what else they are in")
+        } else {
+            face
+        }
+    }
+
+    private var face: some View {
         let size = theme.gap * 4.6
-        VStack(spacing: theme.gap / 3) {
+        return VStack(spacing: theme.gap / 3) {
             PersonAvatar(name: person.tag, url: photo(size: size), size: size)
             Text(person.tag)
                 .font(theme.font(.overline).weight(.medium))

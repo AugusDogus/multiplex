@@ -167,6 +167,7 @@ private struct TVRoutePage: View {
         case let .item(item): TVDetailView(item: item)
         case let .hub(title, key): TVHubPage(title: title, key: key)
         case let .curated(list): TVCuratedPage(list: list)
+        case let .person(person): TVPersonPage(person: person)
         case .lobby: TVLobbyView()
         case let .library(ref): TVLibraryRoot(ref: ref)
         }
