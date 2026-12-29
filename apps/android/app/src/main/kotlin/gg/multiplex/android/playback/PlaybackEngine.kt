@@ -20,7 +20,8 @@ data class NowPlaying(
     val local: Boolean = false,
 )
 
-data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying)
+/** [placeMs] is where it goes on from once the queue gets to it. */
+data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying, val placeMs: Long = 0)
 
 /** Why the player stopped. */
 enum class PlaybackProblem(private val cause: String) {

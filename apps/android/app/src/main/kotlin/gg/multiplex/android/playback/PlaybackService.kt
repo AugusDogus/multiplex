@@ -100,6 +100,7 @@ class PlaybackService : MediaSessionService() {
         // A hold keeps every track, and goes on from the very picture it stood at.
         player.scrubbingModeParameters = ScrubbingModeParameters.Builder().setDisabledTrackTypes(emptySet()).build()
         val recovery = StreamRecovery(SystemClock::elapsedRealtime)
+        val places = QueuedPlaces()
         player.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
                 PlaybackCueBridge.publishCues(
@@ -116,6 +117,9 @@ class PlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 transcodes.transition(mediaItem?.mediaId)
+                if (mediaItem == null) return
+                val place = mediaItem.mediaMetadata.extras?.getLong(PLACE) ?: 0
+                places.enter(mediaItem.mediaId, place, loaded = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)?.let(player::seekTo)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -219,5 +223,8 @@ class PlaybackService : MediaSessionService() {
 
         /** Whether [HOLD] begins or ends one. */
         const val HELD = "held"
+
+        /** Where a title goes on from, in its metadata's extras. */
+        const val PLACE = "place"
     }
 }

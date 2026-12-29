@@ -6,7 +6,10 @@ import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.LibraryQuery
 import gg.multiplex.core.media.LibrarySort
 import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.MediaInfo
+import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Page
+import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.PlayTarget
 import gg.multiplex.core.media.SearchResults
 import gg.multiplex.core.net.ClientIdentity
@@ -164,6 +167,39 @@ class BrowseTest {
     @Test
     fun `a season with no files has nothing to play`() = runTest {
         assertNull(target(row("s1", "season", "Season 1", ""","index":1"""), mapOf("s1" to row("1", "episode", "Missing"))).first)
+    }
+
+    // Where Play goes on from
+
+    private fun track(minutes: Int, at: Long?) = MediaItem("1", "/library/metadata/1", "track", "One", duration = minutes * 60_000L, viewOffset = at)
+
+    @Test
+    fun `a song starts over, and a spoken book or a film goes on where it was left`() {
+        assertEquals(0L, track(4, 90_000).resumeMs)
+        assertEquals(0L, track(19, 90_000).resumeMs)
+        assertEquals(90_000L, track(20, 90_000).resumeMs)
+        assertEquals(0L, track(20, null).resumeMs)
+        assertEquals("one of unknown length is a song", 0L, track(4, 90_000).copy(duration = null).resumeMs)
+        assertEquals(90_000L, track(4, 90_000).copy(type = "movie").resumeMs)
+        assertNull("no bar under a song's cover", track(4, 90_000).progress)
+        assertEquals(0.5f, track(20, 600_000).progress)
+    }
+
+    @Test
+    fun `a place kept on this device counts for a book and not for a song`() {
+        assertEquals(0L, track(4, null).placeOf(90_000))
+        assertEquals(90_000L, track(20, null).placeOf(90_000))
+    }
+
+    @Test
+    fun `an album plays from its first song, or from the chapter a book is at`() {
+        fun album(vararg at: Long?, minutes: Int) = at.mapIndexed { index, place -> track(minutes, place).copy(ratingKey = "$index", media = listOf(MediaInfo(parts = listOf(Part(key = "/p"))))) }
+        assertEquals("0", PlayTarget.ofList(album(null, 60_000, minutes = 4))?.ratingKey)
+        assertEquals("1", PlayTarget.ofList(album(null, 60_000, minutes = 40))?.ratingKey)
+        assertEquals("0", PlayTarget.ofList(album(null, null, minutes = 40))?.ratingKey)
+        assertNull(PlayTarget.ofList(emptyList()))
+        val photo = album(null, minutes = 1).first().copy(ratingKey = "p", type = "photo")
+        assertEquals("0", PlayTarget.ofList(listOf(photo) + album(null, minutes = 4))?.ratingKey)
     }
 
     // Search across servers

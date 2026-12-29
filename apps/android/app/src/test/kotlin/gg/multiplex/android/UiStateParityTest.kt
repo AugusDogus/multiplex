@@ -200,6 +200,8 @@ class UiStateParityTest {
         assertEquals("1m left", timeLeft(episode.copy(duration = 1_320_000, viewOffset = 1_290_000)))
         assertNull(timeLeft(movie))
         assertNull(timeLeft(episode.copy(viewOffset = episode.duration)))
+        assertNull("a song starts over, so nothing is left of it", timeLeft(episode.copy(type = "track", duration = 240_000, viewOffset = 60_000)))
+        assertEquals("30m left", timeLeft(episode.copy(type = "track", duration = 2_400_000, viewOffset = 600_000)))
         val labels = contract.getValue("actionLabels").jsonObject
         fun label(key: String) = labels.getValue(key).jsonPrimitive.content
         assertEquals(label("watchTogether"), ItemAction.WatchTogether.label)

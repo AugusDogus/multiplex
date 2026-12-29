@@ -1339,17 +1339,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val scope = scopeOn(server) ?: return playbackRequests.cancel()
+        playbackRequests.open(Opening.Title(item.ratingKey)) { play(item, siblings, autoPlay, startMs ?: placeOf(scope, item), server = server) }
+    }
+
+    /** Where [item] goes on from: what this device still has to tell the server comes before what the server said. */
+    private fun placeOf(scope: OfflineScope, item: MediaItem): Long {
         val key = scope.key(item.ratingKey)
         val resume = offlineProgress.value.of(key)?.startMs
             ?: offlineProgress.value.resume(key)?.startMs?.takeIf { graph.downloads.local(key)?.item == item }
-        playbackRequests.open(Opening.Title(item.ratingKey)) { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0, server = server) }
+        return item.placeOf(resume ?: item.viewOffset)
     }
 
     /** Only a verified, persisted identity may play its own copies after a cold-start failure. */
     fun openOffline(key: DownloadKey) {
         if ((_phase.value as? Phase.Reaching)?.offlineProfile != key.profileUuid) return
         val local = graph.downloads.local(key) ?: return
-        val resume = offlineProgress.value.resume(key)?.startMs ?: local.item.viewOffset ?: 0
+        val resume = local.item.placeOf(offlineProgress.value.resume(key)?.startMs ?: local.item.viewOffset)
         val entry = localEntry(local)
         startPlayback(key.scope, null, listOf(entry), 0, resume, true)
         if (entry.nowPlaying.track == MediaTrack.Video) switcher.track(VideoPlayback(null, withPreferredTracks(key.scope, local.item), entry, _quality.value))
@@ -1751,7 +1756,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun entry(h: Home, item: MediaItem, tunedId: String? = null): QueueEntry? {
         val local = graph.downloads.local(h.scope.key(item.ratingKey))
-        return if (local != null) localEntry(local) else plan(h, item, tunedId)
+        return (if (local != null) localEntry(local) else plan(h, item, tunedId))?.copy(placeMs = placeOf(h.scope, item))
     }
 
     private fun localEntry(local: DownloadState.Done): QueueEntry {

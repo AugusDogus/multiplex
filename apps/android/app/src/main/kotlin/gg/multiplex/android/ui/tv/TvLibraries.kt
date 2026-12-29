@@ -120,7 +120,6 @@ private fun LibraryTile(spot: FocusSpot, source: LibrarySource.OnServer, pinned:
     }
 }
 
-/** Finished downloads, which play from this device. */
 /** What is on its way, then the finished copies. */
 internal fun downloadCards(unfinished: List<Pair<DownloadTicket, DownloadState>>, copies: List<Pair<VerifiedServer, MediaItem>>, servers: List<VerifiedServer>): List<TvCardModel> =
     unfinished.map { (ticket, state) -> TvCardModel.Unfinished(servers.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId }, ticket, state) } +
