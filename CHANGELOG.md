@@ -43,3 +43,4 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Desktop: a download goes on where it was when its connection breaks. A Plex server cuts it off whenever something you played stops, and that used to end it. A server that takes long to answer no longer leaves up to ten seconds of silence before the next song or episode.
 - iPhones with a Home button: after a video, or after the phone was held sideways, the top of a page no longer sits under the clock.
 - Android 12 and older: the app no longer closes itself as Home opens when the server has Live TV, nor in Watch Together, when switching profiles or on the watchlist.
+- iPhone, iPad and Apple TV: the next song or episode no longer stays silent for half a minute now and then, and a song or film that the server cuts off in the middle goes on after a few seconds. When the server is gone, Retry goes on from the same place instead of the beginning.
