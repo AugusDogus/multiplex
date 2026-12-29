@@ -510,7 +510,6 @@ private struct PlayerContent: View {
     }
 }
 
-/// Elapsed time, the bar, total time. Dragging anywhere along the bar previews the position and
 /// Quality, speed, audio and subtitles, each showing its current value, and the Auto Play switch.
 private struct PlayerSettingsMenu: View {
     @State private var pane = Pane.root

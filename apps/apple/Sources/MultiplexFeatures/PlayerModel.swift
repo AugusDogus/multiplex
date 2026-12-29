@@ -365,7 +365,7 @@ public final class PlayerModel {
         followingEpisode = nil
 
         let offline = downloads?.offlineProgress(for: entry.key)
-        let resumeMs = offline?.startMs ?? UInt64(max(0, item.viewOffset ?? 0))
+        let resumeMs = item.placeMs(saved: offline?.startMs)
 
         if item.playable == .audio {
             queue = PlayQueue(items: [item])
@@ -399,7 +399,7 @@ public final class PlayerModel {
     private func start(_ item: MediaItem, presentation: Presentation) {
         let scopedKey = currentScopedDownloadKey(for: item.ratingKey)
         let offline = scopedKey.flatMap { downloads?.offlineProgress(for: $0) }
-        let resumeMs = offline?.startMs ?? UInt64(max(0, item.viewOffset ?? 0))
+        let resumeMs = item.placeMs(saved: offline?.startMs)
         start(
             item,
             presentation: presentation,

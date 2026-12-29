@@ -3,6 +3,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
+/// Elapsed time, the bar, total time. Dragging anywhere along the bar previews the position and
 /// seeks on release.
 struct Scrubber: View {
     let positionMs: UInt64
