@@ -44,9 +44,10 @@ import { ReachBanner } from "./Reach";
 import { roomPages } from "./roomPages";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { useRoomSeats } from "./roomSeats";
-import type { Destination } from "./router";
+import { type Destination, Route } from "./router";
 import { cn } from "../lib/utils";
 import { runResult } from "./run";
+import { useScrollPlace } from "./scrollPlace";
 import { ServerImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { serverPages } from "./serverPages";
@@ -229,6 +230,13 @@ export function SignedIn(props: {
       ? { kind: "Section", sectionKey: activeSectionKey }
       : view;
   const current = routeOf(shownView, stage);
+  const isCovered =
+    stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo";
+  const scrollPlace = useScrollPlace(
+    isCovered
+      ? undefined
+      : Route.format(Route.on(routeOf(view, stage), catalog.server.machineIdentifier)),
+  );
   const crumbs = breadcrumbs(page, detailed, activeLibraryTitle, catalog, nav, items);
 
   function navigate(destination: Destination) {
@@ -275,12 +283,7 @@ export function SignedIn(props: {
             <OfflineBanner />
             <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
               {/* The player and a photo cover the page, which nobody can use until they close. */}
-              <SidebarProvider
-                className="h-full min-h-0 overflow-hidden"
-                inert={
-                  stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo"
-                }
-              >
+              <SidebarProvider className="h-full min-h-0 overflow-hidden" inert={isCovered}>
                 <AppSidebar
                   session={session}
                   server={catalog.server}
@@ -291,7 +294,10 @@ export function SignedIn(props: {
                   onSignOut={account.signOut}
                 />
 
-                <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
+                <SidebarInset
+                  {...scrollPlace}
+                  className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]"
+                >
                   <AppHeader
                     breadcrumbs={crumbs}
                     center={

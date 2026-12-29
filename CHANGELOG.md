@@ -56,5 +56,6 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Consoles: in the TV guide, a step past a channel's last program no longer lands on nothing, and the line for the current time no longer touches the names. Button hints can be read over a bright picture after playback has stopped. The menu marks All Libraries, not Home, while you are in a library that is not pinned. A title's page no longer opens with the picture of the page before it.
 - Web and desktop: a season names its show and leads to it, and a title offers to mark it as watched or as unwatched, not both.
 - Web: error pages look alike and say what to do. A collection stays in its library, and Play on an artist plays everything by them.
+- Web: a page opens at its top, and Back returns to where you were on the page before.
 - Desktop: a photo opens. Before, it was handed to the video player, which closed again without a word. Play shows on the posters of Continue Watching.
 - Desktop: messages about something that failed say so in plain words, without codes.
