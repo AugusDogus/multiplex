@@ -173,6 +173,8 @@ export const MediaItem = S.Struct({
   childCount: S.optionalKey(PlexCount),
   parentRatingKey: S.optionalKey(S.String),
   parentTitle: S.optionalKey(S.String),
+  /** Who a song is by, where the album is by somebody else. */
+  originalTitle: S.optionalKey(S.String),
   grandparentRatingKey: S.optionalKey(S.String),
   grandparentTitle: S.optionalKey(S.String),
   grandparentArt: S.optionalKey(S.String),
@@ -484,6 +486,8 @@ const libraryIdentifier = "com.plexapp.plugins.library";
 const downloadTimeoutMs = 6 * 60 * 60_000;
 
 const playableTypes = new Set(["movie", "episode", "track", "photo", "channel", "clip"]);
+/** A song this long is no song: music libraries hold spoken books, whose place is worth keeping. */
+const longSongMs = 20 * 60 * 1000;
 const leafTypes = new Set(["movie", "episode", "track", "clip"]);
 
 const timelinePath = (report: TimelineReport) =>
@@ -1064,9 +1068,15 @@ export const Library = {
   canMarkWatched: (item: MediaItem) =>
     leafTypes.has(item.type) || ["show", "season", "album", "artist"].includes(item.type),
 
+  /** Where Play goes on from, or 0. A song starts over; a spoken book is where it was left. */
+  resumeMs: (item: MediaItem) =>
+    item.type === "track" && (item.duration ?? 0) < longSongMs ? 0 : (item.viewOffset ?? 0),
+
   /** Watched fraction for a progress bar, if the item is partly played. */
-  progress: (item: MediaItem) =>
-    item.viewOffset && item.duration ? Math.min(1, item.viewOffset / item.duration) : undefined,
+  progress: (item: MediaItem) => {
+    const resumeMs = Library.resumeMs(item);
+    return resumeMs > 0 && item.duration ? Math.min(1, resumeMs / item.duration) : undefined;
+  },
 
   /** `S1 · E2`, when the item is an episode with both indexes. */
   episodeCode: (item: MediaItem) =>

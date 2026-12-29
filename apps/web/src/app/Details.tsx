@@ -6,7 +6,9 @@ import {
   Download,
   EyeOff,
   FileText,
+  ListEnd,
   ListPlus,
+  ListStart,
   MoreHorizontal,
   Play,
   Share2,
@@ -21,6 +23,7 @@ import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem, type MetadataRole } from "../client/library";
 import { Playlists } from "../client/playlists";
+import { PlayQueue } from "../client/playQueue";
 import { Watchlist } from "../client/watchlist";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
@@ -42,6 +45,8 @@ import { runResult } from "./run";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
 import { useServerHref, useServerImage } from "./serverImages";
+import { isMusic, songLine, songThumb } from "./songs";
+import { TrackList } from "./TrackList";
 
 type Load<A> =
   | { readonly kind: "Loading" }
@@ -104,7 +109,8 @@ function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem)
 
 type Actions = {
   readonly onSelect: (item: MediaItem) => void;
-  readonly onPlay: (item: MediaItem) => void;
+  /** Plays an item, and after a song the ones that follow it in `list`. */
+  readonly onPlay: (item: MediaItem, list?: readonly MediaItem[]) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
 };
 
@@ -164,12 +170,18 @@ function Hero(props: HeroProps) {
   const { catalog, item } = props;
   const hrefOf = useServerHref();
   const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
-  const poster = useServerImage(itemPosterThumb(item), 440, 660);
+  const music = isMusic(item);
+  const poster = useServerImage(
+    item.type === "track" ? songThumb(item) : itemPosterThumb(item),
+    440,
+    music ? 440 : 660,
+  );
+  const resumeMs = Library.resumeMs(item);
   const remaining =
-    item.viewOffset && item.duration && item.viewOffset < item.duration
-      ? Format.remainingTime(item.duration, item.viewOffset)
+    resumeMs > 0 && item.duration && resumeMs < item.duration
+      ? Format.remainingTime(item.duration, resumeMs)
       : undefined;
-  const { title, subtitle } = Facts.titles(item);
+  const { title, subtitle = music ? songLine(item) || undefined : undefined } = Facts.titles(item);
   const directors = Facts.directors(item);
   const facts = Facts.summary(item);
   const genres = item.Genre?.map((g) => g.tag) ?? [];
@@ -191,7 +203,7 @@ function Hero(props: HeroProps) {
 
       <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 md:px-8 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
         <div className="flex flex-col gap-2 self-start lg:row-span-2 lg:gap-3">
-          <Poster src={poster} title={item.title} />
+          <Poster src={poster} title={item.title} isSquare={music} />
           {remaining ? (
             <div className="bg-primary text-primary-foreground lg:bg-muted lg:text-foreground rounded-md px-2 py-1.5 text-center text-xs font-semibold shadow-sm lg:px-3 lg:py-2 lg:text-sm lg:font-medium lg:shadow-none">
               {remaining}
@@ -271,10 +283,20 @@ function Hero(props: HeroProps) {
   );
 }
 
-function Poster({ src, title }: { readonly src: string | undefined; readonly title: string }) {
+function Poster(props: {
+  readonly src: string | undefined;
+  readonly title: string;
+  readonly isSquare: boolean;
+}) {
+  const { src, title } = props;
   const [failed, setFailed] = useState<string | undefined>(undefined);
   return (
-    <div className="bg-muted ring-border relative aspect-2/3 overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl">
+    <div
+      className={cn(
+        "bg-muted ring-border relative overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl",
+        props.isSquare ? "aspect-square" : "aspect-2/3",
+      )}
+    >
       {src && src !== failed ? (
         <img
           src={src}
@@ -352,12 +374,17 @@ function usePlay(props: HeroProps) {
       ? item
       : item.type === "season" && episodes.kind === "Loaded"
         ? firstToWatch(episodes.value)
-        : undefined);
+        : item.type === "album" && episodes.kind === "Loaded"
+          ? PlayQueue.firstOf(episodes.value)
+          : undefined);
   const code = resume === undefined ? undefined : Library.episodeCode(resume);
   const label = known !== undefined && Library.progress(known) !== undefined ? "Resume" : "Play";
 
   async function play() {
-    if (known !== undefined) return props.onPlay(known);
+    if (known !== undefined)
+      return item.type === "album" && episodes.kind === "Loaded"
+        ? props.onPlay(known, episodes.value)
+        : props.onPlay(known);
     if (state.kind === "Finding") return;
     setState({ kind: "Finding" });
     const found = await runResult(nextEpisode(client, catalog.server, item));
@@ -404,7 +431,24 @@ function HeroActions(props: HeroProps) {
   }
 
   const watchedLabel = watched.watched ? "Mark Unwatched" : "Mark Watched";
+  /** Nobody ticks off songs as they do films, so with music it is in the menu. */
+  const ticksOff = watched.applies && !isMusic(item);
   const more: MenuAction[] = [];
+  if (posterActions?.canQueue(item))
+    more.push(
+      {
+        id: "next",
+        label: "Play Next",
+        icon: <ListStart />,
+        run: () => posterActions.onQueue(item, "Next"),
+      },
+      {
+        id: "queue",
+        label: "Add to Queue",
+        icon: <ListEnd />,
+        run: () => posterActions.onQueue(item, "Last"),
+      },
+    );
   if (posterActions !== null && Playlists.typeOf(item) !== undefined)
     more.push({
       id: "playlist",
@@ -420,7 +464,14 @@ function HeroActions(props: HeroProps) {
       run: () => void listing.toggle(),
       busy: listing.saving,
     });
-  if (watched.inProgress)
+  if (watched.applies && !ticksOff && !watched.watched)
+    more.push({
+      id: "watched",
+      label: "Mark Watched",
+      icon: <Check />,
+      run: () => void watched.set(true),
+    });
+  if (watched.inProgress || (watched.applies && !ticksOff && watched.watched))
     more.push({
       id: "unwatched",
       label: "Mark Unwatched",
@@ -478,7 +529,7 @@ function HeroActions(props: HeroProps) {
           <span className={words}>Watch Together</span>
         </Button>
       ) : null}
-      {watched.applies ? (
+      {ticksOff ? (
         <Button
           type="button"
           variant={watched.watched ? "secondary" : "outline"}
@@ -783,7 +834,13 @@ function CastMember({ person }: { readonly person: MetadataRole }) {
 }
 
 const childLabel = (item: MediaItem) =>
-  item.type === "show" ? "seasons" : item.type === "season" ? "episodes" : "items";
+  item.type === "show"
+    ? "seasons"
+    : item.type === "season"
+      ? "episodes"
+      : item.type === "album"
+        ? "songs"
+        : "items";
 
 function ItemChildren(props: {
   readonly client: WebClient;
@@ -791,7 +848,7 @@ function ItemChildren(props: {
   readonly item: MediaItem;
   readonly children: Load<readonly MediaItem[]>;
   readonly onSelect: (item: MediaItem) => void;
-  readonly onPlay: (item: MediaItem) => void;
+  readonly onPlay: DetailsProps["onPlay"];
 }) {
   const { item, children } = props;
   const label = childLabel(item);
@@ -828,6 +885,21 @@ function ItemChildren(props: {
             />
           ))}
         </div>
+      </section>
+    );
+  if (item.type === "album")
+    return (
+      <section className="flex flex-col gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight">
+          {Format.songCount(children.value.length)}
+        </h2>
+        <TrackList
+          of="Album"
+          label={`Songs on ${item.title}`}
+          songs={children.value}
+          onPlay={(song) => props.onPlay(song, children.value)}
+          onSelect={props.onSelect}
+        />
       </section>
     );
   return <OtherChildren items={children.value} onSelect={props.onSelect} />;

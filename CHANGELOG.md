@@ -12,6 +12,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Watch Together in every app that can be used**: pick a title, invite friends, and start once everybody is ready.
 - **Live TV**: a guide by time, what is on now and how long it still runs. You can go back on a channel and return to live.
 - **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
+- **Music in the web app** plays on while you browse, with a player at the bottom of the page. An album or a playlist plays from start to end, songs are a list with their lengths, and Play Next and Add to Queue change what follows.
 - **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
 - **Offline**: the desktop, Android and Apple apps can download a title and catch up on progress later.
 - **Consoles**: pages in Chinese, Japanese, Korean, Cyrillic, Greek, Georgian, Armenian and Vietnamese, music that plays on while you browse, and films at 0.5 to 2 times the speed.

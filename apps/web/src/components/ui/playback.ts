@@ -43,6 +43,8 @@ export function usePlayback(
   media: RefObject<HTMLMediaElement | null>,
   options: {
     readonly intent: PlaybackIntent;
+    /** Names what plays: a stream of the same title goes on where the one before it stood. */
+    readonly title: string;
     readonly startAtSeconds: number;
     readonly autoplay: boolean;
     /** What a Watch Together room says to do. It decides over `autoplay`. */
@@ -66,8 +68,9 @@ export function usePlayback(
   const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
   const [waiting, setWaiting] = useState(true);
   const [seeking, setSeeking] = useState(false);
-  /** Whether a stream of this title has opened, so it is one this browser can play. */
-  const hasOpened = useRef(false);
+  /** The title of the last stream that opened, so it is one this browser can play. */
+  const opened = useRef<string>(undefined);
+  const hasOpened = () => opened.current === options.title;
   const [ended, setEnded] = useState(false);
   const [rate, setRate] = useState(1);
   /** The skip just made, shown over the picture for a moment. */
@@ -107,7 +110,7 @@ export function usePlayback(
     const isOpen = el.readyState >= HTMLMediaElement.HAVE_METADATA;
     // Until a stream started again opens, the bar stays where the title goes on.
     setTime((shown) =>
-      isOpen || !(shown.duration > 0)
+      isOpen || !hasOpened() || !(shown.duration > 0)
         ? next
         : { ...next, current: startAtSeconds, duration: shown.duration },
     );
@@ -119,7 +122,8 @@ export function usePlayback(
 
   const sample = (kind: PlaybackSample["kind"]) => {
     const el = media.current;
-    if (el)
+    // Before a new stream has loaded, the element still tells of the one it had.
+    if (el && el.readyState >= HTMLMediaElement.HAVE_METADATA)
       options.onSample?.({
         kind,
         paused: el.paused,
@@ -209,7 +213,7 @@ export function usePlayback(
   /** For the media element. */
   const events = {
     onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
-      hasOpened.current = true;
+      opened.current = options.title;
       if (speedAllowed) event.currentTarget.playbackRate = rate;
       follower.apply(command);
       sync();
@@ -236,6 +240,7 @@ export function usePlayback(
     },
     onVolumeChange: syncVolume,
     onLoadStart: () => {
+      sync();
       setSeeking(false);
       setWaiting(true);
       readiness(BufferReadiness.loading);
@@ -291,7 +296,9 @@ export function usePlayback(
       }
       setWaiting(false);
       const error = media.current?.error ?? undefined;
-      stream.setFailure(unplayable(error, hasOpened.current));
+      stream.setFailure(
+        unplayable(error, hasOpened(), intent.kind === "Image" ? "video" : intent.media),
+      );
       // The element has nothing playable left until a new stream loads.
       options.onReadiness?.(false);
     },
@@ -313,6 +320,14 @@ export function usePlayback(
     holdRate: (held: number | null) => {
       const el = media.current;
       if (el) el.playbackRate = held ?? rate;
+    },
+    /** Where a stream opened now would have to go on. */
+    positionMs: () => {
+      const el = media.current;
+      if (!el) return undefined;
+      // A stream that never opened is still on its way to where it starts.
+      const isOnItsWay = el.readyState < HTMLMediaElement.HAVE_METADATA && el.currentTime === 0;
+      return (isOnItsWay ? startAtSeconds : el.currentTime) * 1000;
     },
     /** Whether there is no picture for this moment: it loads, or the server does not send it. */
     isStuck: (waiting || seeking) && stream.failure === null && !stream.blocked,

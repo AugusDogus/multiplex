@@ -9,7 +9,7 @@ export type PageActions = Pick<
 > &
   Pick<
     PosterActionsContextValue,
-    "onSetWatched" | "onToggleWatchlist" | "onAddToPlaylist" | "onGetInfo"
+    "onSetWatched" | "onToggleWatchlist" | "onAddToPlaylist" | "onGetInfo" | "onQueue"
   > & {
     readonly onOpenRoom: (roomId: string) => void;
     readonly onRemoveFromContinueWatching: HomeProps["onSelect"];
@@ -33,6 +33,7 @@ const PageActions = {
     onToggleWatchlist: (item, on) => latest.current?.onToggleWatchlist(item, on),
     onAddToPlaylist: (item) => latest.current?.onAddToPlaylist(item),
     onGetInfo: (item) => latest.current?.onGetInfo(item),
+    onQueue: (item, end) => latest.current?.onQueue(item, end),
   }),
 } as const;
 

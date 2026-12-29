@@ -139,6 +139,7 @@ export const ItemTile = memo(function ItemTile(props: {
       onWatchlist={watchlisted}
       onAddToPlaylist={actions ? () => actions.onAddToPlaylist(item) : undefined}
       onGetInfo={actions && Library.isPlayable(item) ? () => actions.onGetInfo(item) : undefined}
+      onQueue={actions?.canQueue(item) ? (end) => actions.onQueue(item, end) : undefined}
     />
   );
 });

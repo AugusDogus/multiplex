@@ -120,7 +120,7 @@ export function SeekBar(props: SeekBarProps) {
 
   return (
     <div className="grid grid-cols-[auto_1fr_auto] items-center gap-3">
-      <span className="min-w-12 text-right font-mono text-sm text-white/90 tabular-nums select-none">
+      <span className="min-w-12 text-right font-mono text-sm text-current/90 tabular-nums select-none">
         {clock(current)}
       </span>
       <div
@@ -143,14 +143,14 @@ export function SeekBar(props: SeekBarProps) {
         }}
         onPointerLeave={() => setHover(null)}
       >
-        <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/20 transition-[height] duration-150 group-hover:h-3 group-focus-visible:ring-2 group-focus-visible:ring-white/80 group-data-[dragging=true]:h-3">
+        <div className="relative h-2 w-full overflow-hidden rounded-full bg-current/20 transition-[height] duration-150 group-hover:h-3 group-focus-visible:ring-2 group-focus-visible:ring-current/80 group-data-[dragging=true]:h-3">
           <span
-            className="absolute inset-y-0 left-0 rounded-full bg-white/25"
+            className="absolute inset-y-0 left-0 rounded-full bg-current/25"
             data-layer="buffered"
             style={widthPct(ready ? props.buffered / duration : 0)}
           />
           <span
-            className="absolute inset-y-0 left-0 rounded-full bg-white"
+            className="absolute inset-y-0 left-0 rounded-full bg-current"
             data-layer="played"
             style={widthPct(ready ? current / duration : 0)}
           />
@@ -165,7 +165,7 @@ export function SeekBar(props: SeekBarProps) {
           </span>
         ) : null}
       </div>
-      <span className="min-w-12 text-left font-mono text-sm text-white/90 tabular-nums select-none">
+      <span className="min-w-12 text-left font-mono text-sm text-current/90 tabular-nums select-none">
         {clock(duration)}
       </span>
     </div>
@@ -220,9 +220,9 @@ export function VolumeSlider(props: VolumeSliderProps) {
       onKeyDown={onKeyDown}
       {...drag}
     >
-      <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 group-focus-visible:ring-2 group-focus-visible:ring-white/80">
+      <div className="relative h-1 w-full overflow-hidden rounded-full bg-current/25 group-focus-visible:ring-2 group-focus-visible:ring-current/80">
         <span
-          className="absolute inset-y-0 left-0 rounded-full bg-white"
+          className="absolute inset-y-0 left-0 rounded-full bg-current"
           data-layer="played"
           style={widthPct(heard)}
         />

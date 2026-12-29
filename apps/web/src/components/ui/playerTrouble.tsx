@@ -21,17 +21,22 @@ const slow: Problem = {
 const networkError = 2;
 const notSupported = 4;
 
+const cannotPlay = {
+  video:
+    "This browser cannot play this file. Try another quality in the settings, or another browser.",
+  audio: "This song did not play. The server may not answer, or this browser cannot play the file.",
+} as const;
+
 /** Why the media element gave up. `hasOpened`: it played something of this title before. */
 export function unplayable(
   error: { readonly code: number; readonly message: string } | undefined,
   hasOpened: boolean,
+  media: keyof typeof cannotPlay,
 ): Problem {
   // A file asked for again fails as "not supported" when nobody answers.
   const isGone = error?.code === networkError || (hasOpened && error?.code === notSupported);
   return {
-    text: isGone
-      ? "Playback stopped because the server no longer answers."
-      : "This browser cannot play this file. Try another quality in the settings, or another browser.",
+    text: isGone ? "Playback stopped because the server no longer answers." : cannotPlay[media],
     ...(error === undefined ? {} : { details: `Media error ${error.code}: ${error.message}` }),
   };
 }
@@ -66,14 +71,20 @@ export function useTrouble(
   return failure ?? (stuck === "Long" ? slow : null);
 }
 
-/** On a ground of its own, since the picture behind it can be of any brightness. */
-export function Trouble(props: {
+/** What there is to say, and what is left to do about it. */
+export type TroubleProps = {
   readonly problem: Problem;
   readonly hasStopped: boolean;
   /** Resolves to why it did not start again, if it did not. */
   readonly onRetry: (() => Promise<Problem | undefined>) | undefined;
   readonly onFailed: (problem: Problem) => void;
-}) {
+};
+
+export function TryAgain(
+  props: Pick<TroubleProps, "onRetry" | "onFailed"> & {
+    readonly variant: "secondary" | "outline";
+  },
+) {
   const { onRetry } = props;
   const [retrying, setRetrying] = useState(false);
   const isOpen = useRef(true);
@@ -83,32 +94,37 @@ export function Trouble(props: {
       isOpen.current = false;
     };
   }, []);
+  if (onRetry === undefined) return null;
 
-  async function retry() {
-    if (onRetry === undefined) return;
+  async function retry(start: NonNullable<typeof onRetry>) {
     setRetrying(true);
-    const problem = await onRetry();
+    const problem = await start();
     if (problem !== undefined) props.onFailed(problem);
     if (isOpen.current) setRetrying(false);
   }
 
+  return (
+    <Button
+      type="button"
+      variant={props.variant}
+      size="sm"
+      loading={retrying}
+      onClick={() => void retry(onRetry)}
+    >
+      Try Again
+    </Button>
+  );
+}
+
+/** On a ground of its own, since the picture behind it can be of any brightness. */
+export function Trouble(props: TroubleProps) {
   return (
     <div className="flex max-w-2xl items-start justify-between gap-4 self-center rounded-xl border border-white/15 bg-black/90 px-4 py-3 shadow-2xl">
       <ProblemText
         problem={props.problem}
         className={cn("py-1", props.hasStopped ? "text-red-200" : "text-white")}
       />
-      {onRetry === undefined ? null : (
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          loading={retrying}
-          onClick={() => void retry()}
-        >
-          Try Again
-        </Button>
-      )}
+      <TryAgain variant="secondary" onRetry={props.onRetry} onFailed={props.onFailed} />
     </div>
   );
 }
