@@ -204,7 +204,7 @@ server() {
 #   boot <name>, shutdown   start and stop the console, with <name>.log
 #   capture <name>          a 640x480 picture in $OUT/<name>.png
 #   press <button>          up down left right accept back menu play l r
-#   hold <button> <seconds>
+#   hold <button> <seconds>  an arrow repeats: two seconds pass 15 rows
 
 # Screen numbers are MpxScreen in mpx_app.h; link 1 is the PIN, 2 is online.
 screen() {
@@ -232,6 +232,27 @@ goes() {
     [ "$tries" -gt 0 ] || fail "$2 (was at $at ms, now at $now ms)"
     sleep 0.1
   done
+}
+
+# menu_to <home|live|all>: opens the menu and chooses a row, whichever one it has
+# marked and however many libraries there are. It begins with the profile, Search
+# and Home, and ends with Live TV and All Libraries while no song plays.
+menu_to() {
+  press left
+  sleep 0.5
+  case $1 in
+    home)
+      hold up 2
+      press down
+      press down
+      ;;
+    live)
+      hold down 2
+      press up
+      ;;
+    all) hold down 2 ;;
+  esac
+  press accept
 }
 
 journey_sign_in() {
@@ -321,11 +342,7 @@ sound_cut() { since_mark | grep -o ' cut=[0-9]* ' | tail -n 1 | tr -dc 0-9; }
 # From Home, with nothing over it.
 journey_music() {
   mark
-  press left
-  sleep 0.5
-  # Home, two libraries, Live TV, All Libraries.
-  for _ in 1 2 3 4; do press down; done
-  press accept
+  menu_to all
   screen 20 10 'every library'
   press right
   press right
@@ -349,9 +366,7 @@ journey_music() {
   wait_log 30 'MPX_PLAY .*shown=0 .*heard=[1-9]' 'a song, with no picture'
   sleep 1
   shot album
-  press left
-  sleep 0.3
-  press accept
+  menu_to home
   screen 20 1 'Home while the song plays'
   mark
   for _ in 1 2 3; do
@@ -421,11 +436,8 @@ open_channel() {
   press left
   sleep 0.5
   shot menu
-  # Home, two libraries, Live TV.
-  press down
-  press down
-  press down
-  press accept
+  press right
+  menu_to live
   screen 20 9 'the guide'
   sleep 3
   shot guide
