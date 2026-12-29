@@ -13,6 +13,7 @@ fn set_view_offset(item: &mut MediaItem, offset: u64) {
     match item {
         MediaItem::Movie(movie) => movie.view_offset_ms = offset,
         MediaItem::Tv(episode) => episode.view_offset_ms = offset,
+        MediaItem::Music(track) => track.view_offset_ms = offset,
         _ => {}
     }
 }

@@ -96,6 +96,7 @@ pub(super) fn demo_shelves() -> Vec<LibraryShelf> {
                     disc_number: 1,
                     track_number: 12,
                     duration_ms: 275_000,
+                    view_offset_ms: 0,
                     codec: AudioCodec::Flac,
                     lossless: true,
                     sample_rate_hz: Some(96_000),

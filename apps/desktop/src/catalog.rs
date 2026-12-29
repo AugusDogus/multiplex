@@ -309,6 +309,9 @@ pub fn resume_ms(item: &MediaItem) -> u64 {
     match item {
         MediaItem::Movie(m) => m.view_offset_ms,
         MediaItem::Tv(e) => e.view_offset_ms,
+        MediaItem::Music(t) if crate::metadata::keeps_place(MediaKind::Music, t.duration_ms) => {
+            t.view_offset_ms
+        }
         _ => 0,
     }
 }
@@ -1691,7 +1694,7 @@ fn optional<T: Default>(result: Result<T>) -> (T, Option<String>) {
 
 /// A played leaf with no resume point. A rewatch in progress is not fully watched.
 fn fully_watched(item: &Metadata) -> bool {
-    item.view_count.unwrap_or_default() > 0 && item.view_offset.unwrap_or_default() == 0
+    item.view_count.unwrap_or_default() > 0 && item.resume_ms() == 0
 }
 
 /// Continue Watching rows can carry empty artwork paths, which would hide a usable fallback.
@@ -1726,9 +1729,15 @@ fn inherit(child: &mut Metadata, parent: &Metadata) {
     }
 }
 
-/// The episode or track a season or album plays.
+/// The episode or track a season or album plays. An album starts at its first song, heard before or
+/// not, and a spoken book at the chapter it is at.
 fn play_first(children: &[Metadata]) -> Option<Metadata> {
     let playable: Vec<_> = children.iter().filter(|c| c.is_playable()).collect();
+    let first = *playable.first()?;
+    if first.kind() == Kind::Track {
+        let begun = playable.iter().find(|track| track.resume_ms() > 0);
+        return Some(begun.map_or(first, |track| *track).clone());
+    }
     let progress: Vec<_> = playable.iter().map(|c| c.episode_progress()).collect();
     playable
         .get(episode_to_play(&progress)?)
@@ -1859,6 +1868,23 @@ mod tests {
             episodes[1].library_section_title.as_deref(),
             Some("TV Shows")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn play_starts_an_album_at_its_first_song_and_a_book_at_the_chapter_it_is_at()
+    -> serde_json::Result<()> {
+        let album = |minutes: u64| -> serde_json::Result<Vec<Metadata>> {
+            let track = |key: &str, count: u64, offset: u64| {
+                json!({"ratingKey": key, "type": "track", "title": key, "viewCount": count,
+                    "duration": minutes * 60_000, "viewOffset": offset,
+                    "Media": [{"Part": [{"key": "/file.mp3"}]}]})
+            };
+            serde_json::from_value(json!([track("1", 1, 0), track("2", 0, 60_000)]))
+        };
+        let start = |tracks: &[Metadata]| play_first(tracks).map(|track| track.rating_key);
+        assert_eq!(start(&album(4)?).as_deref(), Some("1"));
+        assert_eq!(start(&album(90)?).as_deref(), Some("2"));
         Ok(())
     }
 

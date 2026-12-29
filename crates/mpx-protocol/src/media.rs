@@ -102,6 +102,8 @@ pub struct MusicTrack {
     pub disc_number: u16,
     pub track_number: u16,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub view_offset_ms: u64,
     pub codec: AudioCodec,
     pub lossless: bool,
     pub sample_rate_hz: Option<u32>,
