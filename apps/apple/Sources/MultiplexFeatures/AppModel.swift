@@ -722,6 +722,12 @@ public final class AppModel {
         }
     }
 
+    /// Opens everything somebody search found is in, on the server they were found on.
+    func open(_ person: PersonResult) {
+        if activate(person.server) { Task { await refresh() } }
+        router.push(Person(person).map(AppRoute.person) ?? .hub(title: person.name, key: person.path))
+    }
+
     /// The library `item` is in, when Plex says or its page was opened from it.
     func libraryRef(for item: MediaItem) -> LibraryRef? {
         guard let server else { return nil }
