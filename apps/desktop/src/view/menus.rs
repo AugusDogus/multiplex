@@ -14,6 +14,7 @@ use super::{
     detail, episode_code, font,
     icons::*,
     library, lobby, note,
+    player::POSITION,
     sidebar::{AVATAR, portrait},
     spinner,
 };
@@ -25,7 +26,7 @@ use crate::{
     playback_defaults::PlaybackSetting,
     prefs::CaptionSize,
     quality::{Quality, Speed},
-    state::{DesktopState, Menu, Panel, PlayerPane, SettingsPage, TransportControl},
+    state::{DesktopState, Menu, Panel, PlayerPane, SettingsPage},
     tokens::{self, palette as p, space, veil},
 };
 
@@ -112,6 +113,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             Box::new(move |s| s.set_watchlist(discover.clone(), !listed)),
         ));
     }
+    // One of the two: a title begun but not finished is still to be watched.
     if detail::is_markable(item) && !item.is_watched() && !on_page {
         let key = key.clone();
         rows.push(action(
@@ -123,7 +125,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             }),
         ));
     }
-    if detail::is_markable(item) && (item.is_watched() || item.progress() > 0) {
+    if detail::is_markable(item) && (item.is_watched() || (on_page && item.progress() > 0)) {
         let key = key.clone();
         rows.push(action(
             "mark-unwatched",
@@ -761,11 +763,11 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
         .flat_map(|back| [back, separator()])
         .chain(rows)
         .collect();
-    let (anchor, label, width) = match pane {
-        PlayerPane::Queue => ("player-queue", "Up Next", QUEUE_MENU_W),
-        _ => ("player-settings", "Playback settings", PLAYER_MENU_W),
+    let (label, width) = match pane {
+        PlayerPane::Queue => ("Up Next", QUEUE_MENU_W),
+        _ => ("Playback settings", PLAYER_MENU_W),
     };
-    sized_menu(anchor, Side::Top, Align::End, label, Some(width), rows)
+    sized_menu(POSITION, Side::Top, Align::End, label, Some(width), rows)
 }
 
 /// A queued title. Pressing it plays it; its button takes it out.
@@ -855,7 +857,7 @@ fn room_menu(s: &DesktopState) -> El {
             },
         ));
     sized_menu(
-        TransportControl::ToggleRoom.key(),
+        POSITION,
         Side::Top,
         Align::End,
         "Watch Together",

@@ -110,7 +110,7 @@ fn grid(
         .child(
             // Here rather than on the line at the current time, where it would cover the hours.
             el().w_full().h(HEADER_H).center().child(
-                text(clock(now))
+                text(format!("Now {}", clock(now)))
                     .key("guide-clock")
                     .label(format!("Now {}", clock(now)))
                     .font(font(TypeRole::Caption, 200.0))
@@ -166,9 +166,12 @@ fn now_knob(x: f32) -> El {
         .fill(c(p().accent))
 }
 
+/// Room a program's title takes at the top of its cell.
+const WORDS_H: f32 = space::XL + space::XS;
+
 /// The line down from [`now_knob`], one piece for each program or empty lane it crosses.
-fn now_line(x: f32) -> El {
-    el().pin(Some(x - space::LINE), Some(0.0), None, Some(0.0))
+fn now_line(x: f32, top: f32) -> El {
+    el().pin(Some(x - space::LINE), Some(top), None, Some(0.0))
         .w(space::LINE * 2.0)
         .inert()
         .fill(c(p().accent))
@@ -262,7 +265,7 @@ fn programs<'a>(
                 .child(note("No programming scheduled")),
         );
     }
-    lane.children(now_x.map(now_line))
+    lane.children(now_x.map(|x| now_line(x, 0.0)))
         .children(shown.into_iter().enumerate().map(|(i, (airing, span))| {
             let ink = c(ART.text_primary);
             let code = airing
@@ -306,8 +309,8 @@ fn programs<'a>(
                 // The tint sits over black, so white text reads on it in either appearance.
                 .fill(tokens::mix(ART.canvas, tint, veil::GLASS))
                 .hover_fill(tokens::mix(ART.canvas, tint, veil::SCRIM))
-                // Drawn before the words, so it passes behind them.
-                .children(now.map(now_line))
+                // It starts below the title, which it would strike through.
+                .children(now.map(|x| now_line(x, WORDS_H)))
                 .child(
                     text(airing.title.clone())
                         .font(font(TypeRole::Caption, 200.0))

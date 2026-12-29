@@ -257,7 +257,8 @@ fn status(palette: &Palette, nothing: bool) -> Option<El> {
         return None;
     }
     let line = if palette.failed {
-        "Media search failed. Try another search. App actions are still available.".to_owned()
+        "Your servers did not answer, so nothing was searched. Check your connection, then try again."
+            .to_owned()
     } else if nothing {
         format!("No results for “{}”", palette.query())
     } else {

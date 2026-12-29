@@ -246,6 +246,8 @@ pub(super) fn sized_menu(
     let list = col()
         .key("menu-rows")
         .max_h(space::XL * 22.0)
+        .min_h(0.0)
+        .shrink()
         .scroll(rune::ScrollSpec::default())
         .padding(space::XS);
     let list = match width {
@@ -258,7 +260,8 @@ pub(super) fn sized_menu(
         .role("menu")
         .label(label.to_owned())
         .modal(true, DesktopState::dismiss_panel)
-        .anchored(anchor, side, align, space::XS)
+        // A list longer than the room beside its button scrolls instead of leaving the window.
+        .anchored_fit(anchor, side, align, space::XS)
         .child(floating(list, tokens::tile_radius()).children(rows))
 }
 
@@ -294,7 +297,7 @@ pub(super) fn dialog(d: Dialog) -> El {
         .children(d.description.map(|line| {
             text(line)
                 .wrap()
-                .max_lines(2)
+                .max_lines(3)
                 .font(font(TypeRole::Caption, 0.0))
                 .color(c(p().text_secondary))
         }));

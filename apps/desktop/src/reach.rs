@@ -147,6 +147,9 @@ impl Reaching {
         match &self.failure {
             None => format!("Waiting for {}", self.server_name()),
             Some(failure) if failure.why == Why::NoServers => "No server to connect to".into(),
+            Some(failure) if matches!(failure.why, Why::Plex | Why::PlexError) => {
+                "Cannot reach plex.tv".into()
+            }
             Some(_) => format!("Cannot reach {}", self.server_name()),
         }
     }
@@ -155,10 +158,10 @@ impl Reaching {
         let why = match self.failure.as_ref().map(|failure| failure.why) {
             None => "It is taking a long time to answer.",
             Some(Why::Plex) => {
-                "plex.tv, which says where your server is, does not answer. Check this computer's network connection."
+                "It says where your servers are, and it does not answer. Check this computer's network connection."
             }
             Some(Why::PlexError) => {
-                "plex.tv, which says where your server is, answers only with an error. It may work again soon."
+                "It says where your servers are, and it answers only with an error. It may work again soon."
             }
             Some(Why::Server) => {
                 "It does not answer. It may be off, or on a network this computer cannot get to."
@@ -242,6 +245,9 @@ mod tests {
         assert_eq!(refused.title(), "Cannot reach Haus");
         assert!(refused.reason().starts_with("It refuses this sign-in."));
         assert_eq!(failed(Why::NoServers).title(), "No server to connect to");
+        // It is plex.tv that is gone, not the server.
+        assert_eq!(failed(Why::Plex).title(), "Cannot reach plex.tv");
+        assert_eq!(failed(Why::PlexError).title(), "Cannot reach plex.tv");
         let unknown = Reaching::first(None, None);
         assert_eq!(unknown.connecting(), "Connecting to your Plex server");
     }

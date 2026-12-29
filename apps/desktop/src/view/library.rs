@@ -11,7 +11,7 @@ use super::{
     controls::{
         Art, CONTROL_H, Tone, art_box, button, card_shadow, enabled, field, floating, icon_button,
     },
-    font, heading,
+    failure, font, heading,
     icons::*,
     instant, item_count, kind_icon, note, skeleton,
 };
@@ -91,6 +91,14 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     let Some(shelf) = s.shelves.get(s.selection.0) else {
         return scroller(note("No libraries on this server yet.").px(INSET));
     };
+    if let Some(why) = s.library.failure(s.library_pivot) {
+        let why = format!("{} could not be shown. {why}", shelf.title);
+        return scroller(el().w_full().px(INSET).child(failure(
+            &why,
+            "retry-library",
+            DesktopState::retry_library,
+        )));
+    }
     let body = match s.library_pivot {
         LibraryPivot::Recommended => recommended(s, shelf, width),
         LibraryPivot::Library => {

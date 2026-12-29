@@ -928,7 +928,7 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
     assert_eq!(keys()?, ["4", "10", "10", "2", "88"]);
     assert!(rt.find("nav-pin-10").is_none());
     toggle_pin(&mut rt, "12", "Pin")?;
-    wait(&mut rt, |s| s.status.contains("503"))?;
+    wait(&mut rt, |s| s.status.contains("a problem right now"))?;
     assert!(rt.find("nav-pin-12").is_none());
     drop(rt);
     session.delete("room-1")?;

@@ -527,8 +527,12 @@ fn profile_pin(s: &DesktopState, profile: &Profile, pin: &TextEdit) -> El {
         .on_input_change(|s: &mut DesktopState, _: &mut Tx| s.pin_changed());
     dialog(Dialog {
         label: format!("PIN for {}", profile.title),
-        title: format!("Enter {}'s PIN", profile.title),
-        description: Some("This Plex Home profile is protected.".into()),
+        title: "Enter the PIN".into(),
+        // Under the title, where a long name can wrap.
+        description: Some(format!(
+            "{} is a protected Plex Home profile.",
+            profile.title
+        )),
         width: space::XL * 14.0,
         body: vec![
             row().w_full().justify_center().child(browse::face(

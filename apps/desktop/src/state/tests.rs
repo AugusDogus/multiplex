@@ -63,6 +63,56 @@ fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog() -> Te
 }
 
 #[test]
+fn a_library_that_cannot_be_read_says_so_instead_of_being_empty() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    rt.state.open_library(Some(0));
+    rt.state.library_pivot = LibraryPivot::Collections;
+    let request = Arc::downgrade(&rt.state.library.request);
+    let gone = || crate::net::Error::Transport("/library/sections/2/collections".into());
+    let failed = SectionContent::Collections(Err(gone()));
+    deliver(&mut rt, &updates, Update::Section(request.clone(), failed))?;
+    let why = rt.state.library.failure(LibraryPivot::Collections);
+    let why = why.ok_or("it says nothing")?;
+    // In words, without the address that was asked.
+    assert!(why.starts_with("Plex did not answer") && !why.contains("/library"));
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Try Again") && !tree.contains("No collections"));
+
+    commands.try_iter().for_each(drop);
+    rt.state.retry_library();
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Section(..)))
+    );
+    assert!(
+        rt.state
+            .library
+            .failure(LibraryPivot::Collections)
+            .is_none()
+    );
+    // Once read, a list stays when it cannot be read again.
+    let list = SectionContent::Collections(Ok(vec![Collection {
+        rating_key: "901".into(),
+        title: "Heists".into(),
+        child_count: Some(1),
+        thumb: None,
+    }]));
+    deliver(&mut rt, &updates, Update::Section(request.clone(), list))?;
+    let failed = SectionContent::Collections(Err(gone()));
+    deliver(&mut rt, &updates, Update::Section(request, failed))?;
+    assert!(
+        rt.state
+            .library
+            .failure(LibraryPivot::Collections)
+            .is_none()
+    );
+    assert_eq!(rt.state.library.collections.iter().flatten().count(), 1);
+    Ok(())
+}
+
+#[test]
 fn an_episode_leads_back_to_the_library_it_is_in() {
     let mut state = DesktopState::demo();
     state.mode = Mode::Snapshot;
