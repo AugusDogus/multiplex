@@ -144,6 +144,10 @@ describe("Details: Continue Watching and watchlist", () => {
       canRemoveFromContinueWatching(movie("1", { viewOffset: 60_000, duration: 120_000 }), []),
     ).toBe(true);
     expect(canRemoveFromContinueWatching(movie("1"), [movie("2")])).toBe(false);
+    // A song keeps no place, so it is there only if the server lists it.
+    const left = song("1", { viewOffset: 60_000 });
+    expect(canRemoveFromContinueWatching(left, [])).toBe(false);
+    expect(canRemoveFromContinueWatching(left, [left])).toBe(true);
     expect(details(movie("1"), catalog({ continueWatching: [movie("1")] }), known())).toContain(
       "More options for",
     );

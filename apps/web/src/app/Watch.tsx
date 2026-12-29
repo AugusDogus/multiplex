@@ -785,7 +785,7 @@ export function SoloPlayer(props: {
   const [planned, setPlanned] = useState(props.planned);
   // Opening an item plays it from its resume point.
   const [start, setStart] = useState<Resume>({
-    atSeconds: (props.planned.item.viewOffset ?? 0) / 1000,
+    atSeconds: Library.resumeMs(props.planned.item) / 1000,
     autoplay: true,
   });
   const notices = useNotice();

@@ -278,6 +278,14 @@ describe("streams and markers", () => {
     expect(Library.isWatched(movie("1"))).toBe(false);
     expect(Library.hasWatchProgress(movie("1"))).toBe(false);
     expect(Library.hasWatchProgress({ ...movie("1"), viewOffset: 5 })).toBe(true);
+    // A song starts over, so the place it was left at says nothing about it. A book goes on.
+    const minute = 60_000;
+    const song = { ...movie("1"), type: "track", duration: 4 * minute, viewOffset: minute };
+    const book = { ...song, duration: 90 * minute };
+    expect(Library.hasWatchProgress(song)).toBe(false);
+    expect(Library.hasWatchProgress(book)).toBe(true);
+    expect(Library.isWatched({ ...song, viewCount: 1 })).toBe(true);
+    expect(Library.isWatched({ ...book, viewCount: 1 })).toBe(false);
     expect(Library.hasWatchProgress({ ...movie("1"), viewCount: 1 })).toBe(true);
     const show = { ...movie("2"), type: "show" };
     // A menu offers one mark, not both.
