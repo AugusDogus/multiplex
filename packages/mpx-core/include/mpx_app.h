@@ -496,6 +496,7 @@ typedef struct MpxPageRef {
   char list_path[224], list_heading[MPX_APP_SUBTITLE_MAX];
   MpxItemType list_type;
   MpxCatalogItem item;
+  uint32_t person_without;
 } MpxPageRef;
 
 typedef enum MpxHud {
@@ -726,6 +727,9 @@ typedef struct MpxApp {
   /* Movie, episode, show and season pages */
   MpxCatalogItem item;
   MpxDetail detail;
+  /* Listings that turned out to have nothing with the person whose page it is, a
+   * bit each. */
+  uint32_t person_without;
 
   /* Search */
   char query[MPX_APP_QUERY_MAX];
@@ -843,6 +847,9 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
 /* Where playback stopped, until the server's copy is read again. */
 /* A playlist that was deleted leaves the grid. */
 void mpx_app_drop_playlist(MpxApp *app, const char *key);
+/* Shelf index of a person's page has nothing: it goes, and what else there is to
+ * look through follows after the last one. */
+void mpx_nav_drop_person_shelf(MpxApp *app, size_t index);
 void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms);
 
 /* How many bytes of the query to search for: all but a Korean letter that is not a

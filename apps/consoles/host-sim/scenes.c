@@ -921,6 +921,15 @@ static void person(MpxApp *app) {
   rest(app);
 }
 
+/* And somebody who is in nothing, on a server with a long name. */
+static void person_nothing(MpxApp *app) {
+  person(app);
+  strcpy(app->server_name, "The Server in the Attic of the Old House");
+  while (app->shelf_count > 0u)
+    mpx_nav_drop_person_shelf(app, 0u);
+  rest(app);
+}
+
 /* Deep into a show with more seasons and episodes than fit anywhere. */
 static void season_long(MpxApp *app) {
   season(app);
@@ -1564,6 +1573,7 @@ const Scene scenes[] = {
     {"collection-shows", collection_shows},
     {"season-long", season_long},
     {"person", person},
+    {"person-nothing", person_nothing},
     {"search-start", search_start},
     {"search-nothing", search_nothing},
     {"guide-empty", guide_empty},
