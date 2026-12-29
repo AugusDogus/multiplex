@@ -223,7 +223,17 @@ data class ItemDetails(
     val related: List<Hub> = emptyList(),
     val target: PlayState = PlayState.Loading,
     val error: PlexError? = null,
-)
+    /** An artist's songs, which its [children], the albums, only stand for. */
+    val songs: List<MediaItem> = emptyList(),
+) {
+    /** What plays when [item] is started here: a song goes on to those around it. */
+    fun queueWith(item: MediaItem): List<MediaItem> =
+        songs.ifEmpty { children.orEmpty() }.takeIf { item.type == "track" && it.isNotEmpty() } ?: listOf(item)
+
+    /** The music in here that Shuffle mixes; nothing when there is no order to change. */
+    val shuffles: List<MediaItem>
+        get() = songs.ifEmpty { children.orEmpty() }.filter { it.type == "track" && it.isPlayable }.takeIf { it.size > 1 }.orEmpty()
+}
 
 /** What Play does on an item's page. */
 sealed interface PlayState {
@@ -282,6 +292,15 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             is PlexResult.Ok -> children.value
         }
         state.update { it.copy(children = loaded, error = if (virtual) null else it.error) }
+        if (item.type == "artist") {
+            val songs = client.songs(server, item.ratingKey)
+            return state.update { current ->
+                when (songs) {
+                    is PlexResult.Err -> current.copy(target = PlayState.Nothing, error = songs.error)
+                    is PlexResult.Ok -> current.copy(songs = songs.value, target = songs.value.firstOrNull { it.isPlayable }?.let(PlayState::Ready) ?: PlayState.Nothing)
+                }
+            }
+        }
         val target = when (item.type) {
             "show" -> PlayTarget.ofShow(client, server, loaded)
             "season" -> PlexResult.ok(PlayTarget.of(loaded))

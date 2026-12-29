@@ -25,10 +25,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
+import gg.multiplex.android.ui.screens.lengthOf
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
-import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import kotlinx.coroutines.launch
 
@@ -71,7 +71,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     val scope = rememberCoroutineScope()
     val item = details.item
     val watchlist = rememberWatchlistToggle(item, viewModel)
-    val actions = itemActions(item, details.target, watchlist)
+    val actions = itemActions(item, details.target, watchlist, canShuffle = details.shuffles.isNotEmpty())
     val children = details.children.orEmpty()
     val shelves = remember(details) { itemShelves(server, details) }
     val grid = remember(children, item.type) { if (item.type in GRIDS) TvGridModel.of(cardsOf(server, children)) else null }
@@ -86,11 +86,11 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
         tracks.mapIndexed { index, track -> trackRow(index, track) } +
         grid?.rows.orEmpty().map { it.copy(start = false) } +
         shelves.map { it.row.copy(start = false) }
-    TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav), onKey = { event -> playKey(event, viewModel) { (details.target as? PlayState.Ready)?.let { nav.play(server, it.item, if (it.item.type == "track") children else listOf(it.item)) } } }) {
+    TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav), onKey = { event -> playKey(event, viewModel) { (details.target as? PlayState.Ready)?.let { nav.play(server, it.item, details.queueWith(it.item)) } } }) {
         TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabbed = false)))
         Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
             TvColumn(rows.map { it.key }) {
-                if (actions.isNotEmpty()) item(key = ACTIONS) { TvActions(server, item, details.target, actions, watchlist, viewModel, nav, siblings = children) }
+                if (actions.isNotEmpty()) item(key = ACTIONS) { TvActions(server, item, details.target, actions, watchlist, viewModel, nav, details = details) }
                 if (failed != null) {
                     item(key = RETRY) {
                         Column(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.half)) {
@@ -131,7 +131,7 @@ private fun TrackRow(index: Int, track: MediaItem, parent: MediaItem, onPlay: ()
         onPlay,
         Modifier.padding(start = Tv.inset - Tv.gap + Tv.quarter, end = Tv.safeX).fillMaxWidth().height(if (album) Tv.menuItem else Tv.menuItem + Tv.half).onMenuKey(onOptions),
         detail = if (album) null else MediaFacts.cardLines(track).joinToString(" · ").takeIf(String::isNotBlank),
-        value = track.duration?.takeIf { it > 0 }?.let(MediaFormat::duration),
+        value = lengthOf(track),
         leading = { Text((if (album) track.index ?: (index + 1) else index + 1).toString(), Modifier.width(Tv.railItem), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1) },
         onLongClick = onOptions,
     )

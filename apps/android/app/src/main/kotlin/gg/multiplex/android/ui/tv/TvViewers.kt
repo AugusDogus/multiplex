@@ -1,5 +1,6 @@
 package gg.multiplex.android.ui.tv
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
@@ -77,7 +78,21 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
     }
     val items = listOfNotNull("previous", "play", "next".takeIf { song?.hasNext == true })
     LaunchedEffect(Unit) { focus.remember(FocusSpot(TRANSPORT, "play")) }
-    TvFocusScope(focus, listOf(FocusRow(TRANSPORT, items)), active, Modifier.fillMaxSize().background(palette.canvas)) {
+    var scrub by remember(song?.nowPlaying) { mutableStateOf<Scrub?>(null) }
+    SettleScrub(scrub, song, viewModel::seek) { scrub = null }
+    TvFocusScope(
+        focus,
+        listOfNotNull(FocusRow(SCRUBBER, listOf(SCRUBBER)).takeIf { song?.durationMs != null }, FocusRow(TRANSPORT, items, start = true)),
+        active,
+        Modifier.fillMaxSize().background(palette.canvas),
+        onKey = { event ->
+            val duration = song?.durationMs
+            val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
+            if (duration == null || !sideways || focus.current?.row != SCRUBBER) return@TvFocusScope false
+            if (event.type == KeyEventType.KeyDown) scrub = Scrub.step(scrub, song.positionAt(SystemClock.elapsedRealtime()), duration, event.key == Key.DirectionRight, event.nativeKeyEvent.repeatCount)
+            true
+        },
+    ) {
         val art = Multiplex.viewport.height * ART_FRACTION
         Row(Modifier.fillMaxSize().padding(horizontal = Tv.inset), Arrangement.spacedBy(Tv.gap * 3), Alignment.CenterVertically) {
             Box(Modifier.size(art).clip(Tv.panelShape).background(palette.surface2)) { MultiplexArtwork(song?.nowPlaying?.artworkUrl, MultiplexTokens.Primitive.TileAlbum, contentDescription = null, modifier = Modifier.fillMaxSize()) }
@@ -86,14 +101,13 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
                     Text(song?.nowPlaying?.title.orEmpty(), style = type.displaySmall, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     song?.nowPlaying?.subtitle?.let { Text(it, style = type.headlineMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
-                val duration = song?.durationMs
-                val fraction = if (song == null || duration == null || duration <= 0) 0f else (song.positionMs.toFloat() / duration).coerceIn(0f, 1f)
-                Column(verticalArrangement = Arrangement.spacedBy(Tv.quarter)) {
-                    val bar = Tv.px(MultiplexTokens.Primitive.TransportScrubberHeightPx) * 2
-                    Box(Modifier.fillMaxWidth().height(bar).background(palette.surface4, CircleShape)) { Box(Modifier.fillMaxWidth(fraction).height(bar).background(palette.accent, CircleShape)) }
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text(formatClock(song?.positionMs ?: 0), style = type.labelLarge, color = palette.textSecondary)
-                        Text(duration?.let(::formatClock).orEmpty(), style = type.labelLarge, color = palette.textSecondary)
+                // Its place is held while the song loads, so the buttons under it stay where they are.
+                Box(Modifier.fillMaxWidth().height(Tv.railItem)) {
+                    if (song != null) {
+                        Scrubber(song, null, scrub, song.durationMs, onToggle = { viewModel.setPaused(!song.paused, song.positionMs) }, onCommit = {
+                            scrub?.let { viewModel.seek(it.targetMs) }
+                            scrub = null
+                        }, Modifier, showsState = false)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap), verticalAlignment = Alignment.CenterVertically) {

@@ -233,7 +233,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     override fun skipNext() = withPlayer { it.seekToNextMediaItem() }
 
-    override fun skipPrevious() = withPlayer { it.seekToPreviousMediaItem() }
+    override fun skipPrevious() = withPlayer { it.seekToPrevious() }
 
     override fun stop() = withPlayer {
         it.stop()

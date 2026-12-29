@@ -48,6 +48,7 @@ import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.MultiplexTile
+import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.primitives.ShelfSkeleton
 import gg.multiplex.android.ui.primitives.TileProgress
 import gg.multiplex.android.ui.primitives.posterWidth
@@ -264,6 +265,9 @@ private fun LazyListScope.rows(key: String, children: List<MediaItem>, viewModel
 
 private val RowArt = 40.dp
 
+/** A row's length: to the second for a song, as in every music app, and in minutes for a film or an episode. */
+internal fun lengthOf(item: MediaItem): String? = item.duration?.takeIf { it > 0 }?.let { if (item.type == "track") formatClock(it) else MediaFormat.duration(it) }
+
 @Composable
 private fun ItemRow(item: MediaItem, siblings: List<MediaItem>, viewModel: AppViewModel, number: Int?, showArt: Boolean) {
     val nav = LocalNavigator.current
@@ -286,7 +290,7 @@ private fun ItemRow(item: MediaItem, siblings: List<MediaItem>, viewModel: AppVi
             // On an album every song would only repeat the name at the top of the page.
             MediaFacts.cardLines(item).takeIf { it.isNotEmpty() && number == null }?.let { Text(it.joinToString(" · "), style = type.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        item.duration?.takeIf { it > 0 }?.let { Text(MediaFormat.duration(it), style = type.bodySmall, color = palette.textSecondary) }
+        lengthOf(item)?.let { Text(it, style = type.bodySmall, color = palette.textSecondary) }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More actions for ${item.title}", tint = palette.textSecondary) }
             ItemMenu(item, viewModel, menu, onDismiss = { menu = false })

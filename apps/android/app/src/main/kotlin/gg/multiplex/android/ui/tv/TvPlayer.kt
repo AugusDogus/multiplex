@@ -199,14 +199,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     // Leaving the app stops a video here: nobody is watching it. In a room only this screen pauses. A
     // channel left open would keep a tuner from everyone else.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (live) onClose() else if (synced) viewModel.engine.pause() else viewModel.setPaused(true, latest.positionAt(SystemClock.elapsedRealtime())) }
-    LaunchedEffect(scrub) {
-        val target = scrub?.targetMs ?: return@LaunchedEffect
-        delay(Scrub.SETTLE_MS)
-        viewModel.seek(target)
-        // The player reports where it was until it gets there. A press meanwhile goes on from the target.
-        withTimeoutOrNull(Scrub.ARRIVE_MS) { snapshotFlow { latest.positionMs }.first { Scrub.arrived(target, it) } }
-        scrub = null
-    }
+    SettleScrub(scrub, status, viewModel::seek) { scrub = null }
     // The credits are over and nothing follows: back to the page it came from, rather than a frozen last frame.
     val finished = duration != null && status.paused && status.error == null && status.positionMs >= duration - FINISHED_SLACK_MS && scrub == null && countdown == null && !synced
     LaunchedEffect(finished) {
@@ -415,9 +408,23 @@ private fun PlayerButtons(buttons: List<String>, nav: TvNavigator, modifier: Mod
 /** The part of the bar not played yet, over any video. */
 private const val TRACK_ALPHA = 0.32f
 
+/** Goes to where the arrows have moved the bar once they rest, and lets go of it on arrival. */
+@Composable
+internal fun SettleScrub(scrub: Scrub?, status: PlaybackStatus.Active?, onSeek: (Long) -> Unit, onArrived: () -> Unit) {
+    val latest by rememberUpdatedState(status)
+    LaunchedEffect(scrub) {
+        val target = scrub?.targetMs ?: return@LaunchedEffect
+        delay(Scrub.SETTLE_MS)
+        onSeek(target)
+        // The player reports where it was until it gets there. A press meanwhile goes on from the target.
+        withTimeoutOrNull(Scrub.ARRIVE_MS) { snapshotFlow { latest?.positionMs }.first { it != null && Scrub.arrived(target, it) } }
+        onArrived()
+    }
+}
+
 /** Progress and times. OK pauses, or goes to where the arrows have moved it. */
 @Composable
-private fun Scrubber(status: PlaybackStatus.Active, live: LiveView?, scrub: Scrub?, duration: Long?, onToggle: () -> Unit, onCommit: () -> Unit, modifier: Modifier) {
+internal fun Scrubber(status: PlaybackStatus.Active, live: LiveView?, scrub: Scrub?, duration: Long?, onToggle: () -> Unit, onCommit: () -> Unit, modifier: Modifier, showsState: Boolean = true) {
     val palette = Multiplex.palette
     val type = MaterialTheme.typography
     val focused = LocalTvFocus.current.current?.row == SCRUBBER
@@ -441,7 +448,7 @@ private fun Scrubber(status: PlaybackStatus.Active, live: LiveView?, scrub: Scru
         Arrangement.spacedBy(Tv.half + Tv.quarter),
         Alignment.CenterVertically,
     ) {
-        Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, null, Modifier.size(Tv.gap + Tv.half), tint = palette.textPrimary)
+        if (showsState) Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, null, Modifier.size(Tv.gap + Tv.half), tint = palette.textPrimary)
         if (duration == null) {
             val fraction = live?.fraction
             val said = if (status.nowPlaying.live) live?.label ?: "LIVE" else formatClock(at)

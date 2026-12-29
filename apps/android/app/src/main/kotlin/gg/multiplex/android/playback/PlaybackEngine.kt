@@ -168,6 +168,8 @@ interface PlaybackEngine {
     /** Stands the picture still and goes on again. It is no pause: the player counts as playing meanwhile. */
     fun hold(held: Boolean) = Unit
     fun skipNext()
+
+    /** Back to the beginning of what plays; within its first seconds, to what came before it. */
     fun skipPrevious()
     fun stop()
 
