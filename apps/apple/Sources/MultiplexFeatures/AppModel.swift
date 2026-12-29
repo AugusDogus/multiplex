@@ -1551,6 +1551,13 @@ public final class AppModel {
         player.stop()
     }
 
+    /// Leave Room, from the player or the lobby: the video was the room's, so it stops, and what is
+    /// left is the page the room was opened from.
+    func leaveRoom() {
+        room.leave()
+        player.stop()
+    }
+
     /// Where a download stands, in the words every screen uses.
     func standing(of entry: DownloadEntry) -> String {
         entry.status.summary(waitingFor: downloads.wait(of: entry, isOffline: connectivity.isOffline))

@@ -223,7 +223,7 @@ struct RoomPanel: View {
                 startControl: app.roomStartControl,
                 onInvite: onInvite,
                 onReconnect: { Task { await app.room.reconnect() } },
-                onLeave: { app.room.leave() }
+                onLeave: { app.leaveRoom() }
             )
         } else {
             VStack(alignment: .leading, spacing: theme.gap / 2) {
