@@ -1326,7 +1326,8 @@ impl Session {
             .read_to_string()
             .map_err(|_| Error::SubtitleRead)
     }
-    pub(crate) fn download_body(&self, key: &str) -> Result<ureq::Body> {
+    /// The file of a part, or what is left of it from `from.0` when it has `from.1` bytes.
+    pub(crate) fn download_body(&self, key: &str, from: Option<(u64, u64)>) -> Result<ureq::Body> {
         let url = self.media_url(key)?;
         if !url.path().starts_with("/library/parts/")
             || url.path().ends_with(".m3u8")
@@ -1340,9 +1341,12 @@ impl Session {
             .uri(url.as_str())
             .header("X-Plex-Token", &self.server_token)
             .header("X-Plex-Client-Identifier", self.device())
-            .header("Accept-Encoding", "identity")
-            .body(())
-            .map_err(|_| failed())?;
+            .header("Accept-Encoding", "identity");
+        let request = match from {
+            Some((at, _)) => request.header("Range", format!("bytes={at}-")),
+            None => request,
+        };
+        let request = request.body(()).map_err(|_| failed())?;
         let response = request
             .with_agent(&self.client.agent)
             .configure()
@@ -1350,11 +1354,17 @@ impl Session {
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .run()
             .map_err(|_| failed())?;
-        if response.status() != 200 {
-            return Err(Error::Status(
-                "media download".into(),
-                response.status().as_u16(),
-            ));
+        let status = response.status().as_u16();
+        if status != if from.is_some() { 206 } else { 200 } {
+            return Err(Error::Status("media download".into(), status));
+        }
+        let range = response.headers().get("content-range");
+        if let Some((at, size)) = from
+            && range.and_then(|v| v.to_str().ok())
+                != Some(&format!("bytes {at}-{}/{size}", size.saturating_sub(1)))
+        {
+            // The file is another one by now, or this is another piece of it.
+            return Err(Error::Invalid("media download".into()));
         }
         if response
             .headers()

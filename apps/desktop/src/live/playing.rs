@@ -17,6 +17,9 @@ const HOLD_RATE: f64 = 2.0;
 /// A stream lost again within this long of being reopened is not coming back.
 const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How long the next title waits for the server to hear that the last one stopped.
+const FAREWELL: Duration = Duration::from_millis(1_500);
+
 impl Worker {
     pub(super) fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
         let player = self.player.as_mut().ok_or(Error::Media)?;
@@ -82,6 +85,22 @@ impl Worker {
     }
 
     pub(super) fn stop(&mut self) {
+        self.close();
+        self.reports.finish();
+        self.release_tuner();
+    }
+
+    /// Stops what plays, for another title to follow. A Plex server breaks off every file it is sending
+    /// to the account when it hears of a stop, so the next one is opened after its answer. One that
+    /// takes long to answer does not hold it up for good: a file that breaks off goes on from there.
+    fn stop_for_next(&mut self) {
+        self.close();
+        self.reports.finish_within(FAREWELL);
+        self.release_tuner();
+    }
+
+    /// Closes the player and leaves its report on its way.
+    fn close(&mut self) {
         let left = self.detach_room();
         self.pending_switch = None;
         // The player closes at once. What Plex has to hear can take long, if it does not answer.
@@ -100,8 +119,6 @@ impl Worker {
         if let Some(report) = report {
             self.reports.push(report);
         }
-        self.reports.finish();
-        self.release_tuner();
     }
 
     pub(super) fn load(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
@@ -138,7 +155,7 @@ impl Worker {
         if key(&self.tuned) == key(&tuned) {
             self.tuned = None;
         }
-        self.stop();
+        self.stop_for_next();
         self.tuned = tuned;
         self.held_rate = None;
         let surface = rune::NativeSurface::new();

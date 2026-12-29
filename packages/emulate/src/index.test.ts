@@ -36,6 +36,13 @@ const metadata = S.decodeUnknownSync(
     }),
   }),
 );
+const Songs = S.Struct({
+  MediaContainer: S.Struct({
+    Metadata: S.Array(
+      S.Struct({ Media: S.Array(S.Struct({ Part: S.Array(S.Struct({ key: S.String })) })) }),
+    ),
+  }),
+});
 const RoomId = S.Struct({ id: S.String });
 const isHello = S.is(S.Struct({ Hello: S.Struct({ username: S.String }) }));
 const isAnnouncement = S.is(
@@ -1445,4 +1452,42 @@ test("the grid's date is a day in UTC", async () => {
   };
   expect(await on(0)).toBe(1);
   expect(await on(2)).toBe(0);
+});
+
+const bytes = async (answer: Response) => (await answer.bytes()).length;
+
+test("a stopped report breaks off the files an account is being sent, and only those", async () => {
+  const [mine, other] = await Promise.all([approve(), approve()]);
+  const listed = await (await request("/library/metadata/402/children", mine)).json();
+  const [song] = S.decodeUnknownSync(Songs)(listed).MediaContainer.Metadata;
+  const path = song?.Media[0]?.Part[0]?.key ?? "";
+  expect(path).toStartWith("/library/parts/403/");
+  expect((await request(path)).status).toBe(401);
+  const open = (token: string, range = "bytes=0-") =>
+    fetch(new URL(path, server.url), { headers: { "X-Plex-Token": token, Range: range } });
+  const report = (state: string, token: string) =>
+    request(`/:/timeline?ratingKey=101&state=${state}&time=5&duration=120000`, token);
+  const whole = await bytes(await request(path, mine));
+
+  await request("/emulate/fault", "", "POST", { pieceMs: 20 });
+  // The report is about a film, and the file is a song's.
+  const [cut, theirs] = await Promise.all([open(mine), open(other)]);
+  expect(cut.headers.get("Content-Range")).toBe(`bytes 0-${whole - 1}/${whole}`);
+  const cutOff = bytes(cut).then(
+    () => "whole",
+    () => "cut",
+  );
+  await report("stopped", mine);
+  expect(await cutOff).toBe("cut");
+  expect(await bytes(theirs)).toBe(whole);
+
+  // Opened after the answer it is whole, and a pause does it no harm.
+  const next = await open(mine);
+  await report("paused", mine);
+  expect(await bytes(next)).toBe(whole);
+  // As is the rest of one that was cut, which clients go on with.
+  const rest = await open(mine, "bytes=8192-");
+  expect(rest.status).toBe(206);
+  expect(await bytes(rest)).toBe(whole - 8192);
+  expect((await open(mine, `bytes=${whole}-`)).status).toBe(416);
 });

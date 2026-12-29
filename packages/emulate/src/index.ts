@@ -2,7 +2,8 @@ import { Result, Schema as S } from "effect";
 import { ArchiveToken, auth, resources } from "./auth";
 import type { EmulateFixture } from "./catalog";
 import { type Films, readFilms } from "./films";
-import { library, machineIdentifier, streams } from "./media";
+import { library, machineIdentifier, songFile, streams } from "./media";
+import { partFiles } from "./partFiles";
 import { rooms } from "./rooms";
 
 export type { EmulateFixture } from "./catalog";
@@ -28,6 +29,8 @@ const Fault = S.Struct({
   latencyMs: S.optionalKey(S.Int.check(S.isBetween({ minimum: 0, maximum: 10000 }))),
   dropNext: S.optionalKey(S.Int.check(S.isGreaterThanOrEqualTo(0))),
   staleResources: S.optionalKey(S.Boolean),
+  /** Sends every file of the library in pieces, with this long between them. */
+  pieceMs: S.optionalKey(S.Int.check(S.isBetween({ minimum: 1, maximum: 10000 }))),
 });
 const parseFault = S.decodeUnknownResult(S.fromJsonString(Fault), { onExcessProperty: "error" });
 export const Status = S.Struct({
@@ -54,6 +57,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
   const watch = rooms();
   const transcodes = new Set<string>();
   const decided = new Set<string>();
+  const files = partFiles();
   let fault: typeof Fault.Type = {};
   function drop() {
     if (!fault.dropNext) return false;
@@ -114,6 +118,15 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     }
     const id = session.tokens.get(token);
     if (!id) return Response.json({ error: "Supply an approved X-Plex-Token" }, { status: 401 });
+    const song = read ? songFile(path) : undefined;
+    if (song)
+      return files.answer(song, {
+        account: id,
+        range: req.headers.get("range"),
+        ...(fault.pieceMs === undefined ? {} : { pieceMs: fault.pieceMs }),
+      });
+    if (path === "/:/timeline" && url.searchParams.get("state") === "stopped")
+      await files.cutOff(id);
     if (read && path === "/api/v2/resources")
       return Response.json(resources(url, token, fault.staleResources ?? false, fixture));
     return (

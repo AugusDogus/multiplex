@@ -12,7 +12,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// How far into a title the first report from past its start is due.
@@ -121,11 +121,16 @@ impl Reports {
         self.waiting.load(Ordering::Acquire) == 0
     }
 
-    /// Waits until Plex has heard everything.
+    /// Waits until Plex has answered every report.
     pub(super) fn finish(&self) {
+        self.finish_within(Duration::MAX);
+    }
+
+    pub(super) fn finish_within(&self, limit: Duration) {
         let (done, sent) = mpsc::channel();
         if self.jobs.send(Job::Finish(done)).is_ok() {
-            let _ = sent.recv();
+            // Reports still on their way go on without anybody waiting.
+            let _ = sent.recv_timeout(limit);
         }
     }
 }
@@ -190,6 +195,7 @@ mod tests {
     };
     use std::{
         collections::HashMap,
+        io::Write,
         sync::{
             Arc,
             mpsc::{self},
@@ -218,6 +224,29 @@ mod tests {
             worker.tick()?;
             worker.reports.finish();
             assert!(resume(worker)?.is_some_and(|ms| ms >= 40_000));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn the_next_title_waits_for_the_answer_but_not_for_long() -> TestResult {
+        with_fixture(|worker, _| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            worker.session.endpoint.connection.uri = format!("http://{}", listener.local_addr()?);
+            let player = worker.player.as_mut().ok_or("player")?;
+            player.seek_ms(40_000)?;
+            worker.played = true;
+            worker.report(true);
+            let (mut server, _) = listener.accept()?;
+            // It heard of the stop, and says nothing.
+            let from = Instant::now();
+            worker.reports.finish_within(Duration::from_millis(100));
+            assert!(from.elapsed() >= Duration::from_millis(100));
+            assert!(from.elapsed() < Duration::from_secs(5));
+            assert!(!worker.reports.are_sent());
+            write!(server, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")?;
+            worker.reports.finish_within(Duration::from_secs(60));
+            assert!(worker.reports.are_sent());
             Ok(())
         })
     }

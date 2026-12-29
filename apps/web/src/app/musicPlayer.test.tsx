@@ -111,6 +111,7 @@ test("a long book resumes in the bar where it was left, and its place is reporte
   heard.length = 0;
 
   let music: Music | undefined;
+  const { promise: saved, resolve: onSaved } = Promise.withResolvers<void>();
   function Page(props: { readonly ready: Ready }) {
     const playing = useMusic(props.ready, useNotice());
     music = playing;
@@ -120,7 +121,7 @@ test("a long book resumes in the bar where it was left, and its place is reporte
         isOpen={false}
         onOpen={nothing}
         onMinimize={nothing}
-        onProgressSaved={nothing}
+        onProgressSaved={onSaved}
       />
     );
   }
@@ -156,7 +157,8 @@ test("a long book resumes in the bar where it was left, and its place is reporte
   audio.currentTime = left.seconds + 7;
   await happens("timeupdate");
   await act(async () => root.render(null));
-  await until(() => heard.some((line) => line.startsWith("stopped")));
+  // The server has answered the last report, so nothing is left to happen after the test.
+  await saved;
   expect(new Set(heard)).toEqual(
     new Set([`playing ${left.seconds}`, `stopped ${left.seconds + 7}`]),
   );

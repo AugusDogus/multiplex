@@ -8,6 +8,7 @@ import {
   item,
   chaptersOf,
   markers,
+  partKey,
   sections,
   songLength,
   thumb,
@@ -747,6 +748,12 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
 }
 
 const fixture = (name: string) => Bun.file(new URL("../fixtures/" + name, import.meta.url));
+/** The file at a part's address, if it is one of a song. */
+export function songFile(path: string) {
+  const id = /^\/library\/parts\/(\d+)\//.exec(path)?.[1] ?? "";
+  const isSong = path === partKey(id) && songLength(`/library/metadata/${id}`) !== undefined;
+  return isSong ? fixture("tone.mp3") : undefined;
+}
 const clip = (i: number) => fixture(`clip${i % 4}.mpegts`);
 const png = (data: Buffer<ArrayBuffer>) =>
   new Response(data, { headers: { "Content-Type": "image/png" } });
