@@ -207,6 +207,16 @@ void mpx_page_item_render(MpxUi *ui) {
   const MpxCatalogItem *item = &app->item;
   const MpxDetail *detail = &app->detail;
   mpx_ui_ambient(ui, true);
+  if (item->type == MPX_ITEM_PERSON && app->shelf_count == 0u) {
+    char text[MPX_APP_NAME_MAX + MPX_APP_TITLE_MAX + 32];
+    snprintf(text, sizeof(text), "%s has nothing with %s in it.",
+             app->server_name[0] != '\0' ? app->server_name : "This server",
+             item->title);
+    mpx_ui_empty(ui, item->title, text);
+    mpx_ui_rail(ui);
+    mpx_ui_hints(ui, hints + 2, 1u);
+    return;
+  }
   const int16_t y = actions_y(ui);
   const int16_t line = mpx_ui_line(ui->font.body);
   char credit[128] = "";

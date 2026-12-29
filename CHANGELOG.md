@@ -53,7 +53,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: an album or a playlist of spoken chapters gives its length, and no longer calls the chapters songs.
 - Web: the next song or episode no longer fails to start now and then right after the one before it.
 - Search finds collections.
-- Consoles: search lists each person once, with the libraries they are in, and their page has a shelf for each of those. Before, somebody in both films and shows was listed twice.
+- Consoles: search lists each person once, with the libraries they are in, and their page has a shelf for each of those. Before, somebody in both films and shows was listed twice. A member of the cast, opened from a title, leads to everything they are in as well, and not only to what is in the library of that title.
 - Phones and TVs: a song you left in the middle starts from the beginning again, and Continue Watching plays it without asking first. A spoken book goes on where it was, also from its album and when the next chapter follows.
 - Phones, iPad and Apple TV: search finds people too, and opens the page with everything they are in. Somebody who is in several libraries is listed once.
 - Android TV: Downloads lists what is still on its way, with how far it is, Cancel and Try Again. Before, it said that nothing was downloaded while a download was running.

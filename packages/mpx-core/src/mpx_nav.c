@@ -303,30 +303,124 @@ void mpx_nav_set_tab(MpxApp *app, uint8_t tab) {
     mpx_nav_reload_grid(app);
 }
 
-/* A shelf for each library that knows somebody. */
+/* ---- Somebody -------------------------------------------------------------- */
+
+/* Where to look for what somebody is in. */
+typedef struct Listing {
+  const MpxLibrary *library;
+  MpxItemType type;
+} Listing;
+
+static bool is_actor(const MpxCatalogItem *person) {
+  return !strncmp(person->rating_key, "actor=", 6u);
+}
+
+/* Any library may have an actor, whom the server counts in all of them. A search
+ * says which ones have a director. */
+static bool may_know(const MpxCatalogItem *person, const MpxLibrary *library) {
+  const size_t len = strlen(library->key);
+  if (is_actor(person))
+    return true;
+  for (const char *at = person->parent_key; *at != '\0';) {
+    const size_t n = strcspn(at, ",");
+    if (n == len && !strncmp(at, library->key, n))
+      return true;
+    at += n + (at[n] == ',' ? 1u : 0u);
+  }
+  return false;
+}
+
+/* All of them, in order: films, shows, and then episodes, for a guest who is in
+ * no film and no show as a whole. Returns how many come before the episodes. */
+static size_t listings(const MpxApp *app, Listing out[2 * MPX_APP_LIBRARIES],
+                       size_t *count) {
+  static const MpxItemType kinds[][2] = {{MPX_ITEM_MOVIE, MPX_ITEM_MOVIE},
+                                         {MPX_ITEM_SHOW, MPX_ITEM_SHOW},
+                                         {MPX_ITEM_SHOW, MPX_ITEM_EPISODE}};
+  size_t n = 0u, whole = 0u;
+  for (size_t k = 0u; k < 3u; ++k) {
+    whole = k == 2u ? n : whole;
+    if (k == 2u && !is_actor(&app->item))
+      break;
+    for (size_t i = 0u; i < app->library_count; ++i)
+      if (app->libraries[i].type == kinds[k][0] &&
+          may_know(&app->item, &app->libraries[i]))
+        out[n++] = (Listing){&app->libraries[i], kinds[k][1]};
+  }
+  *count = n;
+  return whole;
+}
+
+/* The listing that shelf index shows: those without anything are passed over. */
+static size_t listing_of(const MpxApp *app, size_t whole, size_t count,
+                         size_t index) {
+  for (size_t part = 0u; part < 2u; ++part) {
+    const size_t from = part == 0u ? 0u : whole, to = part == 0u ? whole : count;
+    bool any = false;
+    for (size_t i = from; i < to; ++i) {
+      if ((app->person_without >> i & 1u) != 0u)
+        continue;
+      any = true;
+      if (index-- == 0u)
+        return i;
+    }
+    if (any)
+      break;
+  }
+  return count;
+}
+
+/* As many shelves as a page has. */
+static void add_person_shelves(MpxApp *app) {
+  Listing all[2 * MPX_APP_LIBRARIES];
+  size_t count;
+  const size_t whole = listings(app, all, &count);
+  while (app->shelf_count < MPX_APP_PAGE_SHELVES) {
+    const size_t at = listing_of(app, whole, count, app->shelf_count);
+    if (at == count)
+      break;
+    const bool episodes = all[at].type == MPX_ITEM_EPISODE;
+    char path[224];
+    snprintf(path, sizeof(path),
+             "/library/sections/%s/all?type=%u&%s&sort=originallyAvailableAt:desc",
+             all[at].library->key,
+             episodes ? 4u : mpx_item_type_number(all[at].type),
+             app->item.rating_key);
+    shelf_init(app, app->shelf_count++, MPX_SHAPE_POSTER,
+               episodes ? "Episodes" : all[at].library->title, path)
+        ->list.assume = all[at].type;
+  }
+  if (app->shelf_count == 0u)
+    app->row = 0u;
+}
+
 static void enter_person(MpxApp *app) {
-  char path[224];
   app->detail.load = MPX_LOAD_READY;
   app->detail.watchlist_asked = true;
   app->row = 1u;
-  const char *id = app->item.parent_key;
-  while (id[0] != '\0' && app->shelf_count < MPX_APP_PAGE_SHELVES) {
-    const int len = (int)strcspn(id, ",");
-    const char *name = "Library";
-    MpxItemType type = MPX_ITEM_MOVIE;
-    for (size_t i = 0u; i < app->library_count; ++i)
-      if (strlen(app->libraries[i].key) == (size_t)len &&
-          !strncmp(app->libraries[i].key, id, (size_t)len)) {
-        name = app->libraries[i].title;
-        type = app->libraries[i].type;
-      }
-    snprintf(path, sizeof(path), "/library/sections/%.*s/all?%s", len, id,
-             app->item.rating_key);
-    shelf_init(app, app->shelf_count++, MPX_SHAPE_POSTER, name, path)
-        ->list.assume = type;
-    id += len + (id[len] == ',' ? 1 : 0);
-  }
+  add_person_shelves(app);
 }
+
+void mpx_nav_drop_person_shelf(MpxApp *app, size_t index) {
+  Listing all[2 * MPX_APP_LIBRARIES];
+  size_t count;
+  const size_t whole = listings(app, all, &count);
+  const size_t at = listing_of(app, whole, count, index);
+  if (index >= app->shelf_count || at == count)
+    return;
+  app->person_without |= UINT32_C(1) << at;
+  --app->shelf_count;
+  memmove(&app->shelves[index], &app->shelves[index + 1u],
+          (app->shelf_count - index) * sizeof(app->shelves[0]));
+  /* Focus stays on its shelf, or goes to the one that takes its place. */
+  if (app->row > index + 1u)
+    --app->row;
+  add_person_shelves(app);
+  if (app->row > app->shelf_count)
+    app->row = (uint8_t)app->shelf_count;
+}
+
+/* ---- Entering a page ------------------------------------------------------ */
 
 /* Starts loading whatever the current page shows. */
 static void enter(MpxApp *app) {
@@ -493,6 +587,7 @@ void mpx_nav_push(MpxApp *app) {
                 app->grid.list.heading);
   ref->list_type = app->grid.list.assume;
   ref->item = app->item;
+  ref->person_without = app->person_without;
 }
 
 static void open_libraries(MpxApp *app);
@@ -556,6 +651,7 @@ bool mpx_nav_back(MpxApp *app) {
   app->row = ref.row;
   app->library = ref.library;
   app->item = ref.item;
+  app->person_without = ref.person_without;
   if (!keep) {
     app->tab = ref.tab;
     enter(app);
@@ -719,9 +815,9 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     return;
   case MPX_ITEM_PERSON:
     /* Everything here with them in it. */
-    if (picked.parent_key[0] == '\0')
+    if (picked.rating_key[0] == '\0')
       return;
-    if (strchr(picked.parent_key, ',') != NULL) {
+    if (is_actor(&picked) || strchr(picked.parent_key, ',') != NULL) {
       mpx_app_open_found(app, &picked);
       return;
     }
@@ -798,6 +894,7 @@ void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item) {
   const MpxCatalogItem picked = *item;
   mpx_nav_push(app);
   app->item = picked;
+  app->person_without = 0u;
   mpx_nav_go(app, picked.type == MPX_ITEM_SEASON ? MPX_SCREEN_SEASON
                   : picked.type == MPX_ITEM_ALBUM ||
                           picked.type == MPX_ITEM_PLAYLIST

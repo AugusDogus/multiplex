@@ -1244,6 +1244,10 @@ static bool shelves_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
         if (app->row > app->shelf_count)
           app->row = (uint8_t)app->shelf_count;
       }
+      if (*st == MPX_OK && app->screen == MPX_SCREEN_DETAIL &&
+          app->item.type == MPX_ITEM_PERSON &&
+          shelf->list.load == MPX_LOAD_READY && shelf->list.total == 0u)
+        mpx_nav_drop_person_shelf(app, i);
     }
     return true;
   }

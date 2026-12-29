@@ -1321,6 +1321,15 @@ static void journey_search(void) {
     press(MPX_BTN_DOWN);
   prompt(MPX_BTN_ACCEPT, on_detail, "her page opens");
   eventually(in_both, "with a shelf of each");
+  press(MPX_BTN_ACCEPT);
+  eventually(detail_ready, "a film she is in");
+  while (app()->row == 0u ||
+         strcmp(app()->shelves[app()->row - 1u].list.heading, "Cast"))
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  eventually(in_both, "from its cast, films and shows as well");
+  CHECK(app()->item.type == MPX_ITEM_PERSON && app()->row == 1u,
+        "with focus on the first");
 }
 
 static const char *g_letter;
