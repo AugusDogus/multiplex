@@ -87,7 +87,7 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     case playback
     case about
     #if os(iOS)
-    /// What plays after the current track.
+    /// The song that plays, large, and what follows it.
     case queue
     #endif
 
