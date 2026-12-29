@@ -313,7 +313,7 @@ public struct MiniPlayer: View {
                 }
             }
             .padding(.horizontal, theme.gap)
-            .frame(height: height)
+            .frame(minHeight: height)
             .task(id: state.positionMs / 1000) { if isMusic { app.player.publishNowPlaying() } }
         }
     }
@@ -326,13 +326,16 @@ public struct MiniPlayer: View {
         let path = item.playable == .audio ? item.thumb : ItemTile.artworkPath(for: item, shape: .still)
         let width = art * CGFloat(aspect.ratio)
         return HStack(spacing: theme.gap * 0.6) {
-            AsyncImage(url: app.artwork(path, width: width * displayScale, aspect: aspect)) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                theme.palette.surface3.color
+            // The title needs the room when its text is large.
+            if !theme.dynamicTypeSize.isAccessibilitySize {
+                AsyncImage(url: app.artwork(path, width: width * displayScale, aspect: aspect)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    theme.palette.surface3.color
+                }
+                .frame(width: width, height: art)
+                .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
             }
-            .frame(width: width, height: art)
-            .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.title)
                     .font(theme.font(.caption).weight(.medium))
@@ -344,6 +347,7 @@ public struct MiniPlayer: View {
                 }
             }
             .lineLimit(1)
+            .padding(.vertical, theme.gap / 4)
             Spacer(minLength: 0)
         }
     }
@@ -358,9 +362,12 @@ public struct MiniPlayer: View {
     private func control(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(theme.font(.caption).weight(.semibold))
                 #if os(iOS)
+                // As the player's own buttons, these fill their touch targets at every text size.
+                .font(.system(size: theme.size(.caption), weight: .semibold))
                 .frame(width: 36, height: 44)
+                #else
+                .font(theme.font(.caption).weight(.semibold))
                 #endif
                 .contentShape(Rectangle())
         }

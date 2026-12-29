@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import gg.multiplex.android.ui.Destination
 import gg.multiplex.android.ui.NavItemCount
+import gg.multiplex.android.ui.itemAt
 import gg.multiplex.android.ui.settledOn
 import gg.multiplex.android.ui.selectorBounds
 import org.junit.Assert.assertEquals
@@ -45,5 +46,12 @@ class FloatingNavBarTest {
         assertEquals(listOf(Destination.Home, Destination.Home, Destination.Library, Destination.Search), listOf(-0.2f, 0.4f, 0.6f, 2.3f).map(::settledOn))
         assertNull(settledOn(2.6f))
         assertNull(settledOn(3.4f))
+    }
+
+    @Test
+    fun `a held finger enlarges the item under it, in either direction and past the ends`() {
+        val under = listOf(-5f, 0f, 99f, 101f, 399f, 420f)
+        assertEquals(listOf(0, 0, 0, 1, 3, 3), under.map { itemAt(it, row.width, tabs, rtl = false) })
+        assertEquals(listOf(3, 3, 3, 2, 0, 0), under.map { itemAt(it, row.width, tabs, rtl = true) })
     }
 }

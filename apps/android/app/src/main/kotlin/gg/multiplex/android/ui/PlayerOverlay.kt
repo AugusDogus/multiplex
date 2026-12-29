@@ -433,16 +433,17 @@ private fun TitleBar(item: MediaItem?, status: PlaybackStatus.Active, live: Live
             .safeDrawingPadding()
             .padding(start = spacing.gutter, top = spacing.half, end = spacing.gutter, bottom = spacing.gutter * 2),
     ) {
+        val detail = if (live != null) live.detail else item?.let { listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)) }?.joinToString(" · ")
         Column(Modifier.fillMaxWidth(TITLE_FRACTION), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
             Text(
                 live?.title ?: item?.let(MediaFacts::title) ?: status.nowPlaying.title,
                 style = type.displaySmall,
                 color = palette.textPrimary,
-                maxLines = 2,
+                // On a small phone two large lines would push the episode's behind the buttons in the middle.
+                maxLines = if (Multiplex.largeText && Multiplex.viewport.isSmallPhone && !detail.isNullOrEmpty()) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() },
             )
-            val detail = if (live != null) live.detail else item?.let { listOfNotNull(episodeNumber(it), MediaFacts.secondaryTitle(it)) }?.joinToString(" · ")
             detail?.takeIf(String::isNotEmpty)?.let {
                 Text(it, style = type.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

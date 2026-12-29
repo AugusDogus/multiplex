@@ -83,21 +83,31 @@ internal fun LibraryScreen(source: LibrarySource?, home: Home, viewModel: AppVie
     }
 }
 
-/** The library's name, which opens the switcher, and its tabs beside it. */
+/** The library's name, which opens the switcher, and its tabs beside it, or below it where large text needs the whole width. */
 @Composable
 internal fun LibraryBar(source: LibrarySource?, viewModel: AppViewModel, onSwitch: () -> Unit) {
     val spacing = Multiplex.spacing
     if (source == null) return
     val expanded = Multiplex.viewport.isExpanded
-    Row(Modifier.fillMaxWidth().padding(start = spacing.half), verticalAlignment = Alignment.CenterVertically) {
-        val tabbed = source is LibrarySource.OnServer && source.kind != MediaKind.LiveTv
-        LibraryTitle(source, onSwitch, if (tabbed && !expanded) Modifier.widthIn(max = Multiplex.viewport.width * TITLE_FRACTION) else Modifier)
-        if (source is LibrarySource.OnServer && tabbed) {
-            val browser = viewModel.catalog.library(source.server, source.section)
-            val tab by browser.tab.collectAsStateWithLifecycle()
-            LibraryTabs(tab, browser::open, Modifier.weight(1f))
+    val tabs = (source as? LibrarySource.OnServer)?.takeIf { it.kind != MediaKind.LiveTv }
+    if (tabs != null && !expanded && Multiplex.largeText) {
+        Column(Modifier.fillMaxWidth()) {
+            LibraryTitle(source, onSwitch, Modifier.padding(start = spacing.half))
+            SectionTabs(tabs, viewModel)
         }
+        return
     }
+    Row(Modifier.fillMaxWidth().padding(start = spacing.half), verticalAlignment = Alignment.CenterVertically) {
+        LibraryTitle(source, onSwitch, if (tabs != null && !expanded) Modifier.widthIn(max = Multiplex.viewport.width * TITLE_FRACTION) else Modifier)
+        if (tabs != null) SectionTabs(tabs, viewModel, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SectionTabs(source: LibrarySource.OnServer, viewModel: AppViewModel, modifier: Modifier = Modifier) {
+    val browser = viewModel.catalog.library(source.server, source.section)
+    val tab by browser.tab.collectAsStateWithLifecycle()
+    LibraryTabs(tab, browser::open, modifier)
 }
 
 /** The title gives way to the tabs on phones; its full name is in the switcher. */

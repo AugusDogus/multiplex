@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -166,13 +167,23 @@ fun MultiplexMiniPlayer(
     val height = Multiplex.viewport.vh(MultiplexTokens.Primitive.MiniPlayerHeightVh)
     val art = status.nowPlaying.artworkUrl
     Column(modifier.fillMaxWidth().clip(Multiplex.tileShape).background(palette.surface3).clickable(onClick = onExpand)) {
-        Row(Modifier.height(height).padding(horizontal = spacing.half), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            Box(Modifier.fillMaxHeight().padding(vertical = spacing.quarter).aspectRatio(MultiplexTokens.Primitive.MiniPlayerArtwork.ratio).clip(Multiplex.tileShape).background(palette.surface4)) {
-                if (art != null) AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        // Large text needs more than the token's height, and the artwork's room beside three buttons.
+        Row(Modifier.heightIn(min = height).padding(horizontal = spacing.half, vertical = spacing.quarter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+            if (!Multiplex.largeText) {
+                Box(Modifier.height(height - spacing.half).aspectRatio(MultiplexTokens.Primitive.MiniPlayerArtwork.ratio).clip(Multiplex.tileShape).background(palette.surface4)) {
+                    if (art != null) AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                }
             }
             Column(Modifier.weight(1f)) {
-                Text(status.nowPlaying.title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                status.nowPlaying.subtitle?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1) }
+                val subtitle = status.nowPlaying.subtitle
+                Text(
+                    status.nowPlaying.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary,
+                    maxLines = if (Multiplex.largeText && subtitle == null) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                subtitle?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             IconButton(onClick = onPlayPause) { Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (status.paused) "Play" else "Pause", tint = palette.textPrimary) }
             if (status.hasNext) IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next track", tint = palette.textPrimary) }

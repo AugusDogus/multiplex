@@ -332,7 +332,7 @@ private struct PlayerContent: View {
                     Text(live.title)
                         .font(theme.font(.title).weight(.bold))
                         .foregroundStyle(theme.palette.textPrimary.color)
-                        .lineLimit(2)
+                        .lineLimit(titleLines(hasDetail: live.detail != nil))
                         .accessibilityAddTraits(.isHeader)
                     if let detail = live.detail {
                         Text(detail)
@@ -347,12 +347,18 @@ private struct PlayerContent: View {
         }
     }
 
+    /// On a phone held sideways, two large lines would push the ones below behind the buttons in the middle.
+    private func titleLines(hasDetail: Bool) -> Int {
+        let size = theme.dynamicTypeSize
+        return verticalSizeClass == .compact && size.isAccessibilitySize && (hasDetail || size > .accessibility2) ? 1 : 2
+    }
+
     private var itemTitle: some View {
         VStack(alignment: .leading, spacing: theme.gap / 4) {
             Text(item?.detailTitle ?? "")
                 .font(theme.font(.title).weight(.bold))
                 .foregroundStyle(theme.palette.textPrimary.color)
-                .lineLimit(2)
+                .lineLimit(titleLines(hasDetail: item?.detailSubtitle != nil))
                 .accessibilityAddTraits(.isHeader)
             if let subtitle = item?.detailSubtitle {
                 HStack(spacing: theme.gap / 2) {
