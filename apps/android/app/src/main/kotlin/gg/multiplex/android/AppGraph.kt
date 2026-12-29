@@ -2,8 +2,11 @@ package gg.multiplex.android
 
 import android.content.Context
 import android.os.Build
+import gg.multiplex.android.downloads.DownloadAccount
+import gg.multiplex.android.downloads.DownloadHost
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.ProgressQueueStore
+import gg.multiplex.android.playback.AndroidDecoderSupport
 import gg.multiplex.android.playback.TranscodeSessions
 import gg.multiplex.core.account.FriendsClient
 import gg.multiplex.core.account.PlexHomeClient
@@ -17,8 +20,10 @@ import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexContext
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexJson
+import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.syncplay.OkHttpSyncPlayTransport
 import gg.multiplex.core.together.TogetherClient
@@ -122,6 +127,31 @@ class CredentialStore(context: Context, endpoints: Endpoints) {
     }
 }
 
+/** The saved sign-in, for downloads that run while no screen is open. */
+private class SavedAccount(private val credentials: CredentialStore, private val discovery: Discovery) : DownloadAccount {
+    private class Found(val token: String, val servers: List<VerifiedServer>)
+
+    @Volatile
+    private var found: Found? = null
+
+    override val profileUuid: String? get() = credentials.profileUuid.takeIf { credentials.token != null }
+
+    override suspend fun server(machineIdentifier: String): PlexResult<VerifiedServer> {
+        val token = credentials.token ?: return gone(machineIdentifier)
+        val servers = found?.takeIf { it.token == token }?.servers ?: when (val answer = discovery.allServers(token)) {
+            is PlexResult.Err -> return answer
+            is PlexResult.Ok -> answer.value.also { found = Found(token, it) }
+        }
+        return servers.firstOrNull { it.machineIdentifier == machineIdentifier }?.let { PlexResult.ok(it) } ?: gone(machineIdentifier)
+    }
+
+    override fun forgetServers() {
+        found = null
+    }
+
+    private fun gone(machineIdentifier: String) = PlexResult.err(PlexError.ServerUnreachable(machineIdentifier, machineIdentifier, emptyList(), "The server of this download is not on this account."))
+}
+
 /** Manual dependency graph: one OkHttp client shared by Plex calls, SyncPlay and Coil. */
 class AppGraph(context: Context) {
     private val endpoints: Endpoints =
@@ -148,5 +178,7 @@ class AppGraph(context: Context) {
     val transcodes = TranscodeSessions(library, appScope)
     val network = NetworkMonitor(context)
     val progress = ProgressQueueStore(File(context.filesDir, "watch-progress.json"))
-    val downloads = DownloadManager(File(context.filesDir, "downloads"), okHttp, appScope).also { it.restore() }
+    val downloads = DownloadManager(File(context.filesDir, "downloads"), okHttp, appScope, SavedAccount(credentials, discovery), network.online, conversions, AndroidDecoderSupport())
+        .also { it.restore() }
+    val downloadHost = DownloadHost(context, downloads, appScope)
 }

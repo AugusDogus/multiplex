@@ -50,7 +50,7 @@ import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.offline.DownloadKey
-import gg.multiplex.core.offline.OfflineConversions
+import gg.multiplex.core.offline.DownloadTicket
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.offline.OfflineSync
 import gg.multiplex.core.offline.ProgressQueue
@@ -583,6 +583,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stopPlayback()
             clearSearch()
             resetAccountLists()
+            pauseDownloads()
             graph.credentials.saveIdentity(token)
         }
         connect(token)
@@ -594,6 +595,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         clearSearch()
         resetAccountLists()
         stopReaching()
+        pauseDownloads()
         graph.credentials.saveIdentity(null)
         askForSignIn()
     }
@@ -737,6 +739,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         parts.hubs.errorOrNull()?.let { notify("Some of Home could not be loaded.", it) }
         _phase.value = Phase.Ready(Home(session, server, servers, parts.libraries, resume, shown(parts.liveTv), parts.hubs.valueOrNull().orEmpty()))
         loadPlaylists(server)
+        viewModelScope.launch { resumeDownloads(session.user.uuid) }
         loadShelves()
         loadProfiles()
         roomsJob?.cancel()
@@ -1038,6 +1041,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     stopPlayback()
                     clearSearch()
                     resetAccountLists()
+                    pauseDownloads()
                     graph.credentials.saveIdentity(switched.value.token, switched.value.user.uuid)
                     connect(switched.value.token)
                 }
@@ -1076,15 +1080,58 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val full = if (item.firstPart == null) graph.library.metadata(server, item.ratingKey).valueOrNull() ?: item else item
             if (scopeOn(server) != scope) return@launch
-            if (OfflineConversions.isNeeded(full, decoders)) {
-                graph.downloads.startConverted(scope.key(full.ratingKey), server, full, graph.conversions, decoders)
-                return@launch
-            }
-            when (val url = LibraryClient.downloadUrl(server, full)) {
-                is PlexResult.Err -> notify("${full.title} was not downloaded.", url.error)
-                is PlexResult.Ok -> graph.downloads.start(scope.key(full.ratingKey), server.name, full, url.value)
-            }
+            if (!graph.preferences.hasAskedForNotices) _noticeRequests.trySend(Unit)
+            graph.downloads.start(scope.key(full.ratingKey), server.name, full)
+            graph.downloadHost.begin()
         }
+    }
+
+    private val _noticeRequests = EventQueue<Unit>(EventQueue.CONFLATED)
+
+    /** Asks the viewer whether the app may show how downloads are doing. They run either way. */
+    val noticeRequests: Flow<Unit> = _noticeRequests.receiveAsFlow()
+
+    fun askedForNotices() {
+        graph.preferences.hasAskedForNotices = true
+    }
+
+    private val _downloadsAsked = MutableStateFlow(false)
+
+    /** Whether a notice asked for the Downloads page, until it is open. */
+    val downloadsAsked: StateFlow<Boolean> = _downloadsAsked.asStateFlow()
+
+    fun askForDownloads() {
+        _downloadsAsked.value = true
+    }
+
+    fun downloadsOpened() {
+        _downloadsAsked.value = false
+    }
+
+    /** What is not finished of this profile's downloads, in the order it runs. */
+    val openDownloads: StateFlow<List<DownloadTicket>> = graph.downloads.tickets
+
+    /** Goes on with a download that stopped, on whichever server it is from. */
+    fun retryDownload(ticket: DownloadTicket) {
+        viewModelScope.launch {
+            graph.downloads.start(ticket.key, ticket.record.serverName, ticket.record.item)
+            graph.downloadHost.begin()
+        }
+    }
+
+    fun cancelDownload(key: DownloadKey) {
+        viewModelScope.launch { graph.downloads.delete(key) }
+    }
+
+    /** Downloads belong to one profile: they stop with it, and go on once it is back. */
+    private fun pauseDownloads() {
+        graph.downloads.stop()
+        graph.downloadHost.end()
+    }
+
+    private suspend fun resumeDownloads(profileUuid: String) {
+        graph.downloads.restore().join()
+        if (graph.downloads.hasWork(profileUuid)) graph.downloadHost.begin()
     }
 
     /** Where this profile's copies and resume points for [server] are kept. */

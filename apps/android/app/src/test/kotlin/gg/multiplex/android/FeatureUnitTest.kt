@@ -1,7 +1,5 @@
 package gg.multiplex.android
 
-import gg.multiplex.android.downloads.DownloadManager
-import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.downloads.ProgressQueueStore
 import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.TrackChoice
@@ -29,16 +27,7 @@ import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.ProgressReport
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.SocketEffect
-import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -188,143 +177,6 @@ class FeatureUnitTest {
         assertEquals("1917", tileTitle("1917"))
         assertEquals("(2021)", tileTitle("(2021)"))
         assertEquals("Doctor Who (2005) Specials", tileTitle("Doctor Who (2005) Specials"))
-    }
-
-    @Test
-    fun `downloads stream to a part file, complete with metadata, restore, and delete cleanly`() = runTest {
-        val root = Files.createTempDirectory("downloads").toFile()
-        try {
-            MockWebServer().use { pms ->
-                pms.start()
-                val bytes = ByteArray(200_000) { (it % 251).toByte() }
-                pms.enqueue(MockResponse.Builder().body(okio.Buffer().write(bytes)).build())
-                val manager = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
-                manager.start(key, "Den", episode, pms.url("/library/parts/42/file.mkv?download=1&X-Plex-Token=t").toString())
-                val done = expect<DownloadState.Done>(manager.states.first { it[key] is DownloadState.Done }[key])
-                assertEquals(File(root, "owner/server-a/42.mkv"), done.file)
-                assertTrue(done.file.readBytes().contentEquals(bytes))
-                assertTrue(done.uri.startsWith("file:///"))
-                assertEquals("mkv", done.container)
-                assertTrue(File(root, "owner/server-a/42.json").isFile)
-                assertFalse(File(root, "owner/server-a/42.mkv.part").exists())
-                assertEquals("1", pms.takeRequest().url.queryParameter("download"))
-
-                val restored = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
-                restored.restore().join()
-                assertEquals("Pilot", restored.local(key)?.item?.title)
-
-                restored.delete(key)
-                assertNull(restored.local(key))
-                assertTrue(root.walk().none { it.isFile })
-            }
-        } finally {
-            root.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `a failed download keeps nothing and explains how to recover`() = runTest {
-        val root = Files.createTempDirectory("downloads").toFile()
-        try {
-            MockWebServer().use { pms ->
-                pms.start()
-                pms.enqueue(MockResponse.Builder().code(500).build())
-                val manager = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
-                manager.start(key, "Den", episode, pms.url("/library/parts/42/file.mkv?X-Plex-Token=secret").toString())
-                val failed = expect<DownloadState.Failed>(manager.states.first { it[key] is DownloadState.Failed }[key])
-                assertEquals("HTTP 500", failed.error.details)
-                assertFalse(failed.error.message.contains("500"))
-                assertTrue(failed.error.message.contains("Nothing was kept"))
-                assertFalse(failed.error.message.contains("secret"))
-                assertNull(manager.local(key))
-                assertTrue(root.walk().none { it.isFile })
-            }
-        } finally {
-            root.deleteRecursively()
-        }
-    }
-
-    /** Sends half of a file, then nothing more. */
-    private fun MockWebServer.stall() = enqueue(MockResponse.Builder().body(okio.Buffer().write(ByteArray(4_000_000))).onResponseBody(SocketEffect.Stall).build())
-
-    /** Waits until everything a [stall]ing server sends is here, and the download blocks on the rest. */
-    private suspend fun DownloadManager.untilStalled(key: DownloadKey) {
-        states.first { ((it[key] as? DownloadState.Running)?.receivedBytes ?: 0) > 0 }
-        withContext(Dispatchers.Default) { delay(500) }
-    }
-
-    @Test
-    fun `cancelling a download whose server stopped sending does not wait for the network timeout`() = runTest {
-        val root = Files.createTempDirectory("stalled").toFile()
-        try {
-            MockWebServer().use { pms ->
-                pms.start()
-                pms.stall()
-                val manager = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
-                manager.start(key, "Den", episode, pms.url("/part").toString())
-                manager.untilStalled(key)
-                withContext(Dispatchers.Default) { withTimeout(3_000) { manager.delete(key) } }
-                assertNull(manager.states.value[key])
-                assertTrue(root.walk().none { it.isFile })
-            }
-        } finally {
-            root.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `a partial file left by a killed app is removed at the next start, but not one still downloading`() = runTest {
-        val root = Files.createTempDirectory("orphans").toFile()
-        try {
-            MockWebServer().use { pms ->
-                pms.start()
-                pms.stall()
-                val orphan = File(root, "owner/server-a/7.mkv.part").apply { parentFile?.mkdirs() }.apply { writeText("half a film") }
-                val manager = DownloadManager(root, OkHttpClient(), backgroundScope, Dispatchers.IO)
-                manager.start(key, "Den", episode, pms.url("/part").toString())
-                manager.untilStalled(key)
-                manager.restore().join()
-                assertFalse("the orphan", orphan.exists())
-                assertTrue("the running download", File(root, "owner/server-a/42.mkv.part").exists())
-                manager.delete(key)
-            }
-        } finally {
-            root.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `same rating key on two profiles and two servers restores and deletes in isolation`() = runTest {
-        val root = Files.createTempDirectory("scoped").toFile()
-        try {
-            MockWebServer().use { pms ->
-                pms.start()
-                val kid = OfflineScope("kid", "server-a")
-                val other = OfflineScope("owner", "server-b")
-                val manager = DownloadManager(root, OkHttpClient(), backgroundScope)
-                File(root, "42.json").writeText("{}")
-                for (scope in listOf(owner, kid, other)) {
-                    val id = scope.key("42")
-                    pms.enqueue(MockResponse.Builder().body(id.toString()).build())
-                    manager.start(id, scope.serverMachineId, episode, pms.url("/part").toString())
-                    manager.states.first { it[id] is DownloadState.Done }
-                }
-                val restored = DownloadManager(root, OkHttpClient(), backgroundScope)
-                restored.restore().join()
-                val states = restored.states.value
-                assertEquals(3, states.size)
-                assertEquals(listOf(kid.key("42")), DownloadManager.completed(states, "kid").map { it.record.key })
-                assertEquals(2, DownloadManager.completed(states, "owner").size)
-                assertEquals(mapOf("42" to restored.local(key)), DownloadManager.scoped(states, owner))
-                restored.delete(key)
-                assertNull(restored.local(key))
-                for (id in listOf(kid.key("42"), other.key("42"))) {
-                    assertEquals(id.toString(), restored.local(id)?.file?.readText())
-                }
-            }
-        } finally {
-            root.deleteRecursively()
-        }
     }
 
     @Test

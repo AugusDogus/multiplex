@@ -95,7 +95,7 @@ internal fun LibrarySwitcher(home: Home, viewModel: AppViewModel, shelves: List<
                 pinned.forEach { SourceRow(it, it == current, pins, viewModel, open) }
             } else {
                 shelves.forEach { shelf -> Shelf(shelf, current, pins, viewModel, open) }
-                if (downloadedItems(home, viewModel).isNotEmpty()) {
+                if (downloadedItems(home, viewModel).isNotEmpty() || unfinishedDownloads(home, viewModel).isNotEmpty()) {
                     ServerHeading(LibrarySource.Downloads.place)
                     SourceRow(LibrarySource.Downloads, current == LibrarySource.Downloads, pins, viewModel, open)
                 }

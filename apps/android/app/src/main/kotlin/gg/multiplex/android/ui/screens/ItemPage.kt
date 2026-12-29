@@ -66,6 +66,7 @@ import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.Crumb
 import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.LocalNavigator
@@ -436,15 +437,9 @@ private fun WatchedToggle(item: MediaItem, viewModel: AppViewModel) {
 /** Where this item's copy stands; the menu starts, cancels and deletes it. */
 @Composable
 private fun DownloadLine(state: DownloadState?) {
-    val palette = Multiplex.palette
-    val (text, color) = when (state) {
-        null -> return
-        is DownloadState.Preparing -> "Preparing, ${(state.fraction * 100).toInt()}%" to palette.textSecondary
-        is DownloadState.Running -> (state.fraction?.let { "Downloading, ${(it * 100).toInt()}%" } ?: "Downloading") to palette.textSecondary
-        is DownloadState.Done -> "Downloaded to this device" to palette.textSecondary
-        is DownloadState.Failed -> state.error.message to palette.warning
-    }
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
+    if (state == null) return
+    val color = if (state is DownloadState.Failed) Multiplex.palette.warning else Multiplex.palette.textSecondary
+    Text(downloadStatus(state), style = MaterialTheme.typography.bodyMedium, color = color)
 }
 
 @Composable
