@@ -12,6 +12,7 @@ import {
 } from "./errors";
 import { Format } from "./format";
 import { RequestFailure, requestBlob, requestJson, requestText } from "./http";
+import { type FoundPerson, People } from "./people";
 import { pms, pmsVoid, query, resolve } from "./pms";
 import { ServerPath } from "./serverPath";
 
@@ -207,7 +208,15 @@ const Sections = S.Struct({
  */
 const Hubs = S.Struct({
   MediaContainer: S.Struct({
-    Hub: S.optionalKey(S.Array(S.Struct({ Metadata: S.optionalKey(S.Array(S.Unknown)) }))),
+    Hub: S.optionalKey(
+      S.Array(
+        S.Struct({
+          type: S.optionalKey(S.String),
+          Metadata: S.optionalKey(S.Array(S.Unknown)),
+          Directory: S.optionalKey(S.Array(S.Unknown)),
+        }),
+      ),
+    ),
     Metadata: S.optionalKey(S.Array(S.Unknown)),
   }),
 });
@@ -218,6 +227,13 @@ function hubItems(response: typeof Hubs.Type): readonly MediaItem[] {
     ...(response.MediaContainer.Metadata ?? []),
   ]);
 }
+
+const hubPeople = (response: typeof Hubs.Type): readonly FoundPerson[] =>
+  People.each(
+    (response.MediaContainer.Hub ?? [])
+      .filter((hub) => People.hubs.has(hub.type ?? ""))
+      .flatMap((hub) => hub.Directory ?? []),
+  );
 
 /** Items decoded one by one, first of each rating key kept; entries that do not fit are skipped. */
 function decodeItems(raw: readonly unknown[]): readonly MediaItem[] {
@@ -466,10 +482,15 @@ export type TimelineReport = {
 };
 
 type SearchKind = "movies" | "shows" | "episodes" | "music" | "collections" | "photos";
-export type SearchGroup = {
+type SearchGroup = {
   readonly kind: SearchKind;
   readonly label: string;
   readonly items: readonly MediaItem[];
+};
+/** What one server found: titles by kind, and people. */
+export type SearchResults = {
+  readonly groups: readonly SearchGroup[];
+  readonly people: readonly FoundPerson[];
 };
 /** The groups search results are shown in, in order. */
 export const searchGroups: readonly {
@@ -715,7 +736,12 @@ export const Library = {
       `Search for "${text}"`,
       `/hubs/search?${query({ query: text, limit: 12, includeCollections: 1 })}`,
       Hubs,
-    ).pipe(Effect.map((r) => Library.groupSearch(hubItems(r)))),
+    ).pipe(
+      Effect.map((r): SearchResults => ({
+        groups: Library.groupSearch(hubItems(r)),
+        people: hubPeople(r),
+      })),
+    ),
 
   groupSearch: (items: readonly MediaItem[]): readonly SearchGroup[] =>
     searchGroups.flatMap((group) => {

@@ -1,5 +1,6 @@
-import { type MediaItem, type SearchGroup, searchGroups } from "../client/library";
 import type { VerifiedServer } from "../client/discovery";
+import { type MediaItem, type SearchResults, searchGroups } from "../client/library";
+import type { FoundPerson } from "../client/people";
 import type { Route } from "./router";
 
 /** A command the palette can run without a search: navigation and app-level actions. */
@@ -15,14 +16,25 @@ export type PaletteAction = {
 };
 
 /** A search result and the server it is on. */
-export type Found = { readonly server: VerifiedServer; readonly item: MediaItem };
+export type Found =
+  | { readonly server: VerifiedServer; readonly item: MediaItem }
+  | { readonly server: VerifiedServer; readonly person: FoundPerson };
 export type FoundGroup = { readonly label: string; readonly found: readonly Found[] };
 
 export type PaletteRow =
   | { readonly kind: "Action"; readonly id: string; readonly action: PaletteAction }
-  | { readonly kind: "Item"; readonly id: string; readonly found: Found };
+  | { readonly kind: "Found"; readonly id: string; readonly found: Found };
 
 export type PaletteSection = { readonly title: string; readonly rows: readonly PaletteRow[] };
+
+/** People are listed between the titles and what titles are gathered in. */
+const abovePeople = "music";
+const mostPeople = 10;
+
+const rowId = (found: Found) =>
+  "item" in found
+    ? `item-${found.server.machineIdentifier}-${found.item.ratingKey}`
+    : `person-${found.server.machineIdentifier}-${found.person.id ?? found.person.path}`;
 
 const words = (text: string) =>
   text
@@ -41,25 +53,42 @@ export const Palette = {
 
   /** Every server's groups as one list: groups of a kind join, whichever servers had them. */
   merge: (
-    answers: readonly {
-      readonly server: VerifiedServer;
-      readonly groups: readonly SearchGroup[];
-    }[],
+    answers: readonly ({ readonly server: VerifiedServer } & SearchResults)[],
   ): readonly FoundGroup[] =>
-    searchGroups.flatMap(({ kind, label }) => {
-      const found = answers.flatMap(({ server, groups }) =>
-        groups
-          .filter((group) => group.kind === kind)
-          .flatMap((group) => group.items.map((item): Found => ({ server, item }))),
-      );
-      return found.length > 0 ? [{ label, found }] : [];
-    }),
+    searchGroups
+      .flatMap(({ kind, label }): readonly FoundGroup[] => {
+        const titles = {
+          label,
+          found: answers.flatMap(({ server, groups }) =>
+            groups
+              .filter((group) => group.kind === kind)
+              .flatMap((group) => group.items.map((item): Found => ({ server, item }))),
+          ),
+        };
+        if (kind !== abovePeople) return [titles];
+        const people = answers.flatMap((answer) =>
+          answer.people.map((person): Found => ({ server: answer.server, person })),
+        );
+        return [titles, { label: "People", found: people.slice(0, mostPeople) }];
+      })
+      .filter(({ found }) => found.length > 0),
 
   /** The page a collection opens; every other result opens as an item's details. */
   collectionPage: (item: MediaItem): Extract<Route, { readonly kind: "Collection" }> | undefined =>
     item.type === "collection"
       ? { kind: "Collection", ratingKey: item.ratingKey, title: item.title }
       : undefined,
+
+  /** Their page, or what the server lists for somebody it has no number for, such as a director. */
+  personPage: ({
+    id,
+    name,
+    path,
+    picture,
+  }: FoundPerson): Extract<Route, { readonly kind: "Person" | "Hub" }> =>
+    id === undefined
+      ? { kind: "Hub", key: path, title: name }
+      : { kind: "Person", id, name, picture },
 
   /** Rows in display order: matching actions, then results. Row ids are stable. */
   sections: (
@@ -75,8 +104,8 @@ export const Palette = {
       ...results.map((group): PaletteSection => ({
         title: group.label,
         rows: group.found.map((found): PaletteRow => ({
-          kind: "Item",
-          id: `item-${found.server.machineIdentifier}-${found.item.ratingKey}`,
+          kind: "Found",
+          id: rowId(found),
           found,
         })),
       })),

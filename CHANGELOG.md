@@ -37,6 +37,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The desktop app** fills the width of its window with posters and always shows the name of the page you are on. Its menus have pictures beside their entries, and the player's menus open above the seek bar.
 - **The lobby** of a Watch Together room says who has not joined yet, and when everybody you invited is ready, in the web, desktop and Android apps.
 - **The TV guide** on Android phones: names of channels and programs are no longer broken in the middle of a word or cut after a few letters, and the line for now stays clear of the titles.
+- **Search in the web app** finds people too, each of them once, with the libraries they are in.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed

@@ -131,6 +131,48 @@ test("Plex Home switches only authorized profiles and friends are Plex XML", asy
   });
 });
 
+/** The hubs of people that a search answers with. */
+const searchPeople = async (query: string) => {
+  const path = `/hubs/search?query=${encodeURIComponent(query)}`;
+  const reply = await request(path, await approve());
+  return S.decodeUnknownSync(
+    S.Struct({
+      MediaContainer: S.Struct({
+        Hub: S.Array(
+          S.Struct({
+            type: S.String,
+            Directory: S.optionalKey(
+              S.Array(S.Struct({ tag: S.String, key: S.String, librarySectionTitle: S.String })),
+            ),
+          }),
+        ),
+      }),
+    }),
+  )(await reply.json()).MediaContainer.Hub.filter((hub) => hub.Directory !== undefined);
+};
+
+test("search lists a person once for each library they are in", async () => {
+  expect(await searchPeople("ana reyes")).toEqual([
+    {
+      type: "actor",
+      Directory: [
+        {
+          tag: "Ana Reyes",
+          key: "/library/sections/1/all?actor=10",
+          librarySectionTitle: "Movies",
+        },
+        {
+          tag: "Ana Reyes",
+          key: "/library/sections/2/all?actor=10",
+          librarySectionTitle: "TV Shows",
+        },
+      ],
+    },
+  ]);
+  expect((await searchPeople("mara")).map((hub) => hub.type)).toEqual(["director"]);
+  expect(await searchPeople("nobody by this name")).toEqual([]);
+});
+
 test("library browsing offers filters, sorts and categories, and only a full item has credits", async () => {
   const token = await approve();
   const get = async (path: string) => (await request(path, token)).json();

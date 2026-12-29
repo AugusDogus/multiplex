@@ -167,7 +167,10 @@ describe("hubs", () => {
         },
       }),
     );
-    const groups = Result.getOrThrow(await run(Library.search(ctx, server, "orbit & co")));
+    const { groups, people } = Result.getOrThrow(
+      await run(Library.search(ctx, server, "orbit & co")),
+    );
+    expect(people).toEqual([]);
     expect(calls[0]?.url.searchParams.get("query")).toBe("orbit & co");
     expect(calls[0]?.url.searchParams.get("includeCollections")).toBe("1");
     expect(groups.map((g) => [g.label, g.items.map((i) => i.ratingKey)])).toEqual([
@@ -180,6 +183,72 @@ describe("hubs", () => {
     ]);
     expect(groups.find((g) => g.kind === "collections")?.items[0]?.childCount).toBe(3);
   });
+});
+
+test("search finds people, each once with the libraries that know them", async () => {
+  const ana = "Ana Reyes";
+  stub(() =>
+    Response.json({
+      MediaContainer: {
+        Hub: [
+          {
+            type: "actor",
+            Directory: [
+              { tag: ana, key: "/library/sections/1/all?actor=5", librarySectionTitle: "Movies" },
+              {
+                tag: ana,
+                key: "/library/sections/2/all?actor=5",
+                librarySectionTitle: "TV Shows",
+                thumb: "https://people.invalid/5.jpg",
+              },
+              // Somebody else by the same name, and an entry that leads nowhere.
+              { tag: ana, key: "/library/sections/2/all?actor=6", librarySectionTitle: "TV Shows" },
+              { tag: "No Page" },
+            ],
+          },
+          {
+            type: "director",
+            Directory: [
+              {
+                tag: ana,
+                key: "/library/sections/1/all?director=5",
+                librarySectionTitle: "Movies",
+              },
+            ],
+          },
+          {
+            type: "genre",
+            Directory: [{ tag: "Anarchy", key: "/library/sections/1/all?genre=9" }],
+          },
+        ],
+      },
+    }),
+  );
+  const { groups, people } = Result.getOrThrow(await run(Library.search(ctx, server, "ana")));
+  expect(groups).toEqual([]);
+  expect(people).toEqual([
+    {
+      name: ana,
+      id: "5",
+      path: "/library/sections/1/all?actor=5",
+      picture: "https://people.invalid/5.jpg",
+      libraries: ["Movies", "TV Shows"],
+    },
+    {
+      name: ana,
+      id: "6",
+      path: "/library/sections/2/all?actor=6",
+      picture: undefined,
+      libraries: ["TV Shows"],
+    },
+    {
+      name: ana,
+      id: undefined,
+      path: "/library/sections/1/all?director=5",
+      picture: undefined,
+      libraries: ["Movies"],
+    },
+  ]);
 });
 
 describe("paged browse", () => {
