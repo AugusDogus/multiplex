@@ -221,7 +221,9 @@ impl DesktopState {
                 | Update::Grid(..)
                 | Update::FilterValues(..)
                 | Update::HomeHubs(..) => self.library_update(update),
-                Update::Item(..) | Update::List(..) | Update::Guide(..) => self.page_update(update),
+                Update::Item(..) | Update::List(..) | Update::Songs(..) | Update::Guide(..) => {
+                    self.page_update(update)
+                }
                 Update::Xml(request, file) => {
                     if request.upgrade().is_some() {
                         self.info_xml.file = Some(file);

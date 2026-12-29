@@ -67,6 +67,12 @@ pub(crate) enum LibraryCommand {
 
 pub(crate) enum Command {
     Play(Box<MediaItem>),
+    /// Plays the song at this place in a list, and the others after it.
+    PlaySongs(Vec<MediaItem>, usize),
+    /// Every song of an artist, album after album.
+    Songs(Weak<()>, String),
+    /// Starts the song over, or goes to the one before it from its first seconds.
+    Previous,
     Next,
     Dismiss,
     Profiles,
@@ -233,8 +239,10 @@ pub(crate) enum Update {
     SearchDone(Weak<()>),
     Xml(Weak<()>, tempfile::NamedTempFile),
     Guide(Weak<()>, Result<LiveTv>),
-    /// What the viewer queued, in order.
+    /// What plays next, in order.
     Queue(Vec<MediaItem>),
+    /// The songs that were asked for.
+    Songs(Weak<()>, Result<Vec<Metadata>>),
     ChoosePlaylist(String, Vec<Playlist>),
     PlaylistsChanged(String),
     Watchlist(Weak<()>, Result<Watchlist>),

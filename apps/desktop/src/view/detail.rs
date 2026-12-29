@@ -10,8 +10,8 @@ use super::{
     },
     c, clamp_words,
     controls::{
-        Art, BUTTON_H, Tone, art_box, badge, button, card_shadow, enabled, floating, icon_button,
-        ringed, square_button,
+        Art, BUTTON_H, Tone, art_box, badge, busy, button, card_shadow, enabled, floating,
+        icon_button, ringed, square_button,
     },
     failure, font, heading,
     icons::*,
@@ -253,7 +253,13 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
     let plays = target.is_some()
         || matches!(
             item.kind(),
-            Kind::Movie | Kind::Show | Kind::Season | Kind::Episode | Kind::Track | Kind::Album
+            Kind::Movie
+                | Kind::Show
+                | Kind::Season
+                | Kind::Episode
+                | Kind::Artist
+                | Kind::Track
+                | Kind::Album
         );
     if plays {
         let label = if target.is_some_and(|t| Metadata::from(t).resume_ms() > 0) {
@@ -270,7 +276,14 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
             DesktopState::play_selected,
         )
         .h(BUTTON_H);
-        bar = bar.child(enabled(ringed(play, ring), target.is_some()));
+        // An artist's songs are asked for when they are to play.
+        let is_ready = target.is_some() || item.kind() == Kind::Artist;
+        let play = if item.kind() == Kind::Artist && s.is_finding_songs() {
+            busy(play)
+        } else {
+            enabled(ringed(play, ring), is_ready)
+        };
+        bar = bar.child(play);
     }
     if is_markable(item) {
         let room = target.cloned();
@@ -553,18 +566,19 @@ fn episode(s: &DesktopState, index: usize, item: &Metadata, w: f32) -> El {
 }
 
 fn tracks(list: &[Metadata]) -> El {
+    let songs: std::rc::Rc<[Metadata]> = list.into();
     col()
         .w_full()
         .gap(space::XS)
         .children(list.iter().enumerate().map(|(i, track)| {
-            let play = track.clone();
+            let album = songs.clone();
             let number = track.index.map(|n| n.to_string()).unwrap_or_default();
             row()
                 .key(format!("track-{i}"))
                 .role("button")
                 .label(format!("Play {}", track.title))
                 .focusable(true)
-                .on_press(move |s: &mut DesktopState| s.play_metadata(&play))
+                .on_press(move |s: &mut DesktopState| s.play_songs(&album, i))
                 .w_full()
                 .h(BUTTON_H)
                 .px(space::MD)

@@ -679,6 +679,14 @@ impl ArtworkCache {
         found
     }
 
+    /// Whether an image could not be loaded, and waits to be asked for again.
+    pub(crate) fn has_failed(&self, key: &str, slot: ArtSlot) -> bool {
+        let asked = self.asked.borrow();
+        asked
+            .get(&(key.to_owned(), slot))
+            .is_some_and(Option::is_some)
+    }
+
     pub(crate) fn take_wanted(&self) -> Vec<ArtRequest> {
         self.wanted.take()
     }

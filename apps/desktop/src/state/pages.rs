@@ -118,6 +118,10 @@ impl DesktopState {
                 self.play_channel(&item.rating_key);
                 return;
             }
+            Kind::Photo => {
+                self.open_photo(item);
+                return;
+            }
             _ => {}
         }
         self.load_item(item);
@@ -154,7 +158,7 @@ impl DesktopState {
 
     /// Starts reading a title before it is opened, once per server.
     pub(crate) fn prefetch_item(&mut self, item: &Metadata) {
-        let opens_a_page = !matches!(item.kind(), Kind::Collection | Kind::Channel);
+        let opens_a_page = !matches!(item.kind(), Kind::Collection | Kind::Channel | Kind::Photo);
         if opens_a_page && !self.item_views.contains_key(&item.rating_key) {
             self.load_item(item);
         }
@@ -432,6 +436,9 @@ impl DesktopState {
     }
 
     pub(crate) fn play_metadata(&mut self, item: &Metadata) {
+        if item.kind() == Kind::Photo {
+            return self.open_photo(item);
+        }
         let machine = self.machine_id.clone().unwrap_or_default();
         let playable = item
             .clone()
@@ -563,6 +570,11 @@ impl DesktopState {
         match update {
             Update::Item(request, key, page) if request.upgrade().is_some() => {
                 self.item_arrived(&key, page)
+            }
+            Update::Songs(request, songs) if request.upgrade().is_some() => {
+                // Let go first: they are here, so nothing is on its way.
+                drop(request);
+                self.songs_arrived(songs)
             }
             Update::List(request, page) if request.upgrade().is_some() => {
                 self.list_arrived(&request, page)

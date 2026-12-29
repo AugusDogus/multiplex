@@ -20,6 +20,16 @@ pub(super) static ICON_PAUSE: Icon = Icon {
     view: 24.0,
     body: r#"<rect x="6.5" y="4.75" width="4" height="14.5" rx="1.25" fill="currentColor"/><rect x="13.5" y="4.75" width="4" height="14.5" rx="1.25" fill="currentColor"/>"#,
 };
+pub(super) static ICON_PREVIOUS: Icon = Icon {
+    name: "skip-back",
+    view: 24.0,
+    body: r#"<path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M3 20V4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+pub(super) static ICON_NEXT: Icon = Icon {
+    name: "skip-forward",
+    view: 24.0,
+    body: r#"<path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M21 4v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
 /// Circular arrow around a stroked "10", shared with Web. Matches [`SKIP_MS`].
 pub(super) static ICON_SKIP_BACK: Icon = Icon {
     name: "skip-back-10",

@@ -1,8 +1,14 @@
 //! What plays next: the titles the viewer lined up, then the following episode.
-use super::{QueueEnd, Update, Worker};
-use crate::net::{Error, Result};
+use super::{Command, QueueEnd, Update, Worker};
+use crate::{
+    net::{Error, Result},
+    playback::SeekTarget,
+};
 use mpx_protocol::MediaItem;
 use std::collections::VecDeque;
+
+/// Past this, going back starts the song over instead of playing the one before it.
+const RESTARTS_AFTER_MS: u64 = 3_000;
 
 impl Worker {
     pub(super) fn play_next(&mut self) -> Result<()> {
@@ -11,6 +17,7 @@ impl Worker {
         }
         if self.queue.is_empty() {
             let next = self.details.next.clone().ok_or(Error::Media)?;
+            self.before.clear();
             self.load(&next, false)
         } else {
             self.load_queued(0)
@@ -22,8 +29,39 @@ impl Worker {
     fn load_queued(&mut self, place: usize) -> Result<()> {
         let item = self.queue.get(place).cloned().ok_or(Error::Media)?;
         let mut rest = self.queue.clone();
-        rest.drain(..=place);
-        self.load_from(&item, rest)
+        let passed: Vec<_> = rest.drain(..=place).take(place).collect();
+        let played = self.now.clone();
+        self.load_from(&item, rest)?;
+        self.before.extend(played.into_iter().chain(passed));
+        Ok(())
+    }
+
+    /// Plays the song at `place` in a list, with those before it to go back to.
+    pub(super) fn play_songs(&mut self, mut songs: Vec<MediaItem>, place: usize) -> Result<()> {
+        if place >= songs.len() {
+            return Err(Error::Media);
+        }
+        let mut rest = songs.split_off(place);
+        let song = rest.remove(0);
+        self.picked_quality = None;
+        self.load_from(&song, rest.into())?;
+        self.before = songs;
+        Ok(())
+    }
+
+    pub(super) fn play_previous(&mut self) -> Result<()> {
+        let at = self.player.as_ref().map(|p| p.telemetry().position_ms);
+        let at = at.ok_or(Error::Media)?;
+        let last = self.before.last().cloned();
+        let Some(last) = last.filter(|_| at <= RESTARTS_AFTER_MS && self.room.is_none()) else {
+            return self.handle(Command::Seek(SeekTarget::Absolute(0)));
+        };
+        let mut queue = self.queue.clone();
+        queue.extend(self.now.clone());
+        queue.rotate_right(usize::from(self.now.is_some()));
+        self.load_from(&last, queue)?;
+        self.before.pop();
+        Ok(())
     }
 
     /// Loads a title with `queue` behind it.
@@ -79,6 +117,32 @@ mod tests {
         Command,
         tests::{TestResult, films, with_fixture},
     };
+
+    #[test]
+    fn an_album_plays_on_and_back_from_the_song_it_was_started_with() -> TestResult {
+        with_fixture(|worker, _| {
+            // One title in three places: the lengths before and after it say where it stands.
+            let [song, _] = films(worker)?;
+            let at = |worker: &Worker| (worker.before.len(), worker.queue.len());
+            worker.handle(Command::PlaySongs(vec![song; 3], 1))?;
+            assert_eq!(at(worker), (1, 1));
+            worker.handle(Command::Previous)?;
+            assert_eq!(at(worker), (0, 2));
+            // Before the first one there is none, so it starts over.
+            worker.handle(Command::Previous)?;
+            assert_eq!(at(worker), (0, 2));
+            worker.handle(Command::Next)?;
+            worker.handle(Command::Next)?;
+            assert_eq!(at(worker), (2, 0));
+            // A few seconds in, going back starts the song over.
+            let player = worker.player.as_mut().ok_or("player")?;
+            player.seek_ms(RESTARTS_AFTER_MS + 1_000)?;
+            let far_in = player.telemetry().position_ms > RESTARTS_AFTER_MS;
+            worker.handle(Command::Previous)?;
+            assert_eq!(at(worker), if far_in { (2, 0) } else { (1, 1) });
+            Ok(())
+        })
+    }
 
     #[test]
     fn a_title_that_cannot_start_leaves_the_queue_alone() -> TestResult {
