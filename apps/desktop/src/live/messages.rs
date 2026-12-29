@@ -3,8 +3,8 @@ use super::Flow;
 use crate::{
     artwork::{ArtRequest, ArtworkCache},
     catalog::{
-        Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page, PlaybackDetails,
-        Playlist, PlaylistType, SearchPage, Watchlist,
+        Appearances, Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page,
+        PlaybackDetails, Playlist, PlaylistType, SearchPage, Watchlist,
     },
     downloads::{Saved, Scope},
     in_window::Setting,
@@ -71,6 +71,8 @@ pub(crate) enum Command {
     PlaySongs(Vec<MediaItem>, usize),
     /// Every song of an artist, album after album.
     Songs(Weak<()>, String),
+    /// What the person with this number is in, on the connected server.
+    Person(Weak<()>, u64),
     /// Starts the song over, or goes to the one before it from its first seconds.
     Previous,
     Next,
@@ -244,6 +246,7 @@ pub(crate) enum Update {
     Guide(Weak<()>, Result<LiveTv>),
     /// What plays next, in order.
     Queue(Vec<MediaItem>),
+    Person(Weak<()>, Result<Appearances>),
     /// The songs that were asked for.
     Songs(Weak<()>, Result<Vec<Metadata>>),
     ChoosePlaylist(String, Vec<Playlist>),

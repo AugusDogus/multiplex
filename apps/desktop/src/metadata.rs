@@ -141,11 +141,29 @@ pub(crate) fn number<'de, D: Deserializer<'de>, T: std::str::FromStr>(
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Tag {
+    #[serde(deserialize_with = "number")]
+    pub id: Option<u64>,
+    /// What lists everything else with this tag, such as `actor=5`.
+    #[serde(deserialize_with = "text")]
+    pub filter: Option<String>,
     pub tag: String,
     #[serde(deserialize_with = "text")]
     pub role: Option<String>,
     #[serde(deserialize_with = "text")]
     pub thumb: Option<String>,
+}
+
+/// The number in `actor=5`, at the end of a filter or a listing's address.
+pub(crate) fn actor_number(filter: &str) -> Option<u64> {
+    let query = filter.rsplit('?').next()?;
+    query.strip_prefix("actor=")?.parse().ok()
+}
+
+impl Tag {
+    /// The server's number for a member of a cast, by which it lists what else they are in.
+    pub(crate) fn person(&self) -> Option<u64> {
+        self.filter.as_deref().and_then(actor_number).or(self.id)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

@@ -5,9 +5,9 @@ use mpx_protocol::{MediaItem, MediaKind};
 
 use super::{DesktopState, LibraryTab, Menu, Panel, Screen, live_now::refreshed};
 use crate::{
-    catalog::{Hub, ItemPage, Page as Titles, Person, Playlist, WatchlistItem},
+    catalog::{Appearances, Hub, ItemPage, Page as Titles, Person, Playlist, WatchlistItem},
     live::{Command, LibraryCommand, ListSource, Opening, QueueEnd, Update},
-    metadata::{Kind, Metadata},
+    metadata::{Kind, Metadata, actor_number},
 };
 
 /// Something being read from the server. What is already known stays on screen meanwhile.
@@ -76,7 +76,16 @@ pub struct ItemView {
 pub enum Page {
     /// A title, by rating key. Its [`ItemView`] is kept apart, so going back shows it at once.
     Item(String),
-    /// A hub, collection or person's titles.
+    /// A member of a cast, with what they are in on this server.
+    Person {
+        name: String,
+        thumb: Option<String>,
+        number: u64,
+        found: Appearances,
+        load: Load,
+        request: Arc<()>,
+    },
+    /// A hub's or collection's titles.
     Titles {
         title: String,
         list: Listing,
@@ -351,7 +360,64 @@ impl DesktopState {
         self.watchlist_titles.get(&item.rating_key).cloned()
     }
 
+    /// Opens the page of somebody in a cast.
+    pub(crate) fn open_cast(&mut self, name: String, thumb: Option<String>, number: u64) {
+        let request = Arc::new(());
+        self.send_online(Command::Person(Arc::downgrade(&request), number));
+        self.show_page(Page::Person {
+            name,
+            thumb,
+            number,
+            found: Appearances::default(),
+            load: Load::Loading,
+            request,
+        });
+    }
+
+    pub(crate) fn retry_person(&mut self) {
+        let Some(Page::Person {
+            number,
+            load,
+            request,
+            ..
+        }) = self.pages.last_mut()
+        else {
+            return;
+        };
+        *load = Load::Loading;
+        *request = Arc::new(());
+        let command = Command::Person(Arc::downgrade(request), *number);
+        self.send_online(command);
+    }
+
+    fn person_arrived(
+        &mut self,
+        asked: &std::sync::Weak<()>,
+        answer: crate::net::Result<Appearances>,
+    ) {
+        for page in &mut self.pages {
+            if let Page::Person {
+                request,
+                found,
+                load,
+                ..
+            } = page
+                && std::ptr::eq(Arc::as_ptr(request), asked.as_ptr())
+            {
+                if let Some(theirs) = load.settle(answer) {
+                    *found = theirs;
+                }
+                return;
+            }
+        }
+    }
+
     pub(crate) fn open_person(&mut self, machine: &str, person: &Person) {
+        if self.machine_id.as_deref() == Some(machine)
+            && let Some(number) = actor_number(&person.key)
+        {
+            return self.open_cast(person.name.clone(), person.thumb.clone(), number);
+        }
         let source = ListSource::Path(person.key.clone());
         self.open_on(machine, Opening::List(person.name.clone(), source));
     }
@@ -583,6 +649,9 @@ impl DesktopState {
             }
             Update::List(request, page) if request.upgrade().is_some() => {
                 self.list_arrived(&request, page)
+            }
+            Update::Person(request, found) if request.upgrade().is_some() => {
+                self.person_arrived(&request, found)
             }
             Update::Guide(request, live) if request.upgrade().is_some() => self.guide_arrived(live),
             _ => {}

@@ -641,6 +641,29 @@ enum Titles {
 /// Watchlist titles looked up in one request.
 const GUIDS_PER_REQUEST: usize = 50;
 
+/// What a server has with one person in it.
+#[derive(Clone, Default)]
+pub struct Appearances {
+    pub movies: Vec<Metadata>,
+    pub shows: Vec<Metadata>,
+    /// Only for somebody who is in no movie or show as a whole.
+    pub episodes: Vec<Metadata>,
+}
+
+impl Appearances {
+    /// What there is, under a heading each.
+    pub(crate) fn rows(&self) -> Vec<(&'static str, &[Metadata])> {
+        [
+            ("Movies", &self.movies[..]),
+            ("TV Shows", &self.shows[..]),
+            ("Episodes", &self.episodes[..]),
+        ]
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+        .collect()
+    }
+}
+
 /// Titles asked for at a time when reading a whole library.
 const SECTION_LIMIT: usize = 120;
 
@@ -1316,6 +1339,37 @@ impl Session {
             target: target.and_then(|t| t.playable(machine)).map(Box::new),
             item,
             children,
+        })
+    }
+
+    /// Everything with this person in it, in these libraries, newest first.
+    pub(crate) fn appearances(
+        &self,
+        person: u64,
+        libraries: &[(String, MediaKind)],
+    ) -> Result<Appearances> {
+        let list = |kind: MediaKind, number: u32| -> Result<Vec<Metadata>> {
+            let mut found = vec![];
+            for (section, _) in libraries.iter().filter(|(_, k)| *k == kind) {
+                validate_key(section)?;
+                found.extend(self.items(&format!(
+                    "/library/sections/{section}/all?type={number}&actor={person}&sort=originallyAvailableAt:desc"
+                ))?);
+            }
+            Ok(found)
+        };
+        let movies = list(MediaKind::Movie, 1)?;
+        let shows = list(MediaKind::Tv, 2)?;
+        // Somebody who is a guest in one episode is in no show as a whole.
+        let episodes = if movies.is_empty() && shows.is_empty() {
+            list(MediaKind::Tv, 4)?
+        } else {
+            vec![]
+        };
+        Ok(Appearances {
+            movies,
+            shows,
+            episodes,
         })
     }
 
