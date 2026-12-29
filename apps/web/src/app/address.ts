@@ -8,6 +8,7 @@ import type { Ready } from "./catalogCache";
 import type { ItemPages } from "./items";
 import { LibraryTabs } from "./LibraryView";
 import { deadLink, onHome, unknownPage } from "./linkProblems";
+import type { Music } from "./music";
 import type { Navigation } from "./navigation";
 import { idle, type Page, type View, viewOf } from "./page";
 import type { RoomPages } from "./roomPages";
@@ -26,6 +27,7 @@ export function useAddress(
   to: {
     readonly nav: Navigation;
     readonly items: ItemPages;
+    readonly music: Music;
     readonly rooms: RoomPages;
     readonly servers: ServerPages;
   },
@@ -79,6 +81,10 @@ export function useAddress(
     if (turn.isOver()) return;
     if (Result.isFailure(item)) return nav.stay(deadLink(item.failure, server.name, onHome), view);
     if (route.kind === "Item") return nav.settle(view, { kind: "Details", item: item.success });
+    if (item.success.type === "track") {
+      if (!to.music.isPlaying(item.success)) void to.music.play(item.success);
+      return nav.settle(view, { kind: "Listening", ratingKey: item.success.ratingKey });
+    }
     page.setStatus(`Starting ${item.success.title}`);
     const planned = await runResult(prepare(client, server, item.success));
     if (turn.isOver()) return;

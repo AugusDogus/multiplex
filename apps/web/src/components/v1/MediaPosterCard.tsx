@@ -6,7 +6,9 @@ import {
   FileText,
   Film,
   Info,
+  ListEnd,
   ListPlus,
+  ListStart,
   type LucideIcon,
   MoreHorizontal,
   Music,
@@ -19,6 +21,7 @@ import { type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { useNearViewport } from "~/app/nearViewport";
 import { useServerImage } from "~/app/serverImages";
+import type { QueueEnd } from "~/client/playQueue";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { cn } from "~/lib/utils";
@@ -46,6 +49,8 @@ export interface MediaPosterCardProps {
   readonly onWatchlist?: boolean | undefined;
   readonly onAddToPlaylist?: (() => void) | undefined;
   readonly onGetInfo?: (() => void) | undefined;
+  /** Adds it to the music that plays. */
+  readonly onQueue?: ((end: QueueEnd) => void) | undefined;
   readonly onRemoveFromContinueWatching?: (() => void) | undefined;
 }
 
@@ -88,6 +93,7 @@ export function MediaPosterCard({
   onWatchlist,
   onAddToPlaylist,
   onGetInfo,
+  onQueue,
   onRemoveFromContinueWatching,
 }: MediaPosterCardProps) {
   // Off-screen cards keep their title and link but load no artwork and mount no menu.
@@ -111,7 +117,8 @@ export function MediaPosterCard({
       onMarkUnwatched ||
       onToggleWatchlist ||
       onAddToPlaylist ||
-      onGetInfo,
+      onGetInfo ||
+      onQueue,
     );
 
   const openAriaLabel = subtitle ? `${title}, ${subtitle}` : `View details for ${title}`;
@@ -279,6 +286,18 @@ export function MediaPosterCard({
                     <Users />
                     Watch Together
                   </MenuItem>
+                ) : null}
+                {onQueue ? (
+                  <>
+                    <MenuItem onClick={() => onQueue("Next")}>
+                      <ListStart />
+                      Play Next
+                    </MenuItem>
+                    <MenuItem onClick={() => onQueue("Last")}>
+                      <ListEnd />
+                      Add to Queue
+                    </MenuItem>
+                  </>
                 ) : null}
                 {onMarkWatched ? (
                   <MenuItem onClick={onMarkWatched}>

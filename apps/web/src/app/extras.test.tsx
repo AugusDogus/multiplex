@@ -10,6 +10,8 @@ import type { WatchlistEntry } from "../client/watchlist";
 import { canRemoveFromContinueWatching, Details, isListed } from "./Details";
 import { type Catalog, Home, type WatchlistState } from "./Home";
 import { HubRows, ListBody, type OpenList } from "./LibraryView";
+import { PlayingSongProvider } from "./posterActions";
+import { TrackList } from "./TrackList";
 
 const noop = () => {};
 const accepted = () => Promise.resolve(true);
@@ -177,6 +179,72 @@ describe("Details: the action row", () => {
     );
     for (const type of ["show", "season", "album", "photo"])
       expect(details(movie("1", { type }), catalog(), known())).not.toContain("Watch Together");
+  });
+});
+
+const song = (ratingKey: string, extra: Partial<MediaItem> = {}) =>
+  movie(ratingKey, { type: "track", title: `Song ${ratingKey}`, duration: 194_000, ...extra });
+const trackList = (props: Partial<Parameters<typeof TrackList>[0]>) =>
+  html(<TrackList of="Album" label="Songs" songs={[]} onPlay={noop} onSelect={noop} {...props} />);
+
+describe("Music", () => {
+  test("songs are a list with their number and length", () => {
+    const page = trackList({ songs: [song("1", { index: 1 }), song("2", { index: 2 })] });
+    expect(page).toMatch(/>1<.*>Song 1<.*>3:14<.*>2<.*>Song 2</);
+    expect(page).toContain('aria-label="Play Song 1"');
+  });
+
+  test("a spoken book says how much of a chapter is left, and a song never does", () => {
+    const begun = { viewOffset: 60_000 };
+    expect(trackList({ songs: [song("1", { ...begun, duration: 5_400_000 })] })).toContain(
+      "1h 29m left",
+    );
+    expect(trackList({ songs: [song("1", begun)] })).not.toMatch(/\dm left/);
+  });
+
+  test("an album on two discs says which is which", () => {
+    const songs = [
+      song("1", { parentIndex: 1, index: 1 }),
+      song("2", { parentIndex: 2, index: 1 }),
+    ];
+    expect(trackList({ songs })).toMatch(/Disc 1<.*Song 1<.*Disc 2<.*Song 2</);
+    // A playlist goes by its own order.
+    expect(trackList({ of: "Playlist", songs })).not.toContain("Disc");
+  });
+
+  test("the song that plays is marked", () => {
+    const page = html(
+      <PlayingSongProvider value={(item) => item.ratingKey === "2"}>
+        <TrackList
+          of="Album"
+          label="Songs"
+          songs={[song("1"), song("2")]}
+          onPlay={noop}
+          onSelect={noop}
+        />
+      </PlayingSongProvider>,
+    );
+    expect(page.match(/aria-current="true"/g)).toHaveLength(1);
+    expect(page).toMatch(/aria-label="Play Song 2" aria-current="true"/);
+  });
+
+  test("a music playlist can be played, and lists its songs by their place in it", () => {
+    const late: OpenList = {
+      kind: "Playlist",
+      playlist: playlist("803", { title: "Late", playlistType: "audio" }),
+    };
+    const songs = [song("7", { index: 9, grandparentTitle: "Aldous" }), song("8", { index: 4 })];
+    const page = body(late, { items: { kind: "Loaded", items: songs }, onPlay: noop });
+    expect(page).toMatch(/>Play<\/button>.*>1<.*>Song 7<.*>Aldous<.*>2<.*>Song 8</);
+    expect(body(late, { items: { kind: "Loaded", items: [] }, onPlay: noop })).not.toContain(
+      ">Play</button>",
+    );
+  });
+
+  test("an album has Play and no tick beside it", () => {
+    const page = details(movie("1", { type: "album", parentTitle: "Aldous" }), catalog(), known());
+    expect(page).toContain(">Aldous<");
+    expect(page).not.toContain('aria-label="Mark Watched"');
   });
 });
 

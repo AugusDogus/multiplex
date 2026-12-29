@@ -91,7 +91,7 @@ export type Planned = {
 export type PositionProbe = { current: () => number | undefined };
 
 /** Where a replacement stream starts, and whether it plays or stays paused as the old one was. */
-type Resume = { readonly atSeconds: number; readonly autoplay: boolean };
+export type Resume = { readonly atSeconds: number; readonly autoplay: boolean };
 
 /** Captured as a re-plan swaps streams, so a paused viewer stays paused at the same spot. */
 const resumeFrom = (handle: RefObject<TransportHandle | null>): Resume => ({
@@ -234,10 +234,6 @@ export function prepareLive(
   );
 }
 
-function artwork(server: VerifiedServer, item: MediaItem) {
-  return item.thumb ? Library.imageUrl(server, item.thumb, 600, 600) : undefined;
-}
-
 /** The player's title block: an episode under its show, then year, runtime and library. */
 function heading(item: MediaItem) {
   const { title, subtitle } = Facts.titles(item);
@@ -277,7 +273,12 @@ function copyText(url: string): Promise<CopyOutcome> {
  * when the viewer leaves. The server counts the view from these. A failure shows until a later report
  * lands or the viewer dismisses it; playback is never interrupted by it.
  */
-function useProgress(client: WebClient, server: VerifiedServer, item: MediaItem, notices: Notices) {
+export function useProgress(
+  client: WebClient,
+  server: VerifiedServer,
+  item: MediaItem,
+  notices: Notices,
+) {
   const state = useRef<ProgressState>(Progress.initial);
   /** The reports already on their way: the server makes sense of them only in order. */
   const sending = useRef<Promise<void>>(Promise.resolve());
@@ -370,7 +371,7 @@ type ClientPlan = Extract<SubtitlePlan, { readonly kind: "Client" }>;
  * and `pagehide` ends it as the page goes. A page restored from the back/forward cache calls
  * `onRestore` to re-plan at the playhead, because its old session was stopped.
  */
-function useTranscodeSession(args: {
+export function useTranscodeSession(args: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly planned: Planned | null;
@@ -479,7 +480,7 @@ function switchFailed(
  * leaves the playing tracks selected (so the same pick retries), and a newer pick makes any
  * older one still in flight stale.
  */
-function useTrackSettings(args: {
+export function useTrackSettings(args: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly planned: Planned | null;
@@ -875,12 +876,10 @@ export function SoloPlayer(props: {
       }
     : undefined;
 
-  const art = artwork(server, item);
   return (
     <Transport
       intent={intent}
       {...(live?.view ?? heading(item))}
-      {...(art ? { artworkUrl: art } : {})}
       startAtSeconds={start.atSeconds}
       autoplay={start.autoplay}
       drift={{ kind: "Solo" }}
@@ -1098,7 +1097,6 @@ export function TogetherSession(props: {
     );
   if (!planned) return lobby;
 
-  const art = artwork(server, item);
   return (
     <>
       <Transport
@@ -1109,7 +1107,6 @@ export function TogetherSession(props: {
             ? `Watching together · ${here.length} in room`
             : "Watching without the room"
         }
-        {...(art ? { artworkUrl: art } : {})}
         startAtSeconds={start.atSeconds}
         autoplay={start.autoplay}
         {...(view.command ? { command: view.command } : {})}

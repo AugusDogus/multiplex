@@ -25,6 +25,8 @@ export type Stage =
   | { readonly kind: "None" }
   | { readonly kind: "Details"; readonly item: MediaItem }
   | { readonly kind: "Playing"; readonly planned: Planned }
+  /** The whole window for the music that plays; it goes on when this closes. */
+  | { readonly kind: "Listening"; readonly ratingKey: string }
   | { readonly kind: "Together"; readonly joined: Joined };
 
 /** Panels without an address: they open over whatever page is showing. */
@@ -58,6 +60,8 @@ export function routeOf(view: View, stage: Stage): Route {
       return { kind: "Item", ratingKey: stage.item.ratingKey };
     case "Playing":
       return { kind: "Watch", ratingKey: stage.planned.item.ratingKey };
+    case "Listening":
+      return { kind: "Watch", ratingKey: stage.ratingKey };
     case "Together":
       return { kind: "Room", roomId: stage.joined.room.id };
     case "None":

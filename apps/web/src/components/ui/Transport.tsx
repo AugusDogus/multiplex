@@ -98,7 +98,6 @@ export type TransportProps = {
   readonly rating?: string;
   /** Who is watching along, at the end of the small line. */
   readonly subtitle?: string;
-  readonly artworkUrl?: string;
   /** Resume point in seconds; HLS timelines start at zero so this is a seek, not a URL offset. */
   readonly startAtSeconds: number;
   /**
@@ -175,12 +174,13 @@ export const Captions = {
 export function Transport(props: TransportProps) {
   const { intent } = props;
   const root = useRef<HTMLElement>(null);
-  const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const media = useRef<HTMLVideoElement>(null);
   const live = intent.kind === "Hls" && intent.live;
   // Rate changes would fight Watch Together drift correction, so only solo VOD offers them.
   const speedAllowed = props.drift.kind === "Solo" && !live && intent.kind !== "Image";
   const playback = usePlayback(media, {
     intent,
+    title: props.title,
     startAtSeconds: props.startAtSeconds,
     autoplay: props.autoplay,
     command: props.command,
@@ -202,16 +202,7 @@ export function Transport(props: TransportProps) {
   const lastSubtitle = useRef<string | undefined>(undefined);
 
   useImperativeHandle(props.handle, () => ({
-    positionMs: () => {
-      const el = media.current;
-      if (!el) return undefined;
-      // A stream that never opened is still on its way to where it starts.
-      const seconds =
-        el.readyState < HTMLMediaElement.HAVE_METADATA && el.currentTime === 0
-          ? props.startAtSeconds
-          : el.currentTime;
-      return seconds * 1000;
-    },
+    positionMs: playback.positionMs,
     measuredPositionMs: () =>
       media.current ? BufferReadiness.measuredPositionMs(media.current) : undefined,
     playing: () => (media.current ? !media.current.paused : undefined),
@@ -283,8 +274,8 @@ export function Transport(props: TransportProps) {
     return true;
   });
 
-  const video = intent.kind !== "Image" && intent.media === "video";
-  // Only video hides its chrome: photos and music have nothing behind it to reveal.
+  const video = intent.kind !== "Image";
+  // Only video hides its chrome: a photo has nothing behind it to reveal.
   const chromeShown =
     !video ||
     time.paused ||
@@ -295,7 +286,7 @@ export function Transport(props: TransportProps) {
     trouble !== null;
 
   const layout = usePhoneLayout();
-  // Photos and music have no picture to lay controls over, or to turn.
+  // A photo has no controls to lay over it, and no need to turn.
   const phone = layout.phone && video;
   const sideways = layout.sideways && video && props.hidden !== true;
   const surface = usePlayerSurface({
@@ -379,7 +370,7 @@ export function Transport(props: TransportProps) {
         props.hidden && "invisible",
       )}
       inert={props.hidden === true}
-      data-media={intent.kind === "Image" ? "photo" : intent.media}
+      data-media={intent.kind === "Image" ? "photo" : "video"}
       data-chrome={chromeShown ? "shown" : "hidden"}
       aria-label={`Now playing: ${props.title}`}
       onPointerDown={(event) => {
@@ -397,17 +388,6 @@ export function Transport(props: TransportProps) {
             src={intent.url}
             alt={props.title}
           />
-        ) : intent.media === "audio" ? (
-          <>
-            {props.artworkUrl ? (
-              <Img
-                className="size-64 rounded-2xl object-cover shadow-2xl ring-1 ring-white/10 sm:size-80"
-                src={props.artworkUrl}
-                alt=""
-              />
-            ) : null}
-            <audio ref={media} preload="auto" {...playback.events} />
-          </>
         ) : (
           <video
             ref={media}

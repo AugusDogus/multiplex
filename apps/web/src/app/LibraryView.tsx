@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { ArrowLeft, Trash2 } from "lucide-react";
+import { ArrowLeft, Play, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   BrowseQuery,
@@ -13,13 +13,14 @@ import type { WebClient } from "../client/index";
 import {
   type Channel,
   type Collection,
-  type Library,
+  Library,
   MediaKind,
   type MediaItem,
   type SectionHub,
 } from "../client/library";
 import { SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
+import { PlayQueue } from "../client/playQueue";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { LibraryControls } from "../components/v1/LibraryControls";
@@ -27,7 +28,7 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { type Catalog, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
-import { GridSkelly } from "./Loading";
+import { GridSkelly, ListSkelly } from "./Loading";
 import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
 import { HiddenHeading } from "./PageTitle";
 import { useProgressRevision } from "./posterActions";
@@ -36,6 +37,7 @@ import { runResult } from "./run";
 import { useServerHref, useServerImage } from "./serverImages";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
+import { TrackList } from "./TrackList";
 import { TvGuide } from "./TvGuide";
 
 const tabOrder: readonly MediaKind[] = ["movies", "tv", "music", "liveTv", "photos"];
@@ -129,7 +131,8 @@ export const LibraryTabs = {
 
 type ItemActions = {
   readonly onSelect: (item: MediaItem) => void;
-  readonly onPlay?: ((item: MediaItem) => void) | undefined;
+  /** Plays an item, and after a song the ones that follow it in `list`. */
+  readonly onPlay?: ((item: MediaItem, list?: readonly MediaItem[]) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
 };
 
@@ -645,8 +648,11 @@ export function ListBody(
     readonly onCancelDelete: () => void;
   },
 ) {
-  const { list, items, deleting, heading: Heading = "h2" } = props;
+  const { list, items, deleting, onPlay, heading: Heading = "h2" } = props;
   const title = listTitle(list);
+  const isMusic = list.kind === "Playlist" && list.playlist.playlistType === "audio";
+  const songs = isMusic && items.kind === "Loaded" ? items.items : [];
+  const first = PlayQueue.firstOf(songs);
   return (
     <section className="flex flex-col gap-5" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -668,6 +674,12 @@ export function ListBody(
         </div>
         {list.kind === "Playlist" ? (
           <div className="flex items-center gap-2">
+            {first === undefined || onPlay === undefined ? null : (
+              <Button type="button" size="sm" onClick={() => onPlay(first, songs)}>
+                <Play className="size-3.5 fill-current" />
+                {Library.progress(first) === undefined ? "Play" : "Resume"}
+              </Button>
+            )}
             <Button
               type="button"
               variant={deleting.kind === "Confirming" ? "destructive" : "outline"}
@@ -689,12 +701,22 @@ export function ListBody(
 
       {deleting.kind === "Failed" ? <ProblemText problem={deleting.problem} /> : null}
 
-      {items.kind === "Loading" ? (
+      {items.kind === "Loading" && isMusic ? (
+        <ListSkelly name="multiplex-songs" count={6} label={`Loading ${title}`} />
+      ) : items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (
         <LoadFailed what={title} problem={items.problem} onRetry={props.onRetry} />
       ) : items.items.length === 0 ? (
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
+      ) : isMusic ? (
+        <TrackList
+          of="Playlist"
+          label={`Songs in ${title}`}
+          songs={songs}
+          onPlay={(song) => onPlay?.(song, songs)}
+          onSelect={props.onSelect}
+        />
       ) : (
         <ul className={gridClass} data-shape={props.shape} aria-label={`${title} items`}>
           {items.items.map((item) => (

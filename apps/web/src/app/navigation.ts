@@ -9,7 +9,8 @@ import type { Notices } from "./useNotice";
 import { runViewTransition } from "./viewTransition";
 
 /** Pages that take the whole window appear at once; the others blend into each other. */
-const fillsWindow = ({ kind }: Stage) => kind === "Playing" || kind === "Together";
+const fillsWindow = ({ kind }: Stage) =>
+  kind === "Playing" || kind === "Listening" || kind === "Together";
 
 export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, notices: Notices) {
   const here = catalog.server.machineIdentifier;
