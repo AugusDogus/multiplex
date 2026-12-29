@@ -7,11 +7,13 @@ import os
 public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
     public let key: DownloadKey
     public let serverName: String?
-    public let item: MediaItem
+    public internal(set) var item: MediaItem
     public var status: DownloadStatus
     public let addedAt: Date
     /// The server's converted copy, until this device has it and the server has dropped it.
     var copy: OfflineConversion?
+    /// The file that has begun to arrive.
+    var version: FileVersion?
 
     public var id: String { key.storageID }
 
@@ -59,6 +61,10 @@ public final class DownloadsManager {
     @ObservationIgnored var watches: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var patience: [String: DownloadPatience] = [:]
     @ObservationIgnored var dropping: Set<String> = []
+    /// Downloads whose file is not the one the library knows. The server's word counts for them.
+    @ObservationIgnored var startedOver: Set<String> = []
+    /// Downloads whose title is being looked up again.
+    @ObservationIgnored var renewing: Set<String> = []
     /// Whether the transfers of the last start are known yet, and which of them ended before that.
     @ObservationIgnored var isOpen = false
     @ObservationIgnored var endedEarly: Set<Int> = []

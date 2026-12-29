@@ -3,17 +3,78 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// What a server says of a file, to tell the rest of it from the rest of another.
+///
+/// Plex ignores `If-Range`. After a file was replaced, it answers a request for the rest of the old one with
+/// the rest of the new one, and the system joins the two without a word. Only this tells.
+public struct FileVersion: Codable, Sendable, Equatable {
+    let etag: String?
+    let modified: String?
+    /// Of the whole file.
+    let size: Int64?
+
+    /// Whether `rest` belongs to the same file. An `ETag` that is gone, or another date, means another file.
+    /// Next to an `ETag`, an answer may leave the date out.
+    func goesOn(with rest: FileVersion) -> Bool {
+        let hasSameDate = modified == nil || rest.modified == modified || (rest.modified == nil && etag != nil)
+        let hasSameSize = size == nil || rest.size == nil || rest.size == size
+        return (etag == nil || rest.etag == etag) && hasSameDate && hasSameSize
+    }
+
+    /// The version of the file that `answers` brought, in their order, or `nil` if they brought parts of
+    /// several, or if nothing tells. `known` is what an earlier transfer began with.
+    public static func of(_ answers: [FileAnswer], after known: FileVersion?) -> FileVersion? {
+        var version = known
+        for answer in answers {
+            if answer.isWhole {
+                version = answer.version
+            } else if version?.goesOn(with: answer.version) != true {
+                return nil
+            }
+        }
+        return version
+    }
+}
+
+/// An answer that brings a file, or the rest of one.
+public struct FileAnswer: Sendable, Equatable {
+    /// Whether it starts at the first byte, whatever arrived before.
+    public let isWhole: Bool
+    public let version: FileVersion
+
+    init(isWhole: Bool, version: FileVersion) {
+        self.isWhole = isWhole
+        self.version = version
+    }
+
+    /// `nil` for an answer without a file, such as an error.
+    public init?(_ response: HTTPURLResponse) {
+        guard (200..<300).contains(response.statusCode) else { return nil }
+        isWhole = response.statusCode != 206
+        version = FileVersion(
+            etag: response.value(forHTTPHeaderField: "ETag"),
+            modified: response.value(forHTTPHeaderField: "Last-Modified"),
+            size: FileTransferEnd.promised(
+                contentRange: response.value(forHTTPHeaderField: "Content-Range"),
+                contentLength: response.expectedContentLength
+            )
+        )
+    }
+}
+
 /// How the transfer of a whole file ended.
 public enum FileTransferEnd: Sendable, Equatable {
     case whole
     /// The connection broke off, or less arrived than the server promised.
     case cutOff
+    /// The server has another file by now, so what had arrived is of no use.
+    case replaced
     /// The server answered with an error instead of the file.
     case refused(status: Int)
     /// This device could not write it.
     case unwritable
 
-    /// What an answer came to. `size` is what arrived, `promised` what the server or its library said it would be.
+    /// What an answer came to. `size` is what arrived, `promised` what the server said it would be.
     public static func of(status: Int, size: Int64, promised: Int64?) -> FileTransferEnd {
         guard (200..<300).contains(status) else { return .refused(status: status) }
         guard size > 0, size == promised ?? size else { return .cutOff }
@@ -44,7 +105,7 @@ public enum FileTransferEnd: Sendable, Equatable {
     /// Whether the same request may well succeed a little later.
     public var isPassing: Bool {
         switch self {
-        case .cutOff: true
+        case .cutOff, .replaced: true
         case let .refused(status): status == 408 || status == 416 || status == 429 || status >= 500
         case .whole, .unwritable: false
         }
@@ -57,6 +118,8 @@ public enum FileTransferEnd: Sendable, Equatable {
             "the connection broke off, and a file that \(server) converted cannot go on from the middle. Retry starts it over."
         case .cutOff, .whole:
             "the connection to \(server) kept breaking off. Retry goes on from where it stopped."
+        case .replaced:
+            "the file on \(server) changed while it was on its way. Retry fetches the new one."
         case .refused(status: 401), .refused(status: 403):
             "\(server) does not let this profile download it. The server's owner can change that."
         case .refused(status: 404), .refused(status: 410):

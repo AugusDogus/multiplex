@@ -43,6 +43,7 @@ extension DownloadsManager {
             // The server was told to drop the last one.
             $0.copy = nil
         }
+        renew(id)
         #if os(iOS)
         notices.forget(id)
         #endif
@@ -159,11 +160,12 @@ extension DownloadsManager {
                 if let copy = entry.copy { drop(copy, of: entry.id, on: server) }
             case .preparing:
                 prepare(entry, on: server)
+            case .queued where renewing.contains(entry.id): break
             case .queued where entry.copy == nil && OfflineConversion.isNeeded(for: entry.item):
                 update(entry.id) { $0.status = .preparing(progress: 0) }
                 prepare(entry, on: server)
             case .queued:
-                if running.isEmpty || isLeaving { fetch(entry, from: server) }
+                if running.isEmpty || isLeaving { fetch(entry.id, from: server) }
             case .downloading: break
             }
         }
@@ -173,13 +175,12 @@ extension DownloadsManager {
         servers.first { $0.machineIdentifier == entry.key.serverMachineIdentifier }
     }
 
-    private func fetch(_ entry: Entry, from server: VerifiedServer, after pause: TimeInterval = 0) {
-        let id = entry.id
-        guard running[id] == nil else { return }
+    private func fetch(_ id: String, from server: VerifiedServer, after pause: TimeInterval = 0) {
+        guard running[id] == nil, let entry = allEntries.first(where: { $0.id == id }) else { return }
         do throws(PlexError) {
             let place = DownloadPlace.load(id)
             let number: Int?
-            if let place, place.fits(server), let data = place.data {
+            if let place, place.fits(server), let data = place.data, entry.version != nil {
                 number = transfers.resume(data, as: id, after: pause)
             } else {
                 let url: URL
@@ -189,6 +190,7 @@ extension DownloadsManager {
                     url = try PlexURL.server(server.uri, key: part.key, operation: "Download \(entry.item.title)")
                 } else { return }
                 number = transfers.fetch(context.fileRequest(url, token: server.accessToken), as: id, after: pause)
+                update(id) { $0.version = nil }
             }
             guard let number else { return }
             // Whatever becomes of this transfer, the system tells its place anew.
@@ -205,11 +207,11 @@ extension DownloadsManager {
         if !isOpen {
             switch event {
             case .arrived, .ended: endedEarly.insert(number)
-            case .moved: return
+            case .moved, .answered: return
             }
         }
         guard let entry = allEntries.first(where: { $0.id == id }), entry.status.progress != nil, running[id]?.number == number || !isOpen else {
-            if case let .arrived(_, file, _) = event { Self.removeFileIfPresent(file) }
+            if case let .arrived(_, file, _, _) = event { Self.removeFileIfPresent(file) }
             return
         }
         switch event {
@@ -221,14 +223,32 @@ extension DownloadsManager {
             // A hundred steps are enough for a bar, and every one draws the page again.
             if case let .downloading(shown) = entry.status, Int(shown * 100) == Int(progress * 100) { return }
             update(id) { $0.status = .downloading(progress: progress) }
-        case let .arrived(status, file, promised):
+        case let .answered(answer):
+            // The first answer may have come while the app was away. Then the end tells.
+            guard answer.isWhole || entry.version != nil else { return }
+            guard let version = FileVersion.of([answer], after: entry.version) else {
+                running[id] = nil
+                transfers.cancel(number)
+                again(entry, .replaced)
+                return pump()
+            }
+            update(id) { $0.version = version }
+            saveManifest()
+        case let .arrived(status, file, promised, answers):
             running[id] = nil
-            settle(entry, file: file, status: status, promised: promised)
+            if (200..<300).contains(status), FileVersion.of(answers, after: entry.version) == nil {
+                Self.removeFileIfPresent(file)
+                again(entry, .replaced)
+            } else {
+                settle(entry, file: file, status: status, promised: promised)
+            }
             pump()
-        case let .ended(end, place):
+        case let .ended(end, place, answers):
             running[id] = nil
+            let version = FileVersion.of(answers, after: entry.version)
+            update(id) { $0.version = version }
             if var kept = DownloadPlace.load(id) {
-                kept.data = place
+                kept.data = version == nil ? nil : place
                 kept.save(id)
             }
             again(entry, end)
@@ -241,11 +261,16 @@ extension DownloadsManager {
         let id = entry.id
         do {
             let size = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber
-            let listed = entry.copy == nil ? entry.item.firstPart?.part.size.map { Int64($0) } : nil
-            let end = FileTransferEnd.of(status: status, size: size?.int64Value ?? 0, promised: promised ?? listed)
+            let end = FileTransferEnd.of(status: status, size: size?.int64Value ?? 0, promised: promised)
             guard end == .whole else {
                 Self.removeFileIfPresent(file)
                 return again(entry, end)
+            }
+            // A server that gives no length is held to its library, unless the file has come twice like this.
+            if promised == nil, entry.copy == nil, !startedOver.contains(id),
+               let listed = entry.item.firstPart?.part.size, Int64(listed) != size?.int64Value {
+                Self.removeFileIfPresent(file)
+                return again(entry, .replaced)
             }
             let ext = entry.copy?.fileExtension
                 ?? Self.sanitizedExtension(entry.item.firstPart.map { $0.part.container ?? $0.media.container } ?? nil)
@@ -265,13 +290,41 @@ extension DownloadsManager {
     /// Takes up a transfer that ended early, after a pause that grows, until it is time to say so.
     private func again(_ entry: Entry, _ end: FileTransferEnd) {
         let id = entry.id
+        if end == .replaced {
+            DownloadPlace.clear(id)
+            startedOver.insert(id)
+            update(id) {
+                $0.version = nil
+                $0.status = .queued(progress: 0)
+            }
+        }
         guard end.isPassing else { return fail(id, reason(end, for: entry)) }
         guard let server = server(of: entry) else {
             // Nothing says yet where to ask. It goes on once the server is known.
             return update(id) { $0.status = .queued(progress: $0.status.progress ?? 0) }
         }
         guard let pause = patience[id, default: DownloadPatience()].pause() else { return fail(id, reason(end, for: entry)) }
-        fetch(entry, from: server, after: pause)
+        fetch(id, from: server, after: pause)
+    }
+
+    /// Looks the title up again, because a file that was replaced has another address.
+    private func renew(_ id: String) {
+        guard let entry = allEntries.first(where: { $0.id == id }), let server = server(of: entry), renewing.insert(id).inserted else { return }
+        Task {
+            defer {
+                renewing.remove(id)
+                pump()
+            }
+            do throws(PlexError) {
+                let item = try await PlexLibrary.metadata(context, server, ratingKey: entry.key.ratingKey)
+                guard let part = item.firstPart?.part else { return }
+                if part.key != entry.item.firstPart?.part.key { DownloadPlace.clear(id) }
+                update(id) { $0.item = item }
+                saveManifest()
+            } catch {
+                Self.log.error("Could not look a download up again: \(error.userFacingMessage, privacy: .public)")
+            }
+        }
     }
 
     private func reason(_ end: FileTransferEnd, for entry: Entry) -> String {
@@ -288,6 +341,7 @@ extension DownloadsManager {
         running[id] = nil
         patience[id] = nil
         unanswered.remove(id)
+        startedOver.remove(id)
         update(id) { $0.status = status }
         if case .completed = status { DownloadPlace.clear(id) }
         saveManifest()
