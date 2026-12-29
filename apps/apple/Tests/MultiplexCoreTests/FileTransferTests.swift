@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import MultiplexCore
 
@@ -17,6 +20,49 @@ import Testing
         #expect(FileTransferEnd.promised(contentRange: "bytes 300-399/*", contentLength: 100) == nil)
         #expect(FileTransferEnd.promised(contentRange: nil, contentLength: 400) == 400)
         #expect(FileTransferEnd.promised(contentRange: nil, contentLength: -1) == nil)
+    }
+
+    private func version(_ etag: String? = "\"1\"", _ modified: String? = "Mon", _ size: Int64? = 400) -> FileVersion {
+        FileVersion(etag: etag, modified: modified, size: size)
+    }
+
+    @Test func theRestOfAnotherFileIsNeverJoined() {
+        let first = version()
+        #expect(first.goesOn(with: version()))
+        #expect(first.goesOn(with: version("\"1\"", nil)))
+        let others = [version("\"2\""), version(nil), version("\"1\"", "Tue"), version("\"1\"", "Mon", 500)]
+        for other in others { #expect(!first.goesOn(with: other)) }
+        // With nothing but a date, the date has to be there. With neither, the size decides.
+        #expect(!version(nil).goesOn(with: version(nil, nil)))
+        #expect(version(nil, nil).goesOn(with: version(nil, nil)))
+        #expect(!version(nil, nil).goesOn(with: version(nil, nil, 500)))
+    }
+
+    @Test func aFileIsJudgedByAllItsAnswers() {
+        func whole(_ version: FileVersion) -> FileAnswer { FileAnswer(isWhole: true, version: version) }
+        func rest(_ version: FileVersion) -> FileAnswer { FileAnswer(isWhole: false, version: version) }
+        let (old, new) = (version(), version("\"2\""))
+        #expect(FileVersion.of([whole(old), rest(old), rest(old)], after: nil) == old)
+        #expect(FileVersion.of([whole(old), rest(new)], after: nil) == nil)
+        #expect(FileVersion.of([whole(old), rest(new), rest(old)], after: nil) == nil)
+        // Sent from its start again, it is simply the new one.
+        #expect(FileVersion.of([whole(old), whole(new), rest(new)], after: nil) == new)
+        // Continued by another transfer.
+        #expect(FileVersion.of([rest(old)], after: old) == old)
+        #expect(FileVersion.of([rest(new)], after: old) == nil)
+        // Nothing says what the first part was of.
+        #expect(FileVersion.of([rest(old)], after: nil) == nil)
+    }
+
+    @Test func anAnswerSaysWhichFileItBrings() throws {
+        let url = try #require(URL(string: "http://den/library/parts/1/file.mkv"))
+        func answer(_ status: Int, _ headers: [String: String]) throws -> FileAnswer? {
+            FileAnswer(try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)))
+        }
+        let rest = try answer(206, ["ETag": "\"1\"", "Last-Modified": "Mon", "Content-Range": "bytes 300-399/400", "Content-Length": "100"])
+        #expect(rest == FileAnswer(isWhole: false, version: version()))
+        #expect(try answer(200, ["Content-Length": "400"]) == FileAnswer(isWhole: true, version: version(nil, nil)))
+        #expect(try answer(503, [:]) == nil)
     }
 
     @Test func aFullDiskIsNotTakenForALostConnection() {
