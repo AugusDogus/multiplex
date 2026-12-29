@@ -1063,7 +1063,7 @@ export const Library = {
 
   /** Fully watched: a played leaf with no resume point, or a container with every leaf played. */
   isWatched: (item: MediaItem) => {
-    if (leafTypes.has(item.type)) return (item.viewCount ?? 0) > 0 && !item.viewOffset;
+    if (leafTypes.has(item.type)) return (item.viewCount ?? 0) > 0 && Library.resumeMs(item) === 0;
     return (
       item.leafCount !== undefined &&
       item.leafCount > 0 &&
@@ -1073,7 +1073,7 @@ export const Library = {
 
   /** Any recorded watch state (in progress or watched), so "Mark Unwatched" applies. */
   hasWatchProgress: (item: MediaItem) => {
-    if (leafTypes.has(item.type)) return (item.viewCount ?? 0) > 0 || (item.viewOffset ?? 0) > 0;
+    if (leafTypes.has(item.type)) return (item.viewCount ?? 0) > 0 || Library.resumeMs(item) > 0;
     return (item.viewedLeafCount ?? 0) > 0;
   },
 

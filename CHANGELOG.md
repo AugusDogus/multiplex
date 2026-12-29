@@ -44,6 +44,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: the app brings its own font, Inter, instead of showing whichever one your device has. Grey text is easier to read in light mode.
 - A finished title counts as watched once, not twice.
 - **Music that a device cannot play itself** plays again: the web, Android, iPhone, iPad and Apple TV apps now tell the server what to convert it to. In the web app, audiobooks and songs in MP4 files play as they are.
+- Web: a song that was stopped halfway no longer counts as begun, since it always starts over. Spoken books still go on where they were.
 - Web: the next song or episode no longer fails to start now and then right after the one before it.
 - Search finds collections.
 - Android: a song you left in the middle starts from the beginning again, and Continue Watching plays it without asking first. A spoken book goes on where it was, also from its album and when the next chapter follows.

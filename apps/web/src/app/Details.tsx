@@ -363,10 +363,7 @@ export function canRemoveFromContinueWatching(
   item: MediaItem,
   continueWatching: readonly MediaItem[],
 ): boolean {
-  return (
-    continueWatching.some((i) => i.ratingKey === item.ratingKey) ||
-    Boolean(item.viewOffset && item.viewOffset > 0)
-  );
+  return continueWatching.some((i) => i.ratingKey === item.ratingKey) || Library.resumeMs(item) > 0;
 }
 
 function usePlay(props: HeroProps) {

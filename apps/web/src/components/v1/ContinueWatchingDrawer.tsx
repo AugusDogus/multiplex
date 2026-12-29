@@ -48,9 +48,10 @@ export function ContinueWatchingDrawer({
   const progressPercent =
     progressRatio !== undefined && progressRatio > 0 ? Math.min(progressRatio * 100, 100) : 0;
   const hasProgress = progressPercent > 0;
+  const resumeMs = Library.resumeMs(item);
   const remaining =
-    item.viewOffset && item.duration && item.viewOffset < item.duration
-      ? Format.remainingTime(item.duration, item.viewOffset)
+    resumeMs > 0 && item.duration && resumeMs < item.duration
+      ? Format.remainingTime(item.duration, resumeMs)
       : undefined;
   const durationLabel = item.duration ? Format.duration(item.duration) : undefined;
 
