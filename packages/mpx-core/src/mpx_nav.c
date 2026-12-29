@@ -303,6 +303,31 @@ void mpx_nav_set_tab(MpxApp *app, uint8_t tab) {
     mpx_nav_reload_grid(app);
 }
 
+/* A shelf for each library that knows somebody. */
+static void enter_person(MpxApp *app) {
+  char path[224];
+  app->detail.load = MPX_LOAD_READY;
+  app->detail.watchlist_asked = true;
+  app->row = 1u;
+  const char *id = app->item.parent_key;
+  while (id[0] != '\0' && app->shelf_count < MPX_APP_PAGE_SHELVES) {
+    const int len = (int)strcspn(id, ",");
+    const char *name = "Library";
+    MpxItemType type = MPX_ITEM_MOVIE;
+    for (size_t i = 0u; i < app->library_count; ++i)
+      if (strlen(app->libraries[i].key) == (size_t)len &&
+          !strncmp(app->libraries[i].key, id, (size_t)len)) {
+        name = app->libraries[i].title;
+        type = app->libraries[i].type;
+      }
+    snprintf(path, sizeof(path), "/library/sections/%.*s/all?%s", len, id,
+             app->item.rating_key);
+    shelf_init(app, app->shelf_count++, MPX_SHAPE_POSTER, name, path)
+        ->list.assume = type;
+    id += len + (id[len] == ',' ? 1 : 0);
+  }
+}
+
 /* Starts loading whatever the current page shows. */
 static void enter(MpxApp *app) {
   char path[224];
@@ -316,7 +341,9 @@ static void enter(MpxApp *app) {
     memset(&app->detail, 0, sizeof(app->detail));
     app->detail.load = MPX_LOAD_WANTED;
     app->shelf_count = 0u;
-    if (app->item.type == MPX_ITEM_SHOW) {
+    if (app->item.type == MPX_ITEM_PERSON) {
+      enter_person(app);
+    } else if (app->item.type == MPX_ITEM_SHOW) {
       snprintf(path, sizeof(path), "/library/metadata/%s/children",
                app->item.rating_key);
       MpxShelf *seasons =
@@ -438,6 +465,13 @@ const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
     return NULL;
   return mpx_list_at(&app->shelves[shelf].list, app->shelves[shelf].items,
                      app->shelves[shelf].list.focus);
+}
+
+const MpxCatalogItem *mpx_nav_shelf_item(const MpxApp *app) {
+  if (app->row == 0u || app->row > app->shelf_count)
+    return NULL;
+  const MpxShelf *shelf = &app->shelves[app->row - 1u];
+  return mpx_list_at(&shelf->list, shelf->items, shelf->list.focus);
 }
 
 void mpx_nav_push(MpxApp *app) {
@@ -687,6 +721,10 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     /* Everything here with them in it. */
     if (picked.parent_key[0] == '\0')
       return;
+    if (strchr(picked.parent_key, ',') != NULL) {
+      mpx_app_open_found(app, &picked);
+      return;
+    }
     mpx_nav_push(app);
     snprintf(path, sizeof(path), "/library/sections/%s/all?%s", picked.parent_key,
              picked.rating_key);
@@ -770,7 +808,8 @@ void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item) {
 size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
                        MpxItemAction out[5]) {
   size_t n = 0u;
-  if (item == NULL || item->type == MPX_ITEM_UNKNOWN)
+  if (item == NULL || item->type == MPX_ITEM_UNKNOWN ||
+      item->type == MPX_ITEM_PERSON)
     return 0u;
   out[n++] = MPX_ACTION_PLAY;
   if (item->kind == MPX_MEDIA_MUSIC) {

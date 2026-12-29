@@ -3155,7 +3155,14 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
            "{\"type\":\"actor\",\"Directory\":["
            "{\"tag\":\"Nobody\",\"key\":\"/library/sections/1/all?x=/../y\"},"
            "{\"tag\":\"Ana Reyes\",\"librarySectionTitle\":\"Movies\","
-           "\"key\":\"/library/sections/1/all?actor=161\"}]}]}}";
+           "\"key\":\"/library/sections/1/all?actor=161\"},"
+           "{\"tag\":\"Tom Okafor\",\"librarySectionTitle\":\"Movies\","
+           "\"key\":\"/library/sections/1/all?actor=170\"},"
+           "{\"tag\":\"Tom Okafor\",\"librarySectionTitle\":\"TV Shows\","
+           "\"thumb\":\"/people/170\","
+           "\"key\":\"/library/sections/2/all?actor=170\"},"
+           "{\"tag\":\"Tom Okafor\",\"librarySectionTitle\":\"TV Shows\","
+           "\"key\":\"/library/sections/2/all?actor=171\"}]}]}}";
   else if (!strncmp(path, "/rooms", 6)) {
     if (server->together_down)
       return MPX_ERR_TIMEOUT;
@@ -4324,15 +4331,49 @@ static void test_loader_search(void) {
   settle(&server);
   render("search results");
   EXPECT(says("Alpha"), "a search shows what it found");
-  EXPECT(app.shelf_count == 2u && app.shelves[1].list.total == 1u &&
+  EXPECT(app.shelf_count == 2u && app.shelves[1].list.total == 3u &&
              !strcmp(app.shelves[1].items[0].title, "Ana Reyes"),
-         "people too, if they can be opened");
+         "people too, if they can be opened, each of them once: %u",
+         (unsigned)app.shelves[1].list.total);
+  const MpxCatalogItem *both = &app.shelves[1].items[1];
+  EXPECT(!strcmp(both->subtitle, "Movies \xC2\xB7 TV Shows") &&
+             !strcmp(both->thumb, "/people/170") &&
+             !strcmp(app.shelves[1].items[2].subtitle, "TV Shows"),
+         "with every library that knows them, and apart from a namesake: %s",
+         both->subtitle);
   MpxCatalogItem person = app.shelves[1].items[0];
   mpx_app_open_item(&app, &person);
   EXPECT(app.screen == MPX_SCREEN_LIST &&
              !strcmp(app.grid.list.path, "/library/sections/1/all?actor=161") &&
              !strcmp(app.grid.list.heading, "Ana Reyes"),
          "and lead to what they are in: %s", app.grid.list.path);
+  press(MPX_BTN_BACK);
+  settle(&server);
+  person = app.shelves[1].items[1];
+  mpx_app_open_item(&app, &person);
+  render("someone in two libraries, while that loads");
+  EXPECT(app.screen == MPX_SCREEN_DETAIL && says("Tom Okafor") && says("Movies") &&
+             !says(MPX_ICON_MORE) && app.row == 1u,
+         "or to a shelf for each library");
+  settle(&server);
+  EXPECT(!strcmp(app.shelves[0].list.path, "/library/sections/1/all?actor=170") &&
+             !strcmp(app.shelves[1].list.path,
+                     "/library/sections/2/all?actor=170") &&
+             app.shelf_count == 2u && app.shelves[0].list.total == 900u,
+         "with what they are in there");
+  press(MPX_BTN_UP);
+  EXPECT(app.row == 1u, "nothing is above it");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL && app.item.type == MPX_ITEM_MOVIE,
+         "a title opens");
+  settle(&server);
+  press(MPX_BTN_BACK);
+  settle(&server);
+  render("back from a title");
+  EXPECT(says("Tom Okafor") && app.row == 1u && app.shelf_count == 2u &&
+             app.shelves[0].list.focus == 1u,
+         "and Back returns to where it was");
   press(MPX_BTN_BACK);
   settle(&server);
   app.row = 0u;

@@ -194,6 +194,8 @@ void mpx_nav_step_shelf(MpxApp *app, uint8_t *row, int way);
 /* Moves along a shelf. False at the left end, where the menu opens. */
 bool mpx_nav_move_shelf(MpxApp *app, MpxList *list, uint32_t pressed);
 int mpx_nav_grid_columns(const MpxApp *app);
+/* The title that focus is on in the shelves of a page, or NULL. */
+const MpxCatalogItem *mpx_nav_shelf_item(const MpxApp *app);
 /* Something can be done with it besides opening it. */
 bool mpx_nav_has_options(const MpxCatalogItem *item);
 

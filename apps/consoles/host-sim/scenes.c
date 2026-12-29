@@ -877,6 +877,24 @@ static void movie_bare(MpxApp *app) {
   rest(app);
 }
 
+/* Somebody who is in two libraries. */
+static void person(MpxApp *app) {
+  MpxCatalogItem of = {.type = MPX_ITEM_PERSON};
+  strcpy(of.rating_key, "actor=5");
+  strcpy(of.parent_key, "1,2");
+  strcpy(of.title, "Ana Reyes");
+  mpx_app_open_item(app, &of);
+  app->is_demo_mode = false;
+  for (size_t i = 0u; i < app->shelf_count; ++i) {
+    MpxShelf *shelf = &app->shelves[i];
+    shelf->list.total = 5u;
+    shelf->list.load = MPX_LOAD_READY;
+    for (uint32_t k = 0u; k < 5u; ++k)
+      mpx_list_put(&shelf->list, shelf->items, k, movie(app, k + (uint32_t)i));
+  }
+  rest(app);
+}
+
 /* Deep into a show with more seasons and episodes than fit anywhere. */
 static void season_long(MpxApp *app) {
   season(app);
@@ -1516,6 +1534,7 @@ const Scene scenes[] = {
     {"photos-last", photos_last},
     {"list-last", list_last},
     {"season-long", season_long},
+    {"person", person},
     {"search-start", search_start},
     {"search-nothing", search_nothing},
     {"guide-empty", guide_empty},

@@ -123,6 +123,8 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
   MpxShelf *shelf = app->row > 0u && app->row <= app->shelf_count
                         ? &app->shelves[app->row - 1u]
                         : NULL;
+  /* Nothing can be done with somebody but look at what they are in. */
+  const bool person = app->item.type == MPX_ITEM_PERSON;
   if ((pressed & MPX_BTN_BACK) != 0u) {
     if (!mpx_nav_back(app))
       (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
@@ -134,12 +136,13 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
     if (item != NULL && item->type != MPX_ITEM_PERSON)
       mpx_panel_options(app, item, shelf == NULL);
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
-    mpx_nav_act(app, &app->item, MPX_ACTION_PLAY);
+    mpx_nav_act(app, person ? mpx_nav_shelf_item(app) : &app->item,
+                MPX_ACTION_PLAY);
   } else if ((pressed & MPX_BTN_UP) != 0u) {
     /* The first shelf is in view under the actions already, and does not move. */
     if (app->row > 1u)
       mpx_nav_step_shelf(app, &app->row, -1);
-    else
+    else if (!person)
       app->row = 0u;
   } else if ((pressed & MPX_BTN_DOWN) != 0u) {
     if (app->row == 0u && app->shelf_count > 0u)
@@ -231,6 +234,8 @@ void mpx_page_item_render(MpxUi *ui) {
     top = (int16_t)((y - name - line -
                      (item->metadata[0] != '\0' ? line : 0)) &
                     ~1);
+  if (item->type == MPX_ITEM_PERSON)
+    top = (int16_t)((ui->shelf_y - name - mpx_ui_px(ui, 20)) & ~1);
   ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
   (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
   ui->genres = NULL;
