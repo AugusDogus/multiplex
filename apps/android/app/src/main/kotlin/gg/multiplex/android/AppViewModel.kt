@@ -1114,7 +1114,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Goes on with a download that stopped, on whichever server it is from. */
     fun retryDownload(ticket: DownloadTicket) {
         viewModelScope.launch {
-            graph.downloads.start(ticket.key, ticket.record.serverName, ticket.record.item)
+            val old = ticket.record.item
+            val server = home?.servers?.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId }
+            // A file that was replaced meanwhile can have another address.
+            val item = server?.let { graph.library.metadata(it, old.ratingKey).valueOrNull() } ?: old
+            graph.downloads.start(ticket.key, ticket.record.serverName, item)
             graph.downloadHost.begin()
         }
     }

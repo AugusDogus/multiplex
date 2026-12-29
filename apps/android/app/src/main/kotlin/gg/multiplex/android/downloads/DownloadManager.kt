@@ -193,13 +193,27 @@ class DownloadManager(
                 patience.remove(key)
                 return@withContext work()
             }
-            val ticket = known?.copy(failure = null) ?: DownloadTicket(DownloadRecord(key, serverName, item), clock(), OfflineConversions.isNeeded(item, decoders))
+            val ticket = known?.let { renewed(it, item) } ?: DownloadTicket(DownloadRecord(key, serverName, item), clock(), OfflineConversions.isNeeded(item, decoders))
             patience.remove(key)
             _tickets.update { all -> all.filterNot { it.key == key } + ticket }
             if (!save(ticket)) return@withContext fail(ticket, UNWRITABLE)
             _states.update { it + (key to resting(ticket)) }
             work()
         }
+    }
+
+    /** The ticket to try again with. A file that was replaced can have another address, and then nothing of the first is of use. */
+    private fun renewed(ticket: DownloadTicket, item: MediaItem): DownloadTicket {
+        val old = ticket.record.item
+        if (item.firstPart == null || item.firstPart?.key == old.firstPart?.key) return ticket.copy(failure = null)
+        partFile(ticket.key, old).delete()
+        return ticket.copy(
+            record = ticket.record.copy(item = item),
+            converts = OfflineConversions.isNeeded(item, decoders),
+            conversion = null,
+            file = null,
+            failure = null,
+        )
     }
 
     /** How much is still to come, when every unfinished file has a known size. */
