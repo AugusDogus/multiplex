@@ -16,8 +16,11 @@ export function useProgress(ready: Ready, account: Account, notices: Notices) {
   /** Numbers each refresh, and the newest one shown, so a slow older answer never replaces it. */
   const refreshes = useRef({ started: 0, shown: 0 });
 
-  /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
-  async function refresh() {
+  /**
+   * Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. `Quiet`
+   * after a song, which changes none of them, so nothing on screen is out of date if it fails.
+   */
+  async function refresh(how: "Say" | "Quiet" = "Say") {
     setRevision((n) => n + 1);
     const id = ++refreshes.current.started;
     const owner = ownerOf(ready);
@@ -32,6 +35,7 @@ export function useProgress(ready: Ready, account: Account, notices: Notices) {
       ),
     );
     if (!owns(account.current(), owner) || id < refreshes.current.shown) return;
+    if (Result.isFailure(result) && how === "Quiet") return;
     if (Result.isFailure(result))
       return notices.remind(
         "Refresh",

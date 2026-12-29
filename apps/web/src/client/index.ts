@@ -74,6 +74,7 @@ export function createWebClient(ctx: PlexContext) {
     details: (server: VerifiedServer, ratingKey: string) => Library.details(ctx, server, ratingKey),
     children: (server: VerifiedServer, ratingKey: string) =>
       Library.children(ctx, server, ratingKey),
+    songs: (server: VerifiedServer, artistKey: string) => Library.songs(ctx, server, artistKey),
     continueWatching: (server: VerifiedServer) => Library.continueWatching(ctx, server),
     removeFromContinueWatching: (server: VerifiedServer, ratingKey: string) =>
       Library.removeFromContinueWatching(ctx, server, ratingKey),

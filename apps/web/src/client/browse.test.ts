@@ -101,5 +101,5 @@ test("lists carry no credits; the full item does", async () => {
   expect(row?.Role).toBeUndefined();
   const full = await Effect.runPromise(Library.details(ctx, server, "101"));
   expect(full.Director?.[0]?.tag).toBe("Mara Voss");
-  expect(full.Role?.length).toBe(8);
+  expect(full.Role?.[0]).toMatchObject({ tag: "Ana Reyes", role: "Captain" });
 });

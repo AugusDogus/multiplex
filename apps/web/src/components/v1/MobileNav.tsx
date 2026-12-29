@@ -237,7 +237,7 @@ export function MobileNav({
               className="justify-start gap-3 px-3 py-3 text-sm"
             >
               <LogOut className="size-4" />
-              Log out
+              Sign Out
             </Button>
           </div>
         </DrawerPopup>

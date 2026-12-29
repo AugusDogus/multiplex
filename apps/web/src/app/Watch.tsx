@@ -879,6 +879,7 @@ export function SoloPlayer(props: {
       intent={intent}
       {...(live?.view ?? heading(item))}
       startAtSeconds={start.atSeconds}
+      {...(item.duration ? { lengthSeconds: item.duration / 1000 } : {})}
       autoplay={start.autoplay}
       drift={{ kind: "Solo" }}
       handle={handle}

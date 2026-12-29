@@ -10,8 +10,8 @@ const typeLabels: Record<string, string> = {
   album: "Album",
   track: "Track",
   photo: "Photo",
-  photoalbum: "Album",
-  clip: "Clip",
+  photoalbum: "Photo Album",
+  clip: "Video",
   collection: "Collection",
 };
 

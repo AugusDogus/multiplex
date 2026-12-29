@@ -69,6 +69,8 @@ export type SeekBarProps = {
   /** Shown position in seconds (the scrub preview while dragging). */
   readonly current: number;
   readonly duration: number;
+  /** The stream is still on its way, so the bar shows a place but does not go to another. */
+  readonly isOpening?: boolean;
   /** End of the buffered range around the playhead, in seconds. */
   readonly buffered: number;
   /** Drag preview; the media element is not touched until `onCommit`. */
@@ -79,7 +81,8 @@ export type SeekBarProps = {
 /** v1 cinema progress row: elapsed, pill track (buffered under played, hover time), duration. */
 export function SeekBar(props: SeekBarProps) {
   const { current, duration } = props;
-  const ready = Number.isFinite(duration) && duration > 0;
+  const isKnown = Number.isFinite(duration) && duration > 0;
+  const ready = isKnown && props.isOpening !== true;
   const [dragging, setDragging] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const toSeconds = (fraction: number) => fraction * duration;
@@ -152,7 +155,7 @@ export function SeekBar(props: SeekBarProps) {
           <span
             className="absolute inset-y-0 left-0 rounded-full bg-current"
             data-layer="played"
-            style={widthPct(ready ? current / duration : 0)}
+            style={widthPct(isKnown ? current / duration : 0)}
           />
         </div>
         {hover !== null && !dragging ? (

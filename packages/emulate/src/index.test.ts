@@ -153,11 +153,28 @@ test("library browsing offers filters, sorts and categories, and only a full ite
   expect((await rows("/library/sections/1/all?year=2024")).map((r) => r.ratingKey)).toEqual([
     "101",
   ]);
-  expect((await rows("/library/sections/2/all?type=2")).every((r) => r.type === "show")).toBe(true);
   expect(await get("/library/sections/1/all")).not.toHaveProperty("MediaContainer.Metadata.0.Role");
   expect(await get("/library/metadata/101")).toMatchObject({
-    MediaContainer: { Metadata: [{ Director: [{ tag: "Mara Voss" }], Role: { length: 8 } }] },
+    MediaContainer: {
+      Metadata: [{ librarySectionID: 1, Director: [{ tag: "Mara Voss" }], Role: { length: 6 } }],
+    },
   });
+  // The second of the cast is in one of the two films, and a library lists what they are in.
+  expect(await get("/library/metadata/102")).toMatchObject({
+    MediaContainer: {
+      Metadata: [
+        {
+          Role: expect.arrayContaining([
+            expect.objectContaining({ tag: "Tom Okafor", filter: "actor=11" }),
+          ]),
+        },
+      ],
+    },
+  });
+  expect((await rows("/library/sections/1/all?actor=11")).map((r) => r.ratingKey)).toEqual(["102"]);
+  expect((await rows("/library/sections/1/all?actor=99")).length).toBe(0);
+  // A library of shows lists only those until it is asked for something else.
+  expect((await rows("/library/sections/2/all")).every((r) => r.type === "show")).toBe(true);
   expect(await get("/library/metadata/201")).toMatchObject({
     MediaContainer: { Metadata: [{ childCount: 2, leafCount: 4 }] },
   });
@@ -364,19 +381,7 @@ test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observ
       ]);
     }),
   );
-  expect([...types]).toEqual([
-    "movie",
-    "show",
-    "season",
-    "episode",
-    "channel",
-    "artist",
-    "album",
-    "track",
-    "photoalbum",
-    "photo",
-    "clip",
-  ]);
+  expect([...types]).toEqual(["movie", "show", "channel", "artist", "photoalbum", "photo", "clip"]);
   const room = S.decodeUnknownSync(S.Struct({ id: S.String }))(
     await (await request("/rooms", a, "POST", { title: "Together" })).json(),
   );

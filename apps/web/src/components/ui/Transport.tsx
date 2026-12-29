@@ -99,6 +99,8 @@ export type TransportProps = {
   readonly subtitle?: string;
   /** Resume point in seconds; HLS timelines start at zero so this is a seek, not a URL offset. */
   readonly startAtSeconds: number;
+  /** How long the title is, as the server lists it, to show until the stream says so itself. */
+  readonly lengthSeconds?: number;
   /**
    * Whether a newly loaded stream starts playing. False when a re-plan replaces a paused stream,
    * so it stays paused at `startAtSeconds`. A room `command` decides play state instead.
@@ -240,10 +242,16 @@ export function Transport(props: TransportProps) {
   const toggles = props.toggles ?? [];
   const hasSettings = toggles.length > 0 || settingsGroups.some((g) => g.choices.length > 1);
 
+  /** Nothing of the stream is here yet: the bar shows where it will start. */
+  const isOpening = !(time.duration > 0) && !live && failure === null && !blocked;
+  /** It starts by itself as soon as it can, which is no pause. */
+  const isPaused = time.paused && !(isOpening && props.autoplay && props.command === undefined);
   const positionMs = time.current * 1000;
-  const skipPrompt = live
-    ? undefined
-    : props.skips?.find((s) => s.startMs <= positionMs && positionMs < s.endMs);
+  // The card that leads to what comes next takes the place of the button that leads past the credits.
+  const skipPrompt =
+    live || upNext.shown
+      ? undefined
+      : props.skips?.find((s) => s.startMs <= positionMs && positionMs < s.endMs);
   function toggleCaptions() {
     const subtitles = settingsGroups.find((g) => g.id === "subtitles");
     const next = Captions.toggle(subtitles, lastSubtitle.current);
@@ -456,10 +464,11 @@ export function Transport(props: TransportProps) {
           <button
             type="button"
             className={cn(centerButtonClass, "size-20")}
-            aria-label={time.paused ? "Play" : "Pause"}
+            aria-label={isPaused ? "Play" : "Pause"}
+            disabled={isOpening}
             onClick={togglePlay}
           >
-            <PlayerIcon name={time.paused ? "play" : "pause"} className="size-10" />
+            <PlayerIcon name={isPaused ? "play" : "pause"} className="size-10" />
           </button>
           <button
             type="button"
@@ -560,8 +569,9 @@ export function Transport(props: TransportProps) {
           <LiveBar program={props.live} />
         ) : (
           <SeekBar
-            current={scrub ?? time.current}
-            duration={time.duration}
+            current={scrub ?? (isOpening ? props.startAtSeconds : time.current)}
+            duration={isOpening ? (props.lengthSeconds ?? Number.NaN) : time.duration}
+            isOpening={isOpening}
             buffered={time.buffered}
             onScrub={playback.setScrub}
             onCommit={seekTo}
@@ -587,10 +597,11 @@ export function Transport(props: TransportProps) {
                 type="button"
                 className={iconButtonClass}
                 data-size="large"
-                aria-label={time.paused ? "Play" : "Pause"}
+                aria-label={isPaused ? "Play" : "Pause"}
+                disabled={isOpening}
                 onClick={togglePlay}
               >
-                <PlayerIcon name={time.paused ? "play" : "pause"} className="size-6" />
+                <PlayerIcon name={isPaused ? "play" : "pause"} className="size-6" />
               </button>
               <button
                 type="button"

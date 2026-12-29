@@ -2,6 +2,8 @@
 export type Problem = {
   /** Plain words: what happened, what is still fine, what to do. */
   readonly text: string;
+  /** What to head it with, where there is room for a heading. */
+  readonly title?: string;
   /** The request, status or cause. Shown only when asked for. */
   readonly details?: string;
 };

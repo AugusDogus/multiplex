@@ -3,7 +3,7 @@ import { Result } from "effect";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
-import { Library, type MediaItem } from "../client/library";
+import type { MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
 import { PlayQueue } from "../client/playQueue";
 import { Problem } from "../client/problem";
@@ -143,8 +143,6 @@ export function SignedIn(props: {
   const queueServer = music.playing?.server.machineIdentifier;
   const posterActions = useMemo(
     () => ({
-      isWatched: Library.isWatched,
-      hasWatchProgress: Library.hasWatchProgress,
       isOnWatchlist: (item: MediaItem) => isListed(watchlist.state, item),
       onSetWatched: pageActions.onSetWatched,
       onToggleWatchlist: pageActions.onToggleWatchlist,
@@ -418,7 +416,7 @@ export function SignedIn(props: {
                     if (song !== undefined) nav.go(view, { kind: "Listening", ratingKey: song });
                   }}
                   onMinimize={() => nav.back()}
-                  onProgressSaved={progress.refresh}
+                  onProgressSaved={() => void progress.refresh("Quiet")}
                 />
               </SidebarInset>
 

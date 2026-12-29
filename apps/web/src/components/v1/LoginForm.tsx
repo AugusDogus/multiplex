@@ -56,7 +56,7 @@ export function LoginForm({
                     className="text-destructive mt-0.5 size-4 shrink-0"
                   />
                   <div>
-                    <p className="font-medium">Couldn’t connect to Plex</p>
+                    <p className="font-medium">{error.title ?? "Couldn’t connect to Plex"}</p>
                     <p className="text-muted-foreground mt-0.5 text-xs leading-5 text-pretty">
                       {error.text}
                     </p>

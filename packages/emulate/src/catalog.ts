@@ -142,6 +142,14 @@ function playable(
     ],
   };
 }
+function showSeason(id: string, index: number, showId: string, showTitle: string) {
+  return {
+    ...item(id, "season", `Season ${index}`, showId),
+    parentTitle: showTitle,
+    parentThumb: artworkOf("metadata", showId),
+    index,
+  };
+}
 function episode(id: string, season: string, parentIndex: number, index: number) {
   return {
     ...playable(
@@ -153,6 +161,8 @@ function episode(id: string, season: string, parentIndex: number, index: number)
       120000,
       season,
     ),
+    parentTitle: `Season ${parentIndex}`,
+    parentThumb: artworkOf("metadata", season),
     grandparentRatingKey: "201",
     grandparentTitle: "Orbital",
     grandparentThumb: artworkOf("metadata", "201"),
@@ -191,10 +201,10 @@ const items = [
   movie("101", "First Light", 2024, 7.9, 1750000000),
   movie("102", "Afterglow", 2025, 8.3, 1740000000),
   item("201", "show", "Orbital"),
-  { ...item("202", "season", "Season 1", "201"), index: 1 },
+  showSeason("202", 1, "201", "Orbital"),
   episode("203", "202", 1, 1),
   episode("204", "202", 1, 2),
-  { ...item("205", "season", "Season 2", "201"), index: 2 },
+  showSeason("205", 2, "201", "Orbital"),
   episode("206", "205", 2, 1),
   episode("207", "205", 2, 2),
   channel,
@@ -258,6 +268,8 @@ function showEpisode(
       2700000,
       season,
     ),
+    parentTitle: `Season ${parentIndex}`,
+    parentThumb: artworkOf("metadata", season),
     grandparentRatingKey: showId,
     grandparentTitle: showTitle,
     grandparentThumb: artworkOf("metadata", showId),
@@ -289,7 +301,15 @@ const stressItems = [
     year: 2025,
     addedAt: 1758000000,
   },
-  { ...item("211", "season", "Season 1", "210"), index: 1, addedAt: 1758000000 },
+  {
+    ...showSeason(
+      "211",
+      1,
+      "210",
+      "Chronicles of the Intergalactic Orbital Cartography Collective",
+    ),
+    addedAt: 1758000000,
+  },
   showEpisode(
     "212",
     "211",

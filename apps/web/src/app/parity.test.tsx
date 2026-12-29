@@ -508,8 +508,8 @@ type Screen = {
 const screens: readonly Screen[] = [
   {
     name: "connect",
-    element: <Connect error={null} pendingRoom={liveRoom.id} onLive={noop} onEmulator={noop} />,
-    controls: ["Multiplex", labels.signIn, "Sign in to open Watch Together"],
+    element: <Connect error={null} toRoom onLive={noop} onEmulator={noop} />,
+    controls: ["Multiplex", labels.signIn, "Sign in to open the Watch Together room"],
   },
   {
     name: "home",

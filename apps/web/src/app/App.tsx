@@ -33,7 +33,7 @@ export function App() {
       <Connect
         error={screen.error}
         busy={account.signingIn}
-        pendingRoom={wanted?.kind === "Room" ? wanted.roomId : undefined}
+        toRoom={wanted?.kind === "Room"}
         emulatorOrigin={EmulatorSwitch.offered(window.location.search)}
         onLive={() => account.signIn(Endpoints.live())}
         onEmulator={(o) => account.signIn(Endpoints.emulator(o))}
@@ -77,7 +77,8 @@ export function App() {
 export function Connect(props: {
   readonly error: Problem | null;
   readonly busy?: boolean | undefined;
-  readonly pendingRoom: string | undefined;
+  /** Signing in leads on to a Watch Together room, from its link. */
+  readonly toRoom: boolean;
   readonly emulatorOrigin?: string | undefined;
   readonly onLive: () => void;
   readonly onEmulator: (origin: string) => void;
@@ -99,12 +100,12 @@ export function Connect(props: {
   const errorText = invalid ?? props.error ?? undefined;
   return (
     <div className="relative">
-      {props.pendingRoom ? (
+      {props.toRoom ? (
         <div
           role="status"
           className="fixed inset-x-0 top-4 z-10 mx-auto w-fit rounded-full border bg-card/90 px-4 py-1.5 text-xs shadow-sm backdrop-blur-sm"
         >
-          Sign in to open Watch Together room <code>{props.pendingRoom}</code>.
+          Sign in to open the Watch Together room.
         </div>
       ) : null}
       <LoginForm
