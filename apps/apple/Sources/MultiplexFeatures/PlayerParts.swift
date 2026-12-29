@@ -249,7 +249,7 @@ extension AppModel {
 
     /// Who is in the room now, each person once however many devices they are here with.
     var roomSeats: [MultiplexRoom.Seat] {
-        roomParticipants.filter { $0.status != .invited }.map { .init(id: $0.id, name: $0.name, isReady: $0.isReady, isHost: $0.isHost) }
+        roomParticipants.filter { $0.status != .invited }.map { .init(id: $0.id, name: $0.name, isReady: $0.isReady, isHost: $0.isHost, photo: profilePhoto($0.thumb)) }
     }
 
     /// Start shows while the room is paused: enabled for the host once everyone is ready,
@@ -258,6 +258,17 @@ extension AppModel {
         guard room.link == .connected, !room.isRoomPlaying, player.controller.state.status != .playing else { return .hidden }
         guard room.isHost else { return .waitingForHost }
         return .host(enabled: room.canStart, start: { self.room.startForEveryone() })
+    }
+}
+
+extension PlayQueue.Repeat {
+    /// What the Repeat button says it does right now.
+    var label: String {
+        switch self {
+        case .off: "Off"
+        case .one: "This song"
+        case .all: "Everything"
+        }
     }
 }
 
@@ -272,14 +283,16 @@ extension MediaItem {
     }
 }
 
-/// Compact now-playing bar. Music has next and repeat, and opens its queue; a video left running
+/// Compact now-playing bar. Music has next and repeat, and opens its player; a video left running
 /// has close, and opens the player again.
 public struct MiniPlayer: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
+    /// Opens the song in large on Apple TV; the other apps have a sheet for it.
+    private let onOpenMusic: () -> Void
 
-    public init() {}
+    public init(onOpenMusic: @escaping () -> Void = {}) { self.onOpenMusic = onOpenMusic }
 
     public var body: some View {
         if let item = app.player.current {
@@ -293,15 +306,17 @@ public struct MiniPlayer: View {
                     playing(item).contentShape(Rectangle())
                 }
                 .multiplexPressStyle()
-                .accessibilityHint(isMusic ? "Opens the queue" : "Opens the player")
+                .accessibilityHint("Opens the player")
                 #else
-                playing(item)
+                Button(action: onOpenMusic) { playing(item).contentShape(Rectangle()) }
+                    .multiplexPressStyle()
+                    .accessibilityHint("Opens the player")
                 #endif
                 control(state.isUnderWay ? "Pause" : "Play", state.isUnderWay ? "pause.fill" : "play.fill") { app.togglePlay() }
                 if isMusic {
                     control("Next", "forward.fill") { app.player.next() }
                     control("Repeat", repeatSymbol, isOn: repeats) { app.player.cycleRepeat() }
-                        .accessibilityValue(repeatWords)
+                        .accessibilityValue(app.player.queue?.repeatMode.label ?? "Off")
                 } else {
                     control("Close", "xmark") { app.closePlayer() }
                 }
@@ -322,12 +337,8 @@ public struct MiniPlayer: View {
         return HStack(spacing: theme.gap * 0.6) {
             // The title needs the room when its text is large.
             if !theme.dynamicTypeSize.isAccessibilitySize {
-                AsyncImage(url: app.artwork(path, width: width * displayScale, aspect: aspect)) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    theme.palette.surface3.color
-                }
-                .frame(width: width, height: art)
+                SteadyImage(url: app.artwork(path, width: width * displayScale, aspect: aspect))
+                    .frame(width: width, height: art)
                 .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -343,6 +354,21 @@ public struct MiniPlayer: View {
             .lineLimit(1)
             .padding(.vertical, theme.gap / 4)
             Spacer(minLength: 0)
+        }
+        // Clear of the cover, which reaches down to the names.
+        .overlay(alignment: .bottom) { progress.offset(y: theme.gap / 4) }
+    }
+
+    /// How far along it is, as a line under the names.
+    @ViewBuilder private var progress: some View {
+        if let durationMs = app.player.durationMs, durationMs > 0 {
+            let part = min(1, CGFloat(app.player.controller.state.positionMs) / CGFloat(durationMs))
+            GeometryReader { proxy in
+                Capsule().fill(theme.palette.surface4.color)
+                Capsule().fill(theme.palette.accent.color).frame(width: proxy.size.width * part)
+            }
+            .frame(height: CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx) / 2)
+            .accessibilityHidden(true)
         }
     }
 
@@ -372,14 +398,6 @@ public struct MiniPlayer: View {
 
     /// Off is the same sign, dimmed: an arrow of its own read as another Next.
     private var repeats: Bool { app.player.queue.map { $0.repeatMode != .off } ?? false }
-
-    private var repeatWords: String {
-        switch app.player.queue?.repeatMode {
-        case .one: "This song"
-        case .all: "Everything"
-        case .off, nil: "Off"
-        }
-    }
 
     private var repeatSymbol: String {
         switch app.player.queue?.repeatMode {

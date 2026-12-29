@@ -33,6 +33,31 @@ struct SkeletonBlock: View {
     }
 }
 
+/// Artwork in chrome that outlives the pages under it. `AsyncImage` gives up for good when its load is
+/// cancelled, which happens as pages change around it, and then the cover stays blank.
+struct SteadyImage: View {
+    let url: URL?
+    @State private var shown: UIImage?
+    @Environment(\.multiplexTheme) private var theme
+
+    private static let tries = 3
+
+    var body: some View {
+        theme.palette.surface3.color
+            .overlay { if let shown { Image(uiImage: shown).resizable().scaledToFill() } }
+            .clipped()
+            .task(id: url) {
+                guard let url else { return shown = nil }
+                for _ in 0..<Self.tries {
+                    if let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) { return shown = image }
+                    guard !Task.isCancelled else { return }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                shown = nil
+            }
+    }
+}
+
 /// A page section that could not load, with a way to try again.
 struct LoadFailure: View {
     let problem: Problem

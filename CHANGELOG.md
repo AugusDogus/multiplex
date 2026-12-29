@@ -14,6 +14,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
 - **Music in the web app** plays on while you browse, with a player at the bottom of the page. An album or a playlist plays from start to end, songs are a list with their lengths, and Play Next and Add to Queue change what follows.
 - **A full music player on Android phones**: tap the bar at the bottom for the cover, a position you can move, Previous, Play, Next and what follows. On Android TV the bar in the music player can be moved too. An artist now plays from start to end, and artists, albums and playlists can be shuffled.
+- **A full music player on iPhone, iPad and Apple TV**: open the bar for the cover, a position you can move, Previous, Next and what follows.
 - **Photos in the web app** fill the window, and turn with the arrow keys, a swipe or the buttons at the sides.
 - **Albums, artists and photos in the desktop app**: an album or an artist plays from start to end with its cover, a way back to the last song and a list of what follows. A photo opens in a viewer, where the arrow keys turn to the next.
 - **The people in a film**: in the web, desktop, Android and Android TV apps, press a member of the cast to see everything they are in on your server.

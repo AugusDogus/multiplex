@@ -1580,14 +1580,19 @@ public final class PlayerModel {
         start(queue.current, presentation: .music(queue.current))
     }
 
+    /// Back to the beginning of the song, or within its first seconds to the one before it.
     public func previous() {
-        let outgoing = snapshotCurrentTimeline()
         guard var queue else { return }
+        guard queue.canGoBack, controller.state.positionMs <= Self.restartsAfterMs else { return controller.seek(toMs: 0) }
+        let outgoing = snapshotCurrentTimeline()
         if let outgoing { flushStopped(outgoing) }
         queue.previous()
         self.queue = queue
         start(queue.current, presentation: .music(queue.current))
     }
+
+    /// Previous starts the song over once it is past this.
+    private static let restartsAfterMs: UInt64 = 3_000
 
     /// Adds items after the current one (`next`) or at the end of the queue.
     func enqueue(_ items: [MediaItem], next: Bool) {
