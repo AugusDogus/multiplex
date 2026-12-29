@@ -676,6 +676,45 @@ static MpxStatus do_pin(MpxPlexClient *c, MpxApp *app) {
   return MPX_OK;
 }
 
+/* Plays a collection, a playlist, an album or an artist that is not open, or
+ * whose page does not hold what it starts with. */
+static MpxStatus do_play_list(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  MpxCatalogItem from = {.type = app->request.list};
+  mpx_copy_text(from.rating_key, sizeof(from.rating_key), app->request.key);
+  const MpxItemType assume = from.type == MPX_ITEM_ARTIST ||
+                                     from.type == MPX_ITEM_ALBUM
+                                 ? MPX_ITEM_TRACK
+                                 : MPX_ITEM_MOVIE;
+  char path[224];
+  MpxPlayList list = {0};
+  uint32_t total = 0u;
+  size_t count = 0u;
+  MpxStatus st = mpx_play_list_path(&from, path, sizeof(path))
+                     ? MPX_OK
+                     : MPX_ERR_NOT_FOUND;
+  do
+    st = st == MPX_OK ? mpx_plex_look_through(c, path, assume, &list, &total) : st;
+  while (st == MPX_OK && list.next < total && list.next < MPX_APP_LIST_WALK &&
+         !mpx_play_list_settled(&list));
+  if (st == MPX_OK && list.first > 0u)
+    st = mpx_plex_fetch_page(c, MPX_SOURCE_SERVER, path, assume, list.first - 1u,
+                             1u, ld->rows, MPX_APP_GRID_PAGE, &count, &total);
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND) {
+    say_failed(c, app, st, "Nothing was opened.");
+    return st;
+  }
+  if (count == 0u) {
+    mpx_app_say(app, "There is nothing here to play.");
+    return MPX_OK;
+  }
+  app->request.kind = MPX_REQUEST_NONE;
+  if (ld->rows[0].type == MPX_ITEM_TRACK)
+    mpx_app_play_listed(app, path, total, list.first - 1u, &ld->rows[0]);
+  else
+    mpx_app_play(app, &ld->rows[0], UINT32_MAX);
+  return MPX_OK;
+}
+
 static MpxStatus do_play(MpxPlexClient *c, MpxApp *app) {
   const bool room = app->request.in_room;
   const uint32_t season = app->request.after_season,
@@ -939,7 +978,8 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     st = do_pin(c, app);
     break;
   case MPX_REQUEST_PLAY:
-    st = do_play(c, app);
+    st = app->request.list != MPX_ITEM_UNKNOWN ? do_play_list(ld, c, app)
+                                               : do_play(c, app);
     break;
   case MPX_REQUEST_TUNE:
     st = do_tune(c, app);
@@ -1049,6 +1089,22 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
 
 /* ---- Steps ---------------------------------------------------------------- */
 
+/* One more answer of a list that is longer than the page keeps. */
+static MpxStatus walk_list(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  const MpxList *list = &app->grid.list;
+  if (ld->walk_turn != app->play_list.turn) {
+    ld->walk_turn = app->play_list.turn;
+    ld->walk = (MpxPlayList){0};
+  }
+  uint32_t total = 0u;
+  const MpxStatus st =
+      mpx_plex_look_through(c, list->path, list->assume, &ld->walk, &total);
+  if (st == MPX_OK &&
+      (ld->walk.next >= total || ld->walk.next >= MPX_APP_LIST_WALK))
+    mpx_play_list_put(app, &ld->walk);
+  return st;
+}
+
 /* What the page needs next. Runs it when c is set; otherwise only says
  * whether there is anything. */
 static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
@@ -1115,6 +1171,11 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     if (wants_grid(app, &start)) {
       if (c != NULL)
         *st = load_rows(ld, c, app, &app->grid.list, app->grid.items, start);
+      return true;
+    }
+    if (mpx_play_list_wants(app)) {
+      if (c != NULL)
+        *st = failed(ld, c, app, walk_list(ld, c, app));
       return true;
     }
     if (app->screen != MPX_SCREEN_ALBUM || app->detail.load != MPX_LOAD_WANTED)

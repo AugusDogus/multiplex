@@ -282,6 +282,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       ratingKey: "901",
       key: "/library/collections/901/children",
       type: "collection",
+      subtype: "movie",
       title: "Sci-Fi Classics",
       sectionId: "1",
       thumb: artworkOf("collections", "901"),
@@ -294,6 +295,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
             ratingKey: "902",
             key: "/library/collections/902/children",
             type: "collection",
+            subtype: "movie",
             title: "Late Night Cyberpunk & Long-Form Sci-Fi Marathon Collection",
             sectionId: "1",
             thumb: artworkOf("collections", "902"),
@@ -671,7 +673,9 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
     if (colChildren) {
       const col = collections.find((c) => c.ratingKey === colChildren);
       if (!col) return Response.json({ error: "Unknown collection." }, { status: 404 });
-      return metadata(
+      return page(
+        req,
+        q,
         col.itemKeys.flatMap((key) =>
           items
             .filter((i) => i.ratingKey === key)
@@ -700,7 +704,9 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
     if (plItems) {
       const pl = playlists.find((entry) => entry.ratingKey === plItems);
       if (!pl) return Response.json({ error: "Unknown playlist." }, { status: 404 });
-      return metadata(
+      return page(
+        req,
+        q,
         pl.itemKeys.flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
       );
     }

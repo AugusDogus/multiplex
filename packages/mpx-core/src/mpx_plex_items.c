@@ -176,6 +176,8 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   if ((item.type == MPX_ITEM_PLAYLIST && !strcmp(holds, "audio")) ||
       (item.type == MPX_ITEM_COLLECTION && is_music(type_of(holds))))
     item.kind = MPX_MEDIA_MUSIC;
+  if (item.type == MPX_ITEM_COLLECTION)
+    item.holds = type_of(holds);
   read_words(xml, obj, "summary", item.summary, sizeof(item.summary));
   (void)mpx_px_catalog_id(xml, obj, "parentRatingKey", item.parent_key,
                           sizeof(item.parent_key));
@@ -393,6 +395,47 @@ static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
     total = start + (uint32_t)*out_count;
   *out_total = total;
   return MPX_OK;
+}
+
+MpxStatus mpx_plex_look_through(MpxPlexClient *c, const char *path,
+                                MpxItemType assume, MpxPlayList *list,
+                                uint32_t *out_total) {
+  if (!c || !path || !list || !out_total)
+    return MPX_ERR_INVALID_ARG;
+  MpxStatus st = MPX_ERR_BUFFER_TOO_SMALL;
+  /* Little is asked of each title, so many fit. */
+  for (unsigned size = 64; size > 0 && st == MPX_ERR_BUFFER_TOO_SMALL; size /= 4) {
+    char full[640];
+    CatalogCollection rows;
+    MpxStrSlice obj;
+    uint32_t total = 0;
+    const uint32_t from = list->next;
+    snprintf(full, sizeof(full),
+             "%s?X-Plex-Container-Start=%" PRIu32
+             "&X-Plex-Container-Size=%u&" MPX_PX_TRIM
+             ",summary,thumb,art,parentThumb,grandparentThumb,grandparentArt",
+             path, from, size, ",Image");
+    st = mpx_px_collection(c, full, "Metadata", &rows, &total);
+    if (st != MPX_OK)
+      continue;
+    while (list->next - from < size &&
+           (st = mpx_px_catalog_next(&rows, NULL, &obj)) == MPX_OK) {
+      MpxCatalogItem item;
+      if (mpx_px_read_item(rows.xml, obj, rows.xml ? MPX_ITEM_UNKNOWN : assume,
+                           &item) != MPX_OK) {
+        if (rows.xml)
+          continue; /* A tag within a title. */
+        item = (MpxCatalogItem){.type = MPX_ITEM_UNKNOWN};
+      }
+      mpx_play_list_add(list, &item);
+    }
+    if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+      return st;
+    /* It shrank meanwhile, or the server does not say how long it is. */
+    *out_total = list->next == from || total < list->next ? list->next : total;
+    return MPX_OK;
+  }
+  return st;
 }
 
 MpxStatus mpx_plex_fetch_rows(MpxPlexClient *c, MpxListSource source,

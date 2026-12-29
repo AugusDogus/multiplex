@@ -56,6 +56,7 @@ bool mpx_nav_has_options(const MpxCatalogItem *item) {
   case MPX_ITEM_ARTIST:
   case MPX_ITEM_ALBUM:
   case MPX_ITEM_TRACK:
+  case MPX_ITEM_COLLECTION:
   case MPX_ITEM_PLAYLIST:
     return true;
   default:
@@ -219,6 +220,8 @@ static void grid_open(MpxApp *app, const char *path, const char *heading,
   grid->list.source = MPX_SOURCE_SERVER;
   grid->list.assume = assume;
   grid->list.load = MPX_LOAD_WANTED;
+  app->play_list.load = MPX_LOAD_WANTED;
+  mpx_play_list_changed(app);
 }
 
 bool mpx_app_filtered(const MpxApp *app) {
@@ -384,6 +387,8 @@ static MpxList *focused_list(MpxApp *app) {
                ? &app->shelves[app->row - 1u].list
                : NULL;
   case MPX_SCREEN_LIST:
+    return app->row == 0u && mpx_play_list_open(app) != NULL ? NULL
+                                                             : &app->grid.list;
   case MPX_SCREEN_LIBRARIES:
   case MPX_SCREEN_PHOTO:
     return &app->grid.list;
@@ -412,7 +417,8 @@ const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
     return app->playing.rating_key[0] != '\0' || app->is_demo_mode
                ? &app->playing
                : NULL;
-  if (app->screen == MPX_SCREEN_DETAIL || app->screen == MPX_SCREEN_ALBUM)
+  if (app->screen == MPX_SCREEN_DETAIL || app->screen == MPX_SCREEN_ALBUM ||
+      (app->row == 0u && mpx_play_list_open(app) != NULL))
     return &app->item;
   if (app->screen == MPX_SCREEN_HOME) {
     if (app->home_row >= app->home_count)
@@ -649,6 +655,17 @@ bool mpx_item_started(const MpxCatalogItem *item) {
   return item != NULL && (item->view_offset_ms > 0u || item->progress_pct > 0u);
 }
 
+/* A collection or a playlist of films: a header over the grid of its titles. */
+static void open_titles(MpxApp *app, const MpxCatalogItem *item,
+                        MpxItemType type) {
+  char path[224];
+  mpx_nav_push(app);
+  app->item = *item;
+  (void)mpx_play_list_path(item, path, sizeof(path));
+  mpx_nav_open_list(app, path, item->title, type);
+  app->row = mpx_play_list_plays(app, &app->item) ? 0u : 1u;
+}
+
 static bool plays(const MpxCatalogItem *item) {
   return item->type == MPX_ITEM_MOVIE || item->type == MPX_ITEM_EPISODE;
 }
@@ -714,12 +731,8 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
                       app->libraries[app->library].type);
     return;
   case MPX_ITEM_COLLECTION:
-    mpx_nav_push(app);
-    snprintf(path, sizeof(path), "/library/collections/%s/children",
-             picked.rating_key);
-    mpx_nav_open_list(app, path, picked.title,
-                      picked.kind == MPX_MEDIA_MUSIC ? MPX_ITEM_ALBUM
-                                                     : MPX_ITEM_MOVIE);
+    open_titles(app, &picked,
+                picked.kind == MPX_MEDIA_MUSIC ? MPX_ITEM_ALBUM : MPX_ITEM_MOVIE);
     return;
   case MPX_ITEM_PHOTO:
     mpx_photo_open(app);
@@ -733,9 +746,7 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
   case MPX_ITEM_PLAYLIST:
     if (picked.kind == MPX_MEDIA_MUSIC)
       break;
-    mpx_nav_push(app);
-    snprintf(path, sizeof(path), "/playlists/%s/items", picked.rating_key);
-    mpx_nav_open_list(app, path, picked.title, MPX_ITEM_MOVIE);
+    open_titles(app, &picked, MPX_ITEM_MOVIE);
     return;
   case MPX_ITEM_MOVIE:
   case MPX_ITEM_SHOW:
@@ -772,10 +783,13 @@ size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
   size_t n = 0u;
   if (item == NULL || item->type == MPX_ITEM_UNKNOWN)
     return 0u;
-  out[n++] = MPX_ACTION_PLAY;
-  if (item->kind == MPX_MEDIA_MUSIC) {
-    /* An artist without a biography has nothing more to offer. */
-    if (item->summary[0] != '\0' || item->type != MPX_ITEM_ARTIST)
+  if (mpx_play_list_plays(app, item))
+    out[n++] = MPX_ACTION_PLAY;
+  const bool list = item->type == MPX_ITEM_COLLECTION ||
+                    (item->type == MPX_ITEM_PLAYLIST && app->is_demo_mode);
+  if (item->kind == MPX_MEDIA_MUSIC || list || item->type == MPX_ITEM_PLAYLIST) {
+    /* An artist or a collection without a text has nothing more to offer. */
+    if (item->summary[0] != '\0' || (item->type != MPX_ITEM_ARTIST && !list))
       out[n++] = MPX_ACTION_MORE;
     return n;
   }
@@ -791,10 +805,12 @@ size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
 
 const char *mpx_nav_action_label(const MpxApp *app, const MpxCatalogItem *item,
                                  MpxItemAction action) {
-  (void)app;
   switch (action) {
   case MPX_ACTION_PLAY:
-    return mpx_item_started(item) ? "Resume" : "Play";
+    return (item == mpx_play_list_open(app) ? app->play_list.is.begun
+                                            : mpx_item_started(item))
+               ? "Resume"
+               : "Play";
   case MPX_ACTION_ROOM:
     return "Watch Together";
   case MPX_ACTION_WATCHED:
@@ -818,8 +834,9 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
       play_here(app);
       return;
     }
-    if (item->kind == MPX_MEDIA_MUSIC) {
-      mpx_music_play(app, item);
+    if (item->type == MPX_ITEM_ARTIST || item->type == MPX_ITEM_ALBUM ||
+        item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST) {
+      mpx_play_list_play(app, item);
       return;
     }
     if (plays(item)) {

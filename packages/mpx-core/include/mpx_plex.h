@@ -122,6 +122,11 @@ MpxStatus mpx_plex_fetch_page(MpxPlexClient *client, MpxListSource source,
                               uint32_t start, uint32_t size,
                               MpxCatalogItem *out, size_t cap,
                               size_t *out_count, uint32_t *out_total);
+/* Goes on with the titles of a list from list->next, as many as one answer has
+ * room for. */
+MpxStatus mpx_plex_look_through(MpxPlexClient *client, const char *path,
+                                MpxItemType assume, MpxPlayList *list,
+                                uint32_t *out_total);
 /* How many rows a listing has. A missing listing has none. */
 MpxStatus mpx_plex_count_rows(MpxPlexClient *client, const char *path,
                               uint32_t *out_total);

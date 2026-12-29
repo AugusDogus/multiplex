@@ -34,6 +34,8 @@ enum {
   MPX_APP_VALUES = 48, /* As many of a filter's as are loaded at once. */
   /* From here on a track is a book or a mix, and goes on where it was left. */
   MPX_APP_LONG_TRACK_MS = 20 * 60 * 1000,
+  /* A longer list is not looked through for its length. */
+  MPX_APP_LIST_WALK = 1000,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
@@ -168,6 +170,7 @@ typedef struct MpxMarker {
 typedef struct MpxCatalogItem {
   uint32_t slot; /* Index in its list plus one; 0 is an empty slot. */
   MpxItemType type;
+  MpxItemType holds; /* What a collection does, if its server says. */
   MpxMediaKind kind;
   uint32_t duration_ms, view_offset_ms;
   uint32_t season, episode, leaf_count;
@@ -218,6 +221,17 @@ typedef struct MpxGrid {
   MpxList list;
   MpxCatalogItem items[MPX_APP_GRID_ITEMS];
 } MpxGrid;
+
+/* What is known of the titles of an album, a collection or a playlist, from the
+ * first up to next. */
+typedef struct MpxPlayList {
+  uint32_t next;
+  uint32_t first; /* The one Play starts, counted from one. 0 is none. */
+  bool begun;     /* That one has been begun, */
+  bool at_place;  /* and is the chapter a spoken book is at. */
+  bool all_songs, all_albums, all_play, all_long;
+  uint64_t ms;
+} MpxPlayList;
 
 /* The alphabets the search keyboard types. */
 typedef enum MpxKeys {
@@ -468,6 +482,7 @@ typedef struct MpxRequest {
   uint32_t index;
   /* MPX_REQUEST_PLAY: only an episode after this one will do. 0 is any. */
   uint32_t after_season, after_episode;
+  MpxItemType list; /* And if key is a list of that type, its first title. */
   char key[64], pin[8];
 } MpxRequest;
 
@@ -700,6 +715,12 @@ typedef struct MpxApp {
   int8_t shelf_way;  /* and whether that was under or above it. */
   MpxLoad shelves_load;
   MpxGrid grid;
+  struct {
+    MpxPlayList is; /* What the page says of the grid's list. */
+    MpxLoad load;
+    bool stale;    /* It is to be looked through, again if it was ready. */
+    uint32_t turn; /* Changes with that. */
+  } play_list;
 
   /* Movie, episode, show and season pages */
   MpxCatalogItem item;
@@ -835,6 +856,22 @@ void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item);
 void mpx_app_play(MpxApp *app, const MpxCatalogItem *item, uint32_t from_ms);
 /* Plays what follows by itself, in the quality of what was playing. */
 void mpx_app_play_on(MpxApp *app, const MpxCatalogItem *item);
+/* Takes in the next title of a list. */
+void mpx_play_list_add(MpxPlayList *list, const MpxCatalogItem *item);
+/* What Play starts will not change with what comes after, unless a spoken book
+ * lies further down among films or songs. */
+bool mpx_play_list_settled(const MpxPlayList *list);
+/* "2 items · 18m", or only "31h 18m" for a spoken book. */
+void mpx_play_list_text(const MpxPlayList *list, uint32_t total, char *out,
+                        size_t cap);
+/* What lists the titles of item. False if it is no list. */
+bool mpx_play_list_path(const MpxCatalogItem *item, char *path, size_t cap);
+/* Whether the open page waits to have its list looked through, and the result. */
+bool mpx_play_list_wants(const MpxApp *app);
+void mpx_play_list_put(MpxApp *app, const MpxPlayList *is);
+/* Plays a song at a place of a listing, and those after it. */
+void mpx_app_play_listed(MpxApp *app, const char *path, uint32_t total,
+                         uint32_t index, const MpxCatalogItem *song);
 /* Plays the songs of a list from this one on. */
 void mpx_app_play_songs(MpxApp *app, const MpxList *list,
                         const MpxCatalogItem *items, uint32_t index);
