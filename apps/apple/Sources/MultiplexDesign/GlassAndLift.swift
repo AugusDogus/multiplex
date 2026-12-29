@@ -255,7 +255,8 @@ private struct ButtonBody<Surface: ViewModifier>: View {
         let verticalPad = theme.gap * 0.5
         switch shape {
         case .capsule:
-            WholeLabel { configuration.label }
+            // A larger font can be off by more than that. A hair smaller reads better than a cut word.
+            WholeLabel { configuration.label.minimumScaleFactor(0.9) }
                 .padding(.horizontal, theme.gap * 0.9)
                 .padding(.vertical, verticalPad)
                 .frame(minHeight: minButtonHeight)

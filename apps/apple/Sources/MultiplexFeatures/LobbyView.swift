@@ -127,7 +127,7 @@ struct LobbyView: View {
         FlowLayout(spacing: theme.gap / 2) {
             Button { app.router.sheet = .roomInvite } label: { ActionLabel("Invite", "person.badge.plus") }
                 .multiplexButton()
-            Button { app.room.leave() } label: { ActionLabel("Leave", "rectangle.portrait.and.arrow.right") }
+            Button { app.leaveRoom() } label: { ActionLabel("Leave", "rectangle.portrait.and.arrow.right") }
                 .multiplexButton()
                 .accessibilityLabel(WatchTogetherCopy.leave)
             startButton

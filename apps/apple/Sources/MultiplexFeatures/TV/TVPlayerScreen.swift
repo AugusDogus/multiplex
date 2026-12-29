@@ -683,7 +683,7 @@ private struct TVPlayerPanel: View {
         }
         TVPanelRow(title: WatchTogetherCopy.inviteFriends, symbol: "person.badge.plus") { isInviting = true }
         TVPanelRow(title: WatchTogetherCopy.leave, symbol: "rectangle.portrait.and.arrow.right") {
-            app.room.leave()
+            app.leaveRoom()
             dismiss()
         }
         ForEach(app.roomSeats) { seat in
