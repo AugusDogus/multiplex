@@ -183,9 +183,16 @@ struct ReachingTests {
         #expect(Reaching().connecting == "Connecting to your Plex server" && Reaching().signedIn == "Signed in")
         for why in ReachWhy.allCases {
             state.failure = Unreached(why, server: cabin)
-            #expect(state.title == (why == .noServers ? "No server to connect to" : "Cannot reach Cabin"))
+            let title = switch why {
+            case .noServers: "No server to connect to"
+            case .plex, .plexError: "Cannot reach plex.tv"
+            default: "Cannot reach Cabin"
+            }
+            #expect(state.title == title)
             #expect(state.reason.hasSuffix("You are still signed in as Augie."))
         }
+        state.failure = Unreached(.plex)
+        #expect(state.reason == "It says where your servers are, and it does not answer. Check this device's network connection. You are still signed in as Augie.")
         state.failure = Unreached(.refused, server: haus)
         #expect(state.reason == "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now. You are still signed in as Augie.")
     }
