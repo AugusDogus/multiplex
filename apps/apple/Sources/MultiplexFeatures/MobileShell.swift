@@ -45,6 +45,7 @@ public struct MultiplexMobileShell: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         // Opening Search is the wish to type, so the keyboard comes with it.
         .tabViewSearchActivation(.searchTabSelection)
+        .keepsStatusBarRoom()
         .task(id: app.session?.user.thumb) {
             profileIcon = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb))
         }
@@ -60,6 +61,7 @@ public struct MultiplexMobileShell: View {
         }
         .fullScreenCover(item: $router.lightbox) { photo in
             PhotoLightboxView(photo: photo) { router.lightbox = nil }
+                .keepsStatusBarRoom()
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
         }
