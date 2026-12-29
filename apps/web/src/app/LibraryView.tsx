@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { ArrowLeft, Play, Trash2 } from "lucide-react";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BrowseQuery,
@@ -13,15 +13,13 @@ import type { WebClient } from "../client/index";
 import {
   type Channel,
   type Collection,
-  Library,
+  type Library,
   MediaKind,
   type MediaItem,
   type SectionHub,
 } from "../client/library";
 import { SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
-import { PlayQueue } from "../client/playQueue";
-import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { LibraryControls } from "../components/v1/LibraryControls";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
@@ -32,9 +30,11 @@ import { GridSkelly, ListSkelly } from "./Loading";
 import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
 import { HiddenHeading } from "./PageTitle";
 import { useProgressRevision } from "./posterActions";
-import type { Route } from "./router";
+import { type ListAbout, ListHeader } from "./ListHeader";
+import { Route } from "./router";
 import { runResult } from "./run";
 import { useServerHref, useServerImage } from "./serverImages";
+import { isMusic } from "./songs";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
 import { cn } from "../lib/utils";
@@ -563,11 +563,71 @@ function CategoryTile(props: {
 }
 
 export type OpenList =
-  | { readonly kind: "Collection"; readonly collection: Pick<Collection, "ratingKey" | "title"> }
+  | {
+      readonly kind: "Collection";
+      /** Opened by its address, it has a name only. */
+      readonly collection: Omit<Collection, "key">;
+    }
   | { readonly kind: "Playlist"; readonly playlist: Playlist };
 
-const listTitle = (list: OpenList) =>
-  list.kind === "Collection" ? list.collection.title : list.playlist.title;
+function listAbout(list: OpenList, server: VerifiedServer, items: readonly MediaItem[]): ListAbout {
+  if (list.kind === "Playlist") {
+    const { title, composite, thumb } = list.playlist;
+    return {
+      kind: "Playlist",
+      title,
+      cover: composite ?? thumb,
+      // Plex draws it from four in the list, which makes a square.
+      shape: "square",
+      backdrop: undefined,
+      summary: undefined,
+      route: undefined,
+    };
+  }
+  const { ratingKey, title, thumb, art, summary } = list.collection;
+  return {
+    kind: "Collection",
+    title,
+    cover: thumb ?? art,
+    shape: items.length > 0 && items.every(isMusic) ? "square" : "poster",
+    backdrop: art ?? thumb,
+    summary,
+    route: Route.on({ kind: "Collection", ratingKey, title }, server.machineIdentifier),
+  };
+}
+
+/**
+ * A collection opened by its address says only what it is called. The library its titles are in
+ * lists it with its cover.
+ */
+function useCollectionAbout(
+  client: WebClient,
+  server: VerifiedServer,
+  list: OpenList,
+  items: readonly MediaItem[] | undefined,
+): OpenList {
+  const [found, setFound] = useState<Collection>();
+  const wanted =
+    list.kind === "Collection" &&
+    list.collection.thumb === undefined &&
+    list.collection.art === undefined
+      ? list.collection.ratingKey
+      : undefined;
+  useEffect(() => {
+    if (wanted === undefined || items === undefined) return;
+    let cancelled = false;
+    void runResult(client.collectionOf(server, wanted, items)).then((result) => {
+      // Without it the page still has its titles.
+      if (!cancelled && Result.isSuccess(result)) setFound(result.success);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, server, wanted, items]);
+  return wanted !== undefined && found?.ratingKey === wanted
+    ? { kind: "Collection", collection: found }
+    : list;
+}
 
 type ListItems =
   | { readonly kind: "Loading" }
@@ -609,6 +669,13 @@ export function ListView(
     useProgressRevision(),
   );
 
+  const known = useCollectionAbout(
+    client,
+    server,
+    list,
+    state.kind === "Loaded" ? state.value : undefined,
+  );
+
   const onLoaded = useRef(props.onLoaded);
   onLoaded.current = props.onLoaded;
   useEffect(() => {
@@ -627,7 +694,8 @@ export function ListView(
 
   return (
     <ListBody
-      list={list}
+      list={known}
+      server={server}
       shape={props.shape}
       items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
@@ -648,6 +716,7 @@ export function ListView(
 export function ListBody(
   props: ItemActions & {
     readonly list: OpenList;
+    readonly server: VerifiedServer;
     readonly shape: GridShape;
     readonly items: ListItems;
     readonly deleting: Deleting;
@@ -658,60 +727,62 @@ export function ListBody(
     readonly onCancelDelete: () => void;
   },
 ) {
-  const { list, items, deleting, onPlay, heading: Heading = "h2" } = props;
-  const title = listTitle(list);
-  const isMusic = list.kind === "Playlist" && list.playlist.playlistType === "audio";
-  const songs = isMusic && items.kind === "Loaded" ? items.items : [];
-  const first = PlayQueue.firstOf(songs);
+  const { list, items, deleting, onPlay, heading = "h2" } = props;
+  const listsSongs = list.kind === "Playlist" && list.playlist.playlistType === "audio";
+  const loaded = items.kind === "Loaded" ? items.items : undefined;
+  const about = listAbout(list, props.server, loaded ?? []);
+  const { title } = about;
+  const songs = listsSongs ? (loaded ?? []) : [];
   return (
     <section className="flex flex-col gap-5" aria-label={title}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="-ml-2.5"
-            onClick={props.onBack}
-          >
-            <ArrowLeft className="size-4" />
-            Back
-          </Button>
-          <Heading className="text-xl font-semibold tracking-tight">{title}</Heading>
-          {items.kind === "Loaded" ? (
-            <Badge variant="secondary">{Format.itemCount(items.items.length)}</Badge>
-          ) : null}
-        </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="-ml-2.5 self-start"
+        onClick={props.onBack}
+      >
+        <ArrowLeft className="size-4" />
+        Back
+      </Button>
+      <ListHeader
+        about={about}
+        server={props.server}
+        heading={heading}
+        items={loaded}
+        onPlay={onPlay}
+      >
         {list.kind === "Playlist" ? (
-          <div className="flex items-center gap-2">
-            {first === undefined || onPlay === undefined ? null : (
-              <Button type="button" size="sm" onClick={() => onPlay(first, songs)}>
-                <Play className="size-3.5 fill-current" />
-                {Library.progress(first) === undefined ? "Play" : "Resume"}
-              </Button>
-            )}
+          <>
             <Button
               type="button"
               variant={deleting.kind === "Confirming" ? "destructive" : "outline"}
-              size="sm"
+              size="lg"
+              className="min-h-11 lg:min-h-0"
               loading={deleting.kind === "Deleting"}
               onClick={() => props.onDelete(list.playlist)}
             >
-              <Trash2 className="size-3.5" />
+              <Trash2 />
               {deleting.kind === "Confirming" ? `Delete "${title}"` : "Delete playlist"}
             </Button>
             {deleting.kind === "Confirming" ? (
-              <Button type="button" variant="ghost" size="sm" onClick={props.onCancelDelete}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="lg"
+                className="min-h-11 lg:min-h-0"
+                onClick={props.onCancelDelete}
+              >
                 Keep
               </Button>
             ) : null}
-          </div>
+          </>
         ) : null}
-      </div>
+      </ListHeader>
 
       {deleting.kind === "Failed" ? <ProblemText problem={deleting.problem} /> : null}
 
-      {items.kind === "Loading" && isMusic ? (
+      {items.kind === "Loading" && listsSongs ? (
         <ListSkelly name="multiplex-songs" count={6} label={`Loading ${title}`} />
       ) : items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
@@ -719,7 +790,7 @@ export function ListBody(
         <LoadFailed what={title} problem={items.problem} onRetry={props.onRetry} />
       ) : items.items.length === 0 ? (
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
-      ) : isMusic ? (
+      ) : listsSongs ? (
         <TrackList
           of="Playlist"
           label={`Songs in ${title}`}

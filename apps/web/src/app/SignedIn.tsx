@@ -391,9 +391,10 @@ export function SignedIn(props: {
                       onSelect={items.open}
                       onPlay={play}
                       onWatchTogether={watchTogether}
-                      onOpenCollection={({ ratingKey, title }, sectionKey) => {
+                      onOpenCollection={(collection, sectionKey) => {
+                        const { ratingKey, title } = collection;
                         shelve(ratingKey, sectionKey);
-                        nav.open({ kind: "Collection", ratingKey, title });
+                        nav.open({ kind: "Collection", ratingKey, title, about: collection });
                       }}
                       onTune={player.tune}
                     />
@@ -417,7 +418,7 @@ export function SignedIn(props: {
                         key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
                         client={client}
                         server={catalog.server}
-                        list={{ kind: "Collection", collection: view }}
+                        list={{ kind: "Collection", collection: { ...view, ...view.about } }}
                         heading="h1"
                         shape="poster"
                         onBack={() => nav.back(home)}

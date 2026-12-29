@@ -76,7 +76,7 @@ export const Palette = {
   /** The page a collection opens; every other result opens as an item's details. */
   collectionPage: (item: MediaItem): Extract<Route, { readonly kind: "Collection" }> | undefined =>
     item.type === "collection"
-      ? { kind: "Collection", ratingKey: item.ratingKey, title: item.title }
+      ? { kind: "Collection", ratingKey: item.ratingKey, title: item.title, about: item }
       : undefined,
 
   /** Their page, or what the server lists for somebody it has no number for, such as a director. */

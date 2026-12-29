@@ -11,7 +11,6 @@ import {
   ListStart,
   MoreHorizontal,
   Play,
-  Share2,
   Star,
   Trash2,
   Users,
@@ -24,7 +23,7 @@ import type { WebClient } from "../client/index";
 import { Library, type MediaItem, type MetadataRole } from "../client/library";
 import { Playlists } from "../client/playlists";
 import { Cast } from "../client/cast";
-import { PlayQueue } from "../client/playQueue";
+import { PlayList } from "../client/playList";
 import { Watchlist } from "../client/watchlist";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -42,6 +41,7 @@ import {
   type WatchlistState,
 } from "./Home";
 import { useDownload } from "./download";
+import { ActionProblem, heroButton, HeroFrame, Poster, worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
 import { PersonFace } from "./PersonPage";
@@ -53,8 +53,9 @@ import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
 import { runResult } from "./run";
 import { Problem } from "../client/problem";
-import { LoadFailed, ProblemCard, ProblemText } from "../components/ui/problem";
+import { LoadFailed, ProblemCard } from "../components/ui/problem";
 import { useServerHref, useServerImage } from "./serverImages";
+import { ShareButton } from "./ShareButton";
 import { isMusic, songLine, songThumb } from "./songs";
 import { TrackList } from "./TrackList";
 
@@ -208,20 +209,10 @@ function Hero(props: HeroProps) {
         : undefined;
 
   return (
-    <section className="relative isolate -mx-4 overflow-hidden md:-mx-8 lg:mx-0 lg:rounded-2xl">
-      {backdrop ? (
-        <img
-          src={backdrop}
-          alt=""
-          decoding="async"
-          className="absolute inset-0 -z-20 size-full object-cover"
-        />
-      ) : null}
-      <div className="from-background via-background/96 to-background/75 lg:via-background/90 lg:to-background/40 absolute inset-0 -z-10 bg-linear-to-t lg:bg-linear-to-r" />
-      <div className="from-background via-background/30 absolute inset-0 -z-10 hidden bg-linear-to-t to-transparent lg:block" />
-
-      <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 md:px-8 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
-        <div className="flex flex-col gap-2 self-start lg:row-span-2 lg:gap-3">
+    <HeroFrame
+      backdrop={backdrop}
+      cover={
+        <>
           <Poster
             src={poster}
             title={item.title}
@@ -240,9 +231,10 @@ function Hero(props: HeroProps) {
               {remaining}
             </div>
           ) : null}
-        </div>
-
-        <div className="flex min-w-0 flex-col justify-center gap-2 self-center lg:self-start">
+        </>
+      }
+      words={
+        <>
           <div className="hidden flex-wrap items-center gap-2 lg:flex">
             <Badge variant="secondary">{Facts.typeLabel(item.type)}</Badge>
             {item.librarySectionTitle ? (
@@ -305,56 +297,14 @@ function Hero(props: HeroProps) {
               </span>
             </div>
           ) : null}
-        </div>
-
-        <div className="col-span-2 flex min-w-0 flex-col gap-5 lg:col-span-1">
-          <HeroActions {...props} />
-          {item.summary ? (
-            <p className="text-muted-foreground hidden max-w-3xl leading-6 lg:block">
-              {item.summary}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-const posterShapes = {
-  poster: "aspect-2/3",
-  square: "aspect-square",
-  photo: "aspect-4/3",
-  wide: "aspect-video",
-} as const;
-
-function Poster(props: {
-  readonly src: string | undefined;
-  readonly title: string;
-  readonly shape: keyof typeof posterShapes;
-}) {
-  const { src, title } = props;
-  const [failed, setFailed] = useState<string | undefined>(undefined);
-  return (
-    <div
-      className={cn(
-        "bg-muted ring-border relative overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl",
-        posterShapes[props.shape],
-      )}
+        </>
+      }
     >
-      {src && src !== failed ? (
-        <img
-          src={src}
-          alt={`${title} poster`}
-          decoding="async"
-          className="size-full object-cover"
-          onError={() => setFailed(src)}
-        />
-      ) : (
-        <div className="flex size-full items-center justify-center">
-          <Play className="text-muted-foreground size-10 lg:size-12" />
-        </div>
-      )}
-    </div>
+      <HeroActions {...props} />
+      {item.summary ? (
+        <p className="text-muted-foreground hidden max-w-3xl leading-6 lg:block">{item.summary}</p>
+      ) : null}
+    </HeroFrame>
   );
 }
 
@@ -385,7 +335,7 @@ function usePlay(props: HeroProps) {
       : item.type === "season" && episodes.kind === "Loaded"
         ? firstToWatch(episodes.value)
         : item.type === "album" && episodes.kind === "Loaded"
-          ? PlayQueue.firstOf(episodes.value)
+          ? PlayList.first(episodes.value)
           : undefined);
   const isArtist = item.type === "artist";
   const code = resume === undefined ? undefined : Library.episodeCode(resume);
@@ -447,9 +397,6 @@ function HeroActions(props: HeroProps) {
   const play = usePlay(props);
   const watched = useWatched(client, server, item, props.onChanged);
   const download = useDownload(client, server, item);
-  const share = useShareLink(
-    Route.on({ kind: "Item", ratingKey: item.ratingKey }, catalog.server.machineIdentifier),
-  );
   const listing = useWatchlistToggle(props.watchlist, item, props.onSetWatchlist);
   const [removing, setRemoving] = useState(false);
 
@@ -572,18 +519,12 @@ function HeroActions(props: HeroProps) {
           <Check className={watched.watched ? "text-primary" : undefined} />
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant={share.state === "Copied" ? "secondary" : "outline"}
-        size="lg"
-        className={worded}
-        title="Share"
-        aria-label={share.state === "Copied" ? "Link copied" : "Copy share link"}
-        onClick={() => void share.copy()}
-      >
-        {share.state === "Copied" ? <Check /> : <Share2 />}
-        <span className={words}>{share.state === "Copied" ? "Copied" : "Share"}</span>
-      </Button>
+      <ShareButton
+        route={Route.on(
+          { kind: "Item", ratingKey: item.ratingKey },
+          catalog.server.machineIdentifier,
+        )}
+      />
       {more.length > 0 ? <MoreMenu title={item.title} actions={more} /> : null}
       <ActionProblem problem={play.state.kind === "Failed" ? play.state.problem : undefined} />
       <ActionProblem
@@ -592,27 +533,8 @@ function HeroActions(props: HeroProps) {
       <ActionProblem
         problem={download.state.kind === "Failed" ? download.state.problem : undefined}
       />
-      <ActionProblem
-        problem={
-          share.state === "Refused"
-            ? Problem.say("This browser did not allow copying. Copy the address bar instead.")
-            : undefined
-        }
-      />
     </div>
   );
-}
-
-/** As tall as Play beside it, at every width. */
-const heroButton = "min-h-11 min-w-11 lg:min-h-0 lg:min-w-0";
-
-/** A button with words, of which a phone shows only the icon, so that the row stays one line. */
-const worded = "min-h-11 min-w-11 lg:min-h-0";
-const words = "sr-only sm:not-sr-only";
-
-/** Why one of the hero's buttons did not do what it says, on a line of its own under them. */
-function ActionProblem({ problem }: { readonly problem: Problem | undefined }) {
-  return problem === undefined ? null : <ProblemText problem={problem} className="basis-full" />;
 }
 
 type MenuAction = {
@@ -651,26 +573,6 @@ function MoreMenu(props: { readonly title: string; readonly actions: readonly Me
       </MenuPopup>
     </Menu>
   );
-}
-
-function useShareLink(route: Route) {
-  const [state, setState] = useState<"Idle" | "Copied" | "Refused">("Idle");
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  async function copy() {
-    const copied = await (navigator.clipboard
-      ?.writeText(Route.href(route, window.location.origin))
-      .then(
-        () => true,
-        () => false,
-      ) ?? Promise.resolve(false));
-    setState(copied ? "Copied" : "Refused");
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setState("Idle"), 2500);
-  }
-
-  return { state, copy };
 }
 
 type Finding =
