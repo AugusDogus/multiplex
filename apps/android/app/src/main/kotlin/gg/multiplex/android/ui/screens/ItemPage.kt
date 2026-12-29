@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
@@ -307,6 +308,7 @@ private fun Actions(details: ItemDetails, viewModel: AppViewModel) {
         when {
             expanded -> FlowRow(horizontalArrangement = gap, verticalArrangement = gap, itemVerticalAlignment = Alignment.CenterVertically) {
                 Play(details, Modifier)
+                if (details.shuffles.isNotEmpty()) ShuffleButton(details.shuffles)
                 if (canWatchTogether(item)) WatchTogetherButton(item, viewModel)
                 OtherActions(item, viewModel)
             }
@@ -322,6 +324,7 @@ private fun Actions(details: ItemDetails, viewModel: AppViewModel) {
                 if (stacked) Play(details, Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
                     if (!stacked) Play(details, Modifier.weight(1f))
+                    if (details.shuffles.isNotEmpty()) ShuffleButton(details.shuffles)
                     OtherActions(item, viewModel)
                 }
             }
@@ -368,10 +371,18 @@ private fun Play(details: ItemDetails, modifier: Modifier) {
     if (details.target == PlayState.Nothing) return
     val nav = LocalNavigator.current
     val server = LocalServer.current
-    val siblings = details.children?.takeIf { it.isNotEmpty() }
-    PlayButton(details.target, modifier) { target ->
-        nav.play(server, target, siblings?.takeIf { target.type == "track" } ?: listOf(target))
-    }
+    PlayButton(details.target, modifier) { target -> nav.play(server, target, details.queueWith(target)) }
+}
+
+@Composable
+private fun ShuffleButton(songs: List<MediaItem>) {
+    val nav = LocalNavigator.current
+    val server = LocalServer.current
+    OutlinedIconButton(
+        onClick = { songs.shuffled().let { nav.play(server, it.first(), it) } },
+        modifier = Modifier.size(PlayHeight),
+        border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+    ) { Icon(Icons.Default.Shuffle, SHUFFLE) }
 }
 
 /** What is beside Play, all as tall as it is. */
@@ -413,6 +424,8 @@ private fun PlayButton(target: PlayState, modifier: Modifier, onPlay: (MediaItem
 }
 
 private val PlayHeight = 48.dp
+
+const val SHUFFLE = "Shuffle"
 
 /** A check, filled once the item is watched. It flips when the server has saved it. */
 @Composable

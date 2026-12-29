@@ -68,7 +68,7 @@ import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
 import gg.multiplex.android.ui.screens.PLAYBACK
 import gg.multiplex.android.ui.screens.PlaybackPage
-import gg.multiplex.android.ui.screens.QueueSheet
+import gg.multiplex.android.ui.screens.MusicSheet
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.StartRoomSheet
 import gg.multiplex.android.ui.screens.YouSheet
@@ -169,7 +169,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
                         }
                         MiniPlayerSlot(
                             viewModel,
-                            onOpenMusic = { nav.queueOpen = true },
+                            onOpenMusic = { nav.musicOpen = true },
                             onOpenVideo = { nav.playerOpen = true }.takeUnless { nav.playerOpen },
                             modifier = edge,
                         )
@@ -192,7 +192,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
         }
 
         if (nav.youOpen) YouSheet(home, viewModel, onDismiss = { nav.youOpen = false })
-        if (nav.queueOpen) QueueSheet(viewModel, onDismiss = { nav.queueOpen = false })
+        if (nav.musicOpen) MusicSheet(viewModel, onDismiss = { nav.musicOpen = false })
         if (nav.switcherOpen) LibrarySwitcher(home, viewModel, shelves, library, onDismiss = { nav.switcherOpen = false })
         nav.sheet?.let { sheet ->
             val close = { nav.sheet = null }

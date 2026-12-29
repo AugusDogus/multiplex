@@ -144,7 +144,7 @@ private fun OptionsPanel(panel: TvPanel.Options, viewModel: AppViewModel, nav: T
     val canQueue = remember(item) { viewModel.canQueue(server, item) }
     var confirming by remember(panel) { mutableStateOf(false) }
     val target = (details.target as? PlayState.Ready)?.item
-    val siblings = details.children?.takeIf { it.isNotEmpty() && target?.type == "track" } ?: listOfNotNull(target)
+    val siblings = target?.let(details::queueWith).orEmpty()
     val resuming = target?.let(::timeLeft) != null
     val stage = TvStage.of(server, item)
 

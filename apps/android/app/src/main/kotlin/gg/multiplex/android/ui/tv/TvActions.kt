@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Text
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
@@ -32,6 +34,7 @@ import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
+import gg.multiplex.android.ui.screens.SHUFFLE
 import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.canWatchTogether
@@ -52,6 +55,7 @@ internal const val ACTIONS = "actions"
 /** The buttons under a title, in order. Each shows only where it means something. */
 internal enum class TvItemAction(val label: String) {
     Play("Play"),
+    Shuffle(SHUFFLE),
     WatchTogether("Watch Together"),
     Watched(MARK_WATCHED),
     Watchlist(WATCHLIST),
@@ -64,8 +68,9 @@ internal const val SUMMARY_FITS = 160
 /** Titles that hold others, whose first one says nothing about the rest. */
 private val MIXED = setOf("photoalbum", MediaCollection.TYPE, Playlist.TYPE)
 
-internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?): List<TvItemAction> = buildList {
+internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?, canShuffle: Boolean = false): List<TvItemAction> = buildList {
     if (target != PlayState.Nothing) add(TvItemAction.Play)
+    if (canShuffle) add(TvItemAction.Shuffle)
     val menu = itemMenu(item, watchlist = null, canQueue = false, download = null, onPage = true)
     if (canWatchTogether(item)) add(TvItemAction.WatchTogether)
     if (hasWatchedCheck(item)) add(TvItemAction.Watched)
@@ -94,8 +99,7 @@ internal fun TvActions(
     viewModel: AppViewModel,
     nav: TvNavigator,
     modifier: Modifier = Modifier,
-    /** The tracks that play on after the first. */
-    siblings: List<MediaItem>? = null,
+    details: ItemDetails? = null,
 ) {
     val scope = rememberCoroutineScope()
     var saving by remember(item.ratingKey) { mutableStateOf(false) }
@@ -108,11 +112,12 @@ internal fun TvActions(
                     spot,
                     if (ready != null && timeLeft(ready) != null) "Resume" else action.label,
                     Icons.Default.PlayArrow,
-                    onClick = { ready?.let { nav.play(server, it, siblings?.takeIf { _ -> it.type == "track" } ?: listOf(it)) } },
+                    onClick = { ready?.let { nav.play(server, it, details?.queueWith(it) ?: listOf(it)) } },
                     busy = target is PlayState.Loading,
                     // On a show, which episode this starts.
                     trailing = ready?.takeIf { it.ratingKey != item.ratingKey }?.let(::episodeNumber),
                 )
+                TvItemAction.Shuffle -> TvAction(spot, action.label, Icons.Default.Shuffle, onClick = { details?.shuffles?.shuffled()?.let { nav.play(server, it.first(), it) } })
                 TvItemAction.WatchTogether -> TvAction(spot, action.label, Icons.Default.Groups, onClick = { viewModel.pickFriends(server, item) })
                 TvItemAction.Watched -> TvAction(
                     spot,

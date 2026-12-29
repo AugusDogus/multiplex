@@ -5,16 +5,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import gg.multiplex.android.playback.NowPlaying
+import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SignInScreen
+import gg.multiplex.android.ui.screens.SongControls
+import gg.multiplex.android.ui.screens.SongPlayer
 import gg.multiplex.android.ui.screens.hubShelves
 import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.MultiplexTheme
@@ -23,6 +30,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.SyncplayMachine
@@ -75,6 +83,23 @@ class PhoneScreensTest {
         compose.waitForIdle()
         assertEquals(3, loads)
         assertEquals("programs can be tuned again", 5 * HOUR_MS, (shown as? Guide.Ready)?.tv?.windowStartMs)
+    }
+
+    @Test
+    fun `the song player shows where the song is, and goes back, on and to any place in it`() {
+        val now = NowPlaying("1", "Spit", "Llamigos", null, MediaTrack.Audio, live = false)
+        val song = PlaybackStatus.Active(now, positionMs = 65_000, durationMs = 400_000, paused = false, buffering = false, rate = 1f, hasNext = false, sampledAtMs = 0)
+        val pressed = mutableListOf<String>()
+        compose.setContent {
+            MultiplexTheme { SongPlayer(song, SongControls({ pressed += "pause" }, { pressed += "previous" }, { pressed += "next" }, { pressed += "seek ${it / 1_000}" }, {})) }
+        }
+        compose.onNodeWithText("1:05").assertExists()
+        compose.onNodeWithText("6:40").assertExists()
+        compose.onNodeWithContentDescription("Previous track").performClick()
+        compose.onNodeWithContentDescription("Pause").performClick()
+        compose.onNodeWithContentDescription("Next track").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Position").performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
+        assertEquals(listOf("previous", "pause", "seek 200"), pressed)
     }
 
     @Test

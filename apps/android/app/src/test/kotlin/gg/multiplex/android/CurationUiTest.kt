@@ -378,6 +378,37 @@ class CurationUiTest {
         }
     }
 
+    @Test
+    fun `an artist plays every song, album after album, and an album its own`() = runTest {
+        fun song(key: String, title: String) = """{"ratingKey":"$key","key":"/library/metadata/$key","type":"track","title":"$title","Media":[{"container":"mp3","Part":[{"key":"/p/$key","container":"mp3"}]}]}"""
+        fun row(key: String, type: String) = """{"ratingKey":"$key","key":"/library/metadata/$key/children","type":"$type","title":"$type"}"""
+        val bodies = mapOf(
+            "/library/metadata/1" to row("1", "artist"),
+            "/library/metadata/1/children" to row("2", "album"),
+            "/library/metadata/1/allLeaves" to listOf(song("3", "Spit"), song("4", "Wool")).joinToString(),
+            "/library/metadata/2" to row("2", "album"),
+            "/library/metadata/2/children" to song("3", "Spit"),
+        )
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse.Builder().body("""{"MediaContainer":{"Metadata":[${bodies.getValue(request.url.encodedPath)}]}}""").build()
+            }
+            server.start()
+            val den = VerifiedServer("Den", "den", server.url("/").toString().trimEnd('/'), "t", local = true, relay = false)
+            val catalog = Catalog(LibraryClient(http), backgroundScope)
+            fun row(key: String, type: String) = MediaItem(key, "/library/metadata/$key", type, type)
+            catalog.load(den, row("1", "artist"))
+            val artist = catalog.details(den, row("1", "artist")).value
+            val first = (artist.target as? PlayState.Ready)?.item ?: throw AssertionError("nothing to play: ${artist.target}")
+            assertEquals(listOf("Spit", "Wool"), artist.queueWith(first).map { it.title })
+            assertEquals("the page lists its albums", listOf("album"), artist.children?.map { it.type })
+            assertEquals(2, artist.shuffles.size)
+            catalog.load(den, row("2", "album"))
+            assertEquals("one song has no order to change", emptyList<MediaItem>(), catalog.details(den, row("2", "album")).value.shuffles)
+        }
+    }
+
     // The library a person has open, against a server
 
     @Test

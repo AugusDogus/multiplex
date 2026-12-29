@@ -305,6 +305,10 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun children(server: VerifiedServer, ratingKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List children of $ratingKey", "/library/metadata/${encode(ratingKey)}/children", MetadataBody.serializer()).map { it.metadata }
 
+    /** Every song of an artist, album after album. */
+    suspend fun songs(server: VerifiedServer, artistKey: String): PlexResult<List<MediaItem>> =
+        pms(server, "List the songs of $artistKey", "/library/metadata/${encode(artistKey)}/allLeaves", MetadataBody.serializer()).map { it.metadata }
+
     /** One item by metadata key, for example the one a Watch Together room points at. */
     suspend fun item(server: VerifiedServer, key: String): PlexResult<MediaItem> =
         pms(server, "Load $key", key, MetadataBody.serializer()).flatMap { body ->

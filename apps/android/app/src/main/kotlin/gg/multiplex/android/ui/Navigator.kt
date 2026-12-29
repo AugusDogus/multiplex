@@ -83,7 +83,7 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
     var sheet by mutableStateOf<ItemSheet?>(null)
     var youOpen by mutableStateOf(false)
     var switcherOpen by mutableStateOf(false)
-    var queueOpen by mutableStateOf(false)
+    var musicOpen by mutableStateOf(false)
 
     /** The library picked since launch; until then the Library tab reopens the last one used. */
     var library by mutableStateOf<LibrarySource?>(null)
@@ -116,7 +116,7 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
         sheet = null
         youOpen = false
         switcherOpen = false
-        queueOpen = false
+        musicOpen = false
     }
 
     override fun openLobby() {
