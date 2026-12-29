@@ -28,6 +28,8 @@ export const PageName = {
       case "Hub":
       case "Collection":
         return view.title;
+      case "Person":
+        return view.name;
       case "Rooms":
         return "Watch Together";
       case "Settings":

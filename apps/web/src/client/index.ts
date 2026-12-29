@@ -1,11 +1,18 @@
 import { Effect } from "effect";
 import { Auth, type Session } from "./auth";
 import { Browse, type BrowseFilter, type BrowseQuery } from "./browse";
+import { Cast } from "./cast";
 import type { PlexContext } from "./config";
 import { Discovery, type VerifiedServer } from "./discovery";
 import { Guide, type GuideWindow } from "./guide";
 import { Friends, Home, type HomeUser } from "./home";
-import { type Channel, Library, type MediaItem, type TimelineReport } from "./library";
+import {
+  type Channel,
+  Library,
+  type LibrarySection,
+  type MediaItem,
+  type TimelineReport,
+} from "./library";
 import {
   type MediaEnvironment,
   type PlanOptions,
@@ -75,6 +82,11 @@ export function createWebClient(ctx: PlexContext) {
     children: (server: VerifiedServer, ratingKey: string) =>
       Library.children(ctx, server, ratingKey),
     songs: (server: VerifiedServer, artistKey: string) => Library.songs(ctx, server, artistKey),
+    /** Everything in these libraries with one person in it. */
+    appearances: (server: VerifiedServer, person: string, libraries: readonly LibrarySection[]) =>
+      Cast.appearances(ctx, server, person, libraries),
+    personPicture: (server: VerifiedServer, person: string, title: MediaItem) =>
+      Cast.picture(ctx, server, person, title),
     continueWatching: (server: VerifiedServer) => Library.continueWatching(ctx, server),
     removeFromContinueWatching: (server: VerifiedServer, ratingKey: string) =>
       Library.removeFromContinueWatching(ctx, server, ratingKey),

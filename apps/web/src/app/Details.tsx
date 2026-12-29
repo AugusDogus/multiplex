@@ -23,9 +23,9 @@ import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem, type MetadataRole } from "../client/library";
 import { Playlists } from "../client/playlists";
+import { Cast } from "../client/cast";
 import { PlayQueue } from "../client/playQueue";
 import { Watchlist } from "../client/watchlist";
-import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
@@ -44,6 +44,7 @@ import {
 import { useDownload } from "./download";
 import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
+import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
 import { gridClass } from "./PagedGrid";
 import { usePosterActions, useProgressRevision } from "./posterActions";
@@ -130,6 +131,7 @@ export function Details(
     readonly catalog: Catalog;
     readonly item: MediaItem;
     readonly watchlist: WatchlistState;
+    readonly onOpenPerson: (person: Extract<Route, { readonly kind: "Person" }>) => void;
     readonly onChanged: () => void;
     /** The whole item arrived, with the library and parents a row may not name. */
     readonly onLoaded?: ((item: MediaItem) => void) | undefined;
@@ -167,7 +169,7 @@ export function Details(
           onPlay={props.onPlay}
         />
       ) : null}
-      <CastGrid roles={item.Role} />
+      <CastGrid roles={item.Role} onOpen={props.onOpenPerson} />
     </div>
   );
 }
@@ -824,42 +826,68 @@ function TechnicalStrip({ item }: { readonly item: MediaItem }) {
   );
 }
 
-function CastGrid({ roles }: { readonly roles: readonly MetadataRole[] | undefined }) {
+function CastGrid({
+  roles,
+  onOpen,
+}: {
+  readonly roles: readonly MetadataRole[] | undefined;
+  readonly onOpen: DetailsProps["onOpenPerson"];
+}) {
   if (!roles || roles.length === 0) return null;
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-2xl font-semibold tracking-tight">Cast &amp; Crew</h2>
       <div className="scrollbar-hide -mx-4 flex gap-5 overflow-x-auto px-4 pb-2 md:-mx-8 md:gap-6 md:px-8">
         {roles.slice(0, 18).map((person) => (
-          <CastMember key={`${person.tag}-${person.role ?? "role"}`} person={person} />
+          <CastMember
+            key={`${person.tag}-${person.role ?? "role"}`}
+            person={person}
+            onOpen={onOpen}
+          />
         ))}
       </div>
     </section>
   );
 }
 
-function CastMember({ person }: { readonly person: MetadataRole }) {
-  const image = useServerImage(person.thumb, 160, 160);
-  const initials = person.tag
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("");
-  return (
-    // As wide as the face, so that the first one starts where everything else on the page does.
-    <div className="flex w-24 shrink-0 flex-col items-center gap-3 text-center">
-      <Avatar className="size-24">
-        {image ? <AvatarImage src={image} alt="" /> : null}
-        <AvatarFallback>{initials}</AvatarFallback>
-      </Avatar>
-      <div className="flex w-full flex-col gap-2">
-        <p className="line-clamp-2 text-sm leading-5 font-medium">{person.tag}</p>
+/** Leads to what else they are in, if the server numbers its cast. */
+function CastMember({
+  person,
+  onOpen,
+}: {
+  readonly person: MetadataRole;
+  readonly onOpen: DetailsProps["onOpenPerson"];
+}) {
+  const hrefOf = useServerHref();
+  const id = Cast.idOf(person);
+  const look = "flex w-24 shrink-0 flex-col items-center gap-3 text-center";
+  const face = (
+    <>
+      <PersonFace name={person.tag} picture={person.thumb} className="size-24" />
+      <span className="flex w-full flex-col gap-2">
+        <span className="line-clamp-2 text-sm leading-5 font-medium">{person.tag}</span>
         {person.role ? (
-          <p className="text-muted-foreground line-clamp-3 text-xs leading-5">{person.role}</p>
+          <span className="text-muted-foreground line-clamp-3 text-xs leading-5">
+            {person.role}
+          </span>
         ) : null}
-      </div>
-    </div>
+      </span>
+    </>
+  );
+  // As wide as the face, so that the first one starts where everything else on the page does.
+  if (id === undefined) return <div className={look}>{face}</div>;
+  const route = { kind: "Person", id, name: person.tag, picture: person.thumb } as const;
+  return (
+    <a
+      href={hrefOf(route)}
+      onClick={(event) => InAppLink.follow(event, () => onOpen(route))}
+      className={cn(
+        look,
+        "group focus-visible:ring-ring rounded-xl outline-none focus-visible:ring-2",
+      )}
+    >
+      {face}
+    </a>
   );
 }
 

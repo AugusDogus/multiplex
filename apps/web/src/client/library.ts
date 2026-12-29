@@ -97,6 +97,9 @@ const MetadataTag = S.Struct({
 });
 
 const MetadataRole = S.Struct({
+  id: S.optionalKey(S.Int),
+  /** What lists everything else with this person in it, such as `actor=5`. */
+  filter: S.optionalKey(S.String),
   tag: S.String,
   role: S.optionalKey(S.String),
   thumb: S.optionalKey(S.String),

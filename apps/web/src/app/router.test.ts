@@ -71,6 +71,7 @@ describe("The server an address names", () => {
         query: { sort: { key: "titleSort", direction: "asc" }, filters: { genre: "3" } },
       },
       { kind: "Hub", key: "/hubs/home/recentlyAdded", title: "New" },
+      { kind: "Person", id: "5", name: "Ana Reyes" },
     ];
     const placed = routes.map((route) => Route.on(route, server));
     expect(placed.map(Route.format)).toEqual([
@@ -80,6 +81,7 @@ describe("The server an address names", () => {
       "/library?section=4&server=9f2b7c0de1",
       "/library?section=4&pivot=library&genre=3&sort=titleSort&server=9f2b7c0de1",
       "/hub?key=%2Fhubs%2Fhome%2FrecentlyAdded&title=New&server=9f2b7c0de1",
+      "/person/5?name=Ana+Reyes&server=9f2b7c0de1",
     ]);
     for (const route of placed) {
       expect(at(Route.format(route))).toEqual(route);
