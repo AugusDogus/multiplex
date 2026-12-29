@@ -50,13 +50,4 @@ describe("PlayQueue", () => {
     expect(keys(PlayQueue.upNext(queue))).toBe("dc");
     expect(PlayQueue.within(PlayQueue.from(d), album).items).toEqual([d]);
   });
-
-  test("Play starts an album at its first song, or in the chapter that was begun", () => {
-    expect(PlayQueue.firstOf([song("a", { viewCount: 3 }), b])?.ratingKey).toBe("a");
-    const begun = { viewOffset: 60_000, duration: 5_400_000 };
-    expect(PlayQueue.firstOf([a, song("b", begun)])?.ratingKey).toBe("b");
-    // A server can keep the place of a song too, but nobody wants to start one in the middle.
-    expect(PlayQueue.firstOf([a, song("b", { ...begun, duration: 240_000 })])?.ratingKey).toBe("a");
-    expect(PlayQueue.firstOf([])).toBeUndefined();
-  });
 });

@@ -131,6 +131,7 @@ describe("command palette", () => {
       kind: "Collection",
       ratingKey: "30",
       title: "Home Movies",
+      about: collection,
     });
     expect(Palette.collectionPage(item("10", "Home Alone"))).toBeUndefined();
   });

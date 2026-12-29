@@ -1,6 +1,6 @@
 import { Result, Schema as S } from "effect";
 import { BrowseQuery, type LibraryPivot } from "../client/browse";
-import { MediaKind } from "../client/library";
+import { type Collection, MediaKind } from "../client/library";
 
 /**
  * Every address the web app answers, as one value. The address bar is the source of truth for
@@ -26,6 +26,8 @@ import { MediaKind } from "../client/library";
  *
  * - `/room/:roomId` a Watch Together room; `/r/:roomId` and `?roomId=` parse to the same route
  */
+type CollectionAbout = Pick<Collection, "thumb" | "art" | "summary">;
+
 export type Route =
   | { readonly kind: "Home" }
   | { readonly kind: "Library"; readonly media: MediaKind | null }
@@ -50,6 +52,8 @@ export type Route =
       readonly kind: "Collection";
       readonly ratingKey: string;
       readonly title: string;
+      /** Its pictures and words, when it was opened from a list. An address does not have them. */
+      readonly about?: CollectionAbout | undefined;
       readonly server?: string;
     }
   /** What one member of a cast is in. */

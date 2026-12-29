@@ -1,4 +1,4 @@
-import { Library, type MediaItem } from "./library";
+import type { MediaItem } from "./library";
 
 /** The songs to play in order, and which of them plays. */
 export type PlayQueue = {
@@ -60,10 +60,4 @@ export const PlayQueue = {
   /** Takes the song `place` places into `upNext` out. */
   remove: (queue: PlayQueue, place: number): PlayQueue =>
     withItems(queue, (items) => items.splice(queue.index + 1 + place, 1)),
-
-  /** The song Play starts in an album: the chapter a spoken book is at, else the first. */
-  firstOf: (album: readonly MediaItem[]): MediaItem | undefined => {
-    const songs = album.filter(isSong);
-    return songs.find((song) => Library.resumeMs(song) > 0) ?? songs[0];
-  },
 } as const;

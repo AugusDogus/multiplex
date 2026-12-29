@@ -112,6 +112,8 @@ const body = (list: OpenList, overrides: Partial<Parameters<typeof ListBody>[0]>
       shape="poster"
       items={{ kind: "Loaded", items: [movie("101"), movie("102")] }}
       deleting={{ kind: "Idle" }}
+      server={server}
+      onPlay={noop}
       onBack={noop}
       onRetry={noop}
       onDelete={noop}
@@ -310,6 +312,26 @@ describe("Library tabs", () => {
     expect(page).toContain(">2 items<");
     expect(page).toContain('aria-label="Sci-Fi Classics items"');
     expect(page).not.toContain("Delete");
+  });
+
+  test("a collection is headed by what it is, Play and Share, and a playlist by Play alone", () => {
+    const page = body({ kind: "Collection", collection });
+    expect(page).toMatch(/>Collection<.*>Augie(&#x27;|')s Haus</);
+    expect(page).toMatch(/>Play<.*>Share</);
+    // A playlist belongs to one account, so nobody else could open its link.
+    const list = body(friday);
+    expect(list).toContain(">Playlist<");
+    expect(list).toContain(">Play<");
+    expect(list).not.toContain("Share");
+    expect(page + list).not.toContain("Shuffle");
+  });
+
+  test("songs can be shuffled, and a list where nothing plays has no Play", () => {
+    const songs = { kind: "Loaded", items: [song("1"), song("2")] } as const;
+    expect(body({ kind: "Collection", collection }, { items: songs })).toContain(">Shuffle<");
+    const photos = [movie("1", { type: "photo" })];
+    const page = body(friday, { items: { kind: "Loaded", items: photos } });
+    expect(page).not.toMatch(/>(Play|Shuffle)</);
   });
 
   test("an opened playlist renders Delete, its confirming state and a failed delete", () => {

@@ -126,6 +126,16 @@ test("search finds a collection, which opens as its items", async () => {
   expect(items.map((i) => i.ratingKey)).toEqual(["101", "102"]);
 });
 
+test("a collection known by its number alone finds its cover through the library it is in", async () => {
+  const items = await run(client.collectionItems(server, "901"));
+  const found = await run(client.collectionOf(server, "901", items));
+  expect(found).toMatchObject({ title: "Sci-Fi Classics", childCount: 2 });
+  expect([found?.thumb, found?.art, found?.summary]).not.toContain(undefined);
+  expect(await run(client.collectionOf(server, "999", items))).toBeUndefined();
+  // Titles that name no library lead nowhere, which is no reason to fail.
+  expect(await run(client.collectionOf(server, "901", []))).toBeUndefined();
+});
+
 test("search finds a person once, who is in what their page lists", async () => {
   const { people } = await run(client.search(server, "ana reyes"));
   expect(people).toMatchObject([{ name: "Ana Reyes", libraries: ["Movies", "TV Shows"] }]);

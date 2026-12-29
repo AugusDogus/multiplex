@@ -272,6 +272,7 @@ const Collection = S.Struct({
   title: S.String,
   summary: S.optionalKey(S.String),
   thumb: S.optionalKey(S.String),
+  art: S.optionalKey(S.String),
   childCount: S.optionalKey(PlexCount),
 });
 export type Collection = typeof Collection.Type;
@@ -724,6 +725,24 @@ export const Library = {
       `/library/collections/${encodeURIComponent(ratingKey)}/children`,
       Listing,
     ).pipe(Effect.map(listingItems)),
+
+  /**
+   * The collection that holds `items`, with its cover and art. Only the library it is in lists
+   * those, which its titles name.
+   */
+  collectionOf: (
+    ctx: PlexContext,
+    server: VerifiedServer,
+    ratingKey: string,
+    items: readonly MediaItem[],
+  ) => {
+    const section = items.find((item) => item.librarySectionID !== undefined)?.librarySectionID;
+    return section === undefined
+      ? Effect.succeed(undefined)
+      : Library.collections(ctx, server, String(section)).pipe(
+          Effect.map((all) => all.find((collection) => collection.ratingKey === ratingKey)),
+        );
+  },
 
   /**
    * Global search across every library on the server, grouped by what the results are. Plex leaves
