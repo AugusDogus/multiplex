@@ -65,6 +65,11 @@ public enum PlaybackStatus: Sendable, Equatable {
 }
 
 extension PlaybackStatus {
+    /// Whether it stopped for good. The player's clock then says nothing about where the viewer was.
+    public var isFailed: Bool {
+        if case .failed = self { true } else { false }
+    }
+
     /// Whether the play button pauses. A video that stalled still counts as playing: it carries on
     /// by itself once it has data. One loaded paused does not, which only `wantsToPlay` tells apart.
     public func isUnderWay(wantsToPlay: Bool) -> Bool {
@@ -91,17 +96,22 @@ extension Problem {
 
     private static let lostConnectionCodes: Set<Int> = [
         NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
-        NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed,
+        NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed, NSURLErrorResourceUnavailable,
     ]
 }
 
 /// Notices a server that takes requests and never answers. A player waits for one without end.
 public struct Starvation: Sendable {
     /// Longer than a server takes to start converting a video.
-    private static let patience = Duration.seconds(30)
+    public static let silence = Duration.seconds(30)
+    /// A Plex server ends every file it is sending to an account when something the account played has
+    /// stopped. The player asks for the rest only once its own half minute is over.
+    public static let cutFile = Duration.seconds(5)
+
+    private let patience: Duration
     private var last: (bufferedMs: UInt64?, at: ContinuousClock.Instant)?
 
-    public init() {}
+    public init(patience: Duration = silence) { self.patience = patience }
 
     /// Whether a player that waits for data has had none for too long. `bufferedMs` is where its buffer ends.
     public mutating func isStarved(isWaiting: Bool, bufferedMs: UInt64?, at now: ContinuousClock.Instant = .now) -> Bool {
@@ -109,7 +119,7 @@ public struct Starvation: Sendable {
             last = nil
             return false
         }
-        if let last, last.bufferedMs == bufferedMs { return now - last.at >= Self.patience }
+        if let last, last.bufferedMs == bufferedMs { return now - last.at >= patience }
         last = (bufferedMs, now)
         return false
     }

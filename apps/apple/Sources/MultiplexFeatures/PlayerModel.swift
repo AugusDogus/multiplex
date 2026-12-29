@@ -109,6 +109,10 @@ public final class PlayerModel {
     @ObservationIgnored private let reporter = ViewingReporter()
     /// The newest report under way. Plex makes sense of reports only in order, so each waits for the last.
     @ObservationIgnored private var lastReport: Task<Void, Never>?
+    /// The report that the last title has stopped, until the server answers it.
+    @ObservationIgnored private var farewell: Task<Void, Never>?
+    /// A server that does not answer must not keep the next title from starting.
+    private static let farewellPatience = Duration.milliseconds(1_500)
     @ObservationIgnored private var activeTranscodeSession: (id: String, server: VerifiedServer)?
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
     @ObservationIgnored private var isPlayingLocalFile = false
@@ -498,9 +502,11 @@ public final class PlayerModel {
                 onServer: onServer
             )
         }
-        guard !preserveTrackSelection, defaults.choosesTracks, item.playable == .video else { return begin(item, presentation) }
+        let picksTracks = !preserveTrackSelection && defaults.choosesTracks && item.playable == .video
+        guard picksTracks || farewell != nil else { return begin(item, presentation) }
         let key = downloadKey ?? currentScopedDownloadKey(for: item.ratingKey)
         if let key, downloads?.localFileURL(for: key) != nil {
+            guard picksTracks else { return begin(item, presentation) }
             let copy = withPreferredTracks(item, key: key)
             return begin(copy, .video(copy))
         }
@@ -514,8 +520,10 @@ public final class PlayerModel {
         self.presentation = presentation
         controller.awaitItem()
         preparation = Task { [weak self] in
-            guard let ready = await self?.withPreferredTracks(item, on: server, resumeAtMs: resumeAtMs), !Task.isCancelled, let self, self.current?.ratingKey == item.ratingKey else { return }
-            begin(ready.item, .video(ready.item), onServer: ready.onServer)
+            let ready = picksTracks ? await self?.withPreferredTracks(item, on: server, resumeAtMs: resumeAtMs) : nil
+            await self?.farewellHeard()
+            guard !Task.isCancelled, let self, self.current?.ratingKey == item.ratingKey else { return }
+            if let ready { begin(ready.item, .video(ready.item), onServer: ready.onServer) } else { begin(item, presentation) }
         }
     }
 
@@ -895,9 +903,25 @@ public final class PlayerModel {
         // Decided now: the current server may be another one by the time the reports before this are through.
         guard let targetServer = targetServer(for: snapshot.downloadKey) else { return keep(snapshot) }
         let previous = lastReport
-        lastReport = Task { [weak self] in
+        let report = Task { [weak self] in
             await previous?.value
             await self?.deliver(state, snapshot, to: targetServer, isTurn: isTurn)
+        }
+        lastReport = report
+        guard state == .stopped else { return }
+        farewell = report
+        Task { [weak self] in
+            await report.value
+            if self?.farewell == report { self?.farewell = nil }
+        }
+    }
+
+    /// Waits until the server has answered that the last title stopped. It ends every file it is sending
+    /// to the account when it hears that, also one that was opened a moment too early.
+    private func farewellHeard() async {
+        let deadline = ContinuousClock.now + Self.farewellPatience
+        while farewell != nil, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 

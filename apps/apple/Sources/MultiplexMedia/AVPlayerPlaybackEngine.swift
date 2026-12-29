@@ -161,6 +161,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         loadGeneration &+= 1
         let generation = loadGeneration
         isLive = source.isLive
+        let isFile = if case .direct = intent { !source.url.isFileURL } else { false }
 
         let item = AVPlayerItem(url: source.url)
         if let subtitleRule = Self.makeNativeSubtitleStyleRule() {
@@ -247,12 +248,15 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             }
         })
         starvationTask = Task { [weak self] in
-            var starvation = Starvation()
+            var starvation = Starvation(), cut = Starvation(patience: Starvation.cutFile)
             while true {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.loadGeneration == generation else { return }
                 let isWaiting = self.state.isUnderWay && self.state.isBuffering && !self.isAwaitingDecision
-                let isStarved = starvation.isStarved(isWaiting: isWaiting, bufferedMs: self.reading.bufferedMs.last?.upperBound)
+                let bufferedMs = self.reading.bufferedMs.last?.upperBound
+                // Only once some of it is here: a server may have to wake its disk first.
+                if cut.isStarved(isWaiting: isWaiting && isFile && bufferedMs != nil, bufferedMs: bufferedMs), self.onStreamLost?(self.lostSnapshot(autoplay: true)) == true { return }
+                let isStarved = starvation.isStarved(isWaiting: isWaiting, bufferedMs: bufferedMs)
                 if self.state.isStarved != isStarved { self.state.isStarved = isStarved }
             }
         }
@@ -314,6 +318,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             }
         case .failed:
             state.isReadyToPlay = false
+            // It may have failed on its way to where the viewer was.
+            state.positionMs = resumeTargetMs ?? lostSnapshot(autoplay: true).positionMs
             pendingResumeSeekMs = nil
             resumeTargetMs = nil
             pendingAutoplay = false
@@ -628,7 +634,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     private func tick(_ time: CMTime) {
         if time.isNumeric, time.seconds.isFinite, time.seconds >= 0 {
-            if resumeTargetMs == nil, !state.isSeeking {
+            if resumeTargetMs == nil, !state.isSeeking, !state.status.isFailed {
                 state.positionMs = UInt64(time.seconds * 1000)
                 state.sampledAtMs = PlaybackState.clockMs()
             }
@@ -656,6 +662,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
         // A channel's failure arrives through its status, which may open it again.
         if !isLive, let error = player.currentItem?.error {
+            state.positionMs = resumeTargetMs ?? lostSnapshot(autoplay: true).positionMs
             state.status = .failed(.stopped(by: error))
             return
         }

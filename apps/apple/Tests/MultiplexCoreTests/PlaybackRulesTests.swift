@@ -45,12 +45,16 @@ struct PlaybackRulesTests {
         #expect(!isStarved(after: 60, bufferedMs: 4_000))
         #expect(!isStarved(after: 91, bufferedMs: 4_000, isWaiting: false))
         #expect(!isStarved(after: 92, bufferedMs: 4_000))
+        var file = Starvation(patience: Starvation.cutFile)
+        let isCut = [0, 4, 5].map { file.isStarved(isWaiting: true, bufferedMs: 6_000, at: start + .seconds($0)) }
+        #expect(isCut == [false, false, true])
     }
 
     @Test func onlyALostServerIsBlamedOnTheConnection() {
         let lost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
         let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: lost])
-        for cause in [lost, wrapped] {
+        let silent = NSError(domain: NSURLErrorDomain, code: NSURLErrorResourceUnavailable)
+        for cause in [lost, wrapped, silent] {
             let message = Problem.stopped(by: cause).message
             #expect(message.contains("lost its connection to your Plex server"))
             #expect(!message.contains("lower quality"))
