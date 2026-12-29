@@ -417,10 +417,6 @@ fn transport_button(s: &DesktopState, control: TransportControl) -> El {
 /// The scrubber, with the time at each end.
 /// How far along its program a channel is. It is not for seeking: a broadcast has no end to go to.
 fn live_progress(live: &LiveNow) -> El {
-    let label = live.behind_ms.map_or_else(
-        || "LIVE".to_owned(),
-        |ms| format!("{} behind live", format_mmss(ms)),
-    );
     let time = |line: String, ink| {
         text(line)
             .font(font(TypeRole::Caption, 0.0).mono())
@@ -432,7 +428,19 @@ fn live_progress(live: &LiveNow) -> El {
         .items_center()
         .gap(space::MD)
         .h(space::XL)
-        .child(time(label, c(p().live)))
+        .child(match live.behind_ms {
+            None => el()
+                .px(space::SM)
+                .py(space::LINE * 2.0)
+                .radius(PILL)
+                .fill(c(p().live))
+                .child(
+                    text("Live")
+                        .font(font(TypeRole::Overline, 200.0))
+                        .color(c(ART.text_primary)),
+                ),
+            Some(ms) => time(format!("{} behind live", format_mmss(ms)), c(p().live)),
+        })
         .children(live.progress.map(|(fraction, left)| {
             let left = format!("-{}", format_mmss(left));
             el().role("progressbar")

@@ -583,6 +583,7 @@ impl Worker {
             Command::Sync(_)
                 | Command::Rooms(_)
                 | Command::RoomPosters(..)
+                | Command::Faces
                 | Command::Art(..)
                 | Command::Grid(..)
                 | Command::FilterValues(..)
@@ -685,6 +686,15 @@ impl Worker {
                 let session = self.session.clone();
                 let send = self.send.clone();
                 thread::spawn(move || send(Update::Rooms(request, session.rooms())));
+            }
+            Command::Faces => {
+                let session = self.session.clone();
+                let send = self.send.clone();
+                thread::spawn(move || {
+                    if let Ok(friends) = session.friends() {
+                        send(Update::Faces(friends));
+                    }
+                });
             }
             Command::RoomPosters(request, rooms) => {
                 let session = self.session.clone();

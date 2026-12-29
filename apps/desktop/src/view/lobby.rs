@@ -1,5 +1,5 @@
 //! The Watch Together page: the open room before and while it plays, or the rooms to join.
-use mpx_core_rs::{LobbyWait, SeatStatus};
+use mpx_core_rs::{SeatStatus, lobby_hint};
 use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
@@ -149,13 +149,13 @@ fn hero(s: &DesktopState, width: f32) -> El {
 }
 
 /// The one thing the room is waiting for, or how it is playing.
-fn status(s: &DesktopState) -> &'static str {
+fn status(s: &DesktopState) -> String {
     match s.room.phase {
-        RoomPhase::Offline => "Not connected",
-        RoomPhase::Connecting => "Connecting to the room",
-        RoomPhase::Reconnecting => "Reconnecting to the room",
-        RoomPhase::Lobby => LobbyWait::new(&s.room.participants, s.room.local_user_id).hint(),
-        RoomPhase::Started => "Watching now",
+        RoomPhase::Offline => "Not connected".into(),
+        RoomPhase::Connecting => "Connecting to the room".into(),
+        RoomPhase::Reconnecting => "Reconnecting to the room".into(),
+        RoomPhase::Lobby => lobby_hint(&s.room.participants, s.room.local_user_id),
+        RoomPhase::Started => "Watching now".into(),
     }
 }
 
@@ -262,12 +262,12 @@ pub(super) fn seat(s: &DesktopState, index: usize) -> El {
         SeatStatus::InLobby => c(p().accent),
         SeatStatus::Watching => c(p().sync_active),
     };
+    let words = match status {
+        SeatStatus::InLobby if seat.is_ready => "Ready",
+        status => status.label(),
+    };
     let dot = space::MD;
-    let thumb = s
-        .account
-        .as_ref()
-        .filter(|account| account.id == seat.plex_user_id)
-        .and_then(|account| account.thumb.as_deref());
+    let thumb = s.face_of(seat.plex_user_id);
     let mut name = row().w_full().min_w(0.0).gap(space::XS).child(
         text(seat.display_name.clone())
             .shrink()
@@ -282,7 +282,7 @@ pub(super) fn seat(s: &DesktopState, index: usize) -> El {
     row()
         .key(format!("room-seat-{index}"))
         .role("listitem")
-        .label(format!("{}, {}", seat.display_name, status.label()))
+        .label(format!("{}, {words}", seat.display_name))
         .items_center()
         .gap(space::MD)
         .padding(space::MD)
@@ -300,13 +300,7 @@ pub(super) fn seat(s: &DesktopState, index: usize) -> El {
                         .child(el().size(dot, dot).radius(PILL).fill(ink)),
                 ),
         )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(name)
-                .child(note(status.label())),
-        )
+        .child(col().grow(1.0).min_w(0.0).child(name).child(note(words)))
 }
 
 /// Rooms this account was asked to, and a way in for a link from elsewhere.
@@ -362,7 +356,7 @@ fn empty() -> El {
     col()
         .key("rooms-empty")
         .role("status")
-        .label("No rooms yet")
+        .label("No active rooms")
         .w_full()
         .items_center()
         .gap(space::SM)
@@ -372,12 +366,12 @@ fn empty() -> El {
         .border(space::LINE, a(p().text_primary, veil::SOFT))
         .child(icon(&ICON_USERS, space::XL + space::SM).color(c(p().text_tertiary)))
         .child(
-            text("No rooms yet")
+            text("No active rooms")
                 .font(font(TypeRole::Body, 200.0))
                 .color(c(p().text_primary)),
         )
         .child(note(
-            "Open a movie or episode and choose Watch Together beside Play.",
+            "Nobody has invited you to a room yet. To start one, open a movie or an episode and press Watch Together.",
         ))
 }
 

@@ -5,7 +5,7 @@ use rune::{El, col, el, icon, row, text};
 
 use super::{
     PILL, a,
-    browse::scroller,
+    browse::{face, scroller},
     c,
     controls::{Tone, button, icon_button, switch},
     font,
@@ -13,6 +13,7 @@ use super::{
     shade,
 };
 use crate::{
+    live::Command,
     playback_defaults::PlaybackSetting,
     state::{AddTheme, DesktopState, Menu, Panel, SettingsPage},
     themes::{Appearance, Scheme, Skin, Theme, built_in, color},
@@ -204,7 +205,112 @@ fn appearance(s: &DesktopState, w: f32) -> El {
         .child(footnote(
             "Choose a light and dark palette independently. System follows your device.",
         ));
-    settings_page(w, SettingsPage::Appearance, vec![scheme, themes])
+    let mut sections = vec![scheme, themes];
+    if s.profiles.len() > 1 {
+        sections.push(col().w_full().gap(GAP).child(label("Profile")).child(tiles(
+            s.profiles.iter().map(|profile| profile_tile(s, profile)),
+            w,
+        )));
+    }
+    if s.servers.len() > 1 {
+        let servers = s.servers.iter().enumerate();
+        sections.push(col().w_full().gap(GAP).child(label("Server")).child(tiles(
+            servers.map(|(i, server)| server_tile(s, i, &server.name)),
+            w,
+        )));
+    }
+    sections.push(
+        col()
+            .w_full()
+            .gap(space::XS)
+            .child(label("About"))
+            .child(footnote(concat!(
+                "Multiplex ",
+                env!("CARGO_PKG_VERSION"),
+                " for desktop"
+            ))),
+    );
+    settings_page(w, SettingsPage::Appearance, sections)
+}
+
+/// Choices in two columns.
+fn tiles(tiles: impl Iterator<Item = El>, w: f32) -> El {
+    let each = ((w - space::SM) / 2.0).floor();
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(space::SM)
+        .children(tiles.map(|tile| tile.w(each)))
+}
+
+/// One of several, with a check on the one in use.
+fn tile(key: String, name: &str, active: bool, lead: El, detail: Option<&str>) -> El {
+    row()
+        .key(key)
+        .role("radio")
+        .label(name.to_owned())
+        .checked(active)
+        .focusable(true)
+        .items_center()
+        .gap(space::MD)
+        .px(space::MD)
+        .py(space::SM + space::XS / 2.0)
+        .radius(space::MD)
+        .fill(a(p().surface1, veil::GLASS))
+        .border(
+            space::LINE,
+            a(
+                p().text_primary,
+                if active { veil::GLASS } else { veil::SOFT },
+            ),
+        )
+        .hover_fill(c(p().surface2))
+        .child(lead)
+        .child(
+            text(name.to_owned())
+                .grow(1.0)
+                .min_w(0.0)
+                .font(font(TypeRole::Caption, if active { 100.0 } else { 0.0 }))
+                .color(c(p().text_primary))
+                .truncate(),
+        )
+        .children(detail.map(|detail| {
+            text(detail.to_owned())
+                .font(font(TypeRole::Overline, 0.0))
+                .color(c(p().text_secondary))
+        }))
+        .children(active.then(|| icon(&ICON_CHECK, space::LG).color(c(p().text_primary))))
+}
+
+fn profile_tile(s: &DesktopState, profile: &crate::net::Profile) -> El {
+    let uuid = s.account.as_ref().and_then(|account| account.uuid.as_ref());
+    let active = uuid == Some(&profile.uuid);
+    let chosen = profile.clone();
+    let face = face(s, &profile.title, profile.thumb.as_deref(), space::XL);
+    tile(
+        format!("settings-profile-{}", profile.uuid),
+        &profile.title,
+        active,
+        face,
+        profile.protected.then_some("PIN"),
+    )
+    .on_press(move |s: &mut DesktopState| {
+        if !active {
+            s.switch_profile(chosen.clone())
+        }
+    })
+}
+
+fn server_tile(s: &DesktopState, index: usize, name: &str) -> El {
+    let active = s.active_server == Some(index);
+    let lead = icon(&ICON_MONITOR, space::LG).color(c(p().text_secondary));
+    tile(format!("settings-server-{index}"), name, active, lead, None).on_press(
+        move |s: &mut DesktopState| {
+            if !active {
+                s.send(Command::Switch(index))
+            }
+        },
+    )
 }
 
 type Choice = (Appearance, Option<String>, Skin);

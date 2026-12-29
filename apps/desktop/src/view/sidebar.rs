@@ -34,22 +34,12 @@ pub(super) fn sidebar(s: &DesktopState) -> El {
         .px(space::LG)
         .py(space::LG)
         .gap(space::LG)
-        .child(brand())
+        .child(brand(s))
         .child(if settings { settings_nav(s) } else { nav(s) })
-        .child(if settings {
-            instant(item(
-                "settings-back",
-                "Back to Multiplex",
-                &ICON_ARROW_LEFT,
-                false,
-                DesktopState::open_home,
-            ))
-        } else {
-            account(s)
-        })
+        .child(account(s))
 }
 
-fn brand() -> El {
+fn brand(s: &DesktopState) -> El {
     row()
         .key("multiplex-brand")
         .role("button")
@@ -71,7 +61,7 @@ fn brand() -> El {
         )
         .child(two_lines(
             "Multiplex",
-            concat!("v", env!("CARGO_PKG_VERSION")),
+            s.server_name.as_deref().unwrap_or("Not connected"),
         ))
 }
 
@@ -437,6 +427,13 @@ fn settings_nav(s: &DesktopState) -> El {
                 move |s| s.open_settings(page),
             )
         }))
+        .child(instant(item(
+            "settings-back",
+            "Back to Multiplex",
+            &ICON_ARROW_LEFT,
+            false,
+            DesktopState::open_home,
+        )))
 }
 
 /// A person's picture, or their initials while it loads or when they have none.

@@ -9,7 +9,7 @@ use super::{
     a, c,
     controls::{
         BUTTON_H, Tone, button, enabled, floating, icon_button, menu, menu_choice, menu_item,
-        menu_label, separator, sized_menu, switch,
+        menu_label, menu_removal, separator, sized_menu, switch,
     },
     detail, episode_code, font,
     icons::*,
@@ -63,17 +63,30 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         Kind::Movie | Kind::Show | Kind::Season | Kind::Episode
     );
     let target = s.play_target(&key).cloned();
-    let action = |id: &str, label: &str, press: Box<dyn Fn(&mut DesktopState)>| {
-        menu_item(format!("menu-{id}"), None, label, press)
+    let action = |id: &str, glyph, label: &str, press: Box<dyn Fn(&mut DesktopState)>| {
+        menu_item(format!("menu-{id}"), Some(glyph), label, press)
     };
     let mut rows = vec![];
     // The title's own page has buttons for this and for watched beside its menu.
     let on_page = anchor == "details-more";
+    if !on_page && plays(kind) {
+        let item = item.clone();
+        rows.push(action(
+            "play",
+            &ICON_PLAY,
+            "Play",
+            Box::new(move |s| {
+                s.panel = Panel::Closed;
+                s.play_metadata(&item)
+            }),
+        ));
+    }
     if video && !on_page {
         let room = target.clone();
         rows.push(enabled(
             action(
                 "watch-together",
+                &ICON_USERS,
                 "Watch Together",
                 Box::new(move |s| {
                     s.panel = Panel::Closed;
@@ -85,18 +98,29 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
     }
     // Without something like it playing there is no queue to join.
     if s.can_queue(item) {
-        for (id, label, end) in [
-            ("play-next", "Play Next", QueueEnd::Next),
-            ("add-to-queue", "Add to Queue", QueueEnd::Last),
+        for (id, glyph, label, end) in [
+            ("play-next", &ICON_LIST_START, "Play Next", QueueEnd::Next),
+            (
+                "add-to-queue",
+                &ICON_LIST_END,
+                "Add to Queue",
+                QueueEnd::Last,
+            ),
         ] {
             let key = key.clone();
-            rows.push(action(id, label, Box::new(move |s| s.queue(&key, end))));
+            rows.push(action(
+                id,
+                glyph,
+                label,
+                Box::new(move |s| s.queue(&key, end)),
+            ));
         }
     }
     if s.is_live() && kind != Kind::Playlist {
         let add = item.clone();
         rows.push(action(
             "add-to-playlist",
+            &ICON_LIST_PLUS,
             "Add to Playlist",
             Box::new(move |s| s.add_to_playlist(&add)),
         ));
@@ -105,6 +129,11 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         let listed = s.is_on_watchlist(&discover);
         rows.push(action(
             "watchlist",
+            if listed {
+                &ICON_BOOKMARK_CHECK
+            } else {
+                &ICON_BOOKMARK
+            },
             if listed {
                 "Remove from Watchlist"
             } else {
@@ -118,6 +147,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         let key = key.clone();
         rows.push(action(
             "mark-watched",
+            &ICON_CHECK,
             "Mark Watched",
             Box::new(move |s| {
                 s.panel = Panel::Closed;
@@ -129,6 +159,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         let key = key.clone();
         rows.push(action(
             "mark-unwatched",
+            &ICON_EYE_OFF,
             "Mark Unwatched",
             Box::new(move |s| {
                 s.panel = Panel::Closed;
@@ -142,6 +173,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         rows.push(enabled(
             action(
                 "download",
+                &ICON_DOWNLOAD,
                 if saved { "Downloaded" } else { "Download" },
                 Box::new(move |s| {
                     s.panel = Panel::Closed;
@@ -153,23 +185,39 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             ready,
         ));
     }
+    rows.push(separator());
+    if !on_page {
+        let item = item.clone();
+        rows.push(action(
+            "details",
+            &ICON_INFO,
+            "Details",
+            Box::new(move |s| {
+                s.panel = Panel::Closed;
+                s.open_metadata(&item)
+            }),
+        ));
+    }
     let info = key.clone();
     rows.push(enabled(
         action(
             "get-info",
+            &ICON_FILE,
             "Get Info",
             Box::new(move |s| s.show_info(info.clone())),
         ),
         !item.media.is_empty(),
     ));
     if s.in_continue_watching(item) {
-        rows.push(action(
-            "remove-recent",
+        rows.push(separator());
+        rows.push(menu_removal(
+            "menu-remove-recent",
+            &ICON_TRASH,
             "Remove from Continue Watching",
-            Box::new(move |s| {
+            move |s| {
                 s.panel = Panel::Closed;
                 s.library_command(LibraryCommand::RemoveRecent(key.clone()))
-            }),
+            },
         ));
     }
     menu(
@@ -181,6 +229,20 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
     )
 }
 
+/// What a tile can start, as on Web.
+pub(super) const fn plays(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Movie
+            | Kind::Show
+            | Kind::Season
+            | Kind::Episode
+            | Kind::Clip
+            | Kind::Album
+            | Kind::Track
+    )
+}
+
 fn library_menu(s: &DesktopState, anchor: &str, source: &std::sync::Arc<PinnedSource>) -> El {
     let pinned = s.is_pinned(source);
     let (glyph, label) = if pinned {
@@ -189,10 +251,11 @@ fn library_menu(s: &DesktopState, anchor: &str, source: &std::sync::Arc<PinnedSo
         (&ICON_PIN, "Pin")
     };
     let toggled = source.clone();
+    // Beside its row, so it never covers the one below.
     menu(
         anchor,
-        Side::Bottom,
-        Align::End,
+        Side::Right,
+        Align::Start,
         &format!("{} options", source.title),
         vec![menu_item("menu-pin", Some(glyph), label, move |s| {
             s.panel = Panel::Closed;
@@ -296,16 +359,17 @@ fn user_menu(s: &DesktopState) -> El {
     rows.push(menu_item(
         "menu-log-out",
         Some(&ICON_LOG_OUT),
-        "Log out",
+        "Sign Out",
         |s| {
             s.panel = Panel::Closed;
             s.send(Command::SignOut)
         },
     ));
     sized_menu(
+        // Over the sidebar, not over what is on the page.
         "user-menu",
-        Side::Right,
-        Align::End,
+        Side::Top,
+        Align::Start,
         "Account",
         Some(USER_MENU_W),
         rows,
@@ -539,13 +603,12 @@ fn setting(label: &str, value: String, pane: Option<PlayerPane>) -> El {
     }
 }
 
-/// `Normal`, `.5x`, `1.25x`.
+/// `Normal`, `0.5×`, `1.25×`.
 pub(super) fn speed_label(rate: f64) -> String {
     if rate == 1.0 {
         return "Normal".into();
     }
-    let rate = rate.to_string();
-    format!("{}x", rate.strip_prefix('0').unwrap_or(&rate))
+    format!("{rate}×")
 }
 
 /// Audio or subtitle tracks as the player numbers them.
@@ -878,7 +941,7 @@ mod tests {
         let labels: Vec<_> = Speed::RATES.into_iter().map(speed_label).collect();
         assert_eq!(
             labels,
-            [".5x", ".75x", "Normal", "1.25x", "1.5x", "1.75x", "2x"]
+            ["0.5×", "0.75×", "Normal", "1.25×", "1.5×", "1.75×", "2×"]
         );
     }
 }

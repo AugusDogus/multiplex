@@ -158,10 +158,20 @@ pub(super) fn menu_item(
     press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let label = label.into();
+    menu_row(key, label.clone(), press)
+        .children(glyph.map(|glyph| icon(glyph, space::LG).color(c(p().text_secondary))))
+        .child(menu_label(label))
+}
+
+fn menu_row(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
     row()
         .key(key.into())
         .role("menuitem")
-        .label(label.clone())
+        .label(label.into())
         .focusable(true)
         .on_press(press)
         .w_full()
@@ -171,8 +181,19 @@ pub(super) fn menu_item(
         .px(space::SM)
         .radius(space::SM - space::XS / 2.0)
         .hover(a(p().text_primary, veil::SOFT))
-        .children(glyph.map(|glyph| icon(glyph, space::LG).color(c(p().text_secondary))))
-        .child(menu_label(label))
+}
+
+/// Menu row that takes something away, in the color of a warning.
+pub(super) fn menu_removal(
+    key: impl Into<String>,
+    glyph: &'static Icon,
+    label: &str,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let ink = c(p().live);
+    menu_row(key, label, press)
+        .child(icon(glyph, space::LG).color(ink))
+        .child(menu_label(label).color(ink))
 }
 
 pub(super) fn menu_label(label: impl Into<String>) -> El {

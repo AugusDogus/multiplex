@@ -339,6 +339,27 @@ fn home_leads_with_rooms_and_continue_watching_then_the_servers_own_rows() -> Te
 }
 
 #[test]
+fn a_continue_watching_card_plays_at_once() -> TestResult {
+    let (mut rt, commands, _updates) = online()?;
+    let movie = rt.state.shelves[0].items[0].clone();
+    let key = movie.key().to_owned();
+    rt.state.shelves.push(LibraryShelf {
+        shelf_id: "recent".into(),
+        title: "Continue Watching".into(),
+        kind: MediaKind::Movie,
+        items: vec![movie],
+    });
+    rt.state.open_home();
+    rt.frame(0.);
+    rt.click("tile-0-0-play");
+    let played = commands
+        .try_iter()
+        .any(|cmd| matches!(cmd, Command::Play(item, ..) if item.key() == key));
+    assert!(played);
+    Ok(())
+}
+
+#[test]
 fn posters_on_screen_are_requested_once_from_their_own_artwork() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     rt.state.open_library(Some(0));
@@ -370,6 +391,37 @@ fn posters_on_screen_are_requested_once_from_their_own_artwork() -> TestResult {
         .map(|art| (art.key, art.path))
         .collect();
     assert_eq!(wanted, [("901".to_owned(), "/collection/901".to_owned())]);
+    Ok(())
+}
+
+#[test]
+fn watch_together_on_a_show_waits_for_the_episode_it_goes_on_with() -> TestResult {
+    use crate::{catalog::ItemPage, metadata::Kind};
+    let (mut rt, commands, updates) = online()?;
+    let show = Metadata::named(Kind::Show, "orbital", "Orbital");
+    rt.state.watch_together_later(&show);
+    let asked = commands.try_iter().find_map(|command| match command {
+        Command::Item(request, key) => Some((request, key)),
+        _ => None,
+    });
+    let (request, key) = asked.ok_or("the show was not read")?;
+    assert!(matches!(rt.state.panel, Panel::Closed));
+    let episode: Metadata = serde_json::from_value(serde_json::json!({
+        "ratingKey": "e1", "type": "episode", "title": "Orbit 1", "duration": 100_000,
+        "grandparentTitle": "Orbital", "parentIndex": 1, "index": 1,
+        "Media": [{"Part": [{"key": "/e1.mp4"}]}]
+    }))?;
+    let page = ItemPage {
+        item: show,
+        children: vec![],
+        target: episode.playable("").map(Box::new),
+    };
+    let answer = Update::Item(request, key, Ok(Box::new(page)));
+    deliver(&mut rt, &updates, answer)?;
+    let Panel::Friends { to, .. } = &rt.state.panel else {
+        return Err("no friends to pick".into());
+    };
+    assert!(matches!(to, InviteTo::NewRoom(item) if item.key() == "e1"));
     Ok(())
 }
 

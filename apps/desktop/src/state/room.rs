@@ -3,13 +3,17 @@ use super::{DesktopState, Menu, Panel, Screen};
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource},
     live::Command,
+    metadata::Metadata,
 };
 use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
 use mpx_protocol::{
     ClientCapabilities, DriftConfig, LobbyStartPolicy, MediaItem, MediaKind, Participant,
     TierProfile,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomPhase {
@@ -148,10 +152,10 @@ impl WatchTogetherState {
         match self.phase {
             RoomPhase::Offline => "Offline",
             RoomPhase::Connecting | RoomPhase::Reconnecting => "Connecting",
-            _ if self.syncplay.authority() == mpx_core_rs::Authority::Claimed => "Syncing",
+            _ if self.syncplay.authority() == mpx_core_rs::Authority::Claimed => "Catching up",
             _ if self.syncplay.snapshot().paused => "Paused",
             _ if self.last_drift_ms.unsigned_abs() > DriftConfig::default().soft_threshold_ms => {
-                "Syncing"
+                "Catching up"
             }
             _ => "In sync",
         }
@@ -235,6 +239,34 @@ impl DesktopState {
         self.invitations = Some(rooms);
     }
 
+    /// Reads the friends once somebody else is on screen. Without them people keep their initials.
+    pub(super) fn load_faces(&mut self) {
+        let is_company = self.rooms().iter().any(|room| room.users.len() > 1)
+            || self.room.participants.len() > 1;
+        if self.faces.is_none() && is_company {
+            self.faces = Some(HashMap::new());
+            self.send(Command::Faces);
+        }
+    }
+
+    pub(super) fn keep_faces(&mut self, friends: &[crate::net::User]) {
+        self.faces = Some(
+            friends
+                .iter()
+                .filter_map(|friend| Some((friend.id, friend.thumb.clone()?)))
+                .collect(),
+        );
+    }
+
+    /// Profile picture of the viewer or a friend.
+    #[must_use]
+    pub(crate) fn face_of(&self, user: u64) -> Option<&str> {
+        match &self.account {
+            Some(account) if account.id == user => account.thumb.as_deref(),
+            _ => self.faces.as_ref()?.get(&user).map(String::as_str),
+        }
+    }
+
     /// Fills the friend picker. It may have been closed while the list was on its way.
     pub fn show_friends(&mut self, mut found: Vec<crate::net::User>) {
         let Panel::Friends { users, to, .. } = &mut self.panel else {
@@ -304,6 +336,34 @@ impl DesktopState {
 
     /// Watch Together on a title: pick friends, then wait in the room's lobby. A room that is
     /// already open comes back to the front instead.
+    /// Watch Together from a tile. Which episode a show goes on with is read first, if it is not
+    /// known yet.
+    pub(crate) fn watch_together_later(&mut self, item: &Metadata) {
+        match self.play_target(&item.rating_key).cloned() {
+            Some(target) => self.watch_together(Some(target)),
+            None => {
+                self.together_with = Some(item.rating_key.clone());
+                self.load_item(item);
+            }
+        }
+    }
+
+    /// Goes on with [`Self::watch_together_later`] once the title is here.
+    pub(super) fn together_arrived(&mut self, key: &str) {
+        if self.together_with.as_deref() != Some(key) {
+            return;
+        }
+        self.together_with = None;
+        let title = self.item_view(key).map(|view| view.page.item.title.clone());
+        match self.play_target(key).cloned() {
+            Some(target) => self.watch_together(Some(target)),
+            None => {
+                let title = title.unwrap_or_else(|| "This title".into());
+                self.status = format!("{title} has nothing to watch together yet.");
+            }
+        }
+    }
+
     pub(crate) fn watch_together(&mut self, item: Option<MediaItem>) {
         if self.in_room() {
             self.expand_player();

@@ -271,6 +271,8 @@ pub struct DesktopState {
     watchlist_titles: HashMap<String, Metadata>,
     watchlist_request: Arc<()>,
     pub(crate) watchlist: Vec<WatchlistItem>,
+    /// The title that friends are picked for once it is read in full.
+    together_with: Option<String>,
     /// Alive while the songs of an artist are wanted.
     songs_request: Arc<()>,
     /// The photo in the whole window, and the ones to turn to.
@@ -293,6 +295,8 @@ pub struct DesktopState {
     servers_request: Arc<()>,
     /// Plex account the servers and pins belong to.
     pub(crate) account: Option<Account>,
+    /// Profile pictures of friends by account, once they are asked for. Rooms name no pictures.
+    faces: Option<HashMap<u64, String>>,
     /// Plex Home profiles, listed in the user menu when there is more than one.
     pub(crate) profiles: Vec<Profile>,
     pub prefs: Prefs,
@@ -393,6 +397,7 @@ impl DesktopState {
             watchlist_titles: HashMap::new(),
             watchlist_request: Arc::new(()),
             watchlist: vec![],
+            together_with: None,
             songs_request: Arc::new(()),
             photo: None,
             pinned_sources: vec![],
@@ -406,6 +411,7 @@ impl DesktopState {
             servers: vec![],
             servers_request: Arc::new(()),
             account: None,
+            faces: None,
             profiles: vec![],
             prefs: Prefs::default(),
             prefs_store: None,
@@ -795,11 +801,11 @@ pub fn media_item_duration_ms(item: &MediaItem) -> u64 {
 #[must_use]
 pub const fn media_kind_badge(kind: MediaKind) -> &'static str {
     match kind {
-        MediaKind::Movie => "MOVIE",
+        MediaKind::Movie => "Movie",
         MediaKind::Tv => "TV",
-        MediaKind::LiveTv => "LIVE",
-        MediaKind::Music => "MUSIC",
-        MediaKind::Photo => "PHOTO",
+        MediaKind::LiveTv => "Live TV",
+        MediaKind::Music => "Music",
+        MediaKind::Photo => "Photo",
     }
 }
 

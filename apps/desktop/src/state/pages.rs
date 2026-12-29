@@ -443,7 +443,11 @@ impl DesktopState {
         let playable = item
             .clone()
             .playable(&machine)
-            .or_else(|| self.play_target(&item.rating_key).cloned());
+            .or_else(|| self.play_target(&item.rating_key).cloned())
+            .or_else(|| {
+                let mut started = self.recent()?.items.iter();
+                started.find(|i| i.key() == item.rating_key).cloned()
+            });
         match playable {
             Some(item) => self.play(item),
             None => self.open_metadata(item),
@@ -569,7 +573,8 @@ impl DesktopState {
     pub(super) fn page_update(&mut self, update: Update) {
         match update {
             Update::Item(request, key, page) if request.upgrade().is_some() => {
-                self.item_arrived(&key, page)
+                self.item_arrived(&key, page);
+                self.together_arrived(&key)
             }
             Update::Songs(request, songs) if request.upgrade().is_some() => {
                 // Let go first: they are here, so nothing is on its way.

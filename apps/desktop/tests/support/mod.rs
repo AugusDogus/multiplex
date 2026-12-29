@@ -262,6 +262,17 @@ pub fn serve_all(
                     {"id":"experience","type":"json","value":experience.to_string()}]})
             }
             ("GET", "/api/v2/home/users") => json!({"users":[]}),
+            // Read for the pictures of the people in a room. Nobody here has one.
+            ("POST", "/community/api") => json!({"data":{"allFriendsV2":[]}}),
+            ("GET", "/api/users") => {
+                let body = "<MediaContainer/>";
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/xml\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+                continue;
+            }
             ("POST", "/api/v2/user/settings") => {
                 assert_eq!(query, "sharedSettings=1");
                 assert_eq!(header("content-type:"), Some("application/json"));

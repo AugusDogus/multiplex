@@ -310,7 +310,7 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
             "rooms-empty" => {
                 state.open_rooms();
                 state.show_invitations(vec![]);
-                &["No rooms yet", "Refresh rooms", "Join with a link"]
+                &["No active rooms", "Refresh rooms", "Join with a link"]
             }
             "rooms-list" => {
                 state.open_rooms();
@@ -349,10 +349,10 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 state.open_rooms();
                 &[
                     "Desktop test",
-                    "Waiting for everyone to join",
+                    "has not joined yet. You can start without them.",
                     "Participants",
                     "2 invited",
-                    "In lobby",
+                    "Ready",
                     "Invited",
                     "Start",
                     "Invite",
@@ -440,7 +440,7 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 };
                 state.show_profiles(vec![profile("Alex", false), profile("Kim", true)]);
                 state.open_user_menu();
-                &["Alex", "Kim", "Needs a PIN", "Settings", "Log out"]
+                &["Alex", "Kim", "Needs a PIN", "Settings", "Sign Out"]
             }
             "settings-playback" => {
                 state.screen = Screen::Settings;

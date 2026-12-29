@@ -107,6 +107,7 @@ impl DesktopState {
                         Ok(rooms) => {
                             self.show_invitations(rooms);
                             self.load_room_posters();
+                            self.load_faces();
                         }
                         Err(error) => {
                             self.invitations = None;
@@ -322,6 +323,7 @@ impl DesktopState {
                     self.panel = Panel::Closed;
                     self.sidebar_page = SidebarPage::Main;
                     self.invitations = None;
+                    self.faces = None;
                     self.room = WatchTogetherState::empty("", &[]);
                     self.art = Default::default();
                     self.active_title = "Multiplex".into();
@@ -330,7 +332,11 @@ impl DesktopState {
                     }
                 }
                 Update::Profiles(users) => self.show_profiles(users),
-                Update::Friends(users) => self.show_friends(users),
+                Update::Friends(users) => {
+                    self.keep_faces(&users);
+                    self.show_friends(users);
+                }
+                Update::Faces(users) => self.keep_faces(&users),
                 Update::Dismissed => {
                     self.cinema.details.next = None;
                     self.cinema.queue.clear();
@@ -385,6 +391,7 @@ impl DesktopState {
                         self.docked = false;
                     }
                     self.room = *room;
+                    self.load_faces();
                     match (changed, left) {
                         (true, false) => self.show_lobby(),
                         (true, true) if self.screen == Screen::Rooms => self.open_home(),

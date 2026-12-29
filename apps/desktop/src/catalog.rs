@@ -623,7 +623,8 @@ pub(crate) fn item_type(source: &PinnedSource) -> Option<u32> {
     match source.media_kind()? {
         MediaKind::Movie => Some(1),
         MediaKind::Tv => Some(2),
-        MediaKind::Music => Some(10),
+        // Its artists, as Plex lists a music library itself. Albums and songs are a choice away.
+        MediaKind::Music => Some(8),
         MediaKind::Photo => Some(13),
         MediaKind::LiveTv => None,
     }
