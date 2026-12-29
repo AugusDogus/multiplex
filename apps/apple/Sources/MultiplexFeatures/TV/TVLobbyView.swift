@@ -76,7 +76,7 @@ struct TVLobbyView: View {
         HStack(spacing: theme.gap / 2) {
             mainAction
             Button("Invite", systemImage: "person.badge.plus") { app.router.sheet = .roomInvite }
-            Button(WatchTogetherCopy.leave, systemImage: "rectangle.portrait.and.arrow.right") { app.room.leave() }
+            Button(WatchTogetherCopy.leave, systemImage: "rectangle.portrait.and.arrow.right") { app.leaveRoom() }
         }
         .buttonStyle(TVActionStyle())
         .focusSection()

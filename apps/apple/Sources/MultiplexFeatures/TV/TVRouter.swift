@@ -49,14 +49,24 @@ public final class AppRouter {
         pages[destination] = []
     }
 
+    /// Where the viewer was when the lobby opened over it.
+    @ObservationIgnored private var beforeLobby = TVDestination.home
+
     /// Shows the Watch Together lobby. It lives on Home, beside the room's card.
     func showLobby() {
         sheet = nil
+        if !isShowingLobby { beforeLobby = destination }
         destination = .home
         if pages[.home]?.last != .lobby { pages[.home] = path(for: .home).filter { $0 != .lobby } + [.lobby] }
     }
 
-    func closeLobby() { pages[.home]?.removeAll { $0 == .lobby } }
+    /// Closes the lobby, back to where it was opened from. Whoever has gone elsewhere since stays there.
+    func closeLobby() {
+        if isShowingLobby { destination = beforeLobby }
+        pages[.home]?.removeAll { $0 == .lobby }
+    }
+
+    private var isShowingLobby: Bool { destination == .home && pages[.home]?.last == .lobby }
 
     /// Pages belong to the server they were opened on.
     func clearPages() {
