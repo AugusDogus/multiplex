@@ -12,7 +12,6 @@ import { usePlayerKeys, usePlayerWheel } from "./playerKeys";
 import type { SyncCommand } from "./playerSync";
 import { type Flow, Trouble, useTrouble } from "./playerTrouble";
 import { type UpNextPrompt, UpNextCard, useUpNext } from "./UpNextCard";
-import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./PlayerSettings";
 import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
@@ -177,7 +176,7 @@ export function Transport(props: TransportProps) {
   const media = useRef<HTMLVideoElement>(null);
   const live = intent.kind === "Hls" && intent.live;
   // Rate changes would fight Watch Together drift correction, so only solo VOD offers them.
-  const speedAllowed = props.drift.kind === "Solo" && !live && intent.kind !== "Image";
+  const speedAllowed = props.drift.kind === "Solo" && !live;
   const playback = usePlayback(media, {
     intent,
     title: props.title,
@@ -274,10 +273,7 @@ export function Transport(props: TransportProps) {
     return true;
   });
 
-  const video = intent.kind !== "Image";
-  // Only video hides its chrome: a photo has nothing behind it to reveal.
   const chromeShown =
-    !video ||
     time.paused ||
     scrub !== null ||
     popover !== "None" ||
@@ -286,9 +282,8 @@ export function Transport(props: TransportProps) {
     trouble !== null;
 
   const layout = usePhoneLayout();
-  // A photo has no controls to lay over it, and no need to turn.
-  const phone = layout.phone && video;
-  const sideways = layout.sideways && video && props.hidden !== true;
+  const { phone } = layout;
+  const sideways = layout.sideways && props.hidden !== true;
   const surface = usePlayerSurface({
     frame: root,
     sideways,
@@ -370,7 +365,7 @@ export function Transport(props: TransportProps) {
         props.hidden && "invisible",
       )}
       inert={props.hidden === true}
-      data-media={intent.kind === "Image" ? "photo" : "video"}
+      data-media="video"
       data-chrome={chromeShown ? "shown" : "hidden"}
       aria-label={`Now playing: ${props.title}`}
       onPointerDown={(event) => {
@@ -382,44 +377,34 @@ export function Transport(props: TransportProps) {
       }}
     >
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-        {intent.kind === "Image" ? (
-          <Img
-            className="mpx-transport__photo max-h-full max-w-full object-contain"
-            src={intent.url}
-            alt={props.title}
-          />
-        ) : (
-          <video
-            ref={media}
-            className="size-full touch-none object-contain [-webkit-touch-callout:none]"
-            playsInline
-            // Buffer ahead even while paused: a Watch Together lobby waits on it.
-            preload="auto"
-            {...surface.handlers}
-            {...playback.events}
-          >
-            {props.textTrack ? (
-              <track
-                key={props.textTrack.url}
-                ref={trackElement}
-                kind="subtitles"
-                src={props.textTrack.url}
-                label={props.textTrack.label}
-                {...(props.textTrack.language ? { srcLang: props.textTrack.language } : {})}
-                default
-              />
-            ) : null}
-          </video>
-        )}
+        <video
+          ref={media}
+          className="size-full touch-none object-contain [-webkit-touch-callout:none]"
+          playsInline
+          // Buffer ahead even while paused: a Watch Together lobby waits on it.
+          preload="auto"
+          {...surface.handlers}
+          {...playback.events}
+        >
+          {props.textTrack ? (
+            <track
+              key={props.textTrack.url}
+              ref={trackElement}
+              kind="subtitles"
+              src={props.textTrack.url}
+              label={props.textTrack.label}
+              {...(props.textTrack.language ? { srcLang: props.textTrack.language } : {})}
+              default
+            />
+          ) : null}
+        </video>
         {props.children}
       </div>
-      {intent.kind === "Image" ? null : (
-        <span
-          className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full border-2 border-white/25 border-t-white data-[visible=false]:hidden"
-          data-visible={playback.waiting && failure === null && !blocked}
-          aria-hidden="true"
-        />
-      )}
+      <span
+        className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full border-2 border-white/25 border-t-white data-[visible=false]:hidden"
+        data-visible={playback.waiting && failure === null && !blocked}
+        aria-hidden="true"
+      />
       {/* The browser waits for a press before it plays. Phones have a button here already. */}
       {blocked && !phone ? (
         <button
@@ -553,105 +538,103 @@ export function Transport(props: TransportProps) {
           </button>
         </div>
       </header>
-      {intent.kind === "Image" ? null : (
-        <div
-          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-[max(1.5rem,var(--edge-x))] pt-10 pb-[max(0.875rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0"
-          data-edge="bottom"
-          {...chrome.focusEvents}
-        >
-          {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
-          {hasSettings && popover === "Settings" ? (
-            <PlayerSettings groups={settingsGroups} toggles={toggles} />
-          ) : null}
-          {popover === "Room" ? props.roomPanel : null}
-          {trouble === null ? null : (
-            <Trouble
-              problem={trouble}
-              hasStopped={failure !== null}
-              onRetry={props.onRetry}
-              onFailed={playback.fail}
-            />
-          )}
-          {live ? (
-            <LiveBar program={props.live} />
-          ) : (
-            <SeekBar
-              current={scrub ?? time.current}
-              duration={time.duration}
-              buffered={time.buffered}
-              onScrub={playback.setScrub}
-              onCommit={seekTo}
-            />
-          )}
-          {phone ? null : (
-            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-              <div className="flex min-w-0 items-center gap-2.5" data-side="start">
-                {roomButton}
-                {driftPill}
-              </div>
-              <div className="flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  className={iconButtonClass}
-                  aria-label={`Skip back ${Player.skipSeconds} seconds`}
-                  disabled={live && !skips.back}
-                  onClick={() => skip(-Player.skipSeconds)}
-                >
-                  <PlayerIcon name="skipBack" />
-                </button>
-                <button
-                  type="button"
-                  className={iconButtonClass}
-                  data-size="large"
-                  aria-label={time.paused ? "Play" : "Pause"}
-                  onClick={togglePlay}
-                >
-                  <PlayerIcon name={time.paused ? "play" : "pause"} className="size-6" />
-                </button>
-                <button
-                  type="button"
-                  className={iconButtonClass}
-                  aria-label={`Skip forward ${Player.skipSeconds} seconds`}
-                  disabled={live && !skips.forward}
-                  onClick={() => skip(Player.skipSeconds)}
-                >
-                  <PlayerIcon name="skipForward" />
-                </button>
-              </div>
-              <div className="-mr-2.5 flex items-center justify-end gap-1.5" data-side="end">
-                {/* Phones use hardware volume; dropping it there keeps Play/Pause centered. */}
-                <div className="hidden items-center gap-0 sm:mr-2 sm:flex">
-                  <button
-                    type="button"
-                    className={iconButtonClass}
-                    aria-label={volume.muted ? "Unmute" : "Mute"}
-                    onClick={playback.toggleMute}
-                  >
-                    <PlayerIcon
-                      name={volume.muted || volume.level === 0 ? "volumeOff" : "volume"}
-                      small
-                    />
-                  </button>
-                  <VolumeSlider
-                    level={volume.level}
-                    muted={volume.muted}
-                    onChange={playback.changeVolume}
-                  />
-                </div>
-                {settingsButton}
-                <button
-                  type="button"
-                  className={iconButtonClass}
-                  aria-label={fullscreen.on ? "Exit fullscreen" : "Fullscreen"}
-                  onClick={fullscreen.toggle}
-                >
-                  <PlayerIcon name={fullscreen.on ? "minimize" : "maximize"} small />
-                </button>
-              </div>
+      <div
+        className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-[max(1.5rem,var(--edge-x))] pt-10 pb-[max(0.875rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0"
+        data-edge="bottom"
+        {...chrome.focusEvents}
+      >
+        {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
+        {hasSettings && popover === "Settings" ? (
+          <PlayerSettings groups={settingsGroups} toggles={toggles} />
+        ) : null}
+        {popover === "Room" ? props.roomPanel : null}
+        {trouble === null ? null : (
+          <Trouble
+            problem={trouble}
+            hasStopped={failure !== null}
+            onRetry={props.onRetry}
+            onFailed={playback.fail}
+          />
+        )}
+        {live ? (
+          <LiveBar program={props.live} />
+        ) : (
+          <SeekBar
+            current={scrub ?? time.current}
+            duration={time.duration}
+            buffered={time.buffered}
+            onScrub={playback.setScrub}
+            onCommit={seekTo}
+          />
+        )}
+        {phone ? null : (
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2.5" data-side="start">
+              {roomButton}
+              {driftPill}
             </div>
-          )}
-        </div>
-      )}
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                className={iconButtonClass}
+                aria-label={`Skip back ${Player.skipSeconds} seconds`}
+                disabled={live && !skips.back}
+                onClick={() => skip(-Player.skipSeconds)}
+              >
+                <PlayerIcon name="skipBack" />
+              </button>
+              <button
+                type="button"
+                className={iconButtonClass}
+                data-size="large"
+                aria-label={time.paused ? "Play" : "Pause"}
+                onClick={togglePlay}
+              >
+                <PlayerIcon name={time.paused ? "play" : "pause"} className="size-6" />
+              </button>
+              <button
+                type="button"
+                className={iconButtonClass}
+                aria-label={`Skip forward ${Player.skipSeconds} seconds`}
+                disabled={live && !skips.forward}
+                onClick={() => skip(Player.skipSeconds)}
+              >
+                <PlayerIcon name="skipForward" />
+              </button>
+            </div>
+            <div className="-mr-2.5 flex items-center justify-end gap-1.5" data-side="end">
+              {/* Phones use hardware volume; dropping it there keeps Play/Pause centered. */}
+              <div className="hidden items-center gap-0 sm:mr-2 sm:flex">
+                <button
+                  type="button"
+                  className={iconButtonClass}
+                  aria-label={volume.muted ? "Unmute" : "Mute"}
+                  onClick={playback.toggleMute}
+                >
+                  <PlayerIcon
+                    name={volume.muted || volume.level === 0 ? "volumeOff" : "volume"}
+                    small
+                  />
+                </button>
+                <VolumeSlider
+                  level={volume.level}
+                  muted={volume.muted}
+                  onChange={playback.changeVolume}
+                />
+              </div>
+              {settingsButton}
+              <button
+                type="button"
+                className={iconButtonClass}
+                aria-label={fullscreen.on ? "Exit fullscreen" : "Fullscreen"}
+                onClick={fullscreen.toggle}
+              >
+                <PlayerIcon name={fullscreen.on ? "minimize" : "maximize"} small />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

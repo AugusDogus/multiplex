@@ -28,6 +28,7 @@ import { InviteFriendsForm, InviteForm } from "./People";
 import type { PaletteAction } from "./palette";
 import { Route } from "./router";
 import { runResult } from "./run";
+import { PhotoViewer } from "./PhotoViewer";
 import { type Planned, SoloPlayer, TogetherSession } from "./Watch";
 
 /** `spec/conformance/parity.contract.json`, decoded at the boundary: only what this suite reads. */
@@ -614,18 +615,19 @@ const screens: readonly Screen[] = [
     controls: ["Feature m1", "2005", "2h 1m", "<video"],
   },
   {
+    // The contract counts a photo as something watched alone.
     name: "watch-solo",
     element: (
-      <SoloPlayer
+      <PhotoViewer
         client={client}
         server={server}
-        planned={await planned(photo)}
+        photo={photo}
+        list={[photo, { ...photo, ratingKey: "p2", title: "Pier" }]}
+        onTurn={noop}
         onClose={noop}
-        onPlayNext={() => Promise.resolve(undefined)}
-        onProgressSaved={noop}
       />
     ),
-    controls: ["Beach", "mpx-transport__photo"],
+    controls: ["Beach", "1 of 2", 'aria-label="Next photo"', 'aria-label="Close"'],
   },
   {
     name: "watch-room",

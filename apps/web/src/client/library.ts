@@ -485,7 +485,7 @@ export const searchGroups: readonly {
 const libraryIdentifier = "com.plexapp.plugins.library";
 const downloadTimeoutMs = 6 * 60 * 60_000;
 
-const playableTypes = new Set(["movie", "episode", "track", "photo", "channel", "clip"]);
+const playableTypes = new Set(["movie", "episode", "track", "channel", "clip"]);
 /** A song this long is no song: music libraries hold spoken books, whose place is worth keeping. */
 const longSongMs = 20 * 60 * 1000;
 const leafTypes = new Set(["movie", "episode", "track", "clip"]);
@@ -1096,5 +1096,15 @@ export const Library = {
     url.searchParams.set("upscale", "1");
     url.searchParams.set("url", path);
     return url.href;
+  },
+
+  /** A photo large enough for the whole window, or `undefined` when the server names no file. */
+  photoUrl: (
+    server: VerifiedServer,
+    photo: MediaItem,
+    size: { readonly width: number; readonly height: number },
+  ) => {
+    const key = photo.Media?.[0]?.Part[0]?.key;
+    return key === undefined ? undefined : Library.imageUrl(server, key, size.width, size.height);
   },
 } as const;

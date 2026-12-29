@@ -130,7 +130,8 @@ export const LibraryTabs = {
 } as const;
 
 type ItemActions = {
-  readonly onSelect: (item: MediaItem) => void;
+  /** Opens an item; a photo turns to the others in `list`. */
+  readonly onSelect: (item: MediaItem, list?: readonly MediaItem[]) => void;
   /** Plays an item, and after a song the ones that follow it in `list`. */
   readonly onPlay?: ((item: MediaItem, list?: readonly MediaItem[]) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
@@ -723,7 +724,7 @@ export function ListBody(
             <li key={item.ratingKey}>
               <ItemTile
                 item={item}
-                onSelect={props.onSelect}
+                onSelect={(chosen) => props.onSelect(chosen, items.items)}
                 onPlay={props.onPlay}
                 onWatchTogether={props.onWatchTogether}
               />

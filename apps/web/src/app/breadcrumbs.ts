@@ -63,8 +63,9 @@ export function breadcrumbs(
   nav: Navigation,
   items: ItemPages,
 ): readonly AppHeaderBreadcrumb[] {
-  if (stage.kind === "Details") {
-    const { item } = stage;
+  const item =
+    stage.kind === "Details" ? stage.item : stage.kind === "Photo" ? stage.behind : undefined;
+  if (item !== undefined) {
     const full = detailed?.ratingKey === item.ratingKey ? detailed : item;
     return itemCrumbs(full, catalog, nav, items);
   }

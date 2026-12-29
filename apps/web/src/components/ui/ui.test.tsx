@@ -60,15 +60,10 @@ describe("Transport", () => {
     expect(html).not.toContain('aria-label="Seek"');
   });
 
-  test("VOD shows a scrubber; photos show no media controls", () => {
+  test("VOD shows a scrubber", () => {
     expect(
       renderToStaticMarkup(<Transport {...base} intent={{ ...live, live: false }} />),
     ).toContain('aria-label="Seek"');
-    const photo = renderToStaticMarkup(
-      <Transport {...base} intent={{ kind: "Image", url: "http://pms/photo.jpg" }} />,
-    );
-    expect(photo).toContain('data-media="photo"');
-    expect(photo).not.toContain('aria-label="Play"');
   });
 
   test("VOD renders the cinema controls: seek slider, skips, play, volume, fullscreen, close", () => {
@@ -103,16 +98,10 @@ describe("Transport", () => {
     expect(solo).toContain('stroke-linecap="round"');
   });
 
-  test("live video cannot skip; photos keep only the title chrome and close", () => {
+  test("live video cannot skip", () => {
     const html = renderToStaticMarkup(<Transport {...base} intent={live} />);
     expect(html).toMatch(/aria-label="Skip back 10 seconds"[^>]*disabled=""/);
     expect(html).not.toContain('aria-label="Seek"');
-    const photo = renderToStaticMarkup(
-      <Transport {...base} intent={{ kind: "Image", url: "http://pms/photo.jpg" }} />,
-    );
-    expect(photo).toContain('aria-label="Close"');
-    expect(photo).not.toContain('role="slider"');
-    expect(photo).not.toContain("Skip back");
   });
 
   test("drift status follows arbiter actions", () => {
