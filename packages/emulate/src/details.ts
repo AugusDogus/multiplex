@@ -92,6 +92,7 @@ export function peopleFound(
     readonly title: string;
     readonly items: readonly Entry[];
   }[],
+  limit: number,
 ) {
   const entries = (
     type: "actor" | "director",
@@ -131,7 +132,10 @@ export function peopleFound(
   ];
   return hubs
     .filter(({ Directory }) => Directory.length > 0)
-    .map((hub) => ({ ...hub, size: hub.Directory.length }));
+    .map(({ Directory, ...hub }) => {
+      const listed = Directory.slice(0, limit);
+      return { ...hub, size: listed.length, Directory: listed };
+    });
 }
 
 const decadeOf = (year: number) => String(Math.floor(year / 10) * 10);

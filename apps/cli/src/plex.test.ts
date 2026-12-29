@@ -101,6 +101,8 @@ test("timeline changes are visible through Continue Watching and search across t
   expect((await post("plex.timeline", { ...args, action: "scrobble" })).status).toBe(200);
   expect(await list()).toMatchObject({ items: [{ ratingKey: "101" }] });
   const search = async () => (await post("plex.search", { ...target, query: "Orbit 1" })).json();
+  const orbits = await (await post("plex.search", { ...target, query: "Orbit" })).json();
+  expect(orbits).toMatchObject({ hubs: [{ type: "show" }, { type: "episode", size: 4 }, {}] });
   expect(await search()).toMatchObject({
     hubs: [
       { type: "episode", Metadata: [{ ratingKey: "203", viewCount: 1 }] },

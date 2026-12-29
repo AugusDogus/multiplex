@@ -707,15 +707,23 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
     if (path === "/hubs/search") {
       const query = q.get("query")?.trim().toLowerCase();
       if (!query) return Response.json({ error: "Supply a search query." }, { status: 400 });
+      // A real PMS answers with three of each kind unless it is asked for more.
+      const limit = unsigned(q.get("limit") ?? "3") ?? 3;
       const matches = items.filter((i) => i.title.toLowerCase().includes(query));
       const Hub = Array.from(hubTitles).flatMap(([type, title]) => {
-        const Metadata = matches.filter((i) => i.type === type).map(decorate);
+        const Metadata = matches
+          .filter((i) => i.type === type)
+          .slice(0, limit)
+          .map(decorate);
         return Metadata.length ? [{ type, title, size: Metadata.length, Metadata }] : [];
       });
       // A real PMS always lists this hub, and leaves it empty unless it is asked for collections.
       const found =
         q.get("includeCollections") === "1"
-          ? collections.filter((c) => c.title.toLowerCase().includes(query)).map(collectionEntry)
+          ? collections
+              .filter((c) => c.title.toLowerCase().includes(query))
+              .slice(0, limit)
+              .map(collectionEntry)
           : [];
       // The made-up cast is in no real film.
       const people = peopleFound(
@@ -731,6 +739,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
               ]
             : [],
         ),
+        limit,
       );
       return Response.json({
         MediaContainer: {

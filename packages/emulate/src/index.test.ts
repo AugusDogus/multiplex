@@ -1070,7 +1070,8 @@ test("search groups matching titles across the catalog", async () => {
       size: 3,
       Hub: [
         { type: "show", title: "TV Shows", size: 1, Metadata: [{ title: "Orbital" }] },
-        { type: "episode", title: "Episodes", size: 4 },
+        // Three of each kind, as nobody asked for more.
+        { type: "episode", title: "Episodes", size: 3, Metadata: { length: 3 } },
         { type: "collection", size: 0 },
       ],
     },
@@ -1095,6 +1096,26 @@ test("search groups matching titles across the catalog", async () => {
   expect(await search("absent")).toEqual({
     MediaContainer: { size: 1, Hub: [{ type: "collection", title: "Collections", size: 0 }] },
   });
+});
+
+test("search answers with as many of each kind as it is asked for", async () => {
+  const token = await approve();
+  const sizes = async (query: string) =>
+    S.decodeUnknownSync(
+      S.Struct({
+        MediaContainer: S.Struct({ Hub: S.Array(S.Struct({ type: S.String, size: S.Int })) }),
+      }),
+    )(await (await request("/hubs/search?query=" + query, token)).json()).MediaContainer.Hub.map(
+      (hub) => [hub.type, hub.size],
+    );
+  expect(await sizes("orbit&limit=20")).toEqual([
+    ["show", 1],
+    ["episode", 4],
+    ["collection", 0],
+  ]);
+  expect(await sizes("orbit&limit=1")).toContainEqual(["episode", 1]);
+  // People come once for each library, and each entry counts.
+  expect(await sizes("ana%20reyes&limit=1")).toContainEqual(["actor", 1]);
 });
 
 test("search always lists a collection hub and fills it only when asked to", async () => {
