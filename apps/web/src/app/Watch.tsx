@@ -184,7 +184,7 @@ function planPreferred(
 
 /**
  * Load full metadata for library items (every audio/subtitle stream, intro/credits markers)
- * and plan playback from it. Channels and photos are planned as they are.
+ * and plan playback from it. Channels are planned as they are.
  */
 export function prepare(
   client: WebClient,
@@ -590,12 +590,8 @@ export function useTrackSettings(args: {
     void client.stopTranscode(server, stale.session);
   };
 
-  // Images, music and live streams offer no quality picker (nor any other settings).
-  const hasQualityPicker = !(
-    intent.kind === "Image" ||
-    intent.media !== "video" ||
-    (intent.kind === "Hls" && intent.live)
-  );
+  // Music and live streams offer no quality picker (nor any other settings).
+  const hasQualityPicker = !(intent.media !== "video" || (intent.kind === "Hls" && intent.live));
 
   /**
    * Move playback to `to` (planned with `next`). `commit` records the pick only once the server
@@ -888,7 +884,7 @@ export function SoloPlayer(props: {
       handle={handle}
       settings={settings.groups}
       toggles={
-        intent.kind === "Image" || (intent.kind === "Hls" && intent.live)
+        intent.kind === "Hls" && intent.live
           ? []
           : [
               {

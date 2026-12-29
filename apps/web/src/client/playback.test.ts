@@ -3,7 +3,7 @@ import { Effect, Result } from "effect";
 import { ClientIdentity, Endpoints } from "./config";
 import { PlaybackUnsupported } from "./errors";
 import { candidates, type Resource, type VerifiedServer } from "./discovery";
-import type { MediaItem, Stream } from "./library";
+import { Library, type MediaItem, type Stream } from "./library";
 import {
   type MediaEnvironment,
   Playback,
@@ -508,7 +508,7 @@ test("no HLS engine and no direct path is a typed failure", async () => {
   expect(Result.isFailure(result) && result.failure).toMatchObject({ ratingKey: "9" });
 });
 
-test("photos become sized image transcodes", async () => {
+test("photos become sized image transcodes", () => {
   const photo: MediaItem = {
     ratingKey: "5",
     key: "/library/metadata/5",
@@ -516,10 +516,9 @@ test("photos become sized image transcodes", async () => {
     title: "Pic",
     Media: [{ Part: [{ key: "/library/parts/5/pic.jpg" }] }],
   };
-  const intent = Result.getOrThrow(await plan(photo, env(true)));
-  expect(intent.kind).toBe("Image");
-  if (intent.kind !== "Image") return;
-  expect(new URL(intent.url).searchParams.get("width")).toBe("1920");
+  const url = new URL(Library.photoUrl(server, photo, { width: 1920, height: 1080 }) ?? "");
+  expect(url.searchParams.get("width")).toBe("1920");
+  expect(url.searchParams.get("url")).toBe("/library/parts/5/pic.jpg");
 });
 
 test("discovery tries https first and never falls back to plain HTTP against live Plex", () => {

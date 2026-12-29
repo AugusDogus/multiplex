@@ -9,8 +9,10 @@ import { runResult } from "./run";
 
 type Entry = {
   holders: number;
-  readonly loaded: Promise<string | undefined>;
+  loaded: Promise<string | undefined>;
   url: string | undefined;
+  /** Asked for again, a picture that did not come is loaded again. */
+  failed: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
 };
 
@@ -21,6 +23,17 @@ const ActiveServerContext = createContext<VerifiedServer | null>(null);
 
 function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
   const entries = new Map<string, Entry>();
+  const load = async (url: string, entry: () => Entry | undefined) => {
+    const result = await runResult(client.image(server, url));
+    const now = entry();
+    if (now === undefined) return undefined;
+    if (Result.isFailure(result)) {
+      now.failed = true;
+      return undefined;
+    }
+    now.url = URL.createObjectURL(result.success);
+    return now.url;
+  };
   return {
     peek: (url) => entries.get(url)?.url,
     acquire(url) {
@@ -29,18 +42,18 @@ function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
         existing.holders += 1;
         if (existing.timer !== undefined) clearTimeout(existing.timer);
         existing.timer = undefined;
+        if (existing.failed) {
+          existing.failed = false;
+          existing.loaded = load(url, () => (entries.get(url) === existing ? existing : undefined));
+        }
         return existing.loaded;
       }
       const entry: Entry = {
         holders: 1,
         url: undefined,
+        failed: false,
         timer: undefined,
-        loaded: runResult(client.image(server, url)).then((result) => {
-          if (Result.isFailure(result)) return undefined;
-          if (entries.get(url) !== entry) return undefined;
-          entry.url = URL.createObjectURL(result.success);
-          return entry.url;
-        }),
+        loaded: load(url, () => (entries.get(url) === entry ? entry : undefined)),
       };
       entries.set(url, entry);
       return entry.loaded;

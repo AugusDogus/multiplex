@@ -80,7 +80,8 @@ export function useAddress(
     const item = await items.resolve(route.ratingKey);
     if (turn.isOver()) return;
     if (Result.isFailure(item)) return nav.stay(deadLink(item.failure, server.name, onHome), view);
-    if (route.kind === "Item") return nav.settle(view, { kind: "Details", item: item.success });
+    if (route.kind === "Item" || item.success.type === "photo")
+      return nav.settle(view, items.stageOf(item.success));
     if (item.success.type === "track") {
       if (!to.music.isPlaying(item.success)) void to.music.play(item.success);
       return nav.settle(view, { kind: "Listening", ratingKey: item.success.ratingKey });

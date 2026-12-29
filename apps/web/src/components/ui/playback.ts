@@ -77,7 +77,7 @@ export function usePlayback(
   const [skipped, setSkipped] = useState<number | null>(null);
 
   useEffect(() => {
-    if (media.current && intent.kind !== "Image") setEnded(false);
+    if (media.current) setEnded(false);
   }, [intent, startAtSeconds, autoplay]);
   const stream = useStream(
     media,
@@ -296,9 +296,7 @@ export function usePlayback(
       }
       setWaiting(false);
       const error = media.current?.error ?? undefined;
-      stream.setFailure(
-        unplayable(error, hasOpened(), intent.kind === "Image" ? "video" : intent.media),
-      );
+      stream.setFailure(unplayable(error, hasOpened(), intent.media));
       // The element has nothing playable left until a new stream loads.
       options.onReadiness?.(false);
     },

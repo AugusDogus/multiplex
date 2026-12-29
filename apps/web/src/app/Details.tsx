@@ -34,10 +34,18 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { MediaProgressBar } from "../components/v1/MediaProgressBar";
 import { cn } from "../lib/utils";
-import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
+import {
+  type Catalog,
+  canWatchTogether,
+  itemPosterThumb,
+  ItemTile,
+  type WatchlistState,
+} from "./Home";
+import { useDownload } from "./download";
 import { InAppLink } from "./inAppLink";
 import { ListSkelly } from "./Loading";
 import { useNearViewport } from "./nearViewport";
+import { gridClass } from "./PagedGrid";
 import { usePosterActions, useProgressRevision } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
@@ -203,7 +211,11 @@ function Hero(props: HeroProps) {
 
       <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 md:px-8 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
         <div className="flex flex-col gap-2 self-start lg:row-span-2 lg:gap-3">
-          <Poster src={poster} title={item.title} isSquare={music} />
+          <Poster
+            src={poster}
+            title={item.title}
+            shape={music ? "square" : item.type === "photoalbum" ? "photo" : "poster"}
+          />
           {remaining ? (
             <div className="bg-primary text-primary-foreground lg:bg-muted lg:text-foreground rounded-md px-2 py-1.5 text-center text-xs font-semibold shadow-sm lg:px-3 lg:py-2 lg:text-sm lg:font-medium lg:shadow-none">
               {remaining}
@@ -283,10 +295,16 @@ function Hero(props: HeroProps) {
   );
 }
 
+const posterShapes = {
+  poster: "aspect-2/3",
+  square: "aspect-square",
+  photo: "aspect-4/3",
+} as const;
+
 function Poster(props: {
   readonly src: string | undefined;
   readonly title: string;
-  readonly isSquare: boolean;
+  readonly shape: keyof typeof posterShapes;
 }) {
   const { src, title } = props;
   const [failed, setFailed] = useState<string | undefined>(undefined);
@@ -294,7 +312,7 @@ function Poster(props: {
     <div
       className={cn(
         "bg-muted ring-border relative overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl",
-        props.isSquare ? "aspect-square" : "aspect-2/3",
+        posterShapes[props.shape],
       )}
     >
       {src && src !== failed ? (
@@ -644,37 +662,6 @@ function useShareLink(route: Route) {
   return { state, copy };
 }
 
-type Saving =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Downloading" }
-  | { readonly kind: "Failed"; readonly problem: Problem };
-
-const releaseDownloadMs = 60_000;
-
-function useDownload(client: WebClient, server: VerifiedServer, item: MediaItem) {
-  const [state, setState] = useState<Saving>({ kind: "Idle" });
-  async function save() {
-    setState({ kind: "Downloading" });
-    const result = await runResult(client.download(server, item));
-    if (Result.isFailure(result))
-      return setState({
-        kind: "Failed",
-        problem: Problem.of(result.failure, { before: `${item.title} was not downloaded.` }),
-      });
-    const href = URL.createObjectURL(result.success.blob);
-    const link = document.createElement("a");
-    link.href = href;
-    link.download = result.success.filename;
-    link.rel = "noopener";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(href), releaseDownloadMs);
-    setState({ kind: "Idle" });
-  }
-  return { available: Result.isSuccess(Library.downloadUrl(server, item)), state, save };
-}
-
 type Finding =
   | { readonly kind: "Idle" }
   | { readonly kind: "Finding" }
@@ -900,6 +887,21 @@ function ItemChildren(props: {
           onPlay={(song) => props.onPlay(song, children.value)}
           onSelect={props.onSelect}
         />
+      </section>
+    );
+  if (item.type === "photoalbum")
+    return (
+      <section className="flex flex-col gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight">
+          {Format.itemCount(children.value.length)}
+        </h2>
+        <ul className={gridClass} aria-label={`Photos in ${item.title}`}>
+          {children.value.map((child) => (
+            <li key={child.ratingKey}>
+              <ItemTile item={child} onSelect={props.onSelect} onPlay={props.onPlay} />
+            </li>
+          ))}
+        </ul>
       </section>
     );
   return <OtherChildren items={children.value} onSelect={props.onSelect} />;
