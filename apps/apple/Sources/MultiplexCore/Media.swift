@@ -1626,9 +1626,19 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         return copy
     }
 
+    /// Whether Play always starts this from the beginning. Music libraries hold spoken books too,
+    /// whose place is worth keeping.
+    public var isShortSong: Bool { type == "track" && (duration ?? 0) < 20 * 60 * 1000 }
+
+    /// Where Play goes on from, or 0. `saved` is a place this device still has to tell the server.
+    public func placeMs(saved: UInt64? = nil) -> UInt64 {
+        isShortSong ? 0 : saved ?? UInt64(max(0, viewOffset ?? 0))
+    }
+
+    /// How far along this is; `nil` when there is nothing to go on with.
     public var progressFraction: Double? {
-        guard let offset = viewOffset, offset > 0, let duration, duration > 0 else { return nil }
-        return min(1, offset / duration)
+        guard placeMs() > 0, let duration, duration > 0 else { return nil }
+        return min(1, Double(placeMs()) / duration)
     }
 
     public var streams: [MediaStream] {

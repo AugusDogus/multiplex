@@ -124,6 +124,36 @@ struct MediaItemWatchProgressTests {
         #expect(!started.clearingResumePoint().hasWatchProgress)
     }
 
+    @Test func aSongStartsOverAndASpokenBookGoesOnWhereItWasLeft() throws {
+        func track(minutes: Int, type: String = "track", at place: Int = 90_000) throws -> MediaItem {
+            try Self.decodeItem(["type": type, "duration": minutes * 60_000, "viewOffset": place])
+        }
+        for minutes in [4, 19] {
+            let song = try track(minutes: minutes)
+            #expect(song.placeMs() == 0 && song.placeMs(saved: 60_000) == 0)
+            #expect(song.progressFraction == nil && song.timeLeft == nil)
+        }
+        #expect(try Self.decodeItem(["type": "track", "viewOffset": 90_000]).placeMs() == 0, "one of unknown length is a song")
+        let book = try track(minutes: 20, at: 600_000)
+        #expect(book.placeMs() == 600_000 && book.placeMs(saved: 60_000) == 60_000)
+        #expect(book.progressFraction == 0.5 && book.timeLeft == "10m left")
+        #expect(try track(minutes: 4, type: "movie").placeMs() == 90_000)
+    }
+
+    @Test func anAlbumPlaysFromItsFirstSongOrFromTheChapterABookIsAt() throws {
+        func album(minutes: Int, places: [Int]) throws -> PlayList {
+            PlayList(try places.enumerated().map { offset, place in
+                try Self.decodeItem([
+                    "ratingKey": String(offset), "type": "track", "duration": minutes * 60_000, "viewOffset": place,
+                    "Media": [["Part": [["key": "/library/parts/1/file.mp3"]]]],
+                ])
+            })
+        }
+        #expect(try album(minutes: 4, places: [0, 60_000]).first?.ratingKey == "0")
+        #expect(try album(minutes: 40, places: [0, 60_000]).first?.ratingKey == "1")
+        #expect(try album(minutes: 40, places: [0, 0]).first?.ratingKey == "0")
+    }
+
     @Test func onlyVideoAndItsContainersTrackWatchedState() throws {
         let file: [[String: Any]] = [["Part": [["key": "/library/parts/1/file.mkv"]]]]
         #expect(try Self.decodeItem(["type": "movie", "duration": 1_000, "Media": file]).tracksWatchedState)

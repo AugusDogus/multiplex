@@ -6,8 +6,12 @@ public struct PlayList: Sendable, Equatable {
 
     public init(_ items: [MediaItem]) { self.items = items }
 
-    /// What Play starts: the first title that plays. Photos open, and shows have pages of their own.
-    public var first: MediaItem? { items.first { $0.playable == .audio || $0.playable == .video } }
+    /// What Play starts: the chapter a spoken book is at, else the first title that plays. Photos open,
+    /// and shows have pages of their own.
+    public var first: MediaItem? {
+        items.first { $0.playable == .audio && $0.placeMs() > 0 }
+            ?? items.first { $0.playable == .audio || $0.playable == .video }
+    }
 
     /// The songs, when there is more than one to mix.
     public var shuffles: [MediaItem] {
