@@ -66,10 +66,7 @@ public struct PlayerScreen: View {
     private var durationMs: UInt64? { app.player.durationMs }
     private var hasPrompt: Bool { app.player.activeMarker != nil || showsUpNext }
     private var showsUpNext: Bool { app.player.shouldShowUpNext && app.player.upNextItem != nil }
-    private var failure: Problem? {
-        if case let .failed(problem) = state.status { return problem }
-        return app.player.error.map { Problem($0) }
-    }
+    private var failure: Problem? { app.player.failure }
 
     public var body: some View {
         ZStack {
@@ -490,7 +487,7 @@ private struct TVSyncChip: View {
 
     private var content: (String, String, Color) {
         let here = app.roomSeats.count
-        return switch app.room.sync {
+        return switch app.room.shownSync {
         case .solo, .inSync: ("\(WatchTogetherCopy.inSync) · \(here)", "person.2.fill", theme.palette.syncActive.color)
         case let .correcting(rate):
             (rate >= 1 ? WatchTogetherCopy.catchingUp : WatchTogetherCopy.easingBack, "arrow.triangle.2.circlepath", theme.palette.warning.color)

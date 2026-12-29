@@ -9,12 +9,17 @@ import SwiftUI
 struct MediaItemMenu: View {
     let app: AppModel
     let item: MediaItem
-    /// The item's own page has a watched button beside this menu, so only cards and rows list Mark Watched.
+    /// The item's own page has buttons for Watch Together and watched beside this menu, so only cards and rows list those.
     var onOwnPage = false
 
     /// Channels, collections and people have nothing to act on.
     static func applies(to item: MediaItem) -> Bool {
         ["movie", "show", "season", "episode", "clip", "artist", "album", "track", "photo"].contains(item.type)
+    }
+
+    /// Whether a room can be made for `item`: itself, or what Play starts on a show or season.
+    static func canWatchTogether(_ item: MediaItem) -> Bool {
+        ["movie", "show", "season", "episode", "clip"].contains(item.type)
     }
 
     #if os(tvOS)
@@ -28,10 +33,8 @@ struct MediaItemMenu: View {
     private var hasInfo: Bool { item.media?.isEmpty == false }
     #endif
 
-    private var isVideo: Bool { ["movie", "show", "season", "episode", "clip"].contains(item.type) }
-
     var body: some View {
-        if isVideo, repeatsPageButtons {
+        if Self.canWatchTogether(item), !onOwnPage {
             Button(WatchTogetherCopy.title, systemImage: "person.2") { app.inviteToWatch(item) }
         }
         // Without something like it playing there is no queue to join.

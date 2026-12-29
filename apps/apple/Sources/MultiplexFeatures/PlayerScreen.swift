@@ -86,10 +86,7 @@ private struct PlayerContent: View {
 
     private var panelVisible: Bool { settingsVisible || queueVisible || roomVisible }
 
-    private var failure: Problem? {
-        if case let .failed(problem) = state.status { return problem }
-        return app.player.error.map { Problem($0) }
-    }
+    private var failure: Problem? { app.player.failure }
 
     var body: some View {
         ZStack {
@@ -385,7 +382,7 @@ private struct PlayerContent: View {
     }
 
     @ViewBuilder private var roomStatus: some View {
-        switch app.room.sync {
+        switch app.room.shownSync {
         case .solo:
             EmptyView()
         case .inSync:

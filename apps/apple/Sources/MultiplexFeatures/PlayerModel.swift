@@ -119,6 +119,8 @@ public final class PlayerModel {
     @ObservationIgnored var liveTiming: ((Date) -> (timeMs: UInt64, durationMs: UInt64)?)?
     /// Tunes the playing channel again; its old session is gone once its stream is. Returns whether it does.
     @ObservationIgnored var onRetune: (() -> Bool)?
+    /// Opens the video again where the Watch Together room is. Returns whether there is a room to go by.
+    @ObservationIgnored var onRejoin: (() -> Bool)?
     @ObservationIgnored private var streamReopening = StreamReopening()
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
@@ -160,6 +162,15 @@ public final class PlayerModel {
             }
             self.reportNonFatal(notice.error, key: notice.key, userMessage: notice.userMessage)
         }
+    }
+
+    /// Why there is no picture, for the player to show in place of its controls.
+    var failure: Problem? {
+        if case let .failed(problem) = controller.state.status { return problem }
+        if let error { return Problem(error) }
+        return controller.state.isStarved
+            ? "Your Plex server is not answering. The video goes on by itself once it does. Check your connection, or try again."
+            : nil
     }
 
     public var current: MediaItem? {
@@ -903,7 +914,7 @@ public final class PlayerModel {
                 key: "timeline-\(snapshot.item.ratingKey)",
                 userMessage: state == .stopped
                     ? "\(targetServer.name) was not told where you stopped in \"\(snapshot.item.title)\"."
-                    : "\(targetServer.name) is not hearing how far you are. The video goes on as it is."
+                    : "\(targetServer.name) is not hearing how far you are, so it may not remember your place."
             )
         }
         if state == .stopped || isTurn { onProgressCommitted?() }
@@ -998,6 +1009,7 @@ public final class PlayerModel {
     /// serialized strictly behind any in-flight `PUT /library/parts/{id}` stream switch.
     public func retryCurrent() {
         if current?.playable == .live, onRetune?() == true { return }
+        if onRejoin?() == true { return }
         retryCurrent(at: nil)
     }
 
@@ -1012,18 +1024,25 @@ public final class PlayerModel {
         let isLive = current.playable == .live
         guard streamReopening.reopens(isLive ? "live" : current.ratingKey) else { return false }
         if isLive, onRetune?() == true { return true }
+        if onRejoin?() == true { return true }
         retryCurrent(at: snapshot)
         return true
     }
 
-    private func retryCurrent(at snapshot: LivePlaybackSnapshot?) {
-        guard let item = current else { return }
+    /// Opens the current video again at `snapshot`, and returns once it is loading.
+    func reopen(at snapshot: LivePlaybackSnapshot) async {
+        _ = await retryCurrent(at: snapshot)?.value
+    }
+
+    @discardableResult
+    private func retryCurrent(at snapshot: LivePlaybackSnapshot?) -> Task<TrackSwitchBarrierOutcome, Never>? {
+        guard let item = current else { return nil }
         let ratingKey = item.ratingKey
         let downloadKey = activeDownloadKey
         let targetServer = targetServerForPlayback
         let reconcile = targetServer.flatMap { makeReconcilePersist(for: item, server: $0) }
 
-        trackSession.retryCurrent(
+        return trackSession.retryCurrent(
             for: item,
             serverName: targetServer?.name,
             hasMatchingServer: { [weak self] in self?.targetServerForPlayback != nil },
@@ -1451,10 +1470,12 @@ public final class PlayerModel {
     }
 
     private func livePlaybackSnapshot() -> LivePlaybackSnapshot {
-        LivePlaybackSnapshot(
-            positionMs: controller.state.positionMs,
-            autoplay: controller.state.status == .playing || controller.state.status == .loading
-        )
+        let autoplay = switch controller.state.status {
+        // Whoever picks another quality for a video that stopped wants to go on watching.
+        case .playing, .loading, .failed: true
+        case .idle, .paused, .ended: false
+        }
+        return LivePlaybackSnapshot(positionMs: controller.state.positionMs, autoplay: autoplay)
     }
 
     private func applyCommittedLocalTracks(for state: TrackSwitchState, item: MediaItem, server: VerifiedServer) {
@@ -1505,7 +1526,7 @@ public final class PlayerModel {
                 self.reportNonFatal(
                     error,
                     key: "subtitle-fetch-\(streamID)",
-                    userMessage: "The subtitles could not be loaded from \(server.name). The video goes on without them."
+                    userMessage: "The subtitles could not be loaded from \(server.name), so none are shown. Pick them again."
                 )
             }
         }

@@ -68,6 +68,8 @@ public struct PlaybackState: Sendable, Equatable {
     /// The player is stalled waiting for media data: AVPlayer waiting to play or not likely to
     /// keep up, or mpv paused for cache or seeking.
     public var isBuffering = false
+    /// Waiting for a server that has sent nothing for a while. The player keeps trying.
+    public var isStarved = false
     /// On its way to another place. `positionMs` is that place already.
     public var isSeeking = false
     /// The picture stands still although the player plays: see `PlaybackController.hold`.

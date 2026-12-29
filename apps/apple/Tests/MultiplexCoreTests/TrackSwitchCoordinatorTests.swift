@@ -1955,7 +1955,7 @@ private actor PersistGate {
         #expect(await subTask1.value == .superseded)
         #expect(await retryBarrier.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
         #expect(latestVisible == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
-        #expect(session.lastNotice?.userMessage.contains("What was playing goes on") == true)
+        #expect(session.lastNotice?.userMessage.contains("Nothing was changed") == true)
         #expect(reloadCount == 0)
 
         // 2. triggerOneShotBurnFallback supersedes optimistic subtitle 10 and fails reconciliation -> rolls visible picker back to 20.
@@ -3165,7 +3165,7 @@ private actor PersistGate {
         #expect(latestVisible == PlayerVisibleTrackState(trackState: baseline, quality: .original, pendingQuality: nil))
         #expect(notices.last?.error == reconcileError)
         #expect(notices.last?.userMessage.contains("This device cannot play the audio track") == true)
-        #expect(notices.last?.userMessage.contains("What was playing goes on") == true)
+        #expect(notices.last?.userMessage.contains("Nothing was changed") == true)
 
         // 4. Subsequent onTracksLoaded evaluation for audio 7 must NOT loop.
         let afterFailureAction = session.evaluateAudioTracks(

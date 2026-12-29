@@ -72,6 +72,49 @@ extension PlaybackStatus {
     }
 }
 
+extension Problem {
+    /// Why a video that was open stopped, from what the player says of it. Losing the server is told
+    /// apart from a video this device cannot go on with: a lower quality only helps with the second.
+    public static func stopped(by cause: (any Error)?) -> Problem {
+        let details = cause?.localizedDescription ?? "the stream ended early"
+        guard let cause, isLostConnection(cause as NSError) else {
+            return Problem("Playback stopped: this device could not go on with this video. Try again, or pick a lower quality to have your server convert it.", details: details)
+        }
+        return Problem("Playback stopped: this device lost its connection to your Plex server. Check the network, then retry.", details: details)
+    }
+
+    /// Players wrap the network's own error in one of theirs.
+    private static func isLostConnection(_ error: NSError) -> Bool {
+        if error.domain == NSURLErrorDomain, lostConnectionCodes.contains(error.code) { return true }
+        return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isLostConnection) ?? false
+    }
+
+    private static let lostConnectionCodes: Set<Int> = [
+        NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
+        NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed,
+    ]
+}
+
+/// Notices a server that takes requests and never answers. A player waits for one without end.
+public struct Starvation: Sendable {
+    /// Longer than a server takes to start converting a video.
+    private static let patience = Duration.seconds(30)
+    private var last: (bufferedMs: UInt64?, at: ContinuousClock.Instant)?
+
+    public init() {}
+
+    /// Whether a player that waits for data has had none for too long. `bufferedMs` is where its buffer ends.
+    public mutating func isStarved(isWaiting: Bool, bufferedMs: UInt64?, at now: ContinuousClock.Instant = .now) -> Bool {
+        guard isWaiting else {
+            last = nil
+            return false
+        }
+        if let last, last.bufferedMs == bufferedMs { return now - last.at >= Self.patience }
+        last = (bufferedMs, now)
+        return false
+    }
+}
+
 /// Decides whether to reopen a stream the server dropped.
 public struct StreamReopening: Sendable {
     /// One lost again within this long of being reopened is not coming back.

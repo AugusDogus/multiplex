@@ -85,6 +85,18 @@ public final class RoomModel {
 
     public var isActive: Bool { room != nil && syncPlay != nil }
 
+    /// `sync` as the viewer sees it. The room's clock runs on without a picture that waits for data or
+    /// has stopped, so neither is in sync.
+    var shownSync: MultiplexSyncState {
+        guard isRoomPlaying, let state = player?.controller.state else { return sync }
+        switch sync {
+        case .solo, .reconnecting, .disconnected: return sync
+        case .inSync, .correcting:
+            if case .failed = state.status { return .solo }
+            return state.status == .loading || state.isBuffering ? .correcting(rate: 1) : sync
+        }
+    }
+
     /// Whether the signed-in user hosts the active room.
     public var isHost: Bool {
         guard let room, let session else { return false }
@@ -300,6 +312,21 @@ public final class RoomModel {
         awaitReadiness(of: player, then: syncPlay)
     }
 
+    /// Opens the room's video again where the room is now, after its stream was lost. Returns whether
+    /// there is a room to go by.
+    func reopenStream() -> Bool {
+        guard let player, let syncPlay, link == .connected, let roomItem, player.current?.ratingKey == roomItem.ratingKey else { return false }
+        detachPlayer()
+        readiness = Task { [weak self] in
+            let machine = await syncPlay.machine
+            guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }
+            await player.reopen(at: self.follower.reopening(machine, durationMs: player.durationMs, nowMs: SyncPlaySession.wallClockMs()))
+            guard !Task.isCancelled, self.syncPlay === syncPlay else { return }
+            self.awaitReadiness(of: player, then: syncPlay, isReopening: true)
+        }
+        return true
+    }
+
     private func loadRoomItem(room: Room, source: SourceURI, from roomServer: VerifiedServer) async throws(PlexError) -> MediaItem {
         let item: MediaItem
         do throws(PlexError) {
@@ -316,12 +343,18 @@ public final class RoomModel {
 
     /// Waits for the prepared item to load, then applies the latest room snapshot once. A load
     /// failure leaves the room instead of syncing a player that has nothing to play.
-    private func awaitReadiness(of player: PlayerModel, then syncPlay: SyncPlaySession) {
+    /// - Parameter isReopening: The viewer is in the room already and can retry, so a failure keeps waiting.
+    private func awaitReadiness(of player: PlayerModel, then syncPlay: SyncPlaySession, isReopening: Bool = false) {
         readiness?.cancel()
         let beganAtMs = SyncPlaySession.wallClockMs()
         readiness = Task { [weak self] in
-            while !Task.isCancelled, !player.controller.state.isReadyToPlay {
-                if case .failed = player.controller.state.status { break }
+            while !Task.isCancelled {
+                let state = player.controller.state
+                if case .failed = state.status {
+                    if !isReopening { break }
+                } else if state.isReadyToPlay {
+                    break
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }

@@ -219,6 +219,18 @@ struct RoomFollowerTests {
         #expect(abs(seat.offMs) <= 20)
     }
 
+    @Test func aLostVideoOpensAgainWhereTheRoomWillBe() {
+        var follower = RoomFollower()
+        follower.costs.wentOutside(waitedMs: 2_000, thenMs: 1_000)
+        func reopening(paused: Bool, durationMs: UInt64 = 7_200_000) -> LivePlaybackSnapshot {
+            let room = SyncplayMachine(localDeviceID: "me", commandID: 1, paused: paused, positionMs: 60_000, lastUpdateMs: 0)
+            return follower.reopening(room, durationMs: durationMs, nowMs: 30_000)
+        }
+        #expect(reopening(paused: false) == .init(positionMs: 90_000 + follower.costs.leadMs(loads: true), autoplay: true))
+        #expect(reopening(paused: true) == .init(positionMs: 60_000, autoplay: false))
+        #expect(reopening(paused: false, durationMs: 80_000).positionMs == 79_500)
+    }
+
     @Test func aCommandThatWaitedIsCarriedOutForWhereTheRoomIsBy() {
         var seat = Seat(100)
         seat.start()

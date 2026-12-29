@@ -32,6 +32,35 @@ struct PlaybackRulesTests {
         #expect(lost("2", after: 60))
     }
 
+    @Test func aSilentServerIsToldApartFromASlowOne() {
+        let start = ContinuousClock.now
+        var starvation = Starvation()
+        func isStarved(after seconds: Int, bufferedMs: UInt64?, isWaiting: Bool = true) -> Bool {
+            starvation.isStarved(isWaiting: isWaiting, bufferedMs: bufferedMs, at: start + .seconds(seconds))
+        }
+        #expect(!isStarved(after: 0, bufferedMs: nil))
+        #expect(!isStarved(after: 29, bufferedMs: 2_000))
+        #expect(!isStarved(after: 58, bufferedMs: 2_000))
+        #expect(isStarved(after: 59, bufferedMs: 2_000))
+        #expect(!isStarved(after: 60, bufferedMs: 4_000))
+        #expect(!isStarved(after: 91, bufferedMs: 4_000, isWaiting: false))
+        #expect(!isStarved(after: 92, bufferedMs: 4_000))
+    }
+
+    @Test func onlyALostServerIsBlamedOnTheConnection() {
+        let lost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+        let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: lost])
+        for cause in [lost, wrapped] {
+            let message = Problem.stopped(by: cause).message
+            #expect(message.contains("lost its connection to your Plex server"))
+            #expect(!message.contains("lower quality"))
+        }
+        let undecodable = NSError(domain: "AVFoundationErrorDomain", code: -11833)
+        for cause in [undecodable, nil] {
+            #expect(Problem.stopped(by: cause).message.contains("pick a lower quality"))
+        }
+    }
+
     /// A lower quality picked for a stream says nothing about a file already on the device.
     @Test @MainActor func aDownloadPlaysFromItsFileWhateverQualityTheLastStreamHad() throws {
         let item = try Fixtures.makeTestItem()
