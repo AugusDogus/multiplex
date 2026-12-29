@@ -421,7 +421,7 @@ typedef struct MpxChapter {
   char title[48], thumb[80];
 } MpxChapter;
 
-/* A line of Media Info. Without a label it is a heading. */
+/* A line of Get Info. Without a label it is a heading. */
 typedef struct MpxInfoRow {
   char label[16], value[MPX_INFO_VALUE_MAX];
 } MpxInfoRow;

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Media Info: every version of a title, its files and their streams. */
+/* Get Info: every version of a title, its files and their streams. */
 
 typedef struct Info {
   MpxInfoRow *rows;

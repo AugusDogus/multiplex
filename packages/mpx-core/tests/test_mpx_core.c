@@ -2829,7 +2829,7 @@ static void run_media_info_tests(void) {
                  MPX_ERR_INVALID_ARG &&
              asked == 2,
          "only a rating key");
-  printf("  [PASS] Media Info of every version, file and stream\n");
+  printf("  [PASS] Get Info of every version, file and stream\n");
 }
 
 static MpxStatus filter_http(void *ctx, const char *method, const char *url,

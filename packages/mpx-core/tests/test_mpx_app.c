@@ -1698,7 +1698,7 @@ static void test_page_options(void) {
          "Get Info asks the server");
   app.request.kind = MPX_REQUEST_NONE;
   render("no files");
-  EXPECT(says("Media Info"), "a panel of its own");
+  EXPECT(says("Get Info"), "a panel of its own");
   for (size_t i = 0u; i < 40u; ++i) {
     snprintf(app.info[i].label, sizeof(app.info[i].label), "Fact %zu", i);
     strcpy(app.info[i].value, "Value");
