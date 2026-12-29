@@ -131,6 +131,7 @@ public struct Reaching: Sendable, Equatable {
         switch failure?.why {
         case nil: "Waiting for \(serverName)"
         case .noServers: "No server to connect to"
+        case .plex, .plexError: "Cannot reach plex.tv"
         default: "Cannot reach \(serverName)"
         }
     }
@@ -138,8 +139,8 @@ public struct Reaching: Sendable, Equatable {
     public var reason: String {
         let why = switch failure?.why {
         case nil: "It is taking a long time to answer."
-        case .plex: "plex.tv, which says where your server is, does not answer. Check this device's network connection."
-        case .plexError: "plex.tv, which says where your server is, answers only with an error. It may work again soon."
+        case .plex: "It says where your servers are, and it does not answer. Check this device's network connection."
+        case .plexError: "It says where your servers are, and it answers only with an error. It may work again soon."
         case .server: "It does not answer. It may be off, or on a network this device cannot get to."
         case .serverError: "It answers, but only with an error. It may still be starting."
         case .refused: "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
