@@ -683,8 +683,13 @@ static void follow_focus(MpxApp *app) {
     const MpxProgram *program = mpx_guide_focused(app);
     art = program != NULL ? program->art : "";
   } else {
-    const MpxCatalogItem *item = mpx_app_focused_item(app);
-    if (app->screen == MPX_SCREEN_DETAIL || app->screen == MPX_SCREEN_ALBUM)
+    /* Somebody has no picture of their own but what they are in. */
+    const bool person = app->screen == MPX_SCREEN_DETAIL &&
+                        app->item.type == MPX_ITEM_PERSON;
+    const MpxCatalogItem *item =
+        person ? mpx_nav_shelf_item(app) : mpx_app_focused_item(app);
+    if (!person && (app->screen == MPX_SCREEN_DETAIL ||
+                    app->screen == MPX_SCREEN_ALBUM))
       art = app->item.art;
     else if (mpx_play_list_open(app) != NULL)
       art = art_of_list(app);

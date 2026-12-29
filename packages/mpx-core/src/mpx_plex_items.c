@@ -1055,6 +1055,24 @@ static bool read_person(MpxStrSlice obj, MpxCatalogItem *person) {
          person_filter(section + digits + sizeof(between) - 1u, person);
 }
 
+/* A server lists somebody once for every library that knows them. */
+static bool same_person(MpxShelf *shelf, size_t count, const MpxCatalogItem *is) {
+  for (size_t i = 0u; i < count; ++i) {
+    MpxCatalogItem *known = &shelf->items[i];
+    const size_t len = strlen(known->parent_key);
+    if (strcmp(known->rating_key, is->rating_key) ||
+        len + strlen(is->parent_key) + 2u > sizeof(known->parent_key))
+      continue;
+    snprintf(known->parent_key + len, sizeof(known->parent_key) - len, ",%s",
+             is->parent_key);
+    mpx_join_text(known->subtitle, sizeof(known->subtitle), is->subtitle);
+    if (!known->thumb[0])
+      memcpy(known->thumb, is->thumb, sizeof(known->thumb));
+    return true;
+  }
+  return false;
+}
+
 static size_t read_people(MpxStrSlice hub, MpxShelf *shelf) {
   MpxStrSlice arr, obj;
   bool first = true;
@@ -1063,7 +1081,8 @@ static size_t read_people(MpxStrSlice hub, MpxShelf *shelf) {
     return 0u;
   while (count < MPX_APP_SHELF_ITEMS &&
          mpx_json_array_next(&arr, &first, &obj) == MPX_OK)
-    if (read_person(obj, &shelf->items[count]))
+    if (read_person(obj, &shelf->items[count]) &&
+        !same_person(shelf, count, &shelf->items[count]))
       ++count;
   return count;
 }

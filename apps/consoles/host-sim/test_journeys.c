@@ -1286,6 +1286,19 @@ static bool results(void) {
 }
 static bool on_results(void) { return app()->row > 0u; }
 
+static bool finds_ana(void) {
+  for (size_t i = 0u; i < app()->shelf_count; ++i)
+    if (!strcmp(app()->shelves[i].list.heading, "People"))
+      return app()->shelves[i].list.total == 1u &&
+             !strcmp(app()->shelves[i].items[0].subtitle,
+                     "Movies \xC2\xB7 TV Shows");
+  return false;
+}
+static bool in_both(void) {
+  return app()->shelf_count == 2u && app()->shelves[0].list.total > 0u &&
+         app()->shelves[1].list.total > 0u;
+}
+
 static void journey_search(void) {
   puts("Searching, slow server");
   sign_in();
@@ -1307,6 +1320,25 @@ static void journey_search(void) {
   prompt(MPX_BTN_RIGHT, on_results, "Right leads to the results");
   prompt(MPX_BTN_ACCEPT, on_detail, "a result opens");
   no_freeze("while searching");
+  server("{\"delayMs\":0}");
+  go(MPX_MENU_SEARCH, 0u);
+  /* "ana": n is two rows down and one to the right of a. */
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_UP);
+  press(MPX_BTN_UP);
+  press(MPX_BTN_ACCEPT);
+  eventually(finds_ana, "Ana Reyes, once for both libraries she is in");
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  while (strcmp(app()->shelves[app()->row - 1u].list.heading, "People"))
+    press(MPX_BTN_DOWN);
+  prompt(MPX_BTN_ACCEPT, on_detail, "her page opens");
+  eventually(in_both, "with a shelf of each");
 }
 
 static const char *g_letter;
