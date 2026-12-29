@@ -29,23 +29,18 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomStart
+import gg.multiplex.android.Seat
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.core.account.Friend
 import gg.multiplex.core.syncplay.LinkState
-import gg.multiplex.core.syncplay.RoomSnapshot
-import gg.multiplex.core.together.LobbyRoster
-import gg.multiplex.core.together.Participant
 import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.tokens.MultiplexTokens
 
-/** Someone in the lobby, and what to say about them. */
-internal data class Seat(val participant: Participant, val ready: Boolean) {
-    val line: String get() = if (participant.status == ParticipantStatus.InLobby) (if (ready) "Ready" else "Getting ready") else participant.status.label
-}
+/** What to say about someone in the lobby. */
+private val Seat.line: String get() = if (participant.status == ParticipantStatus.InLobby) (if (ready) "Ready" else "Getting ready") else participant.status.label
 
 /** The lobby's actions in order: a dropped room is rejoined first, Start is the host's, and only a room with a video can be opened. */
 internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean): List<String> = listOfNotNull(
@@ -61,14 +56,6 @@ internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean)
     "Leave",
 )
 
-private fun seats(room: TogetherState.InRoom, snapshot: RoomSnapshot, playing: Boolean, home: Home, friends: List<Friend>): List<Seat> {
-    fun roster(names: Collection<String>) = LobbyRoster.of(room.room.users, names, playing, home.session.user, friends)
-    // The roster matches seats to people; asked about the ready seats alone, it says who is ready.
-    val ready = roster(snapshot.seats.filterValues { it.isReady == true }.keys).filter { it.status != ParticipantStatus.Invited && !it.isYou }.map { it.key }.toSet()
-    val youReady = snapshot.seats[snapshot.machine.localDeviceId]?.isReady == true
-    return roster(snapshot.seats.keys).map { Seat(it, if (it.isYou) youReady else it.key in ready) }
-}
-
 /** The room before, and between, playback: what it plays, who is here and ready, and the host's Start. */
 @Composable
 internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
@@ -79,7 +66,7 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
     val snapshot by room.session.state.collectAsStateWithLifecycle()
     val shown = media[room.room.id]
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
-    val people = seats(room, snapshot, playing, home, (friends as? Remote.Loaded)?.value.orEmpty())
+    val people = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
     val start = WatchTogether.start(snapshot, room.hosting)
     val hint = WatchTogether.lobbyHint(start, alone = people.size <= 1, everyoneHere = people.none { it.participant.status == ParticipantStatus.Invited }, playing = playing)
     val actions = lobbyActions(start, playing, hasVideo = shown != null)
@@ -125,7 +112,7 @@ private fun Person(seat: Seat) {
     val photo = Tv.action * 2
     Column(Modifier.width(photo + Tv.gap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Tv.quarter), Alignment.CenterHorizontally) {
         Box(Modifier.border(Tv.quarter / 2, color, CircleShape).padding(Tv.quarter)) { Avatar(person.name, person.thumb, photo) }
-        Text(if (person.isYou) "${person.name} (You)" else person.name, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(seat.name, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tv.quarter)) {
             Box(Modifier.size(Tv.half).background(color, CircleShape))
             Text(seat.line, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1)

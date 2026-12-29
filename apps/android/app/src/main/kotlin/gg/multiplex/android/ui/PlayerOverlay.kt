@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -84,15 +85,19 @@ import gg.multiplex.android.ui.primitives.MultiplexScrubber
 import gg.multiplex.android.ui.primitives.MultiplexSkipFlash
 import gg.multiplex.android.ui.primitives.SyncStatusLabel
 import gg.multiplex.android.ui.screens.ImageSubtitles
+import gg.multiplex.android.ui.screens.InviteSheet
 import gg.multiplex.android.ui.screens.PlaybackErrorBanner
 import gg.multiplex.android.ui.screens.PlayerSettings
 import gg.multiplex.android.ui.screens.PlayerSettingsPanel
 import gg.multiplex.android.ui.screens.PromptPill
 import gg.multiplex.android.ui.screens.QueuePanel
+import gg.multiplex.android.ui.screens.ROOM
+import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SubtitleOverlay
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.kindOf
 import gg.multiplex.android.ui.screens.roomSyncStatus
+import gg.multiplex.android.ui.screens.seatsHere
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.android.ui.theme.MultiplexDarkTheme
 import gg.multiplex.core.media.MediaFacts
@@ -102,6 +107,7 @@ import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.Skip
+import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -138,13 +144,12 @@ internal fun MiniPlayerSlot(viewModel: AppViewModel, onOpenMusic: () -> Unit, mo
 }
 
 @Composable
-internal fun PlayerSlot(viewModel: AppViewModel, together: TogetherState?, onClose: (synced: Boolean) -> Unit, onMinimize: () -> Unit) {
+internal fun PlayerSlot(viewModel: AppViewModel, together: TogetherState?, onClose: (synced: Boolean) -> Unit, onMinimize: () -> Unit, onLeaveRoom: () -> Unit) {
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
     (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }?.let {
         // Only the room's own item is synced; solo media in a room keeps speed and Up Next.
         val room = (together as? TogetherState.InRoom)?.takeIf { room -> WatchTogether.syncs(room, it.nowPlaying.ratingKey) }
-        val sync = if (room == null) null else roomSyncStatus(viewModel, room)
-        MultiplexDarkTheme { PlayerOverlay(viewModel, it, sync, onClose = { onClose(sync != null) }, onMinimize) }
+        MultiplexDarkTheme { PlayerOverlay(viewModel, it, room, onClose = { onClose(room != null) }, onMinimize, onLeaveRoom) }
     }
 }
 
@@ -166,12 +171,13 @@ private data class SkipFlash(val skip: Skip, val serial: Int)
  * Full-screen video, sideways on phones. A tap shows the controls: the title over the top, large
  * play and skip buttons in the middle, and the scrubber along the bottom. A double tap skips ten
  * seconds, holding plays at 2x, and swiping down or going back keeps it playing in the mini player.
- * [sync] is null for solo playback; in a room SyncPlay owns the rate, so speed and hold are off.
+ * [room] is null for solo playback; in a room SyncPlay owns the rate, so speed and hold are off.
  * Always inside [MultiplexDarkTheme]: letterboxing and controls are dark in light mode too.
  */
 @Composable
-private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, sync: SyncStatus?, onClose: () -> Unit, onMinimize: () -> Unit) {
-    val synced = sync != null
+private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, room: TogetherState.InRoom?, onClose: () -> Unit, onMinimize: () -> Unit, onLeaveRoom: () -> Unit) {
+    val synced = room != null
+    val sync = room?.let { roomSyncStatus(viewModel, it) }
     val canMinimize = !synced && status.error == null
     val onLeave = if (canMinimize) onMinimize else onClose
     val bottomChrome = LocalBottomChrome.current
@@ -179,12 +185,15 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     var backProgress by remember { mutableFloatStateOf(0f) }
     var settingsOpen by remember(synced) { mutableStateOf(false) }
     var queueOpen by remember(synced) { mutableStateOf(false) }
+    var roomOpen by remember(synced) { mutableStateOf(false) }
+    var inviting by remember(synced) { mutableStateOf(false) }
     val upNext by viewModel.upNext.collectAsStateWithLifecycle()
     val canOpenQueue = !synced && upNext.isNotEmpty()
-    val panelOpen = settingsOpen || (queueOpen && canOpenQueue)
+    val panelOpen = settingsOpen || roomOpen || (queueOpen && canOpenQueue)
     val closePanels = {
         settingsOpen = false
         queueOpen = false
+        roomOpen = false
     }
     val details by viewModel.playing.collectAsStateWithLifecycle()
     val video by viewModel.videoPlayback.collectAsStateWithLifecycle()
@@ -373,6 +382,12 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         Fading(controls, Modifier.align(Alignment.TopEnd)) {
             Row(Modifier.safeDrawingPadding().padding(spacing.quarter)) {
                 if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running) }
+                if (room != null) {
+                    PlayerIcon(Icons.Default.Groups, ROOM) {
+                        settingsOpen = false
+                        roomOpen = !roomOpen
+                    }
+                }
                 if (canOpenQueue) {
                     PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") {
                         settingsOpen = false
@@ -381,6 +396,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 }
                 PlayerIcon(Icons.Default.Settings, "Playback settings") {
                     queueOpen = false
+                    roomOpen = false
                     settingsOpen = !settingsOpen
                 }
                 if (canMinimize) PlayerIcon(Icons.Default.KeyboardArrowDown, "Minimize player", onMinimize)
@@ -389,6 +405,21 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         }
         val panel = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(top = IconTarget + spacing.half, end = spacing.half, bottom = spacing.half)
         if (queueOpen && canOpenQueue) QueuePanel(viewModel, onDismiss = closePanels, modifier = panel)
+        if (roomOpen && room != null) {
+            val snapshot by room.session.state.collectAsStateWithLifecycle()
+            RoomPanel(
+                seatsHere(room, viewModel),
+                onInvite = {
+                    roomOpen = false
+                    inviting = true
+                },
+                onReconnect = viewModel::reconnectRoom.takeIf { snapshot.link == LinkState.Closed },
+                onLeave = onLeaveRoom,
+                onDismiss = closePanels,
+                modifier = panel,
+            )
+        }
+        if (inviting && room != null) InviteSheet(room.room, viewModel, onDismiss = { inviting = false })
         if (settingsOpen) {
             PlayerSettingsPanel(
                 PlayerSettings(

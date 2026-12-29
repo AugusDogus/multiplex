@@ -128,13 +128,15 @@ class PresentationTest {
 
     @Test
     fun `someone here on two devices is one person`() {
-        assertEquals(2, LobbyRoster.countHere(invited, listOf("viewer37", "viewer82", "viewer82_"), you, emptyList()))
-        assertEquals(1, LobbyRoster.countHere(invited, listOf("viewer37", "viewer37_"), you, emptyList()))
+        fun here(vararg seats: String) = LobbyRoster.of(invited, seats.toList(), playing = true, you, emptyList()).count { it.status != Invited }
+        assertEquals(2, here("viewer37", "viewer82", "viewer82_"))
+        assertEquals(1, here("viewer37", "viewer37_"))
     }
 
     @Test
     fun `someone connected who was not on the list still shows`() {
-        val roster = LobbyRoster.of(invited.take(2), listOf("viewer37", "pat"), playing = false, you = you, friends = emptyList())
+        // The underscore is SyncPlay's, for a name that was taken when they came.
+        val roster = LobbyRoster.of(invited.take(2), listOf("viewer37", "pat_"), playing = false, you = you, friends = emptyList())
         assertEquals(listOf("Viewer 37", "Viewer 81", "pat"), roster.map { it.name })
         assertEquals(InLobby, roster.last().status)
     }

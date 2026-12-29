@@ -45,14 +45,10 @@ object LobbyRoster {
         }
         val guests = unmatched.map { seat ->
             val isYou = normalized(seat) == normalized(you.username)
-            Participant("seat:$seat", if (isYou) you.title else seat.takeIf { accountId(it) == null } ?: "Plex user", if (isYou) you.thumb else null, isYou, connected)
+            Participant("seat:$seat", if (isYou) you.title else seat.trimEnd('_').takeIf { accountId(seat) == null && it.isNotBlank() } ?: "Plex user", if (isYou) you.thumb else null, isYou, connected)
         }
         return (invited + guests).sortedByDescending { it.isYou }
     }
-
-    /** How many people are in the room. Someone here on two devices has two [seats], and is one person. */
-    fun countHere(users: List<RoomUser>, seats: Collection<String>, you: PlexUser, friends: List<Friend>): Int =
-        of(users, seats, playing = true, you, friends).count { it.status != ParticipantStatus.Invited }
 
     /** The account in the JSON username Plex's own clients join with, `{"userID":"81",...}`. */
     private fun accountId(seat: String): Long? {

@@ -61,6 +61,7 @@ internal fun TvNavigator.openCard(card: TvCardModel, viewModel: AppViewModel) {
         is TvCardModel.OpenRoom -> if (card.joined) push(TvPage.Lobby) else viewModel.joinRoom(card.room)
         is TvCardModel.Listed -> viewModel.notify(watchlistMissing(card.entry, card.server.name))
         is TvCardModel.OnAir -> if (awaiting == null) tune(card.server, card.dvr, card.airing, card.channel)
+        is TvCardModel.Unfinished -> openPanel(TvPanel.Unfinished(card.ticket.key))
         is TvCardModel.Person -> card.path?.let { push(TvPage.Grid(card.server, card.name, it)) }
         is TvCardModel.More -> push(TvPage.Grid(card.server, card.title, card.path))
     }
