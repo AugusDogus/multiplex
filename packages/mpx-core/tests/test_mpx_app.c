@@ -1605,8 +1605,11 @@ static void test_playback_failed(void) {
     for (int why = MPX_FAILURE_LINK; why <= MPX_FAILURE_PICTURE; ++why) {
       mpx_app_fail_player(&app, (MpxPlayerFailure)why);
       render("playback stopped");
-      EXPECT(app.screen == MPX_SCREEN_PLAYER && says("Retry") &&
-                 says("Lower Quality") && says_start("Playback stopped: "),
+      EXPECT(app.screen == MPX_SCREEN_PLAYER && says("Try Again") &&
+                 says("Lower Quality") &&
+                 says_start(why == MPX_FAILURE_PICTURE
+                                ? "This console cannot play "
+                                : "Playback stopped because "),
              "says so and what can be done, tier %u", (unsigned)tiers[t]);
     }
     press(MPX_BTN_PLAY_PAUSE);
@@ -1626,7 +1629,7 @@ static void test_playback_failed(void) {
     }
     mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
     render("at the lowest quality");
-    EXPECT(!says("Lower Quality") && says("Retry"), "none lower is left");
+    EXPECT(!says("Lower Quality") && says("Try Again"), "none lower is left");
     press(MPX_BTN_BACK);
     EXPECT(app.screen == MPX_SCREEN_HOME &&
                app.player_failed == MPX_FAILURE_NONE,
@@ -1646,9 +1649,9 @@ static void test_channel_failed(void) {
     app.live_channel = 4u;
     mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
     render("a channel stopped");
-    EXPECT(app.screen == MPX_SCREEN_PLAYER && says("Retry") &&
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && says("Try Again") &&
                !says("Lower Quality") && !says("Back to Room") &&
-               says_start("Playback stopped: "),
+               says_start("Playback stopped because "),
            "it can be tuned again, tier %u", (unsigned)tiers[t]);
     press(MPX_BTN_RIGHT);
     press(MPX_BTN_ACCEPT);
@@ -1656,10 +1659,10 @@ static void test_channel_failed(void) {
                app.player_failed != MPX_FAILURE_NONE,
            "Retry tunes the same channel");
     render("tuning again");
-    EXPECT(!says("Retry") && says("Back"), "meanwhile it waits");
+    EXPECT(!says("Try Again") && says("Back"), "meanwhile it waits");
     press(MPX_BTN_BACK);
     render("called off");
-    EXPECT(app.request.kind == MPX_REQUEST_NONE && says("Retry"),
+    EXPECT(app.request.kind == MPX_REQUEST_NONE && says("Try Again"),
            "Back calls that off");
     press(MPX_BTN_BACK);
     EXPECT(app.screen == MPX_SCREEN_HOME, "and then leaves");
@@ -2084,7 +2087,7 @@ static void test_room_failed(void) {
     (void)remote(first, 30000u, false);
     mpx_app_fail_player(&app, MPX_FAILURE_SERVER);
     render("a room's title stopped");
-    EXPECT(app.in_room && says("Retry") && says("Lower Quality") &&
+    EXPECT(app.in_room && says("Try Again") && says("Lower Quality") &&
                says("Back to Room"),
            "the card has a way back to the room, tier %u", (unsigned)tiers[t]);
     const MpxRect words = find_text("Back to Room")->rect;

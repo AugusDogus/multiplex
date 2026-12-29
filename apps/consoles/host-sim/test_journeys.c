@@ -965,7 +965,7 @@ static void journey_trouble(void) {
     const uint8_t quality = app()->quality;
     if (i == 1)
       press(MPX_BTN_RIGHT);
-    prompt(MPX_BTN_ACCEPT, asks_no_more, i == 0 ? "Retry" : "Lower Quality");
+    prompt(MPX_BTN_ACCEPT, asks_no_more, i == 0 ? "Try Again" : "Lower Quality");
     g_mark_ms = at + 1000u;
     eventually(played_on, "it goes on from there");
     CHECK(g_player.position_ms < at + 20000u, "not from further on");
@@ -1551,7 +1551,7 @@ static void journey_live(void) {
   server("{\"broken\":false}");
   char before_it[sizeof(app()->stream_path)];
   memcpy(before_it, app()->stream_path, sizeof(before_it));
-  prompt(MPX_BTN_ACCEPT, asks_no_more, "Retry");
+  prompt(MPX_BTN_ACCEPT, asks_no_more, "Try Again");
   eventually(playing, "it plays again");
   CHECK(strcmp(app()->stream_path, before_it) != 0, "in a session of its own");
   g_mark_ms = g_player.position_ms + 1000u;
@@ -1612,7 +1612,7 @@ static void journey_room(void) {
   server("{\"broken\":false}");
   const uint64_t at = app()->player_pos_ms;
   run_ms(1500);
-  prompt(MPX_BTN_ACCEPT, asks_no_more, "Retry");
+  prompt(MPX_BTN_ACCEPT, asks_no_more, "Try Again");
   g_mark_ms = at + 1500u;
   eventually(played_on, "it joins the room where that is by now");
   server("{\"broken\":true}");

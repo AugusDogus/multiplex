@@ -574,11 +574,12 @@ static void render_failed(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_BACK, "Back"}};
   static const char *const why[] = {
-      [MPX_FAILURE_LINK] = "this console lost its connection to your Plex server.",
-      [MPX_FAILURE_SERVER] =
-          "your Plex server would not send the rest of this stream.",
-      [MPX_FAILURE_PICTURE] = "this console cannot play what the server sent."};
-  static const char *const labels[] = {"Retry", "Lower Quality", "Back to Room"};
+      [MPX_FAILURE_LINK] =
+          "Playback stopped because the server no longer answers.",
+      [MPX_FAILURE_SERVER] = "Playback stopped because the server did not send "
+                             "the rest of this stream.",
+      [MPX_FAILURE_PICTURE] = "This console cannot play what the server sent."};
+  static const char *const labels[] = {"Try Again", "Lower Quality", "Back to Room"};
   static const char *const icons[] = {MPX_ICON_AGAIN, NULL, NULL};
   const MpxApp *app = ui->app;
   shade_foot(ui, (int16_t)((ui->hint_y - ui->hint_h / 2) & ~1));
@@ -591,18 +592,13 @@ static void render_failed(MpxUi *ui) {
   WayOn ways[3];
   const size_t n = ways_on(app, ways);
   char text[240];
-  snprintf(text, sizeof(text), "Playback stopped: %s%s%s",
+  snprintf(text, sizeof(text), "%s%s",
            live && app->player_failed == MPX_FAILURE_SERVER
-               ? "your Plex server ended this channel."
+               ? "Playback stopped because the server ended this channel."
                : why[app->player_failed],
            live           ? ""
            : app->in_room ? " You are still in the room."
-                          : " Your place is kept.",
-           app->player_failed == MPX_FAILURE_LINK
-               ? " Check the network, then retry."
-           : live                    ? " Retry tunes it again."
-           : n > 1u && ways[1] == WAY_LOWER ? " Retry, or pick a lower quality."
-                                     : " Retry in a moment.");
+                          : " Your place is kept.");
   const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
   /* As wide as the buttons need, which three may. */
   int16_t inner = (int16_t)-mpx_ui_px(ui, 16);
