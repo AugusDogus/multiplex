@@ -36,11 +36,14 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,16 +63,24 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
@@ -144,6 +155,12 @@ internal val NavItemCount: Int = Destination.entries.size + 1
 /** The destination the pill settles on when it is let go at [position]; null for You, which is a button. */
 internal fun settledOn(position: Float): Destination? = Destination.entries.getOrNull(position.roundToInt().coerceIn(0, NavItemCount - 1))
 
+/** The item under a finger at [x] on a row [width] wide. */
+internal fun itemAt(x: Float, width: Float, count: Int, rtl: Boolean): Int {
+    val item = (x / width * count).toInt().coerceIn(0, count - 1)
+    return if (rtl) count - 1 - item else item
+}
+
 /**
  * Phone navigation, as in whisp: Home, Library, Search and You on a compact frosted capsule
  * ([floatingGlass]) floating 10dp above the system navigation inset, 4 + 56 + 4 = 64dp tall, 20dp
@@ -154,6 +171,9 @@ internal fun settledOn(position: Float): Destination? = Destination.entries.getO
  * so a glyph changes as the pill's edge passes over it. Dragging along the capsule scrubs the pill
  * and selects the destination it settles on. You opens a drawer instead: let go over it, the pill
  * springs back to the destination that is still showing.
+ *
+ * The labels stop growing at [Multiplex.LARGE_TEXT], where four still fit a small phone. With larger
+ * text a long press shows the item at full size, as iOS does; letting go opens it.
  *
  * The capsule and selector began from Kyant's LiquidBottomTabs sample (Apache-2.0), via whisp.
  * whisp draws the frost with Kyant's Backdrop; its 2.0.2 AAR requires compileSdk 37.2, so this
@@ -179,6 +199,9 @@ internal fun FloatingNavBar(
     val position = remember { Animatable(selected.ordinal.toFloat()) }
     val press = remember { Animatable(0f) }
     val velocity = rememberVelocity { position.value }
+    val enlarges by rememberUpdatedState(Multiplex.largeText)
+    var held by remember { mutableStateOf<Int?>(null) }
+    var dragging by remember { mutableStateOf(false) }
     val settle: AnimationSpec<Float> = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 400f)
     LaunchedEffect(selected) { position.animateTo(selected.ordinal.toFloat(), settle) }
 
@@ -186,30 +209,49 @@ internal fun FloatingNavBar(
     val pill = palette.textPrimary.copy(alpha = Multiplex.SELECTION_ALPHA)
     val stateLayer = palette.textPrimary
 
+    // Under a drag the pill says what letting go opens, not the finger.
+    if (enlarges) held?.let { EnlargedItem(if (dragging) position.value.roundToInt() else it, profile) }
+
     Box(modifier.fillMaxWidth().padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = lift)) {
         Box(Modifier.fillMaxWidth()) {
             Box(Modifier.matchParentSize().floatingGlass(haze, CircleShape))
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .pointerInput(reducedMotion) {
+                    .pointerInput(reducedMotion, direction, count) {
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            var x = awaitFirstDown(requireUnconsumed = false).position.x
                             scope.launch { press.animateTo(1f, if (reducedMotion) snap() else spring(dampingRatio = 0.6f, stiffness = 500f)) }
-                            do {
-                                val event = awaitPointerEvent()
-                            } while (event.changes.any { it.pressed })
+                            suspend fun AwaitPointerEventScope.untilUp(onMove: () -> Unit = {}) {
+                                do {
+                                    val event = awaitPointerEvent()
+                                    x = event.changes.first().position.x
+                                    onMove()
+                                } while (event.changes.any { it.pressed })
+                            }
+                            val isTap = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { untilUp() } != null
+                            if (!isTap) {
+                                val hold = { held = itemAt(x, size.width.toFloat(), count, rtl = direction < 0f) }
+                                try {
+                                    hold()
+                                    untilUp(hold)
+                                } finally {
+                                    held = null
+                                }
+                            }
                             scope.launch { press.animateTo(0f, if (reducedMotion) snap() else spring(dampingRatio = 0.6f, stiffness = 300f)) }
                         }
                     }
                     .pointerInput(direction, count) {
                         val cell = size.width / count.toFloat()
                         val release = {
+                            dragging = false
                             val target = settledOn(position.value)
                             if (target == null) currentOnYou() else currentOnSelect(target)
                             scope.launch { position.animateTo((target ?: currentSelected).ordinal.toFloat(), settle) }
                         }
                         detectHorizontalDragGestures(
+                            onDragStart = { dragging = true },
                             onDragEnd = { release() },
                             onDragCancel = { release() },
                         ) { change, dx ->
@@ -362,19 +404,55 @@ private fun Tabs(selected: Destination, profile: PlexUser, taps: Taps?, filled: 
 private fun Tab(label: String, color: Color, modifier: Modifier, icon: @Composable () -> Unit) {
     Column(modifier.height(TabHeight), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { icon() }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+        CappedText { Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible) }
     }
+}
+
+/** Text that stops growing at [Multiplex.LARGE_TEXT]. */
+@Composable
+internal fun CappedText(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides if (Multiplex.largeText) Density(density.density, Multiplex.LARGE_TEXT) else density, content)
+}
+
+/** The [item] under a finger, in the middle of the screen at the viewer's own text size. */
+@Composable
+private fun EnlargedItem(item: Int, profile: PlexUser) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    val destination = Destination.entries.getOrNull(item)
+    Popup(CenteredInWindow) {
+        Column(
+            Modifier.clip(Multiplex.sheetShape).background(palette.surface3).padding(spacing.gutter * 2).clearAndSetSemantics {},
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacing.half),
+        ) {
+            if (destination == null) {
+                Avatar(profile.title, profile.thumb, EnlargedIconSize)
+            } else {
+                DestinationIcon(destination, filled = true, tint = palette.textPrimary, size = EnlargedIconSize)
+            }
+            Text(destination?.label ?: YOU, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, maxLines = 1)
+        }
+    }
+}
+
+private val EnlargedIconSize = 64.dp
+
+private object CenteredInWindow : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset =
+        IntOffset((windowSize.width - popupContentSize.width) / 2, (windowSize.height - popupContentSize.height) / 2)
 }
 
 internal val NavIconSize = 24.dp
 
 /** Outlined at rest and [filled] when active, so the active glyph reads at a glance. */
 @Composable
-internal fun DestinationIcon(destination: Destination, filled: Boolean, tint: Color = LocalContentColor.current) {
+internal fun DestinationIcon(destination: Destination, filled: Boolean, tint: Color = LocalContentColor.current, size: Dp = NavIconSize) {
     val glyph = when (destination) {
         Destination.Home -> if (filled) Icons.Filled.Home else Icons.Outlined.Home
         Destination.Library -> if (filled) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
         Destination.Search -> if (filled) Icons.Filled.Search else Icons.Outlined.Search
     }
-    Icon(glyph, null, Modifier.size(NavIconSize), tint)
+    Icon(glyph, null, Modifier.size(size), tint)
 }

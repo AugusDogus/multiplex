@@ -18,6 +18,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -49,7 +50,12 @@ data class Viewport(val width: Dp, val height: Dp) {
         height * (px.toFloat() / caps.logicalHeight)
 
     val isExpanded: Boolean get() = width >= height
+
+    /** Narrower than most phones, so held sideways there is little room above and below the middle. */
+    val isSmallPhone: Boolean get() = minOf(width, height) < SMALL_PHONE_WIDTH
 }
+
+private val SMALL_PHONE_WIDTH = 400.dp
 
 /**
  * Spacing derived from the tier's poster gap token, the only spacing unit the token set defines.
@@ -85,6 +91,12 @@ object Multiplex {
     val darkPalette: MultiplexPalette get() = MultiplexTokens.palette(AppTier, prefersLight = false)
     val viewport: Viewport @Composable get() = LocalMultiplex.current.viewport
     val spacing: Spacing @Composable get() = LocalMultiplex.current.spacing
+
+    /** The viewer's text is so large that a bar no longer fits its labels side by side. */
+    val largeText: Boolean @Composable get() = LocalDensity.current.fontScale > LARGE_TEXT
+
+    /** The most a label grows in a bar that has to fit a phone's width. */
+    const val LARGE_TEXT: Float = 1.3f
 
     val tileShape: Shape get() = RoundedCornerShape(MultiplexTokens.Primitive.TileRadiusPx.dp)
     val sheetShape: Shape get() = RoundedCornerShape(MultiplexTokens.Primitive.SheetRadiusPx.dp)

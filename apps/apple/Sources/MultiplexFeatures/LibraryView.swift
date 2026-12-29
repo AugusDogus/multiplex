@@ -52,7 +52,8 @@ struct LibraryView: View {
     }
 }
 
-/// The library's name and server, which open the library switcher.
+/// The library's name and server, which open the library switcher, and its tabs beside them, or below
+/// where large text needs the whole width.
 private struct LibraryHeader<Tabs: View>: View {
     let title: String
     let subtitle: String
@@ -61,7 +62,10 @@ private struct LibraryHeader<Tabs: View>: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        HStack(spacing: theme.gap * 0.7) {
+        let layout = theme.dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.gap / 4))
+            : AnyLayout(HStackLayout(spacing: theme.gap * 0.7))
+        layout {
             Button { app.router.sheet = .libraries } label: {
                 HStack(spacing: theme.gap / 2) {
                     VStack(alignment: .leading, spacing: 0) {

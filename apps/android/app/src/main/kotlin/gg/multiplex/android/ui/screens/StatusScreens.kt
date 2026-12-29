@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -209,7 +210,7 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
             FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (onOffline != null) FilledTonalButton(onClick = onOffline) { Text("Open Offline Downloads") }
-        Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterHorizontally)) {
             OutlinedButton(onClick = { onChoosing(true) }) { Text("Choose Server") }
             OutlinedButton(onClick = viewModel::signOut) { Text("Sign Out") }
         }

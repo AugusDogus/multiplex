@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailDefaults
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -244,24 +246,28 @@ private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, libr
 /** Material's collapsed rail. */
 private val RailWidth = 96.dp
 
+/** As tall as a tablet held sideways. A phone is not, so its rail may need the mark's room for the items. */
+private val RoomyRailHeight = 600.dp
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Rail(home: Home, nav: Navigator) {
-    WideNavigationRail(
-        header = {
-            Box(Modifier.width(RailWidth), contentAlignment = Alignment.Center) { MultiplexLogo(size = Multiplex.spacing.gutter + Multiplex.spacing.quarter, tint = Multiplex.palette.textPrimary) }
-        },
-    ) {
+    val tight = Multiplex.viewport.isSmallPhone || (Multiplex.largeText && Multiplex.viewport.height < RoomyRailHeight)
+    val label: @Composable (String) -> Unit = { if (tight) CappedText { Text(it) } else Text(it) }
+    val mark = @Composable {
+        Box(Modifier.width(RailWidth), contentAlignment = Alignment.Center) { MultiplexLogo(size = Multiplex.spacing.gutter + Multiplex.spacing.quarter, tint = Multiplex.palette.textPrimary) }
+    }
+    WideNavigationRail(header = mark.takeUnless { tight }, arrangement = if (tight) Arrangement.Center else WideNavigationRailDefaults.arrangement) {
         Destination.entries.forEach { d ->
             val selected = nav.destination == d
-            WideNavigationRailItem(selected, onClick = { nav.select(d) }, icon = { DestinationIcon(d, filled = selected) }, label = { Text(d.label) }, railExpanded = false)
+            WideNavigationRailItem(selected, onClick = { nav.select(d) }, icon = { DestinationIcon(d, filled = selected) }, label = { label(d.label) }, railExpanded = false)
         }
         // Never selected: it opens the account drawer over whatever is showing.
         WideNavigationRailItem(
             selected = false,
             onClick = { nav.youOpen = true },
             icon = { Avatar(home.session.user.title, home.session.user.thumb, NavIconSize) },
-            label = { Text(YOU) },
+            label = { label(YOU) },
             railExpanded = false,
         )
     }
