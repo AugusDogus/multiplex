@@ -286,7 +286,7 @@ static void render_song(MpxUi *ui, MpxRect r, uint32_t index, bool focused) {
 
 void mpx_page_album_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Play"},
-                                  {MPX_HINT_MENU, "Options"},
+                                  {MPX_HINT_MENU, "More"},
                                   {MPX_HINT_BACK, "Back"}};
   MpxApp *app = ui->app;
   MpxList *list = &app->grid.list;
@@ -447,7 +447,7 @@ void mpx_music_failed(MpxApp *app, MpxPlayerFailure why) {
 void mpx_page_music_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_SHOULDERS, "Track"},
-                                  {MPX_HINT_MENU, "Options"},
+                                  {MPX_HINT_MENU, "More"},
                                   {MPX_HINT_BACK, "Back"}};
   MpxApp *app = ui->app;
   const MpxCatalogItem *song = &app->playing;

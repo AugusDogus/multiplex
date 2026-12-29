@@ -1032,8 +1032,14 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
        kind == MPX_REQUEST_FRIENDS || kind == MPX_REQUEST_INFO ||
        kind == MPX_REQUEST_PLAYLISTS || kind == MPX_REQUEST_VALUES) &&
       st != MPX_OK && st != MPX_ERR_CANCELLED) {
-    app->panel_failed = true;
-    say_failed(c, app, st, "This list could not be loaded.");
+    static const char what[] = "This list could not be loaded.";
+    mpx_plex_explain(c, st, what, MPX_VIEWER_TRIES, app->panel_failed,
+                     sizeof(app->panel_failed));
+    /* Said in its place, or beside what it has. */
+    if (kind == MPX_REQUEST_VALUES
+            ? app->value_count > 0u
+            : mpx_app_panel_labels(app, NULL, 0u) > 0u)
+      say_failed(c, app, st, what);
   }
   /* Whatever happened has been shown. The next one is the viewer's to ask. */
   if (app->request.kind == kind)

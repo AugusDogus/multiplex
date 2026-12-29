@@ -70,6 +70,10 @@ static MpxKeys alphabet_of(const char *text) {
 void mpx_page_search_open(MpxApp *app) {
   app->key_index = 0u;
   app->composing = false;
+  mpx_keys_offer(app);
+}
+
+void mpx_keys_offer(MpxApp *app) {
   if (app->keys_chosen)
     return;
   /* What the libraries are kept in, and the titles on Home are written in. */
@@ -413,7 +417,7 @@ void mpx_page_search_render(MpxUi *ui) {
                                    {MPX_HINT_PLAY, "Space"},
                                    {MPX_HINT_BACK, "Delete"}};
   static const MpxHint results[] = {{MPX_HINT_CONFIRM, "Select"},
-                                    {MPX_HINT_MENU, "Options"},
+                                    {MPX_HINT_MENU, "More"},
                                     {MPX_HINT_BACK, "Keyboard"}};
   static const MpxHint plain[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_BACK, "Keyboard"}};
@@ -457,7 +461,7 @@ void mpx_page_search_render(MpxUi *ui) {
     mpx_ui_paragraph(
         ui, (MpxRect){x, (int16_t)(ui->vp.h * 2 / 5 & ~1), w, 0},
         mpx_app_query_len(app) == 0u
-            ? "Find movies, shows and episodes on this server."
+            ? "Find movies, shows, episodes and music on this server."
             : "Nothing on this server matches. Try fewer letters.",
         MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
   }

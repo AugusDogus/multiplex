@@ -493,6 +493,7 @@ static void settle(MpxApp *app) {
   app->prev_screen = app->screen;
   app->panel_depth = 0u;
   app->menu_open = false;
+  app->page_opened = true;
 }
 
 bool mpx_nav_back(MpxApp *app) {
@@ -604,8 +605,10 @@ static void open_libraries(MpxApp *app) {
     MpxCatalogItem item = {.type = MPX_ITEM_CATEGORY,
                            .kind = app->libraries[i].kind};
     mpx_copy_text(item.title, sizeof(item.title), app->libraries[i].title);
-    mpx_copy_text(item.subtitle, sizeof(item.subtitle),
-                  app->libraries[i].pinned ? "Pinned" : app->server_name);
+    mpx_copy_text(item.subtitle, sizeof(item.subtitle), app->server_name);
+    /* A card on SD has no room for both. */
+    if (app->libraries[i].pinned && app->tier != MPX_TIER_4)
+      mpx_join_text(item.subtitle, sizeof(item.subtitle), "Pinned");
     mpx_list_put(&grid->list, grid->items, (uint32_t)i, &item);
   }
   grid->list.total = (uint32_t)app->library_count;
@@ -884,7 +887,7 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
 
 size_t mpx_nav_menu_here(const MpxApp *app) {
   MpxMenuRow rows[MPX_MENU_ROWS];
-  size_t n = mpx_nav_menu_rows(app, rows), home = 0u;
+  size_t n = mpx_nav_menu_rows(app, rows), other = 0u;
   /* A page opened from another belongs to the one at the bottom. */
   MpxScreen screen = app->screen;
   uint16_t library = app->library;
@@ -897,8 +900,10 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
       app->libraries[library].type == MPX_ITEM_PHOTO)
     screen = MPX_SCREEN_LIBRARY;
   for (size_t i = 0u; i < n; ++i) {
-    if (rows[i].kind == MPX_MENU_HOME)
-      home = i;
+    /* A library that is not in the menu is one of all of them. */
+    if (rows[i].kind == MPX_MENU_HOME ||
+        (rows[i].kind == MPX_MENU_ALL && screen == MPX_SCREEN_LIBRARY))
+      other = i;
     if ((rows[i].kind == MPX_MENU_SEARCH && screen == MPX_SCREEN_SEARCH) ||
         (rows[i].kind == MPX_MENU_LIVE && screen == MPX_SCREEN_GUIDE) ||
         (rows[i].kind == MPX_MENU_ALL && screen == MPX_SCREEN_LIBRARIES) ||
@@ -906,7 +911,7 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
          rows[i].library == library))
       return i;
   }
-  return home;
+  return other;
 }
 
 void mpx_nav_open_menu(MpxApp *app) {

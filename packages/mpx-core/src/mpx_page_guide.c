@@ -45,8 +45,43 @@ const MpxProgram *mpx_guide_on_air(const MpxApp *app) {
              : NULL;
 }
 
+/* One cell of a channel: a program, or a time without any. */
+typedef struct Slot {
+  const MpxProgram *program;
+  uint32_t from_s, to_s;
+} Slot;
+
+/* A program goes on through the minutes that no cell would fit in. */
+static Slot slot_at(const MpxGuideRow *row, uint32_t at_s) {
+  enum { SHORT_S = 5 * 60 };
+  Slot slot = {.to_s = UINT32_MAX};
+  const MpxProgram *before = NULL;
+  for (uint8_t i = 0u; row != NULL && i < row->count; ++i) {
+    const MpxProgram *p = &row->programs[i];
+    if (p->begins_s > at_s) {
+      if (p->begins_s < slot.to_s)
+        slot.to_s = p->begins_s;
+    } else if (p->ends_s > slot.from_s) {
+      before = p;
+      slot.from_s = p->ends_s;
+    }
+  }
+  if (before != NULL && slot.from_s > at_s)
+    slot = (Slot){before, before->begins_s,
+                  slot.to_s > before->ends_s && slot.to_s - before->ends_s < SHORT_S
+                      ? slot.to_s
+                      : before->ends_s};
+  else if (before != NULL && slot.to_s - slot.from_s < SHORT_S)
+    slot = (Slot){before, before->begins_s, slot.to_s};
+  return slot;
+}
+
+static Slot focused_slot(const MpxApp *app) {
+  return slot_at(mpx_guide_row(app, app->guide.focus), app->guide.cursor_s);
+}
+
 const MpxProgram *mpx_guide_focused(const MpxApp *app) {
-  return program_at(mpx_guide_row(app, app->guide.focus), app->guide.cursor_s);
+  return focused_slot(app).program;
 }
 
 static void keep_cursor(MpxApp *app) {
@@ -68,7 +103,8 @@ void mpx_page_guide_tick(MpxApp *app, uint32_t pressed) {
   MpxGuide *guide = &app->guide;
   const uint32_t now = mpx_app_unix_s(app);
   keep_cursor(app);
-  const MpxProgram *program = mpx_guide_focused(app);
+  const Slot slot = focused_slot(app);
+  const MpxProgram *program = slot.program;
   if ((pressed & MPX_BTN_BACK) != 0u) {
     if (mpx_nav_back(app))
       return;
@@ -92,7 +128,10 @@ void mpx_page_guide_tick(MpxApp *app, uint32_t pressed) {
     int last = (int)guide->channel_count - 1;
     guide->focus = (uint16_t)(to < 0 ? 0 : to > last ? (last < 0 ? 0 : last) : to);
   } else if ((pressed & MPX_BTN_LEFT) != 0u) {
-    uint32_t from = program != NULL ? program->begins_s : guide->cursor_s;
+    /* Through a long time without programs by what is on screen. */
+    const uint32_t from = program != NULL || slot.from_s > guide->window_s
+                              ? slot.from_s
+                              : guide->window_s;
     if (from <= now || guide->cursor_s <= now) {
       mpx_nav_open_menu(app);
       return;
@@ -102,9 +141,9 @@ void mpx_page_guide_tick(MpxApp *app, uint32_t pressed) {
       guide->window_s = guide->cursor_s - guide->cursor_s % SLOT_S;
   } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
     enum { AHEAD_S = 12 * 3600 };
-    uint32_t next = program != NULL ? program->ends_s
-                                    : guide->cursor_s - guide->cursor_s % SLOT_S +
-                                          SLOT_S;
+    const uint32_t end = guide->window_s + slots_shown(app->tier) * SLOT_S;
+    const uint32_t next =
+        program != NULL || slot.to_s < end ? slot.to_s : end;
     if (next < now + AHEAD_S)
       guide->cursor_s = next;
   } else if ((pressed & (MPX_BTN_ACCEPT | MPX_BTN_PLAY_PAUSE)) != 0u) {
@@ -163,6 +202,13 @@ static void cell_text(MpxUi *ui, MpxRect cell, int16_t now_x, int16_t gap,
   MpxRect r = {(int16_t)(cell.x + pad),
                (int16_t)((cell.y + (cell.h - line - under) / 2) & ~1),
                (int16_t)(cell.w - 2 * pad), line};
+  /* At a cell's start the line pushes them along. */
+  const int16_t past =
+      (int16_t)(MPX_EPG_NOW_LINE_WIDTH_PX + (ui->sd ? 6 : 10));
+  if (now_x >= cell.x && now_x < r.x + past && now_x + past > r.x) {
+    r.w = (int16_t)(r.w - (now_x + past - r.x));
+    r.x = (int16_t)(now_x + past);
+  }
   const bool fits = r.w >= ui->font.body;
   int16_t wide = fits ? mpx_ui_width(ui, name, ui->font.body) : 0;
   const int16_t below =
@@ -207,14 +253,23 @@ void mpx_page_guide_render(MpxUi *ui) {
   MpxApp *app = ui->app;
   MpxGuide *guide = &app->guide;
   keep_cursor(app);
+  /* The grid: a time header, then channels. */
+  const uint32_t slots = slots_shown(app->tier);
+  const int16_t head = (int16_t)((ui->font.caption + (ui->sd ? 8 : 16)) & ~1);
+  /* Right under the title block, so as many channels show as can. */
+  const int16_t top =
+      (int16_t)((ui->top + mpx_ui_line(ui->font.display) +
+                 (ui->sd ? 2 : 3) * mpx_ui_line(ui->font.body) +
+                 (ui->sd ? 12 : mpx_ui_px(ui, 72))) &
+                ~1);
+  ui->picture_end = top;
   mpx_ui_ambient(ui, true);
   const bool failed = guide->load == MPX_LOAD_FAILED;
   if ((guide->load == MPX_LOAD_READY && guide->channel_count == 0u) || failed) {
     mpx_ui_empty(ui, failed ? "Live TV could not be loaded" : "No channels",
                  failed ? "Your Plex server ran into a problem. Go back and try "
                           "again."
-                        : "Set up a tuner and guide in this server's Live TV "
-                          "settings.");
+                        : "Set up a tuner in this server's Live TV settings.");
     mpx_ui_rail(ui);
     mpx_ui_hints(ui, hints, 2u);
     return;
@@ -239,15 +294,6 @@ void mpx_page_guide_render(MpxUi *ui) {
   const bool ready = guide->load == MPX_LOAD_READY;
   (void)mpx_ui_title_block(ui, ready ? &about : NULL, ui->top, ui->sd ? 1 : 2);
 
-  /* The grid: a time header, then channels. */
-  const uint32_t slots = slots_shown(app->tier);
-  const int16_t head = (int16_t)((ui->font.caption + (ui->sd ? 8 : 16)) & ~1);
-  /* Right under the title block, so as many channels show as can. */
-  const int16_t top =
-      (int16_t)((ui->top + mpx_ui_line(ui->font.display) +
-                 (ui->sd ? 2 : 3) * mpx_ui_line(ui->font.body) +
-                 (ui->sd ? 12 : mpx_ui_px(ui, 72))) &
-                ~1);
   int16_t row_h = (int16_t)(((int64_t)ui->vp.h * MPX_EPG_ROW_HEIGHT_VH_Q16 /
                              100) >>
                             16);
@@ -271,14 +317,6 @@ void mpx_page_guide_render(MpxUi *ui) {
   if (rows > 0)
     row_h = (int16_t)((area.h / rows - gap) & ~1);
   const int16_t pad = ui->sd ? 6 : 12;
-  /* The times are plain words on the canvas, whatever the artwork behind them. */
-  if (!ui->sd) {
-    const int16_t strip = (int16_t)(ui->vp.w - area.x);
-    mpx_ui_shade(ui, (MpxRect){area.x, (int16_t)(top - head), strip, head}, 0u,
-                 0u, 0xD0u, 0xD0u);
-    mpx_ui_shade(ui, (MpxRect){area.x, top, strip, head}, 0xD0u, 0xD0u, 0xD0u,
-                 0xD0u);
-  }
   for (uint32_t s = 0u; s < slots; ++s) {
     char label[24];
     (void)mpx_format_time(guide->window_s + s * SLOT_S, app->utc_offset_min,
@@ -335,66 +373,60 @@ void mpx_page_guide_render(MpxUi *ui) {
       mpx_ui_touch(ui, channel_now);
     const MpxGuideRow *row = ready ? mpx_guide_row(app, index) : NULL;
     const bool here = ready && index == guide->focus;
-    if (row == NULL || row->count == 0u) {
-      /* No listings: the channel can still be watched. */
-      MpxRect cell = {area.x, y, area.w, row_h};
-      const bool on = here;
-      mpx_ui_fill(ui, cell,
-                  on ? MPX_COLOR_ACCENT_RGBA8
-                     : mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xC0u),
-                  (int16_t)(ui->radius / 2));
-      const MpxColor ink =
-          on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8;
-      cell_text(ui, cell, now_x, gap,
-                row != NULL && row->retry_ms == 0u ? "No listings" : "", NULL,
-                ink, ink);
-      if (on && tuning)
-        mpx_ui_spinner(ui,
-                       (MpxRect){(int16_t)(cell.x + cell.w - row_h),
-                                 (int16_t)((y + row_h / 4) & ~1),
-                                 (int16_t)(row_h / 2), (int16_t)(row_h / 2)},
-                       MPX_COLOR_ON_ACCENT_RGBA8);
-      continue;
-    }
-    for (uint8_t p = 0u; p < row->count; ++p) {
-      const MpxProgram *cell_program = &row->programs[p];
-      int16_t x0 = time_x(guide, area, slots, cell_program->begins_s);
-      int16_t x1 = time_x(guide, area, slots, cell_program->ends_s);
+    /* A full row may have more after its last one. */
+    const bool listed = row != NULL && row->retry_ms == 0u &&
+                        row->count < MPX_APP_GUIDE_PROGRAMS;
+    const uint32_t end = guide->window_s + slots * SLOT_S;
+    Slot slot;
+    for (uint32_t at = guide->window_s; at < end; at = slot.to_s) {
+      slot = slot_at(row, at);
+      const MpxProgram *shown = slot.program;
+      const int16_t x0 = time_x(guide, area, slots, slot.from_s);
+      const int16_t x1 = time_x(guide, area, slots, slot.to_s);
       if (x1 - x0 <= gap + 2)
         continue;
       /* Every row ends at the page's own edge. */
       const bool ends = x1 == area.x + area.w;
-      MpxRect cell = {x0, y, (int16_t)(x1 - x0 - (ends ? 0 : gap)), row_h};
-      const bool on = here && cell_program == program;
-      const bool live = cell_program->begins_s <= now;
+      const MpxRect cell = {x0, y, (int16_t)(x1 - x0 - (ends ? 0 : gap)), row_h};
+      const bool on = here && slot.from_s <= guide->cursor_s &&
+                      guide->cursor_s < slot.to_s;
+      const bool live = slot.from_s <= now;
       MpxTouchTarget touch = channel_now;
       touch.rect = cell;
-      touch.time_s = live ? now : cell_program->begins_s;
-      mpx_ui_touch(ui, touch);
+      touch.time_s = live ? now : slot.from_s;
+      if (ready)
+        mpx_ui_touch(ui, touch);
+      const MpxColor face = shown == NULL ? MPX_COLOR_SURFACE1_RGBA8
+                            : live        ? MPX_COLOR_SURFACE3_RGBA8
+                                          : MPX_COLOR_SURFACE2_RGBA8;
       mpx_ui_fill(ui, cell,
-                  on ? MPX_COLOR_ACCENT_RGBA8
-                     : mpx_ui_surface(ui,
-                                      live ? MPX_COLOR_SURFACE3_RGBA8
-                                           : MPX_COLOR_SURFACE2_RGBA8,
-                                      0xD0u),
+                  on ? MPX_COLOR_ACCENT_RGBA8 : mpx_ui_surface(ui, face, 0xD0u),
                   (int16_t)(ui->radius / 2));
-      const MpxColor ink =
-          on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
       const bool spins = on && tuning;
       MpxRect words = cell;
       if (spins)
         words.w = (int16_t)(words.w - row_h / 2 - pad);
+      /* A channel can be watched without listings. */
+      static const char none[] = "No listings";
+      const char *name = shown != NULL ? shown->title
+                         : listed && mpx_ui_width(ui, none, ui->font.body) <=
+                                         words.w - 2 * pad
+                             ? none
+                             : "";
       char note[40];
-      if (live)
+      if (shown != NULL && live)
         (void)mpx_format_remaining_time(
-            (uint64_t)(cell_program->ends_s - now) * 1000u, 0u, note,
-            sizeof(note));
-      else
-        (void)mpx_format_time(cell_program->begins_s, app->utc_offset_min, note,
+            (uint64_t)(shown->ends_s > now ? shown->ends_s - now : 0u) * 1000u,
+            0u, note, sizeof(note));
+      else if (shown != NULL)
+        (void)mpx_format_time(shown->begins_s, app->utc_offset_min, note,
                               sizeof(note));
-      cell_text(ui, words, now_x, gap, cell_program->title,
-                ui->sd ? NULL : note, ink,
-                on ? ink : MPX_COLOR_TEXT_SECONDARY_RGBA8);
+      const MpxColor soft =
+          on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8;
+      const MpxColor ink =
+          on || shown == NULL ? soft : MPX_COLOR_TEXT_PRIMARY_RGBA8;
+      cell_text(ui, words, now_x, gap, name,
+                ui->sd || shown == NULL ? NULL : note, ink, soft);
       if (spins)
         mpx_ui_spinner(ui,
                        (MpxRect){(int16_t)(cell.x + cell.w - pad - row_h / 2),

@@ -720,7 +720,8 @@ static void message_owner(MpxApp *app) {
 static void friends_failed(MpxApp *app) {
   rest(app);
   show_panel(app, MPX_PANEL_INVITE);
-  app->panel_failed = true;
+  strcpy(app->panel_failed, "This list could not be loaded. Your Plex server "
+                              "did not answer.");
 }
 
 /* ---- What real libraries hold --------------------------------------------- */

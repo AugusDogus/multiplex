@@ -670,7 +670,9 @@ static void follow_focus(MpxApp *app) {
       art = app->item.art;
     else if (item != NULL)
       art = item->art;
-    else
+    else if (app->screen == MPX_SCREEN_SEASON)
+      art = app->item.art; /* Its show's, until its episodes are there. */
+    else if (!app->page_opened)
       art = app->ambient_next; /* Still loading, or not on an item. */
   }
   if (strcmp(art, app->ambient_next) != 0) {
@@ -679,6 +681,10 @@ static void follow_focus(MpxApp *app) {
     memcpy(app->ambient_next, next, sizeof(next));
     app->ambient_next_ms = app->now_ms;
   }
+  /* A page never opens with the picture of the one before it. */
+  if (app->page_opened && strcmp(app->ambient, app->ambient_next) != 0)
+    app->ambient[0] = '\0';
+  app->page_opened = false;
   bool first = app->ambient[0] == '\0' && app->ambient_next[0] != '\0';
   if (strcmp(app->ambient, app->ambient_next) != 0 &&
       (first || app->now_ms - app->ambient_next_ms >= SETTLE_MS)) {
