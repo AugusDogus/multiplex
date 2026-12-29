@@ -55,4 +55,19 @@ describe("PlayList", () => {
     const show = title("show", { type: "show", Media: [], duration: 45 * minute });
     expect(PlayList.summary([show, title("1", { duration: 15 * minute })])).toBe("2 items");
   });
+
+  test("long tracks are no songs, so they only say how long they take", () => {
+    const tracks = (...minutes: readonly number[]) =>
+      minutes.map((m, i) => song(String(i), { duration: m * minute }));
+    expect(PlayList.summary(tracks(31 * 60 + 18))).toBe("31h 18m");
+    expect(PlayList.summary(tracks(20, 70))).toBe("1h 30m");
+    expect(PlayList.size(tracks(20, 70))).toBe("1h 30m");
+    // A long song among short ones.
+    expect(PlayList.summary(tracks(4, 40))).toBe("2 songs · 44m");
+    expect(PlayList.size(tracks(4, 40))).toBe("2 songs");
+    expect(PlayList.summary([...tracks(40), title("film", { duration: 90 * minute })])).toBe(
+      "2 items · 2h 10m",
+    );
+    expect(PlayList.size([title("unknown", { type: "track" })])).toBe("1 song");
+  });
 });

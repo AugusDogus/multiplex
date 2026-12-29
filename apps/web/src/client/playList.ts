@@ -9,6 +9,16 @@ const plays = (item: MediaItem) =>
 
 const songsIn = (items: readonly MediaItem[]) => items.filter(isSong);
 
+const lengthOf = (items: readonly MediaItem[]) =>
+  Format.duration(items.reduce((sum, item) => sum + (item.duration ?? 0), 0));
+
+/**
+ * Whether every track is too long for a song. Plex does not tell a spoken book from music, so these may
+ * as well be concerts or mixes, and calling them chapters could be wrong too.
+ */
+const areLongTracks = (items: readonly MediaItem[]) =>
+  items.length > 0 && items.every((item) => isSong(item) && !Library.isShortSong(item));
+
 /** The titles of an album, a collection or a playlist, as something to play. */
 export const PlayList = {
   /** What Play starts: the chapter a spoken book is at, else the first title that plays. */
@@ -27,15 +37,19 @@ export const PlayList = {
     return songs.flatMap(() => left.splice(Math.floor(random() * left.length), 1));
   },
 
-  /** `4 songs · 11m`, `1 album`, and `7 items` for a mix. Only what plays has a length of its own. */
-  summary: (items: readonly MediaItem[]): string => {
+  /** `4 songs`, `1 album`, and `7 items` for a mix. Long tracks only say how long they take: `31h 18m`. */
+  size: (items: readonly MediaItem[]): string => {
+    if (areLongTracks(items)) return lengthOf(items);
     const all = (type: string) => items.length > 0 && items.every((item) => item.type === type);
-    const count = (
-      all("track") ? Format.songCount : all("album") ? Format.albumCount : Format.itemCount
-    )(items.length);
-    const length = items.every(plays)
-      ? items.reduce((sum, item) => sum + (item.duration ?? 0), 0)
-      : 0;
-    return length > 0 ? `${count} · ${Format.duration(length)}` : count;
+    return (all("track") ? Format.songCount : all("album") ? Format.albumCount : Format.itemCount)(
+      items.length,
+    );
+  },
+
+  /** The size with the length, `4 songs · 11m`. Only what plays has a length of its own. */
+  summary: (items: readonly MediaItem[]): string => {
+    const size = PlayList.size(items);
+    const hasLength = items.every(plays) && items.some((item) => (item.duration ?? 0) > 0);
+    return hasLength && !areLongTracks(items) ? `${size} · ${lengthOf(items)}` : size;
   },
 } as const;

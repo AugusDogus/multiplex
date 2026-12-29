@@ -819,9 +819,7 @@ function ItemChildren(props: {
   if (item.type === "album")
     return (
       <section className="flex flex-col gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight">
-          {Format.songCount(children.value.length)}
-        </h2>
+        <h2 className="text-2xl font-semibold tracking-tight">{PlayList.size(children.value)}</h2>
         <TrackList
           of="Album"
           label={`Songs on ${item.title}`}
