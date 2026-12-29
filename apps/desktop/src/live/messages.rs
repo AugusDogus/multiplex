@@ -1,4 +1,5 @@
 //! What the app asks of the worker, and what the worker tells it.
+use super::Flow;
 use crate::{
     artwork::{ArtRequest, ArtworkCache},
     catalog::{
@@ -145,6 +146,8 @@ pub(crate) enum Command {
     Join(String),
     Leave,
     Toggle,
+    /// Asks for the stream again after it was lost, or while it does not come.
+    Reopen,
     Seek(SeekTarget),
     Audio {
         volume: u8,
@@ -243,5 +246,9 @@ pub(crate) enum Update {
     Setting(Setting),
     Room(Box<WatchTogetherState>),
     Player(String, PlaybackTelemetry, Option<String>),
+    /// Whether the picture moves.
+    Flow(Flow),
+    /// Whether Plex cannot be told how far the title has played.
+    Unsaved(bool),
     Stopped,
 }

@@ -31,6 +31,7 @@ use std::{
 mod account;
 mod browse;
 mod chase;
+mod flow;
 mod live_tv;
 mod messages;
 mod plan;
@@ -42,11 +43,12 @@ mod tracks;
 use account::{Reached, reach};
 use browse::or_empty;
 use chase::Chase;
+pub(crate) use flow::Flow;
 pub(crate) use messages::{
     Command, Installed, LibraryCommand, ListSource, Opening, QueueEnd, SectionContent, Update,
 };
 use plan::{ServerTrack, ServerTracks, plex_selection};
-use timeline::{BEGINS_MS, Finish};
+use timeline::{BEGINS_MS, Finish, Reports};
 
 pub(crate) struct Controller {
     pub commands: Sender<Command>,
@@ -237,21 +239,25 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
+        // A lost stream follows nobody until it is opened again.
+        let has_stopped = worker.has_stopped();
         if let Some(room) = &mut worker.room {
             let mut player_ms = None;
-            match room.poll_newest(|| match worker.player.as_mut()?.measured() {
-                Ok(position) => {
-                    player_ms = position;
-                    position
-                }
-                Err(error) => {
-                    send(Update::Status(error.to_string()));
-                    None
+            match room.poll_newest(|| {
+                match worker.player.as_mut().filter(|_| !has_stopped)?.measured() {
+                    Ok(position) => {
+                        player_ms = position;
+                        position
+                    }
+                    Err(error) => {
+                        send(Update::Status(error.to_string()));
+                        None
+                    }
                 }
             }) {
                 Ok(Some(outcome)) => {
                     let now = room.state.clock_ms;
-                    if let Some(player) = &mut worker.player {
+                    if let Some(player) = worker.player.as_mut().filter(|_| !has_stopped) {
                         match worker
                             .chase
                             .follow(player.as_mut(), &outcome, player_ms, now)
@@ -275,7 +281,8 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 }
             }
         }
-        if let (Some(room), Some(player)) = (&worker.room, &mut worker.player)
+        if !worker.has_stopped()
+            && let (Some(room), Some(player)) = (&worker.room, &mut worker.player)
             && let Err(error) =
                 worker
                     .chase
@@ -301,8 +308,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 if let Err(e) = worker.tick()
                     && !worker.retune()
                 {
-                    worker.stop();
-                    send(Update::Status(e.to_string()));
+                    worker.break_off(&e);
                 }
             }
         }
@@ -339,6 +345,12 @@ struct Worker {
     catalog: Catalog,
     player: Option<Box<dyn LivePlayer>>,
     reported: Instant,
+    reports: Reports,
+    flow: Flow,
+    /// The frame and position last seen, and since when.
+    moved: Option<((u64, u64), Instant)>,
+    /// Where the title stood when its stream was lost.
+    place_ms: u64,
     /// Whether this title has played at all. A Watch Together lobby holds it paused at 0:00, and
     /// reporting that would erase the viewer's own resume point.
     played: bool,
@@ -386,6 +398,10 @@ impl Worker {
             chase: Chase::default(),
             last_progress: None,
             reported: Instant::now(),
+            reports: Reports::new(send.clone()),
+            flow: Flow::default(),
+            moved: None,
+            place_ms: 0,
             played: false,
             send,
             persist_profile,
@@ -431,7 +447,14 @@ impl Worker {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if self.has_stopped() {
+            if let Some(tel) = self.standing() {
+                (self.send)(Update::Player(self.playing.clone(), tel, None));
+            }
+            return Ok(());
+        }
         let mut tel = self.sample_player()?;
+        self.follow_flow(&tel, Instant::now());
         if self.room.is_some() {
             let ready = self.local_playback_ready(&tel, Instant::now());
             self.report_readiness(ready);
@@ -462,7 +485,10 @@ impl Worker {
                 && tel.position_ms >= BEGINS_MS.min(tel.duration_ms / 2);
             let caption = self.player.as_ref().and_then(|p| p.caption());
             (self.send)(Update::Player(self.playing.clone(), tel, caption));
-            if started || begins || self.reported.elapsed() >= Duration::from_secs(10) {
+            if started
+                || begins
+                || (self.reported.elapsed() >= Duration::from_secs(10) && self.reports.are_sent())
+            {
                 self.report(false);
             }
         }
@@ -905,7 +931,23 @@ impl Worker {
                 {
                     return Err(Error::Lobby);
                 }
-                let tel = self.sample_player()?;
+                if let Some(tel) = self.standing().filter(|_| self.has_stopped()) {
+                    match cmd {
+                        Command::Pause(true) => {}
+                        Command::Seek(target) if self.room.is_none() => {
+                            self.place_ms = target.resolve(&tel).unwrap_or(self.place_ms);
+                        }
+                        _ => self.try_again(),
+                    }
+                    return Ok(());
+                }
+                let tel = match self.sample_player() {
+                    Ok(tel) => tel,
+                    Err(error) => {
+                        self.break_off(&error);
+                        return Ok(());
+                    }
+                };
                 if matches!(cmd, Command::Seek(_)) {
                     self.report_readiness(false);
                 }
@@ -945,6 +987,7 @@ impl Worker {
                     room.control(position, pause)?;
                 }
             }
+            Command::Reopen => self.try_again(),
             Command::Stop
             | Command::SignOut
             | Command::SignIn

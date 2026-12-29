@@ -1,11 +1,14 @@
 //! The channel playing: its reports, and the tuner Plex holds for it.
-use super::{Update, Worker};
+use super::{
+    Update, Worker,
+    timeline::{About, Report},
+};
 use crate::{net::Tuned, playback::TransportState};
 use std::time::{Duration, Instant};
 
 impl Worker {
     /// Keeps Plex told that the channel is being watched, paused or not.
-    pub(super) fn report_channel(&self, tuned: &Tuned, state: TransportState) {
+    pub(super) fn channel_report(&self, tuned: &Tuned, state: TransportState) -> Report {
         let now = crate::net::now_ms();
         let program = crate::state::airing(&self.catalog.guide, &self.playing_key, now);
         let (time, duration) = program.map_or((0, 1), |program| {
@@ -19,8 +22,12 @@ impl Worker {
         } else {
             "playing"
         };
-        if let Err(error) = self.session.live_timeline(tuned, state, time, duration) {
-            (self.send)(Update::Status(error.to_string()));
+        Report {
+            session: self.session.clone(),
+            about: About::Channel(tuned.clone()),
+            state,
+            position_ms: time,
+            duration_ms: duration,
         }
     }
 

@@ -490,6 +490,7 @@ const SESSION_IDENTIFIER: &str = "X-Plex-Session-Identifier";
 
 /// A channel Plex tuned for this device. It holds one of the server's tuners until it is reported
 /// stopped. `id` is what the tune, the stream and every report call it.
+#[derive(Clone)]
 pub(crate) struct Tuned {
     pub url: Url,
     pub key: String,

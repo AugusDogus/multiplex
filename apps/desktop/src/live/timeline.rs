@@ -1,8 +1,19 @@
 //! Telling Plex how far a title has played, and when it counts as watched.
-use super::{Update, Worker};
-use crate::playback::{PlaybackTelemetry, TransportState, counts_as_watched, reached};
+use super::{Notify, Update, Worker};
+use crate::{
+    net::{Error, Result, Session, Tuned},
+    playback::{PlaybackTelemetry, TransportState, counts_as_watched, reached},
+};
 use mpx_protocol::MediaKind;
-use std::time::Instant;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Sender},
+    },
+    thread,
+    time::Instant,
+};
 
 /// How far into a title the first report from past its start is due.
 pub(super) const BEGINS_MS: u64 = 5_000;
@@ -26,28 +37,125 @@ impl Finish {
     }
 }
 
+/// What a report is about.
+pub(super) enum About {
+    Title(String),
+    Channel(Tuned),
+}
+
+/// How far something has played, for Plex.
+pub(super) struct Report {
+    pub(super) session: Session,
+    pub(super) about: About,
+    pub(super) state: &'static str,
+    pub(super) position_ms: u64,
+    pub(super) duration_ms: u64,
+}
+
+impl Report {
+    fn send(&self) -> Result<()> {
+        let (state, at, of) = (self.state, self.position_ms, self.duration_ms);
+        match &self.about {
+            About::Title(key) => self.session.timeline(key, state, at, of),
+            About::Channel(tuned) => self.session.live_timeline(tuned, state, at, of),
+        }
+    }
+}
+
+enum Job {
+    Send(Box<Report>),
+    /// Answers once every report before it was sent.
+    Finish(Sender<()>),
+}
+
+/// Sends reports in order on a thread of its own, so that a server that does not answer holds up
+/// neither the player nor its controls.
+pub(super) struct Reports {
+    jobs: Sender<Job>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Reports {
+    pub(super) fn new(send: Notify) -> Self {
+        let (jobs, queue) = mpsc::channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = waiting.clone();
+        thread::spawn(move || {
+            let mut is_unsaved = false;
+            for job in queue {
+                let report: Box<Report> = match job {
+                    Job::Send(report) => report,
+                    Job::Finish(done) => {
+                        // Nobody waits any more when the worker is gone.
+                        let _ = done.send(());
+                        continue;
+                    }
+                };
+                match report.send() {
+                    Err(Error::Transport(_)) if is_unsaved => {}
+                    Err(Error::Transport(_)) => {
+                        is_unsaved = true;
+                        send(Update::Unsaved(true));
+                    }
+                    Err(error) => send(Update::Status(error.to_string())),
+                    Ok(()) if is_unsaved => {
+                        is_unsaved = false;
+                        send(Update::Unsaved(false));
+                    }
+                    Ok(()) => {}
+                }
+                left.fetch_sub(1, Ordering::Release);
+            }
+        });
+        Self { jobs, waiting }
+    }
+
+    pub(super) fn push(&self, report: Report) {
+        self.waiting.fetch_add(1, Ordering::Release);
+        if self.jobs.send(Job::Send(Box::new(report))).is_err() {
+            self.waiting.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    pub(super) fn are_sent(&self) -> bool {
+        self.waiting.load(Ordering::Acquire) == 0
+    }
+
+    /// Waits until Plex has heard everything.
+    pub(super) fn finish(&self) {
+        let (done, sent) = mpsc::channel();
+        if self.jobs.send(Job::Finish(done)).is_ok() {
+            let _ = sent.recv();
+        }
+    }
+}
+
 impl Worker {
     pub(super) fn report(&mut self, stopped: bool) {
         self.reported = Instant::now();
-        if !self.played {
-            return;
+        if let Some(report) = self.due_report(stopped) {
+            self.reports.push(report);
         }
-        let Some(player) = &self.player else {
-            return;
+    }
+
+    pub(super) fn due_report(&mut self, stopped: bool) -> Option<Report> {
+        if !self.played {
+            return None;
+        }
+        let t = if self.has_stopped() {
+            self.standing()?
+        } else {
+            self.player.as_ref()?.telemetry()
         };
-        let t = player.telemetry();
         if let Some(tuned) = &self.tuned {
-            if !stopped {
-                self.report_channel(tuned, t.state);
-            }
-            return;
+            return (!stopped).then(|| self.channel_report(tuned, t.state));
         }
         if !matches!(
             t.media_kind,
             MediaKind::Movie | MediaKind::Tv | MediaKind::Music
         ) || t.duration_ms == 0
         {
-            return;
+            return None;
         }
         let state = if stopped {
             "stopped"
@@ -58,12 +166,13 @@ impl Worker {
         };
         let position = reached(&t);
         self.underway |= position > 0 && !counts_as_watched(t.media_kind, position, t.duration_ms);
-        if let Err(error) = self
-            .session
-            .timeline(&self.playing_key, state, position, t.duration_ms)
-        {
-            (self.send)(Update::Status(error.to_string()));
-        }
+        Some(Report {
+            session: self.session.clone(),
+            about: About::Title(self.playing_key.clone()),
+            state,
+            position_ms: position,
+            duration_ms: t.duration_ms,
+        })
     }
 }
 
@@ -99,6 +208,7 @@ mod tests {
             // A lobby holds the player paused at 0:00, then leaving the room stops it.
             worker.report(false);
             worker.report(true);
+            worker.reports.finish();
             assert_eq!(resume(worker)?, Some(25_200));
 
             // Once the title plays, its position counts.
@@ -106,6 +216,7 @@ mod tests {
             player.seek_ms(40_000)?;
             player.play()?;
             worker.tick()?;
+            worker.reports.finish();
             assert!(resume(worker)?.is_some_and(|ms| ms >= 40_000));
             Ok(())
         })

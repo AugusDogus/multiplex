@@ -1,5 +1,5 @@
 //! Planning a stream: Direct Play or a transcode, and the tracks Plex must hold for it.
-use super::{Update, Worker};
+use super::{Flow, Update, Worker};
 use crate::{
     catalog::PlaybackDetails,
     in_window::Setting,
@@ -146,7 +146,17 @@ impl Worker {
     ) -> Result<()> {
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut tel = player.telemetry();
-        if let Some(ms) = player.sample()? {
+        if matches!(self.flow, Flow::Stopped(_)) {
+            tel.position_ms = self.place_ms;
+            tel.state = TransportState::Playing;
+            if let Some(room) = &self.room {
+                let clock = &room.state.syncplay;
+                tel.position_ms = clock.projected_position_ms(crate::net::now_ms());
+                if clock.snapshot().paused {
+                    tel.state = TransportState::Paused;
+                }
+            }
+        } else if let Some(ms) = player.sample()? {
             tel.position_ms = ms;
         }
         let url = self.plan(details, quality, force_hls)?;
@@ -169,6 +179,7 @@ impl Worker {
             self.stop();
             return Err(error);
         }
+        self.flows_anew();
         Ok(())
     }
 }

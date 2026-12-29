@@ -34,3 +34,4 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android: a video that stopped in a Watch Together room no longer says that it is syncing and that your place is kept. Retry goes on from where the room is.
 - Desktop: 10-bit films show a picture on Linux. Holding an arrow key no longer freezes a film. Subtitles come on time and in the chosen language.
 - Web: when the server goes away during a film, the player says so within ten seconds instead of showing a spinner for forty, and **Try Again** goes on from the same place. In a room it goes on where the room is. "Playback continues" no longer stands beside a picture that has stopped.
+- Desktop: when the server goes away during a film, the player stays open and says so within ten seconds. **Try Again**, or Play, goes on from the same place, and in a room from where the room is. Before, the player closed, or stood still with a message about a failed request.
