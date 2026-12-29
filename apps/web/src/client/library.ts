@@ -1130,9 +1130,10 @@ export const Library = {
   markOffered: (item: MediaItem): "Watched" | "Unwatched" | undefined =>
     !Library.canMarkWatched(item) ? undefined : Library.isWatched(item) ? "Unwatched" : "Watched",
 
+  isShortSong: (item: MediaItem) => item.type === "track" && (item.duration ?? 0) < longSongMs,
+
   /** Where Play goes on from, or 0. A song starts over; a spoken book is where it was left. */
-  resumeMs: (item: MediaItem) =>
-    item.type === "track" && (item.duration ?? 0) < longSongMs ? 0 : (item.viewOffset ?? 0),
+  resumeMs: (item: MediaItem) => (Library.isShortSong(item) ? 0 : (item.viewOffset ?? 0)),
 
   /** Watched fraction for a progress bar, if the item is partly played. */
   progress: (item: MediaItem) => {
