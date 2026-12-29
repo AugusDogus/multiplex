@@ -44,7 +44,7 @@ type OpenDialog =
 /** Appearance or Playback. Wide windows list them in the sidebar, phones above the page. */
 export function SettingsView(props: SettingsViewProps) {
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
       <nav aria-label="Settings" className="bg-muted flex flex-wrap gap-1 rounded-lg p-1 md:hidden">
         {settingsPages.map(({ page, title }) => (
           <a
@@ -59,7 +59,7 @@ export function SettingsView(props: SettingsViewProps) {
         ))}
       </nav>
       {props.page === "playback" ? <PlaybackSettings /> : <Appearance {...props} />}
-    </main>
+    </div>
   );
 }
 

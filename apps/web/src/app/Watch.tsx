@@ -1064,7 +1064,7 @@ export function TogetherSession(props: {
   const here = People.here(people);
   const lobby =
     live && planned ? null : (
-      <main className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-4 pb-24 md:px-8 md:pb-8">
+      <div className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-4 pb-24 md:px-8 md:pb-8">
         {banner}
         <Room
           title={title}
@@ -1094,7 +1094,7 @@ export function TogetherSession(props: {
             <DialogPanel>{inviteFriends(() => setPicking(false))}</DialogPanel>
           </DialogPopup>
         </Dialog>
-      </main>
+      </div>
     );
   if (!planned) return lobby;
 

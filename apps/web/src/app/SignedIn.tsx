@@ -408,8 +408,6 @@ export function SignedIn(props: {
 
 function GridPage({ children }: { readonly children: ReactNode }) {
   return (
-    <main className="flex min-w-0 flex-1 flex-col px-4 py-4 pb-24 md:px-8 md:pb-10">
-      {children}
-    </main>
+    <div className="flex min-w-0 flex-1 flex-col px-4 py-4 pb-24 md:px-8 md:pb-10">{children}</div>
   );
 }
