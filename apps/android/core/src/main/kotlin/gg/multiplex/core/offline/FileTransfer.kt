@@ -149,11 +149,17 @@ class FileTransfer(private val client: OkHttpClient) {
 
     private fun Response.file() = RemoteFile(body.contentLength().takeIf { it >= 0 }, header("ETag"), header("Last-Modified"))
 
-    /** Whether this is the rest of [known] from [from] on. A server that gives neither ETag nor date is held to the size. */
+    /**
+     * Whether this is the rest of [known] from [from] on. Plex ignores `If-Range` and sends the rest of
+     * whatever file is there now, so only this tells. One that gives neither ETag nor date is held to the size.
+     */
     private fun Response.goesOn(from: Long, known: RemoteFile): Boolean {
         val (start, total) = CONTENT_RANGE.matchEntire(header("Content-Range").orEmpty())?.destructured ?: return false
-        val sameTag = header("ETag").let { it == null || known.etag == null || it == known.etag }
-        return start.toLongOrNull() == from && sameTag && (known.size == null || total == "*" || total.toLongOrNull() == known.size)
+        val date = header("Last-Modified")
+        // Next to an ETag, an answer to `If-Range` may leave the date out.
+        val same = (known.etag == null || header("ETag") == known.etag) &&
+            (known.modified == null || date == known.modified || date == null && known.etag != null)
+        return start.toLongOrNull() == from && same && (known.size == null || total == "*" || total.toLongOrNull() == known.size)
     }
 
     private companion object {
