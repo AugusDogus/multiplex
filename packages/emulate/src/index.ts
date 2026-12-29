@@ -108,6 +108,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
         req.method === "GET" ? { transcodes, decided } : undefined,
         req.headers.get("range"),
         films,
+        req.headers.get("X-Plex-Client-Profile-Extra") ?? undefined,
       );
       if (media) return media;
     }

@@ -659,6 +659,7 @@ struct PlaybackTests {
         #expect(url.path == "/music/:/transcode/universal/start.m3u8")
         #expect(query(url)["waitForSegments"] == "1")
         #expect(query(url)["subtitles"] == nil)
+        #expect(query(url)["X-Plex-Client-Profile-Extra"]?.contains("type=musicProfile&context=streaming&protocol=hls") == true)
         #expect(media == .audio)
     }
 

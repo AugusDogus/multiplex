@@ -151,9 +151,11 @@ class SubtitleDeliveryTest {
     }
 
     @Test
-    fun `music transcodes never carry subtitle parameters`() {
+    fun `music transcodes name their format and never carry subtitle parameters`() {
         val track = movie(type = "track")
         val hls = plan(track, PlaybackQuality.Original, cannotDirectPlay).hls()
+        assertTrue(hls.query.queryParameter("X-Plex-Client-Profile-Extra").orEmpty().contains("type=musicProfile&context=streaming&protocol=hls"))
+        assertNull(plan(movie(), PlaybackQuality.Original, cannotDirectPlay).hls().query.queryParameter("X-Plex-Client-Profile-Extra"))
         assertNull(hls.query.queryParameter("subtitles"))
         assertNull(hls.burnedSubtitleStreamId)
     }

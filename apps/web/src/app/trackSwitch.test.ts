@@ -162,6 +162,8 @@ describe("subtitle and audio switching", () => {
     const { session, url } = await transcode(song);
     expect(session.media).toBe("audio");
     expect(url.pathname).toBe("/music/:/transcode/universal/start.m3u8");
+    // Without naming a format, a server refuses to convert music at all.
+    expect(url.searchParams.get("X-Plex-Client-Profile-Extra")).toContain("type=musicProfile");
 
     const { stops, sessions, flush } = recorder();
     sessions.attach(session);
