@@ -28,6 +28,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Web: the app brings its own font, Inter, instead of showing whichever one your device has. Grey text is easier to read in light mode.
 - A finished title counts as watched once, not twice.
 - Search finds collections.
 - iPhone, iPad and Apple TV: a video that stops because the server is gone says so, instead of blaming the device. If the server only stays silent, the app says that too, after half a minute. In a Watch Together room, Retry goes on from where the room is.
