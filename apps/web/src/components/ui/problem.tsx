@@ -36,6 +36,27 @@ export function ProblemText(props: {
   );
 }
 
+/** What went wrong with a page or a part of it: one look, wherever it stands. */
+export function ProblemCard(props: {
+  readonly problem: Problem;
+  readonly className?: string;
+  /** What to do about it, at the end of the card. */
+  readonly children?: ReactNode;
+}) {
+  return (
+    <div role="alert" className={cn(problemCard, props.className)}>
+      <div className="min-w-0 py-1">
+        <p className="text-pretty">{props.problem.text}</p>
+        <ProblemDetails problem={props.problem} />
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+export const problemCard =
+  "border-destructive/30 bg-destructive/10 flex items-start justify-between gap-3 rounded-xl border py-2 pr-2 pl-4 text-sm";
+
 /** Something that did not load, and the way to ask for it again. */
 export function LoadFailed(props: {
   readonly what: string;
@@ -44,15 +65,15 @@ export function LoadFailed(props: {
 }) {
   const { problem, onRetry } = props;
   return (
-    <div className="flex flex-col items-start gap-2">
-      <ProblemText
-        problem={{ ...problem, text: `Could not load ${props.what}. ${problem.text}` }}
-      />
+    <ProblemCard
+      problem={{ ...problem, text: `Could not load ${props.what}. ${problem.text}` }}
+      className={onRetry === undefined ? "pr-4" : ""}
+    >
       {onRetry === undefined ? null : (
         <Button type="button" variant="outline" size="sm" onClick={onRetry}>
           Try Again
         </Button>
       )}
-    </div>
+    </ProblemCard>
   );
 }

@@ -119,6 +119,7 @@ const render = (data: Catalog, route: MediaKind | null | LibraryRoute) =>
       }
       onRoute={noop}
       onSelect={noop}
+      onOpenCollection={noop}
       onTune={noop}
     />,
   );

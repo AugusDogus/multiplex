@@ -1,6 +1,6 @@
 import { Effect, Result } from "effect";
 import { ArrowLeft, Play, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BrowseQuery,
   type BrowseType,
@@ -37,6 +37,7 @@ import { runResult } from "./run";
 import { useServerHref, useServerImage } from "./serverImages";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
+import { cn } from "../lib/utils";
 import { TrackList } from "./TrackList";
 import { TvGuide } from "./TvGuide";
 
@@ -145,6 +146,8 @@ export function LibraryView(
     readonly route: LibraryRoute;
     /** Another tab of this library, or the same one filtered or sorted differently. */
     readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
+    /** Opens the page of a collection in the library `sectionKey`. */
+    readonly onOpenCollection: (collection: Collection, sectionKey: string) => void;
     readonly onTune: (channel: Channel) => void;
   },
 ) {
@@ -179,6 +182,9 @@ export function LibraryView(
           pivot={LibraryTabs.pivot(route)}
           query={route.kind === "Section" ? route.query : undefined}
           onRoute={props.onRoute}
+          onOpenCollection={(collection) =>
+            props.onOpenCollection(collection, current.library.section.key)
+          }
           onSelect={props.onSelect}
           onPlay={props.onPlay}
           onWatchTogether={props.onWatchTogether}
@@ -199,6 +205,7 @@ function Section(
     readonly pivot: LibraryPivot;
     readonly query: BrowseQuery | undefined;
     readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
+    readonly onOpenCollection: (collection: Collection) => void;
   },
 ) {
   const { client, server, library, onRoute } = props;
@@ -229,7 +236,7 @@ function Section(
         />
       );
     case "collections":
-      return <Collections {...shared} />;
+      return <Collections {...shared} onOpen={props.onOpenCollection} />;
     case "playlists":
       return <LibraryPlaylists {...shared} />;
     case "categories":
@@ -278,6 +285,9 @@ function useLoaded<A>(
   }, [...dependencies, attempt, revision]);
   return { state, setState, retry: () => setAttempt((a) => a + 1) };
 }
+
+/** Pictures start as far below the header as the words that head a row do. */
+const topOfGrid = "pt-2";
 
 const Quiet = ({ children }: { readonly children: string }) => (
   <p className="text-muted-foreground text-sm">{children}</p>
@@ -380,37 +390,28 @@ function BrowseTab(
   );
 }
 
-function Collections(props: SectionProps) {
+function Collections(props: SectionProps & { readonly onOpen: (collection: Collection) => void }) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const [open, setOpen] = useState<Collection | null>(null);
   const { state, retry } = useLoaded(
     () => client.collections(server, library.section.key),
     [client, server, library.section.key],
   );
-  if (open !== null)
-    return (
-      <ListView
-        {...props}
-        list={{ kind: "Collection", collection: open }}
-        shape={gridShape[library.kind]}
-        onBack={() => setOpen(null)}
-        onDeleted={() => setOpen(null)}
-      />
-    );
   if (state.kind === "Loading")
     return (
-      <GridSkelly
-        name="multiplex-collections"
-        shape={gridShape[library.kind]}
-        label={`Loading ${title} collections`}
-      />
+      <div className={topOfGrid}>
+        <GridSkelly
+          name="multiplex-collections"
+          shape={gridShape[library.kind]}
+          label={`Loading ${title} collections`}
+        />
+      </div>
     );
   if (state.kind === "Failed")
     return <LoadFailed what={`${title} collections`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>{`No collections in ${title} yet.`}</Quiet>;
   return (
-    <ul className={gridClass} aria-label={`${title} collections`}>
+    <ul className={cn(gridClass, topOfGrid)} aria-label={`${title} collections`}>
       {state.value.map((collection) => (
         <li key={collection.ratingKey}>
           <MediaPosterCard
@@ -422,7 +423,7 @@ function Collections(props: SectionProps) {
             }
             thumb={collection.thumb}
             shape={library.kind === "music" ? "square" : "poster"}
-            onOpen={() => setOpen(collection)}
+            onOpen={() => props.onOpen(collection)}
           />
         </li>
       ))}
@@ -464,17 +465,19 @@ function LibraryPlaylists(props: SectionProps) {
     );
   if (state.kind === "Loading")
     return (
-      <GridSkelly
-        name="multiplex-playlists"
-        shape={gridShape[library.kind]}
-        label={`Loading ${title} playlists`}
-      />
+      <div className={topOfGrid}>
+        <GridSkelly
+          name="multiplex-playlists"
+          shape={gridShape[library.kind]}
+          label={`Loading ${title} playlists`}
+        />
+      </div>
     );
   if (state.kind === "Failed")
     return <LoadFailed what={`${title} playlists`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>{`No playlists for ${title} yet.`}</Quiet>;
   return (
-    <ul className={gridClass} aria-label={`${title} playlists`}>
+    <ul className={cn(gridClass, topOfGrid)} aria-label={`${title} playlists`}>
       {state.value.map((playlist) => (
         <li key={playlist.ratingKey}>
           <MediaPosterCard
@@ -506,18 +509,20 @@ function Categories(
   );
   if (state.kind === "Loading")
     return (
-      <GridSkelly
-        name="multiplex-categories"
-        shape="category"
-        label={`Loading ${title} categories`}
-      />
+      <div className={topOfGrid}>
+        <GridSkelly
+          name="multiplex-categories"
+          shape="category"
+          label={`Loading ${title} categories`}
+        />
+      </div>
     );
   if (state.kind === "Failed")
     return <LoadFailed what={`${title} categories`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>No categories in this library.</Quiet>;
   return (
     <ul
-      className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+      className={cn("grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3", topOfGrid)}
       aria-label={`${title} categories`}
     >
       {state.value.map((category) => {
@@ -584,9 +589,10 @@ export function ListView(
     readonly shape: GridShape;
     /** `h1` when the list is a page of its own. */
     readonly heading?: "h1" | "h2";
-    readonly backLabel?: string;
     readonly onBack: () => void;
-    readonly onDeleted: (playlist: Playlist) => void;
+    readonly onDeleted?: (playlist: Playlist) => void;
+    /** What is in it, once that is known. */
+    readonly onLoaded?: (items: readonly MediaItem[]) => void;
   },
 ) {
   const { client, server, list } = props;
@@ -603,10 +609,16 @@ export function ListView(
     useProgressRevision(),
   );
 
+  const onLoaded = useRef(props.onLoaded);
+  onLoaded.current = props.onLoaded;
+  useEffect(() => {
+    if (state.kind === "Loaded") onLoaded.current?.(state.value);
+  }, [state]);
+
   async function remove(playlist: Playlist) {
     setDeleting({ kind: "Deleting" });
     const result = await runResult(client.deletePlaylist(server, playlist));
-    if (Result.isSuccess(result)) return props.onDeleted(playlist);
+    if (Result.isSuccess(result)) return props.onDeleted?.(playlist);
     setDeleting({
       kind: "Failed",
       problem: Problem.of(result.failure, { before: `${playlist.title} was not deleted.` }),
@@ -620,7 +632,6 @@ export function ListView(
       items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
       {...(props.heading === undefined ? {} : { heading: props.heading })}
-      {...(props.backLabel === undefined ? {} : { backLabel: props.backLabel })}
       onBack={props.onBack}
       onRetry={retry}
       onDelete={(playlist) =>
@@ -641,8 +652,6 @@ export function ListBody(
     readonly items: ListItems;
     readonly deleting: Deleting;
     readonly heading?: "h1" | "h2";
-    /** Where the way back leads: all of the library's lists, unless the page was opened elsewhere. */
-    readonly backLabel?: string;
     readonly onBack: () => void;
     readonly onRetry: () => void;
     readonly onDelete: (playlist: Playlist) => void;
@@ -666,7 +675,7 @@ export function ListBody(
             onClick={props.onBack}
           >
             <ArrowLeft className="size-4" />
-            {props.backLabel ?? "All items"}
+            Back
           </Button>
           <Heading className="text-xl font-semibold tracking-tight">{title}</Heading>
           {items.kind === "Loaded" ? (

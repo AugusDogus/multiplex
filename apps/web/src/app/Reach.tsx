@@ -10,6 +10,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../components/ui/dialog";
+import { problemCard } from "../components/ui/problem";
+import { cn } from "../lib/utils";
 import { LoadingShell, Spinner } from "./Loading";
 import { PageTitle } from "./PageTitle";
 import type { Unreached } from "./openAccount";
@@ -287,7 +289,10 @@ export function ReachBanner(
   return (
     <div
       data-reach=""
-      className="bg-card/80 mx-4 mt-4 flex flex-col gap-3 rounded-xl border px-4 py-3 text-sm md:mx-8 lg:flex-row lg:items-center lg:justify-between"
+      className={cn(
+        problemCard,
+        "mx-4 mt-4 flex-col py-3 pr-4 md:mx-8 lg:flex-row lg:items-center",
+      )}
     >
       <div className="flex min-w-0 flex-col gap-0.5">
         <span role="alert" className="font-medium">

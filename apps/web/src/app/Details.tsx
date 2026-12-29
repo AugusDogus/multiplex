@@ -51,7 +51,7 @@ import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
 import { runResult } from "./run";
 import { Problem } from "../client/problem";
-import { LoadFailed, ProblemText } from "../components/ui/problem";
+import { LoadFailed, ProblemCard, ProblemText } from "../components/ui/problem";
 import { useServerHref, useServerImage } from "./serverImages";
 import { isMusic, songLine, songThumb } from "./songs";
 import { TrackList } from "./TrackList";
@@ -150,9 +150,9 @@ export function Details(
     <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:px-8 lg:gap-8 lg:pt-4 lg:pb-8">
       <Hero {...props} item={item} episodes={children} />
       {error === null ? null : (
-        <ProblemText
+        <ProblemCard
           problem={{ ...error, text: `Some details could not be loaded. ${error.text}` }}
-          className="text-muted-foreground"
+          className="pr-4"
         />
       )}
       {item.summary ? <Synopsis summary={item.summary} /> : null}
@@ -196,6 +196,13 @@ function Hero(props: HeroProps) {
   const genres = item.Genre?.map((g) => g.tag) ?? [];
   const rating = Facts.rating(item);
   const code = Library.episodeCode(item);
+  /** The show that heads the page of its season or episode, and has one of its own. */
+  const show =
+    item.type === "season"
+      ? item.parentRatingKey
+      : item.type === "episode"
+        ? item.grandparentRatingKey
+        : undefined;
 
   return (
     <section className="relative isolate -mx-4 overflow-hidden md:-mx-8 lg:mx-0 lg:rounded-2xl">
@@ -241,7 +248,13 @@ function Hero(props: HeroProps) {
             <Badge variant="outline">{catalog.server.name}</Badge>
           </div>
           <h1 className="text-xl font-semibold tracking-tight text-pretty wrap-anywhere lg:text-5xl lg:text-balance">
-            {title}
+            {show === undefined ? (
+              title
+            ) : (
+              <a href={hrefOf({ kind: "Item", ratingKey: show })} className="hover:underline">
+                {title}
+              </a>
+            )}
           </h1>
           {subtitle ? (
             <p className="text-foreground/75 lg:text-muted-foreground text-base lg:text-2xl">
@@ -816,7 +829,7 @@ function CastGrid({ roles }: { readonly roles: readonly MetadataRole[] | undefin
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-2xl font-semibold tracking-tight">Cast &amp; Crew</h2>
-      <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
+      <div className="scrollbar-hide -mx-4 flex gap-5 overflow-x-auto px-4 pb-2 md:-mx-8 md:gap-6 md:px-8">
         {roles.slice(0, 18).map((person) => (
           <CastMember key={`${person.tag}-${person.role ?? "role"}`} person={person} />
         ))}
@@ -834,8 +847,9 @@ function CastMember({ person }: { readonly person: MetadataRole }) {
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
   return (
-    <div className="flex w-32 shrink-0 flex-col items-center gap-3 text-center">
-      <Avatar className="size-20">
+    // As wide as the face, so that the first one starts where everything else on the page does.
+    <div className="flex w-24 shrink-0 flex-col items-center gap-3 text-center">
+      <Avatar className="size-24">
         {image ? <AvatarImage src={image} alt="" /> : null}
         <AvatarFallback>{initials}</AvatarFallback>
       </Avatar>

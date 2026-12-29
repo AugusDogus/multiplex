@@ -21,7 +21,7 @@ import { breadcrumbs } from "./breadcrumbs";
 import type { Ready } from "./catalogCache";
 import { Details, isListed } from "./Details";
 import { itemPages } from "./items";
-import { LibraryTabs, LibraryView, ListView } from "./LibraryView";
+import { type LibraryRoute, LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { Spinner } from "./Loading";
 import { useMusic } from "./music";
 import { MusicPlayer } from "./MusicPlayer";
@@ -42,6 +42,7 @@ import { roomPages } from "./roomPages";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { useRoomSeats } from "./roomSeats";
 import type { Destination } from "./router";
+import { cn } from "../lib/utils";
 import { runResult } from "./run";
 import { ServerImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
@@ -171,21 +172,33 @@ export function SignedIn(props: {
       void pins.toggle(source, isPinned ? "unpin" : "pin"),
     onRetryServer: serverLibraries.retry,
   };
+  /** The library a collection is in: the one it was opened from, else the one its titles name. */
+  const [shelves, setShelves] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const shelve = (collection: string, sectionKey: string) =>
+    setShelves((now) =>
+      now.get(collection) === sectionKey ? now : new Map(now).set(collection, sectionKey),
+    );
+  /** The library page on screen, or the one that a collection on screen belongs to. */
+  const libraryRoute = ((): LibraryRoute | undefined => {
+    if (view.kind === "Library" || view.kind === "Section") return view;
+    const sectionKey = view.kind === "Collection" ? shelves.get(view.ratingKey) : undefined;
+    return sectionKey !== undefined && LibraryTabs.has(catalog, sectionKey)
+      ? { kind: "Section", sectionKey, pivot: "collections" }
+      : undefined;
+  })();
   /** The page of an item, which stays as it was behind a photo opened from it. */
   const opened =
     stage.kind === "Details" ? stage.item : stage.kind === "Photo" ? stage.behind : undefined;
   const activeLibraryTab =
-    opened === undefined &&
-    stage.kind !== "Together" &&
-    (view.kind === "Library" || view.kind === "Section")
-      ? LibraryTabs.select(LibraryTabs.of(catalog), view)
+    opened === undefined && stage.kind !== "Together" && libraryRoute !== undefined
+      ? LibraryTabs.select(LibraryTabs.of(catalog), libraryRoute)
       : undefined;
   const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
   const activeSectionKey =
     activeLibraryTab?.kind === "Section" ? activeLibraryTab.library.section.key : undefined;
   // `/library/movies` shows a library too, which the sidebar knows by its key.
   const shownView: View =
-    view.kind === "Library" && activeSectionKey !== undefined
+    libraryRoute !== undefined && activeSectionKey !== undefined
       ? { kind: "Section", sectionKey: activeSectionKey }
       : view;
   const current = routeOf(shownView, stage);
@@ -254,10 +267,9 @@ export function SignedIn(props: {
                 <AppHeader
                   breadcrumbs={crumbs}
                   center={
-                    activeSectionKey !== undefined &&
-                    (view.kind === "Library" || view.kind === "Section") ? (
+                    activeSectionKey !== undefined && libraryRoute !== undefined ? (
                       <LibraryPivotTabs
-                        active={LibraryTabs.pivot(view)}
+                        active={LibraryTabs.pivot(libraryRoute)}
                         onSelect={(pivot) =>
                           nav.go({ kind: "Section", sectionKey: activeSectionKey, pivot })
                         }
@@ -344,10 +356,14 @@ export function SignedIn(props: {
                     onSelect={items.open}
                     onPlay={play}
                     onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
+                    onOpenCollection={({ ratingKey, title }, sectionKey) => {
+                      shelve(ratingKey, sectionKey);
+                      nav.open({ kind: "Collection", ratingKey, title });
+                    }}
                     onTune={player.tune}
                   />
                 ) : view.kind === "Hub" ? (
-                  <GridPage>
+                  <GridPage startsWith="Posters">
                     <HiddenHeading>{viewName}</HiddenHeading>
                     <PagedGrid
                       listKey={`${catalog.server.machineIdentifier}:${view.key}`}
@@ -361,7 +377,7 @@ export function SignedIn(props: {
                     />
                   </GridPage>
                 ) : view.kind === "Collection" ? (
-                  <GridPage>
+                  <GridPage startsWith="Words">
                     <ListView
                       key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
                       client={client}
@@ -369,16 +385,19 @@ export function SignedIn(props: {
                       list={{ kind: "Collection", collection: view }}
                       heading="h1"
                       shape="poster"
-                      backLabel="Back"
                       onBack={() => nav.back(home)}
-                      onDeleted={() => {}}
+                      onLoaded={(titles) => {
+                        const section = titles.find((item) => item.librarySectionID !== undefined);
+                        if (section?.librarySectionID !== undefined)
+                          shelve(view.ratingKey, String(section.librarySectionID));
+                      }}
                       onSelect={items.open}
                       onPlay={play}
                       onWatchTogether={(item) => page.setModal({ kind: "Invite", item })}
                     />
                   </GridPage>
                 ) : view.kind === "Watchlist" ? (
-                  <GridPage>
+                  <GridPage startsWith="Posters">
                     <HiddenHeading>{viewName}</HiddenHeading>
                     <WatchlistGrid
                       watchlist={watchlist.state}
@@ -473,8 +492,19 @@ export function SignedIn(props: {
   );
 }
 
-function GridPage({ children }: { readonly children: ReactNode }) {
+function GridPage(props: {
+  /** Whether the page starts with words, which stand lower in their line than a poster would. */
+  readonly startsWith: "Words" | "Posters";
+  readonly children: ReactNode;
+}) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col px-4 py-4 pb-24 md:px-8 md:pb-10">{children}</div>
+    <div
+      className={cn(
+        "flex min-w-0 flex-1 flex-col px-4 pb-24 md:px-8 md:pb-10",
+        props.startsWith === "Words" ? "pt-4" : "pt-6",
+      )}
+    >
+      {props.children}
+    </div>
   );
 }

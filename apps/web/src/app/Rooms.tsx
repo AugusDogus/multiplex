@@ -119,10 +119,8 @@ export function RoomsView(props: {
   const { rooms } = props;
   return (
     <div className="flex w-full flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">Watch Together</h1>
-        <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
-      </header>
+      <HiddenHeading>Watch Together</HiddenHeading>
+      <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
       {rooms.kind === "Failed" ? (
         <LoadFailed what="your rooms" problem={rooms.problem} />
       ) : rooms.kind === "Loading" ? (

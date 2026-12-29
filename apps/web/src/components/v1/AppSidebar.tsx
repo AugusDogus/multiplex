@@ -265,8 +265,9 @@ export function AppSidebar({
               </MenuTrigger>
               <MenuPopup
                 className="w-(--anchor-width) min-w-56"
-                side={isMobile ? "bottom" : "right"}
-                align="end"
+                // Over the sidebar, not over what is on the page.
+                side={isMobile ? "bottom" : "top"}
+                align="start"
                 sideOffset={4}
               >
                 <MenuGroup>

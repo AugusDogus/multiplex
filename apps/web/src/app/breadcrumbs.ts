@@ -74,8 +74,10 @@ export function breadcrumbs(
     case "Library":
     case "Section":
       return [{ label: library ?? "Library" }];
-    case "Hub":
     case "Collection":
+      // With the tabs of its library in the header, the page itself names the collection.
+      return [{ label: library ?? view.title }];
+    case "Hub":
       return [{ label: view.title }];
     case "Watchlist":
       return [{ label: "Watchlist" }];
