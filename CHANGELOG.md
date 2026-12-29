@@ -26,6 +26,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 - **Watch Together** is a button beside Play on the page of a movie, show or episode, instead of an entry in the menu, in the web, desktop, Android, iPhone and iPad apps.
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
+- **The room, from the player**: the Android phone and TV players have a Room button now, as the other apps do. It shows who is watching along and who is still buffering, with Invite Friends and Leave Room.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The desktop app** opens sooner, because it no longer loads every title first.
 - **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.
@@ -42,6 +43,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Music that a device cannot play itself** plays again: the web, Android, iPhone, iPad and Apple TV apps now tell the server what to convert it to. In the web app, audiobooks and songs in MP4 files play as they are.
 - Web: the next song or episode no longer fails to start now and then right after the one before it.
 - Search finds collections.
+- Android TV: Downloads lists what is still on its way, with how far it is, Cancel and Try Again. Before, it said that nothing was downloaded while a download was running.
 - iPhone, iPad and Apple TV: a video that stops because the server is gone says so, instead of blaming the device. If the server only stays silent, the app says that too, after half a minute. In a Watch Together room, Retry goes on from where the room is.
 - Watch Together: two seeks in quick succession end at the second one. The first no longer comes back and undoes it.
 - Android: a video that stopped in a Watch Together room no longer says that it is syncing and that your place is kept. Retry goes on from where the room is.

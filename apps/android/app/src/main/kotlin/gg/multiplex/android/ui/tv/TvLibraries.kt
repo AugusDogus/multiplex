@@ -37,7 +37,11 @@ import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.timeLeft
+import gg.multiplex.android.ui.screens.unfinishedDownloads
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.offline.DownloadTicket
 
 private const val LIBRARIES_ACROSS = 4
 
@@ -117,17 +121,23 @@ private fun LibraryTile(spot: FocusSpot, source: LibrarySource.OnServer, pinned:
 }
 
 /** Finished downloads, which play from this device. */
+/** What is on its way, then the finished copies. */
+internal fun downloadCards(unfinished: List<Pair<DownloadTicket, DownloadState>>, copies: List<Pair<VerifiedServer, MediaItem>>, servers: List<VerifiedServer>): List<TvCardModel> =
+    unfinished.map { (ticket, state) -> TvCardModel.Unfinished(servers.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId }, ticket, state) } +
+        copies.map { (server, item) -> TvCardModel.Title(server, item, key = "${server.machineIdentifier}/${item.ratingKey}") }
+
 @Composable
 internal fun TvDownloadsPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val copies = downloadedItems(home, viewModel)
-    val grid = remember(copies) { TvGridModel.of(copies.map { (server, item) -> TvCardModel.Title(server, item, key = "${server.machineIdentifier}/${item.ratingKey}") }) }
+    val unfinished = unfinishedDownloads(home, viewModel)
+    val grid = remember(copies, unfinished, home.servers) { TvGridModel.of(downloadCards(unfinished, copies, home.servers)) }
     OnStage(null)
     TvFocusScope(nav.focus(TvPage.Downloads), grid.rows.ifEmpty { MessageRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle("Downloads", "On this device")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
             if (grid.lines.isEmpty()) return@Box TvMessage("Nothing downloaded yet. Choose Download in a movie or episode's options to keep it on this device.", { nav.select(TvPage.Home) }, action = "Go to Home")
             TvGridColumn(grid.lines.map { it.key }) {
-                gridLines(grid, { Tv.safeX }, onOpen = { card -> (card as? TvCardModel.Title)?.let { nav.play(it.server, it.item) } }, onOptions = nav::openOptions)
+                gridLines(grid, { Tv.safeX }, onOpen = { card -> if (card is TvCardModel.Title) nav.play(card.server, card.item) else nav.openCard(card, viewModel) }, onOptions = nav::openOptions)
             }
         }
     }

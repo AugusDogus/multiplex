@@ -66,6 +66,18 @@ sealed interface DownloadState {
     /** Stopped until the viewer tries again, which goes on after the [keptBytes]. */
     data class Failed(val error: PlexError.Download, val keptBytes: Long = 0) : DownloadState
 
+    /** How far along it is; null when it stopped, or before that is known. */
+    val progress: Float?
+        get() = when (this) {
+            is Waiting -> fraction
+            is Preparing -> fraction
+            is Running -> fraction
+            is Done, is Failed -> null
+        }
+
+    /** Whether trying again can help: it failed, or it waits for a server that may be back. */
+    val canRetry: Boolean get() = this is Failed || this is Waiting && why == Waiting.Why.Server
+
     private companion object {
         fun part(received: Long, total: Long?): Float? = total?.takeIf { it > 0 }?.let { (received.toFloat() / it).coerceIn(0f, 1f) }
     }

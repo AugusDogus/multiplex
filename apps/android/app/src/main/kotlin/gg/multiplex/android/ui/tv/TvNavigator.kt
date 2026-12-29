@@ -14,6 +14,7 @@ import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.playback.PlaybackSetting
 
 /** A full page. The first on the stack is a menu destination; the rest were opened from it. */
@@ -74,8 +75,13 @@ internal sealed interface TvPanel {
     data class Sort(val page: TvPage.Library) : TvPanel
     data class Type(val page: TvPage.Library) : TvPanel
     data class LibraryOptions(val source: LibrarySource.OnServer) : TvPanel
+    /** A download that has not finished. */
+    data class Unfinished(val key: DownloadKey) : TvPanel
     data class Program(val server: VerifiedServer, val dvr: Dvr, val channel: Channel, val airing: EpgAiring, val onNow: EpgAiring?) : TvPanel
     data object PlayerSettings : TvPanel
+
+    /** The room, from its own video. */
+    data object PlayerRoom : TvPanel
     data class PlayerSetting(val pane: SettingsPane) : TvPanel
     data object Playback : TvPanel
     data class PlaybackChoices(val setting: PlaybackSetting) : TvPanel

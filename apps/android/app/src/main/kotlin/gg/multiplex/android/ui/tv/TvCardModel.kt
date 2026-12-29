@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.RoomMedia
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.tileTitle
 import gg.multiplex.android.ui.screens.Avatar
@@ -40,6 +42,7 @@ import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.offline.DownloadTicket
 import gg.multiplex.core.together.Room
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -106,6 +109,17 @@ internal sealed interface TvCardModel {
         override val stage: TvStage get() = airingStage(server, channel, airing, left)
     }
 
+    /** A download that is under way, waiting or stopped. */
+    data class Unfinished(override val server: VerifiedServer?, val ticket: DownloadTicket, val state: DownloadState) : TvCardModel {
+        private val item: MediaItem get() = ticket.record.item
+        override val key: String get() = "unfinished:${ticket.key}"
+        override val shape: CardShape get() = CardShape.of(item.type)
+        override val label: String get() = MediaFacts.title(item)
+        override val lines: List<String> get() = listOf(downloadStatus(state))
+        override val image: String? get() = MediaFacts.poster(item)
+        override val stage: TvStage? get() = null
+    }
+
     data class Person(override val server: VerifiedServer, val name: String, val role: String?, override val image: String?, val path: String?, override val key: String) : TvCardModel {
         override val shape: CardShape get() = CardShape.Person
         override val label: String get() = name
@@ -158,6 +172,7 @@ internal fun TvModelCard(spot: FocusSpot, card: TvCardModel, captioned: Boolean,
         progress = when (card) {
             is TvCardModel.OnAir -> card.progress
             is TvCardModel.Title -> resuming
+            is TvCardModel.Unfinished -> card.state.progress
             else -> null
         },
         watched = item?.isWatched == true && resuming == null && card.shape == CardShape.Still,

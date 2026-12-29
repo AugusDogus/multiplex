@@ -49,12 +49,7 @@ class DownloadNotices(private val context: Context) {
 
     class Current(val ticket: DownloadTicket, val state: DownloadState, val others: Int) {
         val title: String get() = ticket.record.item.let { listOfNotNull(it.grandparentTitle, it.title).joinToString(" · ") }
-        val fraction: Float? get() = when (state) {
-            is DownloadState.Running -> state.fraction
-            is DownloadState.Preparing -> state.fraction
-            is DownloadState.Waiting -> state.fraction
-            is DownloadState.Done, is DownloadState.Failed -> null
-        }
+        val fraction: Float? get() = state.progress
     }
 
     /** Keeps the notice up to date until cancelled, once a second at most: the system drops faster ones. */

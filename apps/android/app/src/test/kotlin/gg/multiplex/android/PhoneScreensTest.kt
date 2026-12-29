@@ -13,15 +13,23 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.hubShelves
 import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.MultiplexTheme
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.syncplay.LinkState
+import gg.multiplex.core.syncplay.RoomSnapshot
+import gg.multiplex.core.syncplay.SyncplayMachine
+import gg.multiplex.core.together.Room
+import gg.multiplex.core.together.RoomUser
 import org.junit.Assert.assertEquals
+import gg.multiplex.core.syncplay.Seat as SyncplaySeat
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +75,27 @@ class PhoneScreensTest {
         compose.waitForIdle()
         assertEquals(3, loads)
         assertEquals("programs can be tuned again", 5 * HOUR_MS, (shown as? Guide.Ready)?.tv?.windowStartMs)
+    }
+
+    @Test
+    fun `the player's room panel says who is here, and has Invite and Leave`() {
+        val you = PlexUser(37, "u37", "augie", "Augie")
+        val room = Room("r1", "Heat", users = listOf(RoomUser(37, "Augie"), RoomUser(81, "Sam"), RoomUser(82, "Robin")))
+        val machine = SyncplayMachine("augie", 0, paused = false, positionMs = 0, lastUpdateMs = 0)
+        val snapshot = RoomSnapshot(machine, mapOf("augie" to SyncplaySeat("augie", true), "sam" to SyncplaySeat("sam", false)), LinkState.Open)
+        val pressed = mutableListOf<String>()
+        assertEquals("nobody is known to be in a room that is gone", emptyList<Seat>(), Seat.here(room, snapshot.copy(link = LinkState.Closed), you, emptyList()))
+        compose.setContent {
+            MultiplexTheme { RoomPanel(Seat.here(room, snapshot, you, emptyList()), { pressed += "invite" }, onReconnect = null, { pressed += "leave" }, {}) }
+        }
+        compose.onNodeWithText("2 viewers").assertExists()
+        compose.onNodeWithText("Augie (You)").assertExists()
+        compose.onNodeWithText("Buffering").assertExists()
+        compose.onAllNodesWithText("Robin").assertCountEquals(0)
+        compose.onAllNodesWithText("Reconnect").assertCountEquals(0)
+        compose.onNodeWithText("Invite Friends").performClick()
+        compose.onNodeWithText("Leave Room").performClick()
+        assertEquals(listOf("invite", "leave"), pressed)
     }
 
     @Test

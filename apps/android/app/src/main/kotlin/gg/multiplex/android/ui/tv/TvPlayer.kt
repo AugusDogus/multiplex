@@ -58,9 +58,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
-import gg.multiplex.android.Phase
-import gg.multiplex.android.Remote
-import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
@@ -72,10 +69,12 @@ import gg.multiplex.android.ui.primitives.SyncStatusLabel
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.rememberLiveView
 import gg.multiplex.android.ui.screens.ImageSubtitles
+import gg.multiplex.android.ui.screens.ROOM
 import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.android.ui.screens.SubtitleOverlay
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.roomSyncStatus
+import gg.multiplex.android.ui.screens.seatsHere
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
@@ -84,7 +83,6 @@ import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.Skip
-import gg.multiplex.core.together.LobbyRoster
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -113,6 +111,9 @@ internal fun promptItems(prompt: PlayerPrompt, autoPlay: AutoPlay): List<String>
     prompt == PlayerPrompt.None -> emptyList()
     else -> listOf("go")
 }
+
+/** The buttons over the scrubber. The room's come first, while there is one. */
+internal fun playerButtons(inRoom: Boolean): List<String> = listOfNotNull("room".takeIf { inRoom }, "subtitles", "settings")
 
 /**
  * What can be focused over a video. With the controls hidden only a prompt can, so Skip Intro and
@@ -239,7 +240,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             else -> onClose()
         }
     }
-    val rows = playerRows(controls, prompts, listOf("subtitles", "settings"), below.map { it.key }, failed)
+    val rows = playerRows(controls, prompts, playerButtons(synced), below.map { it.key }, failed)
     TvFocusScope(
         focus,
         rows,
@@ -300,7 +301,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                             TvCard(FocusSpot(BELOW, entry.key), entry.title, CardShape.Still, serverImage(server, entry.image, width, width / CardShape.Still.aspect.ratio), onClick = entry.onOpen, width = width, lines = listOfNotNull(entry.line), captioned = true)
                         }
                     } else {
-                        PlayerButtons(nav, Modifier.padding(horizontal = Tv.safeX))
+                        PlayerButtons(playerButtons(synced), nav, Modifier.padding(horizontal = Tv.safeX))
                         Scrubber(status, liveView, scrub, duration, togglePause, onCommit = {
                             scrub?.let { viewModel.seek(it.targetMs) }
                             scrub = null
@@ -380,20 +381,15 @@ private fun Heading(item: MediaItem?, status: PlaybackStatus.Active, live: LiveV
 /** Whether this screen is with the room, and how many people are in it. */
 @Composable
 private fun RoomChip(room: TogetherState.InRoom, viewModel: AppViewModel) {
-    val snapshot by room.session.state.collectAsStateWithLifecycle()
     val sync = roomSyncStatus(viewModel, room)
-    val phase by viewModel.phase.collectAsStateWithLifecycle()
-    val friends by viewModel.friends.collectAsStateWithLifecycle()
-    // Once the room is gone, nobody is known to be here.
-    val you = (phase as? Phase.Ready)?.home?.session?.user?.takeIf { sync != SyncStatus.Offline }
-    val people = you?.let { LobbyRoster.countHere(room.room.users, snapshot.seats.keys, it, (friends as? Remote.Loaded)?.value.orEmpty()) }
+    val people = seatsHere(room, viewModel).size
     Row(
         Modifier.padding(top = Tv.safeY, end = Tv.safeX).background(Multiplex.palette.surface2, CircleShape).height(Tv.tab).padding(horizontal = Tv.half + Tv.quarter).semantics(mergeDescendants = true) {},
         Arrangement.spacedBy(Tv.half + Tv.quarter),
         Alignment.CenterVertically,
     ) {
         SyncStatusLabel(sync)
-        if (people != null) {
+        if (people > 0) {
             Row(Modifier.semantics { contentDescription = if (people == 1) "1 person here" else "$people people here" }, Arrangement.spacedBy(Tv.quarter), Alignment.CenterVertically) {
                 Icon(Icons.Default.Groups, null, Modifier.size(Tv.gap - Tv.quarter), tint = Multiplex.palette.textPrimary)
                 Text(people.toString(), style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary)
@@ -403,10 +399,16 @@ private fun RoomChip(room: TogetherState.InRoom, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun PlayerButtons(nav: TvNavigator, modifier: Modifier) {
+private fun PlayerButtons(buttons: List<String>, nav: TvNavigator, modifier: Modifier) {
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(Tv.half, Alignment.End)) {
-        TvAction(FocusSpot(PLAYER_BUTTONS, "subtitles"), "Subtitles", Icons.Default.Subtitles, { nav.openPanel(TvPanel.PlayerSetting(SettingsPane.Subtitles)) })
-        TvAction(FocusSpot(PLAYER_BUTTONS, "settings"), "Settings", Icons.Default.Settings, { nav.openPanel(TvPanel.PlayerSettings) })
+        buttons.forEach { button ->
+            val spot = FocusSpot(PLAYER_BUTTONS, button)
+            when (button) {
+                "room" -> TvAction(spot, ROOM, Icons.Default.Groups, { nav.openPanel(TvPanel.PlayerRoom) })
+                "subtitles" -> TvAction(spot, "Subtitles", Icons.Default.Subtitles, { nav.openPanel(TvPanel.PlayerSetting(SettingsPane.Subtitles)) })
+                else -> TvAction(spot, "Settings", Icons.Default.Settings, { nav.openPanel(TvPanel.PlayerSettings) })
+            }
+        }
     }
 }
 

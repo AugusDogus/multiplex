@@ -20,8 +20,10 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
@@ -55,12 +57,17 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.screens.ABOUT
+import gg.multiplex.android.ui.screens.INVITE_FRIENDS
 import gg.multiplex.android.ui.screens.ItemAction
+import gg.multiplex.android.ui.screens.LEAVE_ROOM
 import gg.multiplex.android.ui.screens.NOT_AFFILIATED
 import gg.multiplex.android.ui.screens.PLAYBACK
+import gg.multiplex.android.ui.screens.ROOM
 import gg.multiplex.android.ui.screens.SOURCE_URL
+import gg.multiplex.android.ui.screens.SeatRow
 import gg.multiplex.android.ui.screens.VERSION
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.screens.WatchlistToggle
@@ -71,7 +78,10 @@ import gg.multiplex.android.ui.screens.itemMenu
 import gg.multiplex.android.ui.screens.playlistTargets
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.runItemAction
+import gg.multiplex.android.ui.screens.seatsHere
 import gg.multiplex.android.ui.screens.timeLeft
+import gg.multiplex.android.ui.screens.unfinishedDownloads
+import gg.multiplex.android.ui.screens.viewers
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
@@ -80,6 +90,8 @@ import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Playlist
+import gg.multiplex.core.syncplay.LinkState
+import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.launch
 
 /** The panel on top. Each reads what it needs, so one that is open follows what changes. */
@@ -101,8 +113,10 @@ internal fun TvPanelHost(panel: TvPanel, home: Home, viewModel: AppViewModel, na
         is TvPanel.Sort -> SortPanel(panel.page, viewModel, nav, focus, active)
         is TvPanel.Type -> TypePanel(panel.page, viewModel, nav, focus, active)
         is TvPanel.LibraryOptions -> LibraryPanel(panel, viewModel, nav, focus, active)
+        is TvPanel.Unfinished -> UnfinishedPanel(panel, home, viewModel, nav, focus, active)
         is TvPanel.Program -> ProgramPanel(panel, nav, focus, active)
         TvPanel.PlayerSettings -> PlayerSettingsPanel(viewModel, nav, focus, active)
+        TvPanel.PlayerRoom -> PlayerRoomPanel(viewModel, nav, focus, active)
         is TvPanel.PlayerSetting -> PlayerSettingPanel(panel.pane, viewModel, nav, focus, active)
         TvPanel.Playback -> PlaybackPanel(viewModel, nav, focus, active)
         is TvPanel.PlaybackChoices -> PlaybackChoicesPanel(panel.setting, viewModel, nav, focus, active)
@@ -186,6 +200,19 @@ private fun OptionsPanel(panel: TvPanel.Options, viewModel: AppViewModel, nav: T
         }
     }
     TvPanelList(focus, active, MediaFacts.title(item), entries + listOfNotNull(deletion), subtitle = MediaFacts.secondaryTitle(item))
+}
+
+/** How far a download is, a way to end it, and to go on when it stopped. It closes once the download is over. */
+@Composable
+private fun UnfinishedPanel(panel: TvPanel.Unfinished, home: Home, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+    val open = unfinishedDownloads(home, viewModel).firstOrNull { (ticket, _) -> ticket.key == panel.key }
+    LaunchedEffect(open == null) { if (open == null) nav.popPanel() }
+    val (ticket, state) = open ?: return
+    val entries = listOfNotNull(
+        PanelEntry("retry", "Try Again", icon = Icons.Default.Refresh) { viewModel.retryDownload(ticket) }.takeIf { state.canRetry },
+        PanelEntry("cancel", ItemAction.CancelDownload.label, icon = ItemAction.CancelDownload.icon) { viewModel.cancelDownload(ticket.key) },
+    )
+    TvPanelList(focus, active, MediaFacts.title(ticket.record.item), entries, subtitle = MediaFacts.secondaryTitle(ticket.record.item), note = downloadStatus(state))
 }
 
 @Composable
@@ -390,7 +417,7 @@ private fun InvitePanel(viewModel: AppViewModel, nav: TvNavigator, focus: TvFocu
     if (room == null) return
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
-    FriendsPanel("Invite Friends", room.title, "Everyone you can invite is already in this room.", room.users.map { it.id }.toSet(), viewModel, sending, focus, active) { invited ->
+    FriendsPanel(INVITE_FRIENDS, room.title, "Everyone you can invite is already in this room.", room.users.map { it.id }.toSet(), viewModel, sending, focus, active) { invited ->
         PanelEntry("invite", if (invited.isEmpty()) "Invite" else "Invite ${invited.size}", icon = Icons.Default.Groups, enabled = invited.isNotEmpty(), busy = sending) {
             sending = true
             scope.launch {
@@ -400,6 +427,34 @@ private fun InvitePanel(viewModel: AppViewModel, nav: TvNavigator, focus: TvFocu
             }
         }
     }
+}
+
+/** Who is watching along, asking more friends, and leaving, without leaving the video first. */
+@Composable
+private fun PlayerRoomPanel(viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+    val together by viewModel.together.collectAsStateWithLifecycle()
+    val room = together as? TogetherState.InRoom
+    LaunchedEffect(room == null) { if (room == null) nav.popPanel() }
+    if (room == null) return
+    val snapshot by room.session.state.collectAsStateWithLifecycle()
+    val seats = seatsHere(room, viewModel)
+    val entries = listOfNotNull(
+        PanelEntry("reconnect", "Reconnect", icon = Icons.Default.Refresh, onClick = viewModel::reconnectRoom).takeIf { snapshot.link == LinkState.Closed },
+        PanelEntry("invite", INVITE_FRIENDS, icon = Icons.Default.PersonAdd, opens = true) { nav.openPanel(TvPanel.Invite) },
+        PanelEntry("leave", LEAVE_ROOM, icon = Icons.AutoMirrored.Filled.Logout) {
+            nav.clearPanels()
+            nav.playerOpen = false
+            viewModel.leaveRoom()
+        },
+    )
+    TvPanelList(
+        focus,
+        active,
+        ROOM,
+        entries,
+        subtitle = seats.size.takeIf { it > 0 }?.let(::viewers),
+        header = { Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) { seats.take(MultiplexTokens.Primitive.RoomSeatsMax).forEach { SeatRow(it, photo = Tv.railItem) } } },
+    )
 }
 
 @Composable

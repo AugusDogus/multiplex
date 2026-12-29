@@ -9,6 +9,7 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomStart
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.tv.BELOW
 import gg.multiplex.android.ui.tv.BackStep
@@ -30,12 +31,14 @@ import gg.multiplex.android.ui.tv.asksWho
 import gg.multiplex.android.ui.tv.averageOf
 import gg.multiplex.android.ui.tv.backStep
 import gg.multiplex.android.ui.tv.cardsOf
+import gg.multiplex.android.ui.tv.downloadCards
 import gg.multiplex.android.ui.tv.guideStep
 import gg.multiplex.android.ui.tv.homeShelves
 import gg.multiplex.android.ui.tv.itemActions
 import gg.multiplex.android.ui.tv.libraryTabs
 import gg.multiplex.android.ui.tv.lobbyActions
 import gg.multiplex.android.ui.tv.menuItems
+import gg.multiplex.android.ui.tv.playerButtons
 import gg.multiplex.android.ui.tv.playerRows
 import gg.multiplex.android.ui.tv.promptItems
 import gg.multiplex.android.ui.tv.searchShelves
@@ -59,6 +62,9 @@ import gg.multiplex.core.media.SearchGroup
 import gg.multiplex.core.media.SearchHit
 import gg.multiplex.core.media.SearchResults
 import gg.multiplex.core.media.Section
+import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.offline.DownloadRecord
+import gg.multiplex.core.offline.DownloadTicket
 import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.together.Room
@@ -268,7 +274,32 @@ class TvPagesTest {
         assertEquals("c", lines[2].cells.single().airing.channelIdentifier)
     }
 
+    // Downloads
+
+    @Test
+    fun `a download that has not finished is on the Downloads page, before the finished ones`() {
+        val ticket = DownloadTicket(DownloadRecord(DownloadKey("u1", "den", "3"), "Den", episode), addedAtMs = 0)
+        val gone = DownloadTicket(DownloadRecord(DownloadKey("u1", "attic", "1"), "Attic", movie), addedAtMs = 0)
+        val cards = downloadCards(
+            listOf(ticket to DownloadState.Running(40, 100), gone to DownloadState.Waiting(DownloadState.Waiting.Why.Server)),
+            copies = listOf(den to movie),
+            servers = listOf(den),
+        )
+        assertEquals(listOf("Silo", "Heat", "Heat"), cards.map { it.label })
+        assertEquals(listOf("Downloading, 40%"), cards[0].lines)
+        assertEquals("its server is not connected, and it still shows", null, cards[1].server)
+        assertEquals(listOf("Waiting for your Plex server"), cards[1].lines)
+        assertTrue(cards[2] is TvCardModel.Title)
+        assertEquals("each has a place of its own for focus", 3, cards.map { it.key }.toSet().size)
+    }
+
     // Player
+
+    @Test
+    fun `the player has the room's button while it plays for one`() {
+        assertEquals(listOf("room", "subtitles", "settings"), playerButtons(inRoom = true))
+        assertEquals(listOf("subtitles", "settings"), playerButtons(inRoom = false))
+    }
 
     @Test
     fun `a prompt takes focus only while no control has it`() {

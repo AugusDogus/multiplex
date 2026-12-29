@@ -183,7 +183,10 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
                     nav.playerOpen = false
                     // The room's video only hides, so its lobby keeps seats, invites and the way back; solo media stops.
                     if (synced) nav.push(Page.Lobby) else viewModel.stopPlayback()
-                }, onMinimize = { nav.playerOpen = false })
+                }, onMinimize = { nav.playerOpen = false }, onLeaveRoom = {
+                    nav.playerOpen = false
+                    viewModel.leaveRoom()
+                })
             }
             lightbox?.let { LightboxOverlay(it, viewModel) }
         }

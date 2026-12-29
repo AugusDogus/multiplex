@@ -186,5 +186,5 @@ private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
     OfflineLibrary(viewModel, copies, back) {
         MiniPlayerSlot(viewModel, onOpenMusic = viewModel::stopPlayback)
     }
-    PlayerSlot(viewModel, together = null, onClose = { viewModel.stopPlayback() }, onMinimize = viewModel::stopPlayback)
+    PlayerSlot(viewModel, together = null, onClose = { viewModel.stopPlayback() }, onMinimize = viewModel::stopPlayback, onLeaveRoom = viewModel::leaveRoom)
 }

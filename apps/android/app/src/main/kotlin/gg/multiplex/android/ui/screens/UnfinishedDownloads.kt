@@ -44,12 +44,7 @@ internal fun UnfinishedDownload(ticket: DownloadTicket, state: DownloadState, on
     val spacing = Multiplex.spacing
     val item = ticket.record.item
     val title = listOfNotNull(item.grandparentTitle, item.title).joinToString(" · ")
-    val fraction = when (state) {
-        is DownloadState.Waiting -> state.fraction
-        is DownloadState.Preparing -> state.fraction
-        is DownloadState.Running -> state.fraction
-        is DownloadState.Done, is DownloadState.Failed -> null
-    }
+    val fraction = state.progress
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -60,7 +55,7 @@ internal fun UnfinishedDownload(ticket: DownloadTicket, state: DownloadState, on
             )
             if (fraction != null) LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface4, drawStopIndicator = {})
         }
-        if (state is DownloadState.Failed || state is DownloadState.Waiting && state.why == DownloadState.Waiting.Why.Server) {
+        if (state.canRetry) {
             IconButton(onResume) { Icon(Icons.Default.Refresh, "Try $title again", tint = palette.textPrimary) }
         }
         IconButton(onCancel) { Icon(Icons.Default.Close, "Cancel the download of $title", tint = palette.textPrimary) }
