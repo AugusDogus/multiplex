@@ -25,9 +25,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
+import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.screens.lengthOf
+import gg.multiplex.android.ui.screens.nothingWith
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.Appearances
+import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import kotlinx.coroutines.launch
@@ -45,7 +49,7 @@ internal fun itemShelves(server: VerifiedServer, details: ItemDetails): List<TvS
         TvCardModel.Title(server, season, captions = listOfNotNull(season.leafCount?.takeIf { it > 0 }?.let(MediaFacts::episodeCount)), ownName = true)
     }
     val albums = children.filter { it.type == "album" }.map { TvCardModel.Title(server, it, captions = listOfNotNull(it.year?.toString())) }
-    val cast = item.roles.take(MAX_CAST).mapIndexed { index, person -> TvCardModel.Person(server, person.tag, person.role, person.thumb, MediaFacts.castPath(item, person), key = "$index:${person.tag}") }
+    val cast = item.roles.take(MAX_CAST).mapIndexed { index, person -> TvCardModel.Person(server, person.tag, person.role, person.thumb, Cast.idOf(person)?.let { TvPage.Person(server, it, person.tag) }, key = "$index:${person.tag}") }
     return (
         listOf(
             TvShelf("seasons", MediaFacts.seasonCount(seasons.size).replaceFirstChar(Char::uppercaseChar).takeIf { seasons.size == 1 } ?: "Seasons", seasons, captioned = true),
@@ -110,6 +114,31 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
         }
     }
 }
+
+/** Everything a member of a cast is in on their server. The shelves say whose they are, since the title block follows the focus. */
+@Composable
+internal fun TvPersonPage(page: TvPage.Person, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    val found by remember(page.key) { viewModel.catalog.appearances(page.server, page.id) }.collectAsStateWithLifecycle()
+    LaunchedEffect(page.key) { viewModel.catalog.loadAppearances(page.server, page.id) }
+    val scope = rememberCoroutineScope()
+    val titles = found
+    TvShelfPage(
+        nav.focus(page),
+        active,
+        shelves = when (titles) {
+            Remote.Idle, Remote.Loading -> null
+            is Remote.Failed -> emptyList()
+            is Remote.Loaded -> remember(titles) { personShelves(page, titles.value) }
+        },
+        nav,
+        viewModel,
+        empty = (titles as? Remote.Failed)?.error?.message ?: nothingWith(page.server.name, page.name),
+        onRetry = { scope.launch { viewModel.catalog.loadAppearances(page.server, page.id) }; Unit }.takeIf { titles is Remote.Failed },
+    )
+}
+
+internal fun personShelves(page: TvPage.Person, found: Appearances): List<TvShelf> =
+    found.rows.map { (title, items) -> TvShelf("person:$title", "$title with ${page.name}", cardsOf(page.server, items)) }
 
 @Composable
 private fun ChildrenSkeleton() {

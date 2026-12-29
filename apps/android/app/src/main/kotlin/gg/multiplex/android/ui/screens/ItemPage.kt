@@ -169,7 +169,7 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
         val technical = MediaReport.strip(item)
         if (technical.isNotEmpty()) item(key = "technical") { TechnicalStrip(technical) }
         itemContents(details, viewModel)
-        if (item.roles.isNotEmpty()) item(key = "cast") { Cast(item.roles) }
+        if (item.roles.isNotEmpty()) item(key = "cast") { CastRow(item.roles) }
     }
 }
 

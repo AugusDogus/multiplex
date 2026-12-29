@@ -49,6 +49,11 @@ internal sealed interface Page {
         override val key: String get() = "grid:${server.machineIdentifier}:$path"
     }
 
+    /** A member of a cast, with everything they are in on [server]. */
+    data class Person(val server: VerifiedServer, val id: String, val name: String, val thumb: String?) : Page {
+        override val key: String get() = "person:${server.machineIdentifier}:$id"
+    }
+
     data object Lobby : Page {
         override val key = "lobby"
     }

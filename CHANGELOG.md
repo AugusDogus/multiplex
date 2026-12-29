@@ -16,7 +16,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **A full music player on Android phones**: tap the bar at the bottom for the cover, a position you can move, Previous, Play, Next and what follows. On Android TV the bar in the music player can be moved too. An artist now plays from start to end, and artists, albums and playlists can be shuffled.
 - **Photos in the web app** fill the window, and turn with the arrow keys, a swipe or the buttons at the sides.
 - **Albums, artists and photos in the desktop app**: an album or an artist plays from start to end with its cover, a way back to the last song and a list of what follows. A photo opens in a viewer, where the arrow keys turn to the next.
-- **The people in a film**: in the web and desktop apps, press a member of the cast to see everything they are in on your server.
+- **The people in a film**: in the web, desktop, Android and Android TV apps, press a member of the cast to see everything they are in on your server.
 - **Watch Together from a show or a season** in the web and desktop apps starts with the episode you are at. Rooms show the poster, names and pictures of who is in them, and the web app can join with a link too.
 - **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
 - **Offline**: the desktop, Android and Apple apps can download a title and catch up on progress later.

@@ -122,7 +122,7 @@ internal sealed interface TvCardModel {
         override val stage: TvStage? get() = null
     }
 
-    data class Person(override val server: VerifiedServer, val name: String, val role: String?, override val image: String?, val path: String?, override val key: String) : TvCardModel {
+    data class Person(override val server: VerifiedServer, val name: String, val role: String?, override val image: String?, val page: TvPage?, override val key: String) : TvCardModel {
         override val shape: CardShape get() = CardShape.Person
         override val label: String get() = name
         override val lines: List<String> get() = listOfNotNull(role?.takeIf(String::isNotBlank))

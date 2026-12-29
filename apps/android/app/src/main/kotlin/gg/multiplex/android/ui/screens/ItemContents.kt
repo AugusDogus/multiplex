@@ -2,6 +2,7 @@ package gg.multiplex.android.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,7 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.MultiplexTile
@@ -53,6 +55,7 @@ import gg.multiplex.android.ui.primitives.ShelfSkeleton
 import gg.multiplex.android.ui.primitives.TileProgress
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.InfoRow
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
@@ -302,9 +305,11 @@ private const val MAX_CAST = 18
 private const val CAST_FRACTION = 0.32f
 private val CastPhoto = 80.dp
 
-/** Faces, or initials for people without a photo, with who they play. */
+/** Faces, or initials for people without a photo, with who they play. Each leads to what else they are in. */
 @Composable
-internal fun Cast(roles: List<Tag>) {
+internal fun CastRow(roles: List<Tag>) {
+    val nav = LocalNavigator.current
+    val server = LocalServer.current
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val width = if (Multiplex.viewport.isExpanded) CastPhoto + spacing.gutter * 2 else Multiplex.viewport.width * CAST_FRACTION
@@ -312,12 +317,9 @@ internal fun Cast(roles: List<Tag>) {
         Heading("Cast & Crew")
         LazyRow(contentPadding = PaddingValues(horizontal = spacing.half)) {
             items(roles.take(MAX_CAST)) { role ->
-                Column(Modifier.width(width).padding(horizontal = spacing.quarter), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
-                    val photo = role.thumb?.let { path ->
-                        // Plex gives people absolute photo addresses, and older servers paths of their own.
-                        if (path.startsWith("http")) path else with(LocalDensity.current) { LocalImages.current.url(path, CastPhoto.toPx(), CastPhoto.toPx()) }
-                    }
-                    Avatar(role.tag, photo, CastPhoto)
+                val open = Cast.idOf(role)?.let { id -> Modifier.clip(Multiplex.tileShape).clickable(onClickLabel = "Open") { nav.push(Page.Person(server, id, role.tag, role.thumb)) } }
+                Column(Modifier.width(width).then(open ?: Modifier).padding(horizontal = spacing.quarter), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
+                    Avatar(role.tag, personPhoto(role.thumb, CastPhoto), CastPhoto)
                     Box(Modifier.height(spacing.quarter))
                     Text(role.tag, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     role.role?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis) }
