@@ -51,7 +51,7 @@ sealed interface TrackSwitch {
     /** Replace the stream at the current position; the transcoder reads the persisted selection. */
     data class Replan(val burnSubtitles: Boolean, val transcodeAudioId: Long? = null) : TrackSwitch
 
-    /** Cannot be applied here; [message] says why and that the current track keeps playing. */
+    /** Cannot be applied here; [message] says why and that nothing was changed. The video may have stopped, so it does not say that it plays on. */
     data class Unavailable(val message: String) : TrackSwitch
 }
 
@@ -64,11 +64,10 @@ data class TrackLoad(
 
 /** Pure rules for applying Plex stream choices to the player or the transcoder. */
 object TrackSwitching {
-    const val NEEDS_SERVER = "Your server has to prepare that track, and it does not answer right now. " +
-        "The current track keeps playing. Try again once you are connected."
-    private const val MISSING = "That track is no longer there. The current track keeps playing. Open the title again to see its tracks."
-    private const val NO_AUDIO_TRACKS = "The player is still reading the audio tracks. The current track keeps playing. Try again in a moment."
-    private const val FIXED = "The track of this stream cannot be changed. The current track keeps playing."
+    const val NEEDS_SERVER = "Your server has to prepare that, and it does not answer right now. Nothing was changed. Try again once you are connected."
+    private const val MISSING = "That track is no longer there. Nothing was changed. Open the title again to see its tracks."
+    private const val NO_AUDIO_TRACKS = "The player is still reading the audio tracks. Nothing was changed. Try again in a moment."
+    private const val FIXED = "The track of this stream cannot be changed."
 
     /** How [request] reaches the screen given what plays now. */
     fun decide(request: TrackRequest, transport: Transport, part: Part?, tracks: PlayerTracks, canReplan: Boolean): TrackSwitch {

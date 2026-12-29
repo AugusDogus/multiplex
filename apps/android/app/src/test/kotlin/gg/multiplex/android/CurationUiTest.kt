@@ -11,6 +11,7 @@ import gg.multiplex.core.media.ItemsPage
 import gg.multiplex.core.media.Page
 import kotlinx.coroutines.test.runCurrent
 import gg.multiplex.android.ui.screens.canRemoveFromContinueWatching
+import gg.multiplex.android.ui.screens.canWatchTogether
 import gg.multiplex.android.ui.screens.deletePlaylistLabel
 import gg.multiplex.android.ui.screens.playlistTargets
 import gg.multiplex.android.ui.screens.sectionPlaylists
@@ -111,9 +112,14 @@ class CurationUiTest {
         assertEquals("Mark Watched", MARK_WATCHED)
         assertEquals("Mark Unwatched", MARK_UNWATCHED)
         assertFalse(ItemAction.MarkUnwatched in actions(movie))
-        // The page has its own watched button, so only cards and rows list it.
+        // The page has its own buttons for these, so only cards and rows list them.
         assertTrue(ItemAction.MarkWatched in actions(movie))
-        assertFalse(ItemAction.MarkWatched in itemMenu(movie, null, canQueue = false, download = null, onPage = true).map { it.action })
+        val onPage = itemMenu(movie, null, canQueue = false, download = null, onPage = true).map { it.action }
+        assertFalse(ItemAction.MarkWatched in onPage)
+        assertTrue(ItemAction.WatchTogether in actions(movie))
+        assertFalse(ItemAction.WatchTogether in onPage)
+        assertTrue(canWatchTogether(movie))
+        assertFalse(canWatchTogether(track))
         assertEquals(listOf(ItemAction.MarkUnwatched, ItemAction.Download, ItemAction.GetInfo, ItemAction.RemoveFromContinueWatching), actions(episode).takeLast(4))
         val watched = actions(movie.copy(viewCount = 1))
         assertTrue(ItemAction.MarkUnwatched in watched)

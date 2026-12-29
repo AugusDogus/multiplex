@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import gg.multiplex.android.playback.NowPlaying
+import gg.multiplex.android.playback.PlaybackProblem
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.TrackLabels
@@ -53,6 +54,19 @@ class AppUnitTest {
     }
 
     @Test
+    fun `a stopped video says what is true alone and in a room`() {
+        assertEquals(
+            "Playback stopped: this device lost its connection to your Plex server. Your place is kept. Check the network, then retry.",
+            PlaybackProblem.LostConnection.message(),
+        )
+        assertEquals(
+            "Playback stopped: this device lost its connection to your Plex server. Check the network, then retry to go on from where the room is.",
+            PlaybackProblem.LostConnection.message(inRoom = true),
+        )
+        PlaybackProblem.entries.forEach { assertFalse(it.message(inRoom = true).contains("kept")) }
+    }
+
+    @Test
     fun `glass is gated by tier blur capability`() {
         assertTrue(glassAvailable(MultiplexTier.Tier1))
         assertFalse(glassAvailable(MultiplexTier.Tier3))
@@ -79,7 +93,7 @@ class AppUnitTest {
         assertEquals(10_250L, status.positionAt(1_250))
         assertEquals(10_000L, status.copy(paused = true).positionAt(1_250))
         assertEquals(10_000L, status.copy(buffering = true).positionAt(1_250))
-        assertEquals("stopped by an error", 10_000L, status.copy(error = "Playback stopped").positionAt(1_250))
+        assertEquals("stopped by an error", 10_000L, status.copy(error = PlaybackProblem.LostConnection).positionAt(1_250))
     }
 
     private fun option(type: TrackType, index: Int, label: String, selected: Boolean = false) =

@@ -325,14 +325,10 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 .build()
         }
 
-        fun describe(error: PlaybackException): String = when (error.errorCode) {
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                "Playback stopped: this device lost its connection to your Plex server. Your place is kept. Check the network, then retry."
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
-                "Playback stopped: your Plex server would not send the rest of this stream. Your place is kept. Retry, or pick a lower quality."
-            else ->
-                "Playback stopped: this device could not go on with this video. Your place is kept. " +
-                    "Retry, or pick a lower quality to have your server convert it."
+        fun describe(error: PlaybackException): PlaybackProblem = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackProblem.LostConnection
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackProblem.Refused
+            else -> PlaybackProblem.CannotPlay
         }
 
         fun Tracks.toPlayerTracks(): PlayerTracks {

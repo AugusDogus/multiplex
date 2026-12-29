@@ -338,7 +338,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         val error = status.error
         if (error != null) {
             PlaybackErrorBanner(
-                error,
+                error.message(inRoom = synced),
                 status.errorDetails,
                 canLowerQuality = canPickQuality && quality.lower() != null,
                 onRetry = viewModel::retryPlayback,

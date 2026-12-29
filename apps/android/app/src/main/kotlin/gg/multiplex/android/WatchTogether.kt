@@ -179,7 +179,9 @@ object WatchTogether {
             local == null -> SyncStatus.Connected
             // Finished: the room's clock runs on, and there is nothing left to catch up with.
             local.durationMs?.let { local.positionMs >= it - END_SLACK_MS } == true -> SyncStatus.InSync
-            local.paused || local.buffering || local.error != null -> SyncStatus.Syncing
+            // Stopped by a problem, it does not try to catch up until the viewer retries.
+            local.error != null -> SyncStatus.Connected
+            local.paused || local.buffering -> SyncStatus.Syncing
             // Small drift shows as the arbiter's rate nudge; past the hard threshold the player is about to seek.
             machine.playbackRate != 1.0 -> SyncStatus.Syncing
             abs(machine.projectedPositionMs(wallMs) - local.positionAt(elapsedMs)) > machine.drift.hardSeekThresholdMs -> SyncStatus.Syncing

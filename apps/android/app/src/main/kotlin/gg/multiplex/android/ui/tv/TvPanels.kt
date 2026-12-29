@@ -151,7 +151,7 @@ private fun OptionsPanel(panel: TvPanel.Options, viewModel: AppViewModel, nav: T
         }
         itemMenu(item, watchlist, canQueue, download, onPage = panel.onPage)
             // These have buttons of their own beside this menu.
-            .filterNot { panel.onPage && (it.action in setOf(ItemAction.WatchTogether, ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist) || (it.action == ItemAction.MarkUnwatched && item.isWatched)) }
+            .filterNot { panel.onPage && (it.action in setOf(ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist) || (it.action == ItemAction.MarkUnwatched && item.isWatched)) }
             .forEach { (action, enabled) ->
                 val warn = action == ItemAction.DeleteDownload && confirming
                 add(

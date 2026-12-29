@@ -663,7 +663,7 @@ class TrackSwitcherTest {
             rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
                 val message = switcher.select(TrackRequest.SubtitlesOff, online = true)
                 assertTrue(message.orEmpty().contains("ran into a problem"))
-                assertTrue(message.orEmpty().contains("current track keeps playing"))
+                assertTrue(message.orEmpty().contains("track was not switched"))
                 assertTrue(engine.loads.isEmpty())
                 assertEquals(embeddedText.id, switcher.video.value?.selection?.subtitleStreamId)
             }
@@ -778,7 +778,7 @@ class TrackSwitcherTest {
             pms.start()
             rig(pms, movie(), PlaybackQuality.P720) {
                 val original = checkNotNull(switcher.video.value)
-                assertTrue(switcher.select(TrackRequest.Audio(commentary.id), online = true).orEmpty().contains("current track keeps playing"))
+                assertTrue(switcher.select(TrackRequest.Audio(commentary.id), online = true).orEmpty().contains("track was not switched"))
                 assertEquals(commentary.id, plex.audio)
                 assertEquals(original, switcher.video.value)
                 assertEquals(1, pms.requestCount)
