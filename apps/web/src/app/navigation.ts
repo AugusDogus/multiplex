@@ -48,11 +48,8 @@ export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, not
     go,
     restoreAddress,
 
-    /** Open a top-level destination from the header, palette or a shelf, at the top of the page. */
-    open: (view: View) => {
-      go(view);
-      window.scrollTo({ top: 0 });
-    },
+    /** Open a top-level destination from the header, palette or a shelf. */
+    open: (view: View) => go(view),
 
     /** Close the top page: step Back when this tab came from one, else land on the view. */
     back: (fallback: View = page.view) => {
