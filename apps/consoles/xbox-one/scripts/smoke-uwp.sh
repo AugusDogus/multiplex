@@ -99,8 +99,13 @@ press() {
 }
 
 # Windows has no key that stays down here, so as many taps as a menu has rows.
+# The app takes one event a frame and lets 32 wait. More at once would be lost,
+# and the presses after them too.
 hold() {
-  for _ in $(seq 24); do press "$1"; done
+  for _ in $(seq 24); do
+    press "$1"
+    sleep 0.1
+  done
 }
 
 # While a video plays, Back may only hide the controls, and those also go by
