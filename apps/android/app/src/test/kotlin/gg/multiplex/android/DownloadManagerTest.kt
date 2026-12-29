@@ -58,6 +58,7 @@ class DownloadManagerTest {
     /** What the server has, and how it sends it. */
     private var bytes = ByteArray(1_200_000) { (it * 31 % 251).toByte() }
     private var etag: String? = "\"v1\""
+    private var date: String? = "Mon, 28 Dec 2026 10:00:00 GMT"
     private var breaks = 0
     private var ranges = true
     private var refusal: Int? = null
@@ -96,7 +97,9 @@ class DownloadManagerTest {
     private fun file(request: RecordedRequest): MockResponse {
         val answer = MockResponse.Builder()
         etag?.let { answer.addHeader("ETag", it) }
-        val from = request.headers["Range"]?.removePrefix("bytes=")?.removeSuffix("-")?.toInt()?.takeIf { ranges && request.headers["If-Range"].let { tag -> tag == null || tag == etag } }
+        date?.let { answer.addHeader("Last-Modified", it) }
+        // A real server ignores `If-Range`: it sends the rest of whatever file is there now.
+        val from = request.headers["Range"]?.removePrefix("bytes=")?.removeSuffix("-")?.toInt()?.takeIf { ranges }
         if (from != null) answer.code(206).addHeader("Content-Range", "bytes $from-${bytes.size - 1}/${bytes.size}")
         answer.body(Buffer().write(bytes, from ?: 0, bytes.size - (from ?: 0)))
         if (breaks > 0) {
@@ -176,19 +179,54 @@ class DownloadManagerTest {
         assertEquals(listOf<String?>("bytes=$kept-"), ranges())
     }
 
-    @Test
-    fun `a file that changed on the server starts over`() = check {
+    /** The rest that the server sends is of another file, so nothing of the first may be left. */
+    private suspend fun startsOver(change: () -> Unit) {
         halfway()
-        bytes = ByteArray(900_000) { 7 }
-        etag = "\"v2\""
+        bytes = ByteArray(bytes.size) { 7 }
+        change()
         val app = app()
         app.work()
         assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+        assertEquals("the rest is refused, then all of it asked for", listOf(true, false), ranges().map { it != null })
+    }
+
+    @Test
+    fun `another file of the same size starts over`() = check { startsOver { etag = "\"v2\"" } }
+
+    @Test
+    fun `another file of another size starts over`() = check {
+        startsOver {
+            bytes = ByteArray(900_000) { 7 }
+            etag = "\"v2\""
+        }
+    }
+
+    @Test
+    fun `a file whose ETag is gone starts over`() = check { startsOver { etag = null } }
+
+    @Test
+    fun `a file with another date starts over, though its ETag is the same`() = check { startsOver { date = "Tue, 29 Dec 2026 10:00:00 GMT" } }
+
+    @Test
+    fun `a file with only a date, and another one now, starts over`() = check {
+        etag = null
+        startsOver { date = "Tue, 29 Dec 2026 10:00:00 GMT" }
+    }
+
+    @Test
+    fun `an answer may leave out the date when the ETag is the same`() = check {
+        val kept = halfway()
+        date = null
+        val app = app()
+        app.work()
+        assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+        assertEquals(listOf<String?>("bytes=$kept-"), ranges())
     }
 
     @Test
     fun `a server without ETag or date is held to the size`() = check {
         etag = null
+        date = null
         halfway()
         bytes = ByteArray(1_300_000) { 7 }
         val app = app()
