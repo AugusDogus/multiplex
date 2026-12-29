@@ -10,8 +10,5 @@
   "dependencies": {
     "@multiplex/capability": "workspace:*",
     "effect": "catalog:"
-  },
-  "devDependencies": {
-    "@multiplex/emulate": "workspace:*"
   }
 }
