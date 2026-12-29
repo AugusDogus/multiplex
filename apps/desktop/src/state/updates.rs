@@ -278,8 +278,7 @@ impl DesktopState {
                                 self.pins_edited = true;
                             }
                             Err(error) => {
-                                self.status =
-                                    format!("Could not save library pins. {error}. Try again.")
+                                self.status = format!("Could not save library pins. {error}")
                             }
                         }
                     }
@@ -436,6 +435,11 @@ impl DesktopState {
             }
         }
         self.update_chrome() || changed
+    }
+
+    /// Whether the message on screen is only that the viewer's place is not being saved.
+    pub(crate) fn is_unsaved_notice(&self) -> bool {
+        self.status == UNSAVED
     }
 
     /// Deterministic headless rendering of data fetched through the live client.

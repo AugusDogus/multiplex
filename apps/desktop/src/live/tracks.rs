@@ -1032,7 +1032,7 @@ mod tests {
             assert!(
                 updates
                     .iter()
-                    .any(|u| matches!(u, Update::Status(message) if message.contains("404")))
+                    .any(|u| matches!(u, Update::Status(message) if message.contains("does not have that any more")))
             );
             Ok(())
         })

@@ -65,7 +65,7 @@ pub const GUIDE_HOURS: u64 = 4;
 const MAX_INPUT: usize = 255;
 
 /// View of one library, picked in the header as on Web.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum LibraryPivot {
     #[default]
     Recommended,

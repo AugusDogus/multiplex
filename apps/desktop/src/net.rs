@@ -31,29 +31,36 @@ pub enum Error {
     Credentials,
     #[error("Use a loopback emulator origin such as http://127.0.0.1:32401")]
     Origin,
-    #[error("Plex request failed for {0}. Check the connection and retry.")]
+    /// No answer. The request it was for is in the value, for whoever looks into it.
+    #[error("Plex did not answer. Check your connection, then try again.")]
     Transport(String),
-    #[error("Plex returned HTTP {1} for {0}")]
+    #[error("{}", refusal(*.1))]
     Status(String, u16),
     #[error(
         "This channel could not be tuned. The server said: {0} Check the DVR in Plex settings, then try again."
     )]
     Tune(String),
-    #[error("Invalid Plex response for {0}")]
+    #[error("Plex sent something that Multiplex does not understand. Try again later.")]
     Invalid(String),
-    #[error("No reachable PMS matched its advertised machine ID and connection policy")]
+    #[error("That server cannot be reached from here. Check that it is on, then try again.")]
     Discovery,
     #[error("Your Plex server cannot be reached from here. Check that it is on, then try again.")]
     Unreached(Box<crate::reach::Unreached>),
     #[error("Use a room ID containing letters, digits, underscores or hyphens")]
     RoomId,
-    #[error("This room's media isn't available on the verified server")]
+    #[error(
+        "This title cannot be played. Its server may not have it any more, or not share it with you."
+    )]
     Media,
     #[error(
         "Could not read the Plex subtitle file. Check the connection and verify the file is valid text no larger than 8 MiB."
     )]
     SubtitleRead,
-    #[error("SyncPlay connection failed. Check room membership and rejoin.")]
+    #[error(
+        "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link."
+    )]
+    RoomGone,
+    #[error("The connection to the room failed. Leave and join again.")]
     Socket,
     #[error(
         "Watch Together skipped a message it could not read. You are still in the room. Leave and rejoin if playback drifts apart."
@@ -73,7 +80,7 @@ pub enum Error {
     Download(#[from] crate::downloads::DownloadError),
     #[error(transparent)]
     Playback(#[from] crate::playback::PlaybackError),
-    #[error("Could not switch tracks ({cause}). {}", track_switch_impact(*.playback, *.plex))]
+    #[error("Could not switch tracks. {cause} {}", track_switch_impact(*.playback, *.plex))]
     TrackSwitch {
         #[source]
         cause: Box<Error>,
@@ -82,6 +89,19 @@ pub enum Error {
     },
 }
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// What a status means to the viewer.
+const fn refusal(status: u16) -> &'static str {
+    match status {
+        401 | 403 => {
+            "Plex did not allow that. Your access may have changed. Ask the server's owner, or sign in again."
+        }
+        404 => "Plex does not have that any more. It may have been removed.",
+        429 => "Plex is getting too many requests. Wait a minute, then try again.",
+        500.. => "Plex has a problem right now. Try again in a moment.",
+        _ => "Plex refused the request. Try again in a moment.",
+    }
+}
 
 /// What Plex calls this app, in its device list and on its sign-in page.
 const PRODUCT: &str = "Multiplex";
@@ -1846,12 +1866,16 @@ impl Session {
     }
     pub fn join(&self, id: &str) -> Result<Room> {
         // Live Plex joins an invited seat with Hello. The emulator registers membership first.
-        if !self.client.is_emulator() {
-            return self.room(id);
-        }
-        self.room_request("POST", &format!("{}/join", room_path(id)?), None)?
-            .read_json()
-            .map_err(|_| Error::Invalid("room".into()))
+        let room = if self.client.is_emulator() {
+            self.room_request("POST", &format!("{}/join", room_path(id)?), None)
+                .and_then(|mut body| body.read_json().map_err(|_| Error::Invalid("room".into())))
+        } else {
+            self.room(id)
+        };
+        room.map_err(|error| match error {
+            Error::Status(_, 403 | 404) => Error::RoomGone,
+            error => error,
+        })
     }
     pub fn invite_users(&self, room_id: &str, users: &[u64]) -> Result<()> {
         self.room_request(

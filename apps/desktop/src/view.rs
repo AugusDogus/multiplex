@@ -30,6 +30,7 @@ mod sign_in;
 
 use self::{controls::icon_button, icons::*};
 use crate::{
+    live::Flow,
     metadata::Kind,
     state::{DesktopState, LibraryTab, Page, Panel, Screen},
     themes::Skin,
@@ -274,7 +275,9 @@ fn overlaid(s: &DesktopState, root: El) -> El {
 
 /// What just happened, or went wrong, until it is dismissed or something else happens.
 fn toast(s: &DesktopState) -> Option<El> {
-    let shown = s.is_live() && !s.status.is_empty() && s.sign_in.is_none();
+    // The player's own card says more once the picture stands still.
+    let stands = s.player_open() && s.is_unsaved_notice() && s.cinema.flow != Flow::Playing;
+    let shown = s.is_live() && !s.status.is_empty() && s.sign_in.is_none() && !stands;
     shown.then(|| {
         let message = controls::floating(
             row()
@@ -300,7 +303,12 @@ fn toast(s: &DesktopState) -> Option<El> {
         .child(icon_button("dismiss-status", "Dismiss", &ICON_CLOSE, |s| {
             s.status.clear()
         }));
-        let lift = if player::has_dock(s) { 6.0 } else { 2.0 };
+        // Clear of the player's bar, and in the player of the card that says why it stands still.
+        let lift = match (s.player_open(), player::has_dock(s)) {
+            (true, _) => 8.0,
+            (false, true) => 6.0,
+            (false, false) => 2.0,
+        };
         row()
             .pin(Some(0.0), None, Some(0.0), Some(space::XL * lift))
             .justify_center()
@@ -606,7 +614,7 @@ fn failure(message: &str, key: &'static str, retry: impl Fn(&mut DesktopState) +
         .child(note(message).shrink().min_w(0.0))
         .child(controls::button(
             key,
-            "Try again",
+            "Try Again",
             None,
             controls::Tone::Secondary,
             retry,

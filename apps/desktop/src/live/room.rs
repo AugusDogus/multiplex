@@ -242,6 +242,19 @@ mod tests {
     };
 
     #[test]
+    fn a_room_that_ended_says_so() -> TestResult {
+        let origin = crate::live::tests::plex(|_, path| {
+            path.starts_with("/rooms/")
+                .then(|| (404, serde_json::json!({})))
+        })?;
+        let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        let error = session.join("gone").err().ok_or("it opened")?;
+        assert!(matches!(error, Error::RoomGone));
+        assert!(!error.to_string().contains("404"));
+        Ok(())
+    }
+
+    #[test]
     fn a_frame_nobody_can_read_does_not_end_the_room() -> TestResult {
         with_fixture(|worker, fixture| {
             let room = worker.session.room("room-1")?;

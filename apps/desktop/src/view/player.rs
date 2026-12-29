@@ -34,6 +34,8 @@ const PAD: f32 = space::XL;
 /// Room the controls take under captions, prompts and Up Next.
 const CONTROLS_H: f32 = space::XL * 4.0;
 const DOCK_THUMB_H: f32 = space::XL * 2.0;
+/// Names the bar with the time, for the menus above it.
+pub(super) const POSITION: &str = "transport-position";
 
 pub(super) fn screen(
     s: &DesktopState,
@@ -411,12 +413,12 @@ fn live_progress(live: &LiveNow) -> El {
         )
 }
 
-/// The bar over the player's buttons.
+/// The bar over the player's buttons. Their menus open above it, so it stays in view.
 fn position(s: &DesktopState, tel: &PlaybackTelemetry) -> El {
-    match s.live_now() {
+    el().key(POSITION).w_full().child(match s.live_now() {
         Some(live) => live_progress(&live),
         None => progress(tel),
-    }
+    })
 }
 
 fn progress(tel: &PlaybackTelemetry) -> El {

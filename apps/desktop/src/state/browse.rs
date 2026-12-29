@@ -38,9 +38,19 @@ pub struct LibraryView {
     pub grid: Listing,
     /// Values of each filter asked for, by the filter's path.
     values: HashMap<String, Option<Vec<FilterValue>>>,
+    /// Why a view's list could not be read. The list itself stays `None`.
+    failures: HashMap<LibraryPivot, String>,
 }
 
 impl LibraryView {
+    /// Why this view of the library has nothing to show, when that is not because it is empty.
+    pub fn failure(&self, pivot: LibraryPivot) -> Option<&str> {
+        match (&self.grid.load, pivot) {
+            (Load::Failed(why), LibraryPivot::Library) if self.grid.items.is_empty() => Some(why),
+            _ => self.failures.get(&pivot).map(String::as_str),
+        }
+    }
+
     /// A library the server keeps no extras for, such as Live TV from a tuner.
     pub(super) fn empty() -> Self {
         Self {
@@ -70,6 +80,20 @@ impl LibraryView {
 }
 
 /// Fills a list with what the server sent. A failure leaves it empty, not loading.
+/// Fills a view's list. One that was read before stays when it cannot be read again.
+fn read<T>(
+    slot: &mut Option<Vec<T>>,
+    result: crate::net::Result<Vec<T>>,
+) -> Option<crate::net::Error> {
+    match result {
+        Ok(list) => {
+            *slot = Some(list);
+            None
+        }
+        Err(error) => slot.is_none().then_some(error),
+    }
+}
+
 fn settle<T>(
     slot: &mut Option<Vec<T>>,
     result: crate::net::Result<Vec<T>>,
@@ -173,6 +197,15 @@ impl DesktopState {
         }
     }
 
+    /// Asks again for what the open library could not show.
+    pub(crate) fn retry_library(&mut self) {
+        self.library.failures.clear();
+        self.reload_section();
+        if matches!(self.library.grid.load, Load::Failed(_)) {
+            self.load_grid();
+        }
+    }
+
     /// Titles the catalog already holds for a library.
     fn shelf_titles(&self, index: usize) -> Vec<Metadata> {
         let shows = self.shelf_shows(index);
@@ -255,12 +288,27 @@ impl DesktopState {
         let error = match update {
             Update::Section(request, content) if request.upgrade().is_some() => {
                 let view = &mut self.library;
-                match content {
-                    SectionContent::Hubs(result) => settle(&mut view.hubs, result),
-                    SectionContent::Collections(result) => settle(&mut view.collections, result),
-                    SectionContent::Playlists(result) => settle(&mut view.playlists, result),
-                    SectionContent::Categories(result) => settle(&mut view.categories, result),
-                }
+                let (pivot, error) = match content {
+                    SectionContent::Hubs(result) => {
+                        (LibraryPivot::Recommended, read(&mut view.hubs, result))
+                    }
+                    SectionContent::Collections(result) => (
+                        LibraryPivot::Collections,
+                        read(&mut view.collections, result),
+                    ),
+                    SectionContent::Playlists(result) => {
+                        (LibraryPivot::Playlists, read(&mut view.playlists, result))
+                    }
+                    SectionContent::Categories(result) => {
+                        (LibraryPivot::Categories, read(&mut view.categories, result))
+                    }
+                };
+                // The view says so itself, with a way to try again.
+                match error {
+                    Some(error) => view.failures.insert(pivot, error.to_string()),
+                    None => view.failures.remove(&pivot),
+                };
+                None
             }
             Update::Meta(request, meta) if request.upgrade().is_some() => {
                 self.library.query = meta.default_query();

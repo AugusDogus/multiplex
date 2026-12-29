@@ -492,8 +492,16 @@ mod tests {
         let session = Client::new(Some(&origin))?.connect_with_token("account")?;
         let catalog = session.catalog()?;
         // Neither looks like a server that has none.
-        assert!(catalog.live_error.is_some_and(|e| e.contains("503")));
-        assert!(catalog.recent_error.is_some_and(|e| e.contains("500")));
+        assert!(
+            catalog
+                .live_error
+                .is_some_and(|e| e.contains("a problem right now"))
+        );
+        assert!(
+            catalog
+                .recent_error
+                .is_some_and(|e| e.contains("a problem right now"))
+        );
         Ok(())
     }
 }
