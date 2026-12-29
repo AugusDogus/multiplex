@@ -4,7 +4,7 @@ What changed for the people who use Multiplex. Changes that only concern the cod
 
 ## Unreleased
 
-Nothing has been released yet. This is Multiplex 2, written new after version 1, whose code is still in the history, at commit [`bc1438dd`](https://github.com/AugusDogus/multiplex/tree/bc1438dd38692d0d3501a6e2818e70d3743aea4c). How far each app is stands in the [readme](docs/status.md#apps).
+Nothing has been released yet. This is Multiplex 2, written new after version 1, whose code is still in the history, at commit [`bc1438dd`](https://github.com/AugusDogus/multiplex/tree/bc1438dd38692d0d3501a6e2818e70d3743aea4c). [Status](docs/status.md#apps) says how far each app is.
 
 ### New
 

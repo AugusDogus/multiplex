@@ -5,7 +5,7 @@ A Plex client for web, desktop, phones, TVs and consoles, alone or in a Watch To
 ## Architecture
 
 - **Zero mandatory backend**: Every client authenticates directly against `plex.tv` (PIN / `plex.tv/link`), discovers and plays from Plex Media Server (`*.plex.direct` / LAN), and syncs Watch Together over `together.plex.tv` and `syncplay.plex.tv`.
-- **Optional companion (`apps/companion`)**: A service to self-host alongside Plex for rich link unfurls, scoped guest flows, and optional retro-console LAN assist. It is not deployed anywhere: `multiplex.gg` serves only the web app (`Dockerfile`, `railway.toml`), so room links have no previews and do not open the installed apps by themselves.
+- **Optional companion (`apps/companion`)**: A service to self-host alongside Plex for rich link unfurls and scoped guest flows. It is not deployed anywhere: `multiplex.gg` serves only the web app (`Dockerfile`, `railway.toml`), so room links have no previews and do not open the installed apps by themselves.
 - **Shared rules (`spec/conformance/`)**: `syncplay.vectors.json` has the Watch Together (SyncPlay) cases every client core must pass. `parity.contract.json` has the wording, navigation and Plex requests that every client shares, checked by `bun run check:parity`.
 - **Agent control plane**: Effect v4 + Bun packages (`packages/capability`, `packages/emulate`, `packages/tear`, `apps/cli`) exposing one typed capability surface across CLI, HTTP, and MCP.
 - **TV design (`spec/design/tv.md`)**: One 10-foot structure for Apple TV, Android TV and consoles, with each platform's own focus, menus, text entry and buttons.

@@ -58,7 +58,7 @@ bun --filter @multiplex/web dev
 
 Then open <http://localhost:5173> and sign in with Plex.
 
-No Plex server? Run `bun run emulate` in a second terminal for a stand-in with made-up movies, and open <http://localhost:5173/?emulator=http://127.0.0.1:32401>.
+No Plex server? Run `bun run emulate` in a second terminal for a stand-in with made-up movies, and open <http://localhost:5173/?emulator=http://127.0.0.1:32401>. Press **Connect**, then **Approve PIN**.
 
 [Development](CONTRIBUTING.md) covers the tests and the other apps.
 

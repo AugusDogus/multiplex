@@ -55,7 +55,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), for 
 
 ## Pull requests written with AI
 
-They are welcome, and most of this project was [written that way](README.md). The same rules hold for all of them:
+They are welcome, and most of this project was [written that way](docs/status.md#how-ai-was-used). The same rules hold for all of them:
 
 - **You understand the change** and can answer questions about it yourself.
 - **You have run it**, and the Verification section says what you saw, not what should happen.

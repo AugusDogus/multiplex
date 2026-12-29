@@ -1,4 +1,3 @@
-import { startEmulator } from "@multiplex/emulate";
 import { expect, test } from "bun:test";
 import { ConfigProvider, Effect, Schema as S } from "effect";
 import { TestClock } from "effect/testing";
@@ -96,78 +95,6 @@ test("default lifetime is 15 minutes and redemption fails at expiry", async () =
   );
 });
 
-test("LAN plans require a precise allowlist even for local destinations", async () => {
-  const { fetch } = await Effect.runPromise(
-    app({
-      COMPANION_LAN_ALLOWLIST: "plex.home,169.254.169.254,[::ffff:a9fe:a9fe],[fd00:ec2::254]",
-    }),
-  );
-  await Promise.all(
-    [
-      "http://169.254.169.254:32400",
-      "http://2852039166:32400",
-      "http://[::ffff:169.254.169.254]:32400",
-      "http://[fd00:ec2::254]:32400",
-      "http://[::1]:32400",
-      "http://[fd00::1]:32400",
-      "http://other.home:32400",
-      "ftp://plex.home:32400",
-      "http://plex.home:8000",
-      "http://plex.home.attacker:32400",
-      "http://user:pass@plex.home:32400",
-      "http://plex.home:32400/../",
-      "http://plex.home:32400?target=x",
-    ].map(async (serverUrl) => {
-      const response = await fetch(
-        post("/api/lan/stream-plan", { console: "ps2", serverUrl, ratingKey: "42" }),
-      );
-      expect(response.status, serverUrl).toBe(422);
-    }),
-  );
-});
-
-test("console plans only target the fixed Plex HLS endpoint", async () => {
-  const { fetch } = await Effect.runPromise(
-    app({ COMPANION_LAN_ALLOWLIST: "[fd00::1],plex.home:32400" }),
-  );
-  await Promise.all(
-    (
-      [
-        ["gamecube", "240x180", "h264", "software"],
-        ["wii", "640x360", "h264", "software"],
-        ["ps2", "640x480", "mpeg2video", "ipu"],
-        ["xbox", "640x480", "h264", "software"],
-      ] as const
-    ).map(async ([console, resolution, codec, decoder]) => {
-      const response = await fetch(
-        post("/api/lan/stream-plan", {
-          console,
-          serverUrl: "http://[fd00::1]:32400",
-          ratingKey: "42",
-        }),
-      );
-      expect(response.status).toBe(200);
-      const plan = S.decodeUnknownSync(S.Struct({ playlistUrl: S.String }))(await response.json());
-      const url = new URL(plan.playlistUrl);
-      expect(url.origin).toBe("http://[fd00::1]:32400");
-      expect(url.pathname).toBe("/video/:/transcode/universal/start.m3u8");
-      expect(Object.fromEntries(url.searchParams)).toMatchObject({
-        path: "/library/metadata/42",
-        waitForSegments: "1",
-        videoResolution: resolution,
-        videoCodec: codec,
-        directPlay: "0",
-        directStream: "0",
-      });
-      expect(await (await fetch(get("/api/lan/profile?console=" + console))).json()).toMatchObject({
-        videoResolution: resolution,
-        videoCodec: codec,
-        decoder,
-      });
-    }),
-  );
-});
-
 test("operator authorization covers REST and capability routes, including when unconfigured", async () => {
   const { fetch } = await Effect.runPromise(app());
   await Promise.all(
@@ -203,14 +130,14 @@ test("strict contracts reject token delegation, unsafe scope and out-of-range va
   );
 });
 
-test("all five capabilities project to HTTP and OpenAPI", async () => {
+test("all four capabilities project to HTTP and OpenAPI", async () => {
   const { fetch } = await Effect.runPromise(app());
   const doc = S.decodeUnknownSync(
     S.Struct({ openapi: S.String, paths: S.Record(S.String, S.Json) }),
   )(await (await fetch(get("/openapi.json"))).json());
   expect(doc.openapi).toBe("3.1.0");
   expect(Object.keys(doc.paths).toSorted()).toEqual(
-    ["health", "issueGuestTicket", "planConsoleStream", "registerPreview", "verifyGuestTicket"].map(
+    ["health", "issueGuestTicket", "registerPreview", "verifyGuestTicket"].map(
       (name) => "/capabilities/companion." + name,
     ),
   );
@@ -269,27 +196,6 @@ test("restarts and cache pressure cannot restore a partially spent ticket", asyn
   expect((await Effect.runPromise(Effect.flip(redeem))).detail).toMatchObject({
     _tag: "SpentTicket",
   });
-});
-
-test("a client can open the planned playlist directly on an allowlisted Plex emulator", async () => {
-  const server = startEmulator(0);
-  try {
-    const companion = await Effect.runPromise(app({ COMPANION_LAN_ALLOWLIST: server.url.host }));
-    const response = await companion.fetch(
-      post("/api/lan/stream-plan", {
-        console: "ps2",
-        serverUrl: server.url.origin,
-        ratingKey: "42",
-      }),
-    );
-    const plan = S.decodeUnknownSync(S.Struct({ playlistUrl: S.String }))(await response.json());
-    expect(new URL(plan.playlistUrl).origin).toBe(server.url.origin);
-    const playlist = await fetch(plan.playlistUrl);
-    expect(playlist.status).toBe(200);
-    expect(await playlist.text()).toContain("#EXTM3U");
-  } finally {
-    await server.stop();
-  }
 });
 
 test("well-known files associate share paths with the native apps", async () => {

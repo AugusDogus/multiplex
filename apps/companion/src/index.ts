@@ -3,7 +3,6 @@ import { createRegistry, defineContract, implement, toHttpHandler } from "@multi
 import { Config, Effect, Option, Redacted, Schema as S } from "effect";
 import { RoomId } from "./fields";
 import { guestCapabilities } from "./guest";
-import { consoleCapability, consoleProfile } from "./lan";
 import { makePreviews, renderCard, renderRoom } from "./preview";
 import { makeWellKnown } from "./well-known";
 
@@ -18,7 +17,6 @@ const aliases = new Map([
   ["/api/rooms/preview", "companion.registerPreview"],
   ["/api/guest/tickets", "companion.issueGuestTicket"],
   ["/api/guest/verify", "companion.verifyGuestTicket"],
-  ["/api/lan/stream-plan", "companion.planConsoleStream"],
 ]);
 export const operatorPaths = new Set([
   "/capabilities/companion.issueGuestTicket",
@@ -47,7 +45,6 @@ export const makeCompanion = Effect.gen(function* () {
   const key = Option.getOrUndefined(yield* operatorKey);
   const auth =
     key && Redacted.value(key).length >= 32 ? digest("Bearer " + Redacted.value(key)) : undefined;
-  const allowlist = yield* Config.String("COMPANION_LAN_ALLOWLIST").pipe(Config.withDefault(""));
   const { capability, unfurl } = yield* makePreviews(
     new URL(origin).origin,
     new URL(webOrigin).origin,
@@ -57,7 +54,6 @@ export const makeCompanion = Effect.gen(function* () {
     implement(health, () => Effect.succeed({ ok: true as const })),
     capability,
     ...(yield* guestCapabilities),
-    consoleCapability(allowlist),
   ]);
   const http = toHttpHandler(registry);
 
@@ -66,7 +62,6 @@ export const makeCompanion = Effect.gen(function* () {
     const path = url.pathname;
     if (request.method === "GET") {
       if (path === "/health") return Response.json({ ok: true });
-      if (path === "/api/lan/profile") return consoleProfile(url.searchParams.get("console"));
       if (path === "/multiplex.css")
         return new Response(
           Bun.file(new URL("../../../packages/tokens/generated/multiplex.css", import.meta.url)),
