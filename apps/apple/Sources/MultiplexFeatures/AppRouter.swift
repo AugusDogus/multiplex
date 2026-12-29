@@ -1,5 +1,6 @@
 #if os(iOS) || os(tvOS)
 import MultiplexCore
+import MultiplexDesign
 import Observation
 
 /// Primary navigation tabs on iPhone/iPad (3 primary tabs + 1 detached Search tab). `you` is a
@@ -20,6 +21,44 @@ enum CuratedList: Hashable, Sendable {
         switch self {
         case let .collection(collection): collection.title
         case let .playlist(playlist): playlist.title
+        }
+    }
+
+    var typeLabel: String {
+        switch self {
+        case .collection: "Collection"
+        case .playlist: "Playlist"
+        }
+    }
+
+    var coverPath: String? {
+        switch self {
+        case let .collection(collection): collection.thumb ?? collection.art
+        case let .playlist(playlist): playlist.composite ?? playlist.thumb
+        }
+    }
+
+    /// Plex draws a playlist's cover from the four in it, which makes a square.
+    var coverShape: MultiplexTile.Shape {
+        switch self {
+        case .collection: .poster
+        case .playlist: .album
+        }
+    }
+
+    /// What its cover shows until there is one.
+    var symbol: String {
+        switch self {
+        case .collection: "square.stack"
+        case let .playlist(playlist): playlist.kind == .audio ? "music.note.list" : "list.and.film"
+        }
+    }
+
+    /// Only a collection has art of its own; behind a playlist its cover would be stretched over the page.
+    var backdropPath: String? {
+        switch self {
+        case let .collection(collection): collection.art ?? collection.thumb
+        case .playlist: nil
         }
     }
 }

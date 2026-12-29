@@ -52,9 +52,10 @@ extension MediaItem {
         return parent
     }
 
-    /// The episode's or season's own title, under the show's.
+    /// The episode's or season's own title, under the show's, or who an album is by.
     public var detailSubtitle: String? {
-        detailTitle == title ? nil : title
+        if type == "album" { return parentTitle }
+        return detailTitle == title ? nil : title
     }
 
     public var directedBy: String? {
@@ -152,20 +153,21 @@ extension MediaItem {
         [typeLabel, episodeCode, year.map(String.init), contentRating, runtimeLabel].compactMap { $0 }
     }
 
-    /// `Watched today`, `Watched yesterday`, `Watched 3 days ago`, then the date.
+    /// `Watched today`, `Watched yesterday`, `Watched 3 days ago`, then the date; a song is `Played`.
     public func lastWatchedLabel(now: Date = Date(), locale: Locale = .current) -> String? {
         guard let lastViewedAt, lastViewedAt > 0 else { return nil }
         let watched = Date(timeIntervalSince1970: TimeInterval(lastViewedAt))
         let days = Int((now.timeIntervalSince(watched) / 86_400).rounded(.down))
+        let verb = type == "track" ? "Played" : "Watched"
         switch days {
-        case ..<1: return "Watched today"
-        case 1: return "Watched yesterday"
-        case 2..<7: return "Watched \(days) days ago"
+        case ..<1: return "\(verb) today"
+        case 1: return "\(verb) yesterday"
+        case 2..<7: return "\(verb) \(days) days ago"
         default:
             let formatter = DateFormatter()
             formatter.locale = locale
             formatter.setLocalizedDateFormatFromTemplate("MMMd")
-            return "Watched \(formatter.string(from: watched))"
+            return "\(verb) \(formatter.string(from: watched))"
         }
     }
 }

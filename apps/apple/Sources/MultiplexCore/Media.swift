@@ -2237,6 +2237,15 @@ public enum LibraryClient {
             .MediaContainer.Directory ?? []
     }
 
+    /// Every song of an artist, album after album.
+    public static func songs(_ ctx: PlexContext, _ server: VerifiedServer, by artist: String) async throws(PlexError) -> [MediaItem] {
+        try await get(
+            ctx, server, "List the songs of \(artist)",
+            path: "/library/metadata/\(PlexURL.encodePathSegment(artist))/allLeaves",
+            as: Metadata.self
+        ).MediaContainer.Metadata ?? []
+    }
+
     public static func children(
         _ ctx: PlexContext,
         _ server: VerifiedServer,
