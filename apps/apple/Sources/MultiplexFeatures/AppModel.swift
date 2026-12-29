@@ -1486,6 +1486,23 @@ public final class AppModel {
         player.play(item, queue: queue, episodeQueue: episodeQueue)
     }
 
+    /// Plays a list from its first title. Songs go on through it, or through `shuffled` in any order.
+    func play(_ list: PlayList, shuffled: Bool = false) {
+        if shuffled {
+            let songs = list.shuffles.shuffled()
+            if let first = songs.first { play(first, queue: songs) }
+        } else if let first = list.first {
+            play(first, queue: first.playable == .audio ? list.items : [])
+        }
+    }
+
+    /// Every song of an artist.
+    func songs(by artist: MediaItem) async -> [MediaItem] {
+        Loadable(await fetch { ctx, server throws(PlexError) in
+            try await LibraryClient.songs(ctx, server, by: artist.ratingKey)
+        }).value ?? []
+    }
+
     /// Plays `item` from the beginning, ignoring its resume point.
     func restart(_ item: MediaItem) {
         play(item.clearingResumePoint())

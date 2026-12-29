@@ -10,6 +10,8 @@ struct DetailView: View {
     let item: MediaItem
     @State private var full: MediaItem?
     @State private var children: [MediaItem] = []
+    /// An artist's songs, which the albums on the page only stand for.
+    @State private var songs: [MediaItem] = []
     @State private var target: NextEpisode.Target?
     @State private var isLoading = true
     @State private var isSavingWatched = false
@@ -21,8 +23,6 @@ struct DetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var isScrolled = false
 
-    /// Longer summaries start folded.
-    private static let foldedSummaryLength = 280
     private static let maxCast = 18
 
     private struct LoadKey: Equatable {
@@ -33,13 +33,15 @@ struct DetailView: View {
     private var shown: MediaItem { full ?? item }
     private var isCompact: Bool { CardLayout.isCompact(sizeClass) }
     private var isMusic: Bool { ["artist", "album"].contains(item.type) }
+    /// Played as a list, and not something to tick off as watched.
+    private var holdsList: Bool { isMusic || item.type == "photoalbum" }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.gap * 1.4) {
                 header
                 if let summary = shown.summary, !summary.isEmpty {
-                    AboutCard(summary: summary, foldedLength: Self.foldedSummaryLength)
+                    AboutCard(summary: summary)
                         .padding(.horizontal, theme.edgeInset)
                 }
                 if !shown.technicalFacts.isEmpty { technicalStrip }
@@ -47,7 +49,7 @@ struct DetailView: View {
                 castSection
             }
             .padding(.bottom, theme.gap * 1.5)
-            .background(alignment: .top) { backdrop }
+            .background(alignment: .top) { PageBackdrop(path: shown.backdropPath, topInset: topInset) }
         }
         // On an iPad the breadcrumb sits on the page under the tab bar, so content must not show through.
         // At the top there is only artwork behind it, which the hard edge would cut in two.
@@ -65,46 +67,13 @@ struct DetailView: View {
 
     // MARK: Header
 
-    /// Art runs behind the navigation bar and the header, clear at the top and gone below it.
-    private var backdrop: some View {
-        let height = theme.vh(isCompact ? 38 : 50) + topInset
-        let canvas = theme.palette.canvas.color
-        return Color.clear
-            .frame(height: height)
-            .overlay {
-                AsyncImage(url: app.artwork(
-                    shown.backdropPath,
-                    pixelWidth: Int(max(CGFloat(theme.viewportWidth), height * 16 / 9) * displayScale),
-                    pixelHeight: Int(height * displayScale)
-                )) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.clear
-                }
-            }
-            .clipped()
-            .overlay {
-                LinearGradient(
-                    stops: [
-                        .init(color: canvas.opacity(0.35), location: 0),
-                        .init(color: canvas.opacity(0.62), location: 0.45),
-                        .init(color: canvas, location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .padding(.top, -topInset)
-            .accessibilityHidden(true)
-    }
-
     private var header: some View {
         let posterWidth = isCompact ? theme.gap * 6.2 : theme.posterWidth
         let shape: MultiplexTile.Shape = isMusic ? .album : .poster
         return VStack(alignment: .leading, spacing: theme.gap) {
             HStack(alignment: .center, spacing: theme.gap) {
                 VStack(spacing: theme.gap / 2) {
-                    poster(width: posterWidth, shape: shape)
+                    PagePoster(path: shown.posterPath, width: posterWidth, shape: shape, symbol: isMusic ? "music.note" : "film")
                     if let timeLeft = shown.timeLeft {
                         Text(timeLeft)
                             .font(theme.fineFont.weight(.semibold))
@@ -116,30 +85,11 @@ struct DetailView: View {
                 }
                 titleBlock
             }
-            if !isMusic { actions }
+            if holdsList { listActions } else { actions }
             downloadLine
         }
         .padding(.horizontal, theme.edgeInset)
         .padding(.top, theme.gap)
-    }
-
-    private func poster(width: CGFloat, shape: MultiplexTile.Shape) -> some View {
-        let radius = RoundedRectangle(cornerRadius: theme.tileRadius)
-        return theme.palette.surface3.color
-            .frame(width: width, height: width / CGFloat(shape.aspect.ratio))
-            .overlay {
-                AsyncImage(url: app.artwork(shown.posterPath, width: width * displayScale, aspect: shape.aspect)) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Image(systemName: isMusic ? "music.note" : "film")
-                        .font(theme.font(.title))
-                        .foregroundStyle(theme.palette.textTertiary.color)
-                }
-            }
-            .clipShape(radius)
-            .overlay { radius.strokeBorder(theme.hairlineColor, lineWidth: theme.hairline) }
-            .shadow(color: MultiplexTokens.dark.canvas.color.opacity(0.4), radius: theme.gap / 2, y: theme.gap / 4)
-            .accessibilityHidden(true)
     }
 
     private var titleBlock: some View {
@@ -231,6 +181,15 @@ struct DetailView: View {
             }
         }
         .font(theme.font(.caption).weight(.medium))
+    }
+
+    private var listActions: some View {
+        ListActions(
+            list: PlayList(item.type == "artist" ? songs : children),
+            isLoading: isLoading && isMusic,
+            title: shown.detailTitle,
+            link: app.server.flatMap { MultiplexDeepLink.to(shown, on: $0).webURL }
+        )
     }
 
     private func line(@ViewBuilder _ buttons: () -> some View) -> some View {
@@ -326,8 +285,11 @@ struct DetailView: View {
             }
         case "artist" where !children.isEmpty:
             MultiplexShelf("Albums", items: children) { ItemCard(item: $0, shape: .album) }
-        case "album":
-            TrackList(tracks: children)
+        case "album" where !children.isEmpty:
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                SectionTitle(PlayList(children).summary)
+                TrackList(tracks: children)
+            }
         case "photoalbum":
             LazyVGrid(columns: CardLayout.grid(for: .photo, theme: theme, isCompact: isCompact).columns, alignment: .leading, spacing: theme.gap) {
                 ForEach(children) {
@@ -367,6 +329,7 @@ struct DetailView: View {
         if item.playable == nil {
             children = await app.children(of: item)
         }
+        if item.type == "artist" { songs = await app.songs(by: item) }
         if let loaded = await metadata { full = loaded }
         guard !Task.isCancelled, !isMusic, item.type != "photoalbum" else { return }
         switch item.type {
@@ -484,9 +447,10 @@ struct SectionTitle: View {
     }
 }
 
-private struct AboutCard: View {
+struct AboutCard: View {
     let summary: String
-    let foldedLength: Int
+    /// Longer summaries start folded.
+    var foldedLength = 280
     @State private var isExpanded = false
     @Environment(\.multiplexTheme) private var theme
 

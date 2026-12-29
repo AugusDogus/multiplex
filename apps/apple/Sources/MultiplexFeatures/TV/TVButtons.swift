@@ -92,6 +92,43 @@ struct TVRowStyle: ButtonStyle {
     }
 }
 
+/// Play and Shuffle for something that holds others, then what else its page offers.
+struct TVListActions<More: View>: View {
+    let list: PlayList
+    let isLoading: Bool
+    @ViewBuilder let more: () -> More
+    @FocusState private var isPlayFocused: Bool
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.gap / 2) {
+            // It holds its place, and focus, while the list loads.
+            if isLoading || list.first != nil {
+                Button { app.play(list) } label: {
+                    Label { Text("Play") } icon: { if list.first == nil { ProgressView() } else { Image(systemName: "play.fill") } }
+                }
+                .buttonStyle(TVActionStyle(isMain: true))
+                .focused($isPlayFocused)
+                .modifier(OffersFocus())
+            }
+            if !list.shuffles.isEmpty {
+                Button("Shuffle", systemImage: "shuffle") { app.play(list, shuffled: true) }
+            }
+            more()
+        }
+        .buttonStyle(TVActionStyle())
+        .focusSection()
+        .defaultFocus($isPlayFocused, true, priority: .userInitiated)
+    }
+}
+
+extension TVListActions where More == EmptyView {
+    init(list: PlayList, isLoading: Bool) {
+        self.init(list: list, isLoading: isLoading) { EmptyView() }
+    }
+}
+
 /// The actions under a movie's, episode's or show's title block.
 struct TVItemActions: View {
     let item: MediaItem
