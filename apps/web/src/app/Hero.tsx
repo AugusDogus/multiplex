@@ -14,19 +14,13 @@ export function HeroFrame(props: {
   readonly children: ReactNode;
 }) {
   return (
-    <section className="relative isolate -mx-4 overflow-hidden md:-mx-8 lg:mx-0 lg:rounded-2xl">
+    <section data-ambience={props.backdrop ? "" : undefined} className="-mx-4 md:-mx-8">
       {props.backdrop ? (
-        <img
-          src={props.backdrop}
-          alt=""
-          decoding="async"
-          className="absolute inset-0 -z-20 size-full object-cover"
-        />
+        <div aria-hidden="true" className="hero-art">
+          <img src={props.backdrop} alt="" decoding="async" />
+        </div>
       ) : null}
-      <div className="from-background via-background/96 to-background/75 lg:via-background/90 lg:to-background/40 absolute inset-0 -z-10 bg-linear-to-t lg:bg-linear-to-r" />
-      <div className="from-background via-background/30 absolute inset-0 -z-10 hidden bg-linear-to-t to-transparent lg:block" />
-
-      <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 md:px-8 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
+      <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 md:px-8 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-8 lg:gap-y-5 lg:pt-10 lg:pb-8">
         <div className="flex flex-col gap-2 self-start lg:row-span-2 lg:gap-3">{props.cover}</div>
         <div className="flex min-w-0 flex-col justify-center gap-2 self-center lg:self-start">
           {props.words}
