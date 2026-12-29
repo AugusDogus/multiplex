@@ -200,7 +200,7 @@ struct DetailView: View {
         Button {
             if let target { app.play(target.episode, episodeQueue: target.season) }
         } label: {
-            ActionLabel((target?.episode.viewOffset ?? 0) > 0 ? "Resume" : "Play", "play.fill")
+            ActionLabel(target?.episode.playVerb ?? "Play", "play.fill")
                 .frame(maxWidth: fills ? .infinity : nil)
         }
         .multiplexButton(prominent: true)

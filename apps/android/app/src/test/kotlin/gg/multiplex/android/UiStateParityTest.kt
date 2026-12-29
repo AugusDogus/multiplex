@@ -19,6 +19,7 @@ import gg.multiplex.android.ui.screens.OPEN_SIGN_IN
 import gg.multiplex.android.ui.screens.WAITING_FOR_SIGN_IN
 import gg.multiplex.android.ui.screens.linkPrompt
 import gg.multiplex.android.ui.screens.openLinkLabel
+import gg.multiplex.android.ui.screens.listSummary
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
@@ -191,6 +192,15 @@ class UiStateParityTest {
     }
 
     // home, details, show: one set of formats
+
+    @Test
+    fun `a book is not counted in songs`() {
+        fun tracks(vararg minutes: Long) = minutes.map { MediaItem("1", "/library/metadata/1", "track", "One", duration = it * 60_000) }
+        assertEquals("31h 18m", listSummary(tracks(31 * 60 + 18)))
+        assertEquals("1h 30m", listSummary(tracks(40, 50)))
+        assertEquals("a long song among short ones", "2 songs · 44m", listSummary(tracks(4, 40)))
+        assertEquals("0 items", listSummary(emptyList()))
+    }
 
     @Test
     fun `cards and pages use the contract formats and labels`() {

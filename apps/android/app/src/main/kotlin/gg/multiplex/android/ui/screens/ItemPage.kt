@@ -478,6 +478,12 @@ private fun DeletePlaylistButton(item: MediaItem, viewModel: AppViewModel) {
 
 fun deletePlaylistLabel(confirming: Boolean): String = if (confirming) CONFIRM_DELETE else "Delete Playlist"
 
-/** `12 songs · 48m`, under a list's heading. */
-internal fun listSummary(items: List<MediaItem>): String =
-    listOfNotNull(MediaFormat.count(items), items.sumOf { it.duration ?: 0 }.takeIf { it > 0 }?.let(MediaFormat::duration)).joinToString(" · ")
+/**
+ * `12 songs · 48m`, under a list's heading, and only `31h 18m` for a spoken book. Plex does not tell one from music,
+ * so its long tracks may as well be concerts or mixes, and calling them chapters could be wrong too.
+ */
+internal fun listSummary(items: List<MediaItem>): String {
+    val length = items.sumOf { it.duration ?: 0 }.takeIf { it > 0 }?.let(MediaFormat::duration)
+    if (length != null && items.all { it.type == "track" && !it.isShortSong }) return length
+    return listOfNotNull(MediaFormat.count(items), length).joinToString(" · ")
+}
