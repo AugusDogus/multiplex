@@ -108,8 +108,8 @@ impl Group {
 
     const fn limit(self) -> usize {
         match self {
-            Self::Movies | Self::Tv | Self::Music => 10,
-            Self::People | Self::Collections => 5,
+            Self::Movies | Self::Tv | Self::Music | Self::People => 10,
+            Self::Collections => 5,
         }
     }
 
@@ -301,7 +301,7 @@ impl DesktopState {
                 let Hit { machine, what, .. } = hits.swap_remove(index);
                 match what {
                     Found::Title(item) => self.open_on(&machine, Opening::Item(item)),
-                    Found::Person(person) => self.open_person(&machine, &person),
+                    Found::Person(person) => self.open_on(&machine, Opening::Person(person)),
                 }
             }
         }

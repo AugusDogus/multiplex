@@ -5,9 +5,9 @@ use mpx_protocol::{MediaItem, MediaKind};
 
 use super::{DesktopState, LibraryTab, Menu, Panel, Screen, live_now::refreshed};
 use crate::{
-    catalog::{Appearances, Hub, ItemPage, Page as Titles, Person, Playlist, WatchlistItem},
+    catalog::{Appearances, Hub, ItemPage, Page as Titles, Playlist, WatchlistItem},
     live::{Command, LibraryCommand, ListSource, Opening, QueueEnd, Update},
-    metadata::{Kind, Metadata, actor_number},
+    metadata::{Kind, Metadata},
 };
 
 /// Something being read from the server. What is already known stays on screen meanwhile.
@@ -412,16 +412,6 @@ impl DesktopState {
         }
     }
 
-    pub(crate) fn open_person(&mut self, machine: &str, person: &Person) {
-        if self.machine_id.as_deref() == Some(machine)
-            && let Some(number) = actor_number(&person.key)
-        {
-            return self.open_cast(person.name.clone(), person.thumb.clone(), number);
-        }
-        let source = ListSource::Path(person.key.clone());
-        self.open_on(machine, Opening::List(person.name.clone(), source));
-    }
-
     /// Opens something on whichever server has it, connecting to that server first.
     pub(super) fn open_on(&mut self, machine: &str, open: Opening) {
         if self.machine_id.as_deref() == Some(machine) {
@@ -444,7 +434,10 @@ impl DesktopState {
                 }
             },
             Opening::Item(item) => self.open_metadata(&item),
-            Opening::List(title, source) => self.open_titles(title, source),
+            Opening::Person(person) => match person.number {
+                Some(number) => self.open_cast(person.name, person.thumb, number),
+                None => self.open_titles(person.name, ListSource::Path(person.key)),
+            },
         }
     }
 
