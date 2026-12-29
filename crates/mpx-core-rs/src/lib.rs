@@ -17,7 +17,7 @@ pub mod up_next;
 pub use discovery::{DiscoveryError, RankedConnection, rank_connections, verify_endpoint};
 pub use guide::{GuideSpan, GuideWindow};
 pub use library::{Direction, LibraryFilter, LibraryMeta, LibraryQuery, LibrarySort, LibraryType};
-pub use lobby::{LobbyError, LobbyMachine, LobbyWait, SeatStatus};
+pub use lobby::{LobbyError, LobbyMachine, SeatStatus, lobby_hint};
 pub use rotation::{
     AtomicRoomSwap, LeaderCandidate, LeaderClaim, RotationError, RotationMachine, RotationPhase,
     elect_leader_order, evaluate_leader_claim, failover_delay_ms,

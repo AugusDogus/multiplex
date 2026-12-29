@@ -97,6 +97,8 @@ pub(crate) enum Command {
     /// Posters for rooms whose title is not on a loaded shelf, as `(room id, rating key)`.
     RoomPosters(Weak<()>, Vec<(String, String)>),
     Friends,
+    /// Reads the friends for their pictures only, so a failure changes nothing on screen.
+    Faces,
     Invite(String, Vec<crate::net::User>),
     Download(Box<MediaItem>),
     Sync(Vec<Saved>),
@@ -215,6 +217,7 @@ pub(crate) enum Update {
     Artwork(Weak<()>, ArtworkCache),
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
+    Faces(Vec<crate::net::User>),
     Dismissed,
     Library(Box<Installed>),
     /// A server verified after the library was already on screen.

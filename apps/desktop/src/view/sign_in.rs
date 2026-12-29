@@ -6,8 +6,8 @@ use super::controls::{BUTTON_H, Tone, busy, button, enabled};
 use super::{
     a, c, font,
     icons::{
-        ICON_ACCOUNT, ICON_ALERT, ICON_CHECK, ICON_COPY, ICON_DOWNLOAD, ICON_EXTERNAL,
-        ICON_LOG_OUT, ICON_MONITOR, ICON_REFRESH, MULTIPLEX_LOGO,
+        ICON_ALERT, ICON_CHECK, ICON_COPY, ICON_DOWNLOAD, ICON_EXTERNAL, ICON_LOG_OUT,
+        ICON_MONITOR, ICON_PLEX, ICON_REFRESH, MULTIPLEX_LOGO,
     },
     spinner, subheading,
 };
@@ -41,10 +41,10 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
     card = match sign_in {
         SignIn::Reaching(_) => card,
         SignIn::Welcome => card
-            .child(start_button("Sign in with Plex", &ICON_ACCOUNT))
+            .child(start_button("Sign in with Plex", &ICON_PLEX))
             .child(terms()),
         SignIn::Opening(_) => card
-            .child(busy(start_button("Sign in with Plex", &ICON_ACCOUNT)))
+            .child(busy(start_button("Sign in with Plex", &ICON_PLEX)))
             .child(terms()),
         SignIn::InBrowser { address, browser } => card
             .children((*browser == Browser::Refused).then(|| alert(NO_BROWSER)))
@@ -250,7 +250,7 @@ fn terms() -> El {
                 .child(
                     row()
                         .gap(space::XS)
-                        .child(small("By signing in, you agree to"))
+                        .child(small("By continuing, you agree to"))
                         .child(link(
                             "terms",
                             "Plex's Terms of Service",

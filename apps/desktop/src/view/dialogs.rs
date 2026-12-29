@@ -188,11 +188,7 @@ fn friends(
         title: title.into(),
         description: Some(description),
         width: DIALOG_W,
-        body: vec![
-            summary,
-            note("Friends and Accounts with Library Access"),
-            list,
-        ],
+        body: vec![summary, note("Plex friends"), list],
         footer: vec![
             cancel(),
             if s.is_creating_room() {
@@ -455,19 +451,24 @@ fn watchlist(s: &DesktopState, item: &WatchlistItem) -> El {
 
 fn join_room(edit: &TextEdit) -> El {
     dialog(Dialog {
-        label: "Join a room".into(),
-        title: "Join a room".into(),
-        description: Some("Paste the link you were sent, or the room ID in it.".into()),
+        label: "Join with a link".into(),
+        title: "Join with a link".into(),
+        description: Some("Paste the room link that the host sent you.".into()),
         width: DIALOG_W,
         body: vec![
             row().w_full().child(
-                field("join-room-field", "Room link", edit, "Room link or ID")
-                    .autofocus()
-                    .on_edit_opt(|s: &mut DesktopState| match &mut s.panel {
-                        Panel::JoinRoom(edit) => Some(edit),
-                        _ => None,
-                    })
-                    .on_submit(|s: &mut DesktopState, _: &mut Tx| s.submit_room()),
+                field(
+                    "join-room-field",
+                    "Room link",
+                    edit,
+                    "https://multiplex.gg/room/",
+                )
+                .autofocus()
+                .on_edit_opt(|s: &mut DesktopState| match &mut s.panel {
+                    Panel::JoinRoom(edit) => Some(edit),
+                    _ => None,
+                })
+                .on_submit(|s: &mut DesktopState, _: &mut Tx| s.submit_room()),
             ),
         ],
         footer: vec![
@@ -635,8 +636,8 @@ fn info(s: &DesktopState, key: &str) -> Option<El> {
         )
     });
     Some(dialog(Dialog {
-        label: "Media Info".into(),
-        title: "Media Info".into(),
+        label: "Get Info".into(),
+        title: "Get Info".into(),
         description: Some(page.item.title.clone()),
         width: INFO_W,
         body: page

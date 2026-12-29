@@ -144,50 +144,39 @@ impl SeatStatus {
     }
 }
 
-/// What a lobby is waiting for, in the order it is reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LobbyWait {
-    /// Nobody else has been asked yet.
-    Friends,
-    Arrivals,
-    /// Everyone is here and at least one player is still buffering.
-    Buffering,
-    /// The host can press Start.
-    Start,
-    /// Only the host can press Start.
-    Host,
-}
-
-impl LobbyWait {
-    #[must_use]
-    pub fn new(seats: &[Participant], local_user_id: u64) -> Self {
-        let here = |p: &Participant| p.is_present || p.plex_user_id == local_user_id;
-        if seats.len() <= 1 {
-            Self::Friends
-        } else if !seats.iter().all(here) {
-            Self::Arrivals
-        } else if !seats.iter().all(|p| p.is_ready) {
-            Self::Buffering
-        } else if seats
+/// What the lobby waits for, in the words every client uses: who Start still waits for, else who
+/// has not come yet.
+#[must_use]
+pub fn lobby_hint(seats: &[Participant], local_user_id: u64) -> String {
+    let is_local = |p: &Participant| p.plex_user_id == local_user_id;
+    if !seats.iter().any(|p| p.is_host && is_local(p)) {
+        return "Waiting for the host to start".into();
+    }
+    if seats.len() <= 1 {
+        return "Invite a friend to start watching together.".into();
+    }
+    let here = |p: &&Participant| p.is_present || is_local(p);
+    let named = |people: &[&Participant]| {
+        let names: Vec<_> = people
             .iter()
-            .any(|p| p.is_host && p.plex_user_id == local_user_id)
-        {
-            Self::Start
-        } else {
-            Self::Host
-        }
+            .map(|p| if is_local(p) { "you" } else { &*p.display_name })
+            .collect();
+        names.join(" and ")
+    };
+    let buffering: Vec<_> = seats.iter().filter(here).filter(|p| !p.is_ready).collect();
+    match buffering.len() {
+        0 => {}
+        n if n > 2 => return format!("Waiting for {n} viewers to buffer"),
+        _ => return format!("Waiting for {} to buffer", named(&buffering)),
     }
-
-    #[must_use]
-    pub const fn hint(self) -> &'static str {
-        match self {
-            Self::Friends => "Invite a friend to start watching together.",
-            Self::Arrivals => "Waiting for everyone to join",
-            Self::Buffering => "Everyone is here. Getting the stream ready",
-            Self::Start => "Press Start when you're ready to watch.",
-            Self::Host => "Waiting for the host to start",
-        }
-    }
+    let missing: Vec<_> = seats.iter().filter(|p| !here(p)).collect();
+    let who = match missing.len() {
+        0 => return "Everyone you invited is ready. Start when you like.".into(),
+        1 => format!("{} has", named(&missing)),
+        2 => format!("{} have", named(&missing)),
+        n => format!("{n} friends have"),
+    };
+    format!("{who} not joined yet. You can start without them.")
 }
 
 #[cfg(test)]
@@ -222,15 +211,26 @@ mod tests {
     }
 
     #[test]
-    fn the_lobby_names_the_one_thing_it_waits_for() {
-        let wait = |seats: &[Participant], local| LobbyWait::new(seats, local);
-        assert_eq!(wait(&[seat(1, true, true)], 1), LobbyWait::Friends);
-        let absent = [seat(1, true, true), seat(2, false, false)];
-        assert_eq!(wait(&absent, 1), LobbyWait::Arrivals);
-        let buffering = [seat(1, true, true), seat(2, true, false)];
-        assert_eq!(wait(&buffering, 1), LobbyWait::Buffering);
-        let ready = [seat(1, true, true), seat(2, true, true)];
-        assert_eq!(wait(&ready, 1), LobbyWait::Start);
-        assert_eq!(wait(&ready, 2), LobbyWait::Host);
+    fn the_lobby_says_who_is_missing_and_when_everyone_is_ready() {
+        let hint = |others: &[(bool, bool)], local| {
+            let others = others.iter().zip(2..);
+            let others = others.map(|((present, ready), id)| seat(id, *present, *ready));
+            let seats: Vec<_> = std::iter::once(seat(1, true, true)).chain(others).collect();
+            lobby_hint(&seats, local)
+        };
+        let (gone, loads, ready) = ((false, false), (true, false), (true, true));
+        assert_eq!(hint(&[], 1), "Invite a friend to start watching together.");
+        assert_eq!(
+            hint(&[gone, ready], 1),
+            "Viewer 2 has not joined yet. You can start without them."
+        );
+        assert!(hint(&[gone, gone], 1).starts_with("Viewer 2 and Viewer 3 have not joined"));
+        assert!(hint(&[gone, gone, gone], 1).starts_with("3 friends have not joined"));
+        assert_eq!(hint(&[loads, gone], 1), "Waiting for Viewer 2 to buffer");
+        assert_eq!(
+            hint(&[ready, ready], 1),
+            "Everyone you invited is ready. Start when you like."
+        );
+        assert_eq!(hint(&[ready], 2), "Waiting for the host to start");
     }
 }

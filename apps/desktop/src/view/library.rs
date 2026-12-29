@@ -6,7 +6,7 @@ use rune::{El, Icon, col, el, icon, row, text};
 
 use super::{
     ART, PILL, PRESS_SCALE, a,
-    browse::{self, Context, INSET, listing, rail, scroller, tile, title_tile},
+    browse::{self, Context, INSET, listing, rail, scroller, sized_tile, tile, title_tile},
     c,
     controls::{
         Art, CONTROL_H, Tone, art_box, button, card_shadow, enabled, field, floating, icon_button,
@@ -26,16 +26,6 @@ use crate::{
 const CATEGORY_COLUMNS: usize = 3;
 /// Playlists are managed in a narrower column, as on Web.
 const PLAYLIST_W: f32 = space::XL * 42.0 + space::LG;
-
-const fn pivot_icon(pivot: LibraryPivot) -> &'static Icon {
-    match pivot {
-        LibraryPivot::Recommended => &ICON_SPARKLES,
-        LibraryPivot::Library => &ICON_LIBRARY,
-        LibraryPivot::Collections => &ICON_LAYERS,
-        LibraryPivot::Playlists => &ICON_PLAYLIST,
-        LibraryPivot::Categories => &ICON_GRID,
-    }
-}
 
 /// Library view switcher in the header.
 pub(super) fn tabs(s: &DesktopState) -> El {
@@ -65,14 +55,8 @@ pub(super) fn tabs(s: &DesktopState) -> El {
                 .h(CONTROL_H)
                 .px(space::LG)
                 .items_center()
-                .gap(space::SM)
                 .radius(PILL)
                 .hover_group()
-                .child(
-                    icon(pivot_icon(pivot), space::LG)
-                        .color(ink)
-                        .group_color(c(p().text_primary)),
-                )
                 .child(
                     text(pivot.label())
                         .font(font(TypeRole::Caption, 100.0))
@@ -156,7 +140,11 @@ fn toolbar(s: &DesktopState) -> El {
         .items_center()
         .gap(space::XS)
         // The words, not the padding around them, start where the posters do.
-        .pl(INSET - space::SM)
+        .pl(if view.query.is_some() {
+            INSET - space::SM
+        } else {
+            INSET - space::XS
+        })
         .pr(INSET)
         .pt(space::LG)
         .pb(space::SM);
@@ -205,7 +193,7 @@ fn toolbar(s: &DesktopState) -> El {
         }
     }
     bar.children(s.library_count().filter(|n| *n > 0).map(|count| {
-        text(count.to_string())
+        text(item_count(count))
             .key("library-count")
             .label(item_count(count))
             .pl(space::XS)
@@ -237,9 +225,9 @@ fn grid(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
                 DesktopState::clear_filters,
             ));
     }
-    listing(s, &shelf.title, &s.library.grid, width, |s, i| {
+    listing(s, &shelf.title, &s.library.grid, width, |s, i, w| {
         let item = s.library.grid.items.get(i);
-        item.map_or_else(el, |item| title_tile(s, (0, i), item, Context::Browse))
+        item.map_or_else(el, |item| sized_tile(s, (0, i), item, Context::Browse, w))
     })
 }
 
@@ -257,9 +245,8 @@ fn recommended(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
             let tiles = hub.items.iter().enumerate();
             let tiles = tiles.map(|(i, item)| title_tile(s, (row, i), item, Context::Browse));
             let room = (width, INSET);
-            let long = browse::overflows(hub.items.len(), browse::POSTER_W, room);
-            let more = hub.path.is_some() && (hub.more || long);
-            let title = browse::opens(&format!("hub-open-{row}"), &hub.title, more, move |s| {
+            let has_page = hub.path.is_some();
+            let title = browse::opens(&format!("hub-open-{row}"), &hub.title, has_page, move |s| {
                 let hub = s.library.hubs.as_ref().and_then(|hubs| hubs.get(row));
                 if let Some(hub) = hub.cloned() {
                     s.open_hub(&hub);
@@ -285,11 +272,11 @@ fn collections(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
         return note(format!("No collections in {} yet.", shelf.title)).px(INSET);
     }
     let label = format!("{} collections", shelf.title);
-    browse::poster_grid(s, &label, lists.len(), shelf.kind, width, |s, i| {
+    browse::poster_grid(s, &label, lists.len(), shelf.kind, width, |s, i, w| {
         let list = s.library.collections.as_ref().and_then(|l| l.get(i));
         list.map_or_else(el, |list| {
             let item = Metadata::from(list);
-            title_tile(s, (0, i), &item, Context::Plain)
+            sized_tile(s, (0, i), &item, Context::Plain, w)
                 .key(format!("collection-{}", list.rating_key))
         })
     })
@@ -303,15 +290,15 @@ fn playlists(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
         return note(format!("No playlists for {} yet.", shelf.title)).px(INSET);
     }
     let label = format!("{} playlists", shelf.title);
-    browse::poster_grid(s, &label, lists.len(), shelf.kind, width, |s, i| {
+    browse::poster_grid(s, &label, lists.len(), shelf.kind, width, |s, i, w| {
         let list = s.library.playlists.as_ref().and_then(|l| l.get(i));
-        list.map_or_else(el, |list| playlist_tile(s, list))
+        list.map_or_else(el, |list| playlist_tile(s, list, w))
     })
 }
 
-fn playlist_tile(s: &DesktopState, playlist: &Playlist) -> El {
+fn playlist_tile(s: &DesktopState, playlist: &Playlist, w: f32) -> El {
     let kind = playlist.playlist_type.kind();
-    let (w, h) = browse::poster_size(kind);
+    let h = browse::poster_h(kind, w);
     let art = match &playlist.composite {
         Some(path) => browse::wanted(
             s,

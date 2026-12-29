@@ -15,7 +15,7 @@ use super::{
     },
     failure, font, heading,
     icons::*,
-    note, skeleton, tight,
+    item_count, note, skeleton, tight,
 };
 use crate::{
     artwork::ArtSlot,
@@ -34,8 +34,9 @@ const SIDE_BY_SIDE_W: f32 = space::XL * 26.0;
 const TITLE_LINES: usize = 4;
 const EPISODE_GAP: f32 = space::LG + space::XS;
 const EPISODE_W: f32 = space::XL * 12.0;
-const CAST_W: f32 = space::XL * 5.0 + space::SM;
-const FACE: f32 = space::XL * 3.0 + space::SM;
+/// As wide as the face, so that the first one starts where everything else on the page does.
+const CAST_W: f32 = space::XL * 4.0;
+const FACE: f32 = CAST_W;
 
 /// The series an episode belongs to, for the trail back to it.
 pub(super) fn series_key(item: &Metadata) -> Option<&str> {
@@ -87,6 +88,17 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     )
 }
 
+/// Covers keep the shape they were made in: square for music, wide for photos and home videos.
+fn hero_h(kind: Kind) -> f32 {
+    let ratio = match kind {
+        Kind::Artist | Kind::Album | Kind::Track => 1.0,
+        Kind::Photo | Kind::PhotoAlbum => 3.0 / 4.0,
+        Kind::Clip => 9.0 / 16.0,
+        _ => 3.0 / 2.0,
+    };
+    (HERO_POSTER_W * ratio).round()
+}
+
 /// Title sizes above the body scale, as on Web's own item page.
 fn title_style() -> TextStyle {
     let base = font(TypeRole::Display, 0.0);
@@ -114,7 +126,7 @@ fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
         art_box(
             &item_art(s, item, ArtSlot::Tile),
             HERO_POSTER_W,
-            HERO_POSTER_W * 1.5,
+            hero_h(item.kind()),
         )
         .radius(space::MD)
         .clip_rounded(space::MD)
@@ -177,11 +189,16 @@ fn titles(s: &DesktopState, item: &Metadata, width: f32) -> El {
         .children(library.map(|name| badge(name, false)))
         .children(s.server_name.clone().map(|name| badge(name, false)));
 
-    // An episode is led by its series, and a season is followed by it.
-    let title = item.heading().to_owned();
+    // An episode and a season are led by their series, which the title leads to.
+    let title = match kind {
+        Kind::Season => series_title(s, item).unwrap_or_else(|| item.title.clone()),
+        _ => item.heading().to_owned(),
+    };
+    let series = series_key(item)
+        .filter(|_| title != item.title)
+        .map(|key| (key.to_owned(), title.clone()));
     let second = match kind {
-        Kind::Episode => (title != item.title).then(|| item.title.clone()),
-        Kind::Season => series_title(s, item),
+        Kind::Episode | Kind::Season => (title != item.title).then(|| item.title.clone()),
         Kind::Album | Kind::Track => item
             .grandparent_title
             .clone()
@@ -200,16 +217,23 @@ fn titles(s: &DesktopState, item: &Metadata, width: f32) -> El {
         .w_full()
         .gap(space::SM)
         .child(badges)
-        .child(
-            text(clamp_words(&title, title_style(), width, TITLE_LINES))
+        .child({
+            let heading = text(clamp_words(&title, title_style(), width, TITLE_LINES))
                 .key("item-title")
                 .role("heading")
                 .label(title)
                 .wrap()
                 .max_lines(TITLE_LINES)
                 .font(title_style())
-                .color(c(p().text_primary)),
-        )
+                .color(c(p().text_primary));
+            match series {
+                Some((key, name)) => heading
+                    .focusable(true)
+                    .help(format!("Open {name}"))
+                    .on_press(move |s: &mut DesktopState| s.open_parent(&key, Kind::Show, &name)),
+                None => heading,
+            }
+        })
         .children(second.map(|line| muted(line, font(TypeRole::Title, 0.0)).key("item-subtitle")))
         .children(
             item.directors()
@@ -418,22 +442,25 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
             "seasons",
             "Seasons",
             heading("Seasons"),
-            tiles(Context::Child),
+            tiles(Context::Season),
             POSTER_W,
             (width, INSET),
         ),
-        Kind::Album => section("Tracks", tracks(children)),
+        Kind::Album => section(
+            &count(Some(children.len() as u64), "song").unwrap_or_default(),
+            tracks(children),
+        ),
         Kind::Artist => rail(
             s,
             "albums",
             "Albums",
-            heading("Albums"),
+            heading(count(Some(children.len() as u64), "album").unwrap_or_default()),
             tiles(Context::Child),
             POSTER_W,
             (width, INSET),
         ),
         _ => section(
-            "Items",
+            &item_count(children.len()),
             row()
                 .w_full()
                 .flex_wrap()

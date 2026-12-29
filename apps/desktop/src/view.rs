@@ -47,6 +47,9 @@ const PILL: f32 = VIEW_H;
 const PRESS_SCALE: f32 = 2.0 - focus::HOVER_SCALE;
 /// One spinner turn, in whole sheet transitions.
 const SPIN_SECS: f64 = mpx_tokens::motion::SHEET_MS as f64 * 2.0 / 1000.0;
+/// Page widths from which a library's views fit beside its name, and the search field beside both.
+const TABS_BESIDE_W: f32 = space::XL * 34.0;
+const TABS_AND_FIELD_W: f32 = space::XL * 48.0;
 /// Narrowest page column. A smaller window scrolls its edge out of view instead of overlapping.
 const MIN_PAGE_W: f32 = space::XL * 10.0;
 
@@ -204,7 +207,7 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
         .fill(c(p().canvas))
         .border(space::LINE, a(p().text_primary, veil::SOFT))
         .clip_rounded(space::MD)
-        .child(header_bar(s))
+        .child(header_bar(s, width))
         .child(
             el().w_full()
                 .h(space::LINE)
@@ -425,10 +428,7 @@ fn trail(s: &DesktopState) -> Vec<Crumb> {
                 .get(s.selection.0)
                 .map(|shelf| shelf.title.clone());
             let title = title.unwrap_or_else(|| "Library".into());
-            vec![Crumb::here(match &s.server_name {
-                Some(server) if s.is_guide() => format!("{title} · {server}"),
-                _ => title,
-            })]
+            vec![Crumb::here(title)]
         }
         (None, Screen::Rooms) => vec![Crumb::here("Watch Together")],
         (None, Screen::Settings) => vec![
@@ -489,7 +489,10 @@ fn breadcrumbs(s: &DesktopState) -> Vec<El> {
 
 /// v1 top bar inside the inset canvas: sidebar toggle and breadcrumbs on the left, the library's
 /// views in the middle, and the Search field on the right.
-fn header_bar(s: &DesktopState) -> El {
+///
+/// A library's name always stays readable: beside its views the search is only an icon, and in a
+/// narrow window the views have a line of their own.
+fn header_bar(s: &DesktopState, width: f32) -> El {
     let toggle = instant(icon_button(
         "sidebar-toggle",
         "Toggle Sidebar",
@@ -505,10 +508,16 @@ fn header_bar(s: &DesktopState) -> El {
         .child(toggle)
         .children(breadcrumbs(s));
     let tabs = s.open_library_index().is_some() && !s.is_guide();
-    row()
-        .key("multiplex-header")
-        .role("banner")
-        .label("Multiplex Navigation Header")
+    let beside = tabs && width >= TABS_BESIDE_W;
+    let searches = s.server_name.is_some();
+    let search = searches.then(|| {
+        if beside && width < TABS_AND_FIELD_W {
+            icon_button("search", "Search", &ICON_SEARCH, DesktopState::begin_search)
+        } else {
+            search_button(space::XL * 12.5)
+        }
+    });
+    let bar = row()
         .w_full()
         .h(HEADER_H)
         // The toggle's glyph, not its box, starts where the page does.
@@ -517,16 +526,36 @@ fn header_bar(s: &DesktopState) -> El {
         .items_center()
         .gap(space::SM)
         .child(leading)
-        .children(tabs.then(|| library::tabs(s)))
-        .children(
-            (s.server_name.is_some() && s.screen != Screen::Settings).then(|| {
-                search_button(if tabs {
-                    space::XL * 9.0
-                } else {
-                    space::XL * 12.5
-                })
-            }),
+        .children(beside.then(|| library::tabs(s)))
+        .child(if beside {
+            // As wide as what is on the other side, so the views are in the middle.
+            row()
+                .grow(1.0)
+                .flex_basis(0.0)
+                .justify_end()
+                .children(search)
+        } else {
+            row().children(search)
+        });
+    let header = col()
+        .key("multiplex-header")
+        .role("banner")
+        .label("Multiplex Navigation Header")
+        .w_full()
+        .child(bar);
+    if tabs && !beside {
+        header.child(
+            row()
+                .key("library-tabs-line")
+                .w_full()
+                .px(browse::INSET)
+                .pb(space::MD)
+                .scroll_x()
+                .child(library::tabs(s)),
         )
+    } else {
+        header
+    }
 }
 
 fn search_button(width: f32) -> El {

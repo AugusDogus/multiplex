@@ -20,8 +20,6 @@ use crate::{
     tokens::{self, palette as p, space, veil},
 };
 
-const LIST_W: f32 = space::XL * 32.0;
-
 pub(super) fn page(s: &DesktopState) -> El {
     scroller(
         col()
@@ -30,7 +28,7 @@ pub(super) fn page(s: &DesktopState) -> El {
             .label("Downloads")
             .w_full()
             .px(INSET)
-            .child(list(s).max_w(LIST_W)),
+            .child(list(s)),
     )
 }
 

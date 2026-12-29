@@ -82,21 +82,20 @@ fn home_row(s: &DesktopState, index: usize, row: HomeRow, width: f32) -> El {
         }
         HomeRow::Watchlist => {
             let tiles: Vec<_> = (0..s.watchlist.len())
-                .map(|i| watchlist_tile(s, (index, i)))
+                .map(|i| watchlist_tile(s, (index, i), POSTER_W))
                 .collect();
             let title = opens(
                 "watchlist-open",
                 "Watchlist",
-                overflows(tiles.len(), POSTER_W, room),
+                true,
                 DesktopState::open_watchlist,
             );
             rail(s, "watchlist", "Watchlist", title, tiles, POSTER_W, room)
         }
         HomeRow::Hub(i) => {
             let hub = &s.hubs[i];
-            let more =
-                hub.path.is_some() && (hub.more || overflows(hub.items.len(), POSTER_W, room));
-            let title = opens(&format!("hub-open-{i}"), &hub.title, more, move |s| {
+            let has_page = hub.path.is_some();
+            let title = opens(&format!("hub-open-{i}"), &hub.title, has_page, move |s| {
                 if let Some(hub) = s.hubs.get(i).cloned() {
                     s.open_hub(&hub);
                 }
@@ -122,14 +121,14 @@ fn home_row(s: &DesktopState, index: usize, row: HomeRow, width: f32) -> El {
     }
 }
 
-/// A row's title, which opens the whole list when there is more of it than the row shows.
+/// A row's title, which opens the whole list when it has a page of its own.
 pub(super) fn opens(
     key: &str,
     title: &str,
-    more: bool,
+    has_page: bool,
     press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    if !more {
+    if !has_page {
         return heading(title);
     }
     row().child(
@@ -230,6 +229,8 @@ pub(super) enum Context {
     Browse,
     /// On the page of what it is part of, which already names that.
     Child,
+    /// A season on its show's page, which says how many episodes it has.
+    Season,
     /// Tiles whose artwork opens a list, such as collections.
     Plain,
 }
@@ -289,12 +290,9 @@ pub(super) fn person_art(s: &DesktopState, thumb: Option<&str>) -> Option<Pixels
     }
 }
 
-pub(super) fn poster_size(kind: MediaKind) -> (f32, f32) {
+pub(super) fn poster_h(kind: MediaKind, w: f32) -> f32 {
     let aspect = Artwork::tile_aspect(kind);
-    (
-        POSTER_W,
-        (POSTER_W * aspect.h as f32 / aspect.w as f32).round(),
-    )
+    (w * aspect.h as f32 / aspect.w as f32).round()
 }
 
 fn is_focused(s: &DesktopState, (row, index): (usize, usize)) -> bool {
@@ -374,7 +372,7 @@ pub(super) fn play_disc(
 
 /// Dims artwork under its hover controls.
 pub(super) fn hover_layer(group: &str) -> El {
-    el().key("hover")
+    el().key(format!("{group}-hover"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .fill(a(ART.canvas, veil::GLASS))
@@ -382,20 +380,29 @@ pub(super) fn hover_layer(group: &str) -> El {
         .group_focus_within(group)
 }
 
-/// Poster for one title: it opens the title's page, plays it, or lists what else can be done.
+/// Poster for one title in a row: it opens the title's page, plays it, or lists what else can be
+/// done.
 pub(super) fn title_tile(
     s: &DesktopState,
     place: (usize, usize),
     item: &Metadata,
     context: Context,
 ) -> El {
+    sized_tile(s, place, item, context, POSTER_W)
+}
+
+/// [`title_tile`] as wide as the column of a grid.
+pub(super) fn sized_tile(
+    s: &DesktopState,
+    place: (usize, usize),
+    item: &Metadata,
+    context: Context,
+    w: f32,
+) -> El {
     let key = format!("tile-{}-{}", place.0, place.1);
     let kind = item.kind();
-    let (w, h) = poster_size(kind.media());
-    let playable = context != Context::Plain
-        && (item.is_playable()
-            || matches!(kind, Kind::Show | Kind::Season | Kind::Album)
-            || kind == Kind::Episode);
+    let h = poster_h(kind.media(), w);
+    let playable = context != Context::Plain && (item.is_playable() || super::menus::plays(kind));
     let anchor = format!("{key}-more");
     let mut poster = art_box(&item_art(s, item, ArtSlot::Tile), w, h)
         .key(format!("tile-art-{}-{}", place.0, place.1))
@@ -415,6 +422,34 @@ pub(super) fn title_tile(
         )));
     }
     if context != Context::Plain && kind != Kind::Collection {
+        let together = matches!(
+            kind,
+            Kind::Movie | Kind::Show | Kind::Season | Kind::Episode
+        );
+        if together {
+            let target = item.clone();
+            let size = space::XL + space::XS;
+            poster = poster.child(with_palette(ART, || {
+                floating(
+                    icon_button(
+                        format!("{key}-together"),
+                        format!("Watch Together {}", item.heading()),
+                        &ICON_USERS,
+                        move |s| s.watch_together_later(&target),
+                    )
+                    .size(size, size)
+                    .pin(
+                        None,
+                        Some(space::SM),
+                        Some(space::SM + size + space::XS),
+                        None,
+                    )
+                    .group_opacity(0.0, 1.0)
+                    .group_focus_within(key.clone()),
+                    PILL,
+                )
+            }));
+        }
         let (id, target) = (anchor.clone(), item.clone());
         poster = poster.child(with_palette(ART, || {
             floating(
@@ -432,6 +467,9 @@ pub(super) fn title_tile(
             )
         }));
     }
+    if let (Context::Season, Some(count)) = (context, item.leaf_count.filter(|n| *n > 0)) {
+        poster = poster.child(episode_count(count));
+    }
     if is_focused(s, place) {
         poster = poster.child(
             focus_ring(tokens::tile_radius()).key(format!("tile-focus-{}-{}", place.0, place.1)),
@@ -439,6 +477,9 @@ pub(super) fn title_tile(
     }
     let captions = match context {
         Context::Child => vec![],
+        Context::Season => crate::metadata::count(item.leaf_count, "episode")
+            .into_iter()
+            .collect(),
         Context::Browse | Context::Plain => item.captions(),
     };
     let label = format!(
@@ -466,6 +507,22 @@ pub(super) fn title_tile(
     } else {
         tile
     }
+}
+
+/// How many episodes a season has, in the corner that its menu takes under the pointer.
+fn episode_count(count: u64) -> El {
+    el().pin(None, Some(space::SM), Some(space::SM), None)
+        .min_w(space::LG + space::XS)
+        .px(space::XS)
+        .radius(space::XS)
+        .center()
+        .fill(c(ART.accent))
+        .group_opacity(1.0, 0.0)
+        .child(
+            text(count.to_string())
+                .font(font(TypeRole::Overline, 200.0))
+                .color(c(ART.on_accent)),
+        )
 }
 
 /// Poster over a title and its caption lines. The whole tile is one button.
@@ -509,14 +566,14 @@ fn caption(line: &str) -> El {
 }
 
 /// A Watchlist title. One this server has is an ordinary tile; the rest show Discover's poster.
-fn watchlist_tile(s: &DesktopState, place: (usize, usize)) -> El {
+fn watchlist_tile(s: &DesktopState, place: (usize, usize), w: f32) -> El {
     let entry = &s.watchlist[place.1];
     if let Some(item) = s.watchlist_metadata(entry) {
-        return title_tile(s, place, &item, Context::Browse);
+        return sized_tile(s, place, &item, Context::Browse, w);
     }
     let item = Metadata::from(entry);
     let kind = item.kind().media();
-    let (w, h) = poster_size(kind);
+    let h = poster_h(kind, w);
     let art = match &entry.thumb {
         Some(thumb) => wanted(
             s,
@@ -566,16 +623,23 @@ pub(super) fn faces(s: &DesktopState, users: &[crate::net::User], limit: usize) 
         users.len()
     };
     let size = space::XL + space::SM;
+    let ring = size + space::XS;
     let seat = |face: El, i: usize| {
-        face.border(space::LINE * 2.0, c(ART.canvas))
+        el().size(ring, ring)
+            .radius(PILL)
+            .center()
+            .fill(c(ART.canvas))
             .ml(if i == 0 { 0.0 } else { -space::MD })
+            .child(face)
     };
-    let mut faces = row().items_center().children(
-        users[..shown]
-            .iter()
-            .enumerate()
-            .map(|(i, user)| seat(face(s, user.name(), user.thumb.as_deref(), size), i)),
-    );
+    let mut faces = row()
+        .items_center()
+        .children(users[..shown].iter().enumerate().map(|(i, user)| {
+            let thumb = user.thumb.as_deref().or_else(|| s.face_of(user.id));
+            // One letter stays whole under the next face.
+            let first_name = user.name().split_whitespace().next().unwrap_or_default();
+            seat(face(s, first_name, thumb, size), i)
+        }));
     if users.len() > shown {
         let more = format!("+{}", users.len() - shown);
         faces = faces.child(seat(face(s, &more, None, size), shown));
@@ -611,7 +675,7 @@ fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -
     };
     let joining = s.is_joining(room);
     let people = format_room_participants(&room.users);
-    let (w, h) = poster_size(MediaKind::Movie);
+    let (w, h) = (POSTER_W, poster_h(MediaKind::Movie, POSTER_W));
     let key = format!("home-room-{}", place.1);
 
     let badge = row()
@@ -669,10 +733,13 @@ fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -
         .on_press(move |state: &mut DesktopState| state.open_home_room(index))
 }
 
-/// Columns of a poster grid on a page `width` points wide, as far apart as on the shelves.
-fn columns(width: f32) -> usize {
+/// Columns of a poster grid on a page `width` points wide, as far apart as on the shelves, and how
+/// wide each is. Together they fill the page, as on Web.
+fn columns(width: f32) -> (usize, f32) {
     let track = width - INSET * 2.0;
-    (((track + GAP) / (POSTER_W + GAP)).floor() as usize).max(1)
+    let across = (((track + GAP) / (POSTER_W + GAP)).floor() as usize).max(1);
+    let gaps = GAP * (across - 1) as f32;
+    (across, ((track - gaps) / across as f32).floor())
 }
 
 /// Every poster of a list, building only the rows in view. `build` draws the tile at an index.
@@ -682,9 +749,9 @@ pub(super) fn poster_grid(
     count: usize,
     kind: MediaKind,
     width: f32,
-    build: fn(&DesktopState, usize) -> El,
+    build: fn(&DesktopState, usize, f32) -> El,
 ) -> El {
-    let across = columns(width);
+    let (across, w) = columns(width);
     s.grid_columns.set(across);
     let palette = p();
     col()
@@ -697,18 +764,18 @@ pub(super) fn poster_grid(
         .virtual_grid_cols(across)
         .virtual_grid(
             count,
-            (POSTER_W, poster_size(kind).1 + CAPTION_H),
+            (w, poster_h(kind, w) + CAPTION_H),
             |_: &DesktopState, i| format!("cell-{i}").into(),
             // Rows are built after the page, once its palette is no longer set.
             move |s: &DesktopState, i| // The grid names each cell, so the tile inside keeps its own key.
-                with_palette(palette, || row().child(build(s, i))),
+                with_palette(palette, || row().child(build(s, i, w))),
         )
 }
 
 /// Shape-matched stand-in for a poster grid or row.
 pub(super) fn grid_skeleton(what: &str, kind: MediaKind, width: f32) -> El {
-    let across = columns(width);
-    let (w, h) = poster_size(kind);
+    let (across, w) = columns(width);
+    let h = poster_h(kind, w);
     row()
         .key("grid-loading")
         .role("status")
@@ -743,7 +810,7 @@ pub(super) fn listing(
     what: &str,
     list: &Listing,
     width: f32,
-    build: fn(&DesktopState, usize) -> El,
+    build: fn(&DesktopState, usize, f32) -> El,
 ) -> El {
     let kind = list
         .items
@@ -759,12 +826,12 @@ pub(super) fn listing(
 
 /// Everything in one hub, collection or person's list.
 pub(super) fn titles(s: &DesktopState, title: &str, list: &Listing, width: f32) -> El {
-    scroller(listing(s, title, list, width, |s, i| {
+    scroller(listing(s, title, list, width, |s, i, w| {
         match s.page() {
             Some(crate::state::Page::Titles { list, .. }) => list.items.get(i),
             _ => None,
         }
-        .map_or_else(el, |item| title_tile(s, (0, i), item, Context::Browse))
+        .map_or_else(el, |item| sized_tile(s, (0, i), item, Context::Browse, w))
     }))
 }
 
@@ -780,9 +847,9 @@ pub(super) fn watchlist(s: &DesktopState, width: f32) -> El {
         s.watchlist.len(),
         MediaKind::Movie,
         width,
-        |s, i| {
+        |s, i, w| {
             if i < s.watchlist.len() {
-                watchlist_tile(s, (0, i))
+                watchlist_tile(s, (0, i), w)
             } else {
                 el()
             }

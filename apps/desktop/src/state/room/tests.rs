@@ -305,7 +305,7 @@ fn a_room_waits_in_its_lobby_then_outlives_its_player() -> TestResult {
     assert!(rt.find("lobby-hero").is_some());
     assert!(rt.find("video-surface").is_none());
     let tree = rt.accessibility_json().to_string();
-    assert!(tree.contains("In lobby") && tree.contains("Invited"));
+    assert!(tree.contains("Ready") && tree.contains("Invited"));
 
     // Elsewhere in the app, a bar leads back to it.
     commands.try_iter().for_each(drop);
@@ -395,6 +395,37 @@ fn home_watch_together_row_renders_active_rooms_and_joins_on_click()
             .try_iter()
             .any(|cmd| matches!(cmd, Command::Join(id) if id == "room-alpha"))
     );
+    Ok(())
+}
+
+#[test]
+fn friends_are_read_once_for_their_pictures_when_somebody_is_on_screen() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let asked = || {
+        let sent = commands.try_iter();
+        sent.filter(|cmd| matches!(cmd, Command::Faces)).count()
+    };
+    let rooms = |state: &DesktopState, ids: &[u64]| -> Result<Update, serde_json::Error> {
+        let users: Vec<_> = ids.iter().map(|id| serde_json::json!({"id": id})).collect();
+        let rooms = serde_json::json!([{"id": "room", "title": "Room", "users": users}]);
+        let request = Arc::downgrade(&state.rooms_request);
+        Ok(Update::Rooms(request, Ok(serde_json::from_value(rooms)?)))
+    };
+    let alone = rooms(&rt.state, &[1])?;
+    deliver(&mut rt, &updates, alone)?;
+    assert_eq!(asked(), 0);
+
+    for _ in 0..2 {
+        let company = rooms(&rt.state, &[1, 2])?;
+        deliver(&mut rt, &updates, company)?;
+    }
+    assert_eq!(asked(), 1);
+    assert_eq!(rt.state.face_of(2), None);
+
+    let friends = serde_json::json!([{"id": 2, "title": "Maya", "thumb": "https://plex.tv/maya"}]);
+    let friends = Update::Faces(serde_json::from_value(friends)?);
+    deliver(&mut rt, &updates, friends)?;
+    assert_eq!(rt.state.face_of(2), Some("https://plex.tv/maya"));
     Ok(())
 }
 
