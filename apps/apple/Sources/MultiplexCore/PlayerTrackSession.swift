@@ -398,7 +398,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-retry-\(ratingKey)-\(self.coordinator.generation)",
-                        userMessage: "\(serverLabel) does not know which tracks are playing. What was playing goes on. Try again."
+                        userMessage: "\(serverLabel) does not know which tracks are playing. Nothing was changed. Try again."
                     ))
                 case .superseded:
                     break
@@ -445,7 +445,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-burn-\(ratingKey)-\(self.coordinator.generation)",
-                        userMessage: "The subtitles were not turned on, because \(serverName) does not know which tracks are playing. What was playing goes on. Pick them again."
+                        userMessage: "The subtitles were not turned on, because \(serverName) does not know which tracks are playing. Nothing was changed. Pick them again."
                     ))
                 case .superseded:
                     break
@@ -503,7 +503,7 @@ public final class PlayerTrackSession: Sendable {
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
                         key: "streams-reconcile-audio-remux-\(ratingKey)-\(barrierGeneration)",
-                        userMessage: "This device cannot play the audio track \"\(streamLabel)\", and \(serverName) could not be asked to convert it. What was playing goes on. Pick the track again."
+                        userMessage: "This device cannot play the audio track \"\(streamLabel)\", and \(serverName) could not be asked to convert it. Nothing was changed. Pick the track again."
                     ))
                     guard self.coordinator.generation == barrierGeneration else { return }
                     onReconciliationFailed(barrierGeneration)
@@ -606,7 +606,7 @@ public final class PlayerTrackSession: Sendable {
             selection: proposed.streamSelection,
             proposedState: proposed,
             noticeKeyPrefix: "streams-audio",
-            failureMessage: "The audio track was not switched. The current track keeps playing. Try again.",
+            failureMessage: "The audio track was not switched. Try again.",
             isTranscoding: isTranscoding,
             isContextValid: isContextValid,
             persist: persist,

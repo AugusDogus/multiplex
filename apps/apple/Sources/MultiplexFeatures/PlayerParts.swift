@@ -62,33 +62,62 @@ struct PlaybackErrorCard: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(theme.font(.display))
                 .foregroundStyle(theme.palette.warning.color)
-            Text(problem.message)
+            Text([problem.message, resumption].compactMap(\.self).joined(separator: " "))
                 .font(theme.font(.body))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .multilineTextAlignment(.center)
-            HStack(spacing: theme.gap / 2) {
-                Button("Retry", systemImage: "arrow.clockwise") { app.player.retryCurrent() }
-                    .multiplexButton(prominent: true)
-                if app.player.hasMatchingPlaybackServer {
-                    Menu {
-                        ForEach(PlaybackQuality.allCases) { option in
-                            Button(option.label) { app.player.setQuality(option) }
-                        }
-                    } label: {
-                        Label("Pick Quality", systemImage: "slider.horizontal.3")
-                    }
-                    .multiplexButton()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: theme.gap / 2) {
+                    recovery
+                    leaving
                 }
-                if problem.details != nil { DetailsButton(isOpen: $showsDetails).multiplexButton() }
-                Button("Close", role: .cancel) { app.closePlayer() }
-                    .multiplexButton()
+                VStack(spacing: theme.gap / 2) {
+                    HStack(spacing: theme.gap / 2) { recovery }
+                    HStack(spacing: theme.gap / 2) { leaving }
+                }
+                VStack(spacing: theme.gap / 2) {
+                    recovery
+                    leaving
+                }
             }
+            .lineLimit(1)
+            // A row can give a label a fraction of a point too little, which would cut it off.
+            .minimumScaleFactor(0.9)
             if showsDetails, let details = problem.details { DetailsText(details) }
         }
         .padding(theme.edgeInset)
         .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
         .padding(theme.edgeInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Where the video goes on once it is opened again.
+    private var resumption: String? {
+        if app.room.isActive, app.room.link == .connected { return "You will go on from where the room is." }
+        guard app.player.current?.playable != .live, app.player.controller.state.positionMs > 0 else { return nil }
+        return "Your place is kept."
+    }
+
+    @ViewBuilder private var recovery: some View {
+        Button("Retry", systemImage: "arrow.clockwise") { app.player.retryCurrent() }
+            .multiplexButton(prominent: true)
+        if app.player.hasMatchingPlaybackServer {
+            Menu {
+                ForEach(PlaybackQuality.allCases) { option in
+                    Button(option.label) { app.player.setQuality(option) }
+                }
+            } label: {
+                Label("Pick Quality", systemImage: "slider.horizontal.3")
+            }
+            .multiplexButton()
+            .accessibilityLabel("Pick Quality")
+        }
+    }
+
+    @ViewBuilder private var leaving: some View {
+        if problem.details != nil { DetailsButton(isOpen: $showsDetails).multiplexButton() }
+        Button("Close", role: .cancel) { app.closePlayer() }
+            .multiplexButton()
     }
 }
 
@@ -194,7 +223,7 @@ struct RoomPanel: View {
             // No title: the player's header already names what is playing.
             MultiplexRoom(
                 title: nil,
-                sync: app.room.sync,
+                sync: app.room.shownSync,
                 seats: app.roomSeats,
                 notice: app.room.inviteConfirmation,
                 isActive: app.room.isActive,

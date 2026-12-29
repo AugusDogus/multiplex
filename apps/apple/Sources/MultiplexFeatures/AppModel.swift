@@ -200,6 +200,7 @@ public final class AppModel {
             return (UInt64(max(0, time) * 1000), UInt64(duration * 1000))
         }
         player.onRetune = { [weak self] in self?.retune() ?? false }
+        player.onRejoin = { [weak self] in self?.room.reopenStream() ?? false }
         player.onNotice = { [weak self] problem in
             self?.presentNotice(problem)
         }

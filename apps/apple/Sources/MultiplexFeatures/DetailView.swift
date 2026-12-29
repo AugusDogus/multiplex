@@ -216,40 +216,76 @@ struct DetailView: View {
         }
     }
 
+    /// Play or Resume and Watch Together, then the rest. A phone gives the first two a line of their own,
+    /// and one each when large text leaves no room for both.
     private var actions: some View {
-        HStack(spacing: theme.gap / 2) {
-            Button {
-                if let target { app.play(target.episode, episodeQueue: target.season) }
-            } label: {
-                ActionLabel((target?.episode.viewOffset ?? 0) > 0 ? "Resume" : "Play", "play.fill")
-                    .frame(maxWidth: isCompact ? .infinity : nil)
-            }
-            .multiplexButton(prominent: true)
-            .disabled(target == nil)
-            .opacity(target == nil && !isLoading ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
-            Button { Task { await toggleWatched() } } label: {
-                if isSavingWatched {
-                    ProgressView()
-                } else {
-                    Image(systemName: shown.isWatched ? "checkmark.circle.fill" : "checkmark").accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            if isCompact {
+                ViewThatFits(in: .horizontal) {
+                    line { playButton(fills: true); watchTogetherButton(fills: false) }
+                    VStack(spacing: theme.gap / 2) { playButton(fills: true); watchTogetherButton(fills: true) }
+                }
+                line { otherActions }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    line { playButton(fills: false); watchTogetherButton(fills: false); otherActions }
+                    VStack(alignment: .leading, spacing: theme.gap / 2) {
+                        line { playButton(fills: false); watchTogetherButton(fills: false) }
+                        line { otherActions }
+                    }
                 }
             }
-            .multiplexButton(shape: .circle)
-            .disabled(isSavingWatched)
-            .accessibilityLabel(shown.isWatched ? "Mark Unwatched" : "Mark Watched")
-            if let server = app.server, let link = MultiplexDeepLink.to(shown, on: server).webURL {
-                ShareLink(item: link, subject: Text(shown.detailTitle)) {
-                    ActionLabel("Share", "square.and.arrow.up")
-                }
-                .multiplexButton()
-            }
-            Menu { MediaItemMenu(app: app, item: shown, onOwnPage: true) } label: {
-                Image(systemName: "ellipsis")
-            }
-            .multiplexButton(shape: .circle)
-            .accessibilityLabel("More actions")
         }
         .font(theme.font(.caption).weight(.medium))
+    }
+
+    private func line(@ViewBuilder _ buttons: () -> some View) -> some View {
+        HStack(spacing: theme.gap / 2, content: buttons)
+    }
+
+    private func playButton(fills: Bool) -> some View {
+        Button {
+            if let target { app.play(target.episode, episodeQueue: target.season) }
+        } label: {
+            ActionLabel((target?.episode.viewOffset ?? 0) > 0 ? "Resume" : "Play", "play.fill")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .multiplexButton(prominent: true)
+        .disabled(target == nil)
+        .opacity(target == nil && !isLoading ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
+    }
+
+    @ViewBuilder private func watchTogetherButton(fills: Bool) -> some View {
+        if MediaItemMenu.canWatchTogether(shown) {
+            Button { app.inviteToWatch(shown) } label: {
+                ActionLabel(WatchTogetherCopy.title, "person.2.fill").frame(maxWidth: fills ? .infinity : nil)
+            }
+            .multiplexButton()
+        }
+    }
+
+    @ViewBuilder private var otherActions: some View {
+        Button { Task { await toggleWatched() } } label: {
+            if isSavingWatched {
+                ProgressView()
+            } else {
+                Image(systemName: shown.isWatched ? "checkmark.circle.fill" : "checkmark").accessibilityHidden(true)
+            }
+        }
+        .multiplexButton(shape: .circle)
+        .disabled(isSavingWatched)
+        .accessibilityLabel(shown.isWatched ? "Mark Unwatched" : "Mark Watched")
+        if let server = app.server, let link = MultiplexDeepLink.to(shown, on: server).webURL {
+            ShareLink(item: link, subject: Text(shown.detailTitle)) {
+                ActionLabel("Share", "square.and.arrow.up")
+            }
+            .multiplexButton()
+        }
+        Menu { MediaItemMenu(app: app, item: shown, onOwnPage: true) } label: {
+            Image(systemName: "ellipsis")
+        }
+        .multiplexButton(shape: .circle)
+        .accessibilityLabel("More actions")
     }
 
     // MARK: Below the header

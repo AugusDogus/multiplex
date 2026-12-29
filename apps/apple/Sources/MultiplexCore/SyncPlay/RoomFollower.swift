@@ -146,6 +146,13 @@ public struct RoomFollower: Sendable {
         return isUnderWay ? [] : go(to: roomMs, isCorrection: true, player: player, nowMs: nowMs)
     }
 
+    /// Where to open the room's video again after it was lost: as far ahead as the room will be by then.
+    public func reopening(_ machine: SyncplayMachine, durationMs: UInt64?, nowMs: UInt64) -> LivePlaybackSnapshot {
+        let roomMs = machine.projectedPositionMs(at: nowMs) + (machine.paused ? 0 : costs.leadMs(loads: true))
+        let lastMs = durationMs.map { $0 - min($0, Self.endSlackMs) } ?? .max
+        return LivePlaybackSnapshot(positionMs: min(roomMs, lastMs), autoplay: !machine.paused)
+    }
+
     /// Ends a hold or a nudge: the viewer, the room or something else is about to use the player.
     public mutating func end() -> [PlayerMove] {
         var moves: [PlayerMove] = []

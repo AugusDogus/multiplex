@@ -31,6 +31,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var decisionTask: Task<Void, Never>?
     @ObservationIgnored private var isAwaitingDecision = false
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
+    @ObservationIgnored private var starvationTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var fallbackAudioTracks: [MediaTrackOption] = []
@@ -51,9 +52,6 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     #endif
     /// How AVFoundation's error log writes HTTP 404.
     private static let notFoundStatus = -12938
-    private static func stopped(_ cause: String) -> Problem {
-        Problem("Playback stopped: this device could not go on with this video. Your place is kept. Try again, or pick a lower quality to have your server convert it.", details: cause)
-    }
 
     private static let log = Logger(subsystem: "gg.multiplex", category: "AVPlayerPlaybackEngine")
 
@@ -80,6 +78,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         decisionTask = nil
         tracksTask?.cancel()
         tracksTask = nil
+        starvationTask?.cancel()
+        starvationTask = nil
         audibleGroup = nil
         legibleGroup = nil
         fallbackAudioTracks = []
@@ -236,16 +236,26 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             queue: .main
         ) { [weak self] notification in
             let cause = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
-            let detail = cause?.localizedDescription ?? "the stream ended early"
+            let failure = Problem.stopped(by: cause)
             MainActor.assumeIsolated {
                 guard let self, self.loadGeneration == generation else { return }
-                Self.log.error("Stream lost: \(detail, privacy: .public)")
+                Self.log.error("Stream lost: \(failure.details ?? "", privacy: .public)")
                 let snapshot = self.lostSnapshot(autoplay: true)
                 if self.onStreamLost?(snapshot) == true { return }
                 self.state.positionMs = snapshot.positionMs
-                self.state.status = .failed(Self.stopped(detail))
+                self.state.status = .failed(failure)
             }
         })
+        starvationTask = Task { [weak self] in
+            var starvation = Starvation()
+            while true {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.loadGeneration == generation else { return }
+                let isWaiting = self.state.isUnderWay && self.state.isBuffering && !self.isAwaitingDecision
+                let isStarved = starvation.isStarved(isWaiting: isWaiting, bufferedMs: self.reading.bufferedMs.last?.upperBound)
+                if self.state.isStarved != isStarved { self.state.isStarved = isStarved }
+            }
+        }
         if let decision {
             decisionTask = Task { [weak self] in
                 let failure = await TranscodeDecision.request(decision)
@@ -309,8 +319,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             pendingAutoplay = false
             // A channel that did not open the first time often does the second, once the tuner is ready.
             if isLive, onStreamLost?(lostSnapshot(autoplay: true)) == true { return }
-            let detail = player.currentItem?.error?.localizedDescription ?? "Unable to open media stream"
-            state.status = .failed(Self.stopped(detail))
+            state.status = .failed(.stopped(by: player.currentItem?.error))
         case .unknown:
             state.isReadyToPlay = false
         @unknown default:
@@ -647,7 +656,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
         // A channel's failure arrives through its status, which may open it again.
         if !isLive, let error = player.currentItem?.error {
-            state.status = .failed(Self.stopped(error.localizedDescription))
+            state.status = .failed(.stopped(by: error))
             return
         }
         if resumeTargetMs != nil {
