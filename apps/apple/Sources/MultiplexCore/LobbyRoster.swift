@@ -4,11 +4,13 @@ import Foundation
 public struct LobbyParticipant: Sendable, Equatable, Identifiable {
     public enum Status: Sendable, Equatable {
         case inLobby
+        case watching
         case invited
 
         public var label: String {
             switch self {
             case .inLobby: "In lobby"
+            case .watching: "Watching"
             case .invited: "Invited"
             }
         }
@@ -22,6 +24,9 @@ public struct LobbyParticipant: Sendable, Equatable, Identifiable {
     public let status: Status
     /// Whether their player has buffered enough, on every device they are here with. `nil` until they say.
     public let isReady: Bool?
+
+    /// How they are doing, for the lobby's list.
+    public var standing: String { status == .inLobby && isReady == true ? WatchTogetherCopy.seatReady : status.label }
 }
 
 public enum LobbyRoster {
@@ -31,8 +36,9 @@ public enum LobbyRoster {
 
     /// The room's invited users in Plex order (host first), marked by who is connected, then
     /// anyone connected Plex did not list. The local viewer is always in the lobby.
-    public static func participants(room: Room, seats: [Seat], localUser: PlexUser, friends: [PlexFriend] = []) -> [LobbyParticipant] {
+    public static func participants(room: Room, seats: [Seat], isPlaying: Bool = false, localUser: PlexUser, friends: [PlexFriend] = []) -> [LobbyParticipant] {
         let friendsByID = Dictionary(friends.map { ($0.id, $0) }) { first, _ in first }
+        let connected = isPlaying ? LobbyParticipant.Status.watching : .inLobby
         var unmatched = seats
         var list = room.users.map { user in
             let isLocal = user.id == localUser.id
@@ -52,7 +58,7 @@ public enum LobbyRoster {
                 thumb: friend?.thumb ?? (isLocal ? localUser.thumb : nil),
                 isLocal: isLocal,
                 isHost: WatchTogether.isHost(of: room, userID: user.id),
-                status: isLocal || !devices.isEmpty ? .inLobby : .invited,
+                status: isLocal || !devices.isEmpty ? connected : .invited,
                 isReady: isReady(on: devices)
             )
         }
@@ -68,7 +74,7 @@ public enum LobbyRoster {
                 thumb: friend?.thumb,
                 isLocal: isLocal,
                 isHost: false,
-                status: .inLobby,
+                status: connected,
                 isReady: isReady(on: devices)
             ))
         }
@@ -93,13 +99,25 @@ public enum LobbyRoster {
         return Int(name.userID)
     }
 
-    /// The lobby's status line. It only says what will actually happen.
-    public static func hint(participants: [LobbyParticipant], isHost: Bool, canStart: Bool, isPlaying: Bool) -> String {
-        if isPlaying { return "The room is already playing. Press Join to catch up." }
-        if participants.count <= 1 { return "Invite a friend to start watching together." }
-        if participants.contains(where: { $0.status == .invited }) { return "Waiting for everyone to join" }
-        if isHost { return canStart ? "Everyone is here. Press Start to watch." : "Getting the stream ready" }
-        return WatchTogetherCopy.waitingForHost
+    /// The lobby's status line, in the words every app uses: who Start still waits for, else who has
+    /// not come yet. `needsRejoin` is whether this device's player was closed, so it cannot get ready.
+    public static func hint(participants: [LobbyParticipant], isHost: Bool, needsRejoin: Bool = false, isPlaying: Bool) -> String {
+        if isPlaying { return "Playing now. Join to catch up." }
+        if needsRejoin { return "Join to open the player again." }
+        guard isHost else { return WatchTogetherCopy.waitingForHost }
+        let missing = participants.filter { $0.status == .invited }
+        let here = participants.filter { $0.status != .invited }
+        let waiting = here.filter { $0.isReady != true }
+        func named(_ people: [LobbyParticipant]) -> String {
+            people.map { $0.isLocal ? "you" : $0.name }.joined(separator: " and ")
+        }
+        if waiting.count > 1, waiting.count == here.count { return "Waiting for everyone to buffer" }
+        if waiting.count > 2 { return "Waiting for \(waiting.count) viewers to buffer" }
+        if !waiting.isEmpty { return "Waiting for \(named(waiting)) to buffer" }
+        if participants.count <= 1 { return "Nobody else is invited yet. Invite friends, or start alone." }
+        if missing.isEmpty { return "Everyone you invited is ready. Start when you like." }
+        let who = missing.count > 2 ? "\(missing.count) friends have" : "\(named(missing)) \(missing.count == 1 ? "has" : "have")"
+        return "\(who) not joined yet. You can start without them."
     }
 }
 

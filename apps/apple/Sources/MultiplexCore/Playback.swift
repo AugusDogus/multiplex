@@ -83,9 +83,9 @@ extension Problem {
     public static func stopped(by cause: (any Error)?) -> Problem {
         let details = cause?.localizedDescription ?? "the stream ended early"
         guard let cause, isLostConnection(cause as NSError) else {
-            return Problem("Playback stopped: this device could not go on with this video. Try again, or pick a lower quality to have your server convert it.", details: details)
+            return Problem("This device cannot play this file. Your server can convert it to a lower quality.", details: details)
         }
-        return Problem("Playback stopped: this device lost its connection to your Plex server. Check the network, then retry.", details: details)
+        return Problem("Playback stopped because the server no longer answers.", details: details)
     }
 
     /// Players wrap the network's own error in one of theirs.
@@ -157,6 +157,13 @@ public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable
         case .p720: "720p · 4 Mbps"
         case .p480: "480p · 1.5 Mbps"
         }
+    }
+
+    /// The next one down; `nil` at the lowest.
+    public var lower: PlaybackQuality? {
+        let all = Self.allCases
+        guard let index = all.firstIndex(of: self), index + 1 < all.count else { return nil }
+        return all[index + 1]
     }
 
     public var shortLabel: String {
@@ -492,5 +499,13 @@ public enum PlaybackPlanner {
 
     static func seconds(_ value: Double) -> String {
         value.rounded() == value ? String(Int(value)) : String(value)
+    }
+}
+
+public enum PlaybackSpeed {
+    /// What a speed is called: `Normal`, `0.5×`, `2×`.
+    public static func label(_ speed: Double) -> String {
+        if speed == 1 { return "Normal" }
+        return speed.rounded() == speed ? "\(Int(speed))×" : "\(speed)×"
     }
 }

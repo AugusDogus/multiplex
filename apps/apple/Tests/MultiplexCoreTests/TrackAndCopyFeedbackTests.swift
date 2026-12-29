@@ -74,4 +74,8 @@ struct TrackAndCopyFeedbackTests {
         #expect(rows[41] == .init(title: "English", detail: "Forced · PGS"))
         #expect(rows[42] == .init(title: "English SDH", detail: nil))
     }
+
+    @Test func speedsAreCalledTheSameOnEveryScreen() {
+        #expect([0.5, 1, 1.25, 2].map(PlaybackSpeed.label) == ["0.5×", "Normal", "1.25×", "2×"])
+    }
 }

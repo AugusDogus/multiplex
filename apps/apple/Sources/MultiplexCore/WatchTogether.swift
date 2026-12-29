@@ -91,14 +91,14 @@ public enum WatchTogetherCopy {
     public static let connected = "SyncPlay connected"
     public static let disconnectedHint = "Lost the connection to the room. Playback stays where it is; reconnect to sync again, or leave the room."
 
-    /// `Start` or `Start (2)` for the room-creation picker.
-    public static func startRoom(inviting count: Int) -> String {
-        count > 0 ? "\(start) (\(count))" : start
+    /// `Create room`, or `Invite 2` once somebody is picked.
+    public static func createRoom(inviting count: Int) -> String {
+        count > 0 ? "Invite \(count)" : createRoom
     }
 
-    /// `Invite` or `Invite (2)` for the in-room picker.
+    /// `Invite` or `Invite 2` for the in-room picker.
     public static func sendInvites(count: Int) -> String {
-        count > 0 ? "Invite (\(count))" : "Invite"
+        count > 0 ? "Invite \(count)" : "Invite"
     }
 
     /// Confirmation after `POST /rooms/{id}/invite` succeeds.
@@ -153,7 +153,7 @@ public enum AppleScreenCopy {
     public static let openSignIn = "Open Plex sign-in"
     public static let signInWaiting = "Waiting for Plex sign-in"
     public static let signInRequesting = "Connecting to Plex"
-    public static let searchPrompt = "Movies, shows, music"
+    public static let searchPrompt = "Search"
     public static let offline = "Offline, waiting to reconnect"
     public static let homePinPrompt = "4-digit PIN"
     public static let homePinHint = "Enter the profile's 4-digit PIN."
@@ -175,10 +175,10 @@ public enum AppleScreenCopy {
         case .home:
             [
                 "Home", WatchTogetherCopy.title, WatchTogetherCopy.badge, WatchTogetherCopy.joining, "Continue Watching", "Watchlist",
-                "Resume", "Start over", "Details", "Remove from Continue Watching", offline,
+                "Resume", "Start Over", "Details", "Remove from Continue Watching", offline,
             ]
         case .library:
-            ["Favorite Libraries", MediaFormat.itemCount(0), MediaFormat.itemCount(1), MediaFormat.itemCount(42)]
+            ["Pinned Libraries", MediaFormat.itemCount(0), MediaFormat.itemCount(1), MediaFormat.itemCount(42)]
                 + LibraryTab.allCases.flatMap { [$0.label, $0.emptyMessage] }
         case .roomsEmpty:
             [WatchTogetherCopy.noRooms, WatchTogetherCopy.noFriends]
@@ -206,7 +206,7 @@ public enum AppleScreenCopy {
                 MediaFormat.remaining(durationMs: 2_700_000, viewOffsetMs: 0) ?? "", "Watched", "Mark Watched", "Mark Unwatched",
             ]
         case .playerSolo:
-            [WatchTogetherCopy.title, WatchTogetherCopy.startRoom(inviting: 0), WatchTogetherCopy.startRoom(inviting: 2), "LIVE", "Quality", "Playback Speed", "Audio Stream", "Subtitles", "Auto Play", "Skip Intro", "Skip Credits", "Up Next"]
+            [WatchTogetherCopy.title, WatchTogetherCopy.createRoom(inviting: 0), WatchTogetherCopy.createRoom(inviting: 2), "LIVE", "Quality", "Playback Speed", "Audio Stream", "Subtitles", "Auto Play", "Skip Intro", "Skip Credits", "Up Next"]
         case .playerRoom:
             [
                 WatchTogetherCopy.inSync, WatchTogetherCopy.catchingUp, WatchTogetherCopy.easingBack,
@@ -214,9 +214,9 @@ public enum AppleScreenCopy {
                 WatchTogetherCopy.leave, WatchTogetherCopy.inviteFriends,
             ]
         case .search:
-            ["Search", searchPrompt, "Searching"]
+            [searchPrompt, "Searching"]
         case .settings:
-            ["Servers", "Profiles", "Account", "Billing", "Log out", homePinPrompt, homePinHint, "Switch Profile", "Plex Home PIN"]
+            ["Servers", "Profiles", "Account", "Billing", "Sign Out", homePinPrompt, homePinHint, "Switch Profile", "Plex Home PIN"]
         }
     }
 }

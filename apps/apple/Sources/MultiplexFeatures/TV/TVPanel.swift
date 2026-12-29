@@ -50,7 +50,7 @@ struct TVPanel<Content: View>: View {
         }
         .ignoresSafeArea()
         .environment(stage)
-        // The first row takes focus once it has slid in, and again when a choice replaces the rows.
+        // The row that is chosen, or else the first, takes focus once it has slid in, and again when a choice replaces the rows.
         .task(id: title) {
             try? await Task.sleep(for: .milliseconds(Int(MultiplexTokens.Motion.sheetMs)))
             await stage.requestFocus()
@@ -105,7 +105,7 @@ struct TVPanelRow: View {
             }
         }
         .buttonStyle(TVRowStyle())
-        .modifier(OffersFocus())
+        .modifier(OffersFocus(isChosen: isSelected == true))
         .accessibilityAddTraits(isSelected == true ? .isSelected : [])
     }
 }
@@ -120,7 +120,7 @@ struct TVSheetPanel: View {
         case let .invite(item):
             TVFriendPanel(
                 title: WatchTogetherCopy.title, detail: item.detailTitle,
-                confirm: { WatchTogetherCopy.startRoom(inviting: $0) }, allowsNobody: true
+                confirm: { WatchTogetherCopy.createRoom(inviting: $0) }, allowsNobody: true
             ) { friends in Task { await app.room.start(watching: item, invite: friends) } }
         case .roomInvite:
             TVFriendPanel(

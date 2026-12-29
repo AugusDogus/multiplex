@@ -115,7 +115,7 @@ struct LobbyView: View {
         case .idle, .connected:
             return LobbyRoster.hint(
                 participants: participants, isHost: app.room.isHost,
-                canStart: app.room.canStart || needsRejoin, isPlaying: app.room.isRoomPlaying
+                needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
             )
         }
     }
@@ -192,7 +192,7 @@ struct LobbyView: View {
             PersonAvatar(name: person.name, url: app.profilePhoto(person.thumb), size: theme.gap * 2.6)
                 .overlay(alignment: .bottomTrailing) {
                     Circle()
-                        .fill(person.status == .inLobby ? theme.palette.accent.color : theme.palette.offline.color)
+                        .fill(person.status != .invited ? theme.palette.accent.color : theme.palette.offline.color)
                         .frame(width: dot, height: dot)
                         .overlay { Circle().strokeBorder(theme.palette.surface1.color, lineWidth: theme.hairline * 3) }
                 }
@@ -207,7 +207,7 @@ struct LobbyView: View {
                     }
                 }
                 .font(theme.font(.caption))
-                Text(person.status.label)
+                Text(person.standing)
                     .font(theme.font(.overline))
                     .foregroundStyle(theme.palette.textSecondary.color)
             }

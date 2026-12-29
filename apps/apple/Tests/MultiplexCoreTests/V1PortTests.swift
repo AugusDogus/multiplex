@@ -350,7 +350,7 @@ struct SearchAcrossServersTests {
             "10-0-0-3.abc.plex.direct/hubs/search": FakeHTTP.json(Self.hubs),
         ])
         let found = try await LibraryClient.search(context(http), [Fixtures.server, archive], query: "light")
-        #expect(found.sections.map(\.group.label) == ["Movies", "TV Shows & Episodes"])
+        #expect(found.sections.map(\.group.label) == ["Movies", "Episodes"])
         #expect(found.sections[0].results.map(\.server.name) == ["Home", "Archive"])
         #expect(Set(found.sections[0].results.map(\.id)).count == 2)
         #expect(found.sections[0].results[0].detail == "2024 · Movie")
@@ -456,19 +456,34 @@ struct LobbyRosterTests {
         #expect(list.map(\.status) == [.invited, .inLobby, .inLobby])
     }
 
+    @Test func whoeverIsHereWatchesOnceTheRoomPlays() throws {
+        func standings(isPlaying: Bool) throws -> [String] {
+            LobbyRoster.participants(
+                room: try room(#"{"id":37,"title":"Viewer 37"},{"id":81,"title":"Sam"},{"id":82,"title":"Alex"}"#),
+                seats: [Seat(username: "viewer37", isReady: true), Seat(username: "Sam", isReady: false)], isPlaying: isPlaying, localUser: Self.me
+            ).map(\.standing)
+        }
+        #expect(try standings(isPlaying: false) == ["Ready", "In lobby", "Invited"])
+        #expect(try standings(isPlaying: true) == ["Watching", "Watching", "Invited"])
+    }
+
     @Test func hintSaysWhatWillHappen() throws {
-        func hint(_ users: String, seats: [Seat] = [], host: Bool = true, canStart: Bool = true, playing: Bool = false) throws -> String {
+        let me = Seat(username: "viewer37", isReady: true)
+        func hint(_ users: String, seats: [Seat] = [], host: Bool = true, needsRejoin: Bool = false, playing: Bool = false) throws -> String {
             LobbyRoster.hint(
                 participants: LobbyRoster.participants(room: try room(users), seats: seats, localUser: Self.me),
-                isHost: host, canStart: canStart, isPlaying: playing
+                isHost: host, needsRejoin: needsRejoin, isPlaying: playing
             )
         }
         let both = #"{"id":37,"title":"Viewer 37"},{"id":81,"title":"Sam"}"#
         let sam = [Seat(username: "Sam", isReady: true)]
-        #expect(try hint(#"{"id":37,"title":"Viewer 37"}"#) == "Invite a friend to start watching together.")
-        #expect(try hint(both) == "Waiting for everyone to join")
-        #expect(try hint(both, seats: sam) == "Everyone is here. Press Start to watch.")
-        #expect(try hint(both, seats: sam, canStart: false) == "Getting the stream ready")
+        #expect(try hint(#"{"id":37,"title":"Viewer 37"}"#, seats: [me]) == "Nobody else is invited yet. Invite friends, or start alone.")
+        #expect(try hint(both, seats: [me]) == "Sam has not joined yet. You can start without them.")
+        #expect(try hint(both, seats: [me] + sam) == "Everyone you invited is ready. Start when you like.")
+        #expect(try hint(both, seats: sam) == "Waiting for you to buffer")
+        #expect(try hint(both, seats: sam, needsRejoin: true) == "Join to open the player again.")
+        #expect(try hint(both, seats: [me, Seat(username: "Sam", isReady: false)]) == "Waiting for Sam to buffer")
+        #expect(try hint(both, seats: [Seat(username: "Sam", isReady: false)]) == "Waiting for everyone to buffer")
         #expect(try hint(both, seats: sam, host: false) == WatchTogetherCopy.waitingForHost)
         #expect(try hint(both, playing: true).contains("Join"))
     }

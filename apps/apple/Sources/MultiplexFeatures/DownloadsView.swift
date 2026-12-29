@@ -59,6 +59,7 @@ public struct DownloadsView: View {
                         downloadRow(entry)
                     }
                 }
+                .contentMargins(.top, theme.gap, for: .scrollContent)
             }
         }
         .navigationTitle(offlineMode ? "Offline Downloads" : "Downloads")
@@ -82,35 +83,36 @@ public struct DownloadsView: View {
             Spacer(minLength: 0)
             switch entry.status {
             case .queued, .preparing, .downloading:
-                Button("Cancel", systemImage: "xmark.circle") {
-                    app.downloads.deleteDownload(key: entry.key)
+                Button { app.downloads.deleteDownload(key: entry.key) } label: {
+                    Image(systemName: "xmark.circle")
+                        .modifier(FingerSized())
                 }
-                .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
+                .accessibilityLabel("Cancel the download of \(entry.item.title)")
             case .completed:
                 Button("Play", systemImage: "play.fill") {
                     app.playDownloaded(entry)
                 }
                 .labelStyle(.iconOnly)
                 .multiplexButton(prominent: true, shape: .circle)
-                Button("Delete", systemImage: "trash", role: .destructive) {
-                    app.downloads.deleteDownload(key: entry.key)
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                deleteButton(for: entry)
             case .failed:
-                Button("Retry", systemImage: "arrow.clockwise") {
-                    app.downloads.retryDownload(key: entry.key)
+                Button { app.downloads.retryDownload(key: entry.key) } label: {
+                    Image(systemName: "arrow.clockwise").modifier(FingerSized())
                 }
-                .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
-                Button("Delete", systemImage: "trash", role: .destructive) {
-                    app.downloads.deleteDownload(key: entry.key)
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
+                .accessibilityLabel("Try Again")
+                deleteButton(for: entry)
             }
         }
+    }
+
+    private func deleteButton(for entry: DownloadEntry) -> some View {
+        Button(role: .destructive) { app.downloads.deleteDownload(key: entry.key) } label: {
+            Image(systemName: "trash").modifier(FingerSized())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Delete the download of \(entry.item.title)")
     }
 
     private func rowSubtitle(for entry: DownloadEntry) -> String? {
@@ -129,7 +131,8 @@ public struct DownloadsView: View {
         switch entry.status {
         case let .queued(progress), let .preparing(progress), let .downloading(progress):
             VStack(alignment: .leading, spacing: theme.gap / 4) {
-                ProgressView(value: progress)
+                // Nothing to measure yet: an empty bar would read as one that is stuck.
+                if progress > 0 { ProgressView(value: progress) }
                 Text(app.standing(of: entry))
                     .font(theme.font(.caption).monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
@@ -151,6 +154,18 @@ public struct DownloadsView: View {
                 .font(theme.font(.caption))
                 .foregroundStyle(theme.palette.warning.color)
         }
+    }
+}
+
+/// A lone icon, with room for a finger around it.
+private struct FingerSized: ViewModifier {
+    @Environment(\.multiplexTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .font(theme.font(.body))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 }
 #endif

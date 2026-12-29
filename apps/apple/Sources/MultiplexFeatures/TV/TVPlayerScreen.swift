@@ -250,7 +250,8 @@ public struct PlayerScreen: View {
     }
 
     private func titleBlock(_ title: String, detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: theme.gap / 4) {
+        // Close together: a gap put the second line on the edge of a wide film's picture.
+        VStack(alignment: .leading, spacing: 0) {
             Text(title)
                 .font(theme.font(.title))
                 .foregroundStyle(theme.palette.textPrimary.color)
@@ -533,7 +534,7 @@ private struct TVPlayerPanel: View {
             if let item = app.player.current {
                 TVFriendPanel(
                     title: WatchTogetherCopy.title, detail: item.detailTitle,
-                    confirm: { WatchTogetherCopy.startRoom(inviting: $0) }, allowsNobody: true
+                    confirm: { WatchTogetherCopy.createRoom(inviting: $0) }, allowsNobody: true
                 ) { friends in Task { await app.room.start(watching: item, invite: friends) } }
             }
         case .room:
@@ -576,9 +577,9 @@ private struct TVPlayerPanel: View {
     private func value(of setting: Setting) -> String {
         switch setting {
         case .quality: app.player.quality.shortLabel
-        case .subtitles: subtitleChoices.first(where: \.isSelected)?.title ?? "Off"
+        case .subtitles: subtitleChoices.first(where: \.isSelected)?.title ?? "None"
         case .audio: audioChoices.first(where: \.isSelected)?.title ?? "Default"
-        case .speed: Self.label(speed: app.player.playbackSpeed)
+        case .speed: PlaybackSpeed.label(app.player.playbackSpeed)
         }
     }
 
@@ -593,14 +594,12 @@ private struct TVPlayerPanel: View {
 
     private var speed: some View {
         ForEach(PlayerModel.availableSpeeds, id: \.self) { speed in
-            TVPanelRow(title: Self.label(speed: speed), isSelected: speed == app.player.playbackSpeed) {
+            TVPanelRow(title: PlaybackSpeed.label(speed), isSelected: speed == app.player.playbackSpeed) {
                 app.player.setPlaybackSpeed(speed)
                 dismiss()
             }
         }
     }
-
-    private static func label(speed: Double) -> String { "\(speed.formatted())×" }
 
     // MARK: Tracks
 
@@ -650,7 +649,7 @@ private struct TVPlayerPanel: View {
     private var audio: some View { rows(audioChoices) }
 
     @ViewBuilder private var subtitles: some View {
-        TVPanelRow(title: "Off", isSelected: !subtitleChoices.contains(where: \.isSelected)) {
+        TVPanelRow(title: "None", isSelected: !subtitleChoices.contains(where: \.isSelected)) {
             if app.player.hasMatchingPlaybackServer, app.player.current?.subtitleStreams.isEmpty == false {
                 app.player.selectPlexSubtitleStream(nil)
             } else {
@@ -689,7 +688,7 @@ private struct TVPlayerPanel: View {
         }
         ForEach(app.roomSeats) { seat in
             HStack(spacing: theme.gap / 2) {
-                PersonAvatar(name: seat.name, url: nil, size: theme.gap * 1.5)
+                PersonAvatar(name: seat.name, url: seat.photo, size: theme.gap * 1.5)
                 Text(seat.name).font(theme.font(.caption)).foregroundStyle(theme.palette.textPrimary.color)
                 Spacer(minLength: 0)
                 if seat.isHost { Text("Host").font(theme.font(.overline)).foregroundStyle(theme.palette.textSecondary.color) }

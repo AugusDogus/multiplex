@@ -56,12 +56,11 @@ struct PlaybackRulesTests {
         let silent = NSError(domain: NSURLErrorDomain, code: NSURLErrorResourceUnavailable)
         for cause in [lost, wrapped, silent] {
             let message = Problem.stopped(by: cause).message
-            #expect(message.contains("lost its connection to your Plex server"))
-            #expect(!message.contains("lower quality"))
+            #expect(message == "Playback stopped because the server no longer answers.")
         }
         let undecodable = NSError(domain: "AVFoundationErrorDomain", code: -11833)
         for cause in [undecodable, nil] {
-            #expect(Problem.stopped(by: cause).message.contains("pick a lower quality"))
+            #expect(Problem.stopped(by: cause).message.contains("a lower quality"))
         }
     }
 
