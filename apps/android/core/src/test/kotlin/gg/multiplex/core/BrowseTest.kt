@@ -222,6 +222,20 @@ class BrowseTest {
     }
 
     @Test
+    fun `search finds people, each once with the libraries they are in`() = runTest {
+        fun person(name: String, path: String, library: String) = """{"tag":"$name","key":"$path","librarySectionTitle":"$library"}"""
+        val people = listOf(person("Ana Reyes", "/library/sections/1/all?actor=5", "Movies"), person("Ana Reyes", "/library/sections/2/all?actor=5", "TV Shows"), """{"tag":"No Page"}""")
+        val body = """{"Hub":[{"title":"Actors","type":"actor","Directory":[${people.joinToString(",")}]},
+            {"title":"Directors","type":"director","Directory":[${person("Ana Reyes", "/library/sections/1/all?director=5", "Movies")}]},
+            {"title":"Genres","type":"genre","Directory":[${person("Anarchy", "/library/sections/1/all?genre=9", "Movies")}]}]}"""
+        serve(mapOf("/hubs/search" to body)) { den, _ ->
+            val results = ok(SearchResults.search(library, listOf(den), "ana"))
+            assertFalse(results.isEmpty)
+            assertEquals(listOf("5" to listOf("Movies", "TV Shows"), null to listOf("Movies")), results.people.map { it.id to it.libraries })
+        }
+    }
+
+    @Test
     fun `search asks for collections, and each keeps the server it is on`() = runTest {
         fun hubs(vararg rows: String) = """{"Hub":[{"title":"Collections","type":"collection","size":${rows.size},"Metadata":[${rows.joinToString(",")}]}]}"""
         val collection = """{"ratingKey":"901","key":"/library/collections/901/children","type":"collection","title":"Heists","thumb":"/c/901","childCount":"4"}"""

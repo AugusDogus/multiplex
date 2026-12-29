@@ -38,7 +38,6 @@ import gg.multiplex.android.Home
 import gg.multiplex.android.SearchState
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.SearchResults
 import kotlinx.coroutines.flow.drop
@@ -67,7 +66,7 @@ internal fun searchShelves(results: SearchResults, several: Boolean): List<TvShe
             captioned = true,
         )
     }
-    val people = results.people.map { TvCardModel.Person(it.server, it.name, listOfNotNull(it.library, it.server.name.takeIf { _ -> several }).joinToString(" · "), it.thumb, page = Cast.idIn(it.path)?.let { id -> TvPage.Person(it.server, id, it.name) } ?: TvPage.Grid(it.server, it.name, it.path), key = "${it.server.machineIdentifier}/${it.path}") }
+    val people = results.people.map { TvCardModel.Person(it.server, it.name, (it.libraries + listOfNotNull(it.server.name.takeIf { _ -> several })).joinToString(" · "), it.thumb, page = it.id?.let { id -> TvPage.Person(it.server, id, it.name) } ?: TvPage.Grid(it.server, it.name, it.path), key = "${it.server.machineIdentifier}/${it.path}") }
     return listOf(
         shelf("Movies", "movie"),
         shelf("TV Shows", "show", "season"),

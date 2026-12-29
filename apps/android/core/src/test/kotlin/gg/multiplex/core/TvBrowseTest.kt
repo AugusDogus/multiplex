@@ -135,7 +135,7 @@ class TvBrowseTest {
             val found = SearchResults.of(listOf(server to library.search(server, "tom")))
             val person = found.people.single()
             assertEquals("Tom Hanks" to "/library/sections/1/all?actor=9", person.name to person.path)
-            assertEquals("Movies", person.library)
+            assertEquals(listOf("Movies"), person.libraries)
         }
     }
 
