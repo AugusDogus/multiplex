@@ -309,6 +309,15 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun songs(server: VerifiedServer, artistKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List the songs of $artistKey", "/library/metadata/${encode(artistKey)}/allLeaves", MetadataBody.serializer()).map { it.metadata }
 
+    /** Everything of [type] in a library with [person] in it, newest first. */
+    suspend fun withPerson(server: VerifiedServer, sectionKey: String, type: Int, person: String): PlexResult<List<MediaItem>> =
+        pms(
+            server,
+            "List what person $person is in",
+            "/library/sections/${encode(sectionKey)}/all?type=$type&actor=${encode(person)}&sort=originallyAvailableAt:desc",
+            MetadataBody.serializer(),
+        ).map { it.metadata }
+
     /** One item by metadata key, for example the one a Watch Together room points at. */
     suspend fun item(server: VerifiedServer, key: String): PlexResult<MediaItem> =
         pms(server, "Load $key", key, MetadataBody.serializer()).flatMap { body ->

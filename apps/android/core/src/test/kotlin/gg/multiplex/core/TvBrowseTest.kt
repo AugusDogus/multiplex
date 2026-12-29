@@ -1,6 +1,7 @@
 package gg.multiplex.core
 
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.LetterIndex
 import gg.multiplex.core.media.LibraryClient
@@ -58,8 +59,37 @@ class TvBrowseTest {
             assertEquals("1", seen.single().url.queryParameter("includeChapters"))
             assertEquals("/library/metadata/7/clearLogo/9", MediaFacts.titleArt(item))
             assertEquals(listOf("Chapter 1" to 0L, "The Bank" to 60_000L), item.chapters.map { it.label to it.startTimeOffset })
-            assertEquals("/library/sections/1/all?actor=5", MediaFacts.castPath(item, item.roles[0]))
-            assertNull("a person without a filter has no page", MediaFacts.castPath(item, item.roles[1]))
+            assertEquals("5", Cast.idOf(item.roles[0]))
+            assertNull("a person without a number has no page", Cast.idOf(item.roles[1]))
+        }
+    }
+
+    @Test
+    fun `a person is looked for in every library of films and shows, and in episodes only when in neither`() = runTest {
+        fun title(key: String, type: String) = """{"ratingKey":"$key","key":"/library/metadata/$key","type":"$type","title":"$key"}"""
+        val sections = """"Directory":[{"key":"1","type":"movie","title":"Movies"},{"key":"2","type":"show","title":"TV"},{"key":"3","type":"artist","title":"Music"},{"key":"4","type":"movie","title":"Kids"}]"""
+        MockWebServer().use { server ->
+            val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.url
+                    if (url.encodedPath == "/library/sections") return MockResponse.Builder().body("""{"MediaContainer":{$sections}}""").build()
+                    val ask = "${url.pathSegments[2]} type ${url.queryParameter("type")} actor ${url.queryParameter("actor")}"
+                    asked += ask
+                    val rows = when (ask) {
+                        "1 type 1 actor 5" -> title("heat", "movie")
+                        "4 type 1 actor 5" -> title("cars", "movie")
+                        "2 type 4 actor 9" -> title("guest", "episode")
+                        else -> ""
+                    }
+                    return MockResponse.Builder().body("""{"MediaContainer":{"Metadata":[$rows]}}""").build()
+                }
+            }
+            server.start()
+            val den = VerifiedServer("Den", "den", server.url("/").toString().trimEnd('/'), "t", local = true, relay = false)
+            assertEquals(listOf("Movies" to listOf("heat", "cars")), ok(Cast.appearances(library, den, "5")).rows.map { (name, items) -> name to items.map { it.title } })
+            assertEquals(setOf("1 type 1 actor 5", "4 type 1 actor 5", "2 type 2 actor 5"), asked.toSet())
+            assertEquals(listOf("Episodes" to listOf("guest")), ok(Cast.appearances(library, den, "9")).rows.map { (name, items) -> name to items.map { it.title } })
         }
     }
 

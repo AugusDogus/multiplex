@@ -1,9 +1,11 @@
 package gg.multiplex.android
 
 import gg.multiplex.core.discovery.VerifiedServer
-import gg.multiplex.core.media.BrowseType
-import gg.multiplex.core.media.FilterValue
+import gg.multiplex.core.media.Appearances
 import gg.multiplex.core.media.BrowseFilter
+import gg.multiplex.core.media.BrowseType
+import gg.multiplex.core.media.Cast
+import gg.multiplex.core.media.FilterValue
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.ItemsPage
 import gg.multiplex.core.media.LetterIndex
@@ -248,6 +250,7 @@ sealed interface PlayState {
 class Catalog(private val client: LibraryClient, private val scope: CoroutineScope) {
     private val libraries = mutableMapOf<LibraryRef, LibraryBrowser>()
     private val grids = mutableMapOf<Pair<String, String>, PagedItems>()
+    private val people = mutableMapOf<Pair<String, String>, MutableStateFlow<Remote<Appearances>>>()
     private val details = mutableMapOf<Pair<String, String>, MutableStateFlow<ItemDetails>>()
 
     fun library(server: VerifiedServer, section: Section): LibraryBrowser =
@@ -256,6 +259,25 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
     /** Everything behind a hub's [key]. */
     fun grid(server: VerifiedServer, key: String): PagedItems =
         grids.getOrPut(server.machineIdentifier to key) { PagedItems(scope) { page -> client.hubItems(server, key, page) } }
+
+    private fun titles(server: VerifiedServer, person: String): MutableStateFlow<Remote<Appearances>> =
+        people.getOrPut(server.machineIdentifier to person) { MutableStateFlow(Remote.Idle) }
+
+    /** What [server] has with [person] in it. */
+    fun appearances(server: VerifiedServer, person: String): StateFlow<Remote<Appearances>> = titles(server, person).asStateFlow()
+
+    /** Loads [appearances]. What is on screen is still right while it does, and when it fails. */
+    suspend fun loadAppearances(server: VerifiedServer, person: String) {
+        val state = titles(server, person)
+        state.update { if (it is Remote.Loaded) it else Remote.Loading }
+        val loaded = Cast.appearances(client, server, person)
+        state.update { shown ->
+            when (loaded) {
+                is PlexResult.Ok -> Remote.Loaded(loaded.value)
+                is PlexResult.Err -> if (shown is Remote.Loaded) shown else Remote.Failed(loaded.error)
+            }
+        }
+    }
 
     private fun entry(server: VerifiedServer, item: MediaItem): MutableStateFlow<ItemDetails> =
         details.getOrPut(server.machineIdentifier to item.ratingKey) {
@@ -324,6 +346,9 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
     fun change(server: VerifiedServer, update: (MediaItem) -> MediaItem) {
         libraries.values.filter { it.server.machineIdentifier == server.machineIdentifier }.forEach { it.change(update) }
         grids.filterKeys { it.first == server.machineIdentifier }.values.forEach { it.change(update) }
+        people.filterKeys { it.first == server.machineIdentifier }.values.forEach { state ->
+            state.update { if (it is Remote.Loaded) Remote.Loaded(it.value.map(update)) else it }
+        }
         details.filterKeys { it.first == server.machineIdentifier }.values.forEach { state ->
             state.update { it.copy(item = update(it.item), children = it.children?.map(update)) }
         }
@@ -331,6 +356,7 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     fun clear() {
         libraries.clear()
+        people.clear()
         grids.values.forEach { it.cancel() }
         grids.clear()
         details.clear()

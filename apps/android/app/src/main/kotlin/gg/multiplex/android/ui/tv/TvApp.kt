@@ -281,6 +281,7 @@ private fun CurrentPage(viewModel: AppViewModel, home: Home, nav: TvNavigator, a
                     TvPage.Downloads -> TvDownloadsPage(home, viewModel, nav, active)
                     is TvPage.Item -> TvItemPage(page, viewModel, nav, active)
                     is TvPage.Grid -> TvGridPage(page, viewModel, nav, active)
+                    is TvPage.Person -> TvPersonPage(page, viewModel, nav, active)
                     TvPage.Lobby -> TvLobbyPage(home, viewModel, nav, active)
                 }
             }

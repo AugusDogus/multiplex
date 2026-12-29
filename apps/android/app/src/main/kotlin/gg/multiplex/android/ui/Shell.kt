@@ -67,6 +67,7 @@ import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
 import gg.multiplex.android.ui.screens.PLAYBACK
+import gg.multiplex.android.ui.screens.PersonPage
 import gg.multiplex.android.ui.screens.PlaybackPage
 import gg.multiplex.android.ui.screens.MusicSheet
 import gg.multiplex.android.ui.screens.SearchScreen
@@ -223,6 +224,7 @@ private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, l
             when (page) {
                 is Page.Item -> ServerScope(viewModel, page.server) { ItemPage(page, viewModel) }
                 is Page.Grid -> ServerScope(viewModel, page.server) { GridPage(page, viewModel) }
+                is Page.Person -> ServerScope(viewModel, page.server) { PersonPage(page, viewModel) }
                 Page.Lobby -> LobbyPage(viewModel, home)
                 Page.Playback -> PlaybackPage(viewModel)
                 Page.About -> AboutPage()
@@ -244,6 +246,8 @@ private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, libr
             Breadcrumbs(crumbs(details.item, page.server, shelves, nav))
         }
         is Page.Grid -> BarTitle(page.title)
+        // The page itself says who it is.
+        is Page.Person -> BarTitle("Cast & Crew")
         Page.Lobby -> BarTitle("Watch Together")
         Page.Playback -> BarTitle(PLAYBACK)
         Page.About -> BarTitle(ABOUT)

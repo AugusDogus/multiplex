@@ -167,6 +167,7 @@ data class Tag(
     val thumb: String? = null,
     /** The listing parameter for everything with this tag, such as `actor=5`. */
     val filter: String? = null,
+    val id: Long? = null,
 )
 
 /** One picture of an item by what it is for: `coverPoster`, `background`, `clearLogo`. */
