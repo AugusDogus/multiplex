@@ -114,7 +114,8 @@ test("section hubs, collections and their items decode from the emulator", async
 });
 
 test("search finds a collection, which opens as its items", async () => {
-  const [group, ...others] = await run(client.search(server, "Sci-Fi Classics"));
+  const { groups } = await run(client.search(server, "Sci-Fi Classics"));
+  const [group, ...others] = groups;
   expect(others).toEqual([]);
   expect(group).toMatchObject({
     label: "Collections",
@@ -123,6 +124,18 @@ test("search finds a collection, which opens as its items", async () => {
   expect(group?.items[0]?.thumb).toBeDefined();
   const items = await run(client.collectionItems(server, group?.items[0]?.ratingKey ?? ""));
   expect(items.map((i) => i.ratingKey)).toEqual(["101", "102"]);
+});
+
+test("search finds a person once, who is in what their page lists", async () => {
+  const { people } = await run(client.search(server, "ana reyes"));
+  expect(people).toMatchObject([{ name: "Ana Reyes", libraries: ["Movies", "TV Shows"] }]);
+  const libraries = await run(client.libraries(server));
+  const found = await run(client.appearances(server, people[0]?.id ?? "", libraries));
+  expect(found.movies.length).toBeGreaterThan(0);
+  expect(found.shows.length).toBeGreaterThan(0);
+
+  const [director] = (await run(client.search(server, "mara voss"))).people;
+  expect(director).toMatchObject({ name: "Mara Voss", id: undefined, libraries: ["Movies"] });
 });
 
 test("playlists: list, create, add, read back and delete", async () => {

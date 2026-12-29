@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
+import type { FoundPerson } from "../client/people";
 import { Palette, type PaletteAction } from "./palette";
 import { ShortcutsDialog, subtitle } from "./CommandPalette";
 
@@ -33,6 +34,14 @@ const item = (ratingKey: string, title: string): MediaItem => ({
   title,
 });
 
+const person: FoundPerson = {
+  name: "Homer Vale",
+  id: "5",
+  path: "/library/sections/1/all?actor=5",
+  picture: "https://people.invalid/5.jpg",
+  libraries: ["Movies", "TV Shows"],
+};
+
 const ids = (query: string) =>
   Palette.sections(actions, query, []).flatMap((s) => s.rows.map((r) => r.id));
 
@@ -55,6 +64,7 @@ describe("command palette", () => {
       {
         server: haus,
         groups: [{ kind: "movies", label: "Movies", items: [item("10", "Home Alone")] }],
+        people: [],
       },
       {
         server: cabin,
@@ -62,6 +72,7 @@ describe("command palette", () => {
           { kind: "movies", label: "Movies", items: [item("10", "Homeward")] },
           { kind: "shows", label: "TV Shows", items: [item("20", "Homeland")] },
         ],
+        people: [],
       },
     ]);
     const sections = Palette.sections(actions, "home", found);
@@ -88,15 +99,29 @@ describe("command palette", () => {
       {
         server: server("Haus"),
         groups: [{ kind: "photos", label: "Photos", items: [item("40", "Home")] }],
+        people: [person],
       },
       {
         server: cabin,
-        groups: [{ kind: "collections", label: "Collections", items: [collection] }],
+        groups: [
+          { kind: "music", label: "Music", items: [item("50", "Homework")] },
+          { kind: "collections", label: "Collections", items: [collection] },
+        ],
+        people: [person],
       },
     ]);
-    expect(found.map((group) => group.label)).toEqual(["Collections", "Photos"]);
+    expect(found.map((group) => group.label)).toEqual(["Music", "People", "Collections", "Photos"]);
     // The result keeps the server it came from, which is where it opens.
-    expect(found[0]?.found).toEqual([{ server: cabin, item: collection }]);
+    expect(found[2]?.found).toEqual([{ server: cabin, item: collection }]);
+    // The same number on two servers is two different people.
+    const rows = Palette.sections([], "home", found).flatMap((section) => section.rows);
+    expect(rows.map((row) => row.id)).toEqual([
+      "item-cabin-50",
+      "person-haus-5",
+      "person-cabin-5",
+      "item-cabin-30",
+      "item-haus-40",
+    ]);
     expect(subtitle(collection)).toBe("4 items · Collection");
   });
 
@@ -108,6 +133,21 @@ describe("command palette", () => {
       title: "Home Movies",
     });
     expect(Palette.collectionPage(item("10", "Home Alone"))).toBeUndefined();
+  });
+
+  test("a person opens their page, and a director without a number what the server lists", () => {
+    expect(Palette.personPage(person)).toEqual({
+      kind: "Person",
+      id: "5",
+      name: "Homer Vale",
+      picture: "https://people.invalid/5.jpg",
+    });
+    const path = "/library/sections/1/all?director=5";
+    expect(Palette.personPage({ ...person, id: undefined, path })).toEqual({
+      kind: "Hub",
+      key: path,
+      title: "Homer Vale",
+    });
   });
 
   test("arrow keys wrap at both ends and an empty list stays put", () => {

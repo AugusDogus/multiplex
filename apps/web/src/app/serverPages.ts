@@ -76,13 +76,16 @@ export function serverPages(
     },
 
     /** Open a search result, on whichever server has it. */
-    openFound: ({ server, item }: Found) => {
-      const list = Palette.collectionPage(item);
-      if (isOnScreen(server)) return list === undefined ? items.open(item) : nav.open(list);
+    openFound: (found: Found) => {
+      const { server } = found;
+      const list =
+        "person" in found ? Palette.personPage(found.person) : Palette.collectionPage(found.item);
+      if (list !== undefined && isOnScreen(server)) return nav.open(list);
+      if ("item" in found && isOnScreen(server)) return items.open(found.item);
       page.closeModal();
-      if (list === undefined)
-        void switchTo(server.machineIdentifier, home, { kind: "Details", item });
-      else void switchTo(server.machineIdentifier, list);
+      if (list !== undefined) void switchTo(server.machineIdentifier, list);
+      else if ("item" in found)
+        void switchTo(server.machineIdentifier, home, { kind: "Details", item: found.item });
     },
 
     /**

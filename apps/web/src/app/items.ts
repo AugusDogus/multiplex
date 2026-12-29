@@ -91,7 +91,7 @@ export function itemPages(
       );
     const found = Watchlist.match(
       entry,
-      result.success.flatMap((group) => group.items),
+      result.success.groups.flatMap((group) => group.items),
     );
     if (found) return open(found);
     notices.say(

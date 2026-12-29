@@ -70,7 +70,7 @@ export function credit(entry: Entry, items: readonly Entry[]) {
     (i) => i.type === "episode" && i.grandparentRatingKey === entry.ratingKey,
   );
   return {
-    Director: [{ id: 1, tag: "Mara Voss" }],
+    Director: [director],
     Writer: [{ id: 2, tag: "Eli Hart" }],
     Role: cast.flatMap(([tag, role], index) =>
       appearsIn(entry, index)
@@ -80,6 +80,58 @@ export function credit(entry: Entry, items: readonly Entry[]) {
     ...(entry.type === "show" ? { childCount: seasons.length, leafCount: episodes.length } : {}),
     ...(entry.type === "season" ? { leafCount: seasons.length } : {}),
   };
+}
+
+const director = { id: 1, tag: "Mara Voss" };
+
+/** Search lists a person once for each library they are in, under what they do there. */
+export function peopleFound(
+  query: string,
+  libraries: readonly {
+    readonly key: string;
+    readonly title: string;
+    readonly items: readonly Entry[];
+  }[],
+) {
+  const entries = (
+    type: "actor" | "director",
+    id: number,
+    tag: string,
+    isIn: (e: Entry) => boolean,
+  ) =>
+    tag.toLowerCase().includes(query)
+      ? libraries
+          .map((library) => ({ library, count: library.items.filter(isIn).length }))
+          .filter(({ count }) => count > 0)
+          .map(({ library: { key, title }, count }) => ({
+            key: `/library/sections/${key}/all?${type}=${id}`,
+            librarySectionID: Number(key),
+            librarySectionKey: `/library/sections/${key}`,
+            librarySectionTitle: title,
+            type: "tag",
+            id,
+            filter: `${type}=${id}`,
+            tag,
+            count,
+          }))
+      : [];
+  const hubs = [
+    {
+      type: "actor",
+      title: "Actors",
+      Directory: cast.flatMap(([tag], index) =>
+        entries("actor", actorId(index), tag, (entry) => appearsIn(entry, index)),
+      ),
+    },
+    {
+      type: "director",
+      title: "Directors",
+      Directory: entries("director", director.id, director.tag, () => true),
+    },
+  ];
+  return hubs
+    .filter(({ Directory }) => Directory.length > 0)
+    .map((hub) => ({ ...hub, size: hub.Directory.length }));
 }
 
 const decadeOf = (year: number) => String(Math.floor(year / 10) * 10);
@@ -104,7 +156,7 @@ export function rowFilter(q: URLSearchParams, sectionType?: string) {
   const genre = q.get("genre");
   const year = q.get("year");
   const decade = q.get("decade");
-  const director = q.get("director");
+  const wantedDirector = q.get("director");
   const actor = q.get("actor");
   const contentRating = q.get("contentRating");
   const unwatched = q.get("unwatched") === "1" || q.get("unwatchedLeaves") === "1";
@@ -117,7 +169,7 @@ export function rowFilter(q: URLSearchParams, sectionType?: string) {
     (genre === null || genresOf(entry).some((g) => String(g.id) === genre)) &&
     (year === null || String(entry.year) === year) &&
     (decade === null || (entry.year !== undefined && decadeOf(entry.year) === decade)) &&
-    (director === null || director === "1") &&
+    (wantedDirector === null || wantedDirector === String(director.id)) &&
     (actor === null ||
       cast.some((_, index) => String(actorId(index)) === actor && appearsIn(entry, index))) &&
     (contentRating === null || contentRatingOf(entry) === contentRating) &&

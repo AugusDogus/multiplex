@@ -14,7 +14,7 @@ import {
   thumb,
   transcode,
 } from "./catalog";
-import { browseMeta, browseValues, credit, describe, rowFilter } from "./details";
+import { browseMeta, browseValues, credit, describe, peopleFound, rowFilter } from "./details";
 import type { Films } from "./films";
 import { playbackHistory, unsigned } from "./history";
 import { retime, tunerStream } from "./transport";
@@ -717,11 +717,27 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         q.get("includeCollections") === "1"
           ? collections.filter((c) => c.title.toLowerCase().includes(query)).map(collectionEntry)
           : [];
+      // The made-up cast is in no real film.
+      const people = peopleFound(
+        query,
+        sections.flatMap(({ key, type, title }) =>
+          key !== undefined && title !== undefined && (type === "movie" || type === "show")
+            ? [
+                {
+                  key,
+                  title,
+                  items: items.filter((i) => i.type === type && !films?.has(i.ratingKey)),
+                },
+              ]
+            : [],
+        ),
+      );
       return Response.json({
         MediaContainer: {
-          size: Hub.length + 1,
+          size: Hub.length + people.length + 1,
           Hub: [
             ...Hub,
+            ...people,
             {
               type: "collection",
               title: "Collections",

@@ -23,6 +23,7 @@ import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
 import { itemPosterThumb } from "./Home";
 import { Spinner } from "./Loading";
+import { PersonFace } from "./PersonPage";
 import {
   type Found,
   type FoundGroup,
@@ -141,6 +142,13 @@ function RowThumb(props: { readonly thumb: string | undefined }) {
   );
 }
 
+const RowText = (props: { readonly title: string; readonly detail: string }) => (
+  <div className="min-w-0 flex-1">
+    <p className="truncate font-medium">{props.title}</p>
+    <p className="text-muted-foreground truncate text-xs">{props.detail}</p>
+  </div>
+);
+
 function Row(props: {
   readonly client: WebClient;
   readonly row: PaletteRow;
@@ -173,11 +181,24 @@ function Row(props: {
       ) : (
         <ServerImages client={props.client} server={row.found.server}>
           <div className="flex w-full min-w-0 items-center gap-3">
-            <RowThumb thumb={itemPosterThumb(row.found.item)} />
-            <div className="min-w-0 flex-1">
-              <p className="truncate font-medium">{row.found.item.title}</p>
-              <p className="text-muted-foreground truncate text-xs">{subtitle(row.found.item)}</p>
-            </div>
+            {"item" in row.found ? (
+              <>
+                <RowThumb thumb={itemPosterThumb(row.found.item)} />
+                <RowText title={row.found.item.title} detail={subtitle(row.found.item)} />
+              </>
+            ) : (
+              <>
+                <PersonFace
+                  name={row.found.person.name}
+                  picture={row.found.person.picture}
+                  className="size-10 shrink-0 [&_[data-slot=avatar-fallback]]:text-xs"
+                />
+                <RowText
+                  title={row.found.person.name}
+                  detail={row.found.person.libraries.join(" · ")}
+                />
+              </>
+            )}
             <span className="text-muted-foreground max-w-32 truncate text-xs">
               {row.found.server.name}
             </span>
@@ -219,7 +240,7 @@ export function CommandPalette(props: {
       ).then((answers) => {
         if (cancelled) return;
         const found = answers.flatMap(({ server, result }) =>
-          Result.isSuccess(result) ? [{ server, groups: result.success }] : [],
+          Result.isSuccess(result) ? [{ server, ...result.success }] : [],
         );
         const failures = answers.flatMap(({ server, result }) =>
           Result.isFailure(result) ? [{ name: server.name, why: Problem.of(result.failure) }] : [],
