@@ -66,6 +66,11 @@ pub(super) static ICON_DOWNLOAD: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub(super) static ICON_SHUFFLE: Icon = Icon {
+    name: "shuffle",
+    view: 24.0,
+    body: r#"<path d="m18 14 4 4-4 4M18 2l4 4-4 4M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22M2 6h1.972a4 4 0 0 1 3.6 2.2M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub(super) static ICON_LAYERS: Icon = Icon {
     name: "layers",
     view: 24.0,

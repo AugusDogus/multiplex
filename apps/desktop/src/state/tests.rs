@@ -40,6 +40,7 @@ fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog() -> Te
         title: "Old collection".into(),
         child_count: Some(1),
         thumb: None,
+        ..Default::default()
     }]));
     for update in [
         Update::Watchlist(current, Ok(list("current"))),
@@ -98,6 +99,7 @@ fn a_library_that_cannot_be_read_says_so_instead_of_being_empty() -> TestResult 
         title: "Heists".into(),
         child_count: Some(1),
         thumb: None,
+        ..Default::default()
     }]));
     deliver(&mut rt, &updates, Update::Section(request.clone(), list))?;
     let failed = SectionContent::Collections(Err(gone()));
@@ -295,6 +297,125 @@ fn a_found_collection_opens_its_titles_on_the_server_that_has_it() -> TestResult
             cmd,
             Command::List(_, ListSource::Collection(key)) if key == "901"
         )));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> TestResult {
+    use crate::{catalog::Page as Titles, metadata::Kind};
+    let (mut rt, commands, updates) = online()?;
+    let title = |key: &str, kind: &str| -> serde_json::Result<Metadata> {
+        serde_json::from_value(serde_json::json!({
+            "ratingKey": key, "type": kind, "title": key, "duration": 540_000,
+            "Media": [{"audioCodec": "mp3", "Part": [{"key": "/file.mp3"}]}]
+        }))
+    };
+    let open = |rt: &mut rune::Runtime<DesktopState>, pages: Vec<Titles>| -> TestResult {
+        rt.state.pages.clear();
+        let collection = Metadata::named(Kind::Collection, "901", "Heists");
+        rt.state.open_metadata(&collection);
+        let request = commands.try_iter().find_map(|cmd| match cmd {
+            Command::List(request, _) => Some(request),
+            _ => None,
+        });
+        let request = request.ok_or("list request")?;
+        for page in pages {
+            // Half a list would end in the middle, so Play waits for all of it.
+            rt.state.play_list();
+            assert!(
+                !commands
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, Command::Play(..) | Command::PlaySongs(..)))
+            );
+            deliver(rt, &updates, Update::List(request.clone(), Ok(page)))?;
+        }
+        Ok(())
+    };
+
+    let films = vec![title("heat", "movie")?, title("ronin", "movie")?];
+    open(
+        &mut rt,
+        vec![Titles {
+            items: films,
+            total: 2,
+        }],
+    )?;
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("2 items · 18m") && tree.contains("Collection"));
+    assert!(rt.find("list-shuffle").is_none());
+    rt.click("list-play");
+    let played = commands.try_iter().find_map(|cmd| match cmd {
+        Command::Play(item, ..) => Some(item.key().to_owned()),
+        _ => None,
+    });
+    assert_eq!(played.as_deref(), Some("heat"));
+
+    let page = |key: &str| -> serde_json::Result<Titles> {
+        Ok(Titles {
+            items: vec![title(key, "track")?],
+            total: 2,
+        })
+    };
+    open(&mut rt, vec![page("one")?, page("two")?])?;
+    let queued = |command: &str, rt: &mut rune::Runtime<DesktopState>| {
+        rt.click(command);
+        commands.try_iter().find_map(|cmd| match cmd {
+            Command::PlaySongs(songs, place) => Some((
+                songs.iter().map(|s| s.key().to_owned()).collect::<Vec<_>>(),
+                place,
+            )),
+            _ => None,
+        })
+    };
+    let all = vec!["one".to_owned(), "two".to_owned()];
+    assert_eq!(queued("list-play", &mut rt), Some((all.clone(), 0)));
+    let (mut mixed, place) = queued("list-shuffle", &mut rt).ok_or("nothing was mixed")?;
+    mixed.sort();
+    assert_eq!((mixed, place), (all, 0));
+
+    let show = Metadata::named(Kind::Show, "orbital", "Orbital");
+    open(
+        &mut rt,
+        vec![Titles {
+            items: vec![show],
+            total: 1,
+        }],
+    )?;
+    assert!(rt.find("list-play").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_playlist_has_the_same_header_and_keeps_its_rows() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let playlist = serde_json::from_value(serde_json::json!(
+        {"ratingKey": "31", "playlistType": "video", "title": "Friday", "leafCount": 1}
+    ))?;
+    rt.state.open_playlist(playlist);
+    let request = commands.try_iter().find_map(|cmd| match cmd {
+        Command::List(request, _) => Some(request),
+        _ => None,
+    });
+    let film = serde_json::from_value(serde_json::json!({
+        "ratingKey": "heat", "type": "movie", "title": "Heat", "duration": 540_000,
+        "Media": [{"Part": [{"key": "/file.mp4"}]}]
+    }))?;
+    let page = crate::catalog::Page {
+        items: vec![film],
+        total: 1,
+    };
+    let request = request.ok_or("list request")?;
+    deliver(&mut rt, &updates, Update::List(request, Ok(page)))?;
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("1 item · 9m") && tree.contains("Playlist"));
+    for key in [
+        "list-play",
+        "delete-playlist",
+        "rename-playlist",
+        "playlist-item-0",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
     }
     Ok(())
 }
@@ -505,6 +626,7 @@ fn posters_on_screen_are_requested_once_from_their_own_artwork() -> TestResult {
         title: key.into(),
         child_count: None,
         thumb: thumb.map(Into::into),
+        ..Default::default()
     };
     let lists = vec![list("901", Some("/collection/901")), list("902", None)];
     let request = Arc::downgrade(&rt.state.library.request);

@@ -372,7 +372,7 @@ pub fn runtime(ms: u64) -> Option<String> {
     (ms > 0).then(|| hours_and_minutes(ms.div_ceil(60_000)))
 }
 
-fn hours_and_minutes(minutes: u64) -> String {
+pub(crate) fn hours_and_minutes(minutes: u64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m}m"),
         (h, 0) => format!("{h}h"),
@@ -867,8 +867,19 @@ impl From<&crate::catalog::Collection> for Metadata {
     fn from(list: &crate::catalog::Collection) -> Self {
         Self {
             thumb: list.thumb.clone(),
+            art: list.art.clone(),
+            summary: list.summary.clone(),
             child_count: list.child_count.map(|n| n as u64),
             ..Self::named(Kind::Collection, &list.rating_key, &list.title)
+        }
+    }
+}
+
+impl From<&crate::catalog::Playlist> for Metadata {
+    fn from(list: &crate::catalog::Playlist) -> Self {
+        Self {
+            thumb: list.composite.clone(),
+            ..Self::named(Kind::Playlist, &list.rating_key, &list.title)
         }
     }
 }

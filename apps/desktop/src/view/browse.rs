@@ -824,15 +824,32 @@ pub(super) fn listing(
     }
 }
 
-/// Everything in one hub, collection or person's list.
-pub(super) fn titles(s: &DesktopState, title: &str, list: &Listing, width: f32) -> El {
-    scroller(listing(s, title, list, width, |s, i, w| {
+/// Everything in one hub, collection or person's list. Only a collection has a header.
+pub(super) fn titles(
+    s: &DesktopState,
+    title: &str,
+    collection: Option<&Metadata>,
+    list: &Listing,
+    width: f32,
+) -> El {
+    let grid = listing(s, title, list, width, |s, i, w| {
         match s.page() {
             Some(crate::state::Page::Titles { list, .. }) => list.items.get(i),
             _ => None,
         }
         .map_or_else(el, |item| sized_tile(s, (0, i), item, Context::Browse, w))
-    }))
+    });
+    let Some(collection) = collection else {
+        return scroller(grid);
+    };
+    let header = super::detail::list_hero(s, collection, list, None, vec![], width - INSET * 2.0);
+    scroller(
+        col()
+            .w_full()
+            .gap(space::XL)
+            .child(el().w_full().px(INSET).child(header))
+            .child(grid),
+    )
 }
 
 pub(super) fn watchlist(s: &DesktopState, width: f32) -> El {
