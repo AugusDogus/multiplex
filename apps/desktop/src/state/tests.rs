@@ -492,6 +492,26 @@ fn watch_together_on_a_show_waits_for_the_episode_it_goes_on_with() -> TestResul
     Ok(())
 }
 
+#[test]
+fn a_show_that_could_not_be_read_is_not_called_empty() -> TestResult {
+    use crate::metadata::Kind;
+    let (mut rt, commands, updates) = online()?;
+    let show = Metadata::named(Kind::Show, "orbital", "Orbital");
+    rt.state.watch_together_later(&show);
+    let asked = commands.try_iter().find_map(|command| match command {
+        Command::Item(request, key) => Some((request, key)),
+        _ => None,
+    });
+    let (request, key) = asked.ok_or("the show was not read")?;
+    let failed = crate::net::Error::Status("item".into(), 503);
+    deliver(&mut rt, &updates, Update::Item(request, key, Err(failed)))?;
+    assert_eq!(
+        rt.state.status,
+        "Orbital could not be opened together. Plex has a problem right now. Try again in a moment."
+    );
+    Ok(())
+}
+
 pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub(super) fn signed_in(id: u64) -> Account {
