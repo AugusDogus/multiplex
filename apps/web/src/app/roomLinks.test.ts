@@ -5,6 +5,7 @@ import { Auth } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import { createWebClient } from "../client/index";
 import { RoomLinks } from "./roomLinks";
+import { roomOfLink } from "./Rooms";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
@@ -100,4 +101,16 @@ describe("closing a Watch Together player", () => {
     joined.sync.close();
     expect(links.resume(joined.room.id)).toBeUndefined();
   });
+});
+
+test("a pasted room link opens its room, whichever way it was copied, and nothing else does", () => {
+  for (const link of [
+    "https://multiplex.gg/room/abc-1",
+    " multiplex.gg/room/abc-1 ",
+    "https://multiplex.gg/r/abc-1",
+    "http://127.0.0.1:5173/room/abc-1",
+  ])
+    expect(roomOfLink(link)).toBe("abc-1");
+  for (const text of ["", "abc-1", "https://multiplex.gg/item/101?server=haus", "Movie night"])
+    expect(roomOfLink(text)).toBeUndefined();
 });

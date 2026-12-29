@@ -57,6 +57,7 @@ import { type LiveChannel, release, retuned, useLiveChannel } from "./liveChanne
 import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
+import { usePictures } from "./pictures";
 import { Route } from "./router";
 import { preloadEngine } from "./preloadEngine";
 import { runCancellable, runResult } from "./run";
@@ -1052,10 +1053,15 @@ export function TogetherSession(props: {
   const { title, detail, rating, meta } = heading(item);
   const poster = useServerImage(itemPosterThumb(item), 320, 480);
   const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
+  const pictureOf = usePictures(true);
   const people = People.of(
     members.map((member) => {
       const you = member.id === props.session.user.id;
-      return { name: you ? props.session.user.title : member.title, you };
+      return {
+        name: you ? props.session.user.title : member.title,
+        picture: pictureOf(member.id),
+        you,
+      };
     }),
     view.seats,
   );

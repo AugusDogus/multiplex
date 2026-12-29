@@ -1,3 +1,4 @@
+import { Facts } from "../client/facts";
 import type { MediaItem } from "../client/library";
 import {
   Dialog,
@@ -40,7 +41,7 @@ export function Panels(props: {
               <DialogHeader>
                 <DialogTitle>Watch Together</DialogTitle>
                 <DialogDescription>
-                  Choose who can join the synchronized session for {modal.item.title}.
+                  Choose who can join the synchronized session for {Facts.name(modal.item)}.
                 </DialogDescription>
               </DialogHeader>
               <Invite

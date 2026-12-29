@@ -176,10 +176,9 @@ describe("Details: the action row", () => {
   });
 
   test("only what one can watch together says so", () => {
-    expect(details(movie("1", { type: "episode" }), catalog(), known())).toContain(
-      ">Watch Together<",
-    );
-    for (const type of ["show", "season", "album", "photo"])
+    for (const type of ["episode", "show", "season"])
+      expect(details(movie("1", { type }), catalog(), known())).toContain(">Watch Together<");
+    for (const type of ["album", "photo"])
       expect(details(movie("1", { type }), catalog(), known())).not.toContain("Watch Together");
   });
 });

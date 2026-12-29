@@ -544,8 +544,17 @@ const screens: readonly Screen[] = [
   },
   {
     name: "rooms",
-    element: <RoomsView rooms={{ kind: "Loaded", rooms: [liveRoom] }} onOpen={noop} />,
-    controls: ["Movie Night", "2 members", "Open"],
+    element: (
+      <RoomsView
+        client={client}
+        servers={[server]}
+        rooms={{ kind: "Loaded", rooms: [liveRoom] }}
+        isRefreshing={false}
+        onRefresh={noop}
+        onOpen={noop}
+      />
+    ),
+    controls: ["Movie Night", "Augie, Sam", "Join with a link", "Refresh rooms"],
   },
   {
     name: "details-movie",

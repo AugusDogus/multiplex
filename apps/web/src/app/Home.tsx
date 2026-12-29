@@ -83,8 +83,10 @@ function itemSubtitle(item: MediaItem): string | undefined {
   return item.type === "show" ? "TV Show" : undefined;
 }
 
+/** A show or season is watched from the episode it goes on with. */
 export const canWatchTogether = (item: MediaItem) =>
-  Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type);
+  ["show", "season"].includes(item.type) ||
+  (Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type));
 
 /** Memoized, so a grid that grows by a page only draws the new page. */
 export const ItemTile = memo(function ItemTile(props: {

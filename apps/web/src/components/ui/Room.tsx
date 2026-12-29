@@ -1,13 +1,14 @@
 import { Check, Link2, LogOut, Play, UserPlus, Users } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { cn } from "~/lib/utils";
-import { Avatar, AvatarFallback } from "./avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "./avatar";
 import { Badge } from "./badge";
 import { Button } from "./button";
 import { MultiplexLimits } from "./tokens";
 
 export type SeatView = {
   readonly name: string;
+  readonly picture?: string | undefined;
   readonly host: boolean;
   readonly you: boolean;
   /**
@@ -45,6 +46,7 @@ const initial = (name: string) => name.trim().slice(0, 1).toUpperCase() || "?";
 /** Someone the room was made for, whether or not they are here yet. */
 export type PersonView = {
   readonly name: string;
+  readonly picture?: string | undefined;
   readonly you: boolean;
   readonly status: "In lobby" | "Invited";
   /** Their place in the room, once they are connected, with all their devices taken together. */
@@ -75,7 +77,7 @@ export const People = {
    * Seats carry names only, so a person is here when a seat has theirs.
    */
   of: (
-    invited: readonly { readonly name: string; readonly you: boolean }[],
+    invited: readonly Pick<PersonView, "name" | "you" | "picture">[],
     seats: readonly SeatView[],
   ): readonly PersonView[] => {
     const sits = (person: { readonly name: string; readonly you: boolean }, seat: SeatView) =>
@@ -99,7 +101,7 @@ export const People = {
   },
   /** Who is in the room now, each person once and by the name the lobby gives them. */
   here: (people: readonly PersonView[]): readonly SeatView[] =>
-    people.flatMap(({ name, seat }) => (seat ? [{ ...seat, name }] : [])),
+    people.flatMap(({ name, picture, seat }) => (seat ? [{ ...seat, name, picture }] : [])),
 } as const;
 
 function Participants(props: { readonly people: readonly PersonView[] }) {
@@ -120,6 +122,7 @@ function Participants(props: { readonly people: readonly PersonView[] }) {
           >
             <div className="relative shrink-0">
               <Avatar className="size-11">
+                {person.picture ? <AvatarImage src={person.picture} alt="" /> : null}
                 <AvatarFallback className="text-xs font-medium">
                   {initial(person.name)}
                 </AvatarFallback>
@@ -271,6 +274,7 @@ export function RoomPanel(props: RoomPanelProps) {
               return (
                 <li key={`${seat.name}-${index}`} className="flex items-center gap-3 py-2">
                   <Avatar className="size-8">
+                    {seat.picture ? <AvatarImage src={seat.picture} alt="" /> : null}
                     <AvatarFallback className="text-xs font-medium">
                       {initial(seat.name)}
                     </AvatarFallback>

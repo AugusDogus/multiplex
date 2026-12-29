@@ -1,18 +1,31 @@
 /** The account's Watch Together rooms, on their own page and on Home. */
 import { Result } from "effect";
-import { Play, Users } from "lucide-react";
-import { memo, useEffect, useState } from "react";
+import { Film, Link2, RotateCw, Users } from "lucide-react";
+import { type FormEvent, memo, useEffect, useId, useState } from "react";
 import type { Session } from "../client/auth";
+import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { type Described, Problem } from "../client/problem";
-import type { Room as RoomData } from "../client/together";
-import { Badge } from "../components/ui/badge";
+import { type Room as RoomData, Together } from "../client/together";
 import { Button } from "../components/ui/button";
-import { LoadFailed } from "../components/ui/problem";
-import { Home, type HomeProps } from "./Home";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../components/ui/dialog";
+import { Input } from "../components/ui/input";
+import { LoadFailed, ProblemText } from "../components/ui/problem";
+import { Home, type HomeProps, itemPosterThumb } from "./Home";
 import { ListSkelly } from "./Loading";
 import { HiddenHeading } from "./PageTitle";
+import { Faces } from "./pictures";
+import { Route } from "./router";
 import { runResult } from "./run";
+import { ServerImages, useServerImage } from "./serverImages";
 
 /** Memoized, so a dialog or notice over Home does not redraw it. */
 export const HomeWithRooms = memo(function HomeWithRooms({
@@ -79,20 +92,24 @@ function watchRooms(
   };
 }
 
-const members = (count: number) => (count === 1 ? "1 member" : `${count} members`);
-
 export function Rooms(props: {
   readonly client: WebClient;
   readonly session: Session;
+  /** The servers a room may play from, for its poster. */
+  readonly servers: readonly VerifiedServer[];
   /** Changes when the rooms should be read again. */
   readonly revision: number;
   readonly onOpen: (id: string) => void;
 }) {
   const { client, session, revision } = props;
   const [rooms, setRooms] = useState<RoomList>({ kind: "Loading" });
+  /** How often the viewer asked for the list again. */
+  const [asked, setAsked] = useState(0);
+  const [isAsking, setIsAsking] = useState(false);
   useEffect(
     () =>
-      watchRooms(client, session, (result) =>
+      watchRooms(client, session, (result) => {
+        setIsAsking(false);
         setRooms((shown) =>
           Result.isSuccess(result)
             ? { kind: "Loaded", rooms: result.success }
@@ -100,11 +117,133 @@ export function Rooms(props: {
               shown.kind === "Loaded"
               ? shown
               : { kind: "Failed", problem: Problem.of(result.failure) },
-        ),
-      ),
-    [client, session, revision],
+        );
+      }),
+    [client, session, revision, asked],
   );
-  return <RoomsView rooms={rooms} onOpen={props.onOpen} />;
+  return (
+    <RoomsView
+      client={client}
+      servers={props.servers}
+      rooms={rooms}
+      isRefreshing={isAsking}
+      onRefresh={() => {
+        setIsAsking(true);
+        setAsked((times) => times + 1);
+      }}
+      onOpen={props.onOpen}
+    />
+  );
+}
+
+/** The poster of what a room plays, from the server it plays on. */
+function RoomPoster(props: {
+  readonly client: WebClient;
+  readonly servers: readonly VerifiedServer[];
+  readonly room: RoomData;
+}) {
+  const { client, servers, room } = props;
+  const source = room.sourceUri === undefined ? undefined : Together.parseSourceUri(room.sourceUri);
+  const server = servers.find((s) => s.machineIdentifier === source?.machineIdentifier);
+  return (
+    <span className="bg-muted text-muted-foreground flex h-21 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md">
+      {source === undefined || server === undefined ? (
+        <Film className="size-5" aria-hidden="true" />
+      ) : (
+        <ServerImages client={client} server={server}>
+          <TitlePoster client={client} server={server} titleKey={source.key} />
+        </ServerImages>
+      )}
+    </span>
+  );
+}
+
+function TitlePoster(props: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly titleKey: string;
+}) {
+  const { client, server, titleKey } = props;
+  const [thumb, setThumb] = useState<string>();
+  useEffect(() => {
+    let cancelled = false;
+    // Without it the room is still there to open, under its name.
+    void runResult(client.item(server, titleKey)).then((result) => {
+      if (!cancelled && Result.isSuccess(result)) setThumb(itemPosterThumb(result.success));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, server, titleKey]);
+  const src = useServerImage(thumb, 160, 240);
+  return src === undefined ? (
+    <Film className="size-5" aria-hidden="true" />
+  ) : (
+    <img src={src} alt="" decoding="async" className="size-full object-cover" />
+  );
+}
+
+/** The room a link leads to: one of this app's or multiplex.gg's, with or without `https://`. */
+export function roomOfLink(text: string): string | undefined {
+  const link = text.trim();
+  const route = Route.parse(link) ?? Route.parse(`https://${link}`);
+  return route?.kind === "Room" ? route.roomId : undefined;
+}
+
+function JoinWithLink(props: {
+  readonly onOpen: (id: string) => void;
+  readonly onClose: () => void;
+}) {
+  const [link, setLink] = useState("");
+  const [isRefused, setIsRefused] = useState(false);
+  const id = useId();
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const room = roomOfLink(link);
+    if (room === undefined) return setIsRefused(true);
+    props.onClose();
+    props.onOpen(room);
+  }
+  return (
+    // The dialog lays out its header, panel and footer itself.
+    <form onSubmit={submit} className="contents">
+      <DialogHeader>
+        <DialogTitle>Join with a link</DialogTitle>
+        <DialogDescription id={id}>Paste the room link that the host sent you.</DialogDescription>
+      </DialogHeader>
+      <DialogPanel className="flex flex-col gap-2">
+        <Input
+          value={link}
+          onChange={(event) => {
+            setLink(event.target.value);
+            setIsRefused(false);
+          }}
+          placeholder="https://multiplex.gg/room/"
+          aria-label="Room link"
+          aria-describedby={id}
+          aria-invalid={isRefused}
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+        />
+        {isRefused ? (
+          <ProblemText
+            problem={Problem.say(
+              "That is not a link to a Watch Together room. It has /room/ in it. Ask the host to copy it again.",
+            )}
+          />
+        ) : null}
+      </DialogPanel>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={props.onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={link.trim() === ""}>
+          Join
+        </Button>
+      </DialogFooter>
+    </form>
+  );
 }
 
 type RoomList =
@@ -112,15 +251,52 @@ type RoomList =
   | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly rooms: readonly RoomData[] };
 
+const namesOf = (room: RoomData) =>
+  room.users
+    .map((user) => user.title)
+    .filter((name) => name !== "")
+    .join(", ");
+
 export function RoomsView(props: {
+  readonly client: WebClient;
+  readonly servers: readonly VerifiedServer[];
   readonly rooms: RoomList;
+  readonly isRefreshing: boolean;
+  readonly onRefresh: () => void;
   readonly onOpen: (id: string) => void;
 }) {
   const { rooms } = props;
+  const [isJoining, setIsJoining] = useState(false);
   return (
     <div className="flex w-full flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8">
       <HiddenHeading>Watch Together</HiddenHeading>
-      <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label="Refresh rooms"
+            title="Refresh rooms"
+            loading={props.isRefreshing}
+            onClick={props.onRefresh}
+          >
+            <RotateCw />
+          </Button>
+          <Button type="button" variant="outline" onClick={() => setIsJoining(true)}>
+            <Link2 />
+            Join with a link
+          </Button>
+        </div>
+      </div>
+      <Dialog open={isJoining} onOpenChange={setIsJoining}>
+        <DialogPopup className="max-w-md">
+          {isJoining ? (
+            <JoinWithLink onOpen={props.onOpen} onClose={() => setIsJoining(false)} />
+          ) : null}
+        </DialogPopup>
+      </Dialog>
       {rooms.kind === "Failed" ? (
         <LoadFailed what="your rooms" problem={rooms.problem} />
       ) : rooms.kind === "Loading" ? (
@@ -141,17 +317,18 @@ export function RoomsView(props: {
           {rooms.rooms.map((room) => (
             <li
               key={room.id}
-              className="bg-card/70 flex items-center justify-between gap-4 rounded-xl border p-4"
+              className="bg-card/70 flex items-center gap-4 rounded-xl border p-3 pr-4"
             >
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="truncate font-medium">{room.title}</span>
-                <div className="flex items-center gap-2">
-                  <Badge variant="secondary">{members(room.users.length)}</Badge>
-                </div>
+              <RoomPoster client={props.client} servers={props.servers} room={room} />
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <span className="truncate font-medium">{room.title || "Watch Together"}</span>
+                <span className="text-muted-foreground line-clamp-2 text-sm">{namesOf(room)}</span>
               </div>
+              <span className="hidden sm:block">
+                <Faces people={room.users} className="ring-background size-7 ring-2" />
+              </span>
               <Button type="button" variant="secondary" onClick={() => props.onOpen(room.id)}>
-                <Play className="size-3.5 fill-current" />
-                Open
+                Join
               </Button>
             </li>
           ))}
