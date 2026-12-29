@@ -160,14 +160,23 @@ describe("Details: Continue Watching and watchlist", () => {
 });
 
 describe("Details: the action row", () => {
-  test("Play, watched, Share and More, with everything else in the menu", () => {
+  test("Play, Watch Together, watched, Share and More, with everything else in the menu", () => {
     const page = details(movie("1"), catalog(), known());
-    expect(page).toMatch(/>Play</);
+    // The order is the one of `itemActions` in the parity contract.
+    expect(page).toMatch(/>Play<.*>Watch Together<.*"Mark Watched"/);
     expect(page).toContain('aria-label="Mark Watched"');
-    expect(page).toMatch(/>Share</);
+    expect(page).toContain(">Share<");
     expect(page).toContain('aria-label="More options for Movie 1"');
     // The menu's items are not on the row itself.
-    expect(page).not.toMatch(/>(Watch Together|Add to Watchlist|Add to Playlist)</);
+    expect(page).not.toMatch(/>(Add to Watchlist|Add to Playlist)</);
+  });
+
+  test("only what one can watch together says so", () => {
+    expect(details(movie("1", { type: "episode" }), catalog(), known())).toContain(
+      ">Watch Together<",
+    );
+    for (const type of ["show", "season", "album", "photo"])
+      expect(details(movie("1", { type }), catalog(), known())).not.toContain("Watch Together");
   });
 });
 
