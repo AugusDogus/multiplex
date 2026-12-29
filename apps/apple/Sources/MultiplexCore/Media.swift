@@ -2067,7 +2067,6 @@ public enum TimelineState: String, Sendable, Equatable, Codable {
     case stopped
 }
 
-/// One grouped result hub from `/hubs/search`.
 /// Someone search found, in one library. `key` lists what they are in there.
 public struct HubPerson: Codable, Sendable, Equatable {
     public let tag: String
@@ -2081,6 +2080,7 @@ public struct HubPerson: Codable, Sendable, Equatable {
     }
 }
 
+/// One grouped result hub from `/hubs/search`.
 public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
     public let hubIdentifier: String?
     public let type: String?
@@ -2391,15 +2391,18 @@ public enum LibraryClient {
         return hubs.filter { !$0.items.isEmpty }
     }
 
+    /// How many of each kind a server is asked for.
+    private static let searchLimit = 20
+
     /// Global search across all library hubs (`/hubs/search?query=...`). Plex leaves collections out
-    /// unless asked for them.
+    /// unless asked for them, and lists three of each kind unless asked for more.
     public static func search(_ ctx: PlexContext, _ server: VerifiedServer, query: String) async throws(PlexError) -> [SearchHub] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let hubs = try await get(
             ctx, server, "Search \(server.name)",
             path: "/hubs/search",
-            query: [("query", trimmed), ("includeCollections", "1")],
+            query: [("query", trimmed), ("limit", String(searchLimit)), ("includeCollections", "1")],
             as: HubMetadata.self
         ).MediaContainer.Hub ?? []
         return hubs.filter { !$0.items.isEmpty || !$0.people.isEmpty }

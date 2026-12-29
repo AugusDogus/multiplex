@@ -423,6 +423,8 @@ struct SearchAcrossServersTests {
         let http = FakeHTTP(["\(pms)/hubs/search": FakeHTTP.json(Self.hubs)])
         let found = try await LibraryClient.search(context(http), [Fixtures.server, archive], query: "light")
         #expect(found.unreachable == ["Archive"] && !found.isEmpty)
+        // Asked for no number, a server lists only three of each kind.
+        #expect(await http.requests.allSatisfy { $0.url.query?.contains("limit=20") == true })
         do throws(PlexError) {
             _ = try await LibraryClient.search(context(FakeHTTP([:])), [Fixtures.server, archive], query: "light")
             Issue.record("expected a failure when no server answers")

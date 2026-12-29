@@ -13,12 +13,10 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Live TV**: a guide by time, what is on now and how long it still runs. You can go back on a channel and return to live.
 - **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
 - **Music in the web app** plays on while you browse, with a player at the bottom of the page. An album or a playlist plays from start to end, songs are a list with their lengths, and Play Next and Add to Queue change what follows.
-- **A full music player on Android phones**: tap the bar at the bottom for the cover, a position you can move, Previous, Play, Next and what follows. On Android TV the bar in the music player can be moved too. An artist now plays from start to end, and artists, albums and playlists can be shuffled.
-- **A full music player on iPhone, iPad and Apple TV**: open the bar for the cover, a position you can move, Previous, Next and what follows.
+- **A full music player on phones, iPad and Apple TV**: open the bar at the bottom for the cover, a position you can move, Previous, Play, Next and what follows. On Android TV the bar in the music player can be moved too. An artist now plays from start to end, and artists, albums and playlists can be shuffled.
 - **Photos in the web app** fill the window, and turn with the arrow keys, a swipe or the buttons at the sides.
 - **Albums, artists and photos in the desktop app**: an album or an artist plays from start to end with its cover, a way back to the last song and a list of what follows. A photo opens in a viewer, where the arrow keys turn to the next.
-- **The people in a film**: in the web, desktop, Android and Android TV apps, press a member of the cast to see everything they are in on your server.
-- **The people in a film**: in the web, desktop, iPhone, iPad and Apple TV apps, press a member of the cast to see everything they are in on your server.
+- **The people in a film**: in the web, desktop, phone and TV apps, press a member of the cast to see everything they are in on your server.
 - **Watch Together from a show or a season** in the web and desktop apps starts with the episode you are at. Rooms show the poster, names and pictures of who is in them, and the web app can join with a link too.
 - **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
 - **Offline**: the desktop, Android and Apple apps can download a title and catch up on progress later.
@@ -48,13 +46,12 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 - Web: the app brings its own font, Inter, instead of showing whichever one your device has. Grey text is easier to read in light mode.
 - A finished title counts as watched once, not twice.
-- iPhone, iPad and Apple TV: search finds people too, and opens the page with everything they are in.
 - **Music that a device cannot play itself** plays again: the web, Android, iPhone, iPad and Apple TV apps now tell the server what to convert it to. In the web app, audiobooks and songs in MP4 files play as they are.
 - Web: a song that was stopped halfway no longer counts as begun, since it always starts over. Spoken books still go on where they were.
 - Web: the next song or episode no longer fails to start now and then right after the one before it.
 - Search finds collections.
-- Android: a song you left in the middle starts from the beginning again, and Continue Watching plays it without asking first. A spoken book goes on where it was, also from its album and when the next chapter follows.
-- Android phones: search finds people too, and opens the page with everything they are in, as on Android TV. Somebody who is in several libraries is listed once.
+- Phones and TVs: a song you left in the middle starts from the beginning again, and Continue Watching plays it without asking first. A spoken book goes on where it was, also from its album and when the next chapter follows.
+- Phones, iPad and Apple TV: search finds people too, and opens the page with everything they are in. Somebody who is in several libraries is listed once.
 - Android TV: Downloads lists what is still on its way, with how far it is, Cancel and Try Again. Before, it said that nothing was downloaded while a download was running.
 - iPhone, iPad and Apple TV: a video that stops because the server is gone says so, instead of blaming the device. If the server only stays silent, the app says that too, after half a minute. In a Watch Together room, Retry goes on from where the room is.
 - Watch Together: two seeks in quick succession end at the second one. The first no longer comes back and undoes it.
@@ -66,10 +63,9 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android phone and iPhone: with very large text, the mini player, the library's tabs and the player's title are no longer cut off or covered. On Android the names in the tab bar no longer run into each other, and holding one shows it large. On a small Android phone held sideways, You is back in the bar.
 - Desktop: a download goes on where it was when its connection breaks. A Plex server cuts it off whenever something you played stops, and that used to end it. If the file was replaced on the server meanwhile, the download stops and never mixes the two. A server that takes long to answer no longer leaves up to ten seconds of silence before the next song or episode.
 - Desktop: a spoken book goes on where it was left. A song under 20 minutes always starts over and no longer shows how much is left, and Play on an album starts at its first song.
-- iPhone, iPad and Apple TV: a song you left in the middle starts from the beginning again, and Continue Watching plays it without asking first. A spoken book goes on where it was, also when you press Play on its album.
-- iPhone, iPad and Apple TV: when plex.tv is what does not answer, the page says so in its heading too, instead of naming your server.
+- iPhone, iPad and Apple TV: search lists up to ten of each kind. Before, it stopped at three.
 - iPhones with a Home button: after a video, or after the phone was held sideways, the top of a page no longer sits under the clock.
-- Android: when plex.tv is what does not answer, the page says so in its heading too, instead of naming your server.
+- Phones and TVs: when plex.tv is what does not answer, the page says so in its heading too, instead of naming your server.
 - iPhone, iPad and Apple TV: **Leave Room** in the player stops the video and goes back to the page the room was opened from, as in every other app. Before, it played on for you alone. The button is no longer cut on iPad.
 - Android 12 and older: the app no longer closes itself as Home opens when the server has Live TV, nor in Watch Together, when switching profiles or on the watchlist.
 - iPhone, iPad and Apple TV: the next song or episode no longer stays silent for half a minute now and then, and a song or film that the server cuts off in the middle goes on after a few seconds. When the server is gone, Retry goes on from the same place instead of the beginning.
