@@ -814,11 +814,7 @@ fn watch_together(
     friend: &Session,
     rooms: &mut Vec<String>,
 ) -> AuditResult {
-    audit.open_menu("details-more")?;
-    audit.wait("Watch Together to be ready", |rt| {
-        rt.find("menu-watch-together").is_some()
-    })?;
-    audit.click("menu-watch-together")?;
+    audit.click("details-watch-together")?;
     audit.wait_for("friends-list")?;
     audit.wait_for_artwork();
     audit.capture("d-invite", "invite", "Friends to invite")?;

@@ -230,11 +230,18 @@ fn watch_together_picks_friends_then_creates_a_room() -> TestResult {
     rt.update(|state, _| state.select_tile(0, 0));
     rt.frame(0.);
     let open_picker = |rt: &mut rune::Runtime<DesktopState>| {
-        rt.click("details-more");
-        rt.frame(0.);
-        rt.click("menu-watch-together");
+        rt.click("details-watch-together");
         rt.frame(0.);
     };
+    // The page has its own button beside Play, so its menu does not repeat it. A card's does.
+    let listed = crate::metadata::Metadata::from(&rt.state.shelves[0].items[0]);
+    for (anchor, offered) in [("details-more", false), ("card", true)] {
+        rt.update(|state, _| state.open_item_menu(anchor.into(), listed.clone()));
+        rt.frame(0.);
+        assert_eq!(rt.find("menu-watch-together").is_some(), offered);
+        rt.update(|state, _| state.dismiss_panel());
+        rt.frame(0.);
+    }
     open_picker(&mut rt);
     assert!(
         commands

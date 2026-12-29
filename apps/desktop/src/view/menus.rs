@@ -66,7 +66,9 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         menu_item(format!("menu-{id}"), None, label, press)
     };
     let mut rows = vec![];
-    if video {
+    // The title's own page has buttons for this and for watched beside its menu.
+    let on_page = anchor == "details-more";
+    if video && !on_page {
         let room = target.clone();
         rows.push(enabled(
             action(
@@ -110,8 +112,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             Box::new(move |s| s.set_watchlist(discover.clone(), !listed)),
         ));
     }
-    // The title's own page has a watched button beside its menu.
-    if detail::is_markable(item) && !item.is_watched() && anchor != "details-more" {
+    if detail::is_markable(item) && !item.is_watched() && !on_page {
         let key = key.clone();
         rows.push(action(
             "mark-watched",
