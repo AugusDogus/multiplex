@@ -120,9 +120,10 @@ function Setting(props: {
   return (
     <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5">
       <div className="min-w-0 flex-1 basis-24">
-        <p className="text-sm font-medium">{props.name}</p>
+        {/* As large as the text on the control beside it, at every width. */}
+        <p className="text-base font-medium sm:text-sm">{props.name}</p>
         {props.hint === undefined ? null : (
-          <p className="text-muted-foreground text-xs text-pretty">{props.hint}</p>
+          <p className="text-muted-foreground text-sm text-pretty sm:text-xs">{props.hint}</p>
         )}
       </div>
       <div className="flex shrink-0 items-center">{props.children}</div>

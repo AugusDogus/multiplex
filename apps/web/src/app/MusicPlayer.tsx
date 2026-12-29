@@ -565,6 +565,7 @@ function NowPlaying(props: FacesProps) {
       <div className="relative flex flex-col gap-3">
         {panel === "Settings" && playback !== undefined ? (
           <PlayerSettings
+            className="right-0 bottom-full mb-3 origin-bottom-right md:right-0"
             groups={[
               {
                 id: "speed",

@@ -8,7 +8,7 @@ import { Library, type MediaItem } from "../client/library";
 import { Problem } from "../client/problem";
 import { ImageSourceContext } from "../components/ui";
 import { Button } from "../components/ui/button";
-import { ProblemText } from "../components/ui/problem";
+import { ProblemCard, ProblemText } from "../components/ui/problem";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
 import { useDownload } from "./download";
@@ -235,16 +235,21 @@ function Photo(props: {
       ) : picture.kind === "Loading" ? (
         <Spinner className="size-8" aria-label={`Loading ${photo.title}`} />
       ) : (
-        <div className="flex flex-col items-center gap-3 px-6 text-center" role="alert">
-          <ProblemText
-            problem={Problem.say(
-              "This photo did not load. The server may not answer, or cannot read the file.",
-            )}
-          />
-          <Button type="button" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>
+        <ProblemCard
+          problem={Problem.say(
+            "This photo did not load. The server may not answer, or cannot read the file.",
+          )}
+          className="dark mx-16 max-w-lg"
+        >
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setAttempt((n) => n + 1)}
+          >
             Try Again
           </Button>
-        </div>
+        </ProblemCard>
       )}
     </div>
   );

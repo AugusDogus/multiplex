@@ -93,7 +93,8 @@ function SidebarSourceMenu({
       >
         {isPending ? <Spinner className="size-3.5" /> : <MoreHorizontal />}
       </MenuTrigger>
-      <MenuPopup align="end">
+      {/* Beside its row, so it never covers the one below. */}
+      <MenuPopup side="right" align="start">
         <MenuItem onClick={onToggle}>
           {isPinned ? <PinOff /> : <Pin />}
           <span>{isPinned ? "Unpin" : "Pin"}</span>

@@ -77,7 +77,6 @@ const decodeHub = S.decodeUnknownResult(
     hubIdentifier: S.optionalKey(S.String),
     key: S.optionalKey(S.String),
     title: S.String,
-    more: S.optionalKey(S.Boolean),
     Metadata: S.optionalKey(S.Array(S.Unknown)),
   }),
 );
@@ -258,14 +257,14 @@ export const Browse = {
         (r.MediaContainer.Hub ?? []).flatMap((raw) => {
           const hub = decodeHub(raw);
           if (Result.isFailure(hub)) return [];
-          const { hubIdentifier, key, title, more, Metadata } = hub.success;
+          const { hubIdentifier, key, title, Metadata } = hub.success;
           const id = hubIdentifier ?? title;
           // Playlists open from their library's tab; they have no page of their own.
           const items = listingItems({ MediaContainer: { Metadata: Metadata ?? [] } }).filter(
             (item) => item.type !== "playlist",
           );
           if (items.length === 0 || /continue|ondeck|inprogress/i.test(id)) return [];
-          return [{ id, title, ...(key === undefined || more === false ? {} : { key }), items }];
+          return [{ id, title, ...(key === undefined ? {} : { key }), items }];
         }),
       ),
       Effect.catchTag("HttpStatusError", (error) =>

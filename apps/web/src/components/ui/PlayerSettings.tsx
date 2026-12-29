@@ -30,6 +30,8 @@ const rowClass =
 export function PlayerSettings(props: {
   readonly groups: readonly SettingsGroup[];
   readonly toggles?: readonly SettingsToggle[];
+  /** Where it opens, when that is not above the film's controls. */
+  readonly className?: string;
   /** The setting to open on; the list of settings when absent. */
   readonly initial?: string;
 }) {
@@ -39,7 +41,10 @@ export function PlayerSettings(props: {
   return (
     <div
       data-player-panel=""
-      className="animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 max-h-[min(22rem,65cqh)] w-72 max-w-[calc(100%-2rem)] origin-[calc(100%-3.5rem)_100%] overflow-y-auto rounded-xl border border-white/15 bg-black/85 p-1.5 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6"
+      className={cn(
+        "animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 max-h-[min(22rem,65cqh)] w-72 max-w-[calc(100%-2rem)] origin-[calc(100%-3.5rem)_100%] overflow-y-auto rounded-xl border border-white/15 bg-black/85 p-1.5 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6",
+        props.className,
+      )}
       role="dialog"
       aria-label="Playback settings"
     >

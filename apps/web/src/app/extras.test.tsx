@@ -301,17 +301,11 @@ describe("Library tabs", () => {
 
   test("an opened collection is a grid of its items with a way back, and no delete", () => {
     const page = body({ kind: "Collection", collection });
-    expect(page).toContain("All items</button>");
+    expect(page).toContain("Back</button>");
     expect(page).toContain(">Sci-Fi Classics</h2>");
     expect(page).toContain(">2 items<");
     expect(page).toContain('aria-label="Sci-Fi Classics items"');
     expect(page).not.toContain("Delete");
-  });
-
-  test("a collection opened from search goes back to where it was opened", () => {
-    const page = body({ kind: "Collection", collection }, { backLabel: "Back" });
-    expect(page).toContain("Back");
-    expect(page).not.toContain("All items");
   });
 
   test("an opened playlist renders Delete, its confirming state and a failed delete", () => {

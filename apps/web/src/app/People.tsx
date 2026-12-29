@@ -344,6 +344,8 @@ export function InviteFriendsForm(
   );
 }
 
+const bringIntoView = (element: HTMLElement | null) => element?.scrollIntoView({ block: "center" });
+
 type Switching =
   | { readonly kind: "Idle" }
   | { readonly kind: "Prompt"; readonly user: HomeUser; readonly error: Problem | null }
@@ -401,6 +403,8 @@ export function Profiles(props: {
 
       {state.kind === "Prompt" ? (
         <form
+          // It opens at the end of a page that may be longer than the window.
+          ref={bringIntoView}
           onSubmit={submitPin}
           className="bg-card/60 flex flex-wrap items-center gap-2 rounded-xl border p-3"
         >
@@ -412,6 +416,7 @@ export function Profiles(props: {
             value={pin}
             onChange={(e) => setPin(e.target.value)}
             placeholder="4-digit PIN"
+            autoFocus
             className="w-36"
             required
           />

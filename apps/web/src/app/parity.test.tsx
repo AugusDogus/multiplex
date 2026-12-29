@@ -536,6 +536,7 @@ const screens: readonly Screen[] = [
         route={{ kind: "Section", sectionKey: "2", pivot: "library" }}
         onRoute={noop}
         onSelect={noop}
+        onOpenCollection={noop}
         onTune={noop}
       />
     ),

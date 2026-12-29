@@ -214,7 +214,7 @@ function Group(props: {
   return (
     <section className="flex flex-col gap-3" aria-label={props.title}>
       <div className="flex min-h-8 items-center justify-between gap-3">
-        <h2 className="text-muted-foreground text-sm font-medium">{props.title}</h2>
+        <h2 className="text-muted-foreground text-base font-medium sm:text-sm">{props.title}</h2>
         {props.action}
       </div>
       {props.children}

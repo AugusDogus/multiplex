@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ChevronDown } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { runResult } from "~/app/run";
 import { type BrowseFilter, BrowseQuery, type BrowseType, type BrowseValue } from "~/client/browse";
+import { Format } from "~/client/format";
 import type { VerifiedServer } from "~/client/discovery";
 import type { WebClient } from "~/client/index";
 import {
@@ -24,7 +25,7 @@ const isToggle = (filter: BrowseFilter) => filter.filterType === "boolean";
 const activeType = (types: readonly BrowseType[], query: BrowseQuery) =>
   types.find((type) => type.id !== undefined && type.id === query.type) ?? types[0];
 
-/** `All ⌄  TV Shows ⌄  ↑ By Title  42`: what a library is showing, and in which order. */
+/** `All ⌄  TV Shows ⌄  ↑ By Title  42 items`: what a library is showing, and in which order. */
 export function LibraryControls(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -129,7 +130,9 @@ export function LibraryControls(props: {
       </Menu>
 
       {props.total === undefined || props.total === 0 ? null : (
-        <span className="text-muted-foreground ml-1 tabular-nums">{props.total}</span>
+        <span className="text-muted-foreground ml-1 tabular-nums">
+          {Format.itemCount(props.total)}
+        </span>
       )}
     </div>
   );
