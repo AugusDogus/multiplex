@@ -214,17 +214,17 @@ export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
             aria-pressed={isActive}
             onClick={() => onSelect(pivot.id)}
             className={cn(
-              "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none md:rounded-full md:border-0 @2xl/appheader:px-3 @2xl/appheader:text-sm @5xl/appheader:gap-2 @5xl/appheader:px-4",
+              "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none md:rounded-full md:border-0 @2xl/appheader:px-3 @2xl/appheader:text-sm @6xl/appheader:gap-2 @6xl/appheader:px-4",
               isActive
                 ? "text-foreground"
                 : "text-muted-foreground hover:border-border/60 hover:bg-muted/50 hover:text-foreground md:hover:bg-transparent",
             )}
           >
-            <span className="inline-flex items-center @5xl/appheader:gap-2">
+            <span className="inline-flex items-center @6xl/appheader:gap-2">
               <Icon
                 aria-hidden="true"
                 className={cn(
-                  "hidden size-4 shrink-0 transition-colors duration-200 ease-out @5xl/appheader:block",
+                  "hidden size-4 shrink-0 transition-colors duration-200 ease-out @6xl/appheader:block",
                   isActive ? "text-foreground" : "text-muted-foreground",
                 )}
               />
