@@ -603,3 +603,29 @@ test("PMS decides a transcode under the stream's own session before it opens; ot
     globalThis.fetch = original;
   }
 });
+
+const mp4Song = (audioCodec: string): MediaItem => ({
+  ...movie,
+  type: "track",
+  Media: [
+    {
+      container: "mp4",
+      audioCodec,
+      Part: [{ key: "/library/parts/9/book.mp4", container: "mp4" }],
+    },
+  ],
+});
+
+test("a song in an MP4 plays as it is when the browser decodes what is in it", async () => {
+  const e = env(true);
+  expect(Result.getOrThrow(await plan(mp4Song("aac"), e))).toMatchObject({
+    kind: "Direct",
+    media: "audio",
+    mimeType: "audio/mp4",
+  });
+  await plan(mp4Song("alac"), e);
+  expect(e.asked.map((config) => config.audio?.contentType)).toEqual([
+    'audio/mp4; codecs="mp4a.40.2"',
+    'audio/mp4; codecs="alac"',
+  ]);
+});

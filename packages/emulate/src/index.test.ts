@@ -608,10 +608,20 @@ test("user experience sidebarSettings.pinnedSources reads and updates via /api/v
 test("video and music transcodes close independently without leaking sessions", async () => {
   const video = "/video/:/transcode/universal";
   const music = "/music/:/transcode/universal";
+  const profile = encodeURIComponent(
+    "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)",
+  );
   const active = async () =>
     S.decodeUnknownSync(Status)(await (await request("/emulate/status")).json()).activeTranscodes;
   const decide = (root: string, session: string) =>
-    request(`${root}/decision?session=${session}`).then((r) => r.status);
+    request(
+      `${root}/decision?session=${session}&X-Plex-Client-Profile-Extra=${root === music ? profile : ""}`,
+    ).then((r) => r.status);
+  // As on a real PMS, music is only converted to a format that the client named.
+  expect(await (await request(`${music}/decision?session=silent`)).text()).toContain(
+    "No conversion profile",
+  );
+  expect((await request(`${music}/start.m3u8?session=silent`)).status).toBe(400);
   // As on a real PMS, a decision for another session does not count.
   expect(await decide(video, "bad")).toBe(200);
   expect((await request(video + "/start.m3u8?session=film")).status).toBe(400);

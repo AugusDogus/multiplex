@@ -84,6 +84,13 @@ export type TranscodeSession = { readonly id: string; readonly media: "video" | 
  */
 type AudioDelivery = "Copy" | "Convert";
 
+/**
+ * What converted music has to be. PMS knows no such format by itself, and without one it refuses
+ * to convert at all.
+ */
+const musicProfile =
+  "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)";
+
 const transcoderRoot = (media: "video" | "audio") =>
   media === "video" ? "/video/:/transcode/universal" : "/music/:/transcode/universal";
 
@@ -129,11 +136,13 @@ const audioCodecs: Record<string, string> = {
   mp3: "mp3",
   opus: "opus",
   flac: "flac",
+  alac: "alac",
 };
 const audioMime: Record<string, string> = {
   mp3: "audio/mpeg",
   flac: "audio/flac",
   m4a: "audio/mp4",
+  mp4: "audio/mp4",
   aac: "audio/mp4",
   ogg: "audio/ogg",
 };
@@ -142,6 +151,10 @@ const videoMime: Record<string, string> = {
   mov: "video/mp4",
   webm: "video/webm",
 };
+
+/** An MP4 can hold AAC as well as ALAC, which few browsers decode, so its codec has to be named. */
+const audioType = (mime: string, codec: string | undefined) =>
+  mime === "audio/mp4" && codec !== undefined ? `${mime}; codecs="${codec}"` : mime;
 
 /** Live sessions a real PMS opens when it tunes a channel. Only its transcoder can stream them. */
 const tunedSessions = "/livetv/sessions/";
@@ -188,6 +201,7 @@ function transcodeUrl(
   url.searchParams.set("waitForSegments", "1");
   const { quality, tracks, audio, tunedId } = options;
   if (tunedId !== undefined) url.searchParams.set("X-Plex-Session-Identifier", tunedId);
+  if (media === "audio") url.searchParams.set("X-Plex-Client-Profile-Extra", musicProfile);
   if (media === "video") url.searchParams.set("directStreamAudio", audio === "Copy" ? "1" : "0");
   if (media === "video" && quality?.kind === "Capped") {
     url.searchParams.set("maxVideoBitrate", String(quality.maxVideoBitrateKbps));
@@ -407,7 +421,7 @@ export function planPlayback(
     const config: MediaDecodingConfiguration | undefined = !mime
       ? undefined
       : isAudio
-        ? { type: "file", audio: { contentType: mime } }
+        ? { type: "file", audio: { contentType: audioType(mime, audioCodec) } }
         : videoCodec
           ? {
               type: "file",

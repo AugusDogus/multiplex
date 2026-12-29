@@ -125,6 +125,9 @@ object PlaybackPlanner {
     /** Live sessions a real PMS opens when it tunes a channel. Only its transcoder can stream them. */
     private const val TUNED_SESSIONS = "/livetv/sessions/"
 
+    /** What converted music has to be. PMS knows no such format by itself, and without one it refuses to convert at all. */
+    private const val MUSIC_PROFILE = "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)"
+
     fun plan(
         identity: ClientIdentity,
         server: VerifiedServer,
@@ -221,6 +224,7 @@ object PlaybackPlanner {
             builder.setQueryParameter("session", transcodeSession)
             builder.setQueryParameter("X-Plex-Session-Identifier", transcodeSession)
             builder.setQueryParameter("path", item.key)
+            if (track == MediaTrack.Audio) builder.setQueryParameter("X-Plex-Client-Profile-Extra", MUSIC_PROFILE)
             // Always explicit: PMS would otherwise apply its own subtitle default to the stream.
             if (track == MediaTrack.Video) builder.setQueryParameter("subtitles", if (burned != null) "burn" else "none")
             if (burned != null) builder.setQueryParameter("subtitleSize", "100")

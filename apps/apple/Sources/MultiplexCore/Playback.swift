@@ -218,6 +218,10 @@ public enum PlaybackIntent: Sendable, Equatable {
 }
 
 public enum PlaybackPlanner {
+    /// What converted music has to be. PMS knows no such format by itself, and without one it refuses
+    /// to convert at all.
+    private static let musicProfile = "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)"
+
     /// Universal transcode. `waitForSegments=1` makes PMS hold the playlist until the first
     /// segments exist, so the player never stalls on an empty manifest.
     /// Always emits `offset=0` so clients perform a single deterministic resume seek once
@@ -275,6 +279,7 @@ public enum PlaybackPlanner {
         if let identifier = item.isTunedSession ? tuned : session {
             items.append(("X-Plex-Session-Identifier", identifier))
         }
+        if media == .audio { items.append(("X-Plex-Client-Profile-Extra", musicProfile)) }
         if media == .video, let bitrate = quality.maxVideoBitrate {
             items.append(("maxVideoBitrate", String(bitrate)))
             items.append(("videoQuality", "100"))

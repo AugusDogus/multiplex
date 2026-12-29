@@ -894,6 +894,8 @@ export async function streams(
   transcoder?: Transcoder,
   range: string | null = null,
   films?: Films,
+  /** `X-Plex-Client-Profile-Extra`, which clients send as a header or in the address. */
+  profile = url.searchParams.get("X-Plex-Client-Profile-Extra") ?? "",
 ) {
   const path = url.pathname;
   const segment = films?.segment(path);
@@ -909,6 +911,18 @@ export async function streams(
     path === "/video/:/transcode/universal/decision" ||
     path === "/music/:/transcode/universal/decision"
   ) {
+    // PMS has no format of its own to convert music to over HLS, so the client has to name one.
+    if (path.startsWith("/music/") && !/type=musicProfile[^)]*protocol=hls/.test(profile))
+      return Response.json({
+        MediaContainer: {
+          size: 1,
+          generalDecisionCode: 2000,
+          generalDecisionText: "Neither direct play nor conversion is available.",
+          transcodeDecisionCode: 4005,
+          transcodeDecisionText:
+            "Cannot convert this item. No conversion profile found for protocol hls.",
+        },
+      });
     if (session) transcoder?.decided.add(session);
     return Response.json({
       MediaContainer: {
