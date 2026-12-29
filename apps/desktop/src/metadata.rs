@@ -153,6 +153,14 @@ pub struct Tag {
     pub thumb: Option<String>,
 }
 
+/// A track this long is no song: music libraries hold spoken books, whose place is worth keeping.
+const LONG_TRACK_MS: u64 = 20 * 60 * 1000;
+
+/// Whether playing goes on where it stopped. A song starts over.
+pub(crate) const fn keeps_place(kind: MediaKind, duration_ms: u64) -> bool {
+    !matches!(kind, MediaKind::Music) || duration_ms >= LONG_TRACK_MS
+}
+
 /// The number in `actor=5`, at the end of a filter or a listing's address.
 pub(crate) fn actor_number(filter: &str) -> Option<u64> {
     let query = filter.rsplit('?').next()?;
@@ -536,10 +544,14 @@ impl Metadata {
         Some(format!("{}%", percent.round()))
     }
 
-    /// Resume position, while the item is neither unstarted nor finished.
+    /// Resume position, while the item is neither unstarted nor finished. A song has none.
     pub fn resume_ms(&self) -> u64 {
         match (self.view_offset, self.duration) {
-            (Some(offset), Some(duration)) if offset < duration => offset,
+            (Some(offset), Some(duration))
+                if offset < duration && keeps_place(self.kind().media(), duration) =>
+            {
+                offset
+            }
             _ => 0,
         }
     }
@@ -764,6 +776,7 @@ impl Metadata {
                     title,
                     artwork,
                     duration_ms,
+                    view_offset_ms,
                     part_key,
                     codec,
                     lossless: matches!(codec, AudioCodec::Flac | AudioCodec::Pcm),
@@ -830,6 +843,7 @@ impl From<&MediaItem> for Metadata {
             },
             MediaItem::Music(t) => Self {
                 duration: Some(t.duration_ms),
+                view_offset: Some(t.view_offset_ms),
                 parent_title: filled(&t.album_title),
                 grandparent_title: filled(&t.artist_name),
                 parent_rating_key: filled(&t.album_rating_key),
@@ -1069,6 +1083,31 @@ mod tests {
         assert_eq!(movie.roles[0].role.as_deref(), Some("Captain"));
         assert_eq!(movie.progress(), 12);
         assert_eq!(movie.captions(), ["2024"]);
+    }
+
+    #[test]
+    fn a_song_starts_over_and_a_spoken_book_goes_on_where_it_was_left()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let track = |minutes: u64| {
+            item(json!({
+                "ratingKey": "403", "type": "track", "title": "One", "viewCount": 1,
+                "duration": minutes * 60_000, "viewOffset": 60_000,
+                "Media": [{"audioCodec": "mp3", "Part": [{"key": "/library/parts/403/file.mp3"}]}]
+            }))
+        };
+        let song = track(4);
+        assert_eq!((song.progress(), song.time_left()), (0, None));
+        let book = track(90);
+        assert_eq!(book.progress(), 1);
+        assert_eq!(book.time_left().as_deref(), Some("1h 29m left"));
+
+        // The player starts from the typed item, which says the same.
+        for (listed, start) in [(song, 0), (book, 60_000)] {
+            let typed = listed.playable("here").ok_or("it does not play")?;
+            assert_eq!(crate::catalog::resume_ms(&typed), start);
+            assert_eq!(Metadata::from(&typed).resume_ms(), start);
+        }
+        Ok(())
     }
 
     #[test]

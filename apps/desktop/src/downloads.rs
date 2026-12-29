@@ -303,7 +303,11 @@ impl Saved {
         Ok(())
     }
     pub fn resume(&self) -> u64 {
-        if self.watched { 0 } else { self.offset }
+        if self.watched || !crate::metadata::keeps_place(self.kind, self.duration) {
+            0
+        } else {
+            self.offset
+        }
     }
     pub fn checkpoint(&mut self, t: &PlaybackTelemetry) -> LocalResult<()> {
         let dir = self.scope.dir()?;
