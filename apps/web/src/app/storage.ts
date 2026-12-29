@@ -256,12 +256,14 @@ export const Storage = {
       return undefined;
     }
   },
-  savePendingAuth: (pending: PendingAuth | null) => {
+  /** Whether it was kept. */
+  savePendingAuth: (pending: PendingAuth | null): boolean => {
     try {
       if (pending === null) sessionStorage.removeItem(keys.pendingAuth);
       else sessionStorage.setItem(keys.pendingAuth, JSON.stringify(pending));
+      return true;
     } catch {
-      // Private mode or blocked sessionStorage: popup flow still works without it.
+      return false;
     }
   },
   forget: () => {

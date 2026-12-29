@@ -33,9 +33,6 @@ const reasons: Record<Unreached["why"], string> = {
 
 /** The words every Multiplex app uses while a server does not answer. */
 export const ReachWords = {
-  connecting: (waiting: Waiting) => `Connecting to ${waiting.server ?? "your Plex server"}`,
-  signedIn: (waiting: Waiting) =>
-    waiting.user === undefined ? "Signed in" : `Signed in as ${waiting.user}`,
   title: (state: Reaching<Unreached>, waiting: Waiting) => {
     const server = state.failure?.server?.name ?? waiting.server ?? "your Plex server";
     if (state.failure === undefined) return `Waiting for ${server}`;
@@ -206,7 +203,7 @@ function Ways(props: {
   );
 }
 
-/** Signed in, but nothing to show yet: a spinner that says what it waits for, then a card. */
+/** Signed in, but nothing to show yet: the page as a skeleton, then why it does not come. */
 export function ReachPage(
   props: ReachActions & {
     readonly state: Reaching<Unreached>;
@@ -216,24 +213,7 @@ export function ReachPage(
 ) {
   const { state, waiting } = props;
   const { dialog, open, choose } = useServerChoice(state, props);
-  if (state.failure === undefined && !state.slow)
-    return (
-      <LoadingShell>
-        <PageTitle name={ReachWords.connecting(waiting)} />
-        <div
-          role="status"
-          className="frost shadow-glass flex max-w-full items-center gap-3 rounded-2xl border bg-(--glass-card) px-5 py-3.5 text-sm"
-        >
-          <Spinner />
-          <div className="min-w-0">
-            <h1 className="truncate font-medium">{ReachWords.connecting(waiting)}</h1>
-            <span className="text-muted-foreground block truncate text-xs">
-              {ReachWords.signedIn(waiting)}
-            </span>
-          </div>
-        </div>
-      </LoadingShell>
-    );
+  if (state.failure === undefined && !state.slow) return <LoadingShell server={waiting.server} />;
   const offer = otherServer(state);
   return (
     <main

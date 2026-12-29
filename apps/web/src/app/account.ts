@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Auth, type Pin } from "../client/auth";
 import { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
+import { PinExpired } from "../client/errors";
 import type { WebClient } from "../client/index";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
@@ -21,13 +22,12 @@ import type { Catalog } from "./Home";
 import { linkUnreachable } from "./linkProblems";
 import { openAccount, type Opened, type Unreached } from "./openAccount";
 import { home, type Page } from "./page";
-import { openPlexAuthPopup } from "./plexPin";
 import { usePrefetchedPin } from "./prefetchedPin";
 import type { ReachActions } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { Route } from "./router";
 import { runCancellable, runResult } from "./run";
-import { Storage } from "./storage";
+import { type PendingAuth, Storage } from "./storage";
 import type { Notices } from "./useNotice";
 
 /**
@@ -42,6 +42,13 @@ export type Edits = {
   /** Rating keys removed from Continue Watching. */
   readonly removed: Set<string>;
 };
+
+/** Plex has approved the PIN before it sends the viewer back, so the wait is only for its answer. */
+const comeBackMs = 2_000;
+
+const storageBlocked = Problem.say(
+  "This browser does not let Multiplex save anything, and signing in needs that. Allow site data for this page, then try again.",
+);
 
 export function useAccount(page: Page, notices: Notices) {
   const [screen, setScreen] = useState<Screen>(boot);
@@ -167,17 +174,26 @@ export function useAccount(page: Page, notices: Notices) {
   }
 
   /** Waits for Plex to approve `pin`, then opens the account it was approved for. */
-  async function awaitApproval(client: WebClient, pin: Pin, authUrl: string | undefined) {
+  async function awaitApproval(client: WebClient, pin: Pin) {
     const abort = new AbortController();
     approval.current = abort;
-    setScreen({ kind: "Linking", client, pin, authUrl });
-    const token = await runCancellable(
-      client.waitForToken(pin.id, authUrl === undefined ? undefined : { code: pin.code }),
-      abort.signal,
-    );
+    setScreen({ kind: "Linking", client, pin });
+    const token = await runCancellable(client.waitForToken(pin.id), abort.signal);
     if (token === undefined) return;
     if (Result.isFailure(token)) setScreen({ kind: "Connect", error: Problem.of(token.failure) });
     else connect(client, token.success, "Fresh");
+  }
+
+  /** Back from Plex's page: opens the account, or the sign-in again for a viewer who turned back. */
+  async function comeBack({ id, code }: PendingAuth) {
+    const client = makeClient(Endpoints.live());
+    const token = await runResult(client.waitForToken(id, { code, timeoutMs: comeBackMs }));
+    if (Result.isSuccess(token)) return connect(client, token.success, "Fresh");
+    const { failure } = token;
+    setScreen({
+      kind: "Connect",
+      error: failure instanceof PinExpired ? null : Problem.of(failure),
+    });
   }
 
   /** A new PIN, or why there is none. */
@@ -204,18 +220,25 @@ export function useAccount(page: Page, notices: Notices) {
       asked = created.success;
     }
     const { client, pin } = asked;
-    if (!isLive) return awaitApproval(client, pin, undefined);
+    if (!isLive) return awaitApproval(client, pin);
 
-    const authUrl = Auth.oauthUrl(client.ctx, pin);
-    const popup = openPlexAuthPopup(authUrl);
-    if (popup === null) {
-      Storage.savePendingAuth({ id: pin.id, code: pin.code });
-      window.location.assign(Auth.oauthUrl(client.ctx, pin, window.location.href));
-      return;
-    }
-    await awaitApproval(client, pin, authUrl);
-    if (!popup.closed) popup.close();
+    // Plex's page sends the viewer back to this address, where the PIN has to be known.
+    if (!Storage.savePendingAuth({ id: pin.id, code: pin.code }))
+      return setScreen({ kind: "Connect", error: storageBlocked });
+    setSigningIn(true);
+    window.location.assign(Auth.oauthUrl(client.ctx, pin, window.location.href));
   }
+
+  // The browser's Back button can bring this page back as it was left.
+  useEffect(() => {
+    const shown = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      Storage.savePendingAuth(null);
+      setSigningIn(false);
+    };
+    window.addEventListener("pageshow", shown);
+    return () => window.removeEventListener("pageshow", shown);
+  }, []);
 
   // A network that is back, or a viewer who is, need not sit out the wait.
   useEffect(() => {
@@ -257,13 +280,10 @@ export function useAccount(page: Page, notices: Notices) {
             : makeClient(endpointsOf(saved));
       return connect(client, saved.token, screen.kind === "Ready" ? "Cached" : "Fresh");
     }
-    // Finish a same-tab Plex OAuth redirect if popup sign-in was blocked.
     const pending = Storage.pendingAuth();
     if (pending === undefined) return;
     Storage.savePendingAuth(null);
-    const client = makeClient(Endpoints.live());
-    const pin: Pin = { id: pending.id, code: pending.code, authToken: null };
-    void awaitApproval(client, pin, Auth.oauthUrl(client.ctx, pin, window.location.href));
+    void comeBack(pending);
   }, []);
 
   return {

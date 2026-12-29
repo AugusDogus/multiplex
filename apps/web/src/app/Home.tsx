@@ -168,11 +168,11 @@ export interface HomeProps {
   readonly loading?: boolean;
 }
 
-const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 8 }, (_, index) => ({
+const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 14 }, (_, index) => ({
   ratingKey: `placeholder-${index}`,
   key: `/library/metadata/placeholder-${index}`,
   type: "movie",
-  title: "Placeholder Title",
+  title: ["A Placeholder", "Placeholder", "A Longer Placeholder"][index % 3] ?? "",
   year: 2025,
 }));
 
@@ -372,7 +372,7 @@ export function WatchlistTile(props: {
 }
 
 function RowTitle({ children }: { readonly children: string }) {
-  return <h2 className="text-2xl font-semibold tracking-tight">{children}</h2>;
+  return <h2 className="w-fit text-2xl font-semibold tracking-tight">{children}</h2>;
 }
 
 const placeholderCard = (item: MediaItem) => (

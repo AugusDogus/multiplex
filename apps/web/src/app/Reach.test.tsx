@@ -23,15 +23,12 @@ const page = (state: Reaching<Unreached>, who: typeof waiting | object = waiting
   renderToStaticMarkup(<ReachPage state={state} waiting={who} {...actions} onSignOut={() => {}} />);
 
 describe("the page of a server that does not answer", () => {
-  test("at first a spinner says what it connects to, and who is signed in", () => {
+  test("at first the page shows as a skeleton, with the server it opens and nothing over it", () => {
     const first = page({ slow: false, next: { kind: "Trying" } });
-    expect(first).toContain("Connecting to Haus");
-    expect(first).toContain("Signed in as Augie");
-    expect(first).toContain("animate-spin");
+    expect(first).toContain("Haus");
+    expect(first).toContain("Loading your libraries");
+    expect(first).not.toContain("Connecting");
     expect(first).not.toContain("Try Again");
-    expect(page({ slow: false, next: { kind: "Trying" } }, {})).toContain(
-      "Connecting to your Plex server",
-    );
   });
 
   test("after six seconds it says so, and goes on trying", () => {

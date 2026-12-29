@@ -1,5 +1,4 @@
 import { Command, Home as HomeIcon, Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
 import { Skelly } from "use-skelly/react";
 import type { VerifiedServer } from "../client/discovery";
 import {
@@ -18,6 +17,7 @@ import {
 import { Skeleton } from "../components/ui/skeleton";
 import { cn } from "../lib/utils";
 import { type Catalog, Home } from "./Home";
+import { PageTitle } from "./PageTitle";
 
 const placeholderServer: VerifiedServer = {
   machineIdentifier: "loading",
@@ -120,16 +120,17 @@ export function ListSkelly(props: {
   );
 }
 
-/**
- * Shape-matched v1 loading shell using `use-skelly` animated shimmers inside the exact inset
- * sidebar + sticky header + poster carousel layout. `children` say what is being waited for.
- */
-export function LoadingShell(props: { readonly children: ReactNode }) {
+/** The page as a skeleton, until there is something to show. */
+export function LoadingShell(props: {
+  /** The server it opens, if this browser remembers. */
+  readonly server?: string | undefined;
+}) {
   return (
     <div className="h-svh max-w-screen overflow-hidden overscroll-none">
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-6">
-        {props.children}
-      </div>
+      <PageTitle name="Home" />
+      <span role="status" className="sr-only">
+        Loading your libraries
+      </span>
       <SidebarProvider className="h-full min-h-0 overflow-hidden">
         <Sidebar variant="inset" collapsible="icon">
           <SidebarHeader>
@@ -141,9 +142,13 @@ export function LoadingShell(props: { readonly children: ReactNode }) {
                   </div>
                   <div className="grid flex-1 text-left text-sm leading-tight">
                     <span className="truncate font-medium">Multiplex</span>
-                    <span className="text-sidebar-muted-foreground truncate text-xs">
-                      Plex Media
-                    </span>
+                    {props.server === undefined ? (
+                      <Skeleton className="mt-1 h-3 w-16 rounded" />
+                    ) : (
+                      <span className="text-sidebar-muted-foreground truncate text-xs">
+                        {props.server}
+                      </span>
+                    )}
                   </div>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -172,8 +177,8 @@ export function LoadingShell(props: { readonly children: ReactNode }) {
                   <SidebarMenuButton size="lg">
                     <div className="bg-muted size-8 rounded-lg" />
                     <div className="grid flex-1 gap-1 text-left text-sm leading-tight">
-                      <span className="truncate font-medium">Plex Account</span>
-                      <span className="truncate text-xs">username</span>
+                      <span className="w-fit truncate font-medium">Your name</span>
+                      <span className="w-fit truncate text-xs">your@address.example</span>
                     </div>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

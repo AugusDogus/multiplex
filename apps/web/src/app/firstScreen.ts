@@ -14,11 +14,13 @@ import { currentRoute } from "./addressBar";
 
 export type Screen =
   | { readonly kind: "Connect"; readonly error: Problem | null }
+  /** Back from Plex's sign-in page. */
+  | { readonly kind: "Returning" }
+  /** A PIN to approve by hand, on the emulator. */
   | {
       readonly kind: "Linking";
       readonly client: WebClient;
       readonly pin: Pin;
-      readonly authUrl?: string | undefined;
     }
   /** Signed in with nothing to show yet: a skeleton, then why the server cannot be reached. */
   | {
@@ -65,7 +67,10 @@ export function save(endpoints: Endpoints, token: string) {
  */
 export function boot(): Screen {
   const saved = savedSession();
-  if (saved === undefined) return { kind: "Connect", error: null };
+  if (saved === undefined)
+    return Storage.pendingAuth() === undefined
+      ? { kind: "Connect", error: null }
+      : { kind: "Returning" };
   const snapshot = Storage.cachedCatalog(
     CatalogScope.of(saved),
     SessionFingerprint.of(saved.token),

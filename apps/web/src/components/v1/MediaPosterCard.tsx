@@ -202,9 +202,18 @@ export function MediaPosterCard({
 
   const metadataContent = (
     <>
-      <h3 className="truncate text-sm leading-tight font-medium">{title}</h3>
+      <h3
+        className={cn("truncate text-sm leading-tight font-medium", skeleton && "w-fit max-w-full")}
+      >
+        {title}
+      </h3>
       {subtitle ? (
-        <div className="text-muted-foreground text-xs leading-tight">
+        <div
+          className={cn(
+            "text-muted-foreground text-xs leading-tight",
+            skeleton && "w-fit max-w-full",
+          )}
+        >
           {subtitle.split("\n").map((line) => (
             <div key={line} className="truncate">
               {line}
@@ -223,7 +232,7 @@ export function MediaPosterCard({
       data-shape={shape}
     >
       {/* Without `min-h-0` a picture of another shape stretches the tile to its own. */}
-      <div className={cn("mpx-lift group relative min-h-0 w-full", ART_CLASSES[shape])}>
+      <div className={cn("group relative min-h-0 w-full", ART_CLASSES[shape])}>
         {href ? (
           <a
             href={href}
@@ -354,14 +363,12 @@ export function MediaPosterCard({
         ) : null}
 
         {near && onPlay ? (
-          <div className="pointer-events-none absolute inset-0 hidden items-end rounded-md bg-linear-to-t from-black/60 to-transparent to-45% p-3 opacity-0 transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100 md:flex">
+          <div className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-md bg-black/60 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:flex">
             <Button
               type="button"
+              variant="secondary"
               size="icon"
-              className={cn(
-                "pointer-events-auto size-10 rounded-full border-0 bg-white text-black hover:bg-white/90",
-                progressPercent > 0 && "mb-3",
-              )}
+              className="pointer-events-auto size-12 rounded-full"
               onClick={onPlay}
               aria-label={`Play ${title}`}
             >
