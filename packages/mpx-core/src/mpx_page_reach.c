@@ -16,6 +16,8 @@ static bool has_card(const MpxApp *app) {
 void mpx_page_reach_tick(MpxApp *app, uint32_t pressed) {
   if (!has_card(app))
     return;
+  if (pressed != 0u && (pressed & MPX_BTN_ACCEPT) == 0u)
+    app->panel_sure = false;
   if ((pressed & (MPX_BTN_LEFT | MPX_BTN_UP)) != 0u) {
     if (app->prompt_col > 0u)
       --app->prompt_col;
@@ -25,6 +27,8 @@ void mpx_page_reach_tick(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
     if (app->prompt_col == WAY_SERVER)
       mpx_panel_open(app, MPX_PANEL_SERVERS);
+    else if (app->prompt_col == WAY_SIGN_OUT && !app->panel_sure)
+      app->panel_sure = true;
     else if (app->prompt_col == WAY_SIGN_OUT)
       mpx_nav_request(app, MPX_REQUEST_SIGN_OUT);
     else
@@ -74,8 +78,8 @@ void mpx_page_reach_render(MpxUi *ui) {
                            "this console cannot get to.",
       [MPX_REACH_ERROR] = "It answers, but only with an error. It may still be "
                           "starting."};
-  static const char *const labels[BUTTONS] = {"Try Again", "Choose Server",
-                                              "Sign Out"};
+  static const char again[] = "Press Again";
+  const char *labels[BUTTONS] = {"Try Again", "Choose Server", "Sign Out"};
   static const char *const icons[BUTTONS] = {MPX_ICON_AGAIN, MPX_ICON_SERVER,
                                              MPX_ICON_LEAVE};
   const MpxApp *app = ui->app;
@@ -92,11 +96,11 @@ void mpx_page_reach_render(MpxUi *ui) {
                                  ? "You are still signed in as %s."
                                  : "You are still signed in.",
            app->profile_name);
-  char title[MPX_APP_NAME_MAX + 24], text[256], next[40];
+  char title[MPX_APP_NAME_MAX + 24], next[40];
+  const char *text = why[app->reach.why];
   snprintf(title, sizeof(title),
            app->reach.why == MPX_REACH_FIRST ? "Waiting for %s" : "Cannot reach %s",
            server_of(app));
-  snprintf(text, sizeof(text), "%s %s", why[app->reach.why], who);
   const uint64_t left = app->reach.next_ms > app->now_ms
                             ? app->reach.next_ms - app->now_ms
                             : 0u;
@@ -110,12 +114,19 @@ void mpx_page_reach_render(MpxUi *ui) {
   for (size_t i = 0u; i < BUTTONS; ++i)
     inner = (int16_t)(inner + space +
                       mpx_ui_button_w(ui, ui->action, icons[i], labels[i]));
+  /* Sign Out asks once more, in a card that keeps its width. */
+  inner = (int16_t)(inner - mpx_ui_width(ui, labels[WAY_SIGN_OUT], ui->font.body) +
+                    mpx_ui_width(ui, again, ui->font.body));
+  if (app->panel_sure && app->prompt_col == WAY_SIGN_OUT)
+    labels[WAY_SIGN_OUT] = again;
   if (inner < ui->copy_w - 2 * pad)
     inner = (int16_t)(ui->copy_w - 2 * pad);
   const int16_t w = (int16_t)((inner + 2 * pad + 1) & ~1);
   const int16_t line = mpx_ui_line(ui->font.body), gap = (int16_t)(pad / 2);
   const int16_t head = mpx_ui_paragraph_h(ui, inner, title, ui->font.title, 2);
-  const int16_t words = mpx_ui_paragraph_h(ui, inner, text, ui->font.body, 6);
+  const int16_t reason = mpx_ui_paragraph_h(ui, inner, text, ui->font.body, 4);
+  const int16_t words = (int16_t)(
+      reason + mpx_ui_paragraph_h(ui, inner, who, ui->font.body, 2));
   const int16_t h = (int16_t)(
       (3 * pad + head + 2 * gap + words + line + ui->action + 1) & ~1);
   const MpxRect r = {(int16_t)(((ui->vp.w - w) / 2) & ~1),
@@ -128,7 +139,9 @@ void mpx_page_reach_render(MpxUi *ui) {
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, 2);
   y = (int16_t)((y + head + gap) & ~1);
   mpx_ui_paragraph(ui, (MpxRect){x, y, inner, 0}, text,
-                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 6);
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 4);
+  mpx_ui_paragraph(ui, (MpxRect){x, (int16_t)((y + reason) & ~1), inner, 0}, who,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 2);
   y = (int16_t)((y + words + gap) & ~1);
   if (app->reach.trying || app->reach.again)
     busy_line(ui, x, y, inner,

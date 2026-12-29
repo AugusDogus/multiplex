@@ -21,7 +21,7 @@ static void render_hints(MpxUi *ui, bool options, bool back, bool tabs) {
   MpxHint hints[4] = {{MPX_HINT_CONFIRM, "Select"}};
   size_t n = 1u;
   if (options)
-    hints[n++] = (MpxHint){MPX_HINT_MENU, "Options"};
+    hints[n++] = (MpxHint){MPX_HINT_MENU, "More"};
   if (back)
     hints[n++] = (MpxHint){MPX_HINT_BACK, "Back"};
   if (tabs)
@@ -329,6 +329,28 @@ void mpx_page_library_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
+/* What a library is narrowed to: "Comedy", or "Comedy + 1" with one more. */
+static const char *filtered_by(const MpxApp *app, char *out, size_t cap) {
+  const MpxFilter *first = NULL;
+  unsigned more = 0u;
+  for (size_t i = 0u; i < app->filter_count; ++i) {
+    const MpxFilter *f = &app->filters[i];
+    if (f->set.key[0] == '\0')
+      continue;
+    if (first == NULL)
+      first = f;
+    else
+      ++more;
+  }
+  if (first == NULL)
+    return "All";
+  const char *name = first->flag ? first->title : first->set.title;
+  if (more == 0u)
+    return name;
+  snprintf(out, cap, "%s + %u", name, more);
+  return out;
+}
+
 /* Sort and filter, then how many there are. Returns the y below. */
 static int16_t render_chips(MpxUi *ui, int16_t y) {
   static const char *const sorts[] = {"Title", "Date Added", "Year", "Rating"};
@@ -336,11 +358,15 @@ static int16_t render_chips(MpxUi *ui, int16_t y) {
   const int16_t h = (int16_t)((ui->font.body + (ui->sd ? 8 : 16)) & ~1);
   const bool here = app->row == ROW_CHIPS;
   int16_t x = ui->x;
+  char which[64];
   for (int16_t i = 0; i < 2; ++i) {
-    const int16_t w = mpx_ui_button(
-        ui, x, y, h, i == 0 ? MPX_ICON_SORT : NULL,
-        i == 0 ? sorts[app->sort & 3u] : mpx_app_filtered(app) ? "Filtered" : "All",
-        here && app->col == i, false);
+    const char *label = i == 0 ? sorts[app->sort & 3u]
+                               : filtered_by(app, which, sizeof(which));
+    /* A studio's name can take the whole line. */
+    if (mpx_ui_width(ui, label, ui->font.body) > ui->w / 2)
+      label = "Filtered";
+    const int16_t w = mpx_ui_button(ui, x, y, h, i == 0 ? MPX_ICON_SORT : NULL,
+                                    label, here && app->col == i, false);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, h},
                                       .kind = MPX_TOUCH_CELL,
                                       .press = MPX_BTN_ACCEPT,
@@ -416,14 +442,15 @@ typedef struct Grid {
   bool focused;
 } Grid;
 
-/* The name under poster i. The focused one may run on under the poster beside
- * it, which then keeps its own name to itself. */
+/* The name under poster i, as wide as that. The focused one may use most of the
+ * gap, or run on under the poster beside it, which then keeps its own name to
+ * itself. */
 static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
                         const MpxCatalogItem *item) {
   const MpxApp *app = ui->app;
   const MpxList *list = &app->grid.list;
-  const uint32_t columns = (uint32_t)grid->columns, col = i % columns;
-  const int16_t own = (int16_t)(tile.w + grid->gap - 8);
+  const uint32_t columns = (uint32_t)grid->columns;
+  const int16_t most = (int16_t)(tile.w + grid->gap - mpx_ui_px(ui, 14));
   const uint32_t focus = list->focus;
   const bool here = grid->focused && i == focus;
   const bool end = focus % columns + 1u == columns;
@@ -431,12 +458,13 @@ static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
   const bool runs_on =
       grid->focused && lead != NULL &&
       mpx_ui_width(ui, mpx_ui_tile_name(list->shape, lead), ui->font.body) >
-          own;
+          (end ? tile.w : most);
   if (item == NULL || (runs_on && (end ? i + 1u == focus : i == focus + 1u) &&
                        i / columns == focus / columns))
     return;
-  MpxRect at = {tile.x, (int16_t)(tile.y + tile.h + grid->drop),
-                col + 1u == columns ? tile.w : own, 0};
+  MpxRect at = {tile.x, (int16_t)(tile.y + tile.h + grid->drop), tile.w, 0};
+  if (here && !end)
+    at.w = most;
   if (here && runs_on) {
     at.w = (int16_t)(2 * tile.w + grid->gap);
     if (end)
@@ -604,7 +632,8 @@ void mpx_page_library_render(MpxUi *ui) {
       int16_t h = mpx_ui_line(ui->font.title);
       mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, h}, app->grid.list.heading,
                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
-      y = (int16_t)(y + h);
+      /* The outline of the first row stays clear of it. */
+      y = (int16_t)(y + h + mpx_ui_px(ui, 12));
     } else if (app->tab == MPX_TAB_LIBRARY) {
       y = render_chips(ui, y);
     }

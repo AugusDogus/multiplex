@@ -232,7 +232,8 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                         .icon = MPX_ICON_INFO,
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_ABOUT});
-    add(rows, &n, (Row){.label = "Sign Out",
+    add(rows, &n, (Row){.label = app->panel_sure ? "Press again to sign out"
+                                                 : "Sign Out",
                         .icon = MPX_ICON_LEAVE,
                         .action = ROW_SIGN_OUT});
     break;
@@ -469,7 +470,6 @@ static const char *panel_note(MpxPanelKind kind) {
 void mpx_panel_options(MpxApp *app, const MpxCatalogItem *item, bool on_page) {
   app->panel_item = *item;
   app->panel_on_page = on_page;
-  app->panel_sure = false;
   mpx_panel_open(app, MPX_PANEL_ITEM);
 }
 
@@ -481,7 +481,8 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
     app->panel_ms = app->now_ms;
   MpxPanelLevel *level = &app->panel[app->panel_depth++];
   *level = (MpxPanelLevel){.kind = kind};
-  app->panel_failed = false;
+  app->panel_failed[0] = '\0';
+  app->panel_sure = false;
   app->people_count = kind == MPX_PANEL_PROFILE_PIN || kind == MPX_PANEL_NAME
                           ? app->people_count
                           : 0u;
@@ -506,6 +507,7 @@ void mpx_panel_open(MpxApp *app, MpxPanelKind kind) {
   } else if (kind == MPX_PANEL_NAME) {
     app->panel_name[0] = '\0';
     app->composing = false;
+    mpx_keys_offer(app);
   } else if (kind == MPX_PANEL_INFO) {
     app->info_count = 0u;
     mpx_nav_request(app, MPX_REQUEST_INFO);
@@ -706,7 +708,9 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     app->request.index = row->arg;
     return;
   case ROW_SIGN_OUT:
-    mpx_nav_request(app, MPX_REQUEST_SIGN_OUT);
+    if (app->panel_sure)
+      mpx_nav_request(app, MPX_REQUEST_SIGN_OUT);
+    app->panel_sure = !app->panel_sure;
     return;
   case ROW_DIGIT:
   case ROW_NONE:
@@ -885,6 +889,7 @@ static void touch_row(MpxUi *ui, MpxRect r, uint32_t index) {
 }
 
 static void render_pin_pad(MpxUi *ui, MpxRect area) {
+  enum { PIN_LINES = 5 };
   static const char *const keys[] = {"1", "2", "3", "4", "5",
                                      "6", "7", "8", "9", MPX_ICON_DELETE,
                                      "0"};
@@ -894,8 +899,24 @@ static void render_pin_pad(MpxUi *ui, MpxRect area) {
   const int16_t gap = ui->sd ? 6 : 12;
   size_t len = strlen(app->panel_pin);
   int16_t dot = (int16_t)(ui->font.body & ~1);
+  /* In the middle, and what went wrong right above the digits it is about. */
+  const int16_t wide = (int16_t)(3 * (size + gap) - gap);
+  const int16_t high = (int16_t)(2 * dot + 4 * (size + gap) - gap);
+  const char *said = app->now_ms < app->message_ms ? app->message : "";
+  const int16_t words =
+      mpx_ui_paragraph_h(ui, area.w, said, ui->font.body, PIN_LINES);
+  int16_t y = (int16_t)(area.y + (area.h - high) / 2);
+  if (y < area.y + words + dot)
+    y = (int16_t)(area.y + words + dot);
+  y = (int16_t)(y & ~1);
+  mpx_ui_centered(ui,
+                  (MpxRect){area.x, (int16_t)((y - words - dot) & ~1), area.w, 0},
+                  said, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, PIN_LINES);
+  const int16_t dots = (int16_t)(area.x + (area.w - 7 * dot) / 2);
+  area.x = (int16_t)(area.x + (area.w - wide) / 2);
+  area.y = y;
   for (int16_t i = 0; i < 4; ++i) {
-    MpxRect d = {(int16_t)(area.x + i * 2 * dot), area.y, dot, dot};
+    MpxRect d = {(int16_t)(dots + i * 2 * dot), area.y, dot, dot};
     mpx_ui_fill(ui, d,
                 (size_t)i < len ? MPX_COLOR_ACCENT_RGBA8
                                 : MPX_COLOR_SURFACE4_RGBA8,
@@ -903,7 +924,7 @@ static void render_pin_pad(MpxUi *ui, MpxRect area) {
   }
   if (mpx_nav_busy(app, MPX_REQUEST_SWITCH_PROFILE))
     mpx_ui_spinner(ui,
-                   (MpxRect){(int16_t)(area.x + 9 * dot), area.y, dot, dot},
+                   (MpxRect){(int16_t)(dots + 9 * dot), area.y, dot, dot},
                    MPX_COLOR_TEXT_PRIMARY_RGBA8);
   for (int16_t i = 0; i < 11; ++i) {
     MpxRect r = {(int16_t)(area.x + i % 3 * (size + gap)),
@@ -974,10 +995,9 @@ static void render_row(MpxUi *ui, const Row *row, MpxRect area, uint32_t index,
 /* In place of a list without rows: that it has none, or did not load. */
 static void render_none(MpxUi *ui, MpxRect area, const char *none) {
   mpx_ui_paragraph(ui, area,
-                   ui->app->panel_failed
-                       ? "This could not be loaded. Go back and open it again."
-                       : none,
-                   MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+                   ui->app->panel_failed[0] != '\0' ? ui->app->panel_failed
+                                                    : none,
+                   MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 7);
 }
 
 /* The values of a filter, as many as fit around the focused one. */
@@ -1149,7 +1169,8 @@ void mpx_ui_panel(MpxUi *ui) {
   y = (int16_t)((y + head + pad / 2) & ~1);
 
   if (level->kind == MPX_PANEL_PROFILE_PIN) {
-    render_pin_pad(ui, (MpxRect){x, y, w, 0});
+    render_pin_pad(
+        ui, (MpxRect){x, y, w, (int16_t)(ui->safe.y + ui->safe.h - y)});
     return;
   }
   if (level->kind == MPX_PANEL_NAME) {

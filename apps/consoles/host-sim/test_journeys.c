@@ -1897,6 +1897,8 @@ static void journey_reach_sign_out(void) {
   press(MPX_BTN_RIGHT);
   press(MPX_BTN_RIGHT);
   press(MPX_BTN_ACCEPT);
+  CHECK(says("Press Again"), "it asks once more");
+  press(MPX_BTN_ACCEPT);
   eventually(has_code, "a code");
   power_off();
   boot();

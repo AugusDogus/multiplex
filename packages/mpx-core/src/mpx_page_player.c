@@ -522,7 +522,7 @@ static int16_t prompt_button(MpxUi *ui, int16_t x, int16_t y, const char *icon,
 static void render_up_next(MpxUi *ui, uint32_t seconds, int16_t bottom) {
   const MpxCatalogItem *next = mpx_player_next(ui->app);
   char when[32], name[MPX_APP_TITLE_MAX + 24] = "", code[24] = "";
-  snprintf(when, sizeof(when), "Up Next in %u", (unsigned)seconds);
+  snprintf(when, sizeof(when), "Up Next in %u s", (unsigned)seconds);
   if (next->season > 0u && next->episode > 0u)
     (void)mpx_format_episode_code(next->season, next->episode, code,
                                   sizeof(code));
@@ -560,6 +560,15 @@ static void render_wait(MpxUi *ui) {
                  MPX_COLOR_TEXT_PRIMARY_RGBA8);
 }
 
+/* Behind the controls and the hints: enough for a white picture. */
+static void shade_foot(MpxUi *ui, int16_t solid) {
+  const int16_t fade = (int16_t)((ui->vp.h / 8) & ~1);
+  mpx_ui_fade(ui, (MpxRect){0, (int16_t)(solid - fade), ui->vp.w, fade},
+              shade(0u), shade(0u), shade(0xD8u), shade(0xD8u));
+  mpx_ui_fade(ui, (MpxRect){0, solid, ui->vp.w, (int16_t)(ui->vp.h - solid)},
+              shade(0xD8u), shade(0xD8u), shade(0xF4u), shade(0xF4u));
+}
+
 /* Why playback stopped, and the ways on. */
 static void render_failed(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
@@ -572,6 +581,7 @@ static void render_failed(MpxUi *ui) {
   static const char *const labels[] = {"Retry", "Lower Quality", "Back to Room"};
   static const char *const icons[] = {MPX_ICON_AGAIN, NULL, NULL};
   const MpxApp *app = ui->app;
+  shade_foot(ui, (int16_t)((ui->hint_y - ui->hint_h / 2) & ~1));
   if (mpx_nav_busy(app, MPX_REQUEST_TUNE)) {
     render_wait(ui);
     mpx_ui_hints(ui, hints + 1, 1u);
@@ -680,16 +690,16 @@ void mpx_page_player_render(MpxUi *ui) {
     return;
   }
 
-  /* Shade enough behind the text for a white picture, clear in the middle. */
-  const int16_t top_h = (int16_t)((ui->vp.h / 4) & ~1);
-  mpx_ui_fade(ui, (MpxRect){0, 0, ui->vp.w, top_h}, shade(0xE0u), shade(0xE0u),
-              shade(0u), shade(0u));
-  const int16_t solid = (int16_t)((bar_y - ui->action - 12) & ~1);
-  const int16_t fade = (int16_t)((ui->vp.h / 8) & ~1);
-  mpx_ui_fade(ui, (MpxRect){0, (int16_t)(solid - fade), ui->vp.w, fade},
-              shade(0u), shade(0u), shade(0xD8u), shade(0xD8u));
-  mpx_ui_fade(ui, (MpxRect){0, solid, ui->vp.w, (int16_t)(ui->vp.h - solid)},
-              shade(0xD8u), shade(0xD8u), shade(0xF4u), shade(0xF4u));
+  /* Shade enough behind the text for a white picture, clear in the middle. It is
+   * nearly whole behind the title, where a black bar over the film may end. */
+  const int16_t head = mpx_ui_line(ui->font.title);
+  const int16_t titled = (int16_t)((ui->top + head + line) & ~1);
+  const int16_t clear = (int16_t)((ui->vp.h / 8) & ~1);
+  mpx_ui_fade(ui, (MpxRect){0, 0, ui->vp.w, titled}, shade(0xF0u), shade(0xF0u),
+              shade(0xF0u), shade(0xF0u));
+  mpx_ui_fade(ui, (MpxRect){0, titled, ui->vp.w, clear}, shade(0xF0u),
+              shade(0xF0u), shade(0u), shade(0u));
+  shade_foot(ui, (int16_t)((bar_y - ui->action - 12) & ~1));
 
   int16_t right = (int16_t)(ui->safe.x + ui->safe.w);
   if (app->in_room)
@@ -698,7 +708,6 @@ void mpx_page_player_render(MpxUi *ui) {
   const bool episode = item->show_title[0] != '\0';
   /* The guide's own times decide what a channel has on. */
   const MpxProgram *on_air = live ? mpx_guide_on_air(app) : NULL;
-  const int16_t head = mpx_ui_line(ui->font.title);
   const int16_t left = ui->x;
   mpx_ui_text(ui, (MpxRect){left, ui->top, (int16_t)(right - left - 16), head},
               on_air != NULL ? on_air->title

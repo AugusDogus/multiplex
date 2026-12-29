@@ -1009,6 +1009,91 @@ static void test_guide(void) {
          "back calls the tune off");
 }
 
+/* The cell that has focus, or an empty rectangle. */
+static MpxRect lit_cell(void) {
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (list.cmds[i].type == MPX_DRAW_ROUND_RECT_9SLICE &&
+        list.cmds[i].color == MPX_COLOR_ACCENT_RGBA8)
+      return list.cmds[i].rect;
+  return (MpxRect){0, 0, 0, 0};
+}
+
+/* Times without a program have focus like any other, and every press shows. */
+static void test_guide_gaps(void) {
+  enum { START = 1798057800, HALF_HOUR = 1800 };
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    app.unix_origin_s = START + 600 - (int64_t)(app.now_ms / 1000u);
+    MpxGuide *guide = &app.guide;
+    guide->load = MPX_LOAD_READY;
+    guide->channel_count = 2u;
+    strcpy(guide->channels[0].title, "Open Ocean");
+    strcpy(guide->channels[1].title, "Kitchen");
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+    render("guide before its listings");
+    const uint32_t w = guide->window_s;
+    guide->rows[0] = (MpxGuideRow){.channel = 1u, .window_s = w, .count = 3u};
+    /* Two minutes between the first two, and half an hour before the last. */
+    guide->rows[0].programs[0] = (MpxProgram){w, w + 1680u, "Reef", "", "", ""};
+    guide->rows[0].programs[1] =
+        (MpxProgram){w + HALF_HOUR, w + 2u * HALF_HOUR, "Tides", "", "", ""};
+    guide->rows[0].programs[2] = (MpxProgram){
+        w + 3u * HALF_HOUR, w + 4u * HALF_HOUR, "Kelp", "", "", ""};
+    guide->rows[1] = (MpxGuideRow){.channel = 2u, .window_s = w};
+    static const char *const names[] = {"Reef", "Tides", NULL, "Kelp", NULL, NULL};
+    uint32_t seen[6];
+    for (size_t i = 0u; i < 6u; ++i) {
+      render("guide");
+      const MpxProgram *on = mpx_guide_focused(&app);
+      seen[i] = guide->cursor_s + guide->window_s;
+      EXPECT(lit_cell().w > 8, "step %zu has focus, tier %u", i,
+             (unsigned)tiers[t]);
+      EXPECT(names[i] == NULL ? on == NULL
+                              : on != NULL && !strcmp(on->title, names[i]),
+             "step %zu is on %s, tier %u", i, names[i] ? names[i] : "a gap",
+             (unsigned)tiers[t]);
+      EXPECT(i == 0u || seen[i] != seen[i - 1u], "step %zu goes somewhere", i);
+      press(MPX_BTN_RIGHT);
+    }
+    for (int i = 0; i < 12 && !app.menu_open; ++i) {
+      render("guide");
+      EXPECT(lit_cell().w > 8, "going back has focus, tier %u",
+             (unsigned)tiers[t]);
+      press(MPX_BTN_LEFT);
+    }
+    EXPECT(app.menu_open, "and leads to the menu");
+  }
+}
+
+/* The picture ends above the listings, so nothing shines between them. */
+static void test_guide_backdrop(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    app.unix_origin_s = 1798058400 - (int64_t)(app.now_ms / 1000u);
+    app.guide.load = MPX_LOAD_READY;
+    app.guide.channel_count = 1u;
+    strcpy(app.guide.channels[0].title, "Open Ocean");
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+    render("guide before its listings");
+    const uint32_t w = app.guide.window_s;
+    app.guide.rows[0] = (MpxGuideRow){.channel = 1u, .window_s = w, .count = 1u};
+    app.guide.rows[0].programs[0] =
+        (MpxProgram){w, w + 3600u, "Reef", "", "", "#7"};
+    wait_ms(16u);
+    wait_ms(400u);
+    render("guide");
+    const MpxDrawCmd *name = find_text("Open Ocean");
+    int end = 0;
+    for (size_t i = 0u; i + 1u < list.cmd_count; ++i)
+      if (list.cmds[i].type == MPX_DRAW_CLIP_PUSH &&
+          list.cmds[i + 1u].type == MPX_DRAW_TEXTURE_QUAD)
+        end = list.cmds[i].rect.y + list.cmds[i].rect.h;
+    EXPECT(name != NULL && end > 0 && end < name->rect.y,
+           "the picture ends at %d, above the channels, tier %u", end,
+           (unsigned)tiers[t]);
+  }
+}
+
 /* A line at the current time, and never through a program's name. */
 static void test_guide_now_line(void) {
   enum { HALF_HOUR = 1800, START = 1798057800 };
@@ -1053,6 +1138,11 @@ static void test_guide_now_line(void) {
                      line.y + line.h <= middle - px / 3,
                  "the line runs through '%s' at minute %u, tier %u",
                  run_text(text), (unsigned)minute, (unsigned)tiers[t]);
+          EXPECT(line.y >= middle + px / 3 || line.y + line.h <= middle - px / 3 ||
+                     line.x + line.w > text->rect.x ||
+                     line.x + line.w + 6 <= text->rect.x,
+                 "the line touches '%s' at minute %u, tier %u", run_text(text),
+                 (unsigned)minute, (unsigned)tiers[t]);
         }
       }
       EXPECT(lines >= 2u, "each row shows the time, tier %u",
@@ -1423,7 +1513,7 @@ static void test_up_next(void) {
       app.settings.play_one = how == 3;
       wait_ms(16u);
       render("four seconds left");
-      EXPECT(says("Up Next in 4") == (how != 3) &&
+      EXPECT(says("Up Next in 4 s") == (how != 3) &&
                  says("S1 \xC2\xB7 E2 \xC2\xB7 Low Water") == (how != 3) &&
                  says("Cancel") == (how != 3),
              "counts down, unless Auto Play is off, tier %u",
@@ -1737,7 +1827,7 @@ static void test_filters(void) {
            "and narrows the library further: %s", app.grid.list.path);
     press(MPX_BTN_BACK);
     render("a filtered library");
-    EXPECT(says("Filtered") && app.letters_load == MPX_LOAD_IDLE,
+    EXPECT(says("Unwatched + 1") && app.letters_load == MPX_LOAD_IDLE,
            "which the chip says, without letters to jump to");
     app.grid.list.load = MPX_LOAD_READY;
     render("nothing matches");
@@ -2334,7 +2424,17 @@ static void test_reach_page(void) {
     app.request.kind = MPX_REQUEST_NONE;
     render("reach card");
     tap_text("Sign Out");
-    EXPECT(app.request.kind == MPX_REQUEST_SIGN_OUT, "a tap signs out");
+    render("asks once more");
+    EXPECT(app.request.kind == MPX_REQUEST_NONE && says("Press Again"),
+           "Sign Out asks once more");
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_RIGHT);
+    render("moved away and back");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.request.kind == MPX_REQUEST_NONE, "and again after moving away");
+    render("asks once more");
+    tap_text("Press Again");
+    EXPECT(app.request.kind == MPX_REQUEST_SIGN_OUT, "a second tap signs out");
   }
 }
 
@@ -2352,6 +2452,135 @@ static void test_perf_line(void) {
          app.perf.mem_used_bytes);
 }
 
+/* Signing out takes a phone to undo, so it asks once more. */
+static void test_sign_out(void) {
+  start_live(MPX_TIER_4);
+  mpx_panel_open(&app, MPX_PANEL_PROFILE);
+  choose_row("Sign Out");
+  render("asks once more");
+  EXPECT(says("Press again to sign out") && app.request.kind == MPX_REQUEST_NONE,
+         "one press only asks");
+  press(MPX_BTN_UP);
+  press(MPX_BTN_DOWN);
+  render("moved away and back");
+  EXPECT(says("Sign Out"), "moving away forgets it");
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_BACK);
+  mpx_panel_open(&app, MPX_PANEL_PROFILE);
+  choose_row("Sign Out");
+  EXPECT(app.request.kind == MPX_REQUEST_NONE, "so does closing the panel");
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_SIGN_OUT, "two presses sign out");
+}
+
+/* What a page says and marks about where the viewer is. */
+static void test_places(void) {
+  start_live(MPX_TIER_4);
+  app.libraries[0].pinned = true;
+  MpxMenuRow rows[MPX_MENU_ROWS];
+  (void)mpx_nav_menu_rows(&app, rows);
+  mpx_nav_open_library(&app, 0u);
+  EXPECT(rows[mpx_nav_menu_here(&app)].kind == MPX_MENU_LIBRARY,
+         "a pinned library marks itself in the menu");
+  mpx_nav_open_library(&app, 1u);
+  EXPECT(rows[mpx_nav_menu_here(&app)].kind == MPX_MENU_ALL,
+         "one that is not in the menu marks All Libraries");
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    app.libraries[0].pinned = true;
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_LIBRARIES);
+    render("all libraries");
+    size_t named = 0u;
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      named += strstr(run_text(&list.cmds[i]), "Attic") != NULL;
+    EXPECT(named == 2u, "every card names the server, tier %u",
+           (unsigned)tiers[t]);
+  }
+  /* Keys for a name lead to the same other alphabet as those of search. */
+  start_live(MPX_TIER_4);
+  mpx_panel_open(&app, MPX_PANEL_NAME);
+  render("a name");
+  EXPECT(says("\xD0\x90\xD0\x91\xD0\x92"), "the key says where it leads");
+  app.panel[0].focus = MPX_KEY_ALPHABET;
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.keys == MPX_KEYS_CYRILLIC, "and leads there");
+}
+
+/* A focused poster's outline and what is around it. */
+static void test_room_around_focus(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem items[6];
+    for (size_t i = 0u; i < 6u; ++i) {
+      items[i] = title(MPX_ITEM_MOVIE, "1", "A Name Longer Than Its Poster");
+      strcpy(items[i].poster, "#7");
+    }
+    fill(&app.home[0], "Row", "/a", items, 6u);
+    app.home_count = 1u;
+    render("a shelf");
+    const MpxDrawCmd *heading = find_text("Row");
+    int top = 0;
+    for (size_t i = 0u; i < list.cmd_count; ++i)
+      if (list.cmds[i].type == MPX_DRAW_ROUND_RECT_9SLICE &&
+          list.cmds[i].color == MPX_FOCUS_OUTLINE_RGBA8)
+        top = list.cmds[i].rect.y;
+    EXPECT(heading != NULL && top >= heading->rect.y + heading->rect.h + 4,
+           "the outline at %d is clear of its heading, tier %u", top,
+           (unsigned)tiers[t]);
+
+    mpx_nav_open_library(&app, 0u);
+    mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+    MpxList *grid = &app.grid.list;
+    for (uint32_t i = 0u; i < 6u; ++i)
+      mpx_list_put(grid, app.grid.items, i, &items[i]);
+    grid->total = 6u;
+    grid->load = MPX_LOAD_READY;
+    app.row = 1u;
+    render("a grid");
+    int32_t end = -1000;
+    size_t names = 0u;
+    for (size_t i = 0u; i < list.cmd_count; ++i) {
+      const MpxDrawCmd *text = &list.cmds[i];
+      if (strncmp(run_text(text), "A Name", 6u) != 0)
+        continue;
+      EXPECT(text->rect.x >= end + 8 || text->rect.x < end - 200,
+             "names keep apart, tier %u", (unsigned)tiers[t]);
+      end = text->rect.x + text->rect.w;
+      ++names;
+    }
+    EXPECT(names >= 3u, "%zu names, tier %u", names, (unsigned)tiers[t]);
+  }
+}
+
+/* A page opens with its own picture or none, never that of the page before. */
+static void test_backdrop_of_its_own(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "First");
+    strcpy(item.art, "/art/1");
+    fill(&app.home[0], "Row", "/a", &item, 1u);
+    app.home_count = 1u;
+    wait_ms(16u);
+    wait_ms(400u);
+    EXPECT(!strcmp(app.ambient, "/art/1"), "the focused title's");
+    mpx_app_open_item(&app, &item);
+    wait_ms(16u);
+    EXPECT(!strcmp(app.ambient, "/art/1"), "which its page keeps");
+    MpxCatalogItem other = title(MPX_ITEM_MOVIE, "2", "Second");
+    strcpy(other.art, "/art/2");
+    mpx_app_open_item(&app, &other);
+    wait_ms(16u);
+    EXPECT(!strcmp(app.ambient, "/art/2") && app.ambient_last[0] == '\0',
+           "another's page has its own at once: %s after %s", app.ambient,
+           app.ambient_last);
+    other.art[0] = '\0';
+    strcpy(other.rating_key, "3");
+    mpx_app_open_item(&app, &other);
+    wait_ms(16u);
+    EXPECT(app.ambient[0] == '\0', "or none");
+  }
+}
+
 static void test_offline_label(void) {
   start_demo(MPX_TIER_4);
   press(MPX_BTN_LEFT);
@@ -2367,22 +2596,22 @@ static void test_offline_label(void) {
 static void test_hints(void) {
   static const struct {
     MpxPad pad;
-    const char *confirm, *menu, *does;
-  } pads[] = {{MPX_PAD_XBOX, "A", "Menu", "Options"},
-              /* The button is called Options, so what it does is not. */
-              {MPX_PAD_PLAYSTATION, MPX_ICON_CROSS, "Options", "More"},
-              {MPX_PAD_PLAYSTATION_START, MPX_ICON_CROSS, "START", "Options"},
-              {MPX_PAD_SWITCH, "A", "+", "Options"},
-              {MPX_PAD_GAMECUBE, "A", "Y", "Options"},
-              {MPX_PAD_WII, "A", "HOME", "Options"},
-              {MPX_PAD_DREAMCAST, "A", "Y", "Options"}};
+    const char *confirm, *menu;
+  } pads[] = {{MPX_PAD_XBOX, "A", "Menu"},
+              /* A button called Options, so what it does says More on all. */
+              {MPX_PAD_PLAYSTATION, MPX_ICON_CROSS, "Options"},
+              {MPX_PAD_PLAYSTATION_START, MPX_ICON_CROSS, "START"},
+              {MPX_PAD_SWITCH, "A", "+"},
+              {MPX_PAD_GAMECUBE, "A", "Y"},
+              {MPX_PAD_WII, "A", "HOME"},
+              {MPX_PAD_DREAMCAST, "A", "Y"}};
   for (size_t t = 0u; t < TIERS; ++t)
     for (size_t p = 0u; p < sizeof(pads) / sizeof(pads[0]); ++p) {
       start_demo(tiers[t]);
       app.pad = pads[p].pad;
       render("home hints");
       const MpxDrawCmd *confirm = NULL, *menu = find_text(pads[p].menu),
-                       *label = find_text(pads[p].does);
+                       *label = find_text("More");
       /* The last A on the page: the profile's initial is one too. */
       for (size_t i = 0u; i < list.cmd_count; ++i)
         if (!strcmp(run_text(&list.cmds[i]), pads[p].confirm))
@@ -3977,11 +4206,40 @@ static void test_plain_errors(void) {
   app.request.kind = MPX_REQUEST_NONE;
   render("no friends");
   EXPECT(says_part("Friends you add"), "an empty list says what goes in it");
-  app.panel_failed = true;
+  strcpy(app.panel_failed, "This list could not be loaded.");
   render("friends that did not load");
   EXPECT(!says_part("Friends you add") && says_part("could not be loaded"),
          "one that did not load does not call itself empty");
   printf("  [PASS] %zu messages of what went wrong\n", shown);
+}
+
+/* A list that did not load says so where it would be, and nowhere else. */
+static void test_loader_list_failed(void) {
+  Server server = {0};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  mpx_panel_open(&app, MPX_PANEL_INVITE);
+  app.value_count = 3u; /* Of a filter that was open before. */
+  server.down = true;
+  MpxLoaderEvent event;
+  for (int i = 0; i < 20 && app.request.kind != MPX_REQUEST_NONE; ++i)
+    (void)step(&server, &event);
+  render("friends that did not load");
+  size_t said = 0u;
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    said += strstr(run_text(&list.cmds[i]), "could not be loaded") != NULL;
+  EXPECT(said == 1u, "said %zu times", said);
+
+  /* The PIN's own answer is above its digits, not at the foot of the panel. */
+  start_live(MPX_TIER_3);
+  mpx_panel_open(&app, MPX_PANEL_PROFILE_PIN);
+  mpx_app_say(&app, "That PIN is not right. Try again.");
+  render("a wrong PIN");
+  const MpxDrawCmd *wrong = find_text("That PIN is not right. Try again."),
+                   *one = find_text("1");
+  EXPECT(wrong != NULL && one != NULL && wrong->rect.y < one->rect.y &&
+             one->rect.y - wrong->rect.y < 120,
+         "a wrong PIN is told beside it");
 }
 
 static void test_loader_tune(void) {
@@ -4662,6 +4920,8 @@ int main(void) {
   test_alphabets();
   test_korean();
   test_guide();
+  test_guide_gaps();
+  test_guide_backdrop();
   test_guide_now_line();
   test_titles_of_other_languages();
   test_initials();
@@ -4700,6 +4960,10 @@ int main(void) {
   test_reach_page();
   test_perf_line();
   test_hints();
+  test_sign_out();
+  test_places();
+  test_room_around_focus();
+  test_backdrop_of_its_own();
   test_skip_hints();
   test_artwork_budget();
   test_plain_errors();
@@ -4722,6 +4986,7 @@ int main(void) {
   test_songs_in_a_mix();
   test_loader_filters();
   test_loader_guide();
+  test_loader_list_failed();
   test_loader_tune();
   test_loader_history();
   if (g_failures != 0) {

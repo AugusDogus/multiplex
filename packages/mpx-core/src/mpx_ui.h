@@ -36,6 +36,7 @@ typedef struct MpxUi {
   int16_t gap, rim, lift, radius, stroke;
   int16_t copy_w, action, menu_w, menu_row, panel_w;
   int16_t hint_end; /* Where the drawn button hints stop. */
+  int16_t picture_end; /* Where the backdrop does, above a grid. 0 is its own. */
   int16_t row; /* The page row a tap on what is drawn next selects, or -1. */
   bool unnamed; /* The next shelf draws no heading: something else names it. */
   int16_t logo_h;     /* The room for a title drawn as its logo. */
@@ -65,6 +66,9 @@ int16_t mpx_ui_paragraph_h(MpxUi *ui, int16_t w, const char *text,
                            uint8_t font_px, int lines);
 int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
                          uint8_t font_px, int lines);
+/* The same, with every line in the middle. */
+int16_t mpx_ui_centered(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                        uint8_t font_px, int lines);
 /* An icon centered in r. */
 void mpx_ui_icon(MpxUi *ui, MpxRect r, const char *icon, MpxColor color);
 void mpx_ui_spinner(MpxUi *ui, MpxRect r, MpxColor color);
@@ -203,6 +207,8 @@ typedef enum MpxKeysEdge {
 /* What key does to text. Words of a name begin with a capital. */
 void mpx_keys_type(MpxApp *app, unsigned key, char *text, size_t cap,
                    bool name);
+/* Chooses the alphabet to start in, and which other is a press away. */
+void mpx_keys_offer(MpxApp *app);
 /* Moves *at, or says over which edge the press leads. */
 MpxKeysEdge mpx_keys_move(const MpxApp *app, uint8_t *at, uint32_t pressed);
 /* The field and the keys under it. key has focus, or none has below 0. Returns

@@ -90,8 +90,9 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
                       3 * mpx_ui_line(ui.font.body) + 12);
   /* On SD, lines enough between the header's descenders and the focus outline
    * that no single dark one is left between them. */
-  ui.tile_y = even(ui.shelf_y + mpx_ui_line(ui.font.title) + ui.rim + ui.lift +
-                   (ui.sd ? 4 : mpx_ui_px(&ui, 6)));
+  ui.tile_y = even(ui.shelf_y + mpx_ui_line(ui.font.title) + ui.rim +
+                   ui.lift * m->poster_h / m->poster_w +
+                   (ui.sd ? 6 : mpx_ui_px(&ui, 10)));
   ui.copy_w = mpx_ui_px(&ui, MPX_FRAME_COPY_MAX_WIDTH_PX);
   ui.action = mpx_ui_px(&ui, MPX_FRAME_ACTION_BUTTON_PX);
   ui.menu_row = mpx_ui_px(&ui, MPX_FRAME_MENU_ITEM_HEIGHT_PX);
@@ -130,7 +131,10 @@ MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape) {
     return (MpxRect){0, 0, w, w};
   case MPX_SHAPE_CARD:
     w = (int16_t)((ui->w - 2 * m->poster_gap) / 3);
-    return (MpxRect){0, 0, w, even(w * 3 / 10)};
+    /* Air around two lines, which SD sets large. */
+    return (MpxRect){0, 0, w,
+                     even(ui->sd ? 2 * mpx_ui_line(ui->font.body) + 16
+                                 : w * 3 / 10)};
   case MPX_SHAPE_ALBUM:
     return (MpxRect){0, 0, m->poster_w, even(m->poster_w)};
   case MPX_SHAPE_PHOTO: {
@@ -249,8 +253,8 @@ static size_t line_end(const MpxUi *ui, const char *text, size_t len, int16_t w,
   return len;
 }
 
-int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
-                         uint8_t font_px, int lines) {
+static int16_t paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                         uint8_t font_px, int lines, MpxTextAlign align) {
   const int16_t h = mpx_ui_line(font_px);
   int16_t y = r.y;
   int32_t before = -h; /* How far the line above goes past its own height. */
@@ -274,11 +278,20 @@ int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
     if (air > 0)
       y = (int16_t)(y + (ui->sd ? (air + 1) & ~1 : air));
     before = under;
-    mpx_ui_text(ui, (MpxRect){r.x, y, r.w, h}, line, color, font_px,
-                MPX_ALIGN_LEFT);
+    mpx_ui_text(ui, (MpxRect){r.x, y, r.w, h}, line, color, font_px, align);
     y = (int16_t)(y + h);
   }
   return (int16_t)(y - r.y);
+}
+
+int16_t mpx_ui_paragraph(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                         uint8_t font_px, int lines) {
+  return paragraph(ui, r, text, color, font_px, lines, MPX_ALIGN_LEFT);
+}
+
+int16_t mpx_ui_centered(MpxUi *ui, MpxRect r, const char *text, MpxColor color,
+                        uint8_t font_px, int lines) {
+  return paragraph(ui, r, text, color, font_px, lines, MPX_ALIGN_CENTER);
 }
 
 int16_t mpx_ui_paragraph_h(MpxUi *ui, int16_t w, const char *text,
@@ -562,6 +575,9 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
     return;
   }
   const MpxRect art = {(int16_t)(ui->vp.w - w), 0, w, h};
+  if (ui->picture_end > 0 && ui->status == MPX_OK)
+    keep(ui, mpx_draw_clip_push_bleed(
+                 ui->list, (MpxRect){0, 0, ui->vp.w, ui->picture_end}, 0u));
   if (last != 0u && t < (uint32_t)MPX_Q16_ONE && ui->status == MPX_OK)
     keep(ui, mpx_draw_texture_quad_full_bleed(
                  ui->list, art, last, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->layer));
@@ -578,6 +594,15 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
         0u, 0u, 255u, 255u);
   /* and on the left. Last, so that its edge there is exactly the canvas beside it. */
   shade_copy(ui, art);
+  if (ui->picture_end > 0) {
+    const int16_t melt = even(ui->vp.h / 12);
+    mpx_ui_shade(ui,
+                 (MpxRect){(int16_t)(art.x - 2), (int16_t)(ui->picture_end - melt),
+                           (int16_t)(w + 2), melt},
+                 0u, 0u, 255u, 255u);
+    if (ui->status == MPX_OK)
+      keep(ui, mpx_draw_clip_pop(ui->list, 0u));
+  }
   ui->layer = layer;
 }
 
@@ -869,7 +894,7 @@ static void tile_card(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
                 ui->font.title, MPX_ALIGN_CENTER);
     return;
   }
-  int16_t pad = even(r.h / 4);
+  const int16_t pad = ui->sd ? 12 : even(r.h / 4);
   MpxRect name = {(int16_t)(r.x + pad), r.y, (int16_t)(r.w - 2 * pad), r.h};
   if (item->subtitle[0] != '\0') {
     int16_t line = mpx_ui_line(ui->font.body);
@@ -1205,15 +1230,14 @@ bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused) {
 }
 
 void mpx_ui_empty(MpxUi *ui, const char *title, const char *text) {
-  int16_t y = even(ui->vp.h * 2 / 5), line = mpx_ui_line(ui->font.body);
+  const int16_t y = even(ui->vp.h * 2 / 5);
   mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, mpx_ui_line(ui->font.title)},
               title, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
               MPX_ALIGN_CENTER);
-  mpx_ui_text(ui,
-              (MpxRect){ui->x, even(y + mpx_ui_line(ui->font.title) + 4), ui->w,
-                        line},
-              text, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
-              MPX_ALIGN_CENTER);
+  mpx_ui_centered(ui,
+                  (MpxRect){ui->x, even(y + mpx_ui_line(ui->font.title) + 4),
+                            ui->w, 0},
+                  text, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
 }
 
 /* Takes the hint line's place, over a fade that hides what it covers. */
@@ -1221,6 +1245,8 @@ void mpx_ui_message(MpxUi *ui) {
   const MpxApp *app = ui->app;
   if (app->message[0] == '\0' || app->now_ms >= app->message_ms)
     return;
+  if (mpx_panel_top(app) == MPX_PANEL_PROFILE_PIN)
+    return; /* Beside the digits. */
   /* An open panel covers the page, so the message is at its foot. */
   const bool panel = app->panel_depth > 0u;
   const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
@@ -1401,9 +1427,6 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
                             ? hints[i].label
                         : app->player_paused ? "Play Music"
                                              : "Pause Music";
-    /* PlayStation's button is itself called Options. */
-    if (!strcmp(label, b.mark))
-      label = "More";
     const int16_t text = mpx_ui_width(ui, label, ui->font.caption);
     const int16_t mark = mark_width(ui, b);
     if (x + mark + h / 3 + text > ui->safe.x + ui->safe.w)

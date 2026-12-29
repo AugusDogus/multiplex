@@ -654,8 +654,8 @@ typedef struct MpxApp {
   char panel_pin[8];
   char panel_name[MPX_APP_NAME_MAX]; /* Of a playlist being made. */
   uint8_t panel_filter; /* Whose values are listed. */
-  bool panel_failed; /* What it lists did not load. */
-  bool panel_sure; /* Pressed once: the next press deletes. */
+  char panel_failed[224]; /* Why what it lists did not load. */
+  bool panel_sure; /* Pressed once: the next press deletes, or signs out. */
   MpxPerson people[MPX_APP_PEOPLE];
   size_t people_count;
   MpxRequest request;
@@ -726,6 +726,7 @@ typedef struct MpxApp {
   char ambient[MPX_APP_PATH_MAX], ambient_next[MPX_APP_PATH_MAX];
   char ambient_last[MPX_APP_PATH_MAX];
   uint64_t ambient_next_ms, ambient_ms;
+  bool page_opened; /* Since the last frame, so the backdrop is its own. */
 
   /* Player: a copy of the title, so browsing data can change under it. */
   MpxCatalogItem playing;

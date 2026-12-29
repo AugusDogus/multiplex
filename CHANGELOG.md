@@ -27,6 +27,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The desktop app** opens sooner, because it no longer loads every title first.
 - **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
+- **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits, and the audio track of a title stands beside its buttons.
 
 ### Fixed
 
@@ -46,3 +47,4 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - iPhones with a Home button: after a video, or after the phone was held sideways, the top of a page no longer sits under the clock.
 - Android 12 and older: the app no longer closes itself as Home opens when the server has Live TV, nor in Watch Together, when switching profiles or on the watchlist.
 - iPhone, iPad and Apple TV: the next song or episode no longer stays silent for half a minute now and then, and a song or film that the server cuts off in the middle goes on after a few seconds. When the server is gone, Retry goes on from the same place instead of the beginning.
+- Consoles: in the TV guide, a step past a channel's last program no longer lands on nothing, and the line for the current time no longer touches the names. Button hints can be read over a bright picture after playback has stopped. The menu marks All Libraries, not Home, while you are in a library that is not pinned. A title's page no longer opens with the picture of the page before it.

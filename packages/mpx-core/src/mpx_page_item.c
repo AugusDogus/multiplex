@@ -39,6 +39,32 @@ static bool action_busy(const MpxApp *app, MpxItemAction action) {
   }
 }
 
+/* What a button says, with the episode that a show goes on with. */
+static const char *action_label(const MpxApp *app, const MpxCatalogItem *item,
+                                MpxItemAction action, char which[48]) {
+  const char *label = mpx_nav_action_label(app, item, action);
+  if (action != MPX_ACTION_PLAY || item->type != MPX_ITEM_SHOW ||
+      app->detail.next[0] == '\0')
+    return label;
+  snprintf(which, 48u, "%s %s", label, app->detail.next);
+  return which;
+}
+
+/* Where the actions end when the widest of them says what it does. */
+static int16_t actions_end(const MpxUi *ui, const MpxCatalogItem *item) {
+  MpxItemAction actions[5];
+  const size_t n = mpx_nav_actions(ui->app, item, actions);
+  int16_t most = ui->action;
+  for (size_t i = 0u; i < n; ++i) {
+    char which[48];
+    const int16_t w = mpx_ui_button_w(
+        ui, ui->action, true, action_label(ui->app, item, actions[i], which));
+    most = w > most ? w : most;
+  }
+  return (int16_t)(ui->x + most +
+                   ((int16_t)n - 1) * (ui->action + mpx_ui_px(ui, 16)));
+}
+
 int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
                        bool focused) {
   MpxApp *app = ui->app;
@@ -48,15 +74,10 @@ int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
   for (size_t i = 0u; i < n; ++i) {
     bool here = focused && i == app->col;
     /* Without focus in the row, its first action still reads as the way in. */
-    const char *label = here || (!focused && i == 0u)
-                            ? mpx_nav_action_label(app, item, actions[i])
-                            : NULL;
     char which[48];
-    if (label != NULL && actions[i] == MPX_ACTION_PLAY &&
-        item->type == MPX_ITEM_SHOW && app->detail.next[0] != '\0') {
-      snprintf(which, sizeof(which), "%s %s", label, app->detail.next);
-      label = which;
-    }
+    const char *label = here || (!focused && i == 0u)
+                            ? action_label(app, item, actions[i], which)
+                            : NULL;
     const int16_t w =
         mpx_ui_button(ui, x, y, ui->action, action_icon(app, actions[i]), label,
                       here, action_busy(app, actions[i]));
@@ -137,7 +158,9 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
-/* Picture, audio and subtitle facts, right-aligned with the actions. */
+/* Picture, audio and subtitle facts, beside the actions, where they stay when
+ * focus makes one of those wider. SD has no room for that and puts them at the
+ * right edge. */
 static void render_tracks(MpxUi *ui, int16_t left, int16_t y) {
   const MpxDetail *detail = &ui->app->detail;
   const MpxTracks tracks = mpx_app_tracks(ui->app);
@@ -159,12 +182,13 @@ static void render_tracks(MpxUi *ui, int16_t left, int16_t y) {
     total += widths[i] > 0 ? widths[i] + pad : 0;
     shown = i + 1u;
   }
-  int16_t x = (int16_t)(ui->safe.x + ui->safe.w - total + pad);
+  int16_t x = ui->sd ? (int16_t)(ui->safe.x + ui->safe.w - total + pad) : left;
   for (size_t i = 0u; i < shown; ++i) {
     if (widths[i] == 0)
       continue;
     MpxRect r = {x, (int16_t)((y + (ui->action - h) / 2) & ~1), widths[i], h};
-    mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xC0u),
+    /* Solid: a bright picture may be behind it. */
+    mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu),
                 (int16_t)(h / 4));
     mpx_ui_text(ui, r, facts[i], MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.caption, MPX_ALIGN_CENTER);
@@ -192,7 +216,7 @@ void mpx_page_item_render(MpxUi *ui) {
    * what is left. It starts where Home's does, so opening a title from there
    * leaves the name where it was. */
   const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
-  const int16_t top = ui->top;
+  int16_t top = ui->top;
   const int16_t end = credit[0] != '\0' ? credit_y : y;
   const int16_t name = mpx_ui_has_logo(ui, item)
                            ? (int16_t)(ui->logo_h + mpx_ui_px(ui, 20))
@@ -201,6 +225,12 @@ void mpx_page_item_render(MpxUi *ui) {
       (end - top - name - line -
        (ui->sd ? 2 : 4 + line / 4)) /
       line;
+  /* An artist without a text has the name right above the buttons. */
+  if (item->type == MPX_ITEM_ARTIST && item->summary[0] == '\0' &&
+      credit[0] == '\0')
+    top = (int16_t)((y - name - line -
+                     (item->metadata[0] != '\0' ? line : 0)) &
+                    ~1);
   ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
   (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
   ui->genres = NULL;
@@ -208,6 +238,8 @@ void mpx_page_item_render(MpxUi *ui) {
               MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
   ui->row = 0;
   int16_t x = mpx_ui_actions(ui, item, y, app->row == 0u);
+  if (!ui->sd)
+    x = (int16_t)(actions_end(ui, item) + mpx_ui_px(ui, 32));
   render_tracks(ui, x, y);
   size_t shelf = app->row > 0u ? app->row - 1u : 0u;
   ui->row = (int16_t)(shelf + 1u);
@@ -298,7 +330,7 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
 
 void mpx_page_season_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Play"},
-                                  {MPX_HINT_MENU, "Options"},
+                                  {MPX_HINT_MENU, "More"},
                                   {MPX_HINT_BACK, "Back"},
                                   {MPX_HINT_SHOULDERS, "Season"}};
   MpxApp *app = ui->app;
