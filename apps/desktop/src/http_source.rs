@@ -647,10 +647,21 @@ pub(crate) mod tests {
 
     /// A file that is served from any byte, by a server that hangs up after `limit` bytes.
     pub fn file(data: Vec<u8>, limit: usize) -> std::io::Result<String> {
+        labelled_file(data, limit, ["", ""])
+    }
+
+    /// As `file`, with these header lines for all of it, and those for the rest of it. A Plex server
+    /// sends the rest of whatever file is there now, and only the headers tell.
+    pub fn labelled_file(
+        data: Vec<u8>,
+        limit: usize,
+        [whole, rest_of_it]: [&'static str; 2],
+    ) -> std::io::Result<String> {
         serve(move |socket, start| {
             let size = data.len();
             let from = start.unwrap_or(0) as usize;
             let rest = data.get(from..).unwrap_or_default();
+            let labels = start.map_or(whole, |_| rest_of_it);
             let status = match start {
                 Some(_) => format!(
                     "206 Partial Content\r\nContent-Range: bytes {from}-{}/{size}",
@@ -660,7 +671,7 @@ pub(crate) mod tests {
             };
             write!(
                 socket,
-                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                "HTTP/1.1 {status}\r\n{labels}Connection: close\r\nContent-Length: {}\r\n\r\n",
                 rest.len(),
             )?;
             socket.write_all(&rest[..rest.len().min(limit)])

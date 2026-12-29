@@ -1222,6 +1222,41 @@ mod tests {
     }
 
     #[test]
+    fn a_download_is_never_continued_with_another_file() -> TestResult {
+        use std::io::Read;
+        let continues = |labels| -> TestResult<bool> {
+            let mut arrived = false;
+            with_fixture(|worker, _| {
+                let data = vec![7; 100_000];
+                let file = crate::http_source::tests::labelled_file(data, 90_000, labels)?;
+                let origin = url::Url::parse(&file)?.origin().ascii_serialization();
+                worker.session.endpoint.connection.uri = origin;
+                let key = "/library/parts/42/video.mp4";
+                let (_, mut file) = crate::downloads::transfer(&worker.session, key)?;
+                arrived = file.read_to_end(&mut Vec::new()).is_ok();
+                Ok(())
+            })?;
+            Ok(arrived)
+        };
+        let both = "ETag: \"1\"\r\nLast-Modified: Mon, 28 Dec 2026 10:00:00 GMT\r\n";
+        let later = "Last-Modified: Tue, 29 Dec 2026 10:00:00 GMT\r\n";
+        assert!(continues([both, both])?);
+        // An answer with the same ETag may leave the date out.
+        assert!(continues([both, "ETag: \"1\"\r\n"])?);
+        assert!(!continues([both, "ETag: \"2\"\r\n"])?);
+        assert!(!continues([both, ""])?);
+        assert!(!continues([
+            both,
+            "ETag: \"1\"\r\nLast-Modified: Tue, 29 Dec 2026 10:00:00 GMT\r\n"
+        ])?);
+        assert!(!continues([
+            "Last-Modified: Mon, 28 Dec 2026 10:00:00 GMT\r\n",
+            later
+        ])?);
+        Ok(())
+    }
+
+    #[test]
     fn queued_playlist_deletion_cannot_cross_catalogs() -> TestResult {
         with_fixture(|worker, fixture| {
             let old = uuid::Uuid::new_v4();
