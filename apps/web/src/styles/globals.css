@@ -316,6 +316,68 @@ main:has([data-ambience]) {
   isolation: isolate;
 }
 
+/* A title's own art, sharp and as wide as the page, from under the header down into the background.
+   The words stand on its dark side. */
+.hero-art {
+  container-type: inline-size;
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: 24rem;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(black 35%, transparent);
+}
+
+.hero-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+  animation: ambience-in 500ms var(--ease-out);
+}
+
+.hero-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--background) 72%, transparent);
+}
+
+@media (width >= 64rem) {
+  .hero-art {
+    height: min(64rem, 94svh);
+    mask-image: linear-gradient(black 45%, transparent);
+  }
+}
+
+/* A wide page has room for the picture beside the words, and the wider it is, the more of it. */
+@container (60rem <= width < 80rem) {
+  .hero-art::after {
+    background:
+      linear-gradient(color-mix(in srgb, var(--background) 45%, transparent), transparent 9rem),
+      linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--background) 92%, transparent) 30%,
+        color-mix(in srgb, var(--background) 72%, transparent) 68%,
+        transparent
+      );
+  }
+}
+
+@container (width >= 80rem) {
+  .hero-art::after {
+    background:
+      linear-gradient(color-mix(in srgb, var(--background) 45%, transparent), transparent 9rem),
+      linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--background) 92%, transparent) 15%,
+        color-mix(in srgb, var(--background) 62%, transparent) 48%,
+        transparent 82%
+      );
+  }
+}
+
 /* The header lets that light through until the page is scrolled under it. A page too short to
    scroll has no timeline, and keeps it that way. */
 @supports (animation-timeline: scroll()) {
@@ -323,6 +385,8 @@ main:has([data-ambience]) {
     border-color: transparent;
     background-color: transparent;
     background-image: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     animation: header-frost linear both;
     animation-timeline: scroll(nearest);
     animation-range: 0 4rem;
@@ -333,6 +397,8 @@ main:has([data-ambience]) {
       border-color: var(--toolbar-border);
       background-color: var(--toolbar-background);
       background-image: var(--surface-grain);
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
     }
   }
 }

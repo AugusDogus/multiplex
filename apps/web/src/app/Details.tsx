@@ -182,7 +182,7 @@ type HeroProps = DetailsProps & { readonly episodes: Load<readonly MediaItem[]> 
 function Hero(props: HeroProps) {
   const { catalog, item } = props;
   const hrefOf = useServerHref();
-  const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
+  const backdrop = useServerImage(item.art ?? item.grandparentArt, 1920, 1080);
   const music = isMusic(item);
   const poster = useServerImage(
     item.type === "track" ? songThumb(item) : itemPosterThumb(item),
@@ -242,7 +242,7 @@ function Hero(props: HeroProps) {
             ) : null}
             <Badge variant="outline">{catalog.server.name}</Badge>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight text-pretty wrap-anywhere lg:text-5xl lg:text-balance">
+          <h1 className="text-xl font-semibold tracking-tight text-pretty wrap-anywhere lg:text-6xl lg:text-balance">
             {show === undefined ? (
               title
             ) : (
@@ -302,7 +302,9 @@ function Hero(props: HeroProps) {
     >
       <HeroActions {...props} />
       {item.summary ? (
-        <p className="text-muted-foreground hidden max-w-3xl leading-6 lg:block">{item.summary}</p>
+        <p className="text-foreground/85 hidden max-w-xl leading-6 text-pretty lg:block">
+          {item.summary}
+        </p>
       ) : null}
     </HeroFrame>
   );
@@ -684,7 +686,7 @@ function TechnicalStrip({ item }: { readonly item: MediaItem }) {
   const rows = Facts.technical(item);
   if (rows.length === 0) return null;
   return (
-    <section className="bg-card grid gap-3 rounded-xl border p-4 text-sm sm:grid-cols-3">
+    <section className="bg-card/50 grid gap-3 rounded-xl border p-4 text-sm sm:grid-cols-3 lg:max-w-3xl">
       {rows.map((row) => (
         <div key={row.label} className="flex flex-col gap-1">
           <span className="text-muted-foreground">{row.label}</span>
