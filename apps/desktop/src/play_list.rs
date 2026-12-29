@@ -1,5 +1,5 @@
 //! The titles of an album, a collection or a playlist, as something to play.
-use crate::metadata::{Kind, Metadata, count, hours_and_minutes};
+use crate::metadata::{Kind, Metadata, count, hours_and_minutes, keeps_place};
 
 /// Photos open instead, and shows and albums have pages of their own.
 fn plays(item: &Metadata) -> bool {
@@ -38,8 +38,18 @@ pub(crate) fn shuffled(items: &[Metadata]) -> Vec<Metadata> {
     songs
 }
 
-/// `4 songs`, `1 album`, and `7 items` for a mix, of `total` titles.
-pub(crate) fn size(items: &[Metadata], total: usize) -> String {
+fn is_long_track(item: &Metadata) -> bool {
+    let is_long = |ms| keeps_place(item.kind().media(), ms);
+    is_song(&item) && item.duration.is_some_and(is_long)
+}
+
+/// `4 songs`, `1 album`, and `7 items` for a mix, of `total` titles. Nothing for long tracks alone,
+/// whose length says enough: Plex does not tell a spoken book from music, so they may as well be
+/// concerts or mixes, and calling them chapters could be wrong too.
+pub(crate) fn size(items: &[Metadata], total: usize) -> Option<String> {
+    if !items.is_empty() && items.iter().all(is_long_track) {
+        return None;
+    }
     let all = |kind| !items.is_empty() && items.iter().all(|item| item.kind() == kind);
     let noun = if all(Kind::Track) {
         "song"
@@ -48,7 +58,7 @@ pub(crate) fn size(items: &[Metadata], total: usize) -> String {
     } else {
         "item"
     };
-    count(Some(total as u64), noun).unwrap_or_else(|| "0 items".into())
+    count(Some(total as u64), noun).or_else(|| Some("0 items".into()))
 }
 
 /// `18m`, how long everything takes. A show gives the length of one episode, which says nothing of
@@ -119,11 +129,28 @@ mod tests {
     #[test]
     fn a_list_says_what_it_holds_and_how_long_that_takes() {
         let films = [item("a", "movie", 15, 0), item("b", "movie", 3, 0)];
-        assert_eq!(size(&films, 2), "2 items");
+        assert_eq!(size(&films, 2).as_deref(), Some("2 items"));
         assert_eq!(length(&films).as_deref(), Some("18m"));
-        assert_eq!(size(&[item("a", "track", 4, 0)], 1), "1 song");
-        assert_eq!(size(&[item("a", "album", 0, 0)], 1), "1 album");
-        assert_eq!(size(&[], 0), "0 items");
+        let one = |kind, minutes| size(&[item("a", kind, minutes, 0)], 1);
+        assert_eq!(one("track", 4).as_deref(), Some("1 song"));
+        assert_eq!(one("album", 0).as_deref(), Some("1 album"));
+        assert_eq!(size(&[], 0).as_deref(), Some("0 items"));
         assert_eq!(length(&[item("a", "show", 45, 0)]), None);
+    }
+
+    #[test]
+    fn long_tracks_are_no_songs_so_they_only_say_how_long_they_take() {
+        let tracks = |minutes: &[u64]| -> Vec<_> {
+            minutes.iter().map(|m| item("a", "track", *m, 0)).collect()
+        };
+        let book = tracks(&[31 * 60 + 18]);
+        assert_eq!(size(&book, 1), None);
+        assert_eq!(length(&book).as_deref(), Some("31h 18m"));
+        assert_eq!(size(&tracks(&[20, 70]), 2), None);
+        // A long song among short ones, and one the server gives no length for.
+        assert_eq!(size(&tracks(&[4, 40]), 2).as_deref(), Some("2 songs"));
+        assert_eq!(size(&tracks(&[0]), 1).as_deref(), Some("1 song"));
+        let with_film = [item("a", "track", 40, 0), item("b", "movie", 90, 0)];
+        assert_eq!(size(&with_film, 2).as_deref(), Some("2 items"));
     }
 }

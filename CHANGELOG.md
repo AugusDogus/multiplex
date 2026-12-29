@@ -64,6 +64,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android phone and iPhone: with very large text, the mini player, the library's tabs and the player's title are no longer cut off or covered. On Android the names in the tab bar no longer run into each other, and holding one shows it large. On a small Android phone held sideways, You is back in the bar.
 - Desktop: a download goes on where it was when its connection breaks. A Plex server cuts it off whenever something you played stops, and that used to end it. If the file was replaced on the server meanwhile, the download stops and never mixes the two. A server that takes long to answer no longer leaves up to ten seconds of silence before the next song or episode.
 - Desktop: a spoken book goes on where it was left. A song under 20 minutes always starts over and no longer shows how much is left, and Play on an album starts at its first song.
+- Desktop: an album or a playlist of spoken chapters gives its length, and no longer calls the chapters songs.
 - iPhone, iPad and Apple TV: search lists up to ten of each kind. Before, it stopped at three.
 - iPhones with a Home button: after a video, or after the phone was held sideways, the top of a page no longer sits under the clock.
 - Phones and TVs: when plex.tv is what does not answer, the page says so in its heading too, instead of naming your server.
