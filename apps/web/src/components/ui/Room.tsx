@@ -139,7 +139,9 @@ function Participants(props: { readonly people: readonly PersonView[] }) {
                   <span className="text-muted-foreground font-normal"> (You)</span>
                 ) : null}
               </p>
-              <p className="mpx-seat__state text-muted-foreground text-sm">{person.status}</p>
+              <p className="mpx-seat__state text-muted-foreground text-sm">
+                {person.seat?.ready === true ? "Ready" : person.status}
+              </p>
             </div>
           </li>
         ))}
@@ -319,6 +321,23 @@ export function RoomPanel(props: RoomPanelProps) {
   );
 }
 
+const named = (names: readonly string[]) => names.join(" and ");
+
+/** What the host reads: who Start still waits for, else who has not come yet. */
+function lobbyStatus(seats: readonly SeatView[], people: readonly PersonView[]): string {
+  const buffering = bufferingStatus(seats);
+  if (buffering !== null) return buffering;
+  const others = people.filter((person) => !person.you);
+  if (others.length === 0) return "Nobody else is invited yet. Invite friends, or start alone.";
+  const missing = others.filter((person) => person.status === "Invited");
+  if (missing.length === 0) return "Everyone you invited is ready. Start when you like.";
+  const who =
+    missing.length > 2
+      ? `${missing.length} friends have`
+      : `${named(missing.map((person) => person.name))} ${missing.length === 1 ? "has" : "have"}`;
+  return `${who} not joined yet. You can start without them.`;
+}
+
 /** Who Start is waiting on, or `null` once every seat has buffered. */
 function bufferingStatus(seats: readonly SeatView[]): string | null {
   const waiting = seats.filter((seat) => seat.ready !== true);
@@ -327,7 +346,7 @@ function bufferingStatus(seats: readonly SeatView[]): string | null {
     return "Waiting for everyone to buffer";
   if (waiting.length > 2) return `Waiting for ${waiting.length} viewers to buffer`;
   const names = waiting.map((seat) => (seat.you ? "you" : seat.name));
-  return `Waiting for ${names.join(" and ")} to buffer`;
+  return `Waiting for ${named(names)} to buffer`;
 }
 
 export type RoomPhase = "lobby" | "live";
@@ -405,7 +424,7 @@ export function Room(props: RoomProps) {
             )}
             <p className="text-muted-foreground text-sm" role="status">
               {props.isHost
-                ? (buffering ?? "Everyone here is ready. Start when you like.")
+                ? lobbyStatus(props.seats, props.people)
                 : "Waiting for the host to start"}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">

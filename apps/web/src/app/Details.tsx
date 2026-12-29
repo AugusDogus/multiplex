@@ -112,7 +112,8 @@ function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem)
     };
     // A changed row or a new revision means its progress may have changed: read the full copy again.
   }, [client, server, item, revision]);
-  return { item: full?.ratingKey === item.ratingKey ? full : item, error };
+  // Read before, it is all here: that it could not be read again leaves nothing out.
+  return full?.ratingKey === item.ratingKey ? { item: full, error: null } : { item, error };
 }
 
 type Actions = {
@@ -214,7 +215,15 @@ function Hero(props: HeroProps) {
           <Poster
             src={poster}
             title={item.title}
-            shape={music ? "square" : item.type === "photoalbum" ? "photo" : "poster"}
+            shape={
+              music
+                ? "square"
+                : item.type === "photoalbum"
+                  ? "photo"
+                  : item.type === "clip"
+                    ? "wide"
+                    : "poster"
+            }
           />
           {remaining ? (
             <div className="bg-primary text-primary-foreground lg:bg-muted lg:text-foreground rounded-md px-2 py-1.5 text-center text-xs font-semibold shadow-sm lg:px-3 lg:py-2 lg:text-sm lg:font-medium lg:shadow-none">
@@ -299,6 +308,7 @@ const posterShapes = {
   poster: "aspect-2/3",
   square: "aspect-square",
   photo: "aspect-4/3",
+  wide: "aspect-video",
 } as const;
 
 function Poster(props: {
@@ -395,6 +405,7 @@ function usePlay(props: HeroProps) {
         : item.type === "album" && episodes.kind === "Loaded"
           ? PlayQueue.firstOf(episodes.value)
           : undefined);
+  const isArtist = item.type === "artist";
   const code = resume === undefined ? undefined : Library.episodeCode(resume);
   const label = known !== undefined && Library.progress(known) !== undefined ? "Resume" : "Play";
 
@@ -405,6 +416,7 @@ function usePlay(props: HeroProps) {
         : props.onPlay(known);
     if (state.kind === "Finding") return;
     setState({ kind: "Finding" });
+    if (isArtist) return playArtist();
     const found = await runResult(nextEpisode(client, catalog.server, item));
     if (!open.current) return;
     if (Result.isFailure(found))
@@ -421,8 +433,25 @@ function usePlay(props: HeroProps) {
     props.onPlay(found.success);
   }
 
+  /** Every song of an artist, album after album. */
+  async function playArtist() {
+    const found = await runResult(client.songs(catalog.server, item.ratingKey));
+    if (!open.current) return;
+    const [first] = Result.isSuccess(found) ? found.success : [];
+    if (Result.isSuccess(found) && first !== undefined) {
+      setState({ kind: "Idle" });
+      return props.onPlay(first, found.success);
+    }
+    setState({
+      kind: "Failed",
+      problem: Result.isFailure(found)
+        ? Problem.of(found.failure, { before: `${item.title} could not start.` })
+        : Problem.say(`${item.title} has no songs to play yet.`),
+    });
+  }
+
   return {
-    available: known !== undefined || item.type === "show" || item.type === "season",
+    available: known !== undefined || isArtist || item.type === "show" || item.type === "season",
     label: code === undefined ? label : `${label} ${code}`,
     state,
     play,
@@ -827,7 +856,9 @@ const childLabel = (item: MediaItem) =>
       ? "episodes"
       : item.type === "album"
         ? "songs"
-        : "items";
+        : item.type === "artist"
+          ? "albums"
+          : "items";
 
 function ItemChildren(props: {
   readonly client: WebClient;
@@ -904,21 +935,28 @@ function ItemChildren(props: {
         </ul>
       </section>
     );
-  return <OtherChildren items={children.value} onSelect={props.onSelect} />;
+  return (
+    <OtherChildren
+      title={
+        item.type === "artist"
+          ? Format.albumCount(children.value.length)
+          : Format.itemCount(children.value.length)
+      }
+      items={children.value}
+      onSelect={props.onSelect}
+    />
+  );
 }
 
 function OtherChildren(props: {
+  readonly title: string;
   readonly items: readonly MediaItem[];
   readonly onSelect: (item: MediaItem) => void;
 }) {
   return (
     <MediaCarousel
       className="-mx-4 md:-mx-8"
-      header={
-        <h2 className="text-2xl font-semibold tracking-tight">
-          {Format.itemCount(props.items.length)}
-        </h2>
-      }
+      header={<h2 className="text-2xl font-semibold tracking-tight">{props.title}</h2>}
     >
       {props.items.map((child) => (
         <MediaPosterCard

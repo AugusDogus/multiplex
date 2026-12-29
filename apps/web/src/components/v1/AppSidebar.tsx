@@ -310,7 +310,7 @@ export function AppSidebar({
                 <MenuSeparator />
                 <MenuItem onClick={onSignOut}>
                   <LogOut />
-                  Log out
+                  Sign Out
                 </MenuItem>
               </MenuPopup>
             </Menu>

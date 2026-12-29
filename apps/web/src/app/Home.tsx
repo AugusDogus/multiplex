@@ -125,14 +125,12 @@ export const ItemTile = memo(function ItemTile(props: {
           : undefined
       }
       onMarkWatched={
-        actions && Library.canMarkWatched(item) && !actions.isWatched(item)
+        actions && Library.markOffered(item) === "Watched"
           ? () => actions.onSetWatched(item, true)
           : undefined
       }
       onMarkUnwatched={
-        actions &&
-        Library.canMarkWatched(item) &&
-        (actions.isWatched(item) || actions.hasWatchProgress(item))
+        actions && Library.markOffered(item) === "Unwatched"
           ? () => actions.onSetWatched(item, false)
           : undefined
       }

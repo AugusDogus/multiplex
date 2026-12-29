@@ -21,6 +21,7 @@ export const Format = {
   /** `0 items`, `1 item`, `42 items`. */
   itemCount: (count: number) => (count === 1 ? "1 item" : `${count} items`),
 
+  albumCount: (count: number) => (count === 1 ? "1 album" : `${count} albums`),
   songCount: (count: number) => (count === 1 ? "1 song" : `${count} songs`),
   seasonCount: (count: number) => (count === 1 ? "1 season" : `${count} seasons`),
   episodeCount: (count: number) => (count === 1 ? "1 episode" : `${count} episodes`),

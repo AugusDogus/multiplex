@@ -11,6 +11,7 @@ import {
   Search,
   Settings,
   Sun,
+  X,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
@@ -269,6 +270,10 @@ export function CommandPalette(props: {
     }
   }
 
+  const hasNews =
+    results.kind === "Searching" ||
+    results.kind === "Failed" ||
+    (results.kind === "Found" && (rows.length === 0 || results.failed.length > 0));
   const position = new Map(rows.map((row, i) => [row.id, i]));
   return (
     <KeyDialog label="Search and actions" onClose={props.onClose}>
@@ -294,7 +299,19 @@ export function CommandPalette(props: {
           }}
           onKeyDown={onKeyDown}
         />
-        <Keys keys={["Esc"]} />
+        <span className="max-md:hidden">
+          <Keys keys={["Esc"]} />
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="-mr-2 md:hidden"
+          aria-label="Close search"
+          onClick={props.onClose}
+        >
+          <X />
+        </Button>
       </div>
 
       <div
@@ -330,7 +347,13 @@ export function CommandPalette(props: {
         ))}
       </div>
 
-      <footer className="text-muted-foreground flex items-center justify-between gap-3 border-t px-4 py-2.5 text-xs">
+      <footer
+        className={cn(
+          "text-muted-foreground flex items-center justify-between gap-3 border-t px-4 py-2.5 text-xs",
+          // A phone has no keys to tell of.
+          !hasNews && "max-md:hidden",
+        )}
+      >
         <div className="flex items-center gap-3">
           {results.kind === "Searching" ? (
             <Spinner label="Searching your servers" />

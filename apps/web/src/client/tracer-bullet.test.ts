@@ -76,6 +76,10 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
   const episodes = await run(alice.children(server, season?.ratingKey ?? ""));
   expect(episodes.map((e) => e.type)).toEqual(["episode", "episode"]);
 
+  // A library of music lists its artists; the songs come with each.
+  const [song] = await run(alice.songs(server, find(items, "artist").ratingKey));
+  expect(song).toMatchObject({ type: "track", title: "Third Harmonic" });
+
   // 4. Playback intents per kind; the movie manifest really loads with waitForSegments=1.
   const viewport = { width: 1280, height: 720 };
   const movie = find(items, "movie");
@@ -92,7 +96,7 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
   expect(manifest).toContain("#EXT-X-ENDLIST");
   expect(manifest).toContain("TIME-OFFSET=1.5");
   const plans = await Promise.all(
-    [episodes[0] ?? show, find(items, "channel"), find(items, "track")].map((item) =>
+    [episodes[0] ?? show, find(items, "channel"), song ?? show].map((item) =>
       run(alice.plan(server, item, browser, { offsetSeconds: 0, viewport })),
     ),
   );

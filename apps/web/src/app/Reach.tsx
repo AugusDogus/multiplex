@@ -19,9 +19,9 @@ import type { Reaching } from "./reconnect";
 export type Waiting = { readonly user?: string | undefined; readonly server?: string | undefined };
 
 const reasons: Record<Unreached["why"], string> = {
-  Plex: "plex.tv, which says where your server is, does not answer. Check this browser's network connection.",
+  Plex: "It says where your servers are, and it does not answer. Check this browser's network connection.",
   PlexError:
-    "plex.tv, which says where your server is, answers only with an error. It may work again soon.",
+    "It says where your servers are, and it answers only with an error. It may work again soon.",
   Server: "It does not answer. It may be off, or on a network this browser cannot get to.",
   ServerError: "It answers, but only with an error. It may still be starting.",
   Refused:
@@ -37,7 +37,15 @@ export const ReachWords = {
   title: (state: Reaching<Unreached>, waiting: Waiting) => {
     const server = state.failure?.server?.name ?? waiting.server ?? "your Plex server";
     if (state.failure === undefined) return `Waiting for ${server}`;
-    return state.failure.why === "NoServers" ? "No server to connect to" : `Cannot reach ${server}`;
+    switch (state.failure.why) {
+      case "NoServers":
+        return "No server to connect to";
+      case "Plex":
+      case "PlexError":
+        return "Cannot reach plex.tv";
+      default:
+        return `Cannot reach ${server}`;
+    }
   },
   reason: (state: Reaching<Unreached>) =>
     state.failure === undefined

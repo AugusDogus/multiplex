@@ -57,6 +57,11 @@ export function describe(entry: Entry) {
   };
 }
 
+/** Whether a title has this member of the cast. The first is in everything, the others in half. */
+const appearsIn = (entry: Entry, index: number) =>
+  entry.type === "show" || index % 2 === 0 || (seed(entry) + (index >> 1)) % 2 === 0;
+const actorId = (index: number) => index + 10;
+
 /** What only an item's own metadata carries. */
 export function credit(entry: Entry, items: readonly Entry[]) {
   if (!described.has(entry.type)) return {};
@@ -67,7 +72,11 @@ export function credit(entry: Entry, items: readonly Entry[]) {
   return {
     Director: [{ id: 1, tag: "Mara Voss" }],
     Writer: [{ id: 2, tag: "Eli Hart" }],
-    Role: cast.map(([tag, role], index) => ({ id: index + 10, tag, role })),
+    Role: cast.flatMap(([tag, role], index) =>
+      appearsIn(entry, index)
+        ? [{ id: actorId(index), filter: `actor=${actorId(index)}`, tag, role }]
+        : [],
+    ),
     ...(entry.type === "show" ? { childCount: seasons.length, leafCount: episodes.length } : {}),
     ...(entry.type === "season" ? { leafCount: seasons.length } : {}),
   };
@@ -85,13 +94,18 @@ const typeNames = new Map([
   ["10", "track"],
 ]);
 
+/** What a library lists when it is not asked for a type: shows and artists, not what is in them. */
+const mainTypes = new Set(["show", "artist"]);
+
 /** Keeps the rows a `/library/sections/:id/all` query asks for. */
-export function rowFilter(q: URLSearchParams) {
-  const type = typeNames.get(q.get("type") ?? "");
+export function rowFilter(q: URLSearchParams, sectionType?: string) {
+  const main = sectionType !== undefined && mainTypes.has(sectionType) ? sectionType : undefined;
+  const type = typeNames.get(q.get("type") ?? "") ?? main;
   const genre = q.get("genre");
   const year = q.get("year");
   const decade = q.get("decade");
   const director = q.get("director");
+  const actor = q.get("actor");
   const contentRating = q.get("contentRating");
   const unwatched = q.get("unwatched") === "1" || q.get("unwatchedLeaves") === "1";
   type Watched = { viewCount?: number; leafCount?: number; viewedLeafCount?: number };
@@ -104,6 +118,8 @@ export function rowFilter(q: URLSearchParams) {
     (year === null || String(entry.year) === year) &&
     (decade === null || (entry.year !== undefined && decadeOf(entry.year) === decade)) &&
     (director === null || director === "1") &&
+    (actor === null ||
+      cast.some((_, index) => String(actorId(index)) === actor && appearsIn(entry, index))) &&
     (contentRating === null || contentRatingOf(entry) === contentRating) &&
     (!unwatched || !watched(entry));
 }
@@ -129,7 +145,13 @@ export function browseMeta(sectionKey: string, sectionType: string) {
             ["3", "season", "Seasons"] as const,
             ["4", "episode", "Episodes"] as const,
           ]
-        : [];
+        : sectionType === "artist"
+          ? [
+              ["8", "artist", "Artists"] as const,
+              ["9", "album", "Albums"] as const,
+              ["10", "track", "Tracks"] as const,
+            ]
+          : [];
   return {
     Type: types.map(([key, type, title], index) => ({
       key: `/library/sections/${sectionKey}/all?type=${key}`,

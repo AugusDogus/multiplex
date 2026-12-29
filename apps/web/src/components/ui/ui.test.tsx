@@ -66,6 +66,19 @@ describe("Transport", () => {
     ).toContain('aria-label="Seek"');
   });
 
+  test("while its stream is on the way, the bar shows where the title goes on and how long it is", () => {
+    const html = renderToStaticMarkup(
+      <Transport
+        {...base}
+        intent={{ ...live, live: false }}
+        startAtSeconds={341}
+        lengthSeconds={888}
+      />,
+    );
+    expect(html).toContain('aria-valuetext="5:41 of 14:48"');
+    expect(html).toContain('aria-disabled="true"');
+  });
+
   test("VOD renders the cinema controls: seek slider, skips, play, volume, fullscreen, close", () => {
     const solo = renderToStaticMarkup(
       <Transport
@@ -83,7 +96,8 @@ describe("Transport", () => {
     expect(solo).toMatch(/role="slider"[^>]*aria-label="Seek"/);
     expect(solo).toMatch(/role="slider"[^>]*aria-label="Volume"[^>]*aria-valuenow="100"/);
     expect(solo).toContain('aria-label="Skip back 10 seconds"');
-    expect(solo).toContain('aria-label="Play"');
+    // It starts by itself, so it is not paused while its stream is on the way.
+    expect(solo).toContain('aria-label="Pause"');
     expect(solo).toContain('aria-label="Skip forward 10 seconds"');
     expect(solo).toContain('aria-label="Mute"');
     expect(solo).toContain('aria-label="Fullscreen"');
@@ -345,6 +359,24 @@ describe("Room", () => {
     );
   });
 
+  test("the host reads who is missing, and that everyone is ready only once everyone is", () => {
+    const me = seated("ada", true, true);
+    const lobby = (names: readonly string[], here: readonly SeatView[] = [me]) => {
+      const invited = [{ name: "Ada", you: true }, ...names.map((name) => ({ name, you: false }))];
+      return renderToStaticMarkup(
+        <Room {...props} seats={here} people={People.of(invited, here)} />,
+      );
+    };
+    expect(lobby(["Jo"])).toContain("Jo has not joined yet. You can start without them.");
+    expect(lobby(["Jo", "Sam"])).toContain("Jo and Sam have not joined yet.");
+    expect(lobby(["Jo", "Sam", "Kim"])).toContain("3 friends have not joined yet.");
+    expect(lobby([])).toContain("Nobody else is invited yet.");
+    expect(lobby(["Jo"], [me, seated("jo", true)])).toContain(
+      "Everyone you invited is ready. Start when you like.",
+    );
+    expect(lobby(["Jo", "Sam"], [me, seated("jo", true)])).not.toContain("Everyone");
+  });
+
   test("readiness is a read-only buffer status per seat, never a ready-up button", () => {
     const buffering = seats.map((s): SeatView => Object.assign({}, s, { ready: false }));
     for (const html of [
@@ -408,7 +440,7 @@ describe("Room", () => {
       ["carol", "In lobby"],
     ]);
     const html = renderToStaticMarkup(<Room {...props} people={people} />);
-    expect(seatStates(html)).toEqual(["In lobby", "In lobby", "Invited", "In lobby"]);
+    expect(seatStates(html)).toEqual(["Ready", "Ready", "Invited", "In lobby"]);
     expect(html).toContain("4 invited");
   });
 

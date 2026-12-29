@@ -2,7 +2,7 @@
 import type { Pin } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import { createWebClient, type WebClient } from "../client/index";
-import { Problem } from "../client/problem";
+import type { Problem } from "../client/problem";
 import type { Waiting } from "./Reach";
 import { Reaching } from "./reconnect";
 import { CatalogCache, type Ready } from "./catalogCache";
@@ -46,9 +46,10 @@ export function savedSession(): SavedSession | undefined {
   return usable ? saved : undefined;
 }
 
-export const rejectedSignIn = Problem.say(
-  "Plex no longer accepts this browser's saved sign-in. You were signed out here; nothing on your server changed. Sign in again to continue.",
-);
+export const rejectedSignIn: Problem = {
+  title: "Plex signed you out",
+  text: "Plex no longer accepts this browser's saved sign-in. Nothing on your server changed. Sign in again to continue.",
+};
 
 export function save(endpoints: Endpoints, token: string) {
   Storage.saveSession(

@@ -128,7 +128,7 @@ export function MediaInfoDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-h-[85vh] gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="border-b p-6 pb-4">
-          <DialogTitle>Media Info</DialogTitle>
+          <DialogTitle>Get Info</DialogTitle>
           <DialogDescription className="pr-8 text-pretty">{current?.title ?? ""}</DialogDescription>
         </DialogHeader>
 

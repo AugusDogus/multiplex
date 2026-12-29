@@ -280,6 +280,11 @@ describe("streams and markers", () => {
     expect(Library.hasWatchProgress({ ...movie("1"), viewOffset: 5 })).toBe(true);
     expect(Library.hasWatchProgress({ ...movie("1"), viewCount: 1 })).toBe(true);
     const show = { ...movie("2"), type: "show" };
+    // A menu offers one mark, not both.
+    expect(Library.markOffered({ ...movie("1"), viewOffset: 5 })).toBe("Watched");
+    expect(Library.markOffered({ ...movie("1"), viewCount: 1 })).toBe("Unwatched");
+    expect(Library.markOffered({ ...show, leafCount: 4, viewedLeafCount: 3 })).toBe("Watched");
+    expect(Library.markOffered({ ...movie("1"), type: "photo" })).toBeUndefined();
     expect(Library.isWatched({ ...show, leafCount: 4, viewedLeafCount: 4 })).toBe(true);
     expect(Library.isWatched({ ...show, leafCount: 4, viewedLeafCount: 3 })).toBe(false);
     expect(Library.hasWatchProgress({ ...show, leafCount: 4, viewedLeafCount: 0 })).toBe(false);

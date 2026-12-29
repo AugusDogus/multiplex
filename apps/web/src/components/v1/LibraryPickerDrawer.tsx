@@ -76,7 +76,7 @@ export function LibraryPickerDrawer({
         {view === "favorites" && pins.length > 0 ? (
           <>
             <DrawerHeader className="border-b text-left">
-              <DrawerTitle>Favorite Libraries</DrawerTitle>
+              <DrawerTitle>Pinned Libraries</DrawerTitle>
               <DrawerDescription>
                 Quick access to the libraries you&apos;ve pinned.
               </DrawerDescription>
@@ -112,7 +112,7 @@ export function LibraryPickerDrawer({
                     variant="ghost"
                     size="icon-sm"
                     onClick={() => setView("favorites")}
-                    aria-label="Back to Favorite Libraries"
+                    aria-label="Back to Pinned Libraries"
                   >
                     <ArrowLeft className="size-4" />
                   </Button>

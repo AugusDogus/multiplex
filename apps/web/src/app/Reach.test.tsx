@@ -65,6 +65,9 @@ describe("the page of a server that does not answer", () => {
     for (const why of ["Plex", "PlexError", "Server", "ServerError", "NoServers"] as const)
       expect(ReachWords.reason(failed(why))).toMatch(/\.$/);
     expect(ReachWords.title(failed("NoServers"), waiting)).toBe("No server to connect to");
+    // It is plex.tv that is gone, not the server.
+    expect(ReachWords.title(failed("Plex"), waiting)).toBe("Cannot reach plex.tv");
+    expect(ReachWords.title(failed("PlexError"), waiting)).toBe("Cannot reach plex.tv");
   });
 });
 

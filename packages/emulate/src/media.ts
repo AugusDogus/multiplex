@@ -187,6 +187,14 @@ function tune(
   });
 }
 
+/** The library an item is in, which its own metadata names. */
+function sectionOf(ratingKey: string) {
+  const section = sections.find(({ key = "-" }) => ratingKey.startsWith(key));
+  return section
+    ? { librarySectionID: Number(section.key), librarySectionTitle: section.title }
+    : {};
+}
+
 const hubTitles = new Map([
   ["movie", "Movies"],
   ["show", "TV Shows"],
@@ -664,7 +672,11 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       const col = collections.find((c) => c.ratingKey === colChildren);
       if (!col) return Response.json({ error: "Unknown collection." }, { status: 404 });
       return metadata(
-        col.itemKeys.flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
+        col.itemKeys.flatMap((key) =>
+          items
+            .filter((i) => i.ratingKey === key)
+            .map((i) => ({ ...decorate(i), ...sectionOf(key) })),
+        ),
       );
     }
     if (path === "/playlists") {
@@ -727,9 +739,12 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         req,
         q,
         items
-          .filter((i) => i.ratingKey.startsWith(section))
+          // The made-up cast is in no real film.
+          .filter(
+            (i) => i.ratingKey.startsWith(section) && !(q.has("actor") && films?.has(i.ratingKey)),
+          )
           .map(decorate)
-          .filter(rowFilter(q)),
+          .filter(rowFilter(q, sectionInfo.type)),
         q.get("includeMeta") === "1"
           ? { Meta: browseMeta(section, sectionInfo.type ?? "") }
           : undefined,
@@ -740,6 +755,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
           .filter((i) => (match[2] ? i.parentRatingKey === match[1] : i.ratingKey === match[1]))
           .map((i) => ({
             ...decorate(i),
+            ...sectionOf(i.ratingKey),
             ...(match[2] || films?.has(i.ratingKey) ? {} : credit(i, items)),
           })),
       );

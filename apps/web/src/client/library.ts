@@ -565,6 +565,16 @@ export const Library = {
       Metadata,
     ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
 
+  /** Every song of an artist, album after album. */
+  songs: (ctx: PlexContext, server: VerifiedServer, artistKey: string) =>
+    pms(
+      ctx,
+      server,
+      `List songs of ${artistKey}`,
+      `/library/metadata/${encodeURIComponent(artistKey)}/allLeaves`,
+      Metadata,
+    ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
+
   /** One item by its metadata key, for example the one a Watch Together room points at. */
   item: (ctx: PlexContext, server: VerifiedServer, key: string) =>
     pms(ctx, server, `Load ${key}`, key, Metadata).pipe(
@@ -1067,6 +1077,10 @@ export const Library = {
   /** Whether "Mark Watched" applies: leaves and the containers that hold them. */
   canMarkWatched: (item: MediaItem) =>
     leafTypes.has(item.type) || ["show", "season", "album", "artist"].includes(item.type),
+
+  /** The one mark a menu offers: a title begun but not finished is still to be watched. */
+  markOffered: (item: MediaItem): "Watched" | "Unwatched" | undefined =>
+    !Library.canMarkWatched(item) ? undefined : Library.isWatched(item) ? "Unwatched" : "Watched",
 
   /** Where Play goes on from, or 0. A song starts over; a spoken book is where it was left. */
   resumeMs: (item: MediaItem) =>

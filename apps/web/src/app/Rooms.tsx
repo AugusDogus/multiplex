@@ -134,7 +134,8 @@ export function RoomsView(props: {
           </div>
           <p className="text-sm font-medium">No active rooms</p>
           <p className="text-muted-foreground max-w-sm text-xs">
-            No rooms you are invited to. Start one from any movie or episode.
+            Nobody has invited you to a room yet. To start one, open a movie or an episode and press
+            Watch Together.
           </p>
         </div>
       ) : (
