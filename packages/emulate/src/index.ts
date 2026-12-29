@@ -32,6 +32,14 @@ const Fault = S.Struct({
   /** Sends every file of the library in pieces, with this long between them. */
   pieceMs: S.optionalKey(S.Int.check(S.isBetween({ minimum: 1, maximum: 10000 }))),
 });
+/** Which song's file is replaced, by its address, and how long the new one is. */
+const Replace = S.Struct({
+  key: S.String,
+  bytes: S.optionalKey(S.Int.check(S.isBetween({ minimum: 1, maximum: 10_000_000 }))),
+});
+const parseReplace = S.decodeUnknownResult(S.fromJsonString(Replace), {
+  onExcessProperty: "error",
+});
 const parseFault = S.decodeUnknownResult(S.fromJsonString(Fault), { onExcessProperty: "error" });
 export const Status = S.Struct({
   machineIdentifier: S.String,
@@ -74,8 +82,18 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       transcodes.clear();
       decided.clear();
       watch.reset();
+      files.reset();
       fault = {};
       return Response.json({ reset: true });
+    }
+    if (req.method === "POST" && path === "/emulate/replace") {
+      const parsed = parseReplace(await req.text());
+      if (Result.isFailure(parsed))
+        return Response.json({ error: "Invalid replacement" }, { status: 400 });
+      const { key, bytes } = parsed.success;
+      const song = songFile(key);
+      if (!song) return Response.json({ error: "No song has this file" }, { status: 404 });
+      return Response.json({ version: files.replace(song.part, bytes) });
     }
     if (req.method === "POST" && path === "/emulate/fault") {
       const parsed = parseFault(await req.text());
@@ -120,7 +138,8 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     if (!id) return Response.json({ error: "Supply an approved X-Plex-Token" }, { status: 401 });
     const song = read ? songFile(path) : undefined;
     if (song)
-      return files.answer(song, {
+      return files.answer(song.file, {
+        part: song.part,
         account: id,
         range: req.headers.get("range"),
         ...(fault.pieceMs === undefined ? {} : { pieceMs: fault.pieceMs }),

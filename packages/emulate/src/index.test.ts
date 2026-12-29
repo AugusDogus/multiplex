@@ -1491,3 +1491,32 @@ test("a stopped report breaks off the files an account is being sent, and only t
   expect(await bytes(rest)).toBe(whole - 8192);
   expect((await open(mine, `bytes=${whole}-`)).status).toBe(416);
 });
+
+test("the rest of a file that was replaced is the rest of the new one, whatever If-Range says", async () => {
+  const token = await approve();
+  const key = "/library/parts/403/1700000000/file.mp3";
+  const open = (headers: Record<string, string> = {}) =>
+    fetch(new URL(key, server.url), { headers: { "X-Plex-Token": token, ...headers } });
+  const first = await open();
+  const [etag, date] = [first.headers.get("ETag") ?? "", first.headers.get("Last-Modified") ?? ""];
+  expect(etag).toMatch(/^"/);
+  const whole = await bytes(first);
+  const rest = () => open({ Range: "bytes=1000-", "If-Range": etag });
+  const same = await rest();
+  expect([same.headers.get("ETag"), same.headers.get("Last-Modified")]).toEqual([etag, date]);
+
+  const replace = (body: object) => request("/emulate/replace", "", "POST", body);
+  expect((await replace({ key })).status).toBe(200);
+  const other = await rest();
+  expect(other.status).toBe(206);
+  expect(other.headers.get("Content-Range")).toBe(`bytes 1000-${whole - 1}/${whole}`);
+  expect(other.headers.get("ETag")).not.toBe(etag);
+  expect(other.headers.get("Last-Modified")).not.toBe(date);
+  expect(new Set(await other.bytes())).toEqual(new Set([2]));
+
+  await replace({ key, bytes: 5000 });
+  expect((await rest()).headers.get("Content-Range")).toBe("bytes 1000-4999/5000");
+  expect((await replace({ key: "/library/parts/101/file.mkv" })).status).toBe(404);
+  expect((await replace({ key, bytes: 0 })).status).toBe(400);
+  await request("/emulate/reset", "", "POST");
+});

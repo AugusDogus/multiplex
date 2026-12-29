@@ -4,6 +4,12 @@ const pieceBytes = 4096;
 /** Between two pieces, unless a test asks for a longer pause. */
 const pauseMs = 10;
 
+interface Replacement {
+  readonly version: number;
+  /** As many as the file had before, unless a test asks for another number. */
+  readonly bytes?: number;
+}
+
 /**
  * A real PMS ends every file it is sending to an account when that account reports `stopped`, for
  * whatever title and from whatever client, before it answers the report. Measured with 4 downloads
@@ -12,9 +18,13 @@ const pauseMs = 10;
  * The fixtures are too small to be caught on their way, so they go out in pieces when the request
  * asks for bytes from 0, as browsers do, or when a test sets `pieceMs`. Bun sends those without a
  * `Content-Length`; `Content-Range` still names the size.
+ *
+ * It sends a strong `ETag` and a `Last-Modified`, but ignores `If-Range`: after a file was replaced,
+ * a request for the rest of the old one gets `206` with the rest of the new one.
  */
 export function partFiles() {
   const sending = new Map<number, Set<() => void>>();
+  const replaced = new Map<string, Replacement>();
 
   function inPieces(bytes: Uint8Array, account: number, everyMs: number) {
     const cuts = sending.get(account) ?? new Set();
@@ -49,6 +59,14 @@ export function partFiles() {
   }
 
   return {
+    /** Puts another file in a part's place, as a download manager does with a better one. */
+    replace: (part: string, bytes?: number) => {
+      const version = (replaced.get(part)?.version ?? 1) + 1;
+      replaced.set(part, { version, ...(bytes === undefined ? {} : { bytes }) });
+      return version;
+    },
+    reset: () => replaced.clear(),
+
     /**
      * Breaks off what is being sent to this account. The report took a real server a moment, and a
      * file opened in that moment was cut too.
@@ -61,13 +79,23 @@ export function partFiles() {
     answer: async (
       file: Blob,
       request: {
+        readonly part: string;
         readonly account: number;
         readonly range: string | null;
         readonly pieceMs?: number;
       },
     ) => {
-      const bytes = await file.bytes();
-      const headers = { "Content-Type": "audio/mpeg", "Accept-Ranges": "bytes" };
+      const other = replaced.get(request.part);
+      const version = other?.version ?? 1;
+      const bytes = other
+        ? new Uint8Array(other.bytes ?? file.size).fill(version)
+        : await file.bytes();
+      const headers = {
+        "Content-Type": "audio/mpeg",
+        "Accept-Ranges": "bytes",
+        ETag: `"${request.part}-${version}"`,
+        "Last-Modified": new Date(Date.UTC(2026, 0, version)).toUTCString(),
+      };
       const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(request.range ?? "") ?? [];
       const start = Number(from ?? 0);
       if (start >= bytes.length)
