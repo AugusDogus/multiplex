@@ -24,7 +24,7 @@ struct AppSheetView: View {
         case .roomInvite: InviteSheet(purpose: .activeRoom, dismiss: close)
         case let .info(item): MediaInfoSheet(item: item, dismiss: close)
         case let .playlist(item): AddToPlaylistSheet(item: item, dismiss: close)
-        case .queue: QueueList().modifier(FittedDrawer())
+        case .queue: MusicPlayer(dismiss: close).modifier(FittedDrawer())
         case .playback: SettingsSheet { PlaybackSettingsView() }
         case .about: SettingsSheet { AboutView() }
         }

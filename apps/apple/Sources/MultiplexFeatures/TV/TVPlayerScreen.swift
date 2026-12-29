@@ -414,7 +414,7 @@ struct TVBareStyle: ButtonStyle {
 }
 
 /// The position bar with elapsed and remaining time under it. It thickens while it has focus.
-private struct TVScrubber: View {
+struct TVScrubber: View {
     enum Reading {
         case title(positionMs: UInt64, durationMs: UInt64)
         case live(LiveProgress)

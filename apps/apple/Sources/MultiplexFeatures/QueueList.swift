@@ -4,7 +4,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// What plays now and what follows. A row plays when pressed; its button takes it out.
+/// What follows the song that plays. A row plays when pressed; its button takes it out.
 struct QueueList: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -12,8 +12,6 @@ struct QueueList: View {
     var body: some View {
         if let queue = app.player.queue {
             VStack(alignment: .leading, spacing: theme.gap * 0.7) {
-                heading("Now Playing")
-                QueueRow(item: queue.current)
                 heading("Up Next")
                 if queue.upNext.isEmpty {
                     Text("Nothing is queued. Add more with Play Next or Add to Queue in an item's menu.")

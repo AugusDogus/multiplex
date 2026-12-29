@@ -8,6 +8,7 @@ import SwiftUI
 /// libraries, Live TV, All Libraries and Downloads, over each entry's own pages.
 public struct TVShell: View {
     @State private var photo: UIImage?
+    @State private var isMusicOpen = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -25,7 +26,7 @@ public struct TVShell: View {
         .task(id: app.session?.user.thumb) { photo = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb)) }
         .overlay(alignment: .bottomTrailing) {
             if case .music = app.player.presentation {
-                MiniPlayer()
+                MiniPlayer { isMusicOpen = true }
                     .frame(maxWidth: TVFrame.panel)
                     .multiplexGlass(in: Capsule())
                     .padding(theme.edgeInset)
@@ -34,6 +35,11 @@ public struct TVShell: View {
         }
         .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
             PlayerScreen()
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
+        }
+        .fullScreenCover(isPresented: $isMusicOpen) {
+            TVMusicPlayer()
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
         }

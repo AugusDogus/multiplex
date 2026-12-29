@@ -2012,6 +2012,9 @@ public struct PlayQueue: Sendable, Equatable {
         }
     }
 
+    /// Whether there is something before the current one.
+    public var canGoBack: Bool { index > 0 || repeatMode == .all }
+
     public mutating func previous() {
         index = repeatMode == .all ? (index - 1 + items.count) % items.count : max(0, index - 1)
     }
