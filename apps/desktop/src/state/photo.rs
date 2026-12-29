@@ -54,7 +54,7 @@ impl DesktopState {
         let list = match self.pages.last() {
             Some(Page::Item(key)) => self.item_views.get(key).map(|view| &view.page.children[..]),
             Some(Page::Titles { list, .. } | Page::Playlist { list, .. }) => Some(&list.items[..]),
-            Some(Page::Watchlist) => None,
+            Some(Page::Watchlist | Page::Person { .. }) => None,
             None => Some(&self.library.grid.items[..]),
         };
         self.photo = Some(PhotoView::new(photo, list.unwrap_or_default()));

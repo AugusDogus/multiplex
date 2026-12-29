@@ -591,6 +591,7 @@ impl Worker {
                 | Command::Recent
                 | Command::Item(..)
                 | Command::Songs(..)
+                | Command::Person(..)
                 | Command::List(..)
                 | Command::Guide(_)
                 | Command::Xml(..)
@@ -660,6 +661,16 @@ impl Worker {
             Command::Songs(request, artist) => self.ask(request, move |session, request| {
                 Update::Songs(request, session.songs(&artist))
             }),
+            Command::Person(request, person) => {
+                let shelves = &self.catalog.shelves[..self.catalog.totals.len()];
+                let libraries: Vec<_> = shelves
+                    .iter()
+                    .map(|shelf| (shelf.shelf_id.clone(), shelf.kind))
+                    .collect();
+                self.ask(request, move |session, request| {
+                    Update::Person(request, session.appearances(person, &libraries))
+                })
+            }
             Command::Previous => self.play_previous()?,
             Command::Next => self.play_next()?,
             Command::Dismiss => {

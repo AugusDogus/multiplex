@@ -14,6 +14,9 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
 - **Music in the web app** plays on while you browse, with a player at the bottom of the page. An album or a playlist plays from start to end, songs are a list with their lengths, and Play Next and Add to Queue change what follows.
 - **Photos in the web app** fill the window, and turn with the arrow keys, a swipe or the buttons at the sides.
+- **Albums, artists and photos in the desktop app**: an album or an artist plays from start to end with its cover, a way back to the last song and a list of what follows. A photo opens in a viewer, where the arrow keys turn to the next.
+- **The people in a film**: in the web and desktop apps, press a member of the cast to see everything they are in on your server.
+- **Watch Together from a show or a season** in the web and desktop apps starts with the episode you are at. Rooms show the poster, names and pictures of who is in them, and the web app can join with a link too.
 - **Sign in on Plex's own page** in the web, desktop, Android phone, iPhone and iPad apps. Televisions and consoles show a code.
 - **Offline**: the desktop, Android and Apple apps can download a title and catch up on progress later.
 - **Downloads on iPhone and iPad** go on while you use other apps, with the screen off, and after a restart. They run one after the other, wait for the network or your server, and go on where they were. A notification says what is still on its way, with Cancel, and when a download is done. A file that your server has to convert first is fetched when you open the app again. On Apple TV, a download that breaks off goes on where it was too.
@@ -28,6 +31,9 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 - **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits, and the audio track of a title stands beside its buttons.
+- **The desktop app** fills the width of its window with posters and always shows the name of the page you are on. Its menus have pictures beside their entries, and the player's menus open above the seek bar.
+- **The lobby** of a Watch Together room says who has not joined yet, and when everybody you invited is ready, in the web and desktop apps.
+- **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed
 
@@ -48,3 +54,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android 12 and older: the app no longer closes itself as Home opens when the server has Live TV, nor in Watch Together, when switching profiles or on the watchlist.
 - iPhone, iPad and Apple TV: the next song or episode no longer stays silent for half a minute now and then, and a song or film that the server cuts off in the middle goes on after a few seconds. When the server is gone, Retry goes on from the same place instead of the beginning.
 - Consoles: in the TV guide, a step past a channel's last program no longer lands on nothing, and the line for the current time no longer touches the names. Button hints can be read over a bright picture after playback has stopped. The menu marks All Libraries, not Home, while you are in a library that is not pinned. A title's page no longer opens with the picture of the page before it.
+- Web and desktop: a season names its show and leads to it, and a title offers to mark it as watched or as unwatched, not both.
+- Web: error pages look alike and say what to do. A collection stays in its library, and Play on an artist plays everything by them.
+- Desktop: a photo opens. Before, it was handed to the video player, which closed again without a word. Play shows on the posters of Continue Watching.
+- Desktop: messages about something that failed say so in plain words, without codes.

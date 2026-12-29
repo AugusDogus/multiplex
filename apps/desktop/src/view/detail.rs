@@ -627,7 +627,7 @@ fn tracks(list: &[Metadata]) -> El {
 }
 
 fn cast(s: &DesktopState, item: &Metadata, width: f32) -> El {
-    let people = item.roles.iter().map(|person| {
+    let people = item.roles.iter().enumerate().map(|(i, person)| {
         let line = |line: &str, style: TextStyle, ink| {
             text(line.to_owned())
                 .max_w(CAST_W)
@@ -636,7 +636,8 @@ fn cast(s: &DesktopState, item: &Metadata, width: f32) -> El {
                 .font(style)
                 .color(c(ink))
         };
-        col()
+        let card = col()
+            .key(format!("cast-{i}"))
             .role("group")
             .label(match &person.role {
                 Some(role) => format!("{} as {role}", person.tag),
@@ -656,7 +657,20 @@ fn cast(s: &DesktopState, item: &Metadata, width: f32) -> El {
                     .role
                     .as_deref()
                     .map(|role| line(role, font(TypeRole::Overline, 0.0), p().text_secondary)),
-            )
+            );
+        // Leads to what else they are in, if the server numbers its cast.
+        match person.person() {
+            Some(number) => {
+                let (name, thumb) = (person.tag.clone(), person.thumb.clone());
+                card.role("button")
+                    .focusable(true)
+                    .press_scale(super::PRESS_SCALE)
+                    .on_press(move |s: &mut DesktopState| {
+                        s.open_cast(name.clone(), thumb.clone(), number)
+                    })
+            }
+            None => card,
+        }
     });
     rail(
         s,

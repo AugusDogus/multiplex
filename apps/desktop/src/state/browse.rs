@@ -345,10 +345,23 @@ impl DesktopState {
 
     /// Records a mark or resume point on every copy of a title that is on screen.
     pub(super) fn each_copy(&mut self, key: &str, change: impl Fn(&mut Metadata)) {
-        let pages = self.pages.iter_mut().filter_map(|page| match page {
-            Page::Titles { list, .. } | Page::Playlist { list, .. } => Some(&mut list.items),
-            Page::Item(_) | Page::Watchlist => None,
-        });
+        let pages = self
+            .pages
+            .iter_mut()
+            .flat_map(|page| -> Vec<&mut Metadata> {
+                match page {
+                    Page::Titles { list, .. } | Page::Playlist { list, .. } => {
+                        list.items.iter_mut().collect()
+                    }
+                    Page::Person { found, .. } => found
+                        .movies
+                        .iter_mut()
+                        .chain(&mut found.shows)
+                        .chain(&mut found.episodes)
+                        .collect(),
+                    Page::Item(_) | Page::Watchlist => vec![],
+                }
+            });
         let views = self.item_views.values_mut().flat_map(|view| {
             std::iter::once(&mut view.page.item).chain(view.page.children.iter_mut())
         });
@@ -358,7 +371,7 @@ impl DesktopState {
             .flat_map(|hub| &mut hub.items)
             .chain(&mut self.library.grid.items)
             .chain(self.watchlist_titles.values_mut())
-            .chain(pages.flatten())
+            .chain(pages)
             .chain(views)
             .filter(|item| item.rating_key == key)
             .for_each(change);

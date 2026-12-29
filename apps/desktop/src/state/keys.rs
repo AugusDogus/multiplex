@@ -218,6 +218,9 @@ impl DesktopState {
         match (self.pages.last(), self.screen) {
             (Some(Page::Titles { list, .. }), _) => TileRows::Grid(list.items.len()),
             (Some(Page::Watchlist), _) => TileRows::Grid(self.watchlist.len()),
+            (Some(Page::Person { found, .. }), _) => {
+                TileRows::Rows(found.rows().iter().map(|(_, items)| items.len()).collect())
+            }
             (Some(_), _) => TileRows::Grid(0),
             (None, Screen::Home) => TileRows::Rows(
                 self.home_rows()
@@ -261,6 +264,12 @@ impl DesktopState {
         let item = match (self.pages.last(), self.screen) {
             (Some(Page::Titles { list, .. }), _) => list.items.get(index).cloned(),
             (Some(Page::Watchlist), _) => return self.open_watchlist_item(index),
+            (Some(Page::Person { found, .. }), _) => {
+                let rows = found.rows();
+                rows.get(row)
+                    .and_then(|(_, items)| items.get(index))
+                    .cloned()
+            }
             (Some(_), _) => None,
             (None, Screen::Home) => match self.home_rows().get(row) {
                 Some(HomeRow::WatchTogether) => return self.open_home_room(index),

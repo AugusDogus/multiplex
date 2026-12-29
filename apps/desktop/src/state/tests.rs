@@ -339,6 +339,73 @@ fn home_leads_with_rooms_and_continue_watching_then_the_servers_own_rows() -> Te
 }
 
 #[test]
+fn a_member_of_a_cast_opens_with_what_they_are_in() -> TestResult {
+    use crate::{
+        catalog::{Appearances, ItemPage},
+        metadata::Kind,
+    };
+    let (mut rt, commands, updates) = online()?;
+    let film: Metadata = serde_json::from_value(serde_json::json!({
+        "ratingKey": "heat", "type": "movie", "title": "Heat",
+        "Role": [
+            {"id": 9, "filter": "actor=5", "tag": "Ana Reyes", "role": "Captain"},
+            {"tag": "Nobody Known"}
+        ]
+    }))?;
+    rt.state.item_views.insert(
+        "heat".into(),
+        ItemView {
+            page: ItemPage {
+                item: film,
+                children: vec![],
+                target: None,
+            },
+            load: Load::Ready,
+        },
+    );
+    rt.state.show_page(Page::Item("heat".into()));
+    rt.frame(0.);
+    // Without a number the server cannot say what else somebody is in.
+    rt.click("cast-1");
+    assert!(matches!(rt.state.page(), Some(Page::Item(_))));
+    rt.click("cast-0");
+    let asked = commands.try_iter().find_map(|command| match command {
+        Command::Person(request, number) => Some((request, number)),
+        _ => None,
+    });
+    let (request, number) = asked.ok_or("nothing was asked")?;
+    assert_eq!(number, 5);
+    rt.frame(0.);
+    assert!(rt.find("person-name").is_some());
+
+    let gone = crate::net::Error::Transport("/library".into());
+    deliver(&mut rt, &updates, Update::Person(request, Err(gone)))?;
+    rt.click("retry-person");
+    let again = commands.try_iter().find_map(|command| match command {
+        Command::Person(request, 5) => Some(request),
+        _ => None,
+    });
+    let found = Appearances {
+        movies: vec![Metadata::named(Kind::Movie, "heat", "Heat")],
+        shows: vec![Metadata::named(Kind::Show, "orbital", "Orbital")],
+        episodes: vec![],
+    };
+    let again = again.ok_or("it did not ask again")?;
+    deliver(&mut rt, &updates, Update::Person(again, Ok(found)))?;
+    rt.frame(0.);
+    assert!(rt.find("person-0").is_some() && rt.find("person-1").is_some());
+    // The arrow keys move through both rows, and the page leads back to the film.
+    for key in [Key::Down, Key::Down, Key::Enter] {
+        rt.state.handle_key(&key);
+    }
+    assert!(matches!(rt.state.page(), Some(Page::Item(key)) if key == "orbital"));
+    rt.state.close_page();
+    rt.state.close_page();
+    assert!(matches!(rt.state.page(), Some(Page::Item(key)) if key == "heat"));
+    Ok(())
+}
+
+#[test]
 fn a_continue_watching_card_plays_at_once() -> TestResult {
     let (mut rt, commands, _updates) = online()?;
     let movie = rt.state.shelves[0].items[0].clone();

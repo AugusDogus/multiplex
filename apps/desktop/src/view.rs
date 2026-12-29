@@ -22,6 +22,7 @@ mod icons;
 mod library;
 mod lobby;
 mod menus;
+mod person;
 mod photo;
 mod player;
 mod search;
@@ -255,6 +256,7 @@ fn page(s: &DesktopState, width: f32) -> El {
         (Some(Page::Item(_)), _) => detail::page(s, width),
         (Some(Page::Titles { title, list }), _) => browse::titles(s, title, list, width),
         (Some(Page::Watchlist), _) => browse::watchlist(s, width),
+        (Some(Page::Person { .. }), _) => person::page(s, width),
         (Some(Page::Playlist { .. }), _) => library::playlist_page(s, column),
         (None, Screen::Home) => browse::home(s, width),
         (None, Screen::Library(LibraryTab::Downloads)) => downloads::page(s),
@@ -420,6 +422,7 @@ fn trail(s: &DesktopState) -> Vec<Crumb> {
             .chain([Crumb::here(playlist.title.clone())])
             .collect(),
         (Some(Page::Watchlist), _) => vec![Crumb::here("Watchlist")],
+        (Some(Page::Person { name, .. }), _) => vec![Crumb::here(name.clone())],
         (None, Screen::Home) => vec![],
         (None, Screen::Library(LibraryTab::Downloads)) => vec![Crumb::here("Downloads")],
         (None, Screen::Library(LibraryTab::Catalog)) => {
