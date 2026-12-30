@@ -2,18 +2,24 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    metadata::{Kind, Media, Metadata, number},
+    metadata::{Kind, Media, Metadata},
     net::{Error, PinnedSource, Result, Session, Tuned, now_ms},
     servers::ServerLibrary,
 };
 use mpx_core_rs::{EpisodeProgress, LibraryMeta, LibraryQuery, episode_to_play};
-use mpx_protocol::{ArtworkRef, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind};
-use serde::Deserialize;
+use mpx_protocol::{
+    ArtworkRef, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind, lenient,
+};
+use serde::{Deserialize, de::DeserializeOwned};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 use url::Url;
+
+/// A page of titles, each in its place, with nothing for a row that is none. Long lists are read page
+/// by page, and the next one starts after all of them.
+type Places = Vec<Option<Metadata>>;
 
 #[derive(Deserialize)]
 struct Response {
@@ -23,23 +29,29 @@ struct Response {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct Container {
+    #[serde(deserialize_with = "lenient::rows")]
     directory: Vec<Directory>,
+    #[serde(deserialize_with = "lenient::rows")]
     hub: Vec<RawHub>,
-    metadata: Vec<Metadata>,
-    #[serde(rename = "totalSize", deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::places")]
+    metadata: Places,
+    #[serde(rename = "totalSize", deserialize_with = "lenient::number")]
     total_size: Option<usize>,
-    #[serde(rename = "offset", deserialize_with = "number")]
+    #[serde(rename = "offset", deserialize_with = "lenient::number")]
     offset: Option<usize>,
+    #[serde(deserialize_with = "lenient::rows")]
     dvr: Vec<Dvr>,
+    #[serde(deserialize_with = "lenient::rows")]
     channel: Vec<Channel>,
-    meta: LibraryMeta,
+    #[serde(deserialize_with = "lenient::object")]
+    meta: Option<LibraryMeta>,
 }
 impl Container {
     /// Items listed directly, then those grouped in hubs.
     fn items(self) -> Vec<Metadata> {
-        self.metadata
-            .into_iter()
-            .chain(self.hub.into_iter().flat_map(|hub| hub.metadata))
+        let grouped = self.hub.into_iter().flat_map(|hub| hub.metadata);
+        (self.metadata.into_iter().flatten())
+            .chain(grouped)
             .filter(|item| !item.rating_key.is_empty())
             .collect()
     }
@@ -47,101 +59,125 @@ impl Container {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawHub {
-    #[serde(rename = "hubIdentifier")]
+    #[serde(rename = "hubIdentifier", deserialize_with = "lenient::text")]
     identifier: Option<String>,
+    #[serde(deserialize_with = "lenient::text")]
     title: Option<String>,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "lenient::text")]
     kind: Option<String>,
+    #[serde(deserialize_with = "lenient::text")]
     key: Option<String>,
-    #[serde(deserialize_with = "plex_flag")]
+    #[serde(deserialize_with = "lenient::flag")]
     more: bool,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     size: Option<usize>,
-    #[serde(rename = "Metadata")]
+    #[serde(rename = "Metadata", deserialize_with = "lenient::list")]
     metadata: Vec<Metadata>,
-    #[serde(rename = "Directory")]
+    #[serde(rename = "Directory", deserialize_with = "lenient::list")]
     directory: Vec<Directory>,
 }
 /// A library section, a filter value, a category, or a person, depending on what was asked.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Directory {
+    #[serde(deserialize_with = "lenient::text_or_empty")]
     key: String,
+    #[serde(deserialize_with = "lenient::text")]
     title: Option<String>,
+    #[serde(deserialize_with = "lenient::text")]
     tag: Option<String>,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "lenient::text_or_empty")]
     kind: String,
+    #[serde(deserialize_with = "lenient::text")]
     thumb: Option<String>,
-    #[serde(rename = "librarySectionTitle")]
+    #[serde(rename = "librarySectionTitle", deserialize_with = "lenient::text")]
     library: Option<String>,
+}
+impl Directory {
+    /// The number of a library section, by which it is opened.
+    fn number(&self) -> Option<u64> {
+        self.key.parse().ok()
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Dvr {
+    #[serde(default, deserialize_with = "lenient::text")]
     key: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     epg_identifier: Option<String>,
+    #[serde(deserialize_with = "lenient::name")]
     lineup: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Channel {
+    #[serde(default, deserialize_with = "lenient::text")]
     id: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     key: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     identifier: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     title: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     grid_key: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     vcn: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     channel_vcn: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     call_sign: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     thumb: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stream {
+    #[serde(deserialize_with = "lenient::whole_number")]
     pub id: u64,
+    #[serde(deserialize_with = "lenient::whole_number")]
     pub stream_type: u8,
-    #[serde(default, deserialize_with = "plex_flag")]
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub selected: bool,
-    #[serde(default, deserialize_with = "plex_flag")]
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub default: bool,
-    #[serde(default, deserialize_with = "plex_flag")]
+    #[serde(default, deserialize_with = "lenient::flag")]
     forced: bool,
-    #[serde(default, deserialize_with = "plex_flag")]
+    #[serde(default, deserialize_with = "lenient::flag")]
     hearing_impaired: bool,
-    #[serde(default, deserialize_with = "plex_flag")]
+    #[serde(default, deserialize_with = "lenient::flag")]
     sdh: bool,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub extended_display_title: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub display_title: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub language: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub language_code: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub codec: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub key: Option<String>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub width: Option<u32>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub height: Option<u32>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub bit_depth: Option<u32>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub frame_rate: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub profile: Option<String>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub bitrate: Option<u64>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub channels: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub audio_channel_layout: Option<String>,
-}
-fn plex_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
-    match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Bool(b) => Ok(b),
-        v if v == 1 || v == "1" => Ok(true),
-        v if v == 0 || v == "0" => Ok(false),
-        _ => Err(serde::de::Error::custom("expected a Plex flag")),
-    }
 }
 
 impl Stream {
@@ -241,9 +277,11 @@ impl Stream {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Marker {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "lenient::name")]
     pub kind: String,
+    #[serde(deserialize_with = "lenient::whole_number")]
     pub start_time_offset: u64,
+    #[serde(deserialize_with = "lenient::whole_number")]
     pub end_time_offset: u64,
 }
 #[derive(Clone, Default)]
@@ -347,20 +385,22 @@ pub struct Show {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct MetadataList<T> {
+#[serde(bound = "T: DeserializeOwned")]
+struct MetadataList<T> {
     #[serde(rename = "MediaContainer")]
     data: ItemList<T>,
 }
 
 #[derive(Deserialize)]
+#[serde(bound = "T: DeserializeOwned")]
 struct ItemList<T> {
-    #[serde(rename = "Metadata")]
-    items: Option<Vec<T>>,
+    #[serde(default, rename = "Metadata", deserialize_with = "lenient::rows")]
+    items: Vec<T>,
 }
 
 impl<T> MetadataList<T> {
-    pub(crate) fn items(self) -> Vec<T> {
-        self.data.items.unwrap_or_default()
+    fn items(self) -> Vec<T> {
+        self.data.items
     }
 }
 
@@ -409,6 +449,8 @@ impl Hub {
 /// Every title in a hub, category or person, in pages the server caps.
 pub struct Page {
     pub items: Vec<Metadata>,
+    /// How many the server sent, with those that cannot be shown. The next page starts after them.
+    pub sent: usize,
     pub total: usize,
 }
 
@@ -507,26 +549,20 @@ pub(crate) struct LiveTv {
     pub tuners: HashMap<String, String>,
 }
 
-fn optional_count<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<usize>, D::Error> {
-    #[derive(Deserialize)]
-    struct Count(#[serde(deserialize_with = "crate::net::plex_u64")] u64);
-
-    Option::<Count>::deserialize(d)?
-        .map(|count| usize::try_from(count.0).map_err(serde::de::Error::custom))
-        .transpose()
-}
-
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Collection {
+    #[serde(deserialize_with = "lenient::name")]
     pub rating_key: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
-    #[serde(default, deserialize_with = "optional_count")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub child_count: Option<usize>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub art: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub summary: Option<String>,
 }
 
@@ -569,24 +605,32 @@ impl PlaylistType {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playlist {
+    #[serde(deserialize_with = "lenient::name")]
     pub rating_key: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
+    #[serde(deserialize_with = "lenient::known_word")]
     pub playlist_type: PlaylistType,
-    #[serde(default, deserialize_with = "plex_flag")]
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub smart: bool,
-    #[serde(default, deserialize_with = "optional_count")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub leaf_count: Option<usize>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub composite: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchlistItem {
+    #[serde(deserialize_with = "lenient::name")]
     pub rating_key: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "lenient::name")]
     pub kind: String,
+    #[serde(default, deserialize_with = "lenient::number")]
     pub year: Option<u16>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
 }
 
@@ -626,9 +670,11 @@ pub struct Catalog {
     /// Server-reported item count per library shelf (PMS `totalSize`), which can exceed the
     /// items loaded into the shelf.
     pub totals: Vec<usize>,
-    /// Why Live TV or Continue Watching could not be read. The libraries open without them.
+    /// Why Live TV, Continue Watching or Home's rows could not be read. The libraries open without
+    /// them.
     pub(crate) live_error: Option<String>,
     pub(crate) recent_error: Option<String>,
+    pub(crate) hubs_error: Option<String>,
     channels: HashMap<String, String>,
     tuners: HashMap<String, String>,
 }
@@ -832,6 +878,7 @@ impl Catalog {
             totals: vec![0; sections.len()],
             live_error: None,
             recent_error: None,
+            hubs_error: None,
             channels: HashMap::new(),
             tuners: HashMap::new(),
         }
@@ -843,7 +890,7 @@ impl Session {
     pub(crate) fn libraries(&self) -> Result<Vec<ServerLibrary>> {
         let mut libraries: Vec<ServerLibrary> = vec![];
         for section in self.pms::<Response>("/library/sections")?.data.directory {
-            let Some((slot, _)) = section_slot(&section.kind) else {
+            let (Some((slot, _)), Some(_)) = (section_slot(&section.kind), section.number()) else {
                 continue;
             };
             if libraries
@@ -880,8 +927,10 @@ impl Session {
             let pins = scope.spawn(|| self.fetch_pinned_sources());
             let hubs = scope.spawn(|| self.home_hubs());
             let mut catalog = self.server_catalog(titles)?;
-            // Older servers have no Home hubs. The libraries still open.
-            catalog.hubs = hubs.join().ok().and_then(Result::ok).unwrap_or_default();
+            (catalog.hubs, catalog.hubs_error) = optional(
+                hubs.join()
+                    .unwrap_or_else(|_| Err(Error::Invalid("hubs".into()))),
+            );
             // Account settings are optional. An unavailable sidebar must not block PMS browsing.
             catalog.pinned_sources = pins.join().ok().and_then(Result::ok);
             Ok(catalog)
@@ -908,13 +957,11 @@ impl Session {
         let mut totals = vec![0; TABS.len()];
         let mut reads = vec![];
         for section in directories {
-            let Some((slot, filter)) = section_slot(&section.kind) else {
+            let (Some((slot, filter)), Some(number)) =
+                (section_slot(&section.kind), section.number())
+            else {
                 continue;
             };
-            let key = section
-                .key
-                .parse::<u64>()
-                .map_err(|_| Error::Invalid("section key".into()))?;
             if sections.contains_key(&section.key) {
                 continue;
             }
@@ -945,7 +992,7 @@ impl Session {
             if titles == Titles::All || kind == MediaKind::LiveTv {
                 reads.push(SectionRead {
                     key: section.key,
-                    number: key,
+                    number,
                     filter,
                     slot,
                 });
@@ -968,7 +1015,7 @@ impl Session {
             let SectionRead { filter, slot, .. } = *section;
             totals[slot] += total;
             for page in pages {
-                for item in page {
+                for item in page.into_iter().flatten() {
                     let kind = item.kind();
                     if kind != Kind::Show && fully_watched(&item) {
                         watched.insert(item.rating_key.clone());
@@ -1014,6 +1061,7 @@ impl Session {
             totals,
             live_error,
             recent_error,
+            hubs_error: None,
             shows,
             hubs: vec![],
             server_name: Some(self.endpoint.server_name.clone()),
@@ -1027,7 +1075,7 @@ impl Session {
 
     /// How many titles each section has, and all of them, in pages. The first page of a section
     /// says how much the server sends at a time, and the rest are then read side by side.
-    fn section_pages(&self, sections: &[SectionRead]) -> Result<Vec<(usize, Vec<Vec<Metadata>>)>> {
+    fn section_pages(&self, sections: &[SectionRead]) -> Result<Vec<(usize, Vec<Places>)>> {
         let mut loaded = in_parallel(sections, |section| {
             let page = self.section_page(section, 0)?;
             let count = page.metadata.len();
@@ -1067,7 +1115,7 @@ impl Session {
         for (section, (_, pages)) in sections.iter().zip(&loaded) {
             // A PMS that ignores the offset without saying so sends the same page again.
             let mut seen = HashSet::new();
-            let mut first = pages.iter().filter_map(|page| page.first());
+            let mut first = pages.iter().filter_map(|page| page.iter().flatten().next());
             if !first.all(|item| seen.insert(&item.rating_key)) {
                 return Err(Error::Invalid(section.path(0)));
             }
@@ -1280,9 +1328,12 @@ impl Session {
         Ok(hubs.into_iter().filter_map(Hub::new).collect())
     }
 
-    /// The rows Home shows, with the titles Plex gives them.
+    /// The rows Home shows, with the titles Plex gives them. Older servers have none.
     pub fn home_hubs(&self) -> Result<Vec<Hub>> {
-        let mut hubs = self.hubs(&format!("/hubs?count={HUB_TILES}"))?;
+        let mut hubs = match self.hubs(&format!("/hubs?count={HUB_TILES}")) {
+            Err(Error::Status(_, 403 | 404)) => vec![],
+            hubs => hubs?,
+        };
         hubs.retain(|hub| !hub.is_continue_watching());
         Ok(hubs)
     }
@@ -1302,14 +1353,16 @@ impl Session {
         if start > 0 && data.offset != Some(start) {
             return Ok(Page {
                 items: vec![],
+                sent: 0,
                 total: start,
             });
         }
-        let total = data.total_size;
-        let items = data.items();
+        let grouped: usize = data.hub.iter().map(|hub| hub.metadata.len()).sum();
+        let sent = data.metadata.len() + grouped;
         Ok(Page {
-            total: total.unwrap_or(start + items.len()),
-            items,
+            total: data.total_size.unwrap_or(start + sent),
+            sent,
+            items: data.items(),
         })
     }
 
@@ -1319,7 +1372,7 @@ impl Session {
         let path = format!(
             "/library/sections/{section}/all?includeMeta=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0"
         );
-        Ok(self.pms::<Response>(&path)?.data.meta)
+        Ok(self.pms::<Response>(&path)?.data.meta.unwrap_or_default())
     }
 
     pub fn library_page(&self, section: &str, query: &LibraryQuery, start: usize) -> Result<Page> {
@@ -1341,7 +1394,7 @@ impl Session {
                     key: value.key,
                 })
             })
-            .filter(|value| !value.key.is_empty())
+            .filter(|value: &FilterValue| !value.key.is_empty())
             .collect())
     }
 
@@ -1358,6 +1411,7 @@ impl Session {
                     thumb: category.thumb,
                 })
             })
+            .filter(|category: &Category| !category.key.is_empty())
             .collect())
     }
 
@@ -1424,12 +1478,12 @@ impl Session {
     /// Every song of an artist, album after album.
     pub fn songs(&self, artist: &str) -> Result<Vec<Metadata>> {
         let path = format!("{}/allLeaves", metadata_path(artist)?);
-        let mut songs = vec![];
+        let (mut songs, mut start) = (vec![], 0);
         loop {
-            let page = self.list(&path, songs.len())?;
-            let is_last = page.items.is_empty();
+            let page = self.list(&path, start)?;
+            start += page.sent;
             songs.extend(page.items);
-            if is_last || songs.len() >= page.total {
+            if page.sent == 0 || start >= page.total {
                 return Ok(songs);
             }
         }
@@ -1468,15 +1522,10 @@ impl Session {
     }
 
     pub fn playlists(&self, kind: PlaylistType) -> Result<Vec<Playlist>> {
-        // PMS can ignore sectionID. Check the type before decoding type-specific fields.
-        self.pms::<MetadataList<serde_json::Value>>("/playlists")?
-            .items()
-            .into_iter()
-            .filter(|item| item["playlistType"] == kind.as_str())
-            .map(|item| {
-                serde_json::from_value(item).map_err(|_| Error::Invalid("/playlists".into()))
-            })
-            .collect()
+        // PMS can ignore sectionID.
+        let mut playlists = self.pms::<MetadataList<Playlist>>("/playlists")?.items();
+        playlists.retain(|playlist| playlist.playlist_type == kind);
+        Ok(playlists)
     }
 
     pub fn playlist_items(&self, key: &str) -> Result<Vec<Metadata>> {
@@ -1629,6 +1678,7 @@ impl Session {
         let mut item = data
             .metadata
             .into_iter()
+            .flatten()
             .find(|i| i.rating_key == key)
             .ok_or(Error::Media)?;
         let next = if item.kind() == Kind::Episode {
@@ -1865,13 +1915,13 @@ mod tests {
     #[test]
     fn home_hubs_keep_their_titles_and_skip_continue_watching() -> serde_json::Result<()> {
         let response: Response = serde_json::from_value(json!({"MediaContainer":{"Hub":[
-            {"hubIdentifier":"home.continue","title":"Continue","Metadata":[{"ratingKey":"1"}]},
+            {"hubIdentifier":"home.continue","title":"Continue","Metadata":[{"ratingKey":"1","title":"A"}]},
             {"hubIdentifier":"home.movies.recent","title":"Recently Added Movies","type":"movie",
              "key":"/library/sections/1/all","size":1,"more":true,
              "Metadata":[{"ratingKey":"101","type":"movie","title":"First Light"}]},
             {"hubIdentifier":"home.television.recent","title":"Recently Added TV","size":1,
-             "key":"https://elsewhere.example/hub","Metadata":[{"ratingKey":"201"}]},
-            {"title":"Empty","Metadata":[]}, {"title":" ","Metadata":[{"ratingKey":"9"}]}
+             "key":"https://elsewhere.example/hub","Metadata":[{"ratingKey":"201","title":"B"}]},
+            {"title":"Empty","Metadata":[]}, {"title":" ","Metadata":[{"ratingKey":"9","title":"C"}]}
         ]}}))?;
         let hubs: Vec<_> = response.data.hub.into_iter().filter_map(Hub::new).collect();
         assert_eq!(hubs.len(), 3);
@@ -1994,8 +2044,12 @@ mod tests {
             assert_eq!(playlist.smart, expected);
             assert_eq!(playlist.leaf_count, Some(5));
         }
+        // A count that is none is left out, and the playlist stays.
         value["leafCount"] = json!("-1");
-        assert!(serde_json::from_value::<Playlist>(value.clone()).is_err());
+        assert_eq!(
+            serde_json::from_value::<Playlist>(value.clone())?.leaf_count,
+            None
+        );
         value["leafCount"] = json!(5);
         assert_eq!(
             serde_json::from_value::<Playlist>(value.clone())?.leaf_count,

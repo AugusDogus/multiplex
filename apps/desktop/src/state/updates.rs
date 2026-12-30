@@ -2,7 +2,7 @@
 use super::{
     Cinema, DesktopState, Downloads, FocusTarget, LibraryPivot, LibraryTab, LibraryView, Menu,
     Mode, Panel, PlayerPane, RoomPhase, Screen, SidebarPage, SignIn, Transfer, TransportControl,
-    WatchTogetherState, library_rank, media_item_duration_ms,
+    WatchTogetherState, browse::hubs_unread, library_rank, media_item_duration_ms,
 };
 use crate::{
     catalog::Catalog,
@@ -530,7 +530,8 @@ impl DesktopState {
         let recent = catalog
             .recent_error
             .map(|e| format!("Continue Watching could not be read. {e} Open Home to try again."));
-        let failures: Vec<_> = live.into_iter().chain(recent).collect();
+        let hubs = catalog.hubs_error.map(|e| hubs_unread(&e));
+        let failures: Vec<_> = live.into_iter().chain(recent).chain(hubs).collect();
         self.status = failures.join(" ");
         let first = self
             .shelves

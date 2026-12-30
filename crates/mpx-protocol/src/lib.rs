@@ -4,6 +4,7 @@
 //! and Watch Together.
 
 pub mod discovery;
+pub mod lenient;
 pub mod media;
 pub mod playback;
 pub mod watch_together;

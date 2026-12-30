@@ -213,7 +213,7 @@ fn discovery_enforces_scheme_and_identity_at_both_boundaries() {
                             ConnectionProtocol::Http
                         },
                         address,
-                        port: 32400,
+                        port: Some(32400),
                         local,
                         relay,
                         ipv6,

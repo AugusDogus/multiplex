@@ -3,6 +3,7 @@
 //! PMS describes them in `Meta` when `/library/sections/:id/all` is asked with `includeMeta=1`.
 use std::collections::BTreeMap;
 
+use mpx_protocol::lenient;
 use serde::Deserialize;
 
 /// Sort used when the server offers none.
@@ -11,41 +12,52 @@ const TITLE_SORT: &str = "titleSort";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct LibraryMeta {
-    #[serde(rename = "Type")]
+    #[serde(rename = "Type", deserialize_with = "lenient::list")]
     pub types: Vec<LibraryType>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
 pub struct LibraryType {
     /// `/library/sections/2/all?type=3`. Folder views have no `type` and are not grids.
+    #[serde(deserialize_with = "lenient::name")]
     pub key: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub active: bool,
-    #[serde(rename = "Filter")]
+    #[serde(default, rename = "Filter", deserialize_with = "lenient::list")]
     pub filters: Vec<LibraryFilter>,
-    #[serde(rename = "Sort")]
+    #[serde(default, rename = "Sort", deserialize_with = "lenient::list")]
     pub sorts: Vec<LibrarySort>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct LibraryFilter {
     /// Query parameter this filter sets, such as `genre`.
+    #[serde(deserialize_with = "lenient::name")]
     pub filter: String,
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub filter_type: String,
-    /// Where the filter's values are listed.
+    /// Where the filter's values are listed. A switch has none.
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub key: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct LibrarySort {
+    #[serde(deserialize_with = "lenient::name")]
     pub key: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
+    #[serde(default, deserialize_with = "lenient::word_or_default")]
     pub default_direction: Direction,
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub active: bool,
+    #[serde(default, deserialize_with = "lenient::word")]
     pub active_direction: Option<Direction>,
 }
 
@@ -118,7 +130,8 @@ impl LibraryType {
 
     /// Filters that open a list of values, such as Genre.
     pub fn lists(&self) -> impl Iterator<Item = &LibraryFilter> {
-        self.filters.iter().filter(|f| !f.is_switch())
+        let lists = |f: &&LibraryFilter| !f.is_switch() && !f.key.is_empty();
+        self.filters.iter().filter(lists)
     }
 }
 

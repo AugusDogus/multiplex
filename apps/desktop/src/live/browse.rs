@@ -51,8 +51,8 @@ impl Worker {
         while request.strong_count() > 0 {
             let page = read(start);
             let more = page.as_ref().is_ok_and(|page| {
-                start += page.items.len();
-                !page.items.is_empty() && start < page.total
+                start += page.sent;
+                page.sent > 0 && start < page.total
             });
             send(wrap(request.clone(), page));
             if !more {

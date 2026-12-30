@@ -5,10 +5,9 @@
 use mpx_core_rs::EpisodeProgress;
 use mpx_protocol::{
     ArtworkRef, AudioCodec, LiveTvChannel, MediaItem, MediaKind, MovieItem, MusicTrack, PhotoItem,
-    TvEpisode,
+    TvEpisode, lenient,
 };
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::catalog::{Marker, Stream};
 
@@ -109,47 +108,18 @@ impl Kind {
     }
 }
 
-/// Text PMS may send as a number, such as `videoResolution` or `audioChannels`.
-fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::String(s)) if !s.is_empty() => Some(s),
-        Some(Value::Number(n)) => Some(n.to_string()),
-        _ => None,
-    })
-}
-
-/// A part's streams. Plex can list captions built into the video before it gives them an id. They
-/// cannot be picked without one, and must not cost the whole item.
-fn identified_streams<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Vec<Stream>, D::Error> {
-    Vec::<serde_json::Value>::deserialize(deserializer)?
-        .into_iter()
-        .filter(|stream| stream.get("id").is_some())
-        .map(|stream| serde_json::from_value(stream).map_err(serde::de::Error::custom))
-        .collect()
-}
-
-/// A number PMS may send as text. Unreadable values are dropped, so one odd field cannot hide a
-/// whole library.
-pub(crate) fn number<'de, D: Deserializer<'de>, T: std::str::FromStr>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    Ok(text(d)?.and_then(|s| s.parse().ok()))
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
 pub struct Tag {
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub id: Option<u64>,
     /// What lists everything else with this tag, such as `actor=5`.
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub filter: Option<String>,
+    #[serde(deserialize_with = "lenient::name")]
     pub tag: String,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub role: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
 }
 
@@ -177,56 +147,57 @@ impl Tag {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Rating {
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     value: Option<f64>,
 }
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Media {
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub container: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub video_resolution: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub video_codec: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub video_frame_rate: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub bitrate: Option<u64>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub audio_codec: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub audio_channels: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub width: Option<u32>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub height: Option<u32>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub channel_identifier: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub begins_at: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub ends_at: Option<u64>,
+    #[serde(deserialize_with = "lenient::flag_if_any")]
     pub on_air: Option<bool>,
-    #[serde(rename = "Part")]
+    #[serde(rename = "Part", deserialize_with = "lenient::list")]
     pub parts: Vec<Part>,
 }
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Part {
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub id: Option<u64>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub key: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "lenient::text")]
     pub file: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub size: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "lenient::number")]
     pub duration: Option<u64>,
-    #[serde(rename = "Stream", deserialize_with = "identified_streams")]
+    #[serde(rename = "Stream", deserialize_with = "lenient::list")]
     pub streams: Vec<Stream>,
 }
 
@@ -287,83 +258,89 @@ fn resolution_name(resolution: &str) -> String {
 }
 
 #[derive(Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct Metadata {
+    #[serde(deserialize_with = "lenient::name")]
     pub rating_key: String,
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type", deserialize_with = "lenient::text_or_empty")]
     kind: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub guid: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub parent_guid: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub grandparent_guid: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub summary: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub composite: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub art: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub parent_thumb: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub grandparent_thumb: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub grandparent_art: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub year: Option<u16>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub content_rating: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub duration: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub view_offset: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub view_count: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub child_count: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub leaf_count: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub viewed_leaf_count: Option<u64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub index: Option<u32>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     pub parent_index: Option<u32>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub parent_title: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub grandparent_title: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub parent_rating_key: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub grandparent_rating_key: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub next_episode_rating_key: Option<String>,
-    #[serde(deserialize_with = "text")]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub library_section_title: Option<String>,
-    #[serde(rename = "librarySectionID", deserialize_with = "text")]
+    #[serde(
+        default,
+        rename = "librarySectionID",
+        deserialize_with = "lenient::text"
+    )]
     pub library_section_id: Option<String>,
-    #[serde(rename = "playlistItemID", deserialize_with = "text")]
+    #[serde(default, rename = "playlistItemID", deserialize_with = "lenient::text")]
     pub playlist_item_id: Option<String>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     audience_rating: Option<f64>,
-    #[serde(deserialize_with = "number")]
+    #[serde(default, deserialize_with = "lenient::number")]
     rating: Option<f64>,
-    #[serde(rename = "Rating")]
+    #[serde(default, rename = "Rating", deserialize_with = "lenient::list")]
     ratings: Vec<Rating>,
-    #[serde(rename = "Genre")]
+    #[serde(default, rename = "Genre", deserialize_with = "lenient::list")]
     genres: Vec<Tag>,
-    #[serde(rename = "Director")]
+    #[serde(default, rename = "Director", deserialize_with = "lenient::list")]
     directors: Vec<Tag>,
-    #[serde(rename = "Role")]
+    #[serde(default, rename = "Role", deserialize_with = "lenient::list")]
     pub roles: Vec<Tag>,
-    #[serde(rename = "Marker")]
+    #[serde(default, rename = "Marker", deserialize_with = "lenient::list")]
     pub markers: Vec<Marker>,
-    #[serde(rename = "Media")]
+    #[serde(default, rename = "Media", deserialize_with = "lenient::list")]
     pub media: Vec<Media>,
 }
 
@@ -1070,7 +1047,7 @@ fn file_size(bytes: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn item(value: Value) -> Metadata {
         serde_json::from_value(value).unwrap_or_default()

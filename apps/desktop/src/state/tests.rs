@@ -338,6 +338,7 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
         &mut rt,
         vec![Titles {
             items: films,
+            sent: 2,
             total: 2,
         }],
     )?;
@@ -354,6 +355,7 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
     let page = |key: &str| -> serde_json::Result<Titles> {
         Ok(Titles {
             items: vec![title(key, "track")?],
+            sent: 1,
             total: 2,
         })
     };
@@ -379,6 +381,7 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
         &mut rt,
         vec![Titles {
             items: vec![show],
+            sent: 1,
             total: 1,
         }],
     )?;
@@ -403,6 +406,7 @@ fn a_playlist_has_the_same_header_and_keeps_its_rows() -> TestResult {
     }))?;
     let page = crate::catalog::Page {
         items: vec![film],
+        sent: 1,
         total: 1,
     };
     let request = request.ok_or("list request")?;
@@ -864,6 +868,7 @@ fn live_tv_and_continue_watching_that_failed_say_so_and_can_be_read_again() -> T
         catalog.totals.push(0);
         catalog.live_error = Some("The tuner is busy.".into());
         catalog.recent_error = Some("The server is busy.".into());
+        catalog.hubs_error = Some("The rows make no sense.".into());
     }
     deliver(&mut rt, &updates, update)?;
     assert!(
@@ -873,6 +878,11 @@ fn live_tv_and_continue_watching_that_failed_say_so_and_can_be_read_again() -> T
     );
     assert!(
         rt.state.status.contains("The server is busy."),
+        "{}",
+        rt.state.status
+    );
+    assert!(
+        rt.state.status.contains("The rows make no sense."),
         "{}",
         rt.state.status
     );
@@ -903,5 +913,16 @@ fn live_tv_and_continue_watching_that_failed_say_so_and_can_be_read_again() -> T
     assert!(asks(&mut rt));
     deliver(&mut rt, &updates, Update::Recent(None, Default::default()))?;
     assert!(!asks(&mut rt));
+
+    // Opening Home asked for its rows as well. Failing again is said again.
+    rt.state.status.clear();
+    let request = Arc::downgrade(&rt.state.hubs_request);
+    let failed = Err(crate::net::Error::Invalid("/hubs".into()));
+    deliver(&mut rt, &updates, Update::HomeHubs(request, failed))?;
+    assert!(
+        rt.state
+            .status
+            .contains("The rows of Home could not be read.")
+    );
     Ok(())
 }

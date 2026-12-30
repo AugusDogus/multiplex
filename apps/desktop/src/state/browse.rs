@@ -106,6 +106,10 @@ fn settle<T>(
     error
 }
 
+pub(super) fn hubs_unread(why: &str) -> String {
+    format!("The rows of Home could not be read. {why} Open Home to try again.")
+}
+
 impl DesktopState {
     /// Home, top to bottom as on Web: rooms to join, Continue Watching, Watchlist, then the
     /// server's own hubs. Empty rows are left out.
@@ -323,10 +327,15 @@ impl DesktopState {
                 settle(self.library.values.entry(key).or_default(), values)
             }
             Update::HomeHubs(request, hubs) => {
-                if request.upgrade().is_some()
-                    && let Ok(hubs) = hubs
-                {
-                    self.hubs = hubs;
+                if request.upgrade().is_some() {
+                    match hubs {
+                        Ok(hubs) => self.hubs = hubs,
+                        // The rows that were read before stay.
+                        Err(error) if self.hubs.is_empty() => {
+                            self.status = hubs_unread(&error.to_string());
+                        }
+                        Err(_) => {}
+                    }
                 }
                 None
             }
