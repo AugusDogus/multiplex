@@ -155,12 +155,12 @@ impl DesktopState {
                         };
                     }
                 }
-                Update::Progress(scope, title, percent, cancel) => {
+                Update::Progress(scope, title, step, control) => {
                     if self.downloads.scope.as_ref() == Some(&scope) {
                         self.downloads.transfer = Some(Transfer {
                             title,
-                            percent,
-                            cancel,
+                            step,
+                            control,
                         });
                     }
                 }

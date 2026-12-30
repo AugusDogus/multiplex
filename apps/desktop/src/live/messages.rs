@@ -6,7 +6,7 @@ use crate::{
         Appearances, Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page,
         Person, PlaybackDetails, Playlist, PlaylistType, SearchPage, Watchlist,
     },
-    downloads::{Saved, Scope},
+    downloads::{Control, Saved, Scope, Step},
     in_window::Setting,
     metadata::Metadata,
     net::{Account, Client, Error, PinnedSource, Result, Room, Session},
@@ -257,7 +257,7 @@ pub(crate) enum Update {
     /// Tracks the viewer picked now play.
     Picked(Pick),
     Downloads(Scope, Vec<Saved>),
-    Progress(Scope, String, u8, Arc<std::sync::atomic::AtomicBool>),
+    Progress(Scope, String, Step, Control),
     Downloaded(Scope, Result<Saved>),
     /// A download whose place is settled, and what the server has of the title since.
     Synced(Saved, Option<Known>),

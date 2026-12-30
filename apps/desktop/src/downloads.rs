@@ -4,22 +4,21 @@ use crate::{
     net::{Error, Result, Session},
     places::{Known, Place},
     playback::{PlaybackTelemetry, counts_as_watched, reached},
-    state::{media_item_duration_ms, media_item_title},
 };
-use mpx_protocol::{MediaItem, MediaKind};
+use mpx_protocol::MediaKind;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 use thiserror::Error;
 use ureq::http::{
-    HeaderMap, HeaderValue,
+    HeaderMap, HeaderName,
     header::{CONTENT_RANGE, ETAG, LAST_MODIFIED},
 };
 use url::Url;
@@ -32,10 +31,12 @@ pub enum DownloadError {
     Source,
     #[error("Download canceled.")]
     Canceled,
-    #[error(
-        "The connection was lost before the download finished, so nothing was saved. Check your network and download it again."
-    )]
+    #[error("The download goes on later.")]
+    Paused,
+    #[error("The connection was lost before the download finished. It goes on once it is back.")]
     Connection,
+    #[error("The file on the server is another one by now. Download it again.")]
+    Changed,
     #[error("Could not verify the download. Check the file or download it again.")]
     Verification,
     #[error(
@@ -80,32 +81,22 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+mod partial;
+pub(crate) use partial::Partial;
+pub use partial::{Control, Step};
+
 const BLOCK: usize = 64 * 1024;
 
-fn digest(
-    mut source: impl Read,
-    mut destination: impl Write,
-    mut progress: impl FnMut(u64) -> bool,
-) -> std::result::Result<(String, u64), DownloadError> {
+fn digest(mut source: impl Read) -> LocalResult<(String, u64)> {
     let mut hash = Context::new(&SHA256);
     let mut bytes = 0;
     let mut block = [0u8; BLOCK];
     loop {
-        if !progress(bytes) {
-            return Err(DownloadError::Canceled);
-        }
-        let len = match source.read(&mut block) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-            Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {
-                return Err(DownloadError::Connection);
-            }
-            read => read?,
-        };
+        let len = source.read(&mut block)?;
         if len == 0 {
             break;
         }
         hash.update(&block[..len]);
-        destination.write_all(&block[..len])?;
         bytes += len as u64;
     }
     let hex = hash
@@ -115,29 +106,6 @@ fn digest(
         .map(|b| format!("{b:02x}"))
         .collect();
     Ok((hex, bytes))
-}
-
-fn save(
-    dir: &Path,
-    title: &str,
-    source: impl Read,
-    expected: u64,
-    progress: impl FnMut(u64) -> bool,
-) -> std::result::Result<PathBuf, DownloadError> {
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    let (hash, len) = digest(source, &mut file, progress)?;
-    if len == 0 || len != expected {
-        return Err(DownloadError::Verification);
-    }
-    file.as_file().sync_all()?;
-    let name: String = title
-        .chars()
-        .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
-        .take(64)
-        .collect();
-    let path = dir.join(format!("{name}-{hash}.video"));
-    file.persist(&path).map_err(|e| e.error)?;
-    Ok(path)
 }
 
 pub(crate) type LocalResult<T> = std::result::Result<T, DownloadError>;
@@ -425,6 +393,7 @@ impl Read for Incoming {
             Err(RecvTimeoutError::Timeout) if self.heard.elapsed() < self.stall => {
                 Err(io::ErrorKind::WouldBlock.into())
             }
+            Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidData => Err(e),
             Ok(Err(_)) | Err(_) => Err(io::ErrorKind::ConnectionAborted.into()),
         }
     }
@@ -463,6 +432,9 @@ impl<R: Read, F: FnMut(u64) -> Result<R>> Read for Transfer<R, F> {
                 Ok(rest) => self.body = rest,
                 // Asking again would not bring the first file back.
                 Err(Error::Invalid(_)) => return Err(io::ErrorKind::InvalidData.into()),
+                Err(Error::Status(_, status)) if status < 500 => {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
                 Err(_) => {}
             }
         }
@@ -471,36 +443,42 @@ impl<R: Read, F: FnMut(u64) -> Result<R>> Read for Transfer<R, F> {
 
 /// What a server says of a file, to tell the rest of it from the rest of another. Plex ignores
 /// `If-Range`: after a file was replaced, it sends the rest of the new one.
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Version {
     size: u64,
-    etag: Option<HeaderValue>,
-    modified: Option<HeaderValue>,
+    etag: Option<String>,
+    modified: Option<String>,
+}
+
+fn label(headers: &HeaderMap, name: HeaderName) -> Option<String> {
+    let value = headers.get(name)?;
+    Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
 }
 
 impl Version {
     fn of(size: u64, headers: &HeaderMap) -> Self {
         Self {
             size,
-            etag: headers.get(ETAG).cloned(),
-            modified: headers.get(LAST_MODIFIED).cloned(),
+            etag: label(headers, ETAG),
+            modified: label(headers, LAST_MODIFIED),
         }
     }
 
     /// Whether an answer with these headers is the rest of this file from `at` on.
     pub(crate) fn goes_on(&self, at: u64, headers: &HeaderMap) -> bool {
         let range = format!("bytes {at}-{}/{}", self.size.saturating_sub(1), self.size);
-        let modified = headers.get(LAST_MODIFIED);
+        let modified = label(headers, LAST_MODIFIED);
         headers.get(CONTENT_RANGE).is_some_and(|v| *v == range)
-            && (self.etag.is_none() || self.etag.as_ref() == headers.get(ETAG))
+            && (self.etag.is_none() || self.etag == label(headers, ETAG))
             // Next to an ETag, an answer may leave the date out.
             && (self.modified.is_none()
-                || self.modified.as_ref() == modified
+                || self.modified == modified
                 || (self.etag.is_some() && modified.is_none()))
     }
 }
 
-/// Opens the file of a part. Returns its size and what it holds.
-pub(crate) fn transfer(session: &Session, key: &str) -> Result<(u64, impl Read + Send + 'static)> {
+/// Opens the file of a part from its start, and says which file that is.
+fn begin(session: &Session, key: &str) -> Result<(Version, ureq::BodyReader<'static>)> {
     let response = session.download_file(key, None)?;
     let size = response
         .body()
@@ -508,65 +486,56 @@ pub(crate) fn transfer(session: &Session, key: &str) -> Result<(u64, impl Read +
         .filter(|n| *n > 0)
         .ok_or(DownloadError::Verification)?;
     let version = Version::of(size, response.headers());
-    let (session, key) = (session.clone(), key.to_owned());
-    let transfer = Transfer {
-        body: response.into_body().into_reader(),
-        open: move |at| {
-            let rest = session.download_file(&key, Some((at, &version)))?;
-            Ok(rest.into_body().into_reader())
-        },
-        at: 0,
-        size,
-        breaks: 0,
-    };
-    Ok((size, transfer))
+    Ok((version, response.into_body().into_reader()))
 }
 
-pub(crate) fn download_with_progress(
-    session: &Session,
-    item: &MediaItem,
-    mut progress: impl FnMut(u8) -> bool,
-) -> Result<Saved> {
-    let (machine, key) = match item {
-        MediaItem::Movie(m) => (&m.server_machine_id, &m.part_key),
-        MediaItem::Tv(m) => (&m.server_machine_id, &m.part_key),
-        _ => return Err(DownloadError::Source.into()),
-    };
-    let scope = Scope::new(session);
-    if machine != &scope.server {
-        return Err(DownloadError::Source.into());
+type Rest = Box<dyn FnMut(u64) -> Result<Body> + Send>;
+
+/// What a server sends, or nothing yet.
+enum Body {
+    Waiting,
+    Comes(ureq::BodyReader<'static>),
+}
+
+impl Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Waiting => Ok(0),
+            Self::Comes(body) => body.read(buf),
+        }
     }
-    let dir = scope.dir()?;
-    let (size, file) = transfer(session, key)?;
-    let path = save(
-        &dir,
-        &identifier(&[item.key()]),
-        incoming(file, STALL),
-        size,
-        |n| progress((n.saturating_mul(100) / size).min(100) as u8),
-    )?;
-    let saved = Saved {
-        scope,
-        key: item.key().into(),
-        title: media_item_title(item),
-        kind: item.media_kind(),
-        file: path
-            .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or(DownloadError::Verification)?
-            .into(),
-        duration: media_item_duration_ms(item),
-        offset: crate::catalog::resume_ms(item),
-        watched: false,
-        pending: false,
-        at_ms: None,
-        known: None,
-    };
-    if let Err(error) = write_json(&saved.manifest(&dir), &saved) {
-        fs::remove_file(&path).map_err(DownloadError::from)?;
-        return Err(error.into());
+}
+
+impl Transfer<Body, Rest> {
+    /// `version` of the part `key` from byte `at` on, of which `body` may be on its way already.
+    fn of(
+        session: &Session,
+        key: &str,
+        version: Version,
+        at: u64,
+        body: Option<ureq::BodyReader<'static>>,
+    ) -> Self {
+        let size = version.size;
+        let (session, key) = (session.clone(), key.to_owned());
+        Self {
+            body: body.map_or(Body::Waiting, Body::Comes),
+            open: Box::new(move |at| {
+                let rest = session.download_file(&key, Some((at, &version)))?;
+                Ok(Body::Comes(rest.into_body().into_reader()))
+            }),
+            at,
+            size,
+            breaks: 0,
+        }
     }
-    Ok(saved)
+}
+
+/// Opens the file of a part. Returns its size and what it holds.
+#[cfg(test)]
+pub(crate) fn transfer(session: &Session, key: &str) -> Result<(u64, impl Read + Send + 'static)> {
+    let (version, body) = begin(session, key)?;
+    let size = version.size;
+    Ok((size, Transfer::of(session, key, version, 0, Some(body))))
 }
 
 fn verify(path: &Path) -> std::result::Result<(String, Url), DownloadError> {
@@ -578,7 +547,7 @@ fn verify(path: &Path) -> std::result::Result<(String, Url), DownloadError> {
     if !path.symlink_metadata()?.is_file() || expected.len() != 64 {
         return Err(DownloadError::Verification);
     }
-    let (hash, len) = digest(File::open(path)?, io::sink(), |_| true)?;
+    let (hash, len) = digest(File::open(path)?)?;
     if hash != expected || len == 0 {
         return Err(DownloadError::Verification);
     }
@@ -628,7 +597,7 @@ pub fn open(path: &Path) -> std::result::Result<(String, Url), DownloadError> {
 mod tests {
     use super::*;
     #[test]
-    fn atomic_private_download_rejects_short_reads_and_corruption()
+    fn folders_are_private_and_each_profile_and_server_has_its_own()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let dir = root.path().join("downloads");
@@ -638,75 +607,47 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(dir.metadata()?.permissions().mode() & 0o777, 0o700);
         }
-        assert!(matches!(
-            save(&dir, "Canceled", &b"abc"[..], 3, |n| n == 0),
-            Err(DownloadError::Canceled)
-        ));
         let scope = Scope {
             profile: "viewer".into(),
             server: "pms".into(),
             origin: "plex.tv".into(),
         };
-        assert_ne!(
-            scope.path(&dir),
-            Scope {
-                server: "other".into(),
-                ..scope.clone()
-            }
-            .path(&dir)
-        );
-        assert_ne!(
-            scope.path(&dir),
-            Scope {
-                profile: "other".into(),
-                ..scope.clone()
-            }
-            .path(&dir)
-        );
-        assert!(save(&dir, "Bad", &b"abc"[..], 4, |_| true).is_err());
-        assert_eq!(fs::read_dir(&dir)?.count(), 0);
-        let path = save(&dir, "../Pilot", &b"abc"[..], 3, |_| true)?;
+        let server = Scope {
+            server: "other".into(),
+            ..scope.clone()
+        };
+        let profile = Scope {
+            profile: "other".into(),
+            ..scope.clone()
+        };
+        assert_ne!(scope.path(&dir), server.path(&dir));
+        assert_ne!(scope.path(&dir), profile.path(&dir));
+        let hash = digest(&b"abc"[..])?.0;
+        let path = dir.join(format!("Pilot-{hash}.video"));
+        fs::write(&path, b"abc")?;
         let (name, url) = verify(&path)?;
-        assert_eq!(name, "Pilot");
-        assert_eq!(url.scheme(), "file");
+        assert_eq!((name.as_str(), url.scheme()), ("Pilot", "file"));
         fs::write(&path, b"xyz")?;
         assert!(verify(&path).is_err());
         Ok(())
     }
+
     #[test]
-    fn a_silent_transfer_can_be_canceled_and_gives_up()
-    -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
+    fn a_silent_transfer_gives_up() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
-        // Two peers send half a file, then nothing. Hanging up ends a test that would never end.
-        let peer = std::thread::spawn(move || -> io::Result<()> {
-            for _ in 0..2 {
-                let (mut socket, _) = listener.accept()?;
-                socket.write_all(b"abc")?;
-                std::thread::sleep(Duration::from_secs(3));
-            }
-            Ok(())
-        });
-        let start = std::time::Instant::now();
-        let source = incoming(std::net::TcpStream::connect(addr)?, STALL);
-        let running = |_| start.elapsed() < Duration::from_millis(500);
-        let canceled = save(root.path(), "Canceled", source, 6, running);
-        assert!(
-            matches!(canceled, Err(DownloadError::Canceled)),
-            "{canceled:?}"
+        let mut source = incoming(
+            std::net::TcpStream::connect(listener.local_addr()?)?,
+            Duration::from_millis(300),
         );
-        let source = incoming(
-            std::net::TcpStream::connect(addr)?,
-            Duration::from_millis(200),
-        );
-        let silent = save(root.path(), "Silent", source, 6, |_| true);
-        assert!(
-            matches!(silent, Err(DownloadError::Connection)),
-            "{silent:?}"
-        );
-        assert_eq!(fs::read_dir(root.path())?.count(), 0);
-        peer.join().map_err(|_| "peer")??;
+        let (mut socket, _) = listener.accept()?;
+        io::Write::write_all(&mut socket, b"abc")?;
+        let mut block = [0; 9];
+        assert_eq!(source.read(&mut block)?, 3);
+        // It says that nothing comes before it says that nothing will.
+        let mut read = || source.read(&mut block).err().map(|error| error.kind());
+        assert_eq!(read(), Some(io::ErrorKind::WouldBlock));
+        while read() == Some(io::ErrorKind::WouldBlock) {}
+        assert_eq!(read(), Some(io::ErrorKind::ConnectionAborted));
         Ok(())
     }
 
