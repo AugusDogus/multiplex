@@ -270,6 +270,13 @@ object PlaybackPlanner {
         return url.newBuilder().setPathSegment(last, "decision").build().toString()
     }
 
+    /** Whether [streamUrl] is a film or an episode whose video the server may send as it is, in pieces the playlist does not describe well. */
+    fun mayCopyVideo(streamUrl: String): Boolean {
+        val url = streamUrl.toHttpUrlOrNull() ?: return false
+        return url.encodedPath.endsWith("/video/:/transcode/universal/start.m3u8") && url.queryParameter("directStream") == "1" &&
+            url.queryParameter("path")?.startsWith(TUNED_SESSIONS) == false
+    }
+
     /**
      * The selected subtitle a transcode of [item] must burn in: any embedded track (PGS, VobSub,
      * or text the transcoded HLS cannot carry) or an external file the player cannot side-load.
