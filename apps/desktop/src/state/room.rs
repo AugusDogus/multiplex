@@ -40,6 +40,8 @@ pub struct WatchTogetherState {
     pub local_user_id: u64,
     pub last_drift_ms: i64,
     pub clock_ms: u64,
+    /// Everybody comes from the episode before, and the room starts by itself: no lobby in between.
+    pub arriving: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +129,7 @@ impl WatchTogetherState {
             local_user_id: 1001,
             last_drift_ms: 14,
             clock_ms: 12_000,
+            arriving: false,
         }
     }
 
@@ -146,6 +149,7 @@ impl WatchTogetherState {
     pub fn sync_status(&self) -> &'static str {
         match self.phase {
             RoomPhase::Offline => "Offline",
+            RoomPhase::Lobby if self.arriving => "Starts when the others are here",
             RoomPhase::Connecting | RoomPhase::Reconnecting => "Connecting",
             _ if self.syncplay.authority() == mpx_core_rs::Authority::Claimed => "Catching up",
             _ if self.syncplay.snapshot().paused => "Paused",
@@ -216,7 +220,30 @@ impl DesktopState {
 
     /// Whether a room is open but has not started, so its lobby stands in for the player.
     pub(crate) fn in_lobby(&self) -> bool {
-        self.in_room() && matches!(self.room.phase, RoomPhase::Connecting | RoomPhase::Lobby)
+        self.in_room()
+            && !self.room.arriving
+            && matches!(self.room.phase, RoomPhase::Connecting | RoomPhase::Lobby)
+    }
+
+    /// Tells the worker when the player of a room comes on screen or goes: whoever closed it is not
+    /// taken along to the next episode.
+    pub(super) fn tell_watching(&mut self) {
+        let watching = self.in_room() && self.player_open();
+        if self.told_watching != watching {
+            self.told_watching = watching;
+            self.send_online(Command::Watching(watching));
+        }
+    }
+
+    /// The next episode of the room, when the others have gone on without this viewer.
+    pub(crate) fn others_went_on_to(&self) -> Option<&MediaItem> {
+        let next = self.cinema.details.next.as_deref();
+        next.filter(|_| self.in_room() && self.cinema.next_episode.have_gone && !self.player_open())
+    }
+
+    /// Goes after the others, or on with them before the episode ends.
+    pub(crate) fn follow_others(&mut self) {
+        self.send(Command::Next);
     }
 
     pub(super) fn show_lobby(&mut self) {
@@ -500,6 +527,11 @@ impl DesktopState {
             self.rooms_request = Arc::new(());
             self.send(Command::Rooms(Arc::downgrade(&self.rooms_request)));
         }
+    }
+
+    /// Takes this account out of a room that is not open.
+    pub(crate) fn leave_invitation(&mut self, id: String) {
+        self.send(Command::LeaveListed(id));
     }
 
     pub(crate) fn join_invitation(&mut self, index: usize) {

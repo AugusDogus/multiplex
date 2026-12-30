@@ -103,9 +103,25 @@ impl Worker {
         self.release_tuner();
     }
 
-    /// Closes the player and leaves its report on its way.
+    /// Closes the player, and gives up the seat in its room for good.
+    pub(super) fn leave_room(&mut self) -> Result<()> {
+        let room = self.room.as_ref().map(|room| room.state.room_id.clone());
+        self.queue.clear();
+        self.stop();
+        if let Some(id) = room
+            && let Err(error) = self.session.leave(&id)
+        {
+            (self.send)(Update::Status(format!(
+                "The room did not hear that you left. {error}"
+            )));
+        }
+        self.refresh_recent()
+    }
+
+    /// Closes the player and leaves its report on its way. A room stays in the viewer's list, to come
+    /// back to: only Leave Room takes them out of it.
     fn close(&mut self) {
-        let left = self.detach_room();
+        self.detach_room();
         self.pending_switch = None;
         // The player closes at once. What Plex has to hear can take long, if it does not answer.
         let report = self.due_report(true);
@@ -113,11 +129,6 @@ impl Worker {
         self.moved = None;
         if self.player.take().is_some() {
             (self.send)(Update::Stopped);
-        }
-        if let Some(room) = left
-            && let Err(error) = self.leave(&room)
-        {
-            (self.send)(Update::Status(error.to_string()));
         }
         self.stop_transcode();
         if let Some(report) = report {

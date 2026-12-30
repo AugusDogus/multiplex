@@ -161,7 +161,7 @@ fn fixture() -> TestResult<(Catalog, Vec<Room>)> {
     let session = Client::new(Some(&origin))?.connect_with_token("account")?;
     let mut catalog = session.catalog()?;
     let rooms = session.rooms()?;
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server.join().map_err(|_| "scripted PMS panicked")??;
     // Keep the full grid small enough to render every tab in every run.
     for shelf in &mut catalog.shelves {

@@ -713,9 +713,14 @@ pub fn serve_all(
             }
             ("GET", "/rooms") => json!({"rooms":[room]}),
             ("GET", "/rooms/room-1") | ("POST", "/rooms/room-1/join") => room.clone(),
-            ("POST", "/rooms/room-1/leave") => {
+            // The guest leaves first, and the room ends with the last one in it.
+            ("DELETE", "/rooms/room-1") if guest.is_some() => {
                 drop(guest.take());
-                room.clone()
+                write!(
+                    stream,
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                )?;
+                continue;
             }
             ("DELETE", "/rooms/room-1") => {
                 if requests.is_none() && (!selections.is_empty() || !stopped.is_empty()) {

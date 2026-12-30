@@ -20,7 +20,8 @@ The emulator approves its own PIN. Only an explicit loopback emulator origin all
 - Space pauses or resumes. Left and Right seek by 10 seconds during playback. Hold the video to play at double speed. For movies and episodes, A or S opens settings: quality, speed, audio, subtitles and Auto Play. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
 - R opens Watch Together, with rooms to join. J accepts a room link or ID. Live Plex requires an invited seat. Launch with `--room-url multiplex://room/ROOM_ID` to join after sign-in.
 - Watch Together in a title's More menu picks friends and creates the room. N creates one without inviting anyone. The lobby lists everyone invited. The host can press I to invite more people, which Plex allows nobody else.
-- Anyone in the lobby can press Start, or Space or Enter, as soon as the room is connected. It waits for nobody, and everybody in the lobby goes to the player. SyncPlay reports readiness automatically as the player buffers. Leaving the lobby page or closing the player keeps the room open, with a bar under the library that leads back. Leave or L leaves it. When the host leaves on live Plex, the room closes for everyone.
+- Anyone in the lobby can press Start, or Space or Enter, as soon as the room is connected. It waits for nobody, and everybody in the lobby goes to the player. SyncPlay reports readiness automatically as the player buffers. Leaving the lobby page or closing the player keeps the room open, with a bar under the library that leads back. Leave or L leaves it, and takes only you out of the room: the others keep it, and it ends with the last of them. Quitting the app keeps your seat, so the room stays in your list until you leave it there.
+- When an episode ends in a room, everybody goes on to the next one together, in a room of its own. Up Next counts down over the last five seconds, and Play Now takes along whoever is offered it with Auto Play on. Cancel, or closing the player, stays behind; the lobby then offers Follow.
 - Escape closes a menu, a dialog, a page or the player.
 
 A worker handles Plex REST, SyncPlay 1.6.4 and player commands. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, and track lobby presence. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
@@ -68,6 +69,6 @@ cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32401 --snap-player cred
 Run these additional checks against a running local emulator. The second command requires mpv and uses null audio and video outputs.
 
 ```sh
-MPX_TEST_EMULATOR=http://127.0.0.1:32401 cargo test -p mpx-desktop --test live_emulator -- --include-ignored
+MPX_TEST_EMULATOR=http://127.0.0.1:32401 cargo test -p mpx-desktop --test live_emulator --test next_episode -- --include-ignored
 MPX_TEST_MPV_EMULATOR=http://127.0.0.1:32401 cargo test -p mpx-desktop --lib mpv_ipc_playback -- --ignored
 ```

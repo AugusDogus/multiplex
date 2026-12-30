@@ -343,6 +343,8 @@ impl DesktopState {
                     self.cinema.details.next = None;
                     self.cinema.queue.clear();
                 }
+                Update::NextEpisode(next) => self.cinema.next_episode = next,
+                Update::RoomsChanged => self.refresh_rooms(),
                 Update::Queue(queue) => {
                     self.cinema.queue = queue;
                     if self.cinema.queue.is_empty()
@@ -392,9 +394,11 @@ impl DesktopState {
                     if self.room.phase == RoomPhase::Lobby && room.phase == RoomPhase::Started {
                         self.docked = false;
                     }
+                    let arriving = room.arriving;
                     self.room = *room;
                     self.load_faces();
                     match (changed, left) {
+                        (true, false) if arriving => {}
                         (true, false) => self.show_lobby(),
                         (true, true) if self.screen == Screen::Rooms => self.open_home(),
                         (true, true) => self.refresh_rooms(),
@@ -445,6 +449,7 @@ impl DesktopState {
                 }
             }
         }
+        self.tell_watching();
         self.update_chrome() || changed
     }
 

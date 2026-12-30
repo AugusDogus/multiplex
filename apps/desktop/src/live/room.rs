@@ -136,6 +136,7 @@ impl Worker {
         self.chase.opens(crate::net::now_ms());
         self.load(&item, Some(&mut room))?;
         self.room = Some(room);
+        self.in_new_room();
         Ok(())
     }
 
@@ -161,8 +162,6 @@ impl Worker {
         } else {
             error
         };
-        // Losing the transport is not a host request to delete the room.
-        self.detach_room();
         self.stop();
         (self.send)(Update::Status(error.to_string()));
         false
@@ -185,6 +184,7 @@ impl Worker {
             return Err(Error::Media);
         }
         let mut fresh = Syncplay::connect(&self.session, room)?;
+        fresh.state.arriving = previous.state.arriving;
         if previous.state.phase == crate::state::RoomPhase::Started {
             fresh.state.phase = crate::state::RoomPhase::Reconnecting;
         }
@@ -200,19 +200,12 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn detach_room(&mut self) -> Option<WatchTogetherState> {
-        let room = self.room.take()?;
-        self.last_progress = None;
-        (self.send)(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
-        Some(room.state.clone())
-    }
-
-    /// Tells Plex that this viewer left a room, or that its host closed it.
-    pub(super) fn leave(&self, room: &WatchTogetherState) -> Result<()> {
-        if room.is_host() && self.session.emulator_origin().is_none() {
-            self.session.delete(&room.room_id)
-        } else {
-            self.session.leave(&room.room_id)
+    /// Hangs up. The seat can be taken again.
+    pub(super) fn detach_room(&mut self) {
+        if self.room.take().is_some() {
+            self.last_progress = None;
+            self.in_new_room();
+            (self.send)(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
         }
     }
 
@@ -254,6 +247,20 @@ mod tests {
         let error = session.join("gone").err().ok_or("it opened")?;
         assert!(matches!(error, Error::RoomGone));
         assert!(!error.to_string().contains("404"));
+        Ok(())
+    }
+
+    #[test]
+    fn whoever_is_out_of_a_room_already_has_left_it() -> TestResult {
+        let origin = crate::live::tests::plex(|method, path| {
+            let status = path.strip_prefix("/rooms/")?.parse().ok()?;
+            (method == "DELETE").then(|| (status, serde_json::json!({})))
+        })?;
+        let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        for status in ["204", "403", "404"] {
+            session.leave(status)?;
+        }
+        assert!(matches!(session.leave("500"), Err(Error::Status(_, 500))));
         Ok(())
     }
 
@@ -367,7 +374,7 @@ mod tests {
         let session = Client::new(Some(&origin))?.connect_with_token("account")?;
         let catalog = session.catalog()?;
         let rooms = [session.room("room-1")?, session.room("room-1")?];
-        session.delete("room-1")?;
+        session.leave("room-1")?;
         server
             .join()
             .map_err(|_| "HTTP peer panicked")?

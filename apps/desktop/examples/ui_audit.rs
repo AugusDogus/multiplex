@@ -442,7 +442,7 @@ fn audit(origin: &str, out: PathBuf, light: bool) -> AuditResult {
     let out = audit.out.clone();
     drop(audit);
     for room in &rooms {
-        if let Err(error) = friend.delete(room) {
+        if let Err(error) = friend.leave(room) {
             eprintln!("Could not delete the audit's room {room}: {error}");
         }
     }
@@ -846,7 +846,7 @@ fn watch_together(
 
     // A second seat, so the room can start and then be left open behind the library.
     for room in rooms.drain(..) {
-        friend.delete(&room)?;
+        friend.leave(&room)?;
     }
     let room = friend.create("First Light", "101", &[viewer.user.id])?;
     rooms.push(room.id.clone());

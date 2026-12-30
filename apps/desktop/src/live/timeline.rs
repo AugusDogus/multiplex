@@ -302,7 +302,7 @@ mod tests {
                 worker.tick()?;
             }
             worker.stop();
-            worker.session.delete("room-1")?;
+            worker.session.leave("room-1")?;
             server
                 .join()
                 .map_err(|_| "fixture thread")?

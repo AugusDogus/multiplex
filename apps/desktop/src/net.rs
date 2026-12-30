@@ -332,7 +332,7 @@ impl User {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Room {
     pub id: String,
@@ -343,14 +343,15 @@ pub struct Room {
     pub users: Vec<User>,
     pub syncplay_host: Option<String>,
     pub syncplay_port: Option<u16>,
-    /// The account that made the room; live Plex only.
+    /// The account that made the room.
     pub created_by: Option<u64>,
+    /// When it was made, in seconds.
+    pub starts_at: Option<f64>,
 }
 
 impl Room {
-    /// A closed room, for the account `user`: when its host leaves, Plex takes only the host off it
-    /// and keeps listing it to everyone invited until it expires. With nobody else left there is
-    /// nothing to join.
+    /// A room everybody but the account `user` has left. Plex keeps listing it to the last one in it
+    /// until they leave too, or it expires. In one that somebody else made there is nothing to join.
     fn is_abandoned(&self, user: u64) -> bool {
         self.created_by.is_some_and(|host| host != user) && self.users.iter().all(|u| u.id == user)
     }
@@ -1885,15 +1886,13 @@ impl Session {
         )?;
         Ok(())
     }
+    /// Takes this account out of a room for good, whoever made it. The others keep the room, which
+    /// ends with the last of them. Whoever is out already is told 403 or 404.
     pub fn leave(&self, id: &str) -> Result<()> {
-        if self.client.is_emulator() {
-            self.room_request("POST", &format!("{}/leave", room_path(id)?), None)?;
+        match self.room_request("DELETE", &room_path(id)?, None) {
+            Ok(_) | Err(Error::Status(_, 403 | 404)) => Ok(()),
+            Err(error) => Err(error),
         }
-        Ok(())
-    }
-    pub fn delete(&self, id: &str) -> Result<()> {
-        self.room_request("DELETE", &room_path(id)?, None)?;
-        Ok(())
     }
 }
 /// The link Copy Room Link gives out, which [`room_url_id`] reads back.
