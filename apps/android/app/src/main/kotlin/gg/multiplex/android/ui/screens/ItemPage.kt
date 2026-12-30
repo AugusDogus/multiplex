@@ -74,6 +74,7 @@ import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Navigator
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.LocalChromePadding
@@ -151,6 +152,7 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
     val spacing = Multiplex.spacing
     val item = details.item
     val expanded = Multiplex.viewport.isExpanded
+    val waits = isSaid(details.error, lacks = details.children == null)
     LazyColumn(
         Modifier.fillMaxSize(),
         state = list,
@@ -158,10 +160,10 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(spacing.gutter + spacing.half),
     ) {
         item(key = "header") { Header(details, viewModel) }
-        details.error?.let { error ->
+        details.error?.takeUnless { waits }?.let { error ->
             item(key = "error") {
                 val scope = rememberCoroutineScope()
-                Gutters { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }, lacks = details.children == null) }
+                Gutters { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }) }
             }
         }
         // Wide screens have room for the summary beside the poster.
@@ -169,7 +171,7 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
         if (summary != null && !expanded) item(key = "about") { Gutters { About(summary) } }
         val technical = MediaReport.strip(item)
         if (technical.isNotEmpty()) item(key = "technical") { TechnicalStrip(technical) }
-        itemContents(details, viewModel)
+        itemContents(details, viewModel, waits)
         if (item.roles.isNotEmpty()) item(key = "cast") { CastRow(item.roles) }
     }
 }

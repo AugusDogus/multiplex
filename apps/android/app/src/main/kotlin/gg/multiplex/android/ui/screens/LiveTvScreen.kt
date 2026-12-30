@@ -47,7 +47,9 @@ import gg.multiplex.android.LiveTv
 import gg.multiplex.android.Opening
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.android.ui.tv.serverImage
@@ -82,9 +84,9 @@ internal fun rememberGuide(server: VerifiedServer, now: Long, load: suspend () -
     var guide by remember(server) { mutableStateOf<Guide>(Guide.Loading) }
     val stale = (guide as? Guide.Ready)?.tv?.isCurrent(now) == false
     // One that could not be read again is asked for again a little later.
-    LaunchedEffect(server, stale, if (stale) now / LiveTv.MAX_AGE_MS else 0) {
-        // A guide just reloaded is no longer stale, which is no reason to load it once more.
-        if (stale || guide == Guide.Loading) guide = load()?.let(Guide::Ready) ?: Guide.None
+    LaunchedEffect(server, stale, if (stale) now / LiveTv.MAX_AGE_MS else 0, LocalReturns.current) {
+        // A guide just reloaded is no longer stale, which is no reason to load it once more. None may only mean that the server was gone.
+        if (stale || guide !is Guide.Ready) guide = load()?.let(Guide::Ready) ?: Guide.None
     }
     return guide
 }
@@ -100,7 +102,8 @@ internal fun LiveTvScreen(viewModel: AppViewModel) {
             now = System.currentTimeMillis()
         }
     }
-    when (val g = rememberGuide(server, now) { viewModel.liveTv(server) }) {
+    val loaded = rememberGuide(server, now) { viewModel.liveTv(server) }
+    when (val g = if (loaded == Guide.None && isServerAway()) Guide.Loading else loaded) {
         Guide.Loading -> Box(Modifier.fillMaxSize().padding(screenPadding())) { Skeleton(Modifier.fillMaxWidth().height(Multiplex.viewport.height / 3)) }
         Guide.None -> Message("${server.name} has no Live TV tuner or DVR set up.")
         is Guide.Ready -> GuideGrid(g.tv, now, viewModel)

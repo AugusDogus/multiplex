@@ -23,6 +23,7 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.TileSkeleton
@@ -48,6 +49,7 @@ internal fun PersonPage(page: Page.Person, viewModel: AppViewModel) {
     LaunchedEffect(page.key, LocalReturns.current) { viewModel.catalog.loadAppearances(page.server, page.id) }
     val scope = rememberCoroutineScope()
     val width = gridTileWidth()
+    val waits = isSaid((found as? Remote.Failed)?.error)
     PosterGrid {
         fullRow("person") {
             Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
@@ -57,7 +59,7 @@ internal fun PersonPage(page: Page.Person, viewModel: AppViewModel) {
         }
         when (val titles = found) {
             Remote.Idle, Remote.Loading -> items(SKELETONS) { TileSkeleton(width) }
-            is Remote.Failed -> fullRow("error") { InlineMessage(titles.error, onRetry = { scope.launch { viewModel.catalog.loadAppearances(page.server, page.id) } }) }
+            is Remote.Failed -> if (waits) items(SKELETONS) { TileSkeleton(width) } else fullRow("error") { InlineMessage(titles.error, onRetry = { scope.launch { viewModel.catalog.loadAppearances(page.server, page.id) } }) }
             is Remote.Loaded -> {
                 if (titles.value.rows.isEmpty()) fullRow("empty") { InlineMessage(nothingWith(page.server.name, page.name)) }
                 titles.value.rows.forEach { (title, items) ->

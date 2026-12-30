@@ -206,8 +206,9 @@ private fun TvSeasonPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavi
     val stage = episode?.let { TvStage.of(server, it) }?.copy(titleArt = MediaFacts.titleArt(season) ?: MediaFacts.titleArt(episode)) ?: TvStage.of(server, season)
     OnStage(stage)
 
+    val waits = episodes == null && isSaid(details.error)
     val content = when {
-        episodes == null && details.error == null -> SkeletonRows
+        episodes == null && (details.error == null || waits) -> SkeletonRows
         episodes.isNullOrEmpty() -> MessageRows
         else -> listOf(FocusRow(row, episodes.map { it.ratingKey }, start = true), actionsRow(actions, start = false))
     }
@@ -224,8 +225,8 @@ private fun TvSeasonPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavi
         TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs.size > 1)), compact = tabs.size > 1)
         Column(Modifier.padding(top = Tv.shelfTop), verticalArrangement = Arrangement.spacedBy(Tv.half)) {
             when {
-                episodes == null && details.error == null -> TvShelvesSkeleton("Loading ${season.title}", shape = CardShape.Still)
-                episodes == null -> details.error?.let { TvProblem(it) { scope.launch { viewModel.loadDetails(server, season) } } }
+                episodes == null && (details.error == null || waits) -> TvShelvesSkeleton("Loading ${season.title}", shape = CardShape.Still)
+                episodes == null -> TvMessage(details.error?.message.orEmpty(), { scope.launch { viewModel.loadDetails(server, season) } })
                 episodes.isEmpty() -> TvMessage("No episodes in ${season.title} yet.", { scope.launch { viewModel.loadDetails(server, season) } })
                 else -> {
                     ShelfTitle(MediaFacts.episodeCount(episodes.size).replaceFirstChar(Char::uppercaseChar), Modifier.padding(start = Tv.inset))

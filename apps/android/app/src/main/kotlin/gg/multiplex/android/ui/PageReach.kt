@@ -1,26 +1,20 @@
 package gg.multiplex.android.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.ui.primitives.CountMissing
+import gg.multiplex.android.ui.primitives.LocalMissing
+import gg.multiplex.android.ui.primitives.Missing
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.ServerLoss
-
-/** Counts what is missing from the page on screen until its server answers. */
-@Stable
-internal class PageLacks {
-    var count by mutableIntStateOf(0)
-}
 
 /** How the server of the page on screen stands. One notice says so, and nothing on the page repeats it. */
 internal data class PageReach(
@@ -30,7 +24,7 @@ internal data class PageReach(
     val isDoubted: Boolean = false,
     /** Whether the page is of the server Home shows, for which another could stand in. */
     val isHome: Boolean = true,
-    val lacks: PageLacks = PageLacks(),
+    val lacks: Missing = Missing(),
 ) {
     val isQuiet: Boolean get() = isDoubted || reaching != null
 }
@@ -47,23 +41,32 @@ internal fun rememberPageReach(viewModel: AppViewModel, server: String?, home: S
     LaunchedEffect(id) { viewModel.lookAtServer(id) }
     val gone by viewModel.gone.collectAsStateWithLifecycle()
     val doubted by viewModel.doubted.collectAsStateWithLifecycle()
-    val lacks = remember(page) { PageLacks() }
+    val lacks = remember(page) { Missing() }
     return PageReach(gone[id], id in doubted, isHome = id == home, lacks)
 }
 
+/** A page on whose server [reach] tells. */
+@Composable
+internal fun PageReachScope(reach: PageReach, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalPageReach provides reach, LocalMissing provides reach.lacks.takeIf { reach.reaching != null }, content = content)
+
+/** For what covers the page and its notice, such as a sheet: there an error has to be said once more. */
+@Composable
+internal fun OverPage(content: @Composable () -> Unit) = PageReachScope(PageReach(), content)
+
 /**
- * Whether [error] needs no words where it happened, because the notice over the page has them. With
- * [lacks] the page misses something for it, rather than showing it as it was last time.
+ * Whether [error] needs no words where it happened, because the notice over the page has them. What is
+ * missing then keeps its skeleton. With [lacks] the page misses something for it, rather than showing
+ * it as it was last time.
  */
 @Composable
-internal fun isSaid(error: PlexError, lacks: Boolean = true): Boolean {
+internal fun isSaid(error: PlexError?, lacks: Boolean = true): Boolean = error != null && ServerLoss.of(error) != null && isServerAway(lacks)
+
+/** Whether the server of the page is gone, or may be: what is empty says nothing then about what there is. */
+@Composable
+internal fun isServerAway(lacks: Boolean = true): Boolean {
     val reach = LocalPageReach.current
-    if (ServerLoss.of(error) == null || !reach.isQuiet) return false
-    if (lacks) {
-        DisposableEffect(reach.lacks) {
-            reach.lacks.count++
-            onDispose { reach.lacks.count-- }
-        }
-    }
+    if (!reach.isQuiet) return false
+    if (lacks) CountMissing(reach.lacks)
     return true
 }

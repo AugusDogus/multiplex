@@ -46,8 +46,8 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.EnterRoom
 import gg.multiplex.android.ui.FollowRoom
 import gg.multiplex.android.ui.HoldReaching
-import gg.multiplex.android.ui.LocalPageReach
 import gg.multiplex.android.ui.OFFLINE
+import gg.multiplex.android.ui.PageReachScope
 import gg.multiplex.android.ui.PictureScope
 import gg.multiplex.android.ui.WhileInFront
 import gg.multiplex.android.ui.primitives.Notice
@@ -276,7 +276,7 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
                 drawerState = rememberDrawerState(DrawerValue.Closed),
                 scrimBrush = SolidColor(Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity)),
             ) {
-                CompositionLocalProvider(LocalStage provides { stage = it }, LocalPageReach provides reach) {
+                CompositionLocalProvider(LocalStage provides { stage = it }) { PageReachScope(reach) {
                     CurrentPage(viewModel, home, nav, layer == TvLayer.Page)
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
                         TvReachNotice(
@@ -291,7 +291,7 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
                             onLeave = { nav.onNotice = false },
                         )
                     }
-                }
+                } }
             }
             if (nav.musicOpen) TvMusicPlayer(viewModel, nav, layer == TvLayer.Music)
             if (nav.playerOpen) TvPlayer(viewModel, nav, together, layer == TvLayer.Player)

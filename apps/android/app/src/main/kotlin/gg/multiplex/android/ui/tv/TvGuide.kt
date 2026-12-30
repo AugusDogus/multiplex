@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.IntOffset
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
+import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.Guide
@@ -120,7 +121,8 @@ private class ShowWhole(private val margin: Float) : BringIntoViewSpec {
 internal fun TvLiveTvPage(page: TvPage.LiveTv, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val server = page.server
     val now = rememberNow()
-    val guide = rememberGuide(server, now) { viewModel.liveTv(server)?.takeIf { it.channels.isNotEmpty() || it.guide.isNotEmpty() } }
+    val loaded = rememberGuide(server, now) { viewModel.liveTv(server)?.takeIf { it.channels.isNotEmpty() || it.guide.isNotEmpty() } }
+    val guide = if (loaded == Guide.None && isServerAway()) Guide.Loading else loaded
     val focus = nav.focus(page)
     when (val g = guide) {
         is Guide.Ready -> GuideGrid(g.tv, server, now, viewModel, nav, focus, active)

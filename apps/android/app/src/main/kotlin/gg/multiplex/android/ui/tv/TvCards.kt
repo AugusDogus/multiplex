@@ -41,6 +41,7 @@ import gg.multiplex.android.ui.LocalKnownServers
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.TileProgress
+import gg.multiplex.android.ui.primitives.skeletonLabel
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
@@ -164,9 +165,10 @@ internal fun TvSkeletonCard(spot: FocusSpot, shape: CardShape, label: String) {
 @Composable
 internal fun TvPlaceholder(spot: FocusSpot, label: String, modifier: Modifier) {
     val palette = Multiplex.palette
+    val said = skeletonLabel(label)
     Surface(
         onClick = {},
-        modifier = modifier.focusSpot(spot.row, spot.item).semantics { contentDescription = label },
+        modifier = modifier.focusSpot(spot.row, spot.item).semantics { contentDescription = said },
         shape = ClickableSurfaceDefaults.shape(Tv.tileShape),
         colors = ClickableSurfaceDefaults.colors(containerColor = palette.surface2, focusedContainerColor = palette.surface2, pressedContainerColor = palette.surface2),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),

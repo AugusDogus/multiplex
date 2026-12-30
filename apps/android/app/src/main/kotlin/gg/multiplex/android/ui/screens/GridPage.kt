@@ -21,6 +21,7 @@ import gg.multiplex.android.PagedItems
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
@@ -79,13 +80,14 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
     val server = LocalServer.current
     val width = gridTileWidth()
     val more = remember(paged) { { paged.more() } }
+    val waits = isSaid(state.error, lacks = !state.done)
     PosterGrid(onNearEnd = more) {
         if (header != null) fullRow("header") { header() }
         items(state.items, key = { it.ratingKey }) { item ->
             ItemTile(item, viewModel, width = width, onClick = { nav.open(server, item, state.items) })
         }
-        if (state.loading) items(SKELETON_TILES) { TileSkeleton(width) }
-        state.error?.let { error -> fullRow("error") { InlineMessage(error, onRetry = paged::retry, lacks = !state.done) } }
+        if (state.loading || (waits && !state.done)) items(SKELETON_TILES) { TileSkeleton(width) }
+        state.error?.takeUnless { waits }?.let { error -> fullRow("error") { InlineMessage(error, onRetry = paged::retry) } }
         if (state.done && state.items.isEmpty()) fullRow("empty") { InlineMessage(empty) }
     }
 }

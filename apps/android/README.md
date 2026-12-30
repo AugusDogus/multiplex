@@ -108,7 +108,7 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 
 - **What was opened** is kept in `cacheDir/library`, by profile, server and request (`KeptAnswers`): 48 MB, longest unused first, and gone after signing out. No token is written. A cold start opens on it (`LastVisits`), and `LibraryClient.kept()` answers from it.
 - **Pictures** are kept by server, path and size (`PictureAddress`), never by an address with a token. A size that is missing is drawn from another one.
-- **An error that the notice already says** is not repeated on the page: show it with `InlineMessage` or `TvProblem`, which ask `isSaid`.
+- **An error that the notice already says** is not repeated on the page: ask `isSaid`, and keep the page's skeleton instead, which stands still meanwhile.
 - **A film** plays what it has loaded, then waits ten minutes for the server (`StreamRecovery`, `PatientLoads`).
 
 ## Emulator notes
