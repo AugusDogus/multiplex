@@ -48,6 +48,7 @@ const movie: MediaItem = {
 
 const snapshot: CatalogSnapshot = {
   hubs: [],
+  pivots: { "1": ["recommended", "library"] },
   user: { id: 1, uuid: "u-1", username: "alice", title: "Alice" },
   server: {
     name: "Multiplex Local",
@@ -75,6 +76,19 @@ const snapshot: CatalogSnapshot = {
 const live = { mode: "Live" } as const;
 const token = "secret-token";
 const account = SessionFingerprint.of(token);
+
+test("the library last open comes back with its tab, filters and sort, on its own server only", () => {
+  const route = {
+    kind: "Section",
+    sectionKey: "4",
+    pivot: "library",
+    query: { sort: { key: "addedAt", direction: "desc" }, filters: { genre: "3" } },
+  } as const;
+  expect(Storage.library("pms-1")).toBeUndefined();
+  Storage.saveLibrary("pms-1", route);
+  expect(Storage.library("pms-1")).toEqual({ ...route, server: "pms-1" });
+  expect(Storage.library("pms-2")).toBeUndefined();
+});
 
 describe("catalog snapshot", () => {
   test("round-trips for the same sign-in scope only", () => {
@@ -175,6 +189,7 @@ describe("CatalogCache", () => {
       continueWatching: snapshot.continueWatching,
       hubs: snapshot.hubs ?? [],
       pinned: snapshot.pinned ?? [],
+      pivots: snapshot.pivots,
     },
   });
 

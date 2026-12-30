@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { memo, type MouseEvent, useState } from "react";
 import { Skelly } from "use-skelly/react";
-import type { HomeHub } from "../client/browse";
+import type { HomeHub, LibraryPivots } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { type Channel, Library, type MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
@@ -27,6 +27,8 @@ export type Catalog = {
   readonly hubs: readonly HomeHub[];
   /** The account's synced sidebar pins, across every server, in the account's order. */
   readonly pinned: readonly PinnedSource[];
+  /** The tabs of each library. Unknown, a library shows all of them. */
+  readonly pivots?: LibraryPivots | undefined;
   /** Account watchlist fetched in parallel with the catalog so Home renders with zero CLS. */
   readonly watchlist?: readonly WatchlistEntry[] | undefined;
 };

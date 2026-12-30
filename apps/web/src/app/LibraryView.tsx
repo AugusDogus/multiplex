@@ -5,7 +5,7 @@ import {
   BrowseQuery,
   type BrowseType,
   type BrowseValue,
-  type LibraryPivot,
+  LibraryPivot,
 } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
@@ -141,9 +141,16 @@ export const LibraryTabs = {
     return library === undefined ? "poster" : gridShape[library.kind];
   },
 
-  /** Which of a library's tabs an address shows. */
-  pivot: (route: LibraryRoute): LibraryPivot =>
-    (route.kind === "Section" ? route.pivot : undefined) ?? "recommended",
+  /** The tabs a library has: the ones its server offers, and the one an address asks for. */
+  pivots: (catalog: Catalog, sectionKey: string, route: LibraryRoute): readonly LibraryPivot[] => {
+    const offered = catalog.pivots?.[sectionKey] ?? LibraryPivot.literals;
+    const asked = route.kind === "Section" ? route.pivot : undefined;
+    return LibraryPivot.literals.filter((pivot) => pivot === asked || offered.includes(pivot));
+  },
+
+  /** Which of a library's `pivots` an address shows. */
+  pivot: (route: LibraryRoute, pivots: readonly LibraryPivot[]): LibraryPivot =>
+    (route.kind === "Section" ? route.pivot : undefined) ?? pivots[0] ?? "recommended",
 
   label: (tab: LibraryTab) =>
     tab.kind === "LiveTv" ? MediaKind.label("liveTv") : sectionTitle(tab.library),
@@ -206,7 +213,10 @@ export function LibraryView(
           client={client}
           server={catalog.server}
           library={current.library}
-          pivot={LibraryTabs.pivot(route)}
+          pivot={LibraryTabs.pivot(
+            route,
+            LibraryTabs.pivots(catalog, current.library.section.key, route),
+          )}
           query={route.kind === "Section" ? route.query : undefined}
           onRoute={props.onRoute}
           onOpenHub={props.onOpenHub}
@@ -263,7 +273,7 @@ function Section(
         <BrowseTab
           {...shared}
           query={props.query ?? BrowseQuery.empty}
-          onChange={(query) => onRoute(browse(query), "replace")}
+          onChange={(query) => onRoute(browse(query), "push")}
         />
       );
     case "collections":
@@ -381,6 +391,9 @@ export function HubRows(
 
 const noTypes: readonly BrowseType[] = [];
 
+/** What a library with several types of titles lists first, to hold its place until it says so. */
+const firstType: Partial<Record<MediaKind, string>> = { tv: "TV Shows", music: "Artists" };
+
 function BrowseTab(
   props: SectionProps & {
     readonly query: BrowseQuery;
@@ -403,7 +416,10 @@ function BrowseTab(
       <LibraryControls
         client={client}
         server={server}
-        types={types.kind === "Loaded" ? types.value : noTypes}
+        types={
+          types.kind === "Loading" ? undefined : types.kind === "Loaded" ? types.value : noTypes
+        }
+        firstType={firstType[library.kind]}
         query={query}
         total={total}
         onChange={props.onChange}
@@ -428,6 +444,7 @@ function BrowseTab(
 }
 
 function Collections(props: SectionProps & { readonly onOpen: (collection: Collection) => void }) {
+  const hrefOf = useServerHref();
   const { client, server, library } = props;
   const title = sectionTitle(library);
   const { state, retry } = useLoaded(
@@ -460,6 +477,11 @@ function Collections(props: SectionProps & { readonly onOpen: (collection: Colle
             }
             thumb={collection.thumb}
             shape={library.kind === "music" ? "square" : "poster"}
+            href={hrefOf({
+              kind: "Collection",
+              ratingKey: collection.ratingKey,
+              title: collection.title,
+            })}
             onOpen={() => props.onOpen(collection)}
           />
         </li>

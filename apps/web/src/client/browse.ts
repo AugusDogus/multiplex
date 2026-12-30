@@ -90,7 +90,35 @@ export type HomeHub = {
 };
 
 /** The tabs of one library. */
-export type LibraryPivot = "recommended" | "library" | "collections" | "playlists" | "categories";
+export const LibraryPivot = S.Literals([
+  "recommended",
+  "library",
+  "collections",
+  "playlists",
+  "categories",
+]);
+export type LibraryPivot = typeof LibraryPivot.Type;
+/** The tabs a server offers for its libraries, by section key. */
+export const LibraryPivots = S.Record(S.String, S.Array(LibraryPivot));
+export type LibraryPivots = typeof LibraryPivots.Type;
+
+/** `/media/providers` says a lot more; only what names the tabs of a library is read. */
+const Providers = S.Struct({
+  MediaContainer: S.Struct({
+    MediaProvider: S.optionalKey(
+      S.Array(
+        S.Struct({
+          Feature: S.optionalKey(
+            S.Array(S.Struct({ Directory: S.optionalKey(S.Array(S.Unknown)) })),
+          ),
+        }),
+      ),
+    ),
+  }),
+});
+const decodeTabbed = S.decodeUnknownResult(
+  S.Struct({ id: S.String, Pivot: S.Array(S.Struct({ id: S.String })) }),
+);
 
 type SortDirection = "asc" | "desc";
 /** What the Library tab is showing. `type` and `sort` are unset until the viewer picks one. */
@@ -184,6 +212,27 @@ function list(ctx: PlexContext, server: VerifiedServer, op: string, path: string
 }
 
 export const Browse = {
+  /** Which tabs the server offers for each of its libraries. */
+  pivots: (ctx: PlexContext, server: VerifiedServer) =>
+    pms(ctx, server, "List library tabs", "/media/providers", Providers).pipe(
+      Effect.map((r): LibraryPivots =>
+        Object.fromEntries(
+          (r.MediaContainer.MediaProvider ?? [])
+            .flatMap((provider) => provider.Feature ?? [])
+            .flatMap((feature) => feature.Directory ?? [])
+            .flatMap((raw) => {
+              const directory = decodeTabbed(raw);
+              if (Result.isFailure(directory)) return [];
+              const { id, Pivot } = directory.success;
+              const offered = LibraryPivot.literals.filter((pivot) =>
+                Pivot.some((tab) => tab.id === pivot),
+              );
+              return offered.length === 0 ? [] : [[id, offered]];
+            }),
+        ),
+      ),
+    ),
+
   /** The content types a section offers, with the filters and sorts of each. */
   types: (ctx: PlexContext, server: VerifiedServer, sectionKey: string) =>
     pms(

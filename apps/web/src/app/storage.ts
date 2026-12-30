@@ -1,9 +1,11 @@
 import { Result, Schema as S } from "effect";
+import { LibraryPivots } from "../client/browse";
 import { MediaItem, MediaKind } from "../client/library";
 import { PinnedSource } from "../client/pinnedSources";
 import { CaptionSize } from "../components/ui/captionSize";
 import { PlaybackPreferences, Preferences } from "../client/playbackPreferences";
 import { WatchlistEntry } from "../client/watchlist";
+import { Route } from "./router";
 
 /**
  * Per-browser conveniences only: a stable Plex client identifier, the last sign-in, the last
@@ -85,6 +87,8 @@ const CachedCatalog = S.Struct({
   ),
   /** Absent in snapshots saved before pins were synced. */
   pinned: S.optionalKey(S.Array(PinnedSource)),
+  /** Absent when the server did not name them. */
+  pivots: S.optionalKey(LibraryPivots),
   /** Absent in snapshots saved before watchlist caching. */
   watchlist: S.optionalKey(S.Array(WatchlistEntry)),
 });
@@ -108,6 +112,8 @@ const Sound = S.Struct({
 type Sound = typeof Sound.Type;
 const decodeSound = S.decodeUnknownResult(S.fromJsonString(Sound));
 const decodePendingAuth = S.decodeUnknownResult(S.fromJsonString(PendingAuth));
+
+type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
 
 const keys = {
   clientId: "mpx.clientId",
@@ -223,13 +229,13 @@ export const Storage = {
   },
   saveRemembered: (remembered: Remembered | null) =>
     write(keys.remembered, remembered === null ? null : JSON.stringify(remembered)),
-  /** The library last opened on a server, which its Library button returns to. */
-  library: (machineIdentifier: string) => {
-    const [server, section] = (read(keys.library) ?? "").split("/");
-    return server === machineIdentifier && section ? section : undefined;
+  /** The library last open on a server, with its tab, filters and sort. */
+  library: (machineIdentifier: string): SectionRoute | undefined => {
+    const route = Route.parse(`https://library${read(keys.library) ?? ""}`);
+    return route?.kind === "Section" && route.server === machineIdentifier ? route : undefined;
   },
-  saveLibrary: (machineIdentifier: string, sectionKey: string) =>
-    write(keys.library, `${machineIdentifier}/${sectionKey}`),
+  saveLibrary: (machineIdentifier: string, route: SectionRoute) =>
+    write(keys.library, Route.format({ ...route, server: machineIdentifier })),
 
   /**
    * The last verified catalog for this sign-in, as a hint to paint Home on the first frame.

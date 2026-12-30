@@ -32,8 +32,9 @@ export interface MobileNavProps extends LibraryPickerProps {
   readonly session: Session;
   readonly server: VerifiedServer;
   readonly servers: readonly VerifiedServer[];
-  /** Key of the library last open on this server. */
-  readonly lastLibrary: string | undefined;
+  /** The library last open on this server, on its tab and with its filters. */
+  readonly lastLibrary: SectionRoute | undefined;
+  readonly onOpenLibrary: (route: SectionRoute) => void;
   /** The Plex Home's profiles; empty outside a Home. */
   readonly homeUsers: readonly HomeUser[];
   readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
@@ -44,6 +45,7 @@ export interface MobileNavProps extends LibraryPickerProps {
   readonly onSignOut: () => void;
 }
 
+type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
 type NavOverlay = "libraries" | "you";
 
 export function MobileNav({
@@ -51,6 +53,7 @@ export function MobileNav({
   server,
   servers,
   lastLibrary,
+  onOpenLibrary,
   homeUsers,
   onSwitchProfile,
   onNavigate,
@@ -74,7 +77,9 @@ export function MobileNav({
 
   // Back to the library last open on this server, else its first pin; a pin elsewhere would
   // switch servers, so without either the picker opens.
-  const sectionKey = lastLibrary ?? pins.find((row) => row.active)?.source.directoryID;
+  const firstPin = pins.find((row) => row.active)?.source.directoryID;
+  const library: SectionRoute | undefined =
+    lastLibrary ?? (firstPin === undefined ? undefined : { kind: "Section", sectionKey: firstPin });
 
   return (
     <>
@@ -92,19 +97,15 @@ export function MobileNav({
             onNavigate("Home");
           }}
         />
-        {sectionKey !== undefined ? (
+        {library !== undefined ? (
           <MobileTabLink
             label="Library"
-            href={Route.format({
-              kind: "Section",
-              sectionKey,
-              server: server.machineIdentifier,
-            })}
+            href={Route.format({ ...library, server: server.machineIdentifier })}
             active={isLibrary}
             icon={LibraryIcon}
             onClick={() => {
               setOverlay(null);
-              picker.onOpenServerSection(server.machineIdentifier, sectionKey);
+              onOpenLibrary(library);
             }}
           />
         ) : (

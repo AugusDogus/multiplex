@@ -1286,6 +1286,19 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
   const cwAfter = await (await request("/hubs/continueWatching", token)).json();
   expect(cwAfter).toMatchObject({ MediaContainer: { size: 0, Metadata: [] } });
 
+  // The tabs of each library
+  const tabbed = expect.arrayContaining([
+    expect.objectContaining({
+      id: "5",
+      Pivot: ["recommended", "library", "playlists"].map((id) => expect.objectContaining({ id })),
+    }),
+  ]);
+  expect(await (await request("/media/providers", token)).json()).toMatchObject({
+    MediaContainer: {
+      MediaProvider: [{ Feature: [{ Directory: tabbed }, { type: "search" }] }],
+    },
+  });
+
   // Section hubs
   const hubsRes = await request("/hubs/sections/1?count=5", token);
   expect(hubsRes.status).toBe(200);

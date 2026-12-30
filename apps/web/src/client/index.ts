@@ -63,6 +63,7 @@ export function createWebClient(ctx: PlexContext) {
       sectionKey: string,
       options: { readonly start: number; readonly size: number; readonly query: BrowseQuery },
     ) => Browse.page(ctx, server, sectionKey, options),
+    libraryPivots: (server: VerifiedServer) => Browse.pivots(ctx, server),
     browseTypes: (server: VerifiedServer, sectionKey: string) =>
       Browse.types(ctx, server, sectionKey),
     filterValues: (server: VerifiedServer, filter: BrowseFilter) =>
