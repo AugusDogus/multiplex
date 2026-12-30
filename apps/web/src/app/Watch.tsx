@@ -732,6 +732,13 @@ export function useTrackSettings(args: {
         ...subtitles.map((c) => ({ id: String(c.stream.id), label: c.label })),
       ],
       selected: subtitleSelected,
+      note:
+        planned?.intent.kind === "Hls" && planned.intent.encodedForSubtitle
+          ? Subtitles.loss(
+              Streams.video(item),
+              audio.find((c) => String(c.stream.id) === audioSelected)?.stream,
+            )
+          : undefined,
       onSelect: (id) => {
         const choice = subtitleStream(id);
         const plan = Subtitles.plan(choice?.stream);

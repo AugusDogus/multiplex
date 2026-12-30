@@ -6,6 +6,7 @@ import { requestText } from "./http";
 import type { Stream } from "./library";
 import type { TrackDelivery } from "./playback";
 import { ServerPath } from "./serverPath";
+import { Streams } from "./streams";
 
 /** Text formats this module converts to WebVTT itself, so the video is never transcoded for them. */
 export type ClientFormat = "srt" | "ass" | "vtt";
@@ -218,6 +219,21 @@ export const Subtitles = {
       case "Client":
         return audioChosen ? { kind: "Transcoded", subtitles: "off" } : { kind: "ServerDefault" };
     }
+  },
+
+  /**
+   * What it costs to have the server encode `video` for a subtitle, without HDR and with sound in
+   * two channels, unless that is AAC, which it passes on. Undefined when that is nothing one would
+   * miss.
+   */
+  loss: (video: Stream | undefined, audio: Stream | undefined): string | undefined => {
+    const lost = [
+      ...(Streams.isHdr(video) ? ["HDR"] : []),
+      ...((audio?.channels ?? 0) > 2 && audio?.codec !== "aac" ? ["surround sound"] : []),
+    ];
+    return lost.length === 0
+      ? undefined
+      : `Your server draws these into the picture, so you lose ${lost.join(" and ")}.`;
   },
 
   /** WebVTT for the browser, or why the file could not be read. */

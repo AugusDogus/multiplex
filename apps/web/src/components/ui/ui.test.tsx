@@ -216,6 +216,14 @@ describe("Player settings, skips and up next", () => {
     expect(pane).toMatch(/role="radio"[^>]*aria-checked="true".*?English \(SRT\)<\/button>/);
     expect(pane).toContain('aria-label="Back from Subtitles"');
     expect(pane).not.toContain("Auto Play");
+
+    const noted = groups.map((group) =>
+      group.id === "subtitles" ? { ...group, note: "You lose HDR." } : group,
+    );
+    for (const opened of [{}, { initial: "subtitles" }])
+      expect(renderToStaticMarkup(<PlayerSettings groups={noted} {...opened} />)).toContain(
+        "You lose HDR.",
+      );
   });
 
   test("Skip Intro shows only while the playhead is inside the marker", () => {

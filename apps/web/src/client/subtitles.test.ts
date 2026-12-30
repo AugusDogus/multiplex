@@ -202,3 +202,17 @@ describe("loading an external subtitle", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+const video = (colorTrc: string) => ({ id: 1, streamType: 1, colorTrc });
+const audio = (channels: number, codec = "eac3") => ({ id: 2, streamType: 2, channels, codec });
+
+test("drawing a subtitle into the picture costs HDR and surround sound, and says nothing of what was not there", () => {
+  expect(Subtitles.loss(video("smpte2084"), audio(8))).toEndWith(
+    "you lose HDR and surround sound.",
+  );
+  expect(Subtitles.loss(video("arib-std-b67"), audio(2))).toEndWith("you lose HDR.");
+  expect(Subtitles.loss(video("bt709"), audio(6))).toEndWith("you lose surround sound.");
+  expect(Subtitles.loss(video("bt709"), audio(2))).toBeUndefined();
+  expect(Subtitles.loss(video("bt709"), audio(6, "aac"))).toBeUndefined();
+  expect(Subtitles.loss(undefined, undefined)).toBeUndefined();
+});

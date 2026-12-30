@@ -120,6 +120,10 @@ export const Streams = {
   all: (item: MediaItem): readonly Stream[] => item.Media?.[0]?.Part[0]?.Stream ?? [],
   audio: (item: MediaItem) => Streams.all(item).filter((s) => s.streamType === 2),
   subtitles: (item: MediaItem) => Streams.all(item).filter((s) => s.streamType === 3),
+  video: (item: MediaItem) => Streams.all(item).find((s) => s.streamType === 1),
+  /** Whether Plex lists the video as HDR10, HLG or Dolby Vision. */
+  isHdr: (video: Stream | undefined) =>
+    video?.colorTrc === "smpte2084" || video?.colorTrc === "arib-std-b67",
   /**
    * The audio track Plex plays for the part: the selected one, else the default, else the first.
    * Undefined only when the part has no audio. Subtitles never fall back this way (see
