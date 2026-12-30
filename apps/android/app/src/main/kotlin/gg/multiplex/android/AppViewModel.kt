@@ -1411,7 +1411,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Where [item] goes on from: what this device still has to tell the server comes before what the server said. */
     private fun placeOf(scope: OfflineScope, item: MediaItem): Long {
         val key = scope.key(item.ratingKey)
-        val resume = offlineProgress.value.of(key)?.startMs
+        val resume = offlineProgress.value.of(key)?.takeUnless { it.isOutdatedBy(item) }?.startMs
             ?: offlineProgress.value.resume(key)?.startMs?.takeIf { graph.downloads.local(key)?.item == item }
         return item.placeOf(resume ?: item.viewOffset)
     }
@@ -1712,13 +1712,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val downloaded = graph.downloads.local(key) != null
         val offline = server == null || !graph.network.online.value
         val owed = viewings.owes(key, report)
-        if (downloaded || offline) saveProgress { it.record(key, report, downloaded, owed) }
+        val now = System.currentTimeMillis()
+        // The app can be closed right after the film, before a server that is gone has been given up on.
+        val first = downloaded || offline || report.state == TimelineState.Stopped
+        if (first) saveProgress { it.record(key, report, downloaded, owed, now) }
         if (server == null) return
         if (report.finishes) showWatched(key, server)
         if (offline) return
         when (viewings.send(server, key, report)) {
             // The report stays queued and [monitorProgressSync] retries it, so there is nothing for the viewer to do.
-            is PlexResult.Err -> if (!downloaded) saveProgress { it.record(key, report, owed = owed) }
+            is PlexResult.Err -> {
+                if (!first) saveProgress { it.record(key, report, owed = owed, nowMs = now) }
+                if (report.state == TimelineState.Stopped && !report.watched) showPlace(key, server, report.timeMs)
+            }
             is PlexResult.Ok -> {
                 saveProgress { it.acknowledge(key, report) }
                 val settled = report.finishes || report.state == TimelineState.Stopped
@@ -1733,6 +1739,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val item = _playing.value?.item?.takeIf { it.ratingKey == key.ratingKey } ?: return
         home?.takeIf { it.scope == key.scope }?.let { _phase.value = Phase.Ready(it.withWatched(item, watched = true)) }
         catalog.change(server) { it.after(item, watched = true) }
+    }
+
+    /** Shows where a film was left that its server has not heard of yet. */
+    private fun showPlace(key: DownloadKey, server: VerifiedServer, placeMs: Long) {
+        val left = { item: MediaItem -> if (item.ratingKey == key.ratingKey) item.copy(viewOffset = placeMs) else item }
+        home?.takeIf { it.scope == key.scope }?.let { _phase.value = Phase.Ready(it.withContinueWatching(it.continueWatching.map(left))) }
+        catalog.change(server, left)
     }
 
     /** What the player has loaded, whose reports go on. */
