@@ -1,7 +1,7 @@
 import { Effect, Result, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { Session } from "./auth";
-import { type RequestError, SyncPlayError } from "./errors";
+import { HttpStatusError, type RequestError, SyncPlayError } from "./errors";
 import { requestJson, requestVoid } from "./http";
 
 const RoomUser = S.Struct({ id: S.Int, title: S.String });
@@ -37,8 +37,8 @@ const get = (ctx: PlexContext, session: Session, id: string) =>
   requestJson("Load Watch Together room", url(ctx, roomPath(id)), Room, opts(ctx, session));
 
 /**
- * A closed room: when its host leaves, Plex takes only the host off it and keeps listing it to
- * everyone invited until it expires. With nobody else left there is nothing to join.
+ * A room everybody else has left. Plex keeps listing it to the last one in it until they leave too,
+ * or it expires. In one that somebody else made there is nothing to join any more.
  */
 const isAbandoned = (room: Room, session: Session) =>
   room.createdBy !== undefined &&
@@ -102,13 +102,21 @@ export const Together = {
         })
       : get(ctx, session, id),
 
+  /**
+   * Takes this account out of a room for good, whoever made it. The others keep the room, which ends
+   * with the last of them. Whoever is out already is told 403 or 404, and has what they wanted.
+   */
   leave: (ctx: PlexContext, session: Session, id: string): Effect.Effect<void, RequestError> =>
-    ctx.endpoints.kind === "Emulator"
-      ? requestVoid("Leave Watch Together room", url(ctx, `${roomPath(id)}/leave`), {
-          ...opts(ctx, session),
-          method: "POST",
-        })
-      : Effect.void,
+    requestVoid("Leave Watch Together room", url(ctx, roomPath(id)), {
+      ...opts(ctx, session),
+      method: "DELETE",
+    }).pipe(
+      Effect.catchIf(
+        (error) =>
+          error instanceof HttpStatusError && (error.status === 403 || error.status === 404),
+        () => Effect.void,
+      ),
+    ),
 
   /**
    * SyncPlay endpoint for a room, honoring its advertised `syncplayHost` / `syncplayPort` only
@@ -144,10 +152,4 @@ export const Together = {
       ? Result.succeed(endpoint.href)
       : refuse(`is not the configured emulator (${origin.host})`);
   },
-
-  remove: (ctx: PlexContext, session: Session, id: string) =>
-    requestVoid("Delete Watch Together room", url(ctx, roomPath(id)), {
-      ...opts(ctx, session),
-      method: "DELETE",
-    }),
 } as const;

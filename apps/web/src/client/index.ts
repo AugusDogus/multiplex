@@ -181,7 +181,6 @@ export function createWebClient(ctx: PlexContext) {
         Together.inviteUsers(ctx, session, id, users),
       join: (session: Session, id: string) => Together.join(ctx, session, id),
       leave: (session: Session, id: string) => Together.leave(ctx, session, id),
-      remove: (session: Session, id: string) => Together.remove(ctx, session, id),
     },
     syncplay: (
       session: Session,

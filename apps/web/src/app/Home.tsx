@@ -1,17 +1,14 @@
 import { ChevronRight } from "lucide-react";
-import { memo, type MouseEvent, useState } from "react";
+import { memo, type MouseEvent, type ReactNode, useState } from "react";
 import { Skelly } from "use-skelly/react";
 import type { HomeHub, LibraryPivots } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { type Channel, Library, type MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
-import type { Room } from "../client/together";
-import { Together } from "../client/together";
 import type { WatchlistEntry } from "../client/watchlist";
 import { ContinueWatchingDrawer } from "../components/v1/ContinueWatchingDrawer";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
-import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { InAppLink } from "./inAppLink";
 import { itemPosterThumb } from "./itemPictures";
 import { hasEpisodes } from "./nextEpisode";
@@ -159,8 +156,8 @@ export const ItemTile = memo(function ItemTile(props: {
 export interface HomeProps {
   readonly catalog: Catalog;
   readonly watchlist: WatchlistState;
-  readonly rooms?: readonly Room[] | undefined;
-  readonly onOpenRoom?: ((roomId: string) => void) | undefined;
+  /** The row of Watch Together rooms. */
+  readonly rooms?: ReactNode;
   readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: (item: MediaItem) => void;
@@ -206,13 +203,6 @@ const onPhone = () => window.matchMedia("(max-width: 767px)").matches;
 export function Home(props: HomeProps) {
   const { catalog, loading = false } = props;
   const [drawerItem, setDrawerItem] = useState<MediaItem | null>(null);
-  const rooms = props.rooms ?? [];
-  const itemByKey = new Map(
-    [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)].map((item) => [
-      item.key,
-      item,
-    ]),
-  );
   const hubs = loading ? placeholderHubs : homeRows(catalog);
   const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
   const empty = catalog.continueWatching.length === 0 && hubs.length === 0;
@@ -222,19 +212,7 @@ export function Home(props: HomeProps) {
     // from. The placeholder cards are already its shape.
     <Skelly loading={loading} visual="shimmer">
       <div className="flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8">
-        {!loading && rooms.length > 0 && props.onOpenRoom ? (
-          <WatchTogetherRow
-            rooms={rooms}
-            thumbOf={(room) => {
-              const parsed = room.sourceUri ? Together.parseSourceUri(room.sourceUri) : undefined;
-              // Keys repeat across servers, so another server's room never borrows a poster here.
-              return parsed?.machineIdentifier === catalog.server.machineIdentifier
-                ? itemByKey.get(parsed.key)?.thumb
-                : undefined;
-            }}
-            onOpenRoom={props.onOpenRoom}
-          />
-        ) : null}
+        {loading ? null : props.rooms}
 
         {loading || catalog.continueWatching.length > 0 ? (
           <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>

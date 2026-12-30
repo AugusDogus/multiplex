@@ -123,6 +123,16 @@ export function ServerImages(props: {
   );
 }
 
+/** Loads what is inside from `server`, with the pictures already here when that is the one browsed. */
+export function OnServer(props: Parameters<typeof ServerImages>[0]) {
+  const active = useContext(ActiveServerContext);
+  return active?.machineIdentifier === props.server.machineIdentifier ? (
+    props.children
+  ) : (
+    <ServerImages {...props} />
+  );
+}
+
 /** Addresses of things on the server shown here, which they name so that they work for others too. */
 export function useServerHref(): (route: Route) => string {
   const id = useContext(ActiveServerContext)?.machineIdentifier;

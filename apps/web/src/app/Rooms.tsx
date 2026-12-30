@@ -1,9 +1,10 @@
 /** The account's Watch Together rooms, on their own page and on Home. */
 import { Result } from "effect";
 import { Film, Link2, RotateCw, Users } from "lucide-react";
-import { type FormEvent, memo, useEffect, useId, useState } from "react";
+import { type FormEvent, memo, useEffect, useId, useMemo, useState } from "react";
 import type { Session } from "../client/auth";
 import type { VerifiedServer } from "../client/discovery";
+import { Facts } from "../client/facts";
 import type { WebClient } from "../client/index";
 import { type Described, Problem } from "../client/problem";
 import { type Room as RoomData, Together } from "../client/together";
@@ -19,26 +20,37 @@ import {
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
+import { Skeleton } from "../components/ui/skeleton";
+import { RoomMenu } from "../components/v1/RoomMenu";
+import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
+import { cn } from "../lib/utils";
 import { Home, type HomeProps } from "./Home";
-import { itemPosterThumb } from "./itemPictures";
 import { ListSkelly } from "./Loading";
 import { HiddenHeading } from "./PageTitle";
 import { Faces } from "./pictures";
+import { RoomPoster, type RoomSource, useRoomTitle } from "./roomTitle";
 import { Route } from "./router";
 import { runResult } from "./run";
-import { ServerImages, useServerImage } from "./serverImages";
 
 /** Memoized, so a dialog or notice over Home does not redraw it. */
 export const HomeWithRooms = memo(function HomeWithRooms({
   client,
   session,
+  servers,
   revision,
+  onOpenRoom,
+  onRemoveRoom,
   ...props
 }: Omit<HomeProps, "rooms"> & {
   readonly client: WebClient;
+  /** The servers a room may play from. */
+  readonly servers: readonly VerifiedServer[];
   readonly session: Session;
   /** Changes when the rooms should be read again. */
   readonly revision: number;
+  readonly onOpenRoom: (id: string) => void;
+  /** Resolves to whether this account is out of the room. */
+  readonly onRemoveRoom: (id: string) => Promise<boolean>;
 }) {
   const [rooms, setRooms] = useState<readonly RoomData[]>([]);
   useEffect(
@@ -48,10 +60,27 @@ export const HomeWithRooms = memo(function HomeWithRooms({
       }),
     [client, session, revision],
   );
+  const { catalog } = props;
+  const known = useMemo(() => {
+    const items = [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)];
+    const { machineIdentifier } = catalog.server;
+    return new Map(items.map((item) => [Together.sourceUri(machineIdentifier, item.key), item]));
+  }, [catalog]);
   return (
     <>
       <HiddenHeading>Home</HiddenHeading>
-      <Home {...props} rooms={rooms} />
+      <Home
+        {...props}
+        rooms={
+          <WatchTogetherRow
+            rooms={rooms}
+            source={{ client, servers }}
+            knownTitle={(room) => known.get(room.sourceUri ?? "")}
+            onOpenRoom={onOpenRoom}
+            onRemoveRoom={onRemoveRoom}
+          />
+        }
+      />
     </>
   );
 });
@@ -101,6 +130,8 @@ export function Rooms(props: {
   /** Changes when the rooms should be read again. */
   readonly revision: number;
   readonly onOpen: (id: string) => void;
+  /** Resolves to whether this account is out of the room. */
+  readonly onRemove: (id: string) => Promise<boolean>;
 }) {
   const { client, session, revision } = props;
   const [rooms, setRooms] = useState<RoomList>({ kind: "Loading" });
@@ -133,54 +164,8 @@ export function Rooms(props: {
         setAsked((times) => times + 1);
       }}
       onOpen={props.onOpen}
+      onRemove={props.onRemove}
     />
-  );
-}
-
-/** The poster of what a room plays, from the server it plays on. */
-function RoomPoster(props: {
-  readonly client: WebClient;
-  readonly servers: readonly VerifiedServer[];
-  readonly room: RoomData;
-}) {
-  const { client, servers, room } = props;
-  const source = room.sourceUri === undefined ? undefined : Together.parseSourceUri(room.sourceUri);
-  const server = servers.find((s) => s.machineIdentifier === source?.machineIdentifier);
-  return (
-    <span className="bg-muted text-muted-foreground flex h-21 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md">
-      {source === undefined || server === undefined ? (
-        <Film className="size-5" aria-hidden="true" />
-      ) : (
-        <ServerImages client={client} server={server}>
-          <TitlePoster client={client} server={server} titleKey={source.key} />
-        </ServerImages>
-      )}
-    </span>
-  );
-}
-
-function TitlePoster(props: {
-  readonly client: WebClient;
-  readonly server: VerifiedServer;
-  readonly titleKey: string;
-}) {
-  const { client, server, titleKey } = props;
-  const [thumb, setThumb] = useState<string>();
-  useEffect(() => {
-    let cancelled = false;
-    // Without it the room is still there to open, under its name.
-    void runResult(client.item(server, titleKey)).then((result) => {
-      if (!cancelled && Result.isSuccess(result)) setThumb(itemPosterThumb(result.success));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, titleKey]);
-  const src = useServerImage(thumb, 160, 240);
-  return src === undefined ? (
-    <Film className="size-5" aria-hidden="true" />
-  ) : (
-    <img src={src} alt="" decoding="async" className="size-full object-cover" />
   );
 }
 
@@ -252,6 +237,57 @@ type RoomList =
   | { readonly kind: "Failed"; readonly problem: Problem }
   | { readonly kind: "Loaded"; readonly rooms: readonly RoomData[] };
 
+function RoomEntry(props: {
+  readonly room: RoomData;
+  readonly source: RoomSource;
+  readonly onOpen: () => void;
+  readonly onRemove: () => Promise<boolean>;
+}) {
+  const { room } = props;
+  const found = useRoomTitle(props.source, room);
+  const { title, subtitle } =
+    found.kind === "Known"
+      ? Facts.titles(found.item)
+      : { title: room.title || "Watch Together", subtitle: undefined };
+  const episode = found.kind === "Known" && found.item.type === "episode" ? subtitle : undefined;
+  return (
+    <li className="bg-card/70 flex items-center gap-4 rounded-xl border p-3 pr-4">
+      <span className="bg-muted text-muted-foreground h-21 w-14 shrink-0 overflow-hidden rounded-md">
+        <RoomPoster
+          client={props.source.client}
+          title={found}
+          icon={<Film className="size-5" aria-hidden="true" />}
+        />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        {found.kind === "Loading" ? (
+          <Skeleton className="my-1 h-4 w-40 max-w-full" />
+        ) : (
+          <span className="truncate font-medium">{title}</span>
+        )}
+        {episode === undefined ? null : <span className="truncate text-sm">{episode}</span>}
+        <span
+          className={cn(
+            "text-muted-foreground text-sm",
+            episode === undefined ? "line-clamp-2" : "truncate",
+          )}
+        >
+          {namesOf(room)}
+        </span>
+      </div>
+      <span className="hidden sm:block">
+        <Faces people={room.users} className="ring-background size-7 ring-2" />
+      </span>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button type="button" variant="secondary" onClick={props.onOpen}>
+          Join
+        </Button>
+        <RoomMenu title={title} place="Row" onJoin={props.onOpen} onRemove={props.onRemove} />
+      </div>
+    </li>
+  );
+}
+
 const namesOf = (room: RoomData) =>
   room.users
     .map((user) => user.title)
@@ -265,6 +301,8 @@ export function RoomsView(props: {
   readonly isRefreshing: boolean;
   readonly onRefresh: () => void;
   readonly onOpen: (id: string) => void;
+  /** Resolves to whether this account is out of the room. */
+  readonly onRemove: (id: string) => Promise<boolean>;
 }) {
   const { rooms } = props;
   const [isJoining, setIsJoining] = useState(false);
@@ -316,22 +354,13 @@ export function RoomsView(props: {
       ) : (
         <ul className="flex flex-col gap-3">
           {rooms.rooms.map((room) => (
-            <li
+            <RoomEntry
               key={room.id}
-              className="bg-card/70 flex items-center gap-4 rounded-xl border p-3 pr-4"
-            >
-              <RoomPoster client={props.client} servers={props.servers} room={room} />
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className="truncate font-medium">{room.title || "Watch Together"}</span>
-                <span className="text-muted-foreground line-clamp-2 text-sm">{namesOf(room)}</span>
-              </div>
-              <span className="hidden sm:block">
-                <Faces people={room.users} className="ring-background size-7 ring-2" />
-              </span>
-              <Button type="button" variant="secondary" onClick={() => props.onOpen(room.id)}>
-                Join
-              </Button>
-            </li>
+              room={room}
+              source={props}
+              onOpen={() => props.onOpen(room.id)}
+              onRemove={() => props.onRemove(room.id)}
+            />
           ))}
         </ul>
       )}

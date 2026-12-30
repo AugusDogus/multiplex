@@ -1251,6 +1251,34 @@ test("sections sort before paging and episodes expose streams, art and markers",
   });
 });
 
+test("leaving a room takes out only whoever asks, and the room ends with the last of them", async () => {
+  const [host, guest] = [await approve(), await approve()];
+  const start = async () =>
+    `/rooms/${
+      S.decodeUnknownSync(RoomId)(
+        await (await request("/rooms", host, "POST", { users: [2] })).json(),
+      ).id
+    }`;
+  const ask = async (path: string, token: string, method = "GET") =>
+    (await request(path, token, method)).status;
+
+  const first = await start();
+  expect(await ask(first, guest, "DELETE")).toBe(204);
+  expect(await ask(first, guest)).toBe(403);
+  expect(await ask(first, guest, "DELETE")).toBe(404);
+  expect(await (await request("/rooms", guest)).json()).toEqual({ rooms: [] });
+  expect(await (await request(first, host)).json()).toMatchObject({ users: [{ id: 1 }] });
+  expect(await ask(first, host, "DELETE")).toBe(204);
+  expect(await ask(first, host)).toBe(404);
+
+  const second = await start();
+  expect(await ask(second, host, "DELETE")).toBe(204);
+  expect(await ask(second, host)).toBe(403);
+  expect(await (await request(second, guest)).json()).toMatchObject({ users: [{ id: 2 }] });
+  expect(await ask(second, guest, "DELETE")).toBe(204);
+  expect(await ask(second, guest)).toBe(404);
+});
+
 test("the host invites Plex friends into an existing room; SyncPlay takes List and Set.file", async () => {
   const host = await approve();
   const friend = await approve();

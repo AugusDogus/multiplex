@@ -2,17 +2,26 @@ import { Play, Users } from "lucide-react";
 import { InAppLink } from "~/app/inAppLink";
 import { Faces } from "~/app/pictures";
 import { Route } from "~/app/router";
-import { useServerImage } from "~/app/serverImages";
+import { RoomPoster, type RoomSource, useRoomTitle } from "~/app/roomTitle";
+import { Facts } from "~/client/facts";
+import type { MediaItem } from "~/client/library";
 import type { Room } from "~/client/together";
+import { Skeleton } from "~/components/ui/skeleton";
 import { MediaCarousel } from "./MediaCarousel";
+import { RoomMenu } from "./RoomMenu";
 
 export interface WatchTogetherRowProps {
   readonly rooms: readonly Room[];
-  readonly thumbOf: (room: Room) => string | undefined;
+  readonly source: RoomSource;
+  /** What a room plays, if Home has it already. */
+  readonly knownTitle: (room: Room) => MediaItem | undefined;
   readonly onOpenRoom: (roomId: string) => void;
+  /** Resolves to whether this account is out of the room. */
+  readonly onRemoveRoom: (roomId: string) => Promise<boolean>;
 }
 
-export function WatchTogetherRow({ rooms, thumbOf, onOpenRoom }: WatchTogetherRowProps) {
+export function WatchTogetherRow(props: WatchTogetherRowProps) {
+  const { rooms, source, knownTitle, onOpenRoom, onRemoveRoom } = props;
   if (rooms.length === 0) return null;
 
   return (
@@ -23,8 +32,10 @@ export function WatchTogetherRow({ rooms, thumbOf, onOpenRoom }: WatchTogetherRo
         <WatchTogetherRoomCard
           key={room.id}
           room={room}
-          thumb={thumbOf(room)}
+          source={source}
+          known={knownTitle(room)}
           onOpen={() => onOpenRoom(room.id)}
+          onRemove={() => onRemoveRoom(room.id)}
         />
       ))}
     </MediaCarousel>
@@ -33,16 +44,21 @@ export function WatchTogetherRow({ rooms, thumbOf, onOpenRoom }: WatchTogetherRo
 
 function WatchTogetherRoomCard({
   room,
-  thumb,
+  source,
+  known,
   onOpen,
+  onRemove,
 }: {
   readonly room: Room;
-  readonly thumb: string | undefined;
+  readonly source: RoomSource;
+  readonly known: MediaItem | undefined;
   readonly onOpen: () => void;
+  readonly onRemove: () => Promise<boolean>;
 }) {
-  const posterUrl = useServerImage(thumb);
+  const found = useRoomTitle(source, room, known);
   const href = Route.format({ kind: "Room", roomId: room.id });
-  const title = room.title || "Watch Together";
+  const title =
+    found.kind === "Known" ? Facts.titles(found.item).title : room.title || "Watch Together";
 
   return (
     <div className="group relative flex w-[160px] shrink-0 flex-col gap-2">
@@ -53,18 +69,11 @@ function WatchTogetherRoomCard({
         className="focus-visible:ring-ring flex flex-col gap-2 rounded-md focus-visible:ring-2 focus-visible:outline-none"
       >
         <div className="bg-muted relative h-[240px] w-[160px] overflow-hidden rounded-md shadow-lg transition-[transform,box-shadow] duration-200 ease-out group-hover:shadow-xl">
-          {posterUrl ? (
-            <img
-              src={posterUrl}
-              alt={`${title} poster`}
-              className="size-full rounded-[inherit] object-cover"
-              decoding="async"
-            />
-          ) : (
-            <div className="flex size-full items-center justify-center">
-              <Play className="text-muted-foreground size-10" />
-            </div>
-          )}
+          <RoomPoster
+            client={source.client}
+            title={found}
+            icon={<Play className="text-muted-foreground size-10" aria-hidden="true" />}
+          />
 
           <span className="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-black/55 px-2 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
             <Users className="size-3" />
@@ -88,12 +97,17 @@ function WatchTogetherRoomCard({
         </div>
 
         <div className="min-w-0">
-          <h3 className="truncate text-sm leading-tight font-medium">{title}</h3>
+          {found.kind === "Loading" ? (
+            <Skeleton className="my-0.5 h-3.5 w-3/4" />
+          ) : (
+            <h3 className="truncate text-sm leading-tight font-medium">{title}</h3>
+          )}
           <p className="text-muted-foreground truncate text-xs leading-tight">
             {formatParticipants(room.users)}
           </p>
         </div>
       </a>
+      <RoomMenu title={title} place="Poster" onJoin={onOpen} onRemove={onRemove} />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import type { WebClient } from "../client/index";
 import type { Channel, Library, MediaItem, MediaKind } from "../client/library";
 import { type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import { type Room, Together } from "../client/together";
+import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { type Catalog, Home, homeRows, ItemTile } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { type LibraryRoute, LibraryTabs, LibraryView } from "./LibraryView";
@@ -272,12 +273,10 @@ describe("Library", () => {
   });
 });
 
-const renderHome = (data: Catalog, rooms: readonly Room[] = []) =>
+const renderHome = (data: Catalog) =>
   renderToStaticMarkup(
     <Home
       catalog={data}
-      rooms={rooms}
-      onOpenRoom={noop}
       watchlist={{ kind: "Unknown" }}
       onSelectWatchlist={noop}
       onSelect={noop}
@@ -286,6 +285,17 @@ const renderHome = (data: Catalog, rooms: readonly Room[] = []) =>
       onWatchTogether={noop}
       onOpenHub={noop}
       onOpenWatchlist={noop}
+    />,
+  );
+/** Home's row with one room, for which Home has `known` already. */
+const renderRoom = (room: Room, known?: MediaItem) =>
+  renderToStaticMarkup(
+    <WatchTogetherRow
+      rooms={[room]}
+      source={{ client: fromPartial<WebClient>({}), servers: [haus] }}
+      knownTitle={() => known}
+      onOpenRoom={noop}
+      onRemoveRoom={() => Promise.resolve(true)}
     />,
   );
 /** A room playing Movie m1 from the named server. */
@@ -322,14 +332,27 @@ describe("Home", () => {
     );
   });
 
-  test("a room's poster comes only from the server its item is on", () => {
-    const poster = "https://image.example/m1.jpg";
-    const data = catalog({
-      libraries: [library("1", "movies", [movie("m1", { thumb: poster })])],
-      hubs: [{ ...hub, items: [movie("m2")] }],
+  test("a room shows the poster of what it plays, and the show of an episode", () => {
+    const poster = "https://image.example/show.jpg";
+    const episode = movie("m1", {
+      type: "episode",
+      title: "Pilot",
+      grandparentTitle: "Night Shift",
+      grandparentThumb: poster,
     });
-    expect(renderHome(data, [roomOn("haus")])).toContain(poster);
-    expect(renderHome(data, [roomOn("cabin")])).not.toContain(poster);
+    const html = renderRoom({ ...roomOn("haus"), title: "Pilot" }, episode);
+    expect(html).toContain(poster);
+    expect(html).toContain(">Night Shift</h3>");
+    expect(html).toContain('aria-label="Options for Night Shift"');
+    expect(html).not.toContain("Pilot");
+  });
+
+  test("a room is an empty box while its title loads, and its own name without its server", () => {
+    const loading = renderRoom(roomOn("haus"));
+    expect(loading).toContain('data-slot="skeleton"');
+    expect(loading).not.toContain("<img");
+    expect(loading).not.toContain(">Movie night</h3>");
+    expect(renderRoom(roomOn("cabin"))).toContain(">Movie night</h3>");
   });
 
   test("a server without Home rows shows what each movie and show library added last", () => {

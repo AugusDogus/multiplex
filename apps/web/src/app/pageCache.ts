@@ -38,6 +38,8 @@ export function makePageCache(now?: () => number) {
       map: (item, change) => change(item),
       onRead: (item) => learnAll([item]),
     }),
+    /** What rooms play, by the address they name it with. It can be on another server. */
+    roomTitles: keep<MediaItem>({ ...shared, limit: 100, weigh: one, map: asIs }),
     /** What is in a show, a season or an album, and in a collection or a playlist. */
     children: keep<readonly MediaItem[]>({
       ...shared,

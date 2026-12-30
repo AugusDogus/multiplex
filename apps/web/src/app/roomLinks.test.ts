@@ -17,14 +17,18 @@ afterEach(async () => {
   await emulator.stop();
 });
 
-/** A signed-in host who has started a room and sits in it. */
-async function hosting() {
+async function signedIn(name: string) {
   const endpoints = Endpoints.emulator(emulator.url.origin);
-  const client = createWebClient({ endpoints, identity: ClientIdentity.make("room-links") });
+  const client = createWebClient({ endpoints, identity: ClientIdentity.make(name) });
   const pin = await run(client.createPin());
   await run(Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id));
   const token = await run(client.waitForToken(pin.id, { intervalMs: 10, timeoutMs: 2000 }));
-  const session = await run(client.signIn(token));
+  return { client, session: await run(client.signIn(token)) };
+}
+
+/** A signed-in host who has started a room and sits in it. */
+async function hosting() {
+  const { client, session } = await signedIn("room-links");
   const join = async (title: string) => {
     const room = await run(
       client.rooms.create(session, { title, sourceUri: "server://pms/library/metadata/101" }),
@@ -101,6 +105,36 @@ describe("closing a Watch Together player", () => {
     joined.sync.close();
     expect(links.resume(joined.room.id)).toBeUndefined();
   });
+});
+
+test("leaving a room takes out only whoever leaves, host or guest, and once is enough", async () => {
+  const [host, guest] = [await signedIn("host"), await signedIn("guest")];
+  const start = () =>
+    run(
+      host.client.rooms.create(host.session, {
+        title: "Movie Night",
+        sourceUri: "server://pms/library/metadata/101",
+        users: [guest.session.user.id],
+      }),
+    );
+  const leave = ({ client, session }: typeof host, id: string) =>
+    run(client.rooms.leave(session, id));
+  const listed = async ({ client, session }: typeof host) =>
+    (await run(client.rooms.list(session))).map(({ id, users }) => ({ id, people: users.length }));
+
+  const first = await start();
+  await leave(guest, first.id);
+  // Plex answers 404 to somebody who has left already.
+  await leave(guest, first.id);
+  expect(await listed(guest)).toEqual([]);
+  expect(await listed(host)).toEqual([{ id: first.id, people: 1 }]);
+  await leave(host, first.id);
+  expect(await listed(host)).toEqual([]);
+
+  const second = await start();
+  await leave(host, second.id);
+  expect(await listed(host)).toEqual([]);
+  expect(await listed(guest)).toEqual([{ id: second.id, people: 1 }]);
 });
 
 test("a pasted room link opens its room, whichever way it was copied, and nothing else does", () => {
