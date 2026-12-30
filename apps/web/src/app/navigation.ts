@@ -53,8 +53,14 @@ export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, not
 
     /** Close the top page: step Back when this tab came from one, else land on the view. */
     back: (fallback: View = page.view) => {
-      if (Route.depth(window.history.state) > 0) window.history.back();
-      else go(fallback, idle, "replace");
+      const { history } = window;
+      // The player of a room lies over the room's lobby, which goes with it.
+      const steps = Route.roomStep(history.state) === "Player" ? 2 : 1;
+      if (Route.depth(history.state) >= steps) return history.go(-steps);
+      const land = () => go(fallback, idle, "replace");
+      if (steps === 1) return land();
+      window.addEventListener("popstate", land, { once: true });
+      history.back();
     },
 
     /** An address that did not open: the viewer stays on `view`, with why. */

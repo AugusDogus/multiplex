@@ -5,8 +5,8 @@ type RoomLink = {
 };
 
 /**
- * What happens to a room when its page goes away. Closing the player (Close, Escape, Back) keeps
- * the viewer in the room: the SyncPlay link, and so their seat, stays open until they return.
+ * What happens to a room when its page goes away. Going to another page from the lobby, where closing
+ * the player leads, keeps the viewer in the room: the SyncPlay link, and so their seat, stays open.
  * Only an explicit Leave Room gives the seat up. At most one room is kept at a time.
  */
 export type RoomLinks<R extends RoomLink> = {

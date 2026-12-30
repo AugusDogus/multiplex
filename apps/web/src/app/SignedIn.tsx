@@ -386,7 +386,6 @@ export function SignedIn(props: {
                           sync={stage.joined.sync}
                           item={stage.joined.item}
                           probe={stage.joined.probe}
-                          onClose={() => nav.back()}
                           onLeave={() => {
                             seats.leave(stage.joined.room.id);
                             nav.back();

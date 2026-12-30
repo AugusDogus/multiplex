@@ -11,7 +11,9 @@ export function write(route: Route, mode: "push" | "replace") {
   const path = Route.format(route);
   if (Route.parse(new URL(path, window.location.origin).href) === undefined) return;
   const depth = Route.depth(window.history.state);
-  if (mode === "replace") window.history.replaceState(Route.state(depth), "", path);
+  // A room that goes on to another title stays in its player, or in its lobby.
+  const step = route.kind === "Room" ? Route.roomStep(window.history.state) : undefined;
+  if (mode === "replace") window.history.replaceState(Route.state(depth, step), "", path);
   else if (`${window.location.pathname}${window.location.search}` !== path)
     window.history.pushState(Route.state(depth + 1), "", path);
 }

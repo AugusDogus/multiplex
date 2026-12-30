@@ -184,5 +184,9 @@ describe("history depth", () => {
     expect(Route.depth(null)).toBe(0);
     expect(Route.depth({ mpxDepth: "3" })).toBe(0);
     expect(Route.depth({ mpxDepth: -2 })).toBe(0);
+    expect(Route.depth(Route.state(3, "Player"))).toBe(3);
+    expect(Route.roomStep(Route.state(3, "Player"))).toBe("Player");
+    expect(Route.roomStep(Route.state(3))).toBeUndefined();
+    expect(Route.roomStep({ mpxRoom: "Attic" })).toBeUndefined();
   });
 });
