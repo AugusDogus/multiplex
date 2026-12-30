@@ -45,7 +45,7 @@ targets:
     scheme:
       testTargets: []
   # The package's `MultiplexTV` library only proves the code compiles; this is the app itself.
-  MultiplexTVApp:
+  MultiplextvOS:
     type: application
     platform: tvOS
     deploymentTarget: "26.0"
@@ -56,7 +56,7 @@ targets:
       base:
         INFOPLIST_FILE: Resources/TV-Info.plist
         PRODUCT_NAME: Multiplex
-        PRODUCT_MODULE_NAME: MultiplexTVApp
+        PRODUCT_MODULE_NAME: MultiplextvOS
         PRODUCT_BUNDLE_IDENTIFIER: gg.multiplex.tv
         MARKETING_VERSION: "2.0.0"
         CURRENT_PROJECT_VERSION: "1"

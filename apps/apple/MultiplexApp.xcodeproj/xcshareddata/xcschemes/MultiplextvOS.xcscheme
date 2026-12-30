@@ -17,8 +17,8 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "71FC454EAB120A0B19816331"
-               BuildableName = "MultiplexTVApp.app"
-               BlueprintName = "MultiplexTVApp"
+               BuildableName = "MultiplextvOS.app"
+               BlueprintName = "MultiplextvOS"
                ReferencedContainer = "container:MultiplexApp.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -34,8 +34,8 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "71FC454EAB120A0B19816331"
-            BuildableName = "MultiplexTVApp.app"
-            BlueprintName = "MultiplexTVApp"
+            BuildableName = "MultiplextvOS.app"
+            BlueprintName = "MultiplextvOS"
             ReferencedContainer = "container:MultiplexApp.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
@@ -59,8 +59,8 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "71FC454EAB120A0B19816331"
-            BuildableName = "MultiplexTVApp.app"
-            BlueprintName = "MultiplexTVApp"
+            BuildableName = "MultiplextvOS.app"
+            BlueprintName = "MultiplextvOS"
             ReferencedContainer = "container:MultiplexApp.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -78,8 +78,8 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "71FC454EAB120A0B19816331"
-            BuildableName = "MultiplexTVApp.app"
-            BlueprintName = "MultiplexTVApp"
+            BuildableName = "MultiplextvOS.app"
+            BlueprintName = "MultiplextvOS"
             ReferencedContainer = "container:MultiplexApp.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

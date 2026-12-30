@@ -25,7 +25,7 @@
 		0FAB6543FAC04B8D88E9C586 /* MultiplexiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MultiplexiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		284265D25514A7E4C8129603 /* MultiplexTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiplexTV.swift; sourceTree = "<group>"; };
 		46899FA6B8B9FA0A8B8517B4 /* MultiplexiOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MultiplexiOS.entitlements; sourceTree = "<group>"; };
-		C264DF8E983862C672886993 /* MultiplexTVApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MultiplexTVApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C264DF8E983862C672886993 /* MultiplextvOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MultiplextvOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C8B4861060410A3146171571 /* MultiplexiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiplexiOSApp.swift; sourceTree = "<group>"; };
 		A1C0A55E75000000000000A1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1C0A55E75000000000000A2 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -68,7 +68,7 @@
 			isa = PBXGroup;
 			children = (
 				0FAB6543FAC04B8D88E9C586 /* MultiplexiOS.app */,
-				C264DF8E983862C672886993 /* MultiplexTVApp.app */,
+				C264DF8E983862C672886993 /* MultiplextvOS.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -129,9 +129,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		71FC454EAB120A0B19816331 /* MultiplexTVApp */ = {
+		71FC454EAB120A0B19816331 /* MultiplextvOS */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = E9A678821F4B7E942823BD3E /* Build configuration list for PBXNativeTarget "MultiplexTVApp" */;
+			buildConfigurationList = E9A678821F4B7E942823BD3E /* Build configuration list for PBXNativeTarget "MultiplextvOS" */;
 			buildPhases = (
 				5A91A316B416AD8F81C58F23 /* Sources */,
 				846F9C0D74BAE575E4D9F6C2 /* Frameworks */,
@@ -141,15 +141,15 @@
 			);
 			dependencies = (
 			);
-			name = MultiplexTVApp;
+			name = MultiplextvOS;
 			packageProductDependencies = (
 				79857507057365E7CC37A161 /* MultiplexFeatures */,
 				17C395308B7DE9D774176970 /* MultiplexDesign */,
 				6CA11CFFA77C3E4F4FA7C9D1 /* MultiplexDesignTokens */,
 				07CE41F92A1DF53085DD4E88 /* MultiplexCore */,
 			);
-			productName = MultiplexTVApp;
-			productReference = C264DF8E983862C672886993 /* MultiplexTVApp.app */;
+			productName = MultiplextvOS;
+			productReference = C264DF8E983862C672886993 /* MultiplextvOS.app */;
 			productType = "com.apple.product-type.application";
 		};
 		C1CF90CE5C3F45B75CD4231C /* MultiplexiOS */ = {
@@ -209,7 +209,7 @@
 			projectRoot = "";
 			targets = (
 				C1CF90CE5C3F45B75CD4231C /* MultiplexiOS */,
-				71FC454EAB120A0B19816331 /* MultiplexTVApp */,
+				71FC454EAB120A0B19816331 /* MultiplextvOS */,
 			);
 		};
 /* End PBXProject section */
@@ -326,7 +326,7 @@
 				);
 				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = gg.multiplex.tv;
-				PRODUCT_MODULE_NAME = MultiplexTVApp;
+				PRODUCT_MODULE_NAME = MultiplextvOS;
 				PRODUCT_NAME = Multiplex;
 				SDKROOT = appletvos;
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -409,7 +409,7 @@
 				);
 				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = gg.multiplex.tv;
-				PRODUCT_MODULE_NAME = MultiplexTVApp;
+				PRODUCT_MODULE_NAME = MultiplextvOS;
 				PRODUCT_NAME = Multiplex;
 				SDKROOT = appletvos;
 				SWIFT_STRICT_CONCURRENCY = complete;
@@ -503,7 +503,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
-		E9A678821F4B7E942823BD3E /* Build configuration list for PBXNativeTarget "MultiplexTVApp" */ = {
+		E9A678821F4B7E942823BD3E /* Build configuration list for PBXNativeTarget "MultiplextvOS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				1A88D7FA924876FB04791003 /* Debug */,
