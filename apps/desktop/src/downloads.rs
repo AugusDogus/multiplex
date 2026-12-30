@@ -2,6 +2,7 @@
 //! remote playlists or PMS URLs are saved with the file.
 use crate::{
     net::{Error, Result, Session},
+    places::{Known, Place},
     playback::{PlaybackTelemetry, counts_as_watched, reached},
     state::{media_item_duration_ms, media_item_title},
 };
@@ -44,17 +45,22 @@ pub enum DownloadError {
 }
 
 fn directory() -> std::result::Result<PathBuf, DownloadError> {
+    data("downloads")
+}
+
+/// A private folder for what the app keeps.
+fn data(name: &str) -> std::result::Result<PathBuf, DownloadError> {
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or(io::ErrorKind::NotFound)
         .map_err(io::Error::from)?;
-    let dir = home.join(".local/share/multiplex/downloads");
+    let dir = home.join(".local/share/multiplex").join(name);
     private_dir(&dir)?;
     Ok(dir)
 }
 
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -134,9 +140,9 @@ fn save(
     Ok(path)
 }
 
-type LocalResult<T> = std::result::Result<T, DownloadError>;
+pub(crate) type LocalResult<T> = std::result::Result<T, DownloadError>;
 
-fn identifier(parts: &[&str]) -> String {
+pub(crate) fn identifier(parts: &[&str]) -> String {
     let mut hash = Context::new(&SHA256);
     for part in parts {
         hash.update(&(part.len() as u64).to_be_bytes());
@@ -149,7 +155,7 @@ fn identifier(parts: &[&str]) -> String {
         .collect()
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> LocalResult<()> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> LocalResult<()> {
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().ok_or(DownloadError::Verification)?)?;
     serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
@@ -197,6 +203,10 @@ impl Scope {
         let path = self.path(&directory()?);
         private_dir(&path)?;
         Ok(path)
+    }
+    /// Where the places are that this profile's server has not heard of.
+    pub(crate) fn places_dir(&self) -> LocalResult<PathBuf> {
+        Ok(self.path(&data("places")?))
     }
     fn login_path(origin: &str, token: &str) -> LocalResult<PathBuf> {
         Ok(directory()?.join(format!("login-{}.json", identifier(&[origin, token]))))
@@ -265,6 +275,11 @@ pub struct Saved {
     pub offset: u64,
     pending: bool,
     watched: bool,
+    /// When the viewer was there. Files from before this was kept have none.
+    #[serde(default)]
+    at_ms: Option<u64>,
+    #[serde(default)]
+    known: Option<Known>,
 }
 impl Saved {
     #[cfg(test)]
@@ -315,22 +330,29 @@ impl Saved {
         self.offset = reached(t);
         self.watched = counts_as_watched(self.kind, self.offset, self.duration);
         self.pending = true;
+        self.at_ms = Some(crate::net::now_ms());
         write_json(&self.manifest(&dir), self)
     }
-    pub fn sync(&self, session: &Session) -> Result<()> {
+    /// Tells the server how far this was watched, unless it was watched elsewhere since. Answers what
+    /// the server has now.
+    pub(crate) fn sync(&self, session: &Session) -> Result<Option<Known>> {
         if !self.pending || self.duration == 0 || self.scope != Scope::new(session) {
             return Err(crate::net::Error::Media);
         }
-        // One request: a mark is one view, and a report from the end could count another.
-        if self.watched {
-            session.scrobble(&self.key)
-        } else {
-            session.timeline(&self.key, "stopped", self.offset, self.duration)
-        }
+        let place = Place {
+            key: self.key.clone(),
+            offset_ms: self.offset,
+            duration_ms: self.duration,
+            watched: self.watched,
+            at_ms: self.at_ms.unwrap_or(u64::MAX),
+            known: self.known,
+        };
+        place.settle(session)
     }
-    pub fn synced(&mut self) -> LocalResult<()> {
+    pub(crate) fn synced(&mut self, known: Option<Known>) -> LocalResult<()> {
         let mut saved = self.clone();
         saved.pending = false;
+        saved.known = known;
         write_json(&self.manifest(&self.scope.dir()?), &saved)?;
         *self = saved;
         Ok(())
@@ -526,6 +548,8 @@ pub(crate) fn download_with_progress(
         offset: crate::catalog::resume_ms(item),
         watched: false,
         pending: false,
+        at_ms: None,
+        known: None,
     };
     if let Err(error) = write_json(&saved.manifest(&dir), &saved) {
         fs::remove_file(&path).map_err(DownloadError::from)?;

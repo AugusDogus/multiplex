@@ -153,7 +153,7 @@ mod tests {
         syncplay_ws::Syncplay,
     };
     use mpx_core_rs::SyncplayMachine;
-    use mpx_protocol::DriftConfig;
+    use mpx_protocol::{DriftConfig, MediaItem};
 
     #[test]
     fn a_lost_stream_keeps_the_player_and_goes_on_from_its_place() -> TestResult {
@@ -187,7 +187,10 @@ mod tests {
     #[test]
     fn a_stream_cut_short_neither_ends_the_title_nor_starts_the_next() -> TestResult {
         with_fixture(|worker, fx| {
-            let [_, following] = films(worker)?;
+            let [mut following, _] = films(worker)?;
+            if let MediaItem::Movie(film) = &mut following {
+                film.title = "Second Light".into();
+            }
             let preroll = async_transcode(worker, fx)?;
             worker.details.next = Some(Box::new(following));
             worker.played = true;
@@ -205,7 +208,7 @@ mod tests {
             // Asked for again it is the same title, from the same place.
             worker.try_again();
             assert_eq!(preroll.get(), Preroll::Loading);
-            assert_eq!(worker.playing_key, "101");
+            assert_ne!(worker.playing, "Second Light");
             let tel = worker.player.as_ref().ok_or("player")?.telemetry();
             assert_eq!(tel.position_ms, 40_000);
             let gone = |u| matches!(u, Update::Stopped | Update::Watched(..));
@@ -215,7 +218,7 @@ mod tests {
             worker.player.as_mut().ok_or("player")?.seek_ms(119_000)?;
             preroll.set(Preroll::Ends);
             worker.tick()?;
-            assert_ne!(worker.playing_key, "101");
+            assert_eq!(worker.playing, "Second Light");
             Ok(())
         })
     }

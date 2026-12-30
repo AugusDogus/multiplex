@@ -296,6 +296,9 @@ pub struct Metadata {
     pub view_offset: Option<u64>,
     #[serde(default, deserialize_with = "lenient::number")]
     pub view_count: Option<u64>,
+    /// In seconds, by the server's clock.
+    #[serde(default, deserialize_with = "lenient::number")]
+    pub last_viewed_at: Option<u64>,
     #[serde(default, deserialize_with = "lenient::number")]
     pub child_count: Option<u64>,
     #[serde(default, deserialize_with = "lenient::number")]

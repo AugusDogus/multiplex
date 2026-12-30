@@ -14,7 +14,7 @@ use mpx_protocol::MediaKind;
 use std::sync::Arc;
 
 /// Until Plex answers again, or the viewer dismisses it.
-const UNSAVED: &str = "Your place is not being saved right now. Multiplex keeps trying.";
+const UNSAVED: &str = "The server does not hear where you are right now. Multiplex keeps your place and sends it later.";
 
 impl DesktopState {
     pub fn poll_live(&mut self) -> bool {
@@ -153,7 +153,7 @@ impl DesktopState {
                         }
                     }
                 }
-                Update::Synced(saved) => {
+                Update::Synced(saved, known) => {
                     if self
                         .local
                         .as_ref()
@@ -163,7 +163,7 @@ impl DesktopState {
                         continue;
                     }
                     if let Some(row) = self.downloads.rows.iter_mut().find(|s| **s == saved)
-                        && let Err(e) = row.synced()
+                        && let Err(e) = row.synced(known)
                     {
                         self.status = e.to_string();
                     }
@@ -419,6 +419,7 @@ impl DesktopState {
                     }
                     self.focus = FocusTarget::HeroCta;
                 }
+                Update::Left(key, place) => self.set_offset(&key, place),
                 Update::Flow(flow) => {
                     // The player's own card says it, unless the player is a bar under the library.
                     if let Flow::Stopped(why) = &flow

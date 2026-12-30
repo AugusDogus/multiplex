@@ -1177,7 +1177,7 @@ impl Session {
 
     fn section_page(&self, section: &SectionRead, start: usize) -> Result<Container> {
         let path = section.path(start);
-        let page = self.pms::<Response>(&path)?.data;
+        let page = self.container(&path)?;
         if !page.metadata.is_empty() && page.offset.is_some_and(|offset| offset != start) {
             return Err(Error::Invalid(path));
         }
@@ -1320,11 +1320,33 @@ impl Session {
     }
 
     fn items(&self, path: &str) -> Result<Vec<Metadata>> {
-        Ok(self.pms::<Response>(path)?.data.items())
+        Ok(self.container(path)?.items())
+    }
+
+    /// What is at `path`, with every title where the viewer left it: the server may still have to hear
+    /// of that.
+    fn container(&self, path: &str) -> Result<Container> {
+        let mut data = self.pms::<Response>(path)?.data;
+        let places = self.places();
+        if !places.is_empty() {
+            let grouped = data.hub.iter_mut().flat_map(|hub| &mut hub.metadata);
+            let titles = data.metadata.iter_mut().flatten().chain(grouped);
+            titles.for_each(|item| places.onto(item));
+        }
+        Ok(data)
+    }
+
+    /// A title as the server has it.
+    pub(crate) fn title_there(&self, key: &str) -> Result<Metadata> {
+        let data = self.pms::<Response>(&metadata_path(key)?)?.data;
+        let mut items = data.items().into_iter();
+        items
+            .find(|item| item.rating_key == key)
+            .ok_or(Error::Media)
     }
 
     fn hubs(&self, path: &str) -> Result<Vec<Hub>> {
-        let hubs = self.pms::<Response>(path)?.data.hub;
+        let hubs = self.container(path)?.hub;
         Ok(hubs.into_iter().filter_map(Hub::new).collect())
     }
 
@@ -1348,7 +1370,7 @@ impl Session {
         let join = if key.contains('?') { '&' } else { '?' };
         let path =
             format!("{key}{join}X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}");
-        let data = self.pms::<Response>(&path)?.data;
+        let data = self.container(&path)?;
         // A server that ignores paging sends everything at once.
         if start > 0 && data.offset != Some(start) {
             return Ok(Page {
@@ -1598,7 +1620,7 @@ impl Session {
             .append_pair("limit", SEARCH_LIMIT)
             .append_pair("includeCollections", "1")
             .finish();
-        let mut data = self.pms::<Response>(&format!("/hubs/search?{query}"))?.data;
+        let mut data = self.container(&format!("/hubs/search?{query}"))?;
         let people = people(&mut data.hub);
         Ok(SearchPage {
             items: data.items(),

@@ -1,13 +1,15 @@
 //! Telling Plex how far a title has played, and when it counts as watched.
 use super::{Notify, Update, Worker};
 use crate::{
-    net::{Error, Result, Session, Tuned},
+    metadata::keeps_place,
+    net::{Error, Result, Session, Tuned, now_ms},
+    places::{Known, Place},
     playback::{PlaybackTelemetry, TransportState, counts_as_watched, reached},
 };
 use mpx_protocol::MediaKind;
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Sender},
     },
@@ -39,7 +41,8 @@ impl Finish {
 
 /// What a report is about.
 pub(super) enum About {
-    Title(String),
+    /// Its key, its kind, and what the server had of it when it was opened.
+    Title(String, MediaKind, Option<Known>),
     Channel(Tuned),
 }
 
@@ -56,14 +59,44 @@ impl Report {
     fn send(&self) -> Result<()> {
         let (state, at, of) = (self.state, self.position_ms, self.duration_ms);
         match &self.about {
-            About::Title(key) => self.session.timeline(key, state, at, of),
+            About::Title(key, ..) => self.session.timeline(key, state, at, of),
             About::Channel(tuned) => self.session.live_timeline(tuned, state, at, of),
         }
+    }
+
+    /// What to keep of it for a server that does not hear it. `heard` is the last that it did.
+    fn place(&self, at_ms: u64, heard: Option<&(String, u64)>) -> Option<Place> {
+        let About::Title(key, kind, known) = &self.about else {
+            return None;
+        };
+        let watched = counts_as_watched(*kind, self.position_ms, self.duration_ms);
+        if !watched && !keeps_place(*kind, self.duration_ms) {
+            return None;
+        }
+        // A place from before is still not known there.
+        let known = self.session.places().get(key).map_or(*known, |p| p.known);
+        let heard = heard.filter(|(heard, _)| heard == key);
+        Some(Place {
+            key: key.clone(),
+            offset_ms: self.position_ms,
+            duration_ms: self.duration_ms,
+            watched,
+            at_ms,
+            known: match (known, heard) {
+                (Some(known), Some((_, offset_ms))) => Some(Known {
+                    offset_ms: *offset_ms,
+                    ..known
+                }),
+                _ => known,
+            },
+        })
     }
 }
 
 enum Job {
-    Send(Box<Report>),
+    Send(Box<Report>, u64),
+    /// Tells the server to let go of what it held for a stream that is closed.
+    Release(Box<dyn FnOnce() -> Result<()> + Send>),
     /// Answers once every report before it was sent.
     Finish(Sender<()>),
 }
@@ -73,6 +106,9 @@ enum Job {
 pub(super) struct Reports {
     jobs: Sender<Job>,
     waiting: Arc<AtomicUsize>,
+    /// The title and place that Plex took last.
+    heard: Arc<Mutex<Option<(String, u64)>>>,
+    send: Notify,
 }
 
 impl Reports {
@@ -80,39 +116,87 @@ impl Reports {
         let (jobs, queue) = mpsc::channel();
         let waiting = Arc::new(AtomicUsize::new(0));
         let left = waiting.clone();
+        let heard = Arc::new(Mutex::new(None));
+        let (last, notify) = (heard.clone(), send.clone());
         thread::spawn(move || {
             let mut is_unsaved = false;
             for job in queue {
-                let report: Box<Report> = match job {
-                    Job::Send(report) => report,
+                let (report, at_ms) = match job {
+                    Job::Send(report, at_ms) => (report, at_ms),
+                    Job::Release(release) => {
+                        // One that is gone holds nothing.
+                        if let Err(error) = release()
+                            && !error.is_lost()
+                        {
+                            send(Update::Status(error.to_string()));
+                        }
+                        left.fetch_sub(1, Ordering::Release);
+                        continue;
+                    }
                     Job::Finish(done) => {
                         // Nobody waits any more when the worker is gone.
                         let _ = done.send(());
                         continue;
                     }
                 };
-                match report.send() {
-                    Err(Error::Transport(_)) if is_unsaved => {}
-                    Err(Error::Transport(_)) => {
-                        is_unsaved = true;
-                        send(Update::Unsaved(true));
+                let answer = report.send();
+                let places = report.session.places();
+                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+                let kept = match (&answer, &report.about) {
+                    (Ok(()), About::Title(key, ..)) => {
+                        *last = Some((key.clone(), report.position_ms));
+                        places.forget(key, at_ms)
                     }
-                    Err(error) => send(Update::Status(error.to_string())),
-                    Ok(()) if is_unsaved => {
-                        is_unsaved = false;
-                        send(Update::Unsaved(false));
+                    (Err(error), _) if is_unheard(error) => report
+                        .place(at_ms, last.as_ref())
+                        .map_or(Ok(()), |place| places.keep(place)),
+                    _ => Ok(()),
+                };
+                drop(last);
+                if let Err(error) = kept {
+                    send(Update::Status(error.to_string()));
+                }
+                match answer {
+                    Err(error) if !is_unheard(&error) => send(Update::Status(error.to_string())),
+                    answer if answer.is_err() != is_unsaved => {
+                        is_unsaved = answer.is_err();
+                        send(Update::Unsaved(is_unsaved));
                     }
-                    Ok(()) => {}
+                    _ => {}
                 }
                 left.fetch_sub(1, Ordering::Release);
             }
         });
-        Self { jobs, waiting }
+        Self {
+            jobs,
+            waiting,
+            heard,
+            send: notify,
+        }
     }
 
     pub(super) fn push(&self, report: Report) {
+        let at_ms = now_ms();
+        // Kept before it is sent: the app may close before there is an answer.
+        if report.state == "stopped" {
+            let heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(place) = report.place(at_ms, heard.as_ref())
+                && let Err(error) = report.session.places().keep(place)
+            {
+                (self.send)(Update::Status(error.to_string()));
+            }
+        }
+        self.add(Job::Send(Box::new(report), at_ms));
+    }
+
+    /// Has `release` run after everything before it.
+    pub(super) fn release(&self, release: impl FnOnce() -> Result<()> + Send + 'static) {
+        self.add(Job::Release(Box::new(release)));
+    }
+
+    fn add(&self, job: Job) {
         self.waiting.fetch_add(1, Ordering::Release);
-        if self.jobs.send(Job::Send(Box::new(report))).is_err() {
+        if self.jobs.send(job).is_err() {
             self.waiting.fetch_sub(1, Ordering::Release);
         }
     }
@@ -122,6 +206,7 @@ impl Reports {
     }
 
     /// Waits until Plex has answered every report.
+    #[cfg(test)]
     pub(super) fn finish(&self) {
         self.finish_within(Duration::MAX);
     }
@@ -135,7 +220,40 @@ impl Reports {
     }
 }
 
+/// Whether a report did not get to where it is kept, so that it has to be sent again.
+fn is_unheard(error: &Error) -> bool {
+    error.is_lost() || matches!(error, Error::Status(_, 500..))
+}
+
 impl Worker {
+    /// Tells the server the places it has not heard of, once nothing plays: hearing of a stop, it
+    /// breaks off whatever it sends to the viewer.
+    pub(super) fn send_places(&mut self) {
+        let is_busy = self.sending.as_ref().is_some_and(|t| !t.is_finished());
+        let places = self.session.places();
+        if self.player.is_some() || is_busy || places.is_empty() {
+            return;
+        }
+        let (session, send) = (self.session.clone(), self.send.clone());
+        self.sending = Some(thread::spawn(move || {
+            let mut is_changed = false;
+            for place in places.all() {
+                match place.settle(&session) {
+                    Ok(_) => {
+                        is_changed = true;
+                        if let Err(error) = places.forget(&place.key, place.at_ms) {
+                            send(Update::Status(error.to_string()));
+                        }
+                    }
+                    Err(error) if error.is_lost() => break,
+                    // Another title may fare better, and this one the next time.
+                    Err(_) => {}
+                }
+            }
+            is_changed
+        }));
+    }
+
     pub(super) fn report(&mut self, stopped: bool) {
         self.reported = Instant::now();
         if let Some(report) = self.due_report(stopped) {
@@ -171,9 +289,10 @@ impl Worker {
         };
         let position = reached(&t);
         self.underway |= position > 0 && !counts_as_watched(t.media_kind, position, t.duration_ms);
+        let key = self.playing_key.clone();
         Some(Report {
             session: self.session.clone(),
-            about: About::Title(self.playing_key.clone()),
+            about: About::Title(key, t.media_kind, self.known),
             state,
             position_ms: position,
             duration_ms: t.duration_ms,
@@ -188,7 +307,7 @@ mod tests {
         catalog::resume_ms,
         live::{
             Notify, support,
-            tests::{TestResult, with_fixture},
+            tests::{TestResult, films, with_fixture},
         },
         net::{Client, Result},
         playback::{MockVideoSurface, PlaybackBackend},
@@ -224,6 +343,94 @@ mod tests {
             worker.tick()?;
             worker.reports.finish();
             assert!(resume(worker)?.is_some_and(|ms| ms >= 40_000));
+            Ok(())
+        })
+    }
+
+    /// An address where nobody answers.
+    fn nowhere() -> std::io::Result<String> {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        Ok(format!("http://{address}"))
+    }
+
+    #[test]
+    fn a_title_left_while_the_server_is_gone_keeps_its_place() -> TestResult {
+        with_fixture(|worker, fixture| {
+            let there = |worker: &Worker| -> Result<Option<u64>> {
+                Ok(worker.session.title_there("101")?.view_offset)
+            };
+            worker.session.timeline("101", "paused", 25_200, 120_000)?;
+            let [film, _] = films(worker)?;
+            worker.load(&film, None)?;
+            let uri = worker.session.endpoint.connection.uri.clone();
+            worker.session.endpoint.connection.uri = nowhere()?;
+            worker.player.as_mut().ok_or("player")?.seek_ms(60_000)?;
+            worker.stop();
+            let left = |update| matches!(update, Update::Left(key, 60_000) if key == "101");
+            assert!(fixture.updates.try_iter().any(left));
+            // Nobody answers yet, so it is kept for later.
+            worker.send_places();
+            worker
+                .sending
+                .take()
+                .ok_or("idle")?
+                .join()
+                .map_err(|_| "sending")?;
+            let kept = worker.session.places().get("101").ok_or("lost")?;
+            assert_eq!((kept.offset_ms, kept.watched), (60_000, false));
+
+            worker.session.endpoint.connection.uri = uri;
+            assert_ne!(there(worker)?, Some(60_000));
+            worker.send_places();
+            let sent = worker.sending.take().ok_or("idle")?;
+            assert!(sent.join().map_err(|_| "sending")?);
+            assert_eq!(there(worker)?, Some(60_000));
+            assert!(worker.session.places().is_empty());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_title_goes_on_from_a_place_the_server_never_heard_of() -> TestResult {
+        with_fixture(|worker, _| {
+            let [film, _] = films(worker)?;
+            worker.load(&film, None)?;
+            let uri = worker.session.endpoint.connection.uri.clone();
+            worker.session.endpoint.connection.uri = nowhere()?;
+            worker.player.as_mut().ok_or("player")?.seek_ms(60_000)?;
+            worker.stop();
+            worker.session.endpoint.connection.uri = uri;
+            // The tile it is played from can be older than that.
+            worker.load(&film, None)?;
+            let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+            assert_eq!(tel.position_ms, 60_000);
+            // The first report from there is news to the server.
+            worker.reports.finish();
+            assert!(worker.session.places().is_empty());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn what_the_server_has_to_hear_shows_already() -> TestResult {
+        with_fixture(|worker, _| {
+            worker.session.timeline("101", "paused", 25_200, 120_000)?;
+            let places = worker.session.places();
+            places.keep(Place {
+                key: "101".into(),
+                offset_ms: 60_000,
+                duration_ms: 120_000,
+                watched: false,
+                at_ms: now_ms(),
+                known: None,
+            })?;
+            let page = worker.session.item_page("101")?;
+            assert_eq!(page.item.view_offset, Some(60_000));
+            let recent = worker.session.continue_watching()?.ok_or("nothing")?;
+            assert_eq!(resume_ms(&recent.items[0]), 60_000);
+            // The server is asked for what it has itself.
+            let there = worker.session.title_there("101")?;
+            assert_eq!(there.view_offset, Some(25_200));
             Ok(())
         })
     }
