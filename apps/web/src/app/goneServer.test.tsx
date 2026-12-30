@@ -108,6 +108,21 @@ test("a server that was only visited is missed on its own pages, and Home is not
   expect(banner()).toBeUndefined();
 });
 
+test("a title of the watchlist that cannot be looked for has the banner say why", async () => {
+  await openHome();
+  await act(async () =>
+    app.account?.changeAccount(servers.token, (now) => ({
+      ...now,
+      watchlist: [{ type: "movie", ratingKey: "elsewhere1", title: "Elsewhere" }],
+    })),
+  );
+  servers.haus.mode = 503;
+  await click('main [aria-label*="Elsewhere"]');
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  await until(() => page().includes("can be opened once Haus is back"), "the click did nothing");
+  expect(page()).not.toContain("Check your connection");
+});
+
 test("a server that answers is not asked anything while nobody does anything", async () => {
   await openHome();
   await click(movies);

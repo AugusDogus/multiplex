@@ -51,9 +51,9 @@ function setup() {
   return { link, pass, tries, seen, ends, fail, open };
 }
 
-test("tries again after 3 s, then twice as long each time, up to a minute", async () => {
+test("tries again after 3 s, then twice as long each time, up to 30 s", async () => {
   const { pass, tries, fail, open, ends, seen } = setup();
-  for (const wait of [3, 6, 12, 24, 48, 60, 60]) {
+  for (const wait of [3, 6, 12, 24, 30, 30, 30]) {
     // oxlint-disable-next-line no-await-in-loop
     await fail();
     const before = tries.length;

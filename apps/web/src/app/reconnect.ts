@@ -32,8 +32,8 @@ const patienceMs = 6_000;
 
 export const Reaching = {
   first: { slow: false, next: { kind: "Trying" } } as const satisfies Reaching<never>,
-  /** 3 s after the first try, then twice as long each time, up to a minute. */
-  delayMs: (tries: number) => Math.min(3_000 * 2 ** Math.min(tries, 10), 60_000),
+  /** 3 s after the first try, then twice as long each time, up to 30 s. */
+  delayMs: (tries: number) => Math.min(3_000 * 2 ** Math.min(tries, 10), 30_000),
   /** How long a server may take to say who it is: longer each time, for one that is only slow. */
   identityTimeoutMs: (tries: number) => Math.min(2_500 * 2 ** Math.min(tries, 10), 20_000),
 } as const;

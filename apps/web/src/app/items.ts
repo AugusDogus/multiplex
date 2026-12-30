@@ -10,7 +10,7 @@ import type { Page, Stage } from "./page";
 import type { PageCaches } from "./pageCache";
 import { Route } from "./router";
 import { runResult } from "./run";
-import { isUnanswered } from "./serverWatch";
+import { isGone, isUnanswered } from "./serverWatch";
 import type { Notices } from "./useNotice";
 
 export function itemPages(
@@ -95,9 +95,20 @@ export function itemPages(
     if (seen) return open(seen);
     const turn = page.begin();
     page.setStatus(`Looking for ${entry.title} on ${server.name}`);
-    const result = await runResult(client.search(server, entry.title));
+    const asked = runResult(client.search(server, entry.title));
+    cache.reach.follow(asked);
+    const result = await asked;
+    const isAway = Result.isFailure(result) && (await isGone(cache.reach, result.failure));
     if (turn.isOver()) return;
     page.setStatus(null);
+    // The banner says why.
+    if (isAway)
+      return notices.say(
+        "Open",
+        Problem.say(
+          `${entry.title} can be opened once ${server.name} is back. It is still on your watchlist.`,
+        ),
+      );
     if (Result.isFailure(result))
       return notices.say(
         "Open",
