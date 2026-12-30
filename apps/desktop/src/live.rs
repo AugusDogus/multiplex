@@ -337,6 +337,10 @@ struct Worker {
     /// When a transcode PMS dropped was last opened again.
     reopened: Option<Instant>,
     missing_audio: Option<u64>,
+    /// Whether the file itself failed to play here.
+    direct_failed: bool,
+    /// What the app was last told by [`Update::Converted`].
+    told_converted: bool,
     server_tracks: ServerTracks,
     quality: Quality,
     apply_tracks: bool,
@@ -425,6 +429,8 @@ impl Worker {
             transcode: None,
             reopened: None,
             missing_audio: None,
+            direct_failed: false,
+            told_converted: false,
             server_tracks: ServerTracks {
                 audio: ServerTrack::Confirmed(None),
                 subtitle: ServerTrack::Confirmed(None),

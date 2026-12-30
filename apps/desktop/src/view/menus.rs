@@ -660,6 +660,31 @@ fn tracks(s: &DesktopState, kind: u8) -> Vec<Track> {
         .collect()
 }
 
+/// What the selected subtitle costs, in the words every Multiplex app uses. The server draws image
+/// subtitles into the video, and makes any sound but AAC stereo with it. HDR is not named: this
+/// window shows none.
+fn subtitle_loss(s: &DesktopState, audio: &[Track], subtitles: &[Track]) -> Option<El> {
+    let selected = |tracks: &[Track]| {
+        let id = tracks.iter().find(|track| track.selected)?.id;
+        s.cinema.details.streams.iter().find(|s| s.id == id)
+    };
+    let is_drawn = selected(subtitles).is_some_and(|stream| stream.bitmap());
+    let is_surround = selected(audio).is_some_and(|stream| {
+        let channels = stream.channels.as_deref().and_then(|n| n.parse().ok());
+        channels.unwrap_or(0_u32) > 2 && stream.codec.as_deref() != Some("aac")
+    });
+    let is_original = s.quality() == Quality::Original && !s.is_offline();
+    (is_original && !s.cinema.converted && is_drawn && is_surround).then(|| {
+        text("Your server draws these into the picture, so you lose surround sound.")
+            .key("subtitle-loss")
+            .wrap()
+            .px(space::MD)
+            .pb(space::SM)
+            .font(font(TypeRole::Overline, 0.0))
+            .color(c(p().text_secondary))
+    })
+}
+
 fn quality_label(s: &DesktopState, quality: Quality) -> String {
     let media = s.cinema.details.item.as_ref();
     match media.and_then(|item| item.media.first()) {
@@ -683,6 +708,7 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
         on.map_or_else(|| none.to_owned(), |track| track.label)
     };
     let (audio, subtitles) = (tracks(s, 2), tracks(s, 3));
+    let loss = subtitle_loss(s, &audio, &subtitles);
     let rows = match pane {
         PlayerPane::Root => {
             let video = s.video_settings_available();
@@ -713,6 +739,7 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
                     chosen(subtitles, "None"),
                     Some(PlayerPane::Subtitles),
                 ));
+                rows.extend(loss);
             }
             if !s.is_offline() {
                 let on = s.prefs.auto_play;
@@ -800,7 +827,8 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
                 .py(space::XS)
                 .font(font(TypeRole::Overline, 0.0))
                 .color(c(p().text_secondary));
-            std::iter::once(none)
+            loss.into_iter()
+                .chain([none])
                 .chain(tracks)
                 .chain([separator(), heading])
                 .chain(sizes)

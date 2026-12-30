@@ -77,6 +77,8 @@ pub(crate) struct Cinema {
     pub subtitle: Option<i32>,
     pub quality: crate::quality::Quality,
     pub external: Option<u64>,
+    /// Whether the server has to convert this title, whatever its subtitles are.
+    pub converted: bool,
     pub caption: Option<String>,
     /// What plays next: the rest of an album, and what the viewer queued. It plays before the
     /// following episode, whatever Auto Play says.

@@ -205,6 +205,8 @@ impl Installed {
 
 pub(crate) enum Update {
     Status(String),
+    /// Whether the server has to convert the title that plays, whatever its subtitles are.
+    Converted(bool),
     /// Tracks the viewer picked now play.
     Picked(Pick),
     Downloads(Scope, Vec<Saved>),

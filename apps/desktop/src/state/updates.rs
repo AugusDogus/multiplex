@@ -379,6 +379,7 @@ impl DesktopState {
                     self.panel = Panel::Closed;
                 }
                 Update::Setting(setting) => self.cinema.apply_setting(setting),
+                Update::Converted(converted) => self.cinema.converted = converted,
                 Update::Picked(pick) => self.change_prefs(|prefs| prefs.picks.remember(pick)),
                 Update::Room(room) => {
                     let changed = self.room.room_id != room.room_id;
