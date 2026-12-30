@@ -73,6 +73,8 @@ import gg.multiplex.android.ui.screens.ImageSubtitles
 import gg.multiplex.android.ui.screens.ROOM
 import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.android.ui.screens.SubtitleOverlay
+import gg.multiplex.android.ui.screens.WATCH_TOGETHER
+import gg.multiplex.android.ui.screens.canInviteHere
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.roomSyncStatus
 import gg.multiplex.android.ui.screens.seatsHere
@@ -113,8 +115,8 @@ internal fun promptItems(prompt: PlayerPrompt, autoPlay: AutoPlay): List<String>
     else -> listOf("go")
 }
 
-/** The buttons over the scrubber. The room's come first, while there is one. */
-internal fun playerButtons(inRoom: Boolean): List<String> = listOfNotNull("room".takeIf { inRoom }, "subtitles", "settings")
+/** The buttons over the scrubber. The room's comes first, or the one that makes a room of what plays. */
+internal fun playerButtons(inRoom: Boolean, canInvite: Boolean): List<String> = listOfNotNull(if (inRoom) "room" else "together".takeIf { canInvite }, "subtitles", "settings")
 
 /**
  * What can be focused over a video. With the controls hidden only a prompt can, so Skip Intro and
@@ -185,7 +187,9 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     val ratio by viewModel.engine.videoAspectRatio.collectAsStateWithLifecycle()
     val quality by viewModel.quality.collectAsStateWithLifecycle()
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
-    val server = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }?.server
+    val loaded = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
+    val server = loaded?.server
+    val buttons = playerButtons(synced, canInviteHere(status, loaded))
     val live = status.nowPlaying.live
     val liveView = rememberLiveView(status, viewModel)
     val duration = status.durationMs?.takeUnless { live }
@@ -259,7 +263,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             PlayerBack.Close -> onClose()
         }
     }
-    val rows = playerRows(controls, prompts, playerButtons(synced), below.map { it.key }, failed)
+    val rows = playerRows(controls, prompts, buttons, below.map { it.key }, failed)
     TvFocusScope(
         focus,
         rows,
@@ -321,7 +325,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
                             TvCard(FocusSpot(BELOW, entry.key), entry.title, CardShape.Still, serverImage(server, entry.image, width, width / CardShape.Still.aspect.ratio), onClick = entry.onOpen, width = width, lines = listOfNotNull(entry.line), captioned = true)
                         }
                     } else {
-                        PlayerButtons(playerButtons(synced), nav, Modifier.padding(horizontal = Tv.inset))
+                        PlayerButtons(buttons, viewModel, nav, Modifier.padding(horizontal = Tv.inset))
                         Scrubber(status, liveView, scrub, duration, togglePause, onCommit = {
                             scrub?.takeUnless { it.sent }?.let { viewModel.seek(it.targetMs) }
                             scrub = null
@@ -409,12 +413,13 @@ private fun RoomChip(room: TogetherState.InRoom, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun PlayerButtons(buttons: List<String>, nav: TvNavigator, modifier: Modifier) {
+private fun PlayerButtons(buttons: List<String>, viewModel: AppViewModel, nav: TvNavigator, modifier: Modifier) {
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(Tv.half, Alignment.End)) {
         buttons.forEach { button ->
             val spot = FocusSpot(PLAYER_BUTTONS, button)
             when (button) {
                 "room" -> TvAction(spot, ROOM, Icons.Default.Groups, { nav.openPanel(TvPanel.PlayerRoom) })
+                "together" -> TvAction(spot, WATCH_TOGETHER, Icons.Default.Groups, viewModel::pickFriendsHere)
                 "subtitles" -> TvAction(spot, "Subtitles", Icons.Default.Subtitles, { nav.openPanel(TvPanel.PlayerSetting(SettingsPane.Subtitles)) })
                 else -> TvAction(spot, "Settings", Icons.Default.Settings, { nav.openPanel(TvPanel.PlayerSettings) })
             }

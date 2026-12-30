@@ -80,6 +80,8 @@ import gg.multiplex.core.together.GoOn
 import gg.multiplex.core.together.NextRoom
 import gg.multiplex.core.together.NextRoomTimes
 import gg.multiplex.core.together.Room
+import gg.multiplex.core.together.RoomHere
+import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SeatName
 import gg.multiplex.core.together.Seated
 import gg.multiplex.core.together.SourceUri
@@ -200,6 +202,9 @@ data class LiveChannel(val server: VerifiedServer, val channel: Channel, val ses
 /** What a room plays, on whichever server of the account its source names. */
 data class RoomMedia(val server: VerifiedServer, val item: MediaItem)
 
+/** What friends are being picked for. With [goesOn] it plays here already, and goes on in its room from there. */
+data class FriendPick(val media: RoomMedia, val goesOn: Boolean = false)
+
 sealed interface TogetherState {
     data class Lobby(val rooms: List<Room>) : TogetherState
     data class InRoom(
@@ -208,7 +213,7 @@ sealed interface TogetherState {
         val itemRatingKey: String?,
         // Whether this account made the room. The roster does not say: a successful create does, or live Plex naming the creator.
         val hosting: Boolean,
-        /** Whether the viewer came here from the episode before, as the others do. */
+        /** Whether the viewer came here in the player: from the episode before, as the others do, or with what already played. */
         val arriving: Boolean = false,
     ) : TogetherState
 }
@@ -308,8 +313,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val roomMedia: StateFlow<Map<String, RoomMedia>> = _roomMedia.asStateFlow()
 
     /** The title whose Watch Together friend picker is open; the room is made once it is confirmed. */
-    private val _friendPicker = MutableStateFlow<RoomMedia?>(null)
-    val friendPicker: StateFlow<RoomMedia?> = _friendPicker.asStateFlow()
+    private val _friendPicker = MutableStateFlow<FriendPick?>(null)
+    val friendPicker: StateFlow<FriendPick?> = _friendPicker.asStateFlow()
 
     private val _lightbox = MutableStateFlow<Lightbox?>(null)
     val lightbox: StateFlow<Lightbox?> = _lightbox.asStateFlow()
@@ -1515,6 +1520,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun startPlayback(scope: OfflineScope, server: VerifiedServer?, entries: List<QueueEntry>, start: Int, startMs: Long, autoPlay: Boolean, live: LiveChannel? = null) {
         flushProgress()
         show(live)
+        // It was for what played before.
+        if (_friendPicker.value?.goesOn == true) _friendPicker.value = null
         autoPlaySettled = null
         playbackScope = scope
         playbackServer = server
@@ -2033,35 +2040,67 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun pickFriends(server: VerifiedServer, item: MediaItem) {
         loadFriends()
         if (item.isPlayable) {
-            _friendPicker.value = RoomMedia(server, item)
+            _friendPicker.value = FriendPick(RoomMedia(server, item))
             return
         }
         // A show or season is watched from where Play would start it.
         viewModelScope.launch {
             catalog.load(server, item)
             when (val target = catalog.details(server, item).value.target) {
-                is PlayState.Ready -> _friendPicker.value = RoomMedia(server, target.item)
+                is PlayState.Ready -> _friendPicker.value = FriendPick(RoomMedia(server, target.item))
                 else -> notify("${item.title} has nothing to play yet, so no room was made.")
             }
         }
+    }
+
+    /** Watch Together on what plays, which goes on while friends are picked. */
+    fun pickFriendsHere() {
+        val video = videoPlayback.value ?: return
+        val server = video.server ?: return
+        loadFriends()
+        _friendPicker.value = FriendPick(RoomMedia(server, video.item), goesOn = true)
     }
 
     fun closeFriendPicker() {
         _friendPicker.value = null
     }
 
-    /** Creates a room for [media] with [invited] friends. The picker stays open, picks intact, if Plex refuses. */
-    fun startWatchTogether(media: RoomMedia, invited: Set<Long>) {
+    /** Creates a room for [pick] with [invited] friends. The picker stays open, picks intact, if Plex refuses. */
+    fun startWatchTogether(pick: FriendPick, invited: Set<Long>) {
         val h = home ?: return
+        val media = pick.media
         val (server, item) = media
         requestRoom(RoomRequest.Starting(item.ratingKey)) {
             val input = WatchTogether.creation(item.title, SourceUri(server.machineIdentifier, item.key), invited)
+            if (pick.goesOn) return@requestRoom goOnTogether(h, media, input)
             when (val created = graph.together.create(h.session, input)) {
                 is PlexResult.Err -> notify("The room was not made.", created.error)
                 is PlexResult.Ok -> {
                     _friendPicker.value = null
                     enter(h, created.value, media, hosting = true)
                 }
+            }
+        }
+    }
+
+    /** Makes a room of what plays, and stays in the player. Whatever fails, the video goes on alone. */
+    private suspend fun goOnTogether(h: Home, media: RoomMedia, input: RoomInput) {
+        val item = media.item
+        fun playing() = (engine.status.value as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.ratingKey == item.ratingKey && home?.scope == h.scope }
+        val opened = RoomHere(AccountRooms(h.session, graph.together, graph.friends)).open(input, seat = { seatIn(h, it, item) }) {
+            playing()?.let { RoomHere.Place(it.paused, it.positionAt(SystemClock.elapsedRealtime())) }
+        }
+        when (opened) {
+            is PlexResult.Err -> notify("The room was not made.", opened.error)
+            is PlexResult.Ok -> {
+                _friendPicker.value = null
+                val (room, session) = opened.value ?: return
+                roomsJob?.cancel()
+                closeRoom()
+                videoQueue.value = emptyList()
+                // The room sets the speed.
+                if (playing()?.rate != 1f) engine.setRate(1.0)
+                take(TogetherState.InRoom(room, session, item.ratingKey, hosting = true, arriving = true), media)
             }
         }
     }

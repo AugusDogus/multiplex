@@ -309,6 +309,16 @@ public final class PlayerModel {
         updateRemoteControls(for: item)
     }
 
+    /// What plays goes on in a room: at its speed, and with nothing lined up here.
+    func continueInRoom() {
+        cancelUpNextCountdown()
+        queue = nil
+        upNextEpisodeQueue = []
+        setPlaybackSpeed(1)
+        isRoomActive = true
+        if let current { updateRemoteControls(for: current) }
+    }
+
     /// Plays a tuned channel. Tuning the one already playing opens the same session again, which stays.
     func play(_ session: TunedSession) {
         if let tunedSession, tunedSession.item.key != session.item.key { release(tunedSession) }

@@ -392,9 +392,10 @@ private fun FriendsPanel(title: String, subtitle: String, empty: String, already
 
 @Composable
 private fun StartRoomPanel(viewModel: AppViewModel, focus: TvFocus, active: Boolean) {
-    val media by viewModel.friendPicker.collectAsStateWithLifecycle()
+    val picker by viewModel.friendPicker.collectAsStateWithLifecycle()
     val request by viewModel.roomRequest.collectAsStateWithLifecycle()
-    val picked = media ?: return
+    val pick = picker ?: return
+    val picked = pick.media
     FriendsPanel(
         WATCH_TOGETHER,
         MediaFacts.title(picked.item),
@@ -405,7 +406,7 @@ private fun StartRoomPanel(viewModel: AppViewModel, focus: TvFocus, active: Bool
         focus,
         active,
     ) { invited ->
-        PanelEntry("create", createRoomLabel(invited.size), icon = Icons.Default.Groups, busy = request == RoomRequest.Starting(picked.item.ratingKey)) { viewModel.startWatchTogether(picked, invited) }
+        PanelEntry("create", createRoomLabel(invited.size), icon = Icons.Default.Groups, busy = request == RoomRequest.Starting(picked.item.ratingKey)) { viewModel.startWatchTogether(pick, invited) }
     }
 }
 

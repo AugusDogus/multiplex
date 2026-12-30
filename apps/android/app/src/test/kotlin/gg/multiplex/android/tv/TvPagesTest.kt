@@ -300,8 +300,9 @@ class TvPagesTest {
 
     @Test
     fun `the player has the room's button while it plays for one`() {
-        assertEquals(listOf("room", "subtitles", "settings"), playerButtons(inRoom = true))
-        assertEquals(listOf("subtitles", "settings"), playerButtons(inRoom = false))
+        assertEquals(listOf("room", "subtitles", "settings"), playerButtons(inRoom = true, canInvite = true))
+        assertEquals("in the same place", listOf("together", "subtitles", "settings"), playerButtons(inRoom = false, canInvite = true))
+        assertEquals(listOf("subtitles", "settings"), playerButtons(inRoom = false, canInvite = false))
     }
 
     @Test
