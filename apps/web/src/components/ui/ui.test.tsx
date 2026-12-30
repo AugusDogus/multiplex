@@ -351,6 +351,13 @@ describe("Room", () => {
     expect(renderToStaticMarkup(<Room {...props} canStart={false} />)).toMatch(disabled);
   });
 
+  test("in a room that has started the lobby offers Join instead", () => {
+    const html = renderToStaticMarkup(<Room {...props} hasStarted />);
+    expect(html).toContain("Join</button>");
+    expect(html).not.toContain("Start</button>");
+    expect(html).toContain("The room has started. Join when you like.");
+  });
+
   test("the lobby says who is missing, and that everyone is here only once everyone is", () => {
     const me = seated("ada", true, true);
     const lobby = (names: readonly string[], here: readonly SeatView[] = [me]) => {

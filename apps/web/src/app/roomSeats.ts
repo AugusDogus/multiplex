@@ -9,7 +9,7 @@ import { runResult } from "./run";
 import type { Notices } from "./useNotice";
 
 export function useRoomSeats({ client, session }: Ready, notices: Notices) {
-  /** The room whose player was closed without leaving it, still seated over SyncPlay. */
+  /** The room whose page was closed without leaving it, still seated over SyncPlay. */
   const [links] = useState(() => RoomLinks.make<Joined>());
   /** Grows when this account's rooms may have changed, so room lists read them again. */
   const [revision, setRevision] = useState(0);
@@ -27,7 +27,7 @@ export function useRoomSeats({ client, session }: Ready, notices: Notices) {
   }
 
   /**
-   * End what a stage held that outlives its page. A closed room player keeps its seat, shown as
+   * End what a stage held that outlives its page. A closed room keeps its seat, shown as
    * buffering because nothing plays here now; Leave Room gives the seat up for good.
    */
   function moveOn(previous: Stage, next: Stage) {

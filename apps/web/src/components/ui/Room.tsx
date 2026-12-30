@@ -330,7 +330,8 @@ export function RoomPanel(props: RoomPanelProps) {
 const named = (names: readonly string[]) => names.join(" and ");
 
 /** Who has not come yet. Start waits for nobody. */
-function lobbyStatus(people: readonly PersonView[]): string {
+function lobbyStatus(people: readonly PersonView[], hasStarted: boolean): string {
+  if (hasStarted) return "The room has started. Join when you like.";
   const others = people.filter((person) => !person.you);
   if (others.length === 0) return "Nobody else is invited yet. Invite friends, or start alone.";
   const missing = others.filter((person) => person.status === "Invited");
@@ -355,6 +356,8 @@ export type RoomProps = {
   readonly people: readonly PersonView[];
   /** Plex lets only the host invite. */
   readonly isHost: boolean;
+  /** The others watch already, so Start is Join, which leads to where they are. */
+  readonly hasStarted?: boolean;
   /** The room is there, and so is what this viewer would watch. */
   readonly canStart: boolean;
   readonly onStart: () => void;
@@ -417,7 +420,7 @@ export function Room(props: RoomProps) {
               </div>
             )}
             <p className="text-muted-foreground text-sm" role="status">
-              {lobbyStatus(props.people)}
+              {lobbyStatus(props.people, props.hasStarted === true)}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {props.isHost && props.onInviteFriends ? (
@@ -443,7 +446,7 @@ export function Room(props: RoomProps) {
               </Button>
               <Button type="button" disabled={!props.canStart} onClick={props.onStart}>
                 <Play className="fill-current" />
-                Start
+                {props.hasStarted ? "Join" : "Start"}
               </Button>
             </div>
           </div>

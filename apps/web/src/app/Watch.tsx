@@ -69,6 +69,7 @@ import { StreamRecovery } from "./streamRecovery";
 import { StreamPair, type TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
+import { useRoomSteps } from "./roomSteps";
 import { type Notices, useNotice } from "./useNotice";
 import { useRoom } from "./useRoom";
 
@@ -347,6 +348,10 @@ export function useProgress(
   );
 
   const stop = useCallback(() => dispatch({ kind: "Stopped", nowMs: Date.now() }), [dispatch]);
+  /** Reports afresh: the viewer closed the player of a room, and comes back to it. */
+  const restart = useCallback(() => {
+    state.current = Progress.initial;
+  }, []);
   // Leaving by any route (close, next episode, sign out) ends the server session.
   useEffect(
     () => () => {
@@ -381,7 +386,7 @@ export function useProgress(
       }),
     [],
   );
-  return { onSample, stop };
+  return { onSample, stop, restart };
 }
 
 type ClientPlan = Extract<SubtitlePlan, { readonly kind: "Client" }>;
@@ -948,6 +953,9 @@ export function SoloPlayer(props: {
   );
 }
 
+/** A room says where to start, and when. */
+const notYet: Resume = { atSeconds: 0, autoplay: false };
+
 export function TogetherSession(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -956,8 +964,6 @@ export function TogetherSession(props: {
   readonly sync: SyncPlaySession;
   readonly item: MediaItem;
   readonly probe: PositionProbe;
-  /** Close the player and stay in the room, to rejoin from Home. */
-  readonly onClose: () => void;
   /** Give up the seat for good. The others keep the room. */
   readonly onLeave: () => void;
   readonly onProgressSaved: () => void;
@@ -966,7 +972,16 @@ export function TogetherSession(props: {
   const handle = useRef<TransportHandle>(null);
   const [planned, setPlanned] = useState<Planned | null>(null);
   // The player loads paused behind the lobby; the room's commands decide when it plays.
-  const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: false });
+  const [start, setStart] = useState<Resume>(notYet);
+  /**
+   * Following, the viewer goes along once the room plays. Who closes the player stays in the lobby,
+   * whatever the others do, until they press Join. That opens the player before its stream is there.
+   */
+  const [part, setPart] = useState<"Following" | "Closed" | "Joined">(() =>
+    Route.roomStep(window.history.state) === "Lobby" ? "Closed" : "Following",
+  );
+  /** Picked in the player that was closed. */
+  const quality = useRef<Quality>(undefined);
   const notices = useNotice();
   const [flow, setFlow] = useState<Flow>("Playing");
   const { say } = notices;
@@ -982,6 +997,8 @@ export function TogetherSession(props: {
   );
   const view = useRoom(sync, props.room, props.session, members);
   const live = view.phase === "live";
+  const isClosed = live && part === "Closed";
+  const isShown = live && !isClosed && (planned !== null || part === "Joined");
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, notices);
   const onReplanned = (replanned: Planned, resume: Resume) => {
@@ -1014,19 +1031,21 @@ export function TogetherSession(props: {
 
   // Plan right away: the player buffers behind the lobby, and its buffer is what `Set.ready` says.
   useEffect(() => {
-    if (planned) return;
+    // In a lobby that the viewer went back to, the server is not asked for anything.
+    if (planned || isClosed) return;
     let cancelled = false;
     const atSeconds = () => Arbiter.positionAt(sync.state(), Date.now()) / 1000;
-    runResult(prepare(client, server, props.item, { atSeconds })).then((result) => {
+    const options = { atSeconds, quality: quality.current };
+    runResult(prepare(client, server, props.item, options)).then((result) => {
       if (cancelled) return;
-      if (Result.isSuccess(result)) setPlanned(result.success);
-      else
-        say("Play", Problem.of(result.failure, { before: `${props.item.title} could not start.` }));
+      if (Result.isSuccess(result)) return setPlanned(result.success);
+      if (part === "Joined") toLobby.current();
+      say("Play", Problem.of(result.failure, { before: `${props.item.title} could not start.` }));
     });
     return () => {
       cancelled = true;
     };
-  }, [planned, client, server, sync, props.item, say]);
+  }, [planned, isClosed, part, client, server, sync, props.item, say]);
 
   const ready = useReadyPublisher(sync, view.connected, notices);
   const rejoin = useReconnect(sync, notices);
@@ -1037,15 +1056,41 @@ export function TogetherSession(props: {
       else notices.settle("Room");
     });
 
-  function exit(then: () => void) {
-    void progress.stop().then(props.onProgressSaved);
-    then();
+  const savePlace = () => void progress.stop().then(props.onProgressSaved);
+  function leave() {
+    savePlace();
+    props.onLeave();
   }
+
+  /** Closes the player. The seat stays, and says that nothing plays here. */
+  function close() {
+    savePlace();
+    if (planned?.prefs.qualityPicked) quality.current = planned.prefs.quality;
+    setPart("Closed");
+    setPlanned(null);
+    setStart(notYet);
+    ready.report(false);
+    closed();
+  }
+  function join() {
+    progress.restart();
+    notices.settle("Play");
+    view.follow();
+    setPart("Joined");
+  }
+  const closed = useRoomSteps({
+    roomId: props.room.id,
+    isShown,
+    onBack: close,
+    onForward: join,
+  });
+  const toLobby = useRef(close);
+  toLobby.current = close;
 
   const disconnected = view.connected ? null : (
     <div className={noticeCard} role="status">
       <span>
-        {flow === "Playing"
+        {isShown && flow === "Playing"
           ? "Disconnected from the room. Playback continues here; reconnect to join it again."
           : "Disconnected from the room. Reconnect to join it again."}
       </span>
@@ -1095,48 +1140,49 @@ export function TogetherSession(props: {
     view.seats,
   );
   const here = People.here(people);
-  const lobby =
-    live && planned ? null : (
-      <div className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-4 pb-24 md:px-8 md:pb-8">
-        {banner}
-        <Room
-          title={title}
-          {...(detail ? { subtitle: detail.text } : {})}
-          badges={[Facts.typeLabel(item.type), ...meta.slice(0, 2), ...(rating ? [rating] : [])]}
-          {...(poster ? { posterUrl: poster } : {})}
-          {...(backdrop ? { backdropUrl: backdrop } : {})}
-          people={people}
-          isHost={view.isHost}
-          canStart={view.connected && planned !== null}
-          onStart={() => act(sync.setPaused(false, 0))}
-          onLeave={() => exit(props.onLeave)}
-          link={link}
-          onInviteFriends={() => setPicking(true)}
-        />
-        {!planned ? (
-          <div className="flex justify-center py-2">
-            <Spinner label="Preparing playback" />
-          </div>
-        ) : null}
-        <Dialog open={picking} onOpenChange={setPicking}>
-          <DialogPopup className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>Invite Friends</DialogTitle>
-              <DialogDescription>Add more people to this Watch Together session.</DialogDescription>
-            </DialogHeader>
-            <DialogPanel>{inviteFriends(() => setPicking(false))}</DialogPanel>
-          </DialogPopup>
-        </Dialog>
-      </div>
-    );
-  const news = useRoomNews(sync, props.session, members, lobby === null);
-  if (!planned) return lobby;
+  const lobby = isShown ? null : (
+    <div className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-4 pb-24 md:px-8 md:pb-8">
+      {banner}
+      <Room
+        title={title}
+        {...(detail ? { subtitle: detail.text } : {})}
+        badges={[Facts.typeLabel(item.type), ...meta.slice(0, 2), ...(rating ? [rating] : [])]}
+        {...(poster ? { posterUrl: poster } : {})}
+        {...(backdrop ? { backdropUrl: backdrop } : {})}
+        people={people}
+        isHost={view.isHost}
+        hasStarted={live}
+        canStart={view.connected && (planned !== null || isClosed)}
+        onStart={live ? join : () => act(sync.setPaused(false, 0))}
+        onLeave={leave}
+        link={link}
+        onInviteFriends={() => setPicking(true)}
+      />
+      {!planned && !isClosed ? (
+        <div className="flex justify-center py-2">
+          <Spinner label="Preparing playback" />
+        </div>
+      ) : null}
+      <Dialog open={picking} onOpenChange={setPicking}>
+        <DialogPopup className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Invite Friends</DialogTitle>
+            <DialogDescription>Add more people to this Watch Together session.</DialogDescription>
+          </DialogHeader>
+          <DialogPanel>{inviteFriends(() => setPicking(false))}</DialogPanel>
+        </DialogPopup>
+      </Dialog>
+    </div>
+  );
+  const news = useRoomNews(sync, props.session, members, isShown);
+  if (!planned && !isShown) return lobby;
 
   return (
     <>
       <Transport
-        intent={planned.intent}
+        intent={planned?.intent}
         {...heading(item)}
+        {...(item.duration ? { lengthSeconds: item.duration / 1000 } : {})}
         subtitle={
           view.connected
             ? `Watching together · ${here.length} in room`
@@ -1152,7 +1198,7 @@ export function TogetherSession(props: {
           <RoomPanel
             seats={view.connected ? here : []}
             link={link}
-            onLeave={() => exit(props.onLeave)}
+            onLeave={leave}
             {...(view.isHost ? { invite: inviteFriends } : {})}
           />
         }
@@ -1167,8 +1213,8 @@ export function TogetherSession(props: {
         onReadiness={ready.report}
         onSeek={(ms) => act(sync.seek(ms))}
         onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
-        onClose={() => exit(props.onClose)}
-        hidden={lobby !== null}
+        onClose={close}
+        hidden={!isShown}
       >
         {lobby ? null : <OverPicture>{banner}</OverPicture>}
         <RoomNewsLine news={news} />

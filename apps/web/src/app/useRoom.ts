@@ -13,6 +13,8 @@ export type RoomView = {
   readonly drift: DriftStatus;
   readonly connected: boolean;
   readonly isHost: boolean;
+  /** Has a player that opens now go to where the room is. */
+  readonly follow: () => void;
 };
 
 /** React view of one SyncPlay session. Only remote decisions become player commands. */
@@ -32,23 +34,7 @@ export function useRoom(
   const [live, setLive] = useState(() => sync.hasAuthoritativeState());
   const [connected, setConnected] = useState(() => sync.isOpen());
   const [drift, setDrift] = useState<DriftStatus>({ kind: "InSync" });
-  const [command, setCommand] = useState<SyncCommand | undefined>(() => {
-    const state = sync.state();
-    const atMs = Date.now();
-    const positionMs = Arbiter.positionAt(state, atMs);
-    // Joining a room already in progress: jump straight to where the room is. Live rooms send
-    // counter-only State frames, so `commandId` can be 0 for a room already playing.
-    return sync.hasAuthoritativeState()
-      ? {
-          seq: 0,
-          commandId: state.commandId,
-          positionMs,
-          atMs,
-          paused: state.paused,
-          action: { kind: "hard_seek", driftMs: 0, positionMs },
-        }
-      : undefined;
-  });
+  const [command, setCommand] = useState<SyncCommand | undefined>(() => whereItIs(sync, 0));
 
   useEffect(
     () =>
@@ -105,5 +91,23 @@ export function useRoom(
     drift,
     connected,
     isHost,
+    follow: () => {
+      seq.current += 1;
+      setCommand(whereItIs(sync, seq.current));
+    },
   };
+}
+
+/**
+ * Joining a room already in progress: jump straight to where the room is. Live rooms send
+ * counter-only State frames, so `commandId` can be 0 for a room already playing.
+ */
+function whereItIs(sync: SyncPlaySession, seq: number): SyncCommand | undefined {
+  if (!sync.hasAuthoritativeState()) return undefined;
+  const state = sync.state();
+  const { commandId, paused } = state;
+  const atMs = Date.now();
+  const positionMs = Arbiter.positionAt(state, atMs);
+  const action = { kind: "hard_seek", driftMs: 0, positionMs } as const;
+  return { seq, commandId, positionMs, atMs, paused, action };
 }

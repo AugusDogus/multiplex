@@ -236,6 +236,11 @@ const serverQuery = (route: OnServer) =>
 
 const Depth = S.Struct({ mpxDepth: S.Int });
 const decodeDepth = S.decodeUnknownResult(Depth);
+/** Which part of a room an entry of the history shows, once its player has been open. */
+type RoomStep = "Lobby" | "Player";
+const decodeRoomStep = S.decodeUnknownResult(
+  S.Struct({ mpxRoom: S.Literals(["Lobby", "Player"]) }),
+);
 const home: Route = { kind: "Home" };
 
 export const Route = {
@@ -303,5 +308,13 @@ export const Route = {
     return Result.isSuccess(decoded) ? Math.max(0, decoded.success.mpxDepth) : 0;
   },
 
-  state: (depth: number) => ({ mpxDepth: depth }),
+  roomStep: (state: unknown): RoomStep | undefined => {
+    const decoded = decodeRoomStep(state);
+    return Result.isSuccess(decoded) ? decoded.success.mpxRoom : undefined;
+  },
+
+  state: (depth: number, step?: RoomStep) => ({
+    mpxDepth: depth,
+    ...(step === undefined ? {} : { mpxRoom: step }),
+  }),
 } as const;

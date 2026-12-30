@@ -664,7 +664,6 @@ const screens: readonly Screen[] = [
         sync={lobby}
         item={movie("101")}
         probe={{ current: () => undefined }}
-        onClose={noop}
         onLeave={noop}
         onProgressSaved={noop}
       />
@@ -862,11 +861,12 @@ test("the phone nav has exactly the contract's tabs", () => {
 });
 
 describe("every web screen", () => {
-  // The room lobby builds its link from `window.location`; nothing else of the DOM is needed.
+  // The room lobby builds its link from `window.location` and asks the history whether its player was
+  // closed; nothing else of the DOM is needed.
   const hadWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   beforeAll(() => {
     Object.defineProperty(globalThis, "window", {
-      value: { location: new URL("https://app.multiplex.gg/") },
+      value: { history: { state: null }, location: new URL("https://app.multiplex.gg/") },
       configurable: true,
     });
   });
