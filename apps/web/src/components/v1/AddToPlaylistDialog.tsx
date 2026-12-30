@@ -1,5 +1,5 @@
 import { Result } from "effect";
-import { Check, ListPlus, Plus } from "lucide-react";
+import { ListPlus, Plus } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { runResult } from "~/app/run";
 import type { VerifiedServer } from "~/client/discovery";
@@ -27,7 +27,8 @@ export interface AddToPlaylistDialogProps {
   readonly item: MediaItem | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onAdded?: ((message: string) => void) | undefined;
+  /** The item is in a playlist; `said` tells which. The dialog has done its work. */
+  readonly onAdded: (said: string) => void;
 }
 
 export function AddToPlaylistDialog({
@@ -42,7 +43,6 @@ export function AddToPlaylistDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Problem | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [addedId, setAddedId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -53,7 +53,6 @@ export function AddToPlaylistDialog({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    setAddedId(null);
     setNewTitle("");
     runResult(client.playlists(server)).then((result) => {
       if (cancelled) return;
@@ -83,8 +82,7 @@ export function AddToPlaylistDialog({
       );
       return;
     }
-    setAddedId(playlist.ratingKey);
-    onAdded?.(`Added "${item.title}" to ${playlist.title}.`);
+    onAdded(`Added to ${playlist.title}`);
   }
 
   async function createNew(event: FormEvent) {
@@ -99,10 +97,7 @@ export function AddToPlaylistDialog({
       setError(Problem.of(result.failure, { before: `${title} was not created.` }));
       return;
     }
-    setPlaylists((now) => [result.success, ...now]);
-    setNewTitle("");
-    setAddedId(result.success.ratingKey);
-    onAdded?.(`Created "${result.success.title}" with "${item.title}".`);
+    onAdded(`Added to ${result.success.title}`);
   }
 
   return (
@@ -141,7 +136,6 @@ export function AddToPlaylistDialog({
             <ul className="flex flex-col gap-1">
               {playlists.map((playlist) => {
                 const isSaving = savingId === playlist.ratingKey;
-                const isAdded = addedId === playlist.ratingKey;
                 return (
                   <li key={playlist.ratingKey}>
                     <button
@@ -161,11 +155,7 @@ export function AddToPlaylistDialog({
                           ) : null}
                         </div>
                       </div>
-                      {isSaving ? (
-                        <Spinner className="size-4 shrink-0" />
-                      ) : isAdded ? (
-                        <Check className="text-primary size-4 shrink-0" />
-                      ) : null}
+                      {isSaving ? <Spinner className="size-4 shrink-0" /> : null}
                     </button>
                   </li>
                 );

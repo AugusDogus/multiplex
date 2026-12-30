@@ -52,7 +52,7 @@ export function useWatchlist(
       on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
     );
     if (Result.isSuccess(result)) {
-      notices.settle("Watchlist");
+      notices.tell("Watchlist", on ? "Added to your watchlist" : "Removed from your watchlist");
       return true;
     }
     if (account.current()?.session.token !== token) return false;

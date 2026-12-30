@@ -38,6 +38,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The room, from the player**: the Android phone and TV players have a Room button now, as the other apps do. It shows who is watching along and who is still buffering, with Invite Friends and Leave Room.
 - **The web player remembers** how loud it was and how fast it played, and stays in full screen from one episode to the next. A click beside an open menu only closes it, the mouse pointer hides with the controls, and more keys work: the arrows up and down for volume, Shift with an arrow for 30 seconds, and 0 to 9 for a place in the film.
 - **Going on with a film or an episode** in the web app starts about two seconds sooner, and so does changing its quality, audio or subtitles, or joining a room that is already playing.
+- **The web app says what it did** at the bottom of the window: marked as watched, added to your watchlist or a playlist, removed from Continue Watching. What went wrong stands there too, however far down the page you are.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The web player answers at once**: the picture follows the seek bar while you drag it, a tap on a phone brings the controls without a delay, a skip shows how far it went, and the settings show that a new audio track, subtitle or quality is on its way. Quality says what the file is, and recorded TV has Skip Commercial.
 - **The desktop app** opens sooner, because it no longer loads every title first.

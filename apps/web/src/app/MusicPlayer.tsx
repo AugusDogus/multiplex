@@ -351,10 +351,7 @@ function MusicBar(props: FacesProps) {
   const hasStopped = trouble?.hasStopped ?? false;
   const hasNext = PlayQueue.upNext(queue).length > 0;
   return (
-    <section
-      aria-label="Music player"
-      className="sticky bottom-[calc(--spacing(16)+env(safe-area-inset-bottom))] z-30 mx-2 mt-auto md:bottom-2 md:mb-2"
-    >
+    <section aria-label="Music player">
       <div className="frost text-popover-foreground relative overflow-hidden rounded-xl border bg-(--dialog-surface) shadow-lg">
         {trouble === undefined ? null : (
           <div className="flex items-start justify-between gap-3 border-b px-3 py-2" role="alert">

@@ -21,6 +21,7 @@ import { useAddress } from "./address";
 import { breadcrumbs } from "./breadcrumbs";
 import type { Ready } from "./catalogCache";
 import { Details, isListed } from "./Details";
+import { Dock } from "./Dock";
 import { itemPages } from "./items";
 import { type LibraryRoute, LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { Spinner } from "./Loading";
@@ -355,7 +356,6 @@ export function SignedIn(props: {
                     />
                   )}
 
-                  <PageNotice problem={notices.problem} onDismiss={notices.dismiss} />
                   <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
 
                   {stage.kind === "Together" ? (
@@ -391,7 +391,7 @@ export function SignedIn(props: {
                       onPlay={play}
                       onWatchTogether={watchTogether}
                       onOpenPerson={(person) => nav.open(person)}
-                      onChanged={progress.refresh}
+                      onChanged={progress.marked}
                       onLoaded={setDetailed}
                       onSetWatchlist={watchlist.set}
                       onRemoveFromContinueWatching={progress.removeFromContinueWatching}
@@ -538,15 +538,18 @@ export function SignedIn(props: {
                       onOpenWatchlist={pageActions.onOpenWatchlist}
                     />
                   )}
-                  <MusicPlayer
-                    music={music}
-                    isOpen={stage.kind === "Listening"}
-                    onOpen={() => {
-                      if (song !== undefined) nav.go(view, { kind: "Listening", ratingKey: song });
-                    }}
-                    onMinimize={() => nav.back()}
-                    onProgressSaved={() => void progress.refresh("Quiet")}
-                  />
+                  <Dock notices={notices}>
+                    <MusicPlayer
+                      music={music}
+                      isOpen={stage.kind === "Listening"}
+                      onOpen={() => {
+                        if (song !== undefined)
+                          nav.go(view, { kind: "Listening", ratingKey: song });
+                      }}
+                      onMinimize={() => nav.back()}
+                      onProgressSaved={() => void progress.refresh("Quiet")}
+                    />
+                  </Dock>
                 </SidebarInset>
 
                 <MobileNav
@@ -593,6 +596,10 @@ export function SignedIn(props: {
                 actions={paletteActions}
                 onFound={elsewhere.openFound}
                 onStartRoom={rooms.start}
+                onAdded={(said) => {
+                  page.closeModal();
+                  notices.tell("Playlist", said);
+                }}
                 onClose={page.closeModal}
               />
             </div>

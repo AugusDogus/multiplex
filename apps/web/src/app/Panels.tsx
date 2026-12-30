@@ -22,6 +22,8 @@ export function Panels(props: {
   readonly actions: readonly PaletteAction[];
   readonly onFound: (found: Found) => void;
   readonly onStartRoom: (item: MediaItem, users: readonly number[]) => Promise<void>;
+  /** The item of the playlist panel is in a playlist now; `said` tells which. */
+  readonly onAdded: (said: string) => void;
   readonly onClose: () => void;
 }) {
   const { modal } = props;
@@ -72,6 +74,7 @@ export function Panels(props: {
         server={server}
         item={modal.kind === "Playlist" ? modal.item : null}
         open={modal.kind === "Playlist"}
+        onAdded={props.onAdded}
         onOpenChange={(isOpen) => {
           if (!isOpen) props.onClose();
         }}
