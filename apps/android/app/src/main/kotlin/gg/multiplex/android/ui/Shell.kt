@@ -31,7 +31,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,10 +72,13 @@ import gg.multiplex.android.ui.screens.PLAYBACK
 import gg.multiplex.android.ui.screens.PersonPage
 import gg.multiplex.android.ui.screens.PlaybackPage
 import gg.multiplex.android.ui.screens.MusicSheet
+import gg.multiplex.android.ui.screens.ReachNotice
 import gg.multiplex.android.ui.screens.SearchScreen
+import gg.multiplex.android.ui.screens.ServerChoices
 import gg.multiplex.android.ui.screens.StartRoomSheet
 import gg.multiplex.android.ui.screens.YouSheet
 import gg.multiplex.android.ui.screens.crumbs
+import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.theme.Multiplex
 
 /** The library the Library tab shows, or null while the server the last one was on is still answering. */
@@ -137,20 +142,37 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
     // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
     val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.half, bottom = bottomChrome.shellPx.toDp()) }
 
-    CompositionLocalProvider(LocalNavigator provides nav) {
+    WhileInFront(viewModel)
+    val source = when (page) {
+        is Page.Item -> page.server
+        is Page.Grid -> page.server
+        is Page.Person -> page.server
+        null -> (library as? LibrarySource.OnServer)?.server.takeIf { nav.destination == Destination.Library }
+        else -> null
+    }
+    val reach = rememberPageReach(viewModel, source?.machineIdentifier, home.server.machineIdentifier, page?.key ?: nav.destination.name)
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(choosing) { viewModel.holdReaching(choosing) }
+    LaunchedEffect(reach.reaching == null) { if (reach.reaching == null) choosing = false }
+    val copies = downloadedItems(home, viewModel)
+    val openDownloads = { nav.openLibrary(LibrarySource.Downloads) }.takeIf { copies.isNotEmpty() && (page != null || nav.destination != Destination.Library || library != LibrarySource.Downloads) }
+    val notice = @Composable { ReachNotice(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }
+
+    CompositionLocalProvider(LocalNavigator provides nav, LocalPageReach provides reach) {
         Box(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize()) {
                 if (!compact) Rail(home, nav)
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     CompositionLocalProvider(LocalChromePadding provides chrome) {
-                        Box(Modifier.fillMaxSize().hazeSource(haze)) { CurrentScreen(viewModel, home, nav, library) }
+                        Box(Modifier.fillMaxSize().hazeSource(haze)) { CurrentScreen(viewModel, home, nav, library, notice) }
                     }
                     // Search brings its own field, and Live TV and Downloads have no tabs to put beside their title.
                     if (page != null || nav.destination != Destination.Search) {
-                        TopBar(
-                            clear = page is Page.Item && nav.scrolled[page.key] != true,
-                            modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height },
-                        ) { BarContent(viewModel, home, nav, library, shelves, compact) }
+                        // The page begins under both, so the notice covers nothing until it is scrolled.
+                        Column(Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height }) {
+                            TopBar(clear = page is Page.Item && nav.scrolled[page.key] != true) { BarContent(viewModel, home, nav, library, shelves, compact) }
+                            notice()
+                        }
                     }
                     if (compact) {
                         // Under the capsule, over the content: scrolling titles fade out before they reach the
@@ -180,6 +202,10 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
             }
 
             if (nav.playerOpen) {
+                WaitingPlayer(viewModel) {
+                    nav.playerOpen = false
+                    viewModel.stopPlayback()
+                }
                 PlayerSlot(viewModel, together = together, onClose = { synced ->
                     nav.playerOpen = false
                     // The room's video only hides, so its lobby keeps seats, invites and the way back; solo media stops.
@@ -190,6 +216,8 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
                 })
             }
             lightbox?.let { LightboxOverlay(it, viewModel) }
+            val waiting = reach.reaching
+            if (choosing && waiting != null) Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) { ServerChoices(viewModel, waiting) { choosing = false } }
         }
 
         if (nav.youOpen) YouSheet(home, viewModel, onDismiss = { nav.youOpen = false })
@@ -212,7 +240,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
 
 /** What is on screen, as its own key: [Page.key], or the destination. */
 @Composable
-private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource?) {
+private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource?, notice: @Composable () -> Unit) {
     val saved = rememberSaveableStateHolder()
     val fade = Multiplex.fadeSpec()
     AnimatedContent(
@@ -232,7 +260,7 @@ private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, l
                 null -> when (destination) {
                     Destination.Home -> HomeScreen(home, viewModel)
                     Destination.Library -> LibraryScreen(library, home, viewModel)
-                    Destination.Search -> SearchScreen(viewModel)
+                    Destination.Search -> SearchScreen(viewModel, notice)
                 }
             }
         }

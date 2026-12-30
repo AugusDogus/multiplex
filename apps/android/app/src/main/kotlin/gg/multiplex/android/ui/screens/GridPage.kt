@@ -85,7 +85,7 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
             ItemTile(item, viewModel, width = width, onClick = { nav.open(server, item, state.items) })
         }
         if (state.loading) items(SKELETON_TILES) { TileSkeleton(width) }
-        state.error?.let { error -> fullRow("error") { InlineMessage(error, onRetry = paged::retry) } }
+        state.error?.let { error -> fullRow("error") { InlineMessage(error, onRetry = paged::retry, lacks = !state.done) } }
         if (state.done && state.items.isEmpty()) fullRow("empty") { InlineMessage(empty) }
     }
 }

@@ -44,6 +44,8 @@ enum class PlaybackProblem(private val cause: String) {
     ).joinToString(" ")
 }
 
+const val GOES_ON = "Once it answers, this goes on by itself from the same place."
+
 /** What the player says while it waits for its server. Paused, it stays so once the server answers. */
 fun waitMessage(loss: ServerLoss, server: String?, paused: Boolean, inRoom: Boolean): String = listOf(
     "${ServerLoss.title(server)}.",
@@ -51,7 +53,7 @@ fun waitMessage(loss: ServerLoss, server: String?, paused: Boolean, inRoom: Bool
     when {
         inRoom -> "Once it answers, this goes on from where the room is."
         paused -> "Your place is kept."
-        else -> "Once it answers, this goes on by itself from the same place."
+        else -> GOES_ON
     },
 ).joinToString(" ")
 

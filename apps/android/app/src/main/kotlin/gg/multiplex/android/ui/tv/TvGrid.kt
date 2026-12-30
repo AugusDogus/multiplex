@@ -130,7 +130,7 @@ internal fun TvGridPage(page: TvPage.Grid, viewModel: AppViewModel, nav: TvNavig
                     if (state.loading) item(key = "loading") { GridSkeletonLine(grid.columns, grid.lines.first().cards.first().shape, Tv.safeX) }
                 }
                 state.loading -> TvShelvesSkeleton("Loading ${page.title}")
-                else -> TvMessage(state.error?.message ?: "Nothing here any more.", if (state.error != null) paged::retry else null)
+                else -> state.error?.let { TvProblem(it, paged::retry) } ?: TvMessage("Nothing here any more.", null)
             }
         }
     }

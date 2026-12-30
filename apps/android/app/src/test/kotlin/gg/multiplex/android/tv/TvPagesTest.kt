@@ -39,6 +39,7 @@ import gg.multiplex.android.ui.tv.itemActions
 import gg.multiplex.android.ui.tv.libraryTabs
 import gg.multiplex.android.ui.tv.lobbyActions
 import gg.multiplex.android.ui.tv.menuItems
+import gg.multiplex.android.ui.tv.noticeWays
 import gg.multiplex.android.ui.tv.playerBack
 import gg.multiplex.android.ui.tv.playerButtons
 import gg.multiplex.android.ui.tv.playerRows
@@ -69,6 +70,9 @@ import gg.multiplex.core.offline.DownloadRecord
 import gg.multiplex.core.offline.DownloadTicket
 import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.playback.PlayerPrompt
+import gg.multiplex.core.reach.ReachWhy
+import gg.multiplex.core.reach.Reaching
+import gg.multiplex.core.reach.Unreached
 import gg.multiplex.core.together.Room
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -104,6 +108,17 @@ class TvPagesTest {
 
     private val movies = Section("1", "movie", "Movies")
     private val anime = Section("4", "show", "Anime")
+
+    // A server that is gone
+
+    @Test
+    fun `the notice offers another server only on pages of Home's, and downloads only when there are any`() {
+        val state = Reaching("Den", "Augie", Unreached(ReachWhy.Server))
+        fun ways(isHome: Boolean, hasDownloads: Boolean, homeBlocked: Boolean) = noticeWays(state, isHome, hasDownloads, homeBlocked).map { it.items }
+        assertEquals(listOf(listOf("again", "servers"), listOf("offline")), ways(isHome = true, hasDownloads = true, homeBlocked = false))
+        assertEquals(listOf(listOf("again")), ways(isHome = false, hasDownloads = false, homeBlocked = false))
+        assertEquals(listOf(listOf("again", "servers"), listOf("allow")), ways(isHome = true, hasDownloads = false, homeBlocked = true))
+    }
 
     // Menu
 

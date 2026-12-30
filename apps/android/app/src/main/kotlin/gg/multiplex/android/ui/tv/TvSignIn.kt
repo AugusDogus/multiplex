@@ -38,6 +38,7 @@ import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.screens.NO_SERVER_LIST
+import gg.multiplex.android.ui.screens.OPEN_DOWNLOADS
 import gg.multiplex.android.ui.screens.linkPrompt
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.rememberClock
@@ -163,7 +164,7 @@ internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean
                 if ("allow" in ways) TvButton(FocusSpot("choices", "allow"), LocalNetwork.ALLOW, viewModel::allowHome)
                 if (other != null) TvButton(FocusSpot("choices", "other"), "Open ${other.name}", { onChoosing(true); viewModel.pickServer(other) })
                 TvButton(FocusSpot("choices", "servers"), "Choose Server", { onChoosing(true) })
-                if (onOffline != null) TvButton(FocusSpot("choices", "offline"), "Open Offline Downloads", onOffline)
+                if (onOffline != null) TvButton(FocusSpot("choices", "offline"), OPEN_DOWNLOADS, onOffline)
                 TvButton(FocusSpot("choices", "sign-out"), "Sign Out", viewModel::signOut)
             }
         }
@@ -171,7 +172,7 @@ internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean
 }
 
 @Composable
-private fun TvServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
+internal fun TvServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
     val focus = remember { TvFocus() }
     val pick by viewModel.serverPick.collectAsStateWithLifecycle()
     val servers = state.failure?.servers.orEmpty()

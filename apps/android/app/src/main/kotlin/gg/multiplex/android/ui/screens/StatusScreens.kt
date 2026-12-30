@@ -213,7 +213,7 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
         if (other != null) {
             FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        if (onOffline != null) FilledTonalButton(onClick = onOffline) { Text("Open Offline Downloads") }
+        if (onOffline != null) FilledTonalButton(onClick = onOffline) { Text(OPEN_DOWNLOADS) }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
@@ -225,7 +225,7 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
 }
 
 @Composable
-private fun TryStatus(state: Reaching, nowMs: Long) = Row(
+internal fun TryStatus(state: Reaching, nowMs: Long) = Row(
     horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -257,7 +257,7 @@ private val ArrowMargin = 12.dp
 internal const val NO_SERVER_LIST = "plex.tv lists your servers, and it has not answered yet."
 
 @Composable
-private fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
+internal fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
     val pick by viewModel.serverPick.collectAsStateWithLifecycle()
     val servers = state.failure?.servers.orEmpty()
     val spacing = Multiplex.spacing

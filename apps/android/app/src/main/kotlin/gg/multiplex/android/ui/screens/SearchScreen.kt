@@ -55,6 +55,7 @@ import gg.multiplex.android.SearchState
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.ServerScope
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.PersonHit
@@ -78,7 +79,7 @@ private const val SERVER_FRACTION = 0.3f
 /** Search across every connected server. Each result says what it is and which server has it. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun SearchScreen(viewModel: AppViewModel) {
+internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Unit = {}) {
     val nav = LocalNavigator.current
     var query by rememberSaveable { mutableStateOf("") }
     val state by viewModel.search.collectAsStateWithLifecycle()
@@ -120,6 +121,7 @@ internal fun SearchScreen(viewModel: AppViewModel) {
             ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus),
         )
+        notice()
         when (val s = state) {
             SearchState.Idle -> Gutters { InlineMessage("Find movies, shows, episodes, music and people on every server you can reach.") }
             is SearchState.Searching -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
@@ -152,7 +154,7 @@ internal fun SearchScreen(viewModel: AppViewModel) {
                 }
                 groups(below)
                 s.results.failures.firstOrNull()?.let { failure ->
-                    item(key = "failures") { Box(Modifier.padding(top = spacing.half)) { Gutters { InlineMessage("Some servers did not answer. ${failure.message}", onRetry = { viewModel.search(s.query) }, failure.details) } } }
+                    item(key = "failures") { Box(Modifier.padding(top = spacing.half)) { Gutters { if (!isSaid(failure)) InlineMessage("Some servers did not answer. ${failure.message}", onRetry = { viewModel.search(s.query) }, failure.details) } } }
                 }
             }
         }

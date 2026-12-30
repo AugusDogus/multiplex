@@ -14,8 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
@@ -49,7 +49,10 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import gg.multiplex.android.ui.LocalKnownServers
+import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexBadge
+import gg.multiplex.android.ui.primitives.ServerPicture
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -140,9 +143,9 @@ internal fun TvTitleBlock(stage: TvStage, modifier: Modifier = Modifier, compact
 @Composable
 private fun StageTitle(stage: TvStage, compact: Boolean) {
     val style = MaterialTheme.typography.displaySmall
-    val server = stage.server
+    val server = stage.server?.let { LocalKnownServers.current[it.machineIdentifier] ?: it }
     val path = stage.titleArt
-    var failed by remember(path) { mutableStateOf(false) }
+    var failed by remember(path, LocalReturns.current) { mutableStateOf(false) }
     val height = Tv.shelfTop * if (compact) COMPACT_ART_FRACTION else TITLE_ART_FRACTION
     val width = Multiplex.viewport.width * (MultiplexTokens.Primitive.HeroLogoMaxWidthPct / 100f)
     val url = if (server == null || path == null) null else with(LocalDensity.current) { LibraryClient.titleArtUrl(server, path, width.toPx(), height.toPx()) }
@@ -183,10 +186,11 @@ internal fun TvBackdrop(stage: TvStage?, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf(wanted) }
     var tint by remember { mutableStateOf(palette.canvas) }
     val context = LocalContext.current
+    val known = LocalKnownServers.current
     LaunchedEffect(wanted) {
         delay(MultiplexTokens.Motion.SheetMs.toLong())
         shown = wanted
-        val sample = stage?.server?.let { server -> stage.art?.let { LibraryClient.imageUrl(server, it, SAMPLE_WIDTH.toFloat(), SAMPLE_HEIGHT.toFloat()) } }
+        val sample = stage?.server?.let { known[it.machineIdentifier] ?: it }?.let { server -> stage.art?.let { LibraryClient.imageUrl(server, it, SAMPLE_WIDTH.toFloat(), SAMPLE_HEIGHT.toFloat()) } }
         val result = sample?.let { SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(it).allowHardware(false).build()) }
         tint = (result as? SuccessResult)?.let { withContext(Dispatchers.Default) { average(it.image.toBitmap()) } } ?: palette.canvas
     }
@@ -196,10 +200,9 @@ internal fun TvBackdrop(stage: TvStage?, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize().background(Brush.linearGradient(listOf(near, far)))) {
         Crossfade(shown, Modifier.align(Alignment.TopEnd).size(width, height), Multiplex.fadeSpec(), label = "backdrop") { url ->
             if (url != null) {
-                AsyncImage(
-                    model = url,
+                ServerPicture(
+                    url,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize()
                         // The mask needs its own layer: it erases the picture, not the tinted canvas under it.

@@ -182,7 +182,8 @@ internal val LocalDownloads = compositionLocalOf<Map<String, DownloadState>> { e
 /** Everything in [content] is on [server]: its artwork, its downloads and the actions on it. */
 @Composable
 internal fun ServerScope(viewModel: AppViewModel, server: VerifiedServer, content: @Composable () -> Unit) {
-    val images = remember(server) { ImageResolver { path, width, height -> LibraryClient.imageUrl(server, path, width, height) } }
+    val reached = LocalKnownServers.current[server.machineIdentifier] ?: server
+    val images = remember(reached) { ImageResolver { path, width, height -> LibraryClient.imageUrl(reached, path, width, height) } }
     val states by viewModel.downloads.collectAsState()
     val downloads = remember(states, server) { viewModel.scopeOn(server)?.let { DownloadManager.scoped(states, it) }.orEmpty() }
     CompositionLocalProvider(LocalServer provides server, LocalImages provides images, LocalDownloads provides downloads, content = content)

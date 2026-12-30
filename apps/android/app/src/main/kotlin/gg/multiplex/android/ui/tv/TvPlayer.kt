@@ -52,6 +52,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -61,6 +62,7 @@ import gg.multiplex.android.GoingOn
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.GOES_ON
 import gg.multiplex.android.playback.waitMessage
 import gg.multiplex.android.ui.KeepAwake
 import gg.multiplex.android.ui.LiveView
@@ -151,6 +153,7 @@ private fun isSelect(event: KeyEvent) = event.key == Key.DirectionCenter || even
 internal fun TvPlayer(viewModel: AppViewModel, nav: TvNavigator, together: TogetherState, active: Boolean) {
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
     val opening by viewModel.opening.collectAsStateWithLifecycle()
+    val gone by viewModel.gone.collectAsStateWithLifecycle()
     val playing = (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }
     val room = (together as? TogetherState.InRoom)?.takeIf { WatchTogether.syncs(it, playing?.nowPlaying?.ratingKey) }
     val focus = remember { TvFocus() }
@@ -170,7 +173,13 @@ internal fun TvPlayer(viewModel: AppViewModel, nav: TvNavigator, together: Toget
         if (playing == null) {
             BackHandler(enabled = active, onBack = close)
             TvFocusScope(focus, listOf(FocusRow(VIDEO, listOf(VIDEO))), active, Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().focusSpot(VIDEO, VIDEO).focusable().semantics { contentDescription = "Starting the video" }, contentAlignment = Alignment.Center) { BusySpinner(Modifier.size(Tv.action)) }
+                Box(Modifier.fillMaxSize().focusSpot(VIDEO, VIDEO).focusable().semantics { contentDescription = "Starting the video" }, contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
+                        BusySpinner(Modifier.size(Tv.action))
+                        // Its server is only remembered from last time, so there is no stream to wait for yet.
+                        gone.values.firstOrNull { it.failure != null }?.let { Text("${it.title}. ${it.why} $GOES_ON", Modifier.width(Tv.copyWidth), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center) }
+                    }
+                }
             }
         } else {
             Playing(playing, room, viewModel, nav, focus, active, close)

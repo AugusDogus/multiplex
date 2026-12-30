@@ -24,6 +24,7 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import kotlinx.coroutines.launch
@@ -44,7 +45,7 @@ internal fun nothingWith(server: String, person: String): String = "$server has 
 internal fun PersonPage(page: Page.Person, viewModel: AppViewModel) {
     val nav = LocalNavigator.current
     val found by remember(page.key) { viewModel.catalog.appearances(page.server, page.id) }.collectAsStateWithLifecycle()
-    LaunchedEffect(page.key) { viewModel.catalog.loadAppearances(page.server, page.id) }
+    LaunchedEffect(page.key, LocalReturns.current) { viewModel.catalog.loadAppearances(page.server, page.id) }
     val scope = rememberCoroutineScope()
     val width = gridTileWidth()
     PosterGrid {

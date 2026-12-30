@@ -26,6 +26,8 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
+import gg.multiplex.android.ui.isSaid
+import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.screens.lengthOf
 import gg.multiplex.android.ui.screens.nothingWith
 import gg.multiplex.android.ui.theme.Multiplex
@@ -71,7 +73,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     val version by viewModel.progressVersion.collectAsStateWithLifecycle()
     val details by remember(page.key) { viewModel.catalog.details(server, page.item) }.collectAsStateWithLifecycle()
     LaunchedEffect(page.key, version) { viewModel.loadDetails(server, page.item) }
-    LaunchedEffect(page.key) { if (page.item.type == "movie" || page.item.type == "show" || page.item.type == "episode") viewModel.catalog.loadRelated(server, page.item) }
+    LaunchedEffect(page.key, LocalReturns.current) { if (page.item.type == "movie" || page.item.type == "show" || page.item.type == "episode") viewModel.catalog.loadRelated(server, page.item) }
     val scope = rememberCoroutineScope()
     val item = details.item
     val watchlist = rememberWatchlistToggle(item, viewModel)
@@ -80,7 +82,8 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     val shelves = remember(details) { itemShelves(server, details) }
     val grid = remember(children, item.type) { if (item.type in GRIDS) TvGridModel.of(cardsOf(server, children)) else null }
     val tracks = if (item.type in LISTS) children else emptyList()
-    val failed = details.error?.takeIf { details.children == null }
+    // What the page shows is right all the same when only its server is gone, which the notice says.
+    val failed = details.error?.takeUnless { isSaid(it, lacks = details.children == null) }
     val focus = nav.focus(page)
     val stage = TvStage.of(server, item, page = true)
     OnStage(stage)
@@ -119,7 +122,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
 @Composable
 internal fun TvPersonPage(page: TvPage.Person, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val found by remember(page.key) { viewModel.catalog.appearances(page.server, page.id) }.collectAsStateWithLifecycle()
-    LaunchedEffect(page.key) { viewModel.catalog.loadAppearances(page.server, page.id) }
+    LaunchedEffect(page.key, LocalReturns.current) { viewModel.catalog.loadAppearances(page.server, page.id) }
     val scope = rememberCoroutineScope()
     val titles = found
     TvShelfPage(
@@ -132,7 +135,8 @@ internal fun TvPersonPage(page: TvPage.Person, viewModel: AppViewModel, nav: TvN
         },
         nav,
         viewModel,
-        empty = (titles as? Remote.Failed)?.error?.message ?: nothingWith(page.server.name, page.name),
+        empty = nothingWith(page.server.name, page.name),
+        error = (titles as? Remote.Failed)?.error,
         onRetry = { scope.launch { viewModel.catalog.loadAppearances(page.server, page.id) }; Unit }.takeIf { titles is Remote.Failed },
     )
 }
@@ -221,7 +225,8 @@ private fun TvSeasonPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavi
         Column(Modifier.padding(top = Tv.shelfTop), verticalArrangement = Arrangement.spacedBy(Tv.half)) {
             when {
                 episodes == null && details.error == null -> TvShelvesSkeleton("Loading ${season.title}", shape = CardShape.Still)
-                episodes.isNullOrEmpty() -> TvMessage(details.error?.message ?: "No episodes in ${season.title} yet.", { scope.launch { viewModel.loadDetails(server, season) } })
+                episodes == null -> details.error?.let { TvProblem(it) { scope.launch { viewModel.loadDetails(server, season) } } }
+                episodes.isEmpty() -> TvMessage("No episodes in ${season.title} yet.", { scope.launch { viewModel.loadDetails(server, season) } })
                 else -> {
                     ShelfTitle(MediaFacts.episodeCount(episodes.size).replaceFirstChar(Char::uppercaseChar), Modifier.padding(start = Tv.inset))
                     TvRow(row, episodes, key = { it.ratingKey }) { entry ->

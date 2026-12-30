@@ -54,6 +54,7 @@ import gg.multiplex.android.Phase
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.primitives.LocalNotice
+import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexNotice
 import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.android.ui.primitives.NoticeTimeout
@@ -89,7 +90,7 @@ fun MultiplexApp(viewModel: AppViewModel) {
     val playback by viewModel.engine.status.collectAsStateWithLifecycle()
     CompositionLocalProvider(LocalNotice provides notice, LocalBottomChrome provides chrome, LocalPhotoOrigin provides viewModel.photoOrigin) {
         Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
-            Screens(viewModel)
+            PictureScope(viewModel) { Screens(viewModel) }
             // Picture-in-picture has no room for either; a notice waits, unread, for the full app.
             if (!pip) {
                 val system = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues().calculateBottomPadding()
@@ -161,7 +162,22 @@ private fun Screens(viewModel: AppViewModel) {
 @Composable
 internal fun HoldReaching(viewModel: AppViewModel, busy: Boolean) {
     LaunchedEffect(busy) { viewModel.holdReaching(busy) }
+    WhileInFront(viewModel)
+}
+
+/** With nobody looking, no server is asked whether it is back. */
+@Composable
+internal fun WhileInFront(viewModel: AppViewModel) {
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.cameToFront() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.leftFront() }
+}
+
+/** What pictures need to know, on every page of the phone and the TV app. */
+@Composable
+internal fun PictureScope(viewModel: AppViewModel, content: @Composable () -> Unit) {
+    val known by viewModel.servers.collectAsStateWithLifecycle()
+    val returns by viewModel.returns.collectAsStateWithLifecycle()
+    CompositionLocalProvider(LocalKnownServers provides known.servers, LocalReturns provides returns, content = content)
 }
 
 @Composable

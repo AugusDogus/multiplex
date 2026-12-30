@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.AndroidDecoderSupport
@@ -40,6 +41,7 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistTitle
 import gg.multiplex.core.media.SearchResults
+import gg.multiplex.core.media.Section
 import gg.multiplex.core.media.StreamSelection
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.media.TunedSession
@@ -48,6 +50,7 @@ import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.errorOrNull
+import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.offline.DownloadKey
@@ -69,10 +72,15 @@ import gg.multiplex.core.playback.QueueKind
 import gg.multiplex.core.playback.ViewingReporter
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.reach.Attempt
+import gg.multiplex.core.reach.LastVisit
+import gg.multiplex.core.reach.ReachWhy
 import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.Reconnect
 import gg.multiplex.core.reach.ServerChoice
 import gg.multiplex.core.reach.ServerLoss
+import gg.multiplex.core.reach.ServerWatch
+import gg.multiplex.core.reach.Servers
+import gg.multiplex.core.reach.Unreached
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncPlayOptions
@@ -107,6 +115,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -115,6 +124,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A server's channels, from every DVR it has, and what they air in the window. */
 data class LiveTv(val lineups: List<Pair<Dvr, List<Channel>>>, val guide: List<EpgAiring>, val windowStartMs: Long, val windowEndMs: Long, val loadedAtMs: Long = windowStartMs) {
@@ -471,7 +481,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The channel playing; null when what plays is not one. */
     val liveChannel: StateFlow<LiveChannel?> = _liveChannel.asStateFlow()
 
+    /** The tries of an app that has nothing to show yet. */
     private var reconnect: Reconnect<OpenedAccount>? = null
+
+    /** The servers as they are reached now, for whatever makes an address of one. */
+    val servers: StateFlow<Servers.Known> = graph.servers.known
+
+    private var lookedAt: String? = null
+
+    /** What came of looking for a server that was gone. */
+    private sealed interface Regained {
+        data class Account(val opened: OpenedAccount) : Regained
+        data class One(val server: VerifiedServer) : Regained
+    }
+
+    private val watch = ServerWatch<Regained>(
+        viewModelScope,
+        SystemClock::elapsedRealtime,
+        isWatched = { it == home?.server?.machineIdentifier || it == lookedAt },
+        look = ::lookAt,
+        reopen = ::reopen,
+        first = { id, why -> Reaching(serverNamed(id)?.name, home?.session?.user?.title, why) },
+        onEnd = { id, end ->
+            when (end) {
+                is Attempt.Opened -> when (val regained = end.value) {
+                    is Regained.Account -> settle(Attempt.Opened(regained.opened))
+                    is Regained.One -> regain(regained.server)
+                }
+                Attempt.Refused -> settle(Attempt.Refused)
+                is Attempt.Failed -> Unit
+            }
+            graph.servers.setGone(id, null)
+        },
+        onBack = ::isBack,
+    )
+
+    /** The servers that do not answer, and how the tries go. */
+    val gone: StateFlow<Map<String, Reaching>> = watch.gone
+    val doubted: StateFlow<Set<String>> = watch.doubted
+
+    /** Bumps when a server answers again, so what failed meanwhile is asked for once more. */
+    private val _returns = MutableStateFlow(0)
+    val returns: StateFlow<Int> = _returns.asStateFlow()
     private var pickJob: Job? = null
     private val _serverPick = MutableStateFlow<ServerPick?>(null)
     val serverPick: StateFlow<ServerPick?> = _serverPick.asStateFlow()
@@ -505,7 +556,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch { reportLive() }
         // A network that is back also gives up on a try from before it was.
-        viewModelScope.launch { graph.network.online.drop(1).collect { if (it) reconnect?.again(restart = true) } }
+        viewModelScope.launch { graph.network.online.drop(1).collect { if (it) againAll(restart = true) } }
+        graph.servers.listener = object : Servers.Listener {
+            private fun hear(block: () -> Unit) {
+                viewModelScope.launch(Dispatchers.Main.immediate) { block() }
+            }
+
+            override fun onAnswer(machineIdentifier: String, loss: ServerLoss?) {
+                if (loss != null) hear { watch.doubt(machineIdentifier, missed = true) }
+            }
+
+            override fun onSlow(machineIdentifier: String) = hear { watch.doubt(machineIdentifier, missed = false) }
+
+            override fun onWanted(machineIdentifier: String) = hear { watch.wanted(machineIdentifier) }
+        }
+        viewModelScope.launch { watch.gone.collect(::noteGone) }
+        // The player finds out first when it is what asks the most.
+        viewModelScope.launch {
+            engine.status.map { (it as? PlaybackStatus.Active)?.waitsFor != null }.distinctUntilChanged().collect { waits ->
+                playbackServer?.takeIf { waits }?.let { watch.doubt(it.machineIdentifier, missed = false) }
+            }
+        }
         viewModelScope.launch {
             combine(_phase, _watchlist) { phase, watchlist -> (phase as? Phase.Ready)?.home?.scope to Watchlist.guids(watchlist) }
                 .distinctUntilChanged()
@@ -533,6 +604,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        graph.servers.listener = null
         closeRoom()
         if ((engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.track == MediaTrack.Video) stopPlayback()
         exo.release()
@@ -591,6 +663,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val token = graph.credentials.token ?: return
         // A try under way can be waiting for an address that was blocked when it began.
         val h = home ?: return reconnect?.again(restart = true) ?: Unit
+        if (watch.gone.value.isNotEmpty()) return watch.againAll(restart = true)
         val isBusy = _together.value is TogetherState.InRoom || _roomRequest.value != null || engine.status.value !is PlaybackStatus.Idle
         if (h.server.local || isBusy) {
             unreachable.forEach { retryShelf(it.resource.clientIdentifier) }
@@ -650,6 +723,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             clearSearch()
             resetAccountLists()
             pauseDownloads()
+            forgetKept()
             graph.credentials.saveIdentity(token)
         }
         connect(token)
@@ -662,12 +736,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         resetAccountLists()
         stopReaching()
         pauseDownloads()
+        forgetKept()
         graph.credentials.saveIdentity(null)
         askForSignIn()
     }
 
+    /** Nothing of an account that is signed out stays on the device. */
+    private fun forgetKept() {
+        graph.answers.wipe()
+        graph.appScope.launch(Dispatchers.IO) { SingletonImageLoader.get(getApplication<Application>()).run { diskCache?.clear(); memoryCache?.clear() } }
+    }
+
     private fun resetAccountLists() {
         accountLoads.cancel()
+        watch.leaveAll()
+        graph.servers.close()
         _linkedTitle.value = null
         _notice.value = null
         _friendPicker.value = null
@@ -711,19 +794,113 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         reconnect = link
         connectJob = viewModelScope.launch {
-            val shown = launch { link.state.collect { _phase.value = Phase.Reaching(it, credentials.profileUuid) } }
+            val kept = openKept(token)
+            if (kept != null) {
+                reconnect = null
+                watch.starting(kept, link)
+            }
+            val shown = launch {
+                link.state.collect { if (kept == null) _phase.value = Phase.Reaching(it, credentials.profileUuid) else watch.show(kept, it) }
+            }
             val end = link.run()
             shown.cancel()
+            kept?.let(watch::settled)
             settle(end)
+            if (kept != null && end is Attempt.Opened) isBack(kept)
         }
     }
 
+    /** Opens on what was here last time. The server it is of, or null when nothing was kept. */
+    private suspend fun openKept(token: String): String? {
+        val profile = graph.credentials.profileUuid ?: return null
+        val visit = graph.lastVisits.read(profile, graph.credentials.preferredServer) ?: return null
+        val parts = homeLoader.kept(profile, visit.server, visit.pins) ?: return null
+        graph.servers.open(profile, visit.servers)
+        show(OpenedAccount(Session(visit.user, token), visit.server, visit.servers, emptyList(), parts), isKept = true)
+        return visit.server.machineIdentifier
+    }
+
+    // A server that goes while the app is open
+
+    private fun serverNamed(id: String): VerifiedServer? = home?.servers?.firstOrNull { it.machineIdentifier == id }?.let(graph.servers::current)
+
+    /** Whether the server is there, by one light request. A refusal is an answer too. */
+    private suspend fun lookAt(id: String): Unreached? {
+        val h = home ?: return null
+        val server = serverNamed(id) ?: return null
+        val asked = withTimeoutOrNull(LOOK_MS) {
+            graph.discovery.verify(server).flatMap { graph.library.direct(h.session.user.uuid).sections(server) }
+        }
+        val loss = if (asked == null) ServerLoss.Silent else asked.errorOrNull()?.let(ServerLoss::of) ?: return null
+        val others = h.servers.map { ServerChoice(it.machineIdentifier, it.name, reachable = it.machineIdentifier != id && it.machineIdentifier !in graph.servers.known.value.gone) }
+        return Unreached(if (loss == ServerLoss.Failing) ReachWhy.ServerError else ReachWhy.Server, others.firstOrNull { it.machineIdentifier == id }, others)
+    }
+
+    /** One try to get back to a server: where it was, which needs no plex.tv, and then wherever plex.tv says it is. */
+    private suspend fun reopen(id: String, tries: Int): Attempt<Regained> {
+        val h = home ?: return Attempt.Refused
+        val server = serverNamed(id)
+        val why = lookAt(id)
+        if (server != null && why == null) {
+            if (id != h.server.machineIdentifier) return Attempt.Opened(Regained.One(server))
+            val parts = homeLoader.load(h.session, server) { watchChanges }
+            if (parts is PlexResult.Ok) return Attempt.Opened(Regained.Account(OpenedAccount(h.session, server, h.servers.map(graph.servers::current), unreachable, parts.value)))
+        }
+        val gone = why ?: Unreached(ReachWhy.ServerError, ServerChoice(id, server?.name.orEmpty(), reachable = false))
+        if (id != h.server.machineIdentifier) {
+            val found = graph.discovery.find(id, h.session.token, Reconnect.identityTimeoutMs(tries))
+            return if (found is PlexResult.Ok) Attempt.Opened(Regained.One(found.value)) else Attempt.Failed(gone)
+        }
+        return when (val opened = openAccount(h.session.token, id, tries)) {
+            is Attempt.Opened -> Attempt.Opened(Regained.Account(opened.value))
+            // plex.tv would only say where it is.
+            is Attempt.Failed -> Attempt.Failed(if (opened.why.why == ReachWhy.Plex || opened.why.why == ReachWhy.PlexError) gone else opened.why)
+            Attempt.Refused -> Attempt.Refused
+        }
+    }
+
+    /** Another server than Home's answers again. */
+    private fun regain(server: VerifiedServer) {
+        graph.servers.add(server)
+        home?.let { h -> _phase.value = Phase.Ready(h.copy(servers = h.servers.map { if (it.machineIdentifier == server.machineIdentifier) server else it })) }
+    }
+
+    /** Nothing more is asked of what is gone. Until an account is reached, that is all of its servers. */
+    private fun noteGone(gone: Map<String, Reaching>) {
+        val known = graph.servers.known.value
+        val losses = gone.mapNotNull { (id, reaching) -> reaching.failure?.let { id to if (it.why == ReachWhy.ServerError) ServerLoss.Failing else ServerLoss.Silent } }.toMap()
+        val unreached = known.servers.values.filter { it.accessToken.isEmpty() }.map { it.machineIdentifier }.takeIf { losses.isNotEmpty() }.orEmpty()
+        for (id in known.servers.keys) graph.servers.setGone(id, losses[id] ?: ServerLoss.Silent.takeIf { id in unreached })
+    }
+
+    /** Reads again what failed, and what may have changed, now that the server with [id] answers. */
+    private fun isBack(id: String) {
+        val h = home ?: return
+        _returns.value++
+        _progressVersion.value++
+        catalog.refresh(id)
+        _playlists.value.keys.filter { it == id }.forEach { key -> h.servers.firstOrNull { it.machineIdentifier == key }?.let { loadPlaylists(it, again = true) } }
+        val shelf = _shelves.value.firstOrNull { it.id == id }
+        if (shelf != null && shelf.libraries !is Remote.Loaded) retryShelf(id)
+        val searched = _search.value
+        if (searched is SearchState.Failed) search(searched.query) else if (searched is SearchState.Results && searched.results.failures.isNotEmpty()) search(searched.query)
+        if (id == h.server.machineIdentifier) accountLoads.launch { findWatchlistTitles(Watchlist.guids(_watchlist.value)) }
+    }
+
+    /** Whose page is open, which can be another server than Home's. */
+    fun lookAtServer(id: String?) {
+        lookedAt = id
+        watch.leaveUnwatched()
+    }
+
     /** What the last try, or a server picked meanwhile, came to. False when that one does not answer either. */
-    private suspend fun settle(end: Attempt<OpenedAccount>): Boolean {
+    private fun settle(end: Attempt<OpenedAccount>): Boolean {
         when (end) {
             is Attempt.Failed -> return false
             is Attempt.Opened -> show(end.value)
             Attempt.Refused -> {
+                watch.leaveAll()
+                forgetKept()
                 askForSignIn()
                 notify("Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue.")
             }
@@ -736,16 +913,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopReaching() {
         connectJob?.cancel()
         pickJob?.cancel()
+        watch.leaveAll()
         reconnect = null
         _serverPick.value = null
     }
 
-    fun tryAgain() {
-        reconnect?.again()
+    fun tryAgain() = againAll()
+
+    private fun againAll(restart: Boolean = false) {
+        reconnect?.again(restart)
+        watch.againAll(restart)
     }
 
     /** The app is in front again: a viewer who is back need not sit out the wait. */
-    fun cameToFront() = tryAgain()
+    fun cameToFront() {
+        inFront = true
+        updateHold()
+        tryAgain()
+    }
+
+    /** With nobody there to see it, no server is asked whether it is back. */
+    fun leftFront() {
+        inFront = false
+        updateHold()
+    }
+
+    private var inFront = true
+    private var isChoosing = false
+
+    private fun updateHold() {
+        val hold = isChoosing || !inFront
+        reconnect?.hold(hold)
+        watch.hold(hold)
+    }
 
     /** Whether the viewer is choosing a server or using a download, and nothing may move away under them. */
     fun holdReaching(on: Boolean) {
@@ -753,7 +953,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pickJob?.cancel()
             _serverPick.value = null
         }
-        reconnect?.hold(on)
+        isChoosing = on
+        updateHold()
     }
 
     /** Opens [server] instead of the one that does not answer. */
@@ -767,6 +968,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _serverPick.value = ServerPick(server.machineIdentifier, failed = true)
             } else {
                 connectJob?.cancel()
+                watch.leaveAll()
                 settle(opened)
             }
         }
@@ -774,6 +976,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Home of [server], for a viewer who is signed in and browsing already. */
     private suspend fun loadServer(session: Session, servers: List<VerifiedServer>, server: VerifiedServer) {
+        // Only remembered, it has to be found first.
+        if (server.accessToken.isEmpty()) return connect(session.token)
         _phase.value = Phase.Reaching(Reaching(server.name, session.user.title), session.user.uuid)
         when (val loaded = homeLoader.load(session, server) { watchChanges }) {
             // It is waited for like any other, and the others are offered.
@@ -782,32 +986,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun show(opened: OpenedAccount) {
+    /** What [opened] is of the same profile and server as before shows on, brought up to date. [isKept] is what was here last time. */
+    private fun show(opened: OpenedAccount, isKept: Boolean = false) {
         val (session, server, servers, missing, parts) = opened
-        graph.credentials.saveOpened(server, session.user.title)
+        val before = home?.takeIf { it.scope == OfflineScope(session.user.uuid, server.machineIdentifier) }
+        if (!isKept) {
+            graph.credentials.saveOpened(server, session.user.title)
+            graph.servers.open(session.user.uuid, servers)
+            parts.pins.valueOrNull()?.let { graph.lastVisits.save(LastVisit(session.user, server, servers, it), session.token) }
+        }
         unreachable = missing
-        catalog.clear()
-        loadWatchlist(session)
+        if (before == null) catalog.clear()
+        if (before == null || _watchlist.value !is Remote.Loaded) loadWatchlist(session)
         _pinnedLibraries.value = when (val loaded = parts.pins) {
             is PlexResult.Ok -> PinnedLibraries(loaded.value)
             is PlexResult.Err -> {
                 notify("Your pinned libraries could not be loaded.", loaded.error)
-                PinnedLibraries.None
+                if (before == null) PinnedLibraries.None else _pinnedLibraries.value
             }
         }
         val resume = when (val loaded = parts.continueWatching) {
             is PlexResult.Ok -> loaded.value
             is PlexResult.Err -> {
                 notify("Continue Watching could not be loaded.", loaded.error)
-                emptyList()
+                before?.continueWatching.orEmpty()
             }
         }
         parts.hubs.errorOrNull()?.let { notify("Some of Home could not be loaded.", it) }
-        _phase.value = Phase.Ready(Home(session, server, servers, parts.libraries, resume, shown(parts.liveTv), parts.hubs.valueOrNull().orEmpty()))
+        // The titles of the Watchlist are looked up apart, and stay until they are again.
+        val libraries = parts.libraries.map { library -> library.copy(items = before?.libraries?.firstOrNull { it.section.key == library.section.key }?.items.orEmpty()) }
+        _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, shown(parts.liveTv), parts.hubs.valueOrNull() ?: before?.hubs.orEmpty()))
         loadPlaylists(server)
-        viewModelScope.launch { resumeDownloads(session.user.uuid) }
+        if (!isKept) viewModelScope.launch { resumeDownloads(session.user.uuid) }
         loadShelves()
-        loadProfiles()
+        if (_profiles.value !is Remote.Loaded) loadProfiles()
         roomsJob?.cancel()
         refreshRooms()
         joinPendingRoom()
@@ -837,7 +1049,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = home?.takeIf { it.scope == h.scope } ?: return
         when (found) {
             is PlexResult.Ok -> _phase.value = Phase.Ready(current.copy(libraries = found.value))
-            is PlexResult.Err -> notify("Multiplex could not check which Watchlist titles are on ${h.server.name}.", found.error)
+            // It is looked up again once the server is back.
+            is PlexResult.Err -> if (ServerLoss.of(found.error) == null) notify("Multiplex could not check which Watchlist titles are on ${h.server.name}.", found.error)
         }
     }
 
@@ -877,15 +1090,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun playlistsOn(server: VerifiedServer): List<Playlist> =
         (_playlists.value[server.machineIdentifier] as? Remote.Loaded)?.value.orEmpty()
 
-    /** Loads the playlists of [server], unless they are here or on their way. */
-    fun loadPlaylists(server: VerifiedServer) {
+    /** Loads the playlists of [server], unless they are here or on their way. [again] reads those that are here once more. */
+    fun loadPlaylists(server: VerifiedServer, again: Boolean = false) {
         val known = _playlists.value[server.machineIdentifier]
-        if (known is Remote.Loading || known is Remote.Loaded) return
-        setPlaylists(server, Remote.Loading)
-        val account = home?.session?.user?.uuid
-        viewModelScope.launch {
-            val loaded = graph.library.playlists(server)
-            if (home?.session?.user?.uuid == account) setPlaylists(server, loaded.toRemote())
+        if (known is Remote.Loading || (known is Remote.Loaded && !again)) return
+        val shown = MutableStateFlow(known ?: Remote.Idle)
+        accountLoads.launch {
+            val showing = viewModelScope.launch { shown.collect { if (it !is Remote.Idle) setPlaylists(server, it) } }
+            shown.fill(graph.library) { it.playlists(server) }
+            showing.cancel()
+            setPlaylists(server, shown.value)
         }
     }
 
@@ -943,7 +1157,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = LibrarySource.of(h.server, h.libraries.map { it.section }, hasLiveTv = h.liveTv?.channels?.isNotEmpty() == true)
         val others = h.servers.filter { it.machineIdentifier != h.server.machineIdentifier }
         _shelves.value = listOf(ServerShelf(h.server.machineIdentifier, h.server.name, Remote.Loaded(current))) +
-            others.map { ServerShelf(it.machineIdentifier, it.name, Remote.Loading) } +
+            others.map { other -> ServerShelf(other.machineIdentifier, other.name, _shelves.value.firstOrNull { it.id == other.machineIdentifier }?.libraries as? Remote.Loaded ?: Remote.Loading) } +
             unreachable.map { ServerShelf.failed(it.resource.clientIdentifier, it.resource.name, it.error) }
         others.forEach { server -> accountLoads.launch { loadShelf(server) } }
         unreachable.filter { it.late }.forEach { retryShelf(it.resource.clientIdentifier) }
@@ -954,14 +1168,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun loadShelf(server: VerifiedServer) {
-        val shelf = when (val sections = graph.library.sections(server)) {
-            is PlexResult.Err -> ServerShelf.failed(server.machineIdentifier, server.name, sections.error)
-            is PlexResult.Ok -> {
-                val hasLiveTv = sections.value.any { MediaKind.fromSectionType(it.type) == MediaKind.LiveTv }
-                ServerShelf(server.machineIdentifier, server.name, Remote.Loaded(LibrarySource.of(server, sections.value, hasLiveTv)))
-            }
+        fun shelf(sections: List<Section>): ServerShelf {
+            val hasLiveTv = sections.any { MediaKind.fromSectionType(it.type) == MediaKind.LiveTv }
+            return ServerShelf(server.machineIdentifier, server.name, Remote.Loaded(LibrarySource.of(server, sections, hasLiveTv)))
         }
-        setShelf(shelf)
+        graph.library.kept().sections(server).valueOrNull()?.let { setShelf(shelf(it)) }
+        when (val sections = graph.library.sections(server)) {
+            is PlexResult.Err -> if (_shelves.value.none { it.id == server.machineIdentifier && it.libraries is Remote.Loaded }) setShelf(ServerShelf.failed(server.machineIdentifier, server.name, sections.error))
+            is PlexResult.Ok -> setShelf(shelf(sections.value))
+        }
     }
 
     /** Tries a server that did not answer again; once it does, its libraries and search join the others. */
@@ -1259,7 +1474,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (current.scope != source.scope) return@launch
             when (loaded) {
                 is PlexResult.Ok -> _phase.value = Phase.Ready(current.withContinueWatching(loaded.value))
-                is PlexResult.Err -> notify("Continue Watching may be out of date.", loaded.error)
+                is PlexResult.Err -> if (ServerLoss.of(loaded.error) == null) notify("Continue Watching may be out of date.", loaded.error)
             }
         }
     }
@@ -1444,15 +1659,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         detailsJob?.cancel()
         val signedIn = home ?: return
         // A Watch Together room may play from another discovered server than the selected one.
-        val h = server?.let { signedIn.copy(server = it) } ?: signedIn
-        val local = graph.downloads.local(h.scope.key(item.ratingKey))
+        val wanted = server ?: signedIn.server
+        val local = graph.downloads.local(OfflineScope(signedIn.session.user.uuid, wanted.machineIdentifier).key(item.ratingKey))
+        val h = signedIn.copy(server = if (local != null) wanted else reached(wanted))
         val full = resolved ?: local?.item?.let { withPreferredTracks(h.scope, it) } ?: if (item.type == "movie" || item.type == "episode") {
             when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
                 is PlexResult.Ok -> loaded.value
                 is PlexResult.Err -> {
                     // Without its server it does not play at all, and the player says so.
                     if (ServerLoss.of(loaded.error) == null) notify("${item.title} plays without Skip Intro and a choice of subtitles.", loaded.error)
-                    item
+                    graph.library.kept().metadata(h.server, item.ratingKey).valueOrNull() ?: item
                 }
             }
         } else {
@@ -1477,6 +1693,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (current.item.ratingKey == full.ratingKey) _playing.value = current.copy(next = next)
             }
         }
+    }
+
+    /** [server] with its address, which one that is only remembered does not have until it is reached. */
+    private suspend fun reached(server: VerifiedServer): VerifiedServer {
+        val id = server.machineIdentifier
+        return graph.servers.known.first { it.of(server).accessToken.isNotEmpty() || id !in it.servers }.of(server)
     }
 
     /** A video about to play: [entry] is how, once that is planned, and [onServer] what Plex has selected for it. */
@@ -1640,11 +1862,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         fun List<MediaItem>.after(index: Int): MediaItem? = filter { (it.index ?: -1) > index }.minByOrNull { it.index ?: Int.MAX_VALUE }
         val season = episode.parentRatingKey ?: return null
         val index = episode.index ?: return null
-        graph.library.children(h.server, season).valueOrNull().orEmpty().after(index)?.let { return it }
+        // A server that is gone may be back by the time this one ends.
+        suspend fun children(key: String) = (graph.library.children(h.server, key).valueOrNull() ?: graph.library.kept().children(h.server, key).valueOrNull()).orEmpty()
+        children(season).after(index)?.let { return it }
         val show = episode.grandparentRatingKey ?: return null
         val seasonIndex = episode.parentIndex ?: return null
-        val nextSeason = graph.library.children(h.server, show).valueOrNull().orEmpty().after(seasonIndex) ?: return null
-        return graph.library.children(h.server, nextSeason.ratingKey).valueOrNull().orEmpty().minByOrNull { it.index ?: Int.MAX_VALUE }
+        val nextSeason = children(show).after(seasonIndex) ?: return null
+        return children(nextSeason.ratingKey).minByOrNull { it.index ?: Int.MAX_VALUE }
     }
 
     // Watch progress
@@ -1767,9 +1991,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.distinctUntilChanged().collectLatest { profile ->
             if (profile == null) return@collectLatest
-            var servers = home?.servers.orEmpty()
+            var servers = home?.servers.orEmpty().filter { it.accessToken.isNotEmpty() }
             while (true) {
-                val pending = offlineProgress.first { queue -> queue.entries.any { it.key.profileUuid == profile } }
+                val pending = combine(offlineProgress, graph.servers.known) { queue, known ->
+                    queue.takeIf { it.entries.any { entry -> entry.key.profileUuid == profile && entry.key.serverMachineId !in known.gone } }
+                }.filterNotNull().first()
                 val missing = pending.entries.any { entry ->
                     entry.key.profileUuid == profile && servers.none { it.machineIdentifier == entry.key.serverMachineId }
                 }
@@ -1798,7 +2024,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLightboxUrl(server: VerifiedServer, photo: MediaItem, widthPx: Float, heightPx: Float): String? {
-        val planned = PlaybackPlanner.plan(graph.identity, server, photo, decoders, 0, Viewport(widthPx, heightPx))
+        val planned = PlaybackPlanner.plan(graph.identity, graph.servers.current(server), photo, decoders, 0, Viewport(widthPx, heightPx))
         return ((planned as? PlexResult.Ok)?.value as? PlaybackIntent.Image)?.url
     }
 
@@ -1857,7 +2083,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun nowPlaying(h: Home?, item: MediaItem, track: MediaTrack, live: Boolean): NowPlaying {
-        val art = h?.let { home -> (item.thumb ?: item.art)?.let { LibraryClient.imageUrl(home.server, it, ART_PX, ART_PX) } }
+        val art = h?.let { home -> (item.thumb ?: item.art)?.let { LibraryClient.imageUrl(graph.servers.current(home.server), it, ART_PX, ART_PX) } }
         return NowPlaying(item.ratingKey, item.title, item.grandparentTitle ?: item.parentTitle ?: item.year?.toString()?.takeIf { item.type == "movie" }, art, track, live)
     }
 
@@ -2510,5 +2736,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         /** How often Plex hears that a channel is still watched. */
         const val LIVE_REPORT_MS = 10_000L
         const val SEARCH_DEBOUNCE_MS = 300L
+
+        /** How long a server may take to say that it is there. */
+        const val LOOK_MS = 5_000L
     }
 }

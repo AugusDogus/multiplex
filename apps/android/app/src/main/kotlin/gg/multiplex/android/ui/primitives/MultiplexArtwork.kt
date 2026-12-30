@@ -17,14 +17,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.compose.LocalPlatformContext
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.request.crossfade
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.media.PictureAddress
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -46,23 +41,11 @@ private fun fallbackIcon(aspect: MultiplexAspect): ImageVector = when (aspect) {
  */
 @Composable
 fun MultiplexArtwork(url: String?, aspect: MultiplexAspect, contentDescription: String?, modifier: Modifier = Modifier) {
-    var loaded by remember(url) { mutableStateOf(false) }
+    var loaded by remember(url?.let { PictureAddress.parse(it)?.key ?: it }) { mutableStateOf(false) }
     Box(modifier, contentAlignment = Alignment.Center) {
         if (!loaded) {
             Icon(fallbackIcon(aspect), null, Modifier.size(FallbackIconSize), tint = Multiplex.palette.textTertiary.copy(alpha = FALLBACK_ALPHA))
         }
-        if (url != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalPlatformContext.current)
-                    .data(url)
-                    .allowHardware(true)
-                    .crossfade(MultiplexTokens.Motion.LiftMs)
-                    .build(),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                onSuccess = { loaded = true },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        ServerPicture(url, contentDescription, Modifier.fillMaxSize(), onShown = { loaded = true })
     }
 }

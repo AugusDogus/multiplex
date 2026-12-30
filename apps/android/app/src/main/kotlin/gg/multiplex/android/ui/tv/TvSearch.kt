@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.SearchState
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
@@ -125,7 +126,7 @@ internal fun TvSearchPage(home: Home, viewModel: AppViewModel, nav: TvNavigator,
             when (val s = state) {
                 SearchState.Idle -> Text("Find movies, shows, episodes, music and people on every server you can reach.", style = type.bodyLarge, color = palette.textSecondary)
                 is SearchState.Searching -> if (shelves.isEmpty()) BusySpinner(Modifier.size(Tv.railItem).align(Alignment.TopStart).semantics { contentDescription = "Searching" })
-                is SearchState.Failed -> Column(verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
+                is SearchState.Failed -> if (isSaid(s.error)) TvPlaceholder(FocusSpot(MESSAGE, MESSAGE), "Not here yet", Modifier.size(Tv.poster, Tv.poster / CardShape.Poster.aspect.ratio)) else Column(verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
                     Text(s.error.message, style = type.bodyLarge, color = palette.textPrimary)
                     TvButton(FocusSpot(MESSAGE, MESSAGE), "Try Again", { viewModel.search(s.query) })
                 }
