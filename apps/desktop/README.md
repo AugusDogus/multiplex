@@ -32,6 +32,8 @@ Build with the GStreamer 1.18 or newer development packages for core, app and vi
 
 For a separate mpv window, install `mpv` on PATH and set `MPX_EXTERNAL_MPV=1`. Signed URLs travel over private JSON IPC. The GStreamer libraries remain a build dependency.
 
+When its stream is lost, a title stays in the player with the reason, and goes on by itself from the same place once the server answers, for up to ten minutes. A place that the server could not be told is kept under `~/.local/share/multiplex/places/` until it has it, or has something newer.
+
 The player marks movies and episodes watched at 90%. Skip Intro and Skip Credits follow server markers. Solo episodes offer Play Now or Cancel during the Up Next countdown, unless Auto Play is off.
 
 ## Offline video
