@@ -24,6 +24,15 @@ class ForeseenPlayer(private val player: Player, private val openings: Openings)
         player.setMediaItems(mediaItems, startIndex, startPositionMs)
     }
 
+    /** Opens what plays anew at its place, whatever the player waits for. */
+    fun reopen() {
+        val items = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+        if (items.isEmpty()) return
+        setMediaItems(items, player.currentMediaItemIndex, player.currentPosition)
+        // Without effect on a player that is at work already.
+        player.prepare()
+    }
+
     override fun seekTo(positionMs: Long) = seekTo(player.currentMediaItemIndex, positionMs)
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {

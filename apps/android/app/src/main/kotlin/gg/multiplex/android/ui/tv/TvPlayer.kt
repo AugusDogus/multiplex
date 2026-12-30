@@ -61,6 +61,7 @@ import gg.multiplex.android.GoingOn
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.waitMessage
 import gg.multiplex.android.ui.KeepAwake
 import gg.multiplex.android.ui.LiveView
 import gg.multiplex.android.ui.primitives.BusySpinner
@@ -211,7 +212,8 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         focus.go(FocusSpot(SCRUBBER, SCRUBBER))
     }
     val canLower = !live && !status.nowPlaying.local && quality.lower() != null
-    val failed = if (status.error == null) emptyList() else listOfNotNull("retry", "lower".takeIf { canLower }, "details".takeIf { status.errorDetails != null })
+    val waitsFor = status.waitsFor.takeIf { status.error == null }
+    val failed = if (waitsFor != null) listOf("retry") else if (status.error == null) emptyList() else listOfNotNull("retry", "lower".takeIf { canLower }, "details".takeIf { status.errorDetails != null })
     val onBelow = focus.current?.row == BELOW && controls
 
     KeepAwake(status)
@@ -306,7 +308,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             viewModel.engine.VideoSurface(Modifier.fillMaxSize())
             ImageSubtitles(cues, ratio, Modifier.matchParentSize())
         }
-        if (status.buffering && status.error == null) BusySpinner(Modifier.align(Alignment.Center).size(Tv.action).semantics { contentDescription = "Buffering" })
+        if (status.buffering && status.error == null && waitsFor == null) BusySpinner(Modifier.align(Alignment.Center).size(Tv.action).semantics { contentDescription = "Buffering" })
         Fade(controls, Modifier.align(Alignment.TopStart)) { Heading(playing?.item, status, liveView) }
         if (room != null) Fade(controls || status.paused, Modifier.align(Alignment.TopEnd)) { RoomChip(room, viewModel) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -342,6 +344,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
             }
         }
         status.error?.let { PlaybackFailed(it.message(inRoom = room != null, canLower), status.errorDetails, canLower, viewModel, Modifier.align(Alignment.Center)) }
+        waitsFor?.let { PlaybackFailed(waitMessage(it, server?.name, status.paused, inRoom = room != null), null, canLower = false, viewModel, Modifier.align(Alignment.Center), waits = true) }
     }
 }
 
@@ -546,10 +549,13 @@ private fun Prompt(prompt: PlayerPrompt, countdown: AutoPlay.Countdown?, items: 
 
 /** Playback stopped: why, and the ways on that the message names. */
 @Composable
-private fun PlaybackFailed(message: String, details: String?, canLower: Boolean, viewModel: AppViewModel, modifier: Modifier) {
+private fun PlaybackFailed(message: String, details: String?, canLower: Boolean, viewModel: AppViewModel, modifier: Modifier, waits: Boolean = false) {
     var open by remember(details) { mutableStateOf(false) }
     Column(modifier.width(Tv.copyWidth).background(Multiplex.palette.surface2, Tv.panelShape).padding(Tv.gap), Arrangement.spacedBy(Tv.gap)) {
-        Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap), verticalAlignment = Alignment.CenterVertically) {
+            if (waits) BusySpinner(Modifier.size(Tv.gap).semantics { contentDescription = "Trying again" })
+            Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
             TvButton(FocusSpot(PLAYER_ERROR, "retry"), "Try Again", viewModel::retryPlayback)
             if (canLower) TvButton(FocusSpot(PLAYER_ERROR, "lower"), "Lower Quality", viewModel::lowerQuality)

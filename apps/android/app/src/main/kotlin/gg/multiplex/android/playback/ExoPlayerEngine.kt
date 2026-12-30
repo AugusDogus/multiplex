@@ -32,6 +32,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import gg.multiplex.core.playback.FilmLength
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.SubtitleSidecar
 import com.google.common.util.concurrent.ListenableFuture
@@ -146,7 +147,10 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         }
         // The player forgets the length for a moment after a seek, and with it would go the bar and the skip buttons.
         val known = (_status.value as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.ratingKey == entry.nowPlaying.ratingKey }?.durationMs
-        val duration = (player.duration.takeIf { it > 0 } ?: known).takeIf { !entry.nowPlaying.live }
+        // A stream cut short would pass for the whole film, and its end for the end.
+        val length = player.duration.takeIf { it > 0 }?.let { if (FilmLength.isCut(it, entry.filmMs)) entry.filmMs else it }
+        val duration = (length ?: known).takeIf { !entry.nowPlaying.live }
+        val isCut = player.playbackState == Player.STATE_ENDED && FilmLength.isCut(player.currentPosition, entry.filmMs)
         val behindLive = if (entry.nowPlaying.live) player.behindLiveMs() else 0
         if (player.isPlaying) nearestLiveMs = minOf(nearestLiveMs, maxOf(LIVE_SLACK_MS, behindLive))
         _status.value = PlaybackStatus.Active(
@@ -158,7 +162,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             rate = player.playbackParameters.speed,
             hasNext = player.hasNextMediaItem(),
             sampledAtMs = SystemClock.elapsedRealtime(),
-            error = player.playerError?.let(::describe),
+            error = player.playerError?.let(::describe) ?: PlaybackProblem.LostConnection.takeIf { isCut },
             errorDetails = player.playerError?.let { "${it.errorCodeName}: ${it.cause?.message ?: it.message}" },
             // Only a prepared player (`STATE_READY` / `STATE_ENDED`) can play what it buffered.
             bufferedPositionMs = when (player.playbackState) {
@@ -168,6 +172,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             loading = player.isLoading,
             held = player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING,
             behindLiveMs = behindLive,
+            waitsFor = PlaybackCueBridge.waitsFor.value,
             // Until it plays it has nowhere to go but back.
             nearestLiveMs = if (nearestLiveMs == Long.MAX_VALUE) behindLive else nearestLiveMs,
         )
@@ -251,7 +256,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     }
 
     override fun retry() = withPlayer {
-        it.prepare()
+        (it as? MediaController)?.sendCustomCommand(PlaybackService.REOPEN, Bundle.EMPTY)
         it.play()
     }
 
@@ -287,10 +292,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     /** Samples the playhead and buffer for transport, mini-player and room readiness while playing or buffering. */
     suspend fun samplePositions() {
-        combine(playing, loading) { isPlaying, isLoading -> isPlaying || isLoading }.collectLatest { sampling ->
+        combine(playing, loading, PlaybackCueBridge.waitsFor) { isPlaying, isLoading, waitsFor -> (isPlaying || isLoading) to waitsFor }.collectLatest { (sampling, _) ->
+            controller.value?.let(::publish)
             while (sampling) {
-                controller.value?.let(::publish)
                 delay(POSITION_SAMPLE_MS)
+                controller.value?.let(::publish)
             }
         }
     }
@@ -300,7 +306,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             .setTitle(nowPlaying.title)
             .setArtist(nowPlaying.subtitle)
             .setArtworkUri(nowPlaying.artworkUrl?.toUri())
-            .setExtras(Bundle().apply { putLong(PlaybackService.PLACE, placeMs) })
+            .setExtras(Bundle().apply { putLong(PlaybackService.PLACE, placeMs); putLong(PlaybackService.FILM_LENGTH, filmMs ?: 0) })
             .build()
         val builder = MediaItem.Builder().setMediaId(nowPlaying.ratingKey).setMediaMetadata(metadata)
         return when (val i = intent) {
