@@ -73,6 +73,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at.
 - **Browsing the web app** answers at once: a library, a tab, a film or a show you go back to is there as you left it, with its place and all it had loaded, and is brought up to date behind that. Home notices by itself what you watch on another device. Resting the pointer on a poster or a library in the sidebar gets its page ready.
 - **Very large libraries in the web app**: the scrollbar covers the whole library from the start, so you can drag it to the middle or to the end and the titles there show up. The app stays quick and light however far you scroll, arrow keys move from poster to poster, and Back finds the film you opened even if the window has another width by then.
+- **One odd title no longer hides the rest in the web app**: when a server sends something about a title that makes no sense, only that detail is missing. Before, it could keep a list, a page or the whole app from opening.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed

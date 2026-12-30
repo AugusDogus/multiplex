@@ -3,8 +3,17 @@ import type { PlexContext } from "./config";
 import type { Session } from "./auth";
 import { HttpStatusError, type RequestError, SyncPlayError } from "./errors";
 import { requestJson, requestVoid } from "./http";
+import { Lenient } from "./lenient";
 
-const RoomUser = S.Struct({ id: S.Int, title: S.String });
+/** Whoever has no name that can be shown is in the room all the same. */
+const nameless = "Someone";
+const RoomUser = S.Struct({
+  id: S.Int,
+  title: S.String.pipe(
+    S.catchDecoding(() => Effect.succeedSome(nameless)),
+    S.withDecodingDefaultKey(Effect.succeed(nameless)),
+  ),
+});
 
 export const Room = S.Struct({
   id: S.String,
@@ -20,6 +29,8 @@ export const Room = S.Struct({
   startsAt: S.optionalKey(S.Finite),
 });
 export type Room = typeof Room.Type;
+const OneRoom = Lenient.schema(Room);
+const decodeRoom = Lenient.decoder(Room);
 
 export type RoomInput = {
   readonly title: string;
@@ -36,7 +47,7 @@ const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`;
 const libraryProvider = "com.plexapp.plugins.library";
 
 const get = (ctx: PlexContext, session: Session, id: string) =>
-  requestJson("Load Watch Together room", url(ctx, roomPath(id)), Room, opts(ctx, session));
+  requestJson("Load Watch Together room", url(ctx, roomPath(id)), OneRoom, opts(ctx, session));
 
 /**
  * A room everybody else has left. Plex keeps listing it to the last one in it until they leave too,
@@ -63,7 +74,7 @@ export const Together = {
   },
 
   create: (ctx: PlexContext, session: Session, input: RoomInput) =>
-    requestJson("Create Watch Together room", url(ctx, "/rooms"), Room, {
+    requestJson("Create Watch Together room", url(ctx, "/rooms"), OneRoom, {
       ...opts(ctx, session),
       method: "POST",
       body: input,
@@ -73,9 +84,13 @@ export const Together = {
     requestJson(
       "List Watch Together rooms",
       url(ctx, "/rooms"),
-      S.Struct({ rooms: S.Array(Room) }),
+      S.Struct({ rooms: S.Array(S.Unknown) }),
       opts(ctx, session),
-    ).pipe(Effect.map((r) => r.rooms.filter((room) => !isAbandoned(room, session)))),
+    ).pipe(
+      Effect.map((r) =>
+        Lenient.each(decodeRoom, r.rooms).filter((room) => !isAbandoned(room, session)),
+      ),
+    ),
 
   get,
 
@@ -98,7 +113,7 @@ export const Together = {
    */
   join: (ctx: PlexContext, session: Session, id: string) =>
     ctx.endpoints.kind === "Emulator"
-      ? requestJson("Join Watch Together room", url(ctx, `${roomPath(id)}/join`), Room, {
+      ? requestJson("Join Watch Together room", url(ctx, `${roomPath(id)}/join`), OneRoom, {
           ...opts(ctx, session),
           method: "POST",
         })

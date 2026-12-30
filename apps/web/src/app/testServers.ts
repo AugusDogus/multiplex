@@ -13,6 +13,8 @@ type Relay = {
   knows: (accessToken: string | null) => boolean;
   /** The path that it answers with an error, while it does all else as it should. */
   failsOn: string | undefined;
+  /** Changes what it answers on a path. */
+  rewrite: (path: string, body: string) => string;
   /** What it was asked: the method, and the path with its query. */
   readonly asked: string[];
   stop: () => void;
@@ -32,12 +34,13 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
 
   /** Stands in front of the emulator as one of several machines, each with a will of its own. */
   function relay(edit: (path: string, body: string) => string): Relay {
-    const state: Pick<Relay, "mode" | "delayMs" | "knows" | "asked" | "failsOn"> = {
+    const state: Omit<Relay, "stop" | "url"> = {
       asked: [],
       failsOn: undefined,
       mode: "Up",
       delayMs: 0,
       knows: () => true,
+      rewrite: (_, body) => body,
     };
     const server = Bun.serve({
       port: 0,
@@ -62,7 +65,7 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
           headers,
           ...(req.body === null ? {} : { body: await req.text() }),
         });
-        return new Response(edit(url.pathname, await answer.text()), {
+        return new Response(state.rewrite(url.pathname, edit(url.pathname, await answer.text())), {
           status: answer.status,
           headers: { "Content-Type": answer.headers.get("Content-Type") ?? "text/plain" },
         });

@@ -12,6 +12,7 @@ import {
 } from "./errors";
 import { Format } from "./format";
 import { RequestFailure, requestBlob, requestJson, requestText } from "./http";
+import { Lenient } from "./lenient";
 import { type FoundPerson, People } from "./people";
 import { pms, pmsVoid, query, resolve } from "./pms";
 import { ServerPath } from "./serverPath";
@@ -146,6 +147,8 @@ const Media = S.Struct({
 
 /** Plex JSON sends some counts as numbers and others as numeric strings. */
 export const PlexCount = S.Union([S.Finite, S.FiniteFromString]);
+/** How many entries a list has in all. One that is no number is as good as none. */
+export const PlexTotal = S.optionalKey(PlexCount).pipe(S.catchDecoding(() => Effect.succeedNone));
 /** PMS sends a flag, such as `smart`, as a boolean, a bit or a bit string depending on version and endpoint. */
 export const PlexFlag = S.Union([
   S.Boolean,
@@ -212,55 +215,56 @@ export const MediaItem = S.Struct({
 });
 export type MediaItem = typeof MediaItem.Type;
 
-const Metadata = S.Struct({
-  MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(MediaItem)) }),
+/** The answer about one title. */
+const OneItem = S.Struct({
+  MediaContainer: S.Struct({ Metadata: S.optionalKey(Lenient.some(MediaItem)) }),
 });
 const Sections = S.Struct({
-  MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(Section)) }),
+  MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(S.Unknown)) }),
 });
+const decodeSection = Lenient.decoder(Section);
 
 /**
  * Hub responses (`/hubs/search`, `/hubs/continueWatching`) mix item shapes; tag hubs carry
- * `Directory` entries and some metadata lacks fields we need. Items are decoded one by one
- * so a single odd entry never hides the rest.
+ * `Directory` entries and some metadata lacks fields we need.
  */
 const Hubs = S.Struct({
   MediaContainer: S.Struct({
-    Hub: S.optionalKey(
-      S.Array(
-        S.Struct({
-          type: S.optionalKey(S.String),
-          Metadata: S.optionalKey(S.Array(S.Unknown)),
-          Directory: S.optionalKey(S.Array(S.Unknown)),
-        }),
-      ),
-    ),
+    Hub: S.optionalKey(S.Array(S.Unknown)),
     Metadata: S.optionalKey(S.Array(S.Unknown)),
   }),
 });
-const decodeItem = S.decodeUnknownResult(MediaItem);
+const decodeMixedHub = Lenient.decoder(
+  S.Struct({
+    type: S.optionalKey(S.String),
+    Metadata: S.optionalKey(S.Array(S.Unknown)),
+    Directory: S.optionalKey(S.Array(S.Unknown)),
+  }),
+);
+const decodeItem = Lenient.decoder(MediaItem);
 function hubItems(response: typeof Hubs.Type): readonly MediaItem[] {
   return decodeItems([
-    ...(response.MediaContainer.Hub ?? []).flatMap((hub) => hub.Metadata ?? []),
+    ...Lenient.each(decodeMixedHub, response.MediaContainer.Hub).flatMap(
+      (hub) => hub.Metadata ?? [],
+    ),
     ...(response.MediaContainer.Metadata ?? []),
   ]);
 }
 
 const hubPeople = (response: typeof Hubs.Type): readonly FoundPerson[] =>
   People.each(
-    (response.MediaContainer.Hub ?? [])
+    Lenient.each(decodeMixedHub, response.MediaContainer.Hub)
       .filter((hub) => People.hubs.has(hub.type ?? ""))
       .flatMap((hub) => hub.Directory ?? []),
   );
 
-/** Items decoded one by one, first of each rating key kept; entries that do not fit are skipped. */
+/** The items Multiplex can show, the first of each rating key. */
 function decodeItems(raw: readonly unknown[]): readonly MediaItem[] {
   const seen = new Set<string>();
-  return raw.flatMap((entry) => {
-    const decoded = decodeItem(entry);
-    if (Result.isFailure(decoded) || seen.has(decoded.success.ratingKey)) return [];
-    seen.add(decoded.success.ratingKey);
-    return [decoded.success];
+  return Lenient.each(decodeItem, raw).filter(({ ratingKey }) => {
+    const again = seen.has(ratingKey);
+    seen.add(ratingKey);
+    return !again;
   });
 }
 
@@ -268,7 +272,7 @@ function decodeItems(raw: readonly unknown[]): readonly MediaItem[] {
 const SectionHubs = S.Struct({
   MediaContainer: S.Struct({ Hub: S.optionalKey(S.Array(S.Unknown)) }),
 });
-const decodeHub = S.decodeUnknownResult(
+const decodeHub = Lenient.decoder(
   S.Struct({
     hubIdentifier: S.optionalKey(S.String),
     key: S.optionalKey(S.String),
@@ -298,7 +302,7 @@ const Collection = S.Struct({
   childCount: S.optionalKey(PlexCount),
 });
 export type Collection = typeof Collection.Type;
-const decodeCollection = S.decodeUnknownResult(Collection);
+const decodeCollection = Lenient.decoder(Collection);
 
 /** A list endpoint whose entries are decoded one by one (collections, playlists, their items). */
 export const Listing = S.Struct({
@@ -309,20 +313,9 @@ const collectionPageSize = 50;
 const CollectionPage = S.Struct({
   MediaContainer: S.Struct({
     Metadata: S.optionalKey(S.Array(S.Unknown)),
-    totalSize: S.optionalKey(PlexCount),
+    totalSize: PlexTotal,
   }),
 });
-
-/** Entries of a listing that decode; one odd entry never hides the rest. */
-export function decodeEach<A>(
-  decode: (entry: unknown) => Result.Result<A, unknown>,
-  listing: typeof Listing.Type,
-): readonly A[] {
-  return (listing.MediaContainer.Metadata ?? []).flatMap((entry) => {
-    const decoded = decode(entry);
-    return Result.isSuccess(decoded) ? [decoded.success] : [];
-  });
-}
 
 /** Items of a listing Multiplex can show, one per rating key. */
 export const listingItems = (listing: typeof Listing.Type) =>
@@ -334,22 +327,7 @@ export type ListRow =
   /** Something that Multiplex cannot show, under the name the server gives it, if any. */
   | { readonly kind: "Unshown"; readonly title: string | undefined };
 
-const Core = S.Struct({ ratingKey: S.String, key: S.String, type: S.String, title: S.String });
-const decodeCore = S.decodeUnknownResult(Core);
 const decodeName = S.decodeUnknownResult(S.Struct({ title: S.String }));
-
-/** An item without the details that make no sense, as long as it can be named and opened. */
-function decodeLeniently(raw: unknown): Result.Result<MediaItem, unknown> {
-  const whole = decodeItem(raw);
-  const core = decodeCore(raw);
-  if (Result.isSuccess(whole) || Result.isFailure(core)) return whole;
-  let fitting: Record<string, unknown> = { ...core.success };
-  for (const [name, value] of Object.entries(raw ?? {})) {
-    const more = { ...fitting, [name]: value };
-    if (Result.isSuccess(decodeItem(more))) fitting = more;
-  }
-  return decodeItem(fitting);
-}
 
 /**
  * Every row of a listing, so that each keeps its place: with one left out, all that follow would
@@ -357,7 +335,7 @@ function decodeLeniently(raw: unknown): Result.Result<MediaItem, unknown> {
  */
 export const listedRows = (listing: typeof Listing.Type): readonly ListRow[] =>
   (listing.MediaContainer.Metadata ?? []).map((raw): ListRow => {
-    const item = decodeLeniently(raw);
+    const item = decodeItem(raw);
     if (Result.isSuccess(item)) return { kind: "Title", item: item.success };
     const named = decodeName(raw);
     return { kind: "Unshown", title: Result.isSuccess(named) ? named.success.title : undefined };
@@ -389,16 +367,16 @@ export type Channel = {
 
 const Dvrs = S.Struct({
   MediaContainer: S.Struct({
-    Dvr: S.optionalKey(
-      S.Array(
-        S.Struct({ key: S.String, epgIdentifier: S.optionalKey(S.String), lineup: S.String }),
-      ),
-    ),
+    Dvr: S.optionalKey(S.Array(S.Unknown)),
   }),
 });
+const decodeDvr = Lenient.decoder(
+  S.Struct({ key: S.String, epgIdentifier: S.optionalKey(S.String), lineup: S.String }),
+);
 const Channels = S.Struct({
-  MediaContainer: S.Struct({ Channel: S.optionalKey(S.Array(RawChannel)) }),
+  MediaContainer: S.Struct({ Channel: S.optionalKey(S.Array(S.Unknown)) }),
 });
+const decodeChannel = Lenient.decoder(RawChannel);
 
 /** One guide entry: a program and the channel stream it airs on. */
 const GridProgram = S.Struct({
@@ -416,16 +394,7 @@ const GridProgram = S.Struct({
     ),
   ),
 });
-const Grid = S.Struct({
-  MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(GridProgram)) }),
-});
-/** `/{epg}/hubs/onnow/all`: the guide's "On Now" hub, programs grouped into hubs or listed flat. */
-const OnNow = S.Struct({
-  MediaContainer: S.Struct({
-    Hub: S.optionalKey(S.Array(S.Struct({ Metadata: S.optionalKey(S.Array(GridProgram)) }))),
-    Metadata: S.optionalKey(S.Array(GridProgram)),
-  }),
-});
+const decodeGridProgram = Lenient.decoder(GridProgram);
 type GridProgram = typeof GridProgram.Type;
 
 /**
@@ -617,7 +586,7 @@ export const Library = {
   sections: (ctx: PlexContext, server: VerifiedServer) =>
     pms(ctx, server, "List library sections", "/library/sections", Sections).pipe(
       Effect.map((r): readonly LibrarySection[] =>
-        (r.MediaContainer.Directory ?? []).flatMap((section) => {
+        Lenient.each(decodeSection, r.MediaContainer.Directory).flatMap((section) => {
           const kind = MediaKind.fromSectionType(section.type);
           return kind ? [{ kind, section }] : [];
         }),
@@ -635,8 +604,8 @@ export const Library = {
         "X-Plex-Container-Start": 0,
         "X-Plex-Container-Size": 24,
       })}`,
-      Metadata,
-    ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
+      Listing,
+    ).pipe(Effect.map((r) => Lenient.each(decodeItem, r.MediaContainer.Metadata))),
 
   children: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
     pms(
@@ -644,8 +613,8 @@ export const Library = {
       server,
       `List children of ${ratingKey}`,
       `/library/metadata/${encodeURIComponent(ratingKey)}/children`,
-      Metadata,
-    ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
+      Listing,
+    ).pipe(Effect.map((r) => Lenient.each(decodeItem, r.MediaContainer.Metadata))),
 
   /** Every song of an artist, album after album. */
   songs: (ctx: PlexContext, server: VerifiedServer, artistKey: string) =>
@@ -654,12 +623,12 @@ export const Library = {
       server,
       `List songs of ${artistKey}`,
       `/library/metadata/${encodeURIComponent(artistKey)}/allLeaves`,
-      Metadata,
-    ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
+      Listing,
+    ).pipe(Effect.map((r) => Lenient.each(decodeItem, r.MediaContainer.Metadata))),
 
   /** One item by its metadata key, for example the one a Watch Together room points at. */
   item: (ctx: PlexContext, server: VerifiedServer, key: string) =>
-    pms(ctx, server, `Load ${key}`, key, Metadata).pipe(
+    pms(ctx, server, `Load ${key}`, key, OneItem).pipe(
       Effect.flatMap((r) => {
         const first = r.MediaContainer.Metadata?.[0];
         return first
@@ -759,11 +728,8 @@ export const Library = {
       SectionHubs,
     ).pipe(
       Effect.map((r): readonly SectionHub[] =>
-        (r.MediaContainer.Hub ?? []).flatMap((raw) => {
-          const hub = decodeHub(raw);
-          if (Result.isFailure(hub)) return [];
-          const { hubIdentifier, key, more, title } = hub.success;
-          const received = hub.success.Metadata ?? [];
+        Lenient.each(decodeHub, r.MediaContainer.Hub).flatMap((hub) => {
+          const { hubIdentifier, key, more, title, Metadata: received = [] } = hub;
           const items = decodeItems(received);
           if (items.length === 0) return [];
           const all = key !== undefined && (more ?? received.length >= count) ? { key } : {};
@@ -791,7 +757,7 @@ export const Library = {
           })}`,
           CollectionPage,
         );
-        collections.push(...decodeEach(decodeCollection, r));
+        collections.push(...Lenient.each(decodeCollection, r.MediaContainer.Metadata));
         const received = r.MediaContainer.Metadata?.length ?? 0;
         offset += received;
         if (received === 0 || offset >= (r.MediaContainer.totalSize ?? 0)) return collections;
@@ -950,7 +916,7 @@ export const Library = {
           : Effect.fail(err),
       ),
       Effect.flatMap((r) =>
-        Effect.forEach(r.MediaContainer.Dvr ?? [], (dvr) =>
+        Effect.forEach(Lenient.each(decodeDvr, r.MediaContainer.Dvr), (dvr) =>
           pms(
             ctx,
             server,
@@ -959,7 +925,9 @@ export const Library = {
             Channels,
           ).pipe(
             Effect.map((c) =>
-              (c.MediaContainer.Channel ?? []).map((raw) => normalizeChannel(raw, dvr)),
+              Lenient.each(decodeChannel, c.MediaContainer.Channel).map((raw) =>
+                normalizeChannel(raw, dvr),
+              ),
             ),
           ),
         ),
@@ -1004,7 +972,7 @@ export const Library = {
       const path = `/livetv/dvrs/${encodeURIComponent(dvrKey)}/channels/${encodeURIComponent(channelIdentifier)}/tune`;
       return resolve(server, op, path).pipe(
         Effect.flatMap((url) =>
-          requestJson(op, url, Tuned, {
+          requestJson(op, url, Lenient.schema(Tuned), {
             identity: ctx.identity,
             token: server.accessToken,
             method: "POST",
@@ -1056,9 +1024,9 @@ export const Library = {
       server,
       `Load the guide for ${channel.title}`,
       `${base}/grid?${params}`,
-      Grid,
+      Listing,
     ).pipe(
-      Effect.map((r): readonly GridProgram[] => r.MediaContainer.Metadata ?? []),
+      Effect.map((r) => Lenient.each(decodeGridProgram, r.MediaContainer.Metadata)),
       Effect.catchTag("HttpStatusError", noGuideOn404),
     );
     const onNow = pms(
@@ -1066,12 +1034,17 @@ export const Library = {
       server,
       `Load what is on now for ${channel.title}`,
       `${base}/hubs/onnow/all`,
-      OnNow,
+      Hubs,
     ).pipe(
-      Effect.map((r): readonly GridProgram[] => [
-        ...(r.MediaContainer.Hub ?? []).flatMap((hub) => hub.Metadata ?? []),
-        ...(r.MediaContainer.Metadata ?? []),
-      ]),
+      // Programs are grouped into hubs or listed flat.
+      Effect.map((r) =>
+        Lenient.each(decodeGridProgram, [
+          ...Lenient.each(decodeMixedHub, r.MediaContainer.Hub).flatMap(
+            (hub) => hub.Metadata ?? [],
+          ),
+          ...(r.MediaContainer.Metadata ?? []),
+        ]),
+      ),
       Effect.catchTag("HttpStatusError", noGuideOn404),
     );
     return grid.pipe(

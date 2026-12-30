@@ -3,6 +3,7 @@ import type { Endpoints, PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { type RequestError, SidebarSettingsUnreadable } from "./errors";
 import { requestJson, requestVoid } from "./http";
+import { Lenient } from "./lenient";
 import type { MediaKind } from "./library";
 
 /** Provider of every Plex Media Server library section. */
@@ -50,7 +51,7 @@ const SettingEntry = S.Struct({ id: S.String, type: S.optionalKey(S.String), val
 
 const decodeEntry = S.decodeUnknownResult(SettingEntry);
 const decodeExperience = S.decodeUnknownResult(S.fromJsonString(Experience));
-const decodePinned = S.decodeUnknownResult(PinnedSource);
+const decodePinned = Lenient.decoder(PinnedSource);
 
 /** What the account's `experience` setting holds, so a write never clobbers what it cannot read. */
 export type ExperienceSetting =
@@ -89,11 +90,8 @@ function sourceType(type: string) {
 
 function pinnedOf(experience: Experience): readonly PinnedSource[] {
   const pinned: PinnedSource[] = [];
-  for (const entry of experience.sidebarSettings?.pinnedSources ?? []) {
-    const decoded = decodePinned(entry);
-    if (Result.isSuccess(decoded) && !pinned.some((p) => same(p, decoded.success)))
-      pinned.push(decoded.success);
-  }
+  for (const pin of Lenient.each(decodePinned, experience.sidebarSettings?.pinnedSources))
+    if (!pinned.some((p) => same(p, pin))) pinned.push(pin);
   return pinned;
 }
 

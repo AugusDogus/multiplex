@@ -1,5 +1,6 @@
 /** People that search finds. Plex lists each once for every library that knows them. */
-import { Result, Schema as S } from "effect";
+import { Schema as S } from "effect";
+import { Lenient } from "./lenient";
 
 /** Somebody search found on one server. */
 export type FoundPerson = {
@@ -12,7 +13,7 @@ export type FoundPerson = {
   readonly libraries: readonly string[];
 };
 
-const decodeEntry = S.decodeUnknownResult(
+const decodeEntry = Lenient.decoder(
   S.Struct({
     tag: S.String,
     key: S.String,
@@ -29,10 +30,8 @@ export const People = {
   /** Each person once, with all their libraries. Entries that lead nowhere are left out. */
   each: (entries: readonly unknown[]): readonly FoundPerson[] => {
     const found = new Map<string, FoundPerson>();
-    for (const entry of entries) {
-      const decoded = decodeEntry(entry);
-      if (Result.isFailure(decoded)) continue;
-      const { tag, key, thumb, librarySectionTitle: library } = decoded.success;
+    for (const entry of Lenient.each(decodeEntry, entries)) {
+      const { tag, key, thumb, librarySectionTitle: library } = entry;
       const id = actorIn.exec(key)?.[1];
       const known = found.get(id ?? key);
       const libraries = known?.libraries ?? [];

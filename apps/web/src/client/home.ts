@@ -2,6 +2,7 @@ import { Effect, Result, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import { HomePinRejected, type HttpStatusError, XmlMalformed } from "./errors";
 import { requestJson, requestText } from "./http";
+import { Lenient } from "./lenient";
 import { Xml } from "./xml";
 
 /** One profile of a Plex Home, from `GET /api/v2/home/users`. */
@@ -22,8 +23,9 @@ export type HomeUser = typeof HomeUser.Type;
 const HomeUsers = S.Struct({
   id: S.Int,
   name: S.String,
-  users: S.Array(HomeUser),
+  users: S.Array(S.Unknown),
 });
+const decodeHomeUser = Lenient.decoder(HomeUser);
 
 /** The account is either in a Plex Home with switchable profiles, or it is not. */
 export type PlexHome =
@@ -53,7 +55,11 @@ export const Home = {
       HomeUsers,
       { identity: ctx.identity, token },
     ).pipe(
-      Effect.map((home): PlexHome => ({ kind: "Home", ...home })),
+      Effect.map((home): PlexHome => ({
+        kind: "Home",
+        ...home,
+        users: Lenient.each(decodeHomeUser, home.users),
+      })),
       Effect.catchTag("HttpStatusError", (error) =>
         error.status === 400 || error.status === 404
           ? Effect.succeed<PlexHome>({ kind: "NoHome" })
@@ -125,7 +131,7 @@ const CommunityFriend = S.Struct({
     avatar: S.optionalKey(S.NullOr(S.String)),
   }),
 });
-const decodeCommunityFriend = S.decodeUnknownResult(CommunityFriend);
+const decodeCommunityFriend = Lenient.decoder(CommunityFriend);
 const CommunityFriends = S.Struct({
   data: S.Struct({ allFriendsV2: S.Array(S.Unknown) }),
 });

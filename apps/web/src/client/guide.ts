@@ -2,6 +2,7 @@ import { Effect, Result, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { Format } from "./format";
+import { Lenient } from "./lenient";
 import type { Channel } from "./library";
 import { pms, pmsVoid } from "./pms";
 
@@ -14,7 +15,7 @@ const Airing = S.Struct({
 });
 /** A listing longer than this fills a channel without a guide; it is not a program. */
 const longestProgramMs = 24 * 60 * 60_000;
-const decodeProgram = S.decodeUnknownResult(
+const decodeProgram = Lenient.decoder(
   S.Struct({
     title: S.String,
     grandparentTitle: S.optionalKey(S.String),
@@ -59,12 +60,9 @@ const namesOf = (channel: Channel) =>
 function programsOf(raw: readonly unknown[], channel: Channel): readonly Program[] {
   const names = namesOf(channel);
   const seen = new Set<number>();
-  return raw
-    .flatMap((entry): readonly Program[] => {
-      const decoded = decodeProgram(entry);
-      if (Result.isFailure(decoded)) return [];
-      const program = decoded.success;
-      return (program.Media ?? []).flatMap((airing) => {
+  return Lenient.each(decodeProgram, raw)
+    .flatMap((program): readonly Program[] =>
+      (program.Media ?? []).flatMap((airing) => {
         const here =
           (airing.channelIdentifier !== undefined && names.has(airing.channelIdentifier)) ||
           (channel.vcn !== undefined && airing.channelVcn === channel.vcn);
@@ -84,8 +82,8 @@ function programsOf(raw: readonly unknown[], channel: Channel): readonly Program
             endsAtMs: endsAt * 1000,
           },
         ];
-      });
-    })
+      }),
+    )
     .toSorted((a, b) => a.beginsAtMs - b.beginsAtMs)
     .filter((program) => {
       const again = seen.has(program.beginsAtMs);

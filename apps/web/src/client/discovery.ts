@@ -8,20 +8,21 @@ import {
   ServerUnreachable,
 } from "./errors";
 import { requestJson } from "./http";
+import { Lenient } from "./lenient";
 
 const Connection = S.Struct({
-  protocol: S.String,
-  address: S.String,
-  port: S.Int,
+  protocol: S.optionalKey(S.String),
+  address: S.optionalKey(S.String),
+  port: S.optionalKey(S.Int),
   uri: S.String,
-  local: S.Boolean,
-  relay: S.Boolean,
+  local: S.optionalKey(S.Boolean),
+  relay: S.optionalKey(S.Boolean),
 });
 type Connection = typeof Connection.Type;
 
 export const Resource = S.Struct({
   name: S.String,
-  product: S.String,
+  product: S.optionalKey(S.String),
   provides: S.String,
   clientIdentifier: S.String,
   accessToken: S.optionalKey(S.NullOr(S.String)),
@@ -31,6 +32,7 @@ export const Resource = S.Struct({
   connections: S.Array(Connection),
 });
 export type Resource = typeof Resource.Type;
+const decodeResource = Lenient.decoder(Resource);
 
 const Identity = S.Struct({ MediaContainer: S.Struct({ machineIdentifier: S.String }) });
 
@@ -177,10 +179,14 @@ export const Discovery = {
     const url = new URL("/api/v2/resources", ctx.endpoints.plexTv);
     url.searchParams.set("includeHttps", "1");
     url.searchParams.set("includeRelay", "1");
-    return requestJson("List Plex resources", url, S.Array(Resource), {
+    return requestJson("List Plex resources", url, S.Array(S.Unknown), {
       identity: ctx.identity,
       token,
-    }).pipe(Effect.map((all) => all.filter((r) => r.provides.split(",").includes("server"))));
+    }).pipe(
+      Effect.map((all) =>
+        Lenient.each(decodeResource, all).filter((r) => r.provides.split(",").includes("server")),
+      ),
+    );
   },
 
   /** Probe candidates concurrently and pick the winner, as {@link probeUntilWon} decides. */
@@ -225,8 +231,8 @@ export const Discovery = {
                 machineIdentifier: resource.clientIdentifier,
                 uri: new URL(connection.uri).origin,
                 accessToken: resource.accessToken ?? token,
-                local: connection.local,
-                relay: connection.relay,
+                local: connection.local === true,
+                relay: connection.relay === true,
               },
             };
           }),
