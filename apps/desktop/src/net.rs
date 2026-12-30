@@ -1362,6 +1362,11 @@ impl Session {
         Some(Arc::new(self.client.cache.as_ref()?.of(&scope)))
     }
 
+    /// Whether this app keeps files of its own, as only the interactive one does.
+    pub(crate) fn keeps_files(&self) -> bool {
+        self.client.credentials.is_some()
+    }
+
     pub(crate) fn is_on_disk(&self) -> bool {
         self.is_on_disk
     }
@@ -1695,17 +1700,20 @@ impl Session {
             None => request,
         };
         let request = request.body(()).map_err(|_| failed())?;
-        let response = request
-            .with_agent(&self.client.agent)
-            .configure()
-            .timeout_global(Some(Duration::from_secs(24 * 60 * 60)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .run()
-            .map_err(|_| failed())?;
-        let status = response.status().as_u16();
-        if status != if from.is_some() { 206 } else { 200 } {
-            return Err(Error::Status("media download".into(), status));
-        }
+        let response = self.pulse.follow(|| {
+            let response = request
+                .with_agent(&self.client.agent)
+                .configure()
+                .timeout_global(Some(Duration::from_secs(24 * 60 * 60)))
+                .timeout_recv_response(Some(Duration::from_secs(30)))
+                .run()
+                .map_err(|_| failed())?;
+            let status = response.status().as_u16();
+            if status != if from.is_some() { 206 } else { 200 } {
+                return Err(Error::Status("media download".into(), status));
+            }
+            Ok(response)
+        })?;
         if let Some((at, version)) = from
             && !version.goes_on(at, response.headers())
         {

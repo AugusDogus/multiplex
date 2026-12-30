@@ -1,7 +1,7 @@
 //! Saved titles: the list, the one being fetched, and playing one without a server.
 use super::{Cinema, DesktopState, FocusTarget, LibraryTab, Panel, Screen, TransportControl};
 use crate::{
-    downloads::{Saved, Scope},
+    downloads::{Control, Saved, Scope, Step},
     in_window::{InWindowPlayer, LivePlayer},
     live::Command,
     playback::{PlaybackBackend, TransportState},
@@ -36,8 +36,8 @@ impl Drop for LocalPlayback {
 
 pub struct Transfer {
     pub title: String,
-    pub percent: u8,
-    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub step: Step,
+    pub control: Control,
 }
 
 #[derive(Default)]

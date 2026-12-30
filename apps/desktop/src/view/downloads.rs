@@ -1,6 +1,4 @@
 //! Videos saved on this device.
-use std::sync::atomic::Ordering;
-
 use mpx_tokens::TypeRole;
 use rune::{El, col, icon, row, text};
 
@@ -36,16 +34,20 @@ pub(super) fn page(s: &DesktopState) -> El {
 pub(super) fn list(s: &DesktopState) -> El {
     let mut list = col().w_full().gap(space::SM);
     if let Some(transfer) = &s.downloads.transfer {
-        let cancel = transfer.cancel.clone();
+        let control = transfer.control.clone();
+        let percent = transfer.step.percent;
+        let server = s.server_name.as_deref().unwrap_or("the server");
+        let state = if transfer.step.is_waiting {
+            format!("{percent}%, goes on once {server} answers")
+        } else {
+            format!("{percent}%")
+        };
         let ink = p().accent;
         list = list.child(
             col()
                 .key("download-transfer")
                 .role("status")
-                .label(format!(
-                    "Downloading {}, {}%",
-                    transfer.title, transfer.percent
-                ))
+                .label(format!("Downloading {}, {state}", transfer.title))
                 .w_full()
                 .gap(space::SM)
                 .padding(space::MD)
@@ -59,17 +61,17 @@ pub(super) fn list(s: &DesktopState) -> El {
                         .gap(space::MD)
                         .child(icon(&ICON_DOWNLOAD, space::LG).color(c(p().text_secondary)))
                         .child(title(&transfer.title).grow(1.0).min_w(0.0))
-                        .child(note(format!("{}%", transfer.percent)))
+                        .child(note(state).shrink_by(0.0))
                         .child(button(
                             "cancel-download",
                             "Cancel",
                             None,
                             Tone::Secondary,
-                            move |_| cancel.store(true, Ordering::Release),
+                            move |_| control.cancel(),
                         )),
                 )
                 .child(progress_bar(
-                    transfer.percent,
+                    percent,
                     row()
                         .w_full()
                         .radius(space::XS)

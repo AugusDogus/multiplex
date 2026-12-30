@@ -3,7 +3,7 @@
 use crate::{
     artwork::take_staged,
     catalog::{Catalog, PlaybackDetails, PlaylistType},
-    downloads::Scope,
+    downloads::{Control, DownloadError, Partial, Scope},
     in_window::{LivePlayer, Setting},
     net::{
         Client, Error, LateServers, PinnedSource, Result, Session, Tuned, VerifiedServerCandidate,
@@ -13,7 +13,6 @@ use crate::{
     playback_defaults::{Picks, PlaybackDefaults},
     quality::Quality,
     servers::Server,
-    state::media_item_title,
     syncplay_ws::Syncplay,
 };
 use mpx_core_rs::{SyncplayAction, succession::Why};
@@ -229,6 +228,9 @@ enum Ended {
 
 /// Does what the viewer asks of the library that is open.
 fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
+    if worker.session.keeps_files() {
+        worker.go_on_downloading();
+    }
     let mut retry = Instant::now();
     let mut last = Instant::now();
     // The room list on screen, while someone still wants it.
@@ -274,13 +276,14 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
             return Ended::Refused;
         }
         worker.follow_reports();
+        worker.follow_download();
         let mut changed = false;
         match rx.recv_timeout(delay) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Command::SignOut) => match worker.session.sign_out() {
                 Ok(()) => {
                     worker.stop();
-                    worker.cancel_download();
+                    worker.pause_download();
                     return Ended::SignedOut;
                 }
                 Err(e) => send(Update::Status(e.to_string())),
@@ -371,7 +374,7 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
             }
         }
     }
-    worker.cancel_download();
+    worker.pause_download();
     worker.stop();
     Ended::Closed
 }
@@ -408,7 +411,7 @@ struct Worker {
     recent_due: bool,
     /// What the server had of the title playing when it was opened.
     known: Option<Known>,
-    download: Option<Arc<std::sync::atomic::AtomicBool>>,
+    download: Option<(Control, thread::JoinHandle<()>)>,
     session: Session,
     catalog: Catalog,
     player: Option<Box<dyn LivePlayer>>,
@@ -639,8 +642,10 @@ impl Worker {
         }
         // Commands that are on their way are about the same library.
         catalog.id = self.catalog.id;
+        self.pause_download();
         self.session = session;
         self.catalog = catalog;
+        self.go_on_downloading();
         if let Err(error) = self.session.remember_downloads() {
             (self.send)(Update::Status(error.to_string()));
         }
@@ -664,7 +669,7 @@ impl Worker {
         if profile && self.persist_profile {
             session.persist()?;
         }
-        self.cancel_download();
+        self.pause_download();
         downloads(&session, &self.send);
         self.session = session;
         self.watch = if self.session.is_on_disk() {
@@ -675,6 +680,7 @@ impl Worker {
         (self.send)(Update::Gone(None));
         self.catalog = catalog;
         self.show_library(open, false);
+        self.go_on_downloading();
         Ok(())
     }
 
@@ -706,9 +712,62 @@ impl Worker {
         (self.send)(Update::Recent(shelf, take_staged()));
         Ok(())
     }
-    fn cancel_download(&mut self) {
-        if let Some(cancel) = self.download.take() {
-            cancel.store(true, std::sync::atomic::Ordering::Release);
+    fn start_download(&mut self, partial: Partial) {
+        let (send, session) = (self.send.clone(), self.session.clone());
+        let (scope, title) = (Scope::new(&session), partial.title().to_owned());
+        let control = Control::default();
+        let stop = control.clone();
+        let tell = move |step| {
+            let control = stop.clone();
+            let (scope, title) = (Scope::new(&session), title.clone());
+            (
+                session.clone(),
+                Update::Progress(scope, title, step, control),
+            )
+        };
+        send(tell(partial.step(false)).1);
+        let (session, stop) = (self.session.clone(), control.clone());
+        let thread = thread::spawn(move || {
+            let mut last = None;
+            let result = partial.download(&session, &stop, |step| {
+                if last != Some(step) {
+                    last = Some(step);
+                    send(tell(step).1);
+                }
+            });
+            // One that only pauses is started again.
+            if !matches!(&result, Err(Error::Download(DownloadError::Paused))) {
+                send(Update::Downloaded(scope, result));
+            }
+        });
+        self.download = Some((control, thread));
+    }
+
+    /// Goes on with a download that did not finish, of the library that is open.
+    fn go_on_downloading(&mut self) {
+        if self.download.is_some() {
+            return;
+        }
+        match Partial::left(&Scope::new(&self.session)) {
+            Ok(Some(partial)) => self.start_download(partial),
+            Ok(None) => {}
+            Err(error) => (self.send)(Update::Status(error.to_string())),
+        }
+    }
+
+    fn follow_download(&mut self) {
+        if let Some((_, thread)) = &self.download
+            && thread.is_finished()
+        {
+            self.download = None;
+        }
+    }
+
+    /// Stops a download for now, once what has arrived is on disk.
+    fn pause_download(&mut self) {
+        if let Some((control, thread)) = self.download.take() {
+            control.pause();
+            let _ = thread.join();
         }
     }
     fn library_command(&mut self, command: LibraryCommand) -> Result<()> {
@@ -982,44 +1041,11 @@ impl Worker {
                 }));
             }
             Command::Download(item) => {
-                use std::sync::atomic::{AtomicBool, Ordering};
-                if self
-                    .download
-                    .as_ref()
-                    .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
-                {
+                if self.download.is_some() {
                     (self.send)(Update::Status("A download is already in progress.".into()));
                 } else {
-                    let send = self.send.clone();
-                    let session = self.session.clone();
-                    let scope = Scope::new(&session);
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    self.download = Some(cancel.clone());
-                    let title = media_item_title(&item);
-                    send(Update::Progress(
-                        scope.clone(),
-                        title.clone(),
-                        0,
-                        cancel.clone(),
-                    ));
-                    thread::spawn(move || {
-                        let mut last = 0;
-                        let result =
-                            crate::downloads::download_with_progress(&session, &item, |percent| {
-                                if percent != last {
-                                    last = percent;
-                                    send(Update::Progress(
-                                        scope.clone(),
-                                        title.clone(),
-                                        percent,
-                                        cancel.clone(),
-                                    ));
-                                }
-                                !cancel.load(Ordering::Acquire)
-                            });
-                        cancel.store(true, Ordering::Release);
-                        send(Update::Downloaded(scope, result));
-                    });
+                    let partial = Partial::new(&self.session, &item)?;
+                    self.start_download(partial);
                 }
             }
             Command::Section(source, kind, request, look) => {
