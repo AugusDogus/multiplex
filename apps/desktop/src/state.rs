@@ -316,6 +316,8 @@ pub struct DesktopState {
     pub(crate) info_xml: InfoXml,
     /// Library on another server being opened, until that server connects or fails.
     opening: Option<Arc<PinnedSource>>,
+    /// Title that was asked to play, until it does or cannot.
+    pub(crate) starting: Option<String>,
     /// Channel being tuned, which can take over ten seconds, until it plays or fails.
     pub(crate) tuning: Option<String>,
     /// Index of the connected server in `servers`. Names are not unique, so never match on them.
@@ -425,6 +427,7 @@ impl DesktopState {
             shared_key: None,
             info_xml: InfoXml::default(),
             opening: None,
+            starting: None,
             tuning: None,
             active_server: None,
             machine_id: None,

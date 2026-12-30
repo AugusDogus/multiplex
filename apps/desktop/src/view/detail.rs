@@ -392,7 +392,8 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
         .h(BUTTON_H);
         // An artist's songs are asked for when they are to play.
         let is_ready = target.is_some() || item.kind() == Kind::Artist;
-        let play = if item.kind() == Kind::Artist && s.is_finding_songs() {
+        let is_starting = target.is_some_and(|t| s.is_starting(t.key()));
+        let play = if is_starting || (item.kind() == Kind::Artist && s.is_finding_songs()) {
             busy(play)
         } else {
             enabled(ringed(play, ring), is_ready)
@@ -614,6 +615,7 @@ fn episode(s: &DesktopState, index: usize, item: &Metadata, w: f32) -> El {
         .child(hover_layer(&key).child(play_disc(
             format!("{key}-play"),
             format!("Play {}", item.title),
+            s.is_starting(&item.rating_key),
             move |s| s.play_metadata(&play),
         )));
     if item.is_watched() && item.resume_ms() == 0 {

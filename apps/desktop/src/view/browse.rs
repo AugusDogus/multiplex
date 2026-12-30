@@ -351,10 +351,11 @@ pub(super) fn edge_progress(percent: u8) -> Vec<El> {
     ]
 }
 
-/// Round play button over artwork, shown while its tile is hovered.
+/// Round play button over artwork, shown while its tile is hovered. It turns while its title starts.
 pub(super) fn play_disc(
     key: String,
     label: String,
+    is_starting: bool,
     press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     el().key(key)
@@ -367,7 +368,14 @@ pub(super) fn play_disc(
         .center()
         .fill(c(ART.accent))
         .press_scale(PRESS_SCALE)
-        .child(icon(&ICON_PLAY, space::XL).color(c(ART.on_accent)))
+        .child(
+            if is_starting {
+                spinner(space::XL)
+            } else {
+                icon(&ICON_PLAY, space::XL)
+            }
+            .color(c(ART.on_accent)),
+        )
 }
 
 /// Dims artwork under its hover controls.
@@ -418,6 +426,7 @@ pub(super) fn sized_tile(
         poster = poster.child(hover_layer(&key).child(play_disc(
             format!("{key}-play"),
             format!("Play {}", item.heading()),
+            s.is_starting(&item.rating_key),
             move |s| s.play_metadata(&target),
         )));
     }

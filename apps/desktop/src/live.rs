@@ -246,8 +246,12 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 if let Command::Rooms(request) = &cmd {
                     rooms = Some((request.clone(), Instant::now()));
                 }
+                let plays = matches!(cmd, Command::Play(_) | Command::PlaySongs(..));
                 if let Err(err) = worker.handle(cmd) {
                     send(Update::Status(err.to_string()));
+                }
+                if plays {
+                    send(Update::PlayAnswered);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}

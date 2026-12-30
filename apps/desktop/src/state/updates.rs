@@ -305,6 +305,7 @@ impl DesktopState {
                     self.servers_request = Arc::new(());
                     self.account = None;
                     self.profiles.clear();
+                    self.starting = None;
                     self.opening = None;
                     self.active_server = None;
                     self.machine_id = None;
@@ -339,6 +340,7 @@ impl DesktopState {
                     self.show_friends(users);
                 }
                 Update::Faces(users) => self.keep_faces(&users),
+                Update::PlayAnswered => self.starting = None,
                 Update::Dismissed => {
                     self.cinema.details.next = None;
                     self.cinema.queue.clear();

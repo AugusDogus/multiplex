@@ -171,6 +171,11 @@ impl DesktopState {
         }
     }
 
+    /// Whether this title was asked to play and has not answered yet.
+    pub(crate) fn is_starting(&self, key: &str) -> bool {
+        self.starting.as_deref() == Some(key)
+    }
+
     /// Asks for a stream again that was lost or does not come.
     pub(crate) fn reopen_stream(&mut self) {
         self.cinema.is_reopening = true;
@@ -332,6 +337,7 @@ impl DesktopState {
         }
         // A player that is open stays open, and one that is a bar stays a bar.
         self.docked |= self.player.is_none() || !self.is_playing_music();
+        self.starting = wanted.filter(|_| self.is_online());
         self.send(Command::PlaySongs(list, place));
     }
 
@@ -346,7 +352,11 @@ impl DesktopState {
         if self.room.room_id.is_empty() {
             // Music plays in the bar under the page.
             self.docked = matches!(item, MediaItem::Music(_));
-            self.send(Command::Play(Box::new(item)));
+            // A server that is slow to answer is asked once, however often Play is pressed.
+            if !self.is_starting(item.key()) {
+                self.starting = self.is_online().then(|| item.key().to_owned());
+                self.send(Command::Play(Box::new(item)));
+            }
         } else if self
             .player
             .as_ref()
