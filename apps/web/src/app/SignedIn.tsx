@@ -55,7 +55,7 @@ import { runResult } from "./run";
 import { useScrollPlace } from "./scrollPlace";
 import { ServerImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
-import { serverPages } from "./serverPages";
+import { useServerPages } from "./serverPages";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
 import { Storage } from "./storage";
 import { useHomeUsers } from "./useHomeUsers";
@@ -84,6 +84,7 @@ export function SignedIn(props: {
   const pins = usePins(ready, account, notices);
   // Another account or profile starts with nothing: this is gone with the one it was for.
   const caches = useMemo(() => makePageCaches(), [session.token]);
+  const everywhere = useMemo(() => ({ servers, caches }), [servers, caches]);
   const here = catalog.server.machineIdentifier;
   const cache = caches.of(here);
   const progress = useProgress(ready, account, cache, notices);
@@ -92,7 +93,22 @@ export function SignedIn(props: {
   const items = itemPages(ready, cache, page, nav, notices);
   const player = playing(ready, page, nav, items);
   const rooms = roomPages(ready, account, page, nav, seats, notices);
-  const elsewhere = serverPages(atHome, account, page, nav, items, caches, notices);
+  const serverLibraries = useServerLibraries(
+    client,
+    session.token,
+    servers,
+    homeServer.machineIdentifier,
+  );
+  const elsewhere = useServerPages(
+    atHome,
+    account,
+    page,
+    nav,
+    items,
+    caches,
+    serverLibraries.sections,
+    notices,
+  );
   const music = useMusic(ready, notices);
   useAddress(
     ready,
@@ -104,7 +120,6 @@ export function SignedIn(props: {
   );
   useShortcuts(page);
   const paletteActions = usePaletteActions(page, nav);
-  const serverLibraries = useServerLibraries(client, session.token, servers);
   const homeUsers = useHomeUsers(client, session);
   /** The open item in full, which names its library and parents for the breadcrumbs. */
   const [loaded, setLoaded] = useState<{ readonly on: string; readonly item: MediaItem }>();
@@ -153,10 +168,7 @@ export function SignedIn(props: {
   useEffect(() => {
     if (view.kind === "Section") Storage.saveLibrary(here, view);
   }, [here, view]);
-  const saved = view.kind === "Section" ? { ...view, server: here } : Storage.library();
-  const savedOn = saved && Ready.catalogOf(atHome, saved.server);
-  const lastLibrary =
-    saved && savedOn && LibraryTabs.has(savedOn, saved.sectionKey) ? saved : undefined;
+  const lastLibrary = view.kind === "Section" ? { ...view, server: here } : Storage.library();
 
   /**
    * What is watched of `item`: itself, or the episode that a show or season goes on with. Without
@@ -330,7 +342,7 @@ export function SignedIn(props: {
 
   return (
     <ServerImages client={client} server={catalog.server}>
-      <Browsing client={client} server={catalog.server} cache={cache}>
+      <Browsing client={client} server={catalog.server} cache={cache} elsewhere={everywhere}>
         <PeoplePictures client={client} session={session} homeUsers={homeUsers}>
           <PosterActionsProvider value={posterActions}>
             <PlayingSongProvider value={music.isPlaying}>
@@ -600,7 +612,9 @@ export function SignedIn(props: {
                     servers={servers}
                     current={current}
                     {...libraryPicker}
-                    lastLibrary={lastLibrary}
+                    lastLibrary={
+                      lastLibrary && ServerGroups.has(groups, lastLibrary) ? lastLibrary : undefined
+                    }
                     onOpenLibrary={(library) => elsewhere.openLibrary(library.server, library)}
                     homeUsers={homeUsers}
                     onSwitchProfile={switchToProfile}

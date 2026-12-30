@@ -13,7 +13,9 @@ import { AllLibraries } from "../components/v1/LibraryPickerDrawer";
 import { SidebarAll } from "../components/v1/SidebarAll";
 import type { Catalog } from "./Home";
 import { runResult } from "./run";
+import { LibraryTabs } from "./LibraryView";
 import {
+  partialCatalog,
   type SectionsState,
   type ServerGroup,
   ServerGroups,
@@ -212,6 +214,29 @@ describe("ServerLibraries", () => {
     await settled(store, () => kind("attic") === "Loaded");
     expect(seen).toHaveLength(4);
     expect(seen[3]?.token).toBe("attic-token");
+  });
+
+  test("the tabs of its libraries join when a server has said them, and are not waited for", async () => {
+    const tabs = Promise.withResolvers<{ readonly 1: readonly ["library"] }>();
+    const store = ServerLibraries.create(
+      () => Promise.resolve(Result.succeed([anime])),
+      () => tabs.promise,
+    );
+    store.track([cabin]);
+    await settled(store, () => store.snapshot().get("cabin")?.kind === "Loaded");
+    const listed = { kind: "Loaded", sections: [anime] } as const;
+    expect(store.snapshot().get("cabin")).toEqual(listed);
+    tabs.resolve({ 1: ["library"] });
+    await settled(store, () => store.snapshot().get("cabin") !== undefined);
+    await Promise.resolve();
+    expect(store.snapshot().get("cabin")).toEqual({ ...listed, pivots: { 1: ["library"] } });
+    // A page opened with that shows the library, though nobody knows what is in it.
+    const partial = {
+      ...partialCatalog(cabin, { ...listed, pivots: { 1: ["library"] } }),
+      pinned: [],
+    };
+    expect(LibraryTabs.has(partial, "1")).toBe(true);
+    expect(LibraryTabs.has({ ...partial, partial: undefined }, "1")).toBe(false);
   });
 
   test("an answer from a server's previous connection is dropped", async () => {

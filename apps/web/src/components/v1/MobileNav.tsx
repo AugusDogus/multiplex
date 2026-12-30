@@ -77,9 +77,8 @@ export function MobileNav({
     (overlay === null && (current.kind === "Library" || current.kind === "Section"));
   const isYou = overlay === "you";
 
-  // Back to the library last open, else the first pin on Home's server; one elsewhere can take a
-  // while to open, so without either the picker opens.
-  const firstPin = pins.find((row) => row.source.machineIdentifier === server.machineIdentifier);
+  // Back to the library last open, else the first pin. Without either the picker opens.
+  const [firstPin] = pins;
   const library: ServerLibrary | undefined =
     lastLibrary ??
     (firstPin && {

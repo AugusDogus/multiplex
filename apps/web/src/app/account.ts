@@ -385,9 +385,10 @@ export function useAccount(page: Page, notices: Notices) {
     changeAccount: (token: string, update: (catalog: Catalog) => Catalog) =>
       change(token, (ready) => Ready.changeAll(ready, update)),
 
-    /** Another server was read for a page that is on it. Home stays where it is. */
-    visit: (token: string, { catalog, notice }: Read) => {
-      setMissing(notice);
+    /** What a page on another server opens with, and then all that was read. Home stays. */
+    visit: (token: string, { catalog, notice }: Pick<Read, "catalog"> & Partial<Read>) => {
+      if (notice !== undefined && page.latestServer() === catalog.server.machineIdentifier)
+        setMissing(notice);
       change(token, (ready) => Ready.visit(ready, catalog));
     },
 

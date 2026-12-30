@@ -28,6 +28,11 @@ export type Catalog = {
   readonly pinned: readonly PinnedSource[];
   /** The tabs of each library. Unknown, a library shows all of them. */
   readonly pivots?: LibraryPivots | undefined;
+  /**
+   * Set until more of the server was read than its list of libraries. They hold no items yet, which
+   * does not mean that they are empty.
+   */
+  readonly partial?: true | undefined;
   /** Account watchlist fetched in parallel with the catalog so Home renders with zero CLS. */
   readonly watchlist?: readonly WatchlistEntry[] | undefined;
 };

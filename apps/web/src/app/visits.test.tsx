@@ -108,11 +108,19 @@ async function openHome() {
   await shows("Continue Watching");
   await until(() => app.account?.current()?.servers.length === 2, "Cabin did not join");
 }
-const openCabinLibrary = async () => {
+/** Cabin's libraries in the sidebar, which are listed soon after Home. */
+const cabinMovies = 'a[href="/library?section=1&server=cabin"]';
+async function listCabin() {
   await press("More");
-  const link = 'a[href="/library?section=1&server=cabin"]';
-  await until(() => document.querySelector(link) !== null, "Cabin's libraries are not listed");
-  await click(link);
+  await until(
+    () => document.querySelector(cabinMovies) !== null,
+    "Cabin's libraries are not listed",
+  );
+}
+
+const openCabinLibrary = async () => {
+  await listCabin();
+  await click(cabinMovies);
   await until(() => address().includes("server=cabin"), "Cabin did not open");
 };
 
@@ -212,4 +220,53 @@ test("a link to another server opens there, and Home is still the one used last"
   expect(page()).toContain("Continue Watching");
   expect(page()).toContain("Afterglow");
   expect(Storage.server()).toBe(home);
+});
+
+test("a library of a slow server opens at once, and so does the page left there before", async () => {
+  await openHome();
+  await listCabin();
+  servers.cabin.delayMs = 400;
+  await click(cabinMovies);
+  // Before Cabin has said anything more, its page is there and Home's is not.
+  expect(address()).toBe("/library?section=1&server=cabin");
+  expect(document.title).toContain("Movies");
+  expect(page()).not.toContain("Afterglow");
+  expect(document.querySelector("[aria-busy=true]")).not.toBeNull();
+  await until(() => page().includes("Low Tide"), "Cabin's library is empty");
+  await until(
+    () => app.account?.current()?.visited.get("cabin")?.partial === undefined,
+    "the rest of Cabin was not read",
+  );
+  await go("back");
+  expect(page()).toContain("Afterglow");
+  await go("forward");
+  expect(page()).toContain("Low Tide");
+});
+
+test("a server that stops answering says so on its own page, and Home is as it was", async () => {
+  await openHome();
+  await listCabin();
+  servers.cabin.mode = 503;
+  await click(cabinMovies);
+  expect(address()).toBe("/library?section=1&server=cabin");
+  await until(() => hasButton("Try Again") || hasButton("Try again"), "nothing says why");
+  await go("back");
+  expect(page()).toContain("Afterglow");
+  expect(Storage.server()).toBe(home);
+});
+
+test("a mark made while the rest of a server is read is not undone by it", async () => {
+  await openHome();
+  await listCabin();
+  servers.cabin.delayMs = 150;
+  await click(cabinMovies);
+  await until(() => page().includes("Low Tide"), "Cabin's library is empty");
+  await click('main a[href="/item/101?server=cabin"]');
+  await until(() => hasButton("Mark Watched"), "First Light did not open");
+  await press("Mark Watched");
+  await until(() => hasButton("Mark Unwatched"), "it was not marked");
+  await pause(700);
+  expect(hasButton("Mark Unwatched")).toBe(true);
+  const now = app.account?.current()?.visited.get("cabin");
+  expect(now?.continueWatching.map(({ ratingKey }) => ratingKey)).not.toContain("101");
 });

@@ -1,24 +1,33 @@
 import { Result } from "effect";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { Session } from "../client/auth";
+import type { LibraryPivots } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { type LibrarySection, MediaKind } from "../client/library";
 import { type PinnedSource, SidebarPins } from "../client/pinnedSources";
-import type { Catalog } from "./Home";
+import type { Catalog, ServerCatalog } from "./Home";
 import { runResult } from "./run";
 
 /** What one server's `/library/sections` answered, as the More view shows it. */
 export type SectionsState =
   | { readonly kind: "Loading" }
-  | { readonly kind: "Loaded"; readonly sections: readonly LibrarySection[] }
+  | {
+      readonly kind: "Loaded";
+      readonly sections: readonly LibrarySection[];
+      /** The tabs of each, once the server has said that too. */
+      readonly pivots?: LibraryPivots;
+    }
   | { readonly kind: "Failed"; readonly message: string; readonly retrying: boolean };
 
-type SectionsByServer = ReadonlyMap<string, SectionsState>;
+export type SectionsByServer = ReadonlyMap<string, SectionsState>;
 
 type ListSections = (
   server: VerifiedServer,
 ) => Promise<Result.Result<readonly LibrarySection[], { readonly message: string }>>;
+
+/** Answers nothing when it does not matter or could not be read: a library then shows every tab. */
+type ListPivots = (server: VerifiedServer) => Promise<LibraryPivots | undefined>;
 
 export type ServerLibraries = {
   readonly snapshot: () => SectionsByServer;
@@ -34,7 +43,10 @@ const empty: SectionsByServer = new Map();
 
 export const ServerLibraries = {
   /** One account's per-server library lists. Each server is only asked with its own token. */
-  create: (list: ListSections): ServerLibraries => {
+  create: (
+    list: ListSections,
+    listPivots: ListPivots = () => Promise.resolve(undefined),
+  ): ServerLibraries => {
     let states = empty;
     const tracked = new Map<string, VerifiedServer>();
     const listeners = new Set<() => void>();
@@ -45,15 +57,20 @@ export const ServerLibraries = {
     }
 
     async function load(server: VerifiedServer) {
+      const asked = listPivots(server);
       const result = await list(server);
       // A newer connection to this server has its own request in flight.
-      if (tracked.get(server.machineIdentifier) !== server) return;
-      set(
-        server.machineIdentifier,
-        Result.isSuccess(result)
-          ? { kind: "Loaded", sections: result.success }
-          : { kind: "Failed", message: result.failure.message, retrying: false },
-      );
+      const isReplaced = () => tracked.get(server.machineIdentifier) !== server;
+      if (isReplaced()) return;
+      if (Result.isFailure(result)) {
+        const { message } = result.failure;
+        return set(server.machineIdentifier, { kind: "Failed", message, retrying: false });
+      }
+      const loaded = { kind: "Loaded", sections: result.success } as const;
+      set(server.machineIdentifier, loaded);
+      const pivots = await asked;
+      if (pivots !== undefined && !isReplaced())
+        set(server.machineIdentifier, { ...loaded, pivots });
     }
 
     return {
@@ -114,9 +131,26 @@ type GroupInput = {
   readonly sections: SectionsByServer;
 };
 
+/** What a list of its libraries says of a server, for a page on it that opens before the rest. */
+export const partialCatalog = (
+  server: VerifiedServer,
+  {
+    sections,
+    pivots,
+  }: Pick<Extract<SectionsState, { readonly kind: "Loaded" }>, "sections" | "pivots">,
+): ServerCatalog => ({
+  server,
+  partial: true,
+  libraries: sections.map((section) => ({ ...section, items: [] })),
+  channels: [],
+  continueWatching: [],
+  hubs: [],
+  ...(pivots === undefined ? {} : { pivots }),
+});
+
 export const ServerGroups = {
   /**
-   * Every server with its libraries, in discovery order. A server that was opened uses its loaded
+   * Every server with its libraries, in discovery order. A server that was read uses its loaded
    * catalog, so it never waits on (or fails with) the background list.
    */
   of: (input: GroupInput): readonly ServerGroup[] =>
@@ -140,7 +174,7 @@ export const ServerGroups = {
             active,
           };
         });
-      if (catalog !== undefined) {
+      if (catalog !== undefined && catalog.partial !== true) {
         const shown = catalog.libraries.filter((library) => library.items.length > 0);
         return {
           server,
@@ -162,6 +196,18 @@ export const ServerGroups = {
             : state,
       };
     }),
+
+  /** Whether a server lists this library, as far as is known. */
+  has: (
+    groups: readonly ServerGroup[],
+    library: { readonly server: string; readonly sectionKey: string },
+  ) => {
+    const content = groups.find((g) => g.server.machineIdentifier === library.server)?.content;
+    return (
+      content?.kind === "Loaded" &&
+      content.rows.some(({ source }) => source.directoryID === library.sectionKey)
+    );
+  },
 
   /**
    * The account's pins across every known server, in Plex order. A pin whose server has not
@@ -193,14 +239,23 @@ export function useServerLibraries(
   client: WebClient | undefined,
   token: string | undefined,
   servers: readonly VerifiedServer[] | undefined,
+  /** Its tabs came with everything else about it. */
+  homeServer: string,
 ) {
+  const home = useRef(homeServer);
+  home.current = homeServer;
   // Another account sees other libraries, so its lists never mix with the last account's.
   const store = useMemo(
     () =>
-      ServerLibraries.create((server) =>
-        client === undefined || token === undefined
-          ? Promise.resolve(Result.succeed([]))
-          : runResult(client.sections(server)),
+      ServerLibraries.create(
+        (server) =>
+          client === undefined || token === undefined
+            ? Promise.resolve(Result.succeed([]))
+            : runResult(client.sections(server)),
+        async (server) => {
+          if (client === undefined || server.machineIdentifier === home.current) return undefined;
+          return Result.getOrUndefined(await runResult(client.libraryPivots(server)));
+        },
       ),
     [client, token],
   );
