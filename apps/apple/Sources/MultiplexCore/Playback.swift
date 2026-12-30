@@ -222,6 +222,12 @@ public enum PlaybackIntent: Sendable, Equatable {
         return session
     }
 
+    /// Whether the server may send the video of a film or an episode as it is, in pieces that its playlist does not describe well.
+    public var mayCopyVideo: Bool {
+        guard transcodeSessionID != nil, case let .hls(url, .video, live: false, _) = self else { return false }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "directStream" && $0.value == "1" } ?? false
+    }
+
     /// The decision to request right before opening this intent's transcode, or nil when it opens none.
     /// PMS answers the stream with HTTP 400 without one, and counts it only for the session it names.
     public var transcodeDecisionURL: URL? {
