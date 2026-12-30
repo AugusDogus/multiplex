@@ -269,6 +269,7 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
         }
         worker.follow_server();
         if worker.watch.is_refused() {
+            worker.cancel_download();
             worker.stop();
             return Ended::Refused;
         }
@@ -420,7 +421,7 @@ struct Worker {
     /// Whether the server answers.
     watch: Watch,
     /// What was asked for before the server was found.
-    pressed: Option<Command>,
+    pressed: Vec<Command>,
     /// Where the title stood when its stream was lost.
     place_ms: u64,
     /// Whether this title has played at all. A Watch Together lobby holds it paused at 0:00, and
@@ -482,7 +483,7 @@ impl Worker {
             moved: None,
             lost: None,
             watch: Watch::default(),
-            pressed: None,
+            pressed: vec![],
             place_ms: 0,
             played: false,
             send,
@@ -594,7 +595,7 @@ impl Worker {
         let is_press = cmd.is_press_for_server();
         // The server is on its way, so what needs it waits.
         if is_press && self.session.is_on_disk() && self.watch.is_quiet() {
-            self.pressed = Some(cmd);
+            self.pressed.push(cmd);
             return;
         }
         let plays = matches!(cmd, Command::Play(_) | Command::PlaySongs(..));
