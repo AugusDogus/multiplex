@@ -64,8 +64,7 @@ jobs:
 
       - name: Install Linux graphics and GStreamer libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          scripts/apt-install.sh \
             pkg-config \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
@@ -109,8 +108,7 @@ jobs:
 
       - name: Install C11, TLS, and codec dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          scripts/apt-install.sh \
             clang \
             cmake \
             pkg-config \
