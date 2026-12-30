@@ -32,6 +32,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var isAwaitingDecision = false
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var starvationTask: Task<Void, Never>?
+    /// For video the server sends as it is. Everything here but AVPlayer itself counts in the film's time.
+    @ObservationIgnored private var clock: PieceClock?
+    @ObservationIgnored private var journey: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var fallbackAudioTracks: [MediaTrackOption] = []
@@ -80,6 +83,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         tracksTask = nil
         starvationTask?.cancel()
         starvationTask = nil
+        journey?.cancel()
+        journey = nil
+        clock = nil
         audibleGroup = nil
         legibleGroup = nil
         fallbackAudioTracks = []
@@ -167,6 +173,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         if let subtitleRule = Self.makeNativeSubtitleStyleRule() {
             item.textStyleRules = [subtitleRule]
         }
+        if intent.mayCopyVideo { clock = PieceClock(item, opensAtMs: source.startMs) }
         let decision = intent.transcodeDecisionURL
         if decision == nil { player.replaceCurrentItem(with: item) }
         let pipPossible = state.isPictureInPicturePossible
@@ -227,7 +234,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                     guard let self, self.loadGeneration == generation,
                           self.player.currentItem?.errorLog()?.events.last?.errorStatusCode == Self.notFoundStatus
                     else { return }
-                    _ = self.onStreamLost?(self.lostSnapshot(autoplay: self.player.timeControlStatus != .paused || self.state.isHeld))
+                    _ = self.onStreamLost?(self.lostSnapshot(autoplay: self.player.timeControlStatus != .paused || self.state.isHeld || self.pendingAutoplay))
                 }
             })
         }
@@ -303,6 +310,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             if let resumeMs = pendingResumeSeekMs {
                 pendingResumeSeekMs = nil
                 resumeTargetMs = resumeMs
+                if let clock { return travel(toMs: resumeMs, by: clock) }
                 let target = CMTime(value: CMTimeValue(resumeMs), timescale: 1000)
                 player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -333,8 +341,24 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
     }
 
+    /// Goes to a place that is not loaded, by a clock that is only known once it is. Nothing plays until then.
+    private func travel(toMs positionMs: UInt64, by clock: PieceClock) {
+        let generation = loadGeneration
+        journey?.cancel()
+        journey = Task { [weak self, player] in
+            await clock.go(to: Double(positionMs) / 1000, with: player)
+            guard !Task.isCancelled, let self, self.loadGeneration == generation, self.resumeTargetMs == positionMs else { return }
+            self.resumeTargetMs = nil
+            self.seekTargetMs = nil
+            self.state.isSeeking = false
+            self.state.positionMs = positionMs
+            self.state.sampledAtMs = PlaybackState.clockMs()
+            self.playIfPending()
+        }
+    }
+
     private func playIfPending() {
-        guard pendingAutoplay else { return }
+        guard pendingAutoplay, !state.isHeld else { return }
         pendingAutoplay = false
         player.play()
     }
@@ -365,12 +389,25 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             return
         }
         pendingResumeSeekMs = nil
+        journey?.cancel()
+        if let clock, !clock.holds(Double(positionMs) / 1000) {
+            pendingAutoplay = pendingAutoplay || player.timeControlStatus != .paused || state.isHeld
+            player.pause()
+            seekTargetMs = positionMs
+            resumeTargetMs = positionMs
+            state.isSeeking = true
+            state.status = state.status.afterSeek
+            state.positionMs = positionMs
+            state.sampledAtMs = PlaybackState.clockMs()
+            return travel(toMs: positionMs, by: clock)
+        }
         resumeTargetMs = nil
         playIfPending()
         seekTargetMs = positionMs
         state.isSeeking = true
         let generation = loadGeneration
-        player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        let target = CMTime(seconds: Double(positionMs) / 1000 + (clock?.ahead ?? 0), preferredTimescale: 1000)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == generation, self.seekTargetMs == positionMs else { return }
                 self.state.isSeeking = false
@@ -399,7 +436,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public func hold(_ held: Bool) {
         guard held != state.isHeld else { return }
         state.isHeld = held
-        if held { player.pause() } else { player.play() }
+        // On the way to a place it goes on once it is there.
+        if held { player.pause() } else if resumeTargetMs != nil { pendingAutoplay = true } else { player.play() }
         tick(player.currentTime())
     }
 
@@ -407,7 +445,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// the last keyframe, which can take seconds, and only the clock stands still until then.
     public var reading: PlayerReading {
         let isPaused = !state.isUnderWay
-        let time = player.currentTime()
+        let time = filmTime(player.currentTime())
         let isRunning = (player.currentItem?.timebase).map { CMTimebaseGetRate($0) > 0 } ?? false
         return PlayerReading(
             positionMs: state.isSeeking || !time.isNumeric ? state.positionMs : UInt64(max(0, time.seconds) * 1000),
@@ -415,8 +453,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             isLoading: !state.isReadyToPlay || state.isSeeking || state.status == .loading || !(isPaused || state.isHeld || isRunning),
             isPaused: isPaused,
             bufferedMs: (player.currentItem?.loadedTimeRanges ?? []).map(\.timeRangeValue).compactMap { range in
-                guard range.start.isNumeric, range.end.isNumeric, range.start.seconds >= 0, range.end > range.start else { return nil }
-                return UInt64(range.start.seconds * 1000)...UInt64(range.end.seconds * 1000)
+                let start = filmTime(range.start), end = filmTime(range.end)
+                guard start.isNumeric, end.isNumeric, end > start, end.seconds > 0 else { return nil }
+                return UInt64(max(0, start.seconds) * 1000)...UInt64(end.seconds * 1000)
             }
         )
     }
@@ -632,14 +671,22 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         return Int(id.dropFirst(prefix.count))
     }
 
-    private func tick(_ time: CMTime) {
+    private func filmTime(_ time: CMTime) -> CMTime {
+        guard let clock, time.isNumeric else { return time }
+        return time - CMTime(seconds: clock.ahead, preferredTimescale: 1000)
+    }
+
+    private func tick(_ playerTime: CMTime) {
+        let time = filmTime(playerTime)
         if time.isNumeric, time.seconds.isFinite, time.seconds >= 0 {
             if resumeTargetMs == nil, !state.isSeeking, !state.status.isFailed {
                 state.positionMs = UInt64(time.seconds * 1000)
                 state.sampledAtMs = PlaybackState.clockMs()
             }
         }
-        if let duration = player.currentItem?.duration, duration.isNumeric, duration.seconds.isFinite {
+        if clock != nil, state.durationMs != nil {
+            // The playlist lists the whole film. AVPlayer makes it longer by what its clock is off.
+        } else if let duration = player.currentItem?.duration, duration.isNumeric, duration.seconds.isFinite {
             state.durationMs = UInt64(max(0, duration.seconds) * 1000)
         } else {
             state.durationMs = nil
