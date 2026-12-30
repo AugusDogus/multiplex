@@ -202,10 +202,12 @@ It is one program in several headers, each building on the ones above it:
 | `runner/state.h`   | Its state, limits, endpoints and clock                               |
 | `runner/tls.h`     | Which certificates HTTPS trusts                                      |
 | `runner/connect.h` | Signing in, finding the server, the offline demo                     |
+| `runner/places.h`  | Where a title stopped that the server does not know of               |
 | `runner/media.h`   | Opening, stopping and seeking, segments ahead, reports to the server |
 | `runner/room.h`    | Watch Together                                                       |
 | `runner/idle.h`    | Drawing, and what goes on while a request waits                      |
-| `runner/browse.h`  | The loader's requests, and a server that does not answer             |
+| `runner/browse.h`  | The loader's requests, and a server that does not answer at a start  |
+| `runner/away.h`    | A server that goes away while in use, and what waits for it          |
 | `console_app.h`    | Starting, each frame, what is stored, and the loop                   |
 
 1. `mpx_app_init`. With `MPX_ENABLE_TLS`, `mpx_tls_mbedtls_init` attaches Mbed TLS to `net_ctx->tls_ops` before any request (system CA bundle by default; on POSIX hosts `MPX_CONSOLE_CA_PEM` or `MPX_CONSOLE_CA_FILE` replaces it for local testing). Then `mpx_plex_init` with endpoints from `server_url_opt` or the compile-time `MPX_PLEX_SERVER_URL`, `MPX_PLEX_AUTH_URL` (default `https://plex.tv`), `MPX_PLEX_TOGETHER_URL` (default `https://together.plex.tv`), and `MPX_PLEX_SYNCPLAY_URL` (default `https://syncplay.plex.tv`). Defining a custom `MPX_PLEX_AUTH_URL` selects local emulator mode: Together and SyncPlay then default to that same origin. On POSIX targets environment variables of the same names override the last three at runtime.
@@ -216,6 +218,13 @@ It is one program in several headers, each building on the ones above it:
 5. Playback asks the transcoder for `/decision` with the same session and query before every start, declares stereo AAC in H.264 MPEG-TS, and starts a new transcode for a seek the running one cannot reach quickly. A channel begins three segments from the server's newest, skips back as far as the server's playlist and forward to as near live as it has been playing, and says how far behind live it is after a skip or a pause. Held triggers scrub, faster the longer they are held. An episode that ends is followed by the next one, across seasons.
 6. SyncPlay: local pause/play/seek become claims with the room's next `commandId`, so the room accepts them and the echo is ignored. A remote `State` is measured against the player position and applied to the media player (`HARD_SEEK`: `seek_ms` + rate 1000; `SOFT_NUDGE`: `set_rate_milli`; pause/play), and is never echoed back.
 7. A `401` from playback start, an HLS fetch, `/:/timeline` (including the final `stopped` report), or `/rooms` closes the media, clears the token, and returns to PIN auth (`authenticated = false`, fresh PIN). When the server came from `/api/v2/resources`, discovery runs again after the PIN so a shared PMS's resource `accessToken` is refreshed. Leaving the player reports `stopped` and closes the transcode. Queued transcode stops are retried every 5 s while any slot is pending, and once more on exit.
+
+### A server that goes away while in use
+
+- **Noticing**: any request to the server that fails, or a 503, sets `MpxPlexClient.server_away`. That is only a suspicion, so `runner/away.h` asks `/identity`, and then every 5 seconds until it answers. A server that is well is never asked. While it is gone, Home says so as other pages do, and no pictures are asked for. Once it is back, those that failed are.
+- **A film** waits 30 seconds for its next segment with a spinner. A 5xx counts as no answer. After that a card says why it stopped, and for ten minutes the film goes on by itself once the server answers, unless the viewer left or had paused it. If the server answers and the film still does not play, that is tried three times. Channels and music wait for the viewer.
+- **Opening** a title takes as many requests as it needs, 20 seconds for each. The first that is not answered ends it.
+- **Its place** is kept when the last report does not get through (`mpx_places.h`): the last eight titles, each for its server and profile, under the name `places` beside the sign-in. It is stored when a title stops, never while one plays, and signing out deletes it. When the server is back it is asked first when the title was last watched. A later view there wins. Both times are the server's own, taken from its `Date` header. The Xbox and the Xbox 360 have no storage yet, so there places last until power-off.
 
 ## Building
 

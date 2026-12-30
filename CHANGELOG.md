@@ -112,6 +112,10 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. That happened when the server sent the picture as it is, and jumping about in such a film now asks for the right piece at once.
 - Web: 4K and HEVC films stay as they are if the browser can show them. "Original" had the server make them anew, with sound in two channels, when only the sound or the kind of file did not fit.
 - Desktop: after going on in the middle of a film that the server sends in pieces with the picture as it is, or jumping in it, subtitles, the saved place and rooms are no longer some seconds off.
+- Consoles: a film you close while your server is away keeps its place. It is sent once the server is back, also after switching the console off and on, and never replaces a later place from another device. Before, it was lost, although the console said that it was kept.
+- Consoles: a film that stopped because the server went away goes on by itself once it is back, for up to ten minutes. A server that is just starting is waited for like one that is off, instead of stopping the film at once.
+- Consoles: pressing Play while the server does not react says so after 20 seconds, not after a minute and a half.
+- Consoles: Home says when your server cannot be reached, and gets its missing pictures once it is back.
 - Consoles: after going on in the middle of a film, or jumping in it, the saved place, "Skip Intro" and rooms are no longer some seconds off. That happened with films so small that the server sent the picture as it is.
 - Android phones and TV: one title, server or library with a detail that makes no sense no longer keeps the app, a page or a list from opening. Only that detail is missing, or that one entry.
 - iPhone, iPad and Apple TV: one title, server or library with a detail that makes no sense no longer keeps the app, a page or a list from opening. Only that detail is missing, or that one entry.
