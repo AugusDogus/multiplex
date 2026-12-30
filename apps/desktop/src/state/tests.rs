@@ -164,6 +164,7 @@ fn a_server_that_is_gone_is_said_once_and_its_page_fills_in_when_it_is_back() ->
 
     deliver(&mut rt, &updates, Update::Gone(None))?;
     assert!(!reads(&rt, "Cannot reach Haus"));
+    assert!(rt.state.status.is_empty());
     let sent: Vec<_> = commands.try_iter().collect();
     let request = sent.iter().find_map(|cmd| match cmd {
         Command::Grid(request, ..) => Some(request.clone()),

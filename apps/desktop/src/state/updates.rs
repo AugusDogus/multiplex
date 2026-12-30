@@ -3,6 +3,7 @@ use super::{
     Cinema, DesktopState, Downloads, FocusTarget, LibraryPivot, LibraryTab, LibraryView, Menu,
     Mode, Panel, PlayerPane, RoomPhase, Screen, SidebarPage, SignIn, Transfer, TransportControl,
     WatchTogetherState, browse::hubs_unread, library_rank, media_item_duration_ms,
+    sign_in::HAS_TO_WAIT,
 };
 use crate::{
     catalog::Catalog,
@@ -68,6 +69,9 @@ impl DesktopState {
                     }
                     self.gone = state;
                     if is_back {
+                        if self.status.starts_with(HAS_TO_WAIT) {
+                            self.status.clear();
+                        }
                         if matches!(self.panel, Panel::Servers) && self.reaching().is_none() {
                             self.panel = Panel::Closed;
                         }
