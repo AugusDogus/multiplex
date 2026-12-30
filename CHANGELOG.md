@@ -88,6 +88,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android phones and TV: when your server is off or still starting, messages say so and name it, instead of asking you to check your connection.
 - Android phones and TV: a film you close while your server is off keeps its place, also if you close the app right after. The place never replaces a newer one from another device.
 - Android phones and TV: starting a film while your server is off no longer says that it plays without Skip Intro. It says that the server cannot be reached.
 - Android phones and TV: a film goes on by itself, at the same place, after your server was off or restarted. It plays what it has loaded, then says that the server cannot be reached and keeps asking for ten minutes. A film the server cuts short no longer counts as watched.

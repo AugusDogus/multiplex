@@ -1,5 +1,6 @@
 package gg.multiplex.core.net
 
+import gg.multiplex.core.reach.ServerLoss
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -41,11 +42,18 @@ class PlexHttp(
         body: String? = null,
         timeoutMs: Long? = null,
         headers: Map<String, String> = emptyMap(),
-    ): PlexResult<T> = when (val raw = execute(operation, url, token, method, body, timeoutMs, headers = headers)) {
+        /** The server that is asked, as the viewer knows it. */
+        server: String? = null,
+        /** Gets the answer as it came, once it was understood. */
+        onAnswer: (String) -> Unit = {},
+    ): PlexResult<T> = when (val raw = execute(operation, url, token, method, body, timeoutMs, headers = headers, server = server)) {
         is PlexResult.Err -> raw
-        // Callers are often on the main thread, where decoding a Home load, slowest the first time, would drop frames.
-        is PlexResult.Ok -> withContext(Dispatchers.Default) { decode(operation, url, decoder, raw.value) }
+        is PlexResult.Ok -> decoded(operation, url, decoder, raw.value).also { if (it is PlexResult.Ok) onAnswer(raw.value) }
     }
+
+    /** Callers are often on the main thread, where decoding a Home load, slowest the first time, would drop frames. */
+    suspend fun <T> decoded(operation: String, url: HttpUrl, decoder: DeserializationStrategy<T>, text: String): PlexResult<T> =
+        withContext(Dispatchers.Default) { decode(operation, url, decoder, text) }
 
     private fun <T> decode(operation: String, url: HttpUrl, decoder: DeserializationStrategy<T>, text: String): PlexResult<T> =
         try {
@@ -62,7 +70,8 @@ class PlexHttp(
         method: HttpMethod = HttpMethod.POST,
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
-    ): PlexResult<Unit> = execute(operation, url, token, method, body, null, headers = headers).map { }
+        server: String? = null,
+    ): PlexResult<Unit> = execute(operation, url, token, method, body, null, headers = headers, server = server).map { }
 
     /** Raw body for the few plex.tv endpoints that only answer in XML (for example `/api/users`). */
     suspend fun xml(
@@ -80,6 +89,7 @@ class PlexHttp(
         timeoutMs: Long?,
         accept: String = "application/json",
         headers: Map<String, String> = emptyMap(),
+        server: String? = null,
     ): PlexResult<String> {
         val builder = Request.Builder().url(url).header("Accept", accept)
         // Per-call headers win over the identity, for endpoints that only answer some products.
@@ -109,25 +119,25 @@ class PlexHttp(
                 override fun onFailure(call: Call, e: IOException) {
                     continuation.resume(
                         PlexResult.err(
-                            PlexError.Network(operation, redact(url), e.message ?: e.javaClass.simpleName, "${asked(url)} could not be reached. Check your connection, then try again."),
+                            PlexError.Network(operation, redact(url), e.message ?: e.javaClass.simpleName, unanswered(url, server, ServerLoss.Silent)),
                         ),
                     )
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    response.use { continuation.resume(read(operation, url, it)) }
+                    response.use { continuation.resume(read(operation, url, it, server)) }
                 }
             })
         }
     }
 
-    private fun read(operation: String, url: HttpUrl, response: Response): PlexResult<String> {
+    private fun read(operation: String, url: HttpUrl, response: Response, server: String?): PlexResult<String> {
         // Reading the body can still time out or reset after headers arrived; that is a value, not a crash.
         val text = try {
             response.body.string()
         } catch (e: IOException) {
             return PlexResult.err(
-                PlexError.Network(operation, redact(url), e.message ?: e.javaClass.simpleName, "The connection to ${asked(url, sentence = false)} was lost. Check your connection, then try again."),
+                PlexError.Network(operation, redact(url), e.message ?: e.javaClass.simpleName, unanswered(url, server, ServerLoss.Silent)),
             )
         }
         if (response.isSuccessful) return PlexResult.ok(text)
@@ -139,6 +149,7 @@ class PlexHttp(
             403 -> "$who does not allow this account to do that. The server's owner can change what it may do."
             404 -> "$who no longer has this. It may have been moved or removed."
             429 -> "$who is busy. Wait a minute, then try again."
+            in 500..599 -> unanswered(url, server, ServerLoss.Failing)
             else -> "$who ran into a problem. Try again in a moment."
         }
         return PlexResult.err(PlexError.Http(operation, redact(url), response.code, message))
@@ -146,10 +157,13 @@ class PlexHttp(
 
     companion object {
         /** Who answers [url], as a viewer knows them. */
-        fun asked(url: HttpUrl, sentence: Boolean = true): String = when {
-            url.host == "plex.tv" || url.host.endsWith(".plex.tv") -> "Plex"
-            sentence -> "Your Plex server"
-            else -> "your Plex server"
+        fun asked(url: HttpUrl): String = if (url.host == "plex.tv" || url.host.endsWith(".plex.tv")) "Plex" else "Your Plex server"
+
+        /** A server at home that does not answer is most often off or starting, and seldom this device's connection. */
+        private fun unanswered(url: HttpUrl, server: String?, loss: ServerLoss): String = when {
+            server != null || asked(url) != "Plex" -> loss.message(server)
+            loss == ServerLoss.Silent -> "Cannot reach plex.tv. It does not answer. Check this device's network connection."
+            else -> "Cannot reach plex.tv. It answers only with an error. It may work again soon."
         }
 
         fun unreadable(url: HttpUrl): String = "${asked(url)} sent an answer Multiplex could not read. Try again in a moment. If it keeps happening, Multiplex or the server may need an update."
