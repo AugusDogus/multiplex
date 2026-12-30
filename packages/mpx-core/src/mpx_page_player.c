@@ -645,13 +645,16 @@ static void render_failed(MpxUi *ui) {
   WayOn ways[3];
   const size_t n = ways_on(app, ways);
   char text[240];
-  snprintf(text, sizeof(text), "%s%s",
+  snprintf(text, sizeof(text), "%s%s%s",
            live && app->player_failed == MPX_FAILURE_SERVER
                ? "Playback stopped because the server ended this channel."
                : why[app->player_failed],
            live           ? ""
            : app->in_room ? " You are still in the room."
-                          : " Your place is kept.");
+                          : " Your place is kept.",
+           app->player_goes_on
+               ? " Multiplex keeps trying, and goes on by itself."
+               : "");
   const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
   /* As wide as the buttons need, which three may. */
   int16_t inner = (int16_t)-mpx_ui_px(ui, 16);

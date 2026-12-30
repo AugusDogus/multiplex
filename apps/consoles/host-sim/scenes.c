@@ -454,6 +454,18 @@ static void player_failed(MpxApp *app) {
   app->player_failed = MPX_FAILURE_SERVER;
 }
 
+static void player_goes_on(MpxApp *app) {
+  player(app);
+  app->player_failed = MPX_FAILURE_SERVER;
+  app->player_goes_on = true;
+}
+
+static void player_goes_on_room(MpxApp *app) {
+  player_room(app);
+  app->player_failed = MPX_FAILURE_SERVER;
+  app->player_goes_on = true;
+}
+
 static void player_failed_live(MpxApp *app) {
   player(app);
   app->player_kind = MPX_MEDIA_LIVE_TV;
@@ -1544,6 +1556,8 @@ const Scene scenes[] = {
     {"music-bar", music_bar},
     {"music-bar-focus", music_bar_focus},
     {"player-failed", player_failed},
+    {"player-goes-on", player_goes_on},
+    {"player-goes-on-room", player_goes_on_room},
     {"player-failed-live", player_failed_live},
     {"player-failed-room", player_failed_room},
     {"media-info", media_info},

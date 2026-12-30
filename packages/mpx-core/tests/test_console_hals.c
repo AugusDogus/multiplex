@@ -1244,6 +1244,7 @@ static struct {
   bool away;       /* Nothing answers at its address. */
   bool silent;     /* Something does, and then says nothing. */
   uint16_t error;  /* It answers everything with this. */
+  bool no_film;    /* It refuses to make any stream. */
   uint32_t date_s; /* The server's clock, if it says. */
   bool knows;      /* It lists the title, left as in view. */
   MpxPlexView view;
@@ -1298,6 +1299,7 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
     return MPX_ERR_TIMEOUT;
   } else if (strstr(url, "/start.m3u8?") != NULL) {
     ++plays.playlists;
+    resp->status_code = plays.no_film ? 500u : 200u;
     n = (size_t)snprintf((char *)buf, cap,
                          "#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
     for (unsigned i = 0u; i < plays.segments; ++i)
@@ -1669,6 +1671,73 @@ static void verify_a_starting_server_is_waited_for(void) {
   }
 }
 
+/* The card is up, and the server comes back. */
+static void verify_a_stopped_film_goes_on(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_signed_in(&hal, &player, &kv, 5000u);
+  plays.knows = true;
+  mpx_app_play(&s->app, &film, 20000u);
+  frames_for(&hal, 3000u);
+  plays.away = true;
+  frames_for(&hal, 40000u);
+  const uint64_t at = s->app.player_pos_ms;
+  CHECK(s->app.player_failed == MPX_FAILURE_LINK && s->app.player_goes_on &&
+            s->places.count == 1u,
+        "the card says that it goes on by itself");
+  frames_for(&hal, 300000u);
+  plays.away = false;
+  plays.view = (MpxPlexView){.viewed_s = 5001u, .at_ms = 20000u};
+  frames_for(&hal, 7000u);
+  CHECK(s->app.player_failed == MPX_FAILURE_NONE &&
+            player.state == MPX_PLAYER_PLAYING && player.position_ms > at &&
+            player.position_ms < at + 8000u && s->places.count == 0u,
+        "it plays from the same place five minutes later");
+
+  plays.away = true;
+  frames_for(&hal, 40000u);
+  CHECK(s->app.player_goes_on, "it stops once more");
+  mpx_app_stop_player(&s->app);
+  plays.away = false;
+  frames_for(&hal, 10000u);
+  CHECK(s->app.screen != MPX_SCREEN_PLAYER && player.state == MPX_PLAYER_IDLE,
+        "nothing starts for a viewer who left");
+
+  mpx_app_play(&s->app, &film, 20000u);
+  frames_for(&hal, 3000u);
+  plays.away = true;
+  frames_for(&hal, 40000u);
+  frames_for(&hal, 600000u);
+  CHECK(!s->app.player_goes_on, "after ten minutes it says so no more");
+  plays.away = false;
+  frames_for(&hal, 10000u);
+  CHECK(s->app.player_failed == MPX_FAILURE_LINK && player.state == MPX_PLAYER_IDLE,
+        "and waits for the viewer");
+
+  /* A pause that comes while a jump finds no server. */
+  mpx_app_retry_player(&s->app);
+  frames_for(&hal, 3000u);
+  s->app.player_paused = true;
+  frames_for(&hal, 200u);
+  plays.away = true;
+  s->app.player_pos_ms = 40000u;
+  s->app.player_seek = true;
+  mpx_console_update_media(s, &hal.media, 16u);
+  CHECK(s->app.player_failed == MPX_FAILURE_LINK && !s->app.player_goes_on,
+        "a paused film stays where it is");
+
+  /* The server is well, and only this film is not. */
+  start_signed_in(&hal, &player, &kv, 5000u);
+  plays.no_film = true;
+  mpx_app_play(&s->app, &film, 20000u);
+  frames_for(&hal, 60000u);
+  CHECK(s->app.player_failed == MPX_FAILURE_SERVER && !s->app.player_goes_on &&
+            plays.playlists == 1u + MPX_CONSOLE_AGAIN_TRIES,
+        "a film that never opens is tried a few times and no more");
+}
+
 /* It plays on after all: the server hears of it from the film itself. */
 static void verify_a_film_that_goes_on_forgets_its_place(void) {
   static MpxMediaPlayer player;
@@ -1778,6 +1847,7 @@ int main(void) {
   verify_a_film_that_goes_on_forgets_its_place();
   verify_a_silent_server_is_found_out_soon();
   verify_a_starting_server_is_waited_for();
+  verify_a_stopped_film_goes_on();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "

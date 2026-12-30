@@ -175,6 +175,7 @@ static void start_player(MpxApp *app, uint64_t from_ms) {
   app->player_waiting = !app->is_demo_mode;
   app->player_late = false;
   app->player_failed = MPX_FAILURE_NONE;
+  app->player_goes_on = false;
   app->prompt_col = 0u;
   app->stay = false;
   app->next.ended = false;
@@ -232,6 +233,7 @@ void mpx_app_stop_player(MpxApp *app) {
     return;
   }
   app->player_failed = MPX_FAILURE_NONE;
+  app->player_goes_on = false;
   app->home_stale = true;
   app->home_refresh_ms = 0u;
   app->scrubbing = false;
@@ -268,6 +270,7 @@ void mpx_app_fail_player(MpxApp *app, MpxPlayerFailure why) {
   if (app->screen != MPX_SCREEN_PLAYER)
     return; /* The viewer had left already. */
   app->player_failed = why;
+  app->player_goes_on = false;
   app->player_waiting = app->player_late = app->scrubbing = false;
   app->player_paused = app->in_room && app->sync.paused;
   app->prompt_col = 0u;
@@ -293,6 +296,7 @@ void mpx_app_retry_player(MpxApp *app) {
     app->player_paused = app->sync.paused;
   }
   app->player_failed = MPX_FAILURE_NONE;
+  app->player_goes_on = false;
   app->player_waiting = !app->is_demo_mode;
 }
 
