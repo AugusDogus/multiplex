@@ -239,11 +239,27 @@ class ParityContractTest {
             assertEquals("owner-token", invite.headers["X-Plex-Token"])
             assertEquals(Json.parseToJsonElement("""{"users":[7,9]}"""), Json.parseToJsonElement(invite.body?.utf8().orEmpty()))
 
-            assertEquals(PlexResult.ok(Unit), client.remove(session, "room-1"))
-            val remove = together.takeRequest()
-            assertEquals("DELETE", remove.method)
-            assertEquals("/rooms/room-1", remove.url.encodedPath)
-            assertEquals("owner-token", remove.headers["X-Plex-Token"])
+            assertEquals(PlexResult.ok(Unit), client.leave(session, "room-1"))
+            val leave = together.takeRequest()
+            assertEquals("DELETE", leave.method)
+            assertEquals("/rooms/room-1", leave.url.encodedPath)
+            assertEquals("owner-token", leave.headers["X-Plex-Token"])
+        }
+    }
+
+    @Test
+    fun `whoever is out of a room already has left it, and any other refusal is told`() = runTest {
+        val identity = ClientIdentity("client-1")
+        val session = Session(PlexUser(2, "uuid-2", "guest", "Guest"), "guest-token")
+        MockWebServer().use { together ->
+            together.start()
+            val client = TogetherClient(PlexContext(Endpoints.Emulator(together.url("/").toString()), identity), PlexHttp(OkHttpClient(), identity))
+            for (status in listOf(403, 404)) {
+                together.enqueue(MockResponse.Builder().code(status).build())
+                assertEquals("$status", PlexResult.ok(Unit), client.leave(session, "room-1"))
+            }
+            together.enqueue(MockResponse.Builder().code(401).build())
+            assertTrue(client.leave(session, "room-1") is PlexResult.Err)
         }
     }
 }

@@ -78,6 +78,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 ### Fixed
 
 - Consoles: a room you leave stays there for the others, also when it was yours, and closing the app keeps your place in it.
+- Android phones and TV: leaving a Watch Together room, or removing it from Home, takes you out of it for good, also if somebody else made it. The others keep the room. Closing the app, or opening another room, no longer leaves it for you.
 - Desktop: quitting the app or losing the connection keeps your place in a Watch Together room. Only Leave gives it up, and then the others keep the room, also when it was yours.
 - Consoles: anyone in a Watch Together room can start it, not only its host, as in Plex's own apps. The lobby says who has not joined yet.
 - Web: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.
