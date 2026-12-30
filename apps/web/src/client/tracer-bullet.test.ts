@@ -171,7 +171,7 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
 
   a.close();
   b.close();
-  await run(alice.rooms.remove(aliceSession, room.id));
+  await run(alice.rooms.leave(aliceSession, room.id));
 
   // Every HTTP call went to the configured Plex endpoints (here, the emulator). No Multiplex backend.
   const origins = new Set(

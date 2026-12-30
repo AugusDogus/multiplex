@@ -2,7 +2,6 @@
 import { Result } from "effect";
 import { useEffect, useState } from "react";
 import { type Described, Problem } from "../client/problem";
-import { hostId } from "../client/together";
 import type { Ready } from "./catalogCache";
 import type { Joined, Stage } from "./page";
 import { RoomLinks } from "./roomLinks";
@@ -29,17 +28,13 @@ export function useRoomSeats({ client, session }: Ready, notices: Notices) {
 
   /**
    * End what a stage held that outlives its page. A closed room player keeps its seat, shown as
-   * buffering because nothing plays here now; Leave Room gives the seat up (a host's room ends).
+   * buffering because nothing plays here now; Leave Room gives the seat up for good.
    */
   function moveOn(previous: Stage, next: Stage) {
     if (previous.kind === "Together" && !isRoom(next, previous.joined.room.id)) {
       const { room, sync } = previous.joined;
       if (links.exit(previous.joined) === "Left")
-        void runResult(
-          hostId(room) === session.user.id
-            ? client.rooms.remove(session, room.id)
-            : client.rooms.leave(session, room.id),
-        ).then(changed);
+        void runResult(client.rooms.leave(session, room.id)).then(changed);
       else if (sync.isOpen()) void runResult(sync.setReady(false)).then(changed);
       else setRevision((n) => n + 1);
     }
@@ -47,8 +42,27 @@ export function useRoomSeats({ client, session }: Ready, notices: Notices) {
     if (next.kind === "Together") links.drop();
   }
 
+  /** Takes this account out of a room that is not on screen. Resolves to whether it is out. */
+  async function remove(roomId: string) {
+    const result = await runResult(client.rooms.leave(session, roomId));
+    if (Result.isFailure(result)) {
+      notices.say(
+        "Room",
+        Problem.of(result.failure, {
+          before: "The room was not removed.",
+        }),
+      );
+      return false;
+    }
+    links.resume(roomId)?.sync.close();
+    notices.tell("Room", "You left the room");
+    setRevision((n) => n + 1);
+    return true;
+  }
+
   return {
     revision,
+    remove,
     moveOn,
     /** Leave Room was chosen: the page that closes next gives the seat up. */
     leave: links.leave,

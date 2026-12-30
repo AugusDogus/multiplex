@@ -18,6 +18,8 @@ export type PageActions = Pick<
     "onSetWatched" | "onToggleWatchlist" | "onAddToPlaylist" | "onGetInfo" | "onQueue"
   > & {
     readonly onOpenRoom: (roomId: string) => void;
+    /** Resolves to whether this account is out of the room. */
+    readonly onRemoveRoom: (roomId: string) => Promise<boolean>;
     readonly onRemoveFromContinueWatching: HomeProps["onSelect"];
   };
 
@@ -35,6 +37,7 @@ const PageActions = {
     onOpenHub: (hub) => latest.current?.onOpenHub(hub),
     onOpenWatchlist: () => latest.current?.onOpenWatchlist(),
     onOpenRoom: (roomId) => latest.current?.onOpenRoom(roomId),
+    onRemoveRoom: async (roomId) => (await latest.current?.onRemoveRoom(roomId)) ?? false,
     onRemoveFromContinueWatching: (item) => latest.current?.onRemoveFromContinueWatching(item),
     onSetWatched: (item, watched) => latest.current?.onSetWatched(item, watched),
     onToggleWatchlist: (item, on) => latest.current?.onToggleWatchlist(item, on),

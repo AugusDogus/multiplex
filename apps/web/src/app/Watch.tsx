@@ -958,7 +958,7 @@ export function TogetherSession(props: {
   readonly probe: PositionProbe;
   /** Close the player and stay in the room, to rejoin from Home. */
   readonly onClose: () => void;
-  /** Give up the seat; a host's room ends for everyone. */
+  /** Give up the seat for good. The others keep the room. */
   readonly onLeave: () => void;
   readonly onProgressSaved: () => void;
 }) {

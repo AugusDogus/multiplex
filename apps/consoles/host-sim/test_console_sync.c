@@ -1314,7 +1314,6 @@ static void test_rooms(void) {
   uint64_t a_sent = g_a.s->ws_states_sent;
   CHECK(room1_cmd >= 1u, "room 1 issued claims (command_id=%" PRIu64 ")",
         room1_cmd);
-  delete_room(room1);
 
   /* A fresh room for the same title starts paused at commandId 0: A must reset
    * its arbitration on entry and adopt that, not reject it as older than room
@@ -1374,7 +1373,6 @@ static void test_rooms(void) {
             ws_origin_is(g_base_url) && strcmp(g_base_url, g_syncplay_url) != 0,
         "room 2 used its advertised origin %s (syncplay=%s ws=%s)", g_base_url,
         g_a.s->plex.syncplay_base_url, g_a_ws_origin);
-  delete_room(room2);
   CHECK(write(g_rooms_strip_wr, "xx", 2) == 2, "arm /rooms endpoint strip");
   enter_fresh_lobby(room2);
   snprintf(room3, sizeof(room3), "%s", g_a.s->app.room_code);

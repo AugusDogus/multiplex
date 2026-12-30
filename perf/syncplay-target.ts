@@ -78,7 +78,7 @@ async function roomStorm() {
     return frames;
   } finally {
     for (const peer of peers) peer.close();
-    await run(client.rooms.remove(session, room.id));
+    await run(client.rooms.leave(session, room.id));
   }
 }
 

@@ -555,6 +555,7 @@ const screens: readonly Screen[] = [
         isRefreshing={false}
         onRefresh={noop}
         onOpen={noop}
+        onRemove={() => Promise.resolve(true)}
       />
     ),
     controls: ["Movie Night", "Augie, Sam", "Join with a link", "Refresh rooms"],

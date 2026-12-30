@@ -187,6 +187,7 @@ export function SignedIn(props: {
     onOpenHub: ({ key, title }) => nav.open({ kind: "Hub", key, title }),
     onOpenWatchlist: () => nav.open({ kind: "Watchlist" }),
     onOpenRoom: (id) => void rooms.open(id, "push"),
+    onRemoveRoom: seats.remove,
     onRemoveFromContinueWatching: (item) => void progress.removeFromContinueWatching(item),
     onSetWatched: (item, watched) => void progress.setWatched(item, watched),
     onToggleWatchlist: (item, on) => void watchlist.set(item, on),
@@ -531,6 +532,7 @@ export function SignedIn(props: {
                         revision={seats.revision}
                         servers={servers}
                         onOpen={(id) => void rooms.open(id, "push")}
+                        onRemove={seats.remove}
                       />
                     ) : (
                       <HomeWithRooms
@@ -539,7 +541,9 @@ export function SignedIn(props: {
                         revision={seats.revision}
                         catalog={catalog}
                         watchlist={watchlist.state}
+                        servers={servers}
                         onOpenRoom={pageActions.onOpenRoom}
+                        onRemoveRoom={pageActions.onRemoveRoom}
                         onSelect={pageActions.onSelect}
                         onSelectWatchlist={pageActions.onSelectWatchlist}
                         onPlay={pageActions.onPlay}
