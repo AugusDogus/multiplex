@@ -5,17 +5,39 @@ import { jumpingLoader, StreamJump } from "./streamJump";
 
 const piece = (sn: number) => ({ sn, start: sn * 10, duration: 10 });
 
-test("only a piece that does not come next opens the stream anew, at that piece", () => {
+test("only a piece that does not come next has the stream opened anew", () => {
   const jump = StreamJump.make(956);
-  const asked = [95, 96, 96, 97, 47, 48, 95, 96, 95, 0].map((sn) => jump.before(piece(sn)));
+  const asked = [95, 96, 96, 97, 47, 47, 95].map((sn) => jump.numberOf(piece(sn)));
   const no = undefined;
-  expect(asked).toEqual([no, no, no, no, 470.5, no, 950.5, no, 950.5, 0.5]);
+  expect(asked).toEqual([95, 96, 96, 97, no, no, no]);
+  expect(StreamJump.make(0).numberOf(piece(30))).toBeUndefined();
 });
 
-test("a stream asked for elsewhere than it was opened goes there first", () => {
-  expect(StreamJump.make(0).before(piece(30))).toBe(300.5);
-  expect(StreamJump.make(0).before({ sn: 4, start: 4, duration: 0.6 })).toBe(4.3);
-  expect(StreamJump.make(0).before({ sn: "initSegment", start: 0, duration: 0 })).toBeUndefined();
+test("after that the pieces have the numbers that the server gave them", () => {
+  const jump = StreamJump.make(0);
+  jump.opened(135, 134);
+  expect([135, 136, 137].map((sn) => jump.numberOf(piece(sn)))).toEqual([134, 135, 136]);
+  expect(jump.numberOf(piece(136))).toBeUndefined();
+});
+
+test("a stream is opened at the moment that is wanted, or else in the piece that is", () => {
+  expect(StreamJump.moment(piece(30), 306.8)).toBe(306.8);
+  expect(StreamJump.moment(piece(30), 12)).toBe(300.5);
+  expect(StreamJump.moment({ sn: 4, start: 4, duration: 0.6 }, 12)).toBe(4.3);
+});
+
+test("the server's playlist says which piece has a moment in it", () => {
+  const playlist = "#EXTM3U\n#EXTINF:10, nodesc\n00000.ts\n#EXTINF:9.5,\n00001.ts\n";
+  const found = [0, 9.9, 10, 19.4, 19.5].map((at) => StreamJump.numberAt(playlist, at));
+  expect(found).toEqual([0, 0, 1, 1, undefined]);
+  expect(StreamJump.numberAt(`#EXT-X-MEDIA-SEQUENCE:7\n${playlist}`, 10)).toBe(8);
+});
+
+test("a piece is addressed by the server's number", () => {
+  const url = "https://pms.test/session/1/base/00135.ts?X-Plex-Token=t";
+  expect(StreamJump.addressOf(url, 135, 134)).toBe(url.replace("00135", "00134"));
+  expect(StreamJump.addressOf(url, 135, 135)).toBe(url);
+  expect(StreamJump.addressOf("https://pms.test/piece-135.ts", 135, 134)).toBeUndefined();
 });
 
 test("it is the same stream, from another place", () => {
@@ -42,7 +64,7 @@ function traced(answer: () => Promise<Response>) {
   class Base {
     readonly stats = {};
     load(context: LoaderContext) {
-      log.push(`piece ${context.url}`);
+      log.push(`piece ${Number(/(\d+)\.ts$/.exec(context.url)?.[1])}`);
     }
     abort() {
       log.push("abort");
@@ -52,10 +74,14 @@ function traced(answer: () => Promise<Response>) {
   const Pieces = jumpingLoader(fromPartial<new () => Loader<LoaderContext>>(Base), {
     url: "https://pms.test/start.m3u8?offset=0",
     startSeconds: 0,
+    wantedSeconds: () => 306.8,
   });
   const load = (sn: number) => {
     const loader = new Pieces(fromPartial({}));
-    const context: FragmentLoaderContext = fromPartial({ url: String(sn), frag: piece(sn) });
+    const context: FragmentLoaderContext = fromPartial({
+      url: `https://pms.test/${String(sn).padStart(5, "0")}.ts`,
+      frag: piece(sn),
+    });
     const callbacks: LoaderCallbacks<FragmentLoaderContext> = fromPartial({});
     loader.load(context, fromPartial({}), callbacks);
     return loader;
@@ -63,19 +89,27 @@ function traced(answer: () => Promise<Response>) {
   return { log, load, restore: () => server.mockRestore() };
 }
 
-test("the server is told of the place before the piece is asked for, and a refusal does not stop it", async () => {
+const refused = () => Promise.reject(new Error("offline"));
+
+test("the server is told of the moment before the piece is asked for, and a refusal does not stop it", async () => {
   const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nsession/one/index.m3u8\n";
-  for (const [answer, read] of [
-    [() => Promise.resolve(new Response(master)), ["read /session/one/index.m3u8"]],
-    [() => Promise.resolve(new Response("#EXTM3U\n#EXTINF:10,\n0.ts\n")), []],
-    [() => Promise.reject(new Error("offline")), []],
+  // Pieces of 10.5 s: the moment is in the one before that which hls.js asks for.
+  const playlist = `#EXTM3U\n${"#EXTINF:10.5,\n0.ts\n".repeat(40)}`;
+  for (const [answers, read, sn] of [
+    [[master, playlist], ["read /session/one/index.m3u8"], 29],
+    [[playlist], [], 29],
+    [[], [], 30],
   ] as const) {
-    const { log, load, restore } = traced(answer);
+    const left = [...answers];
+    const { log, load, restore } = traced(() => {
+      const answer = left.shift();
+      return answer === undefined ? refused() : Promise.resolve(new Response(answer));
+    });
     load(0);
     load(30);
     await Bun.sleep(5);
     restore();
-    expect(log).toEqual(["piece 0", "open at 300.5", ...read, "piece 30"]);
+    expect(log).toEqual(["piece 0", "open at 306.8", ...read, `piece ${sn}`]);
   }
 });
 
@@ -84,5 +118,5 @@ test("a piece given up while the stream opens is never asked for", async () => {
   load(30).abort();
   await Bun.sleep(5);
   restore();
-  expect(log).toEqual(["open at 300.5", "abort"]);
+  expect(log).toEqual(["open at 306.8", "abort"]);
 });
