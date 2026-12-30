@@ -1,6 +1,6 @@
 <h1 align="center">Multiplex</h1>
 
-<p align="center">A third-party Plex client for watching TV shows and movies with your friends in perfect sync.</p>
+<p align="center">A better app for Plex. Watch with friends, download for later, and never see an ad.</p>
 
 <p align="center">
   <a href="https://multiplex.gg"><strong>Open the web app</strong></a> ·
