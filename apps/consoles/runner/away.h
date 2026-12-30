@@ -14,6 +14,8 @@ static inline void mpx_console_server_back(MpxConsoleAppState *s) {
   s->next_place_ms = 0u;
   s->again_tries = 0u;
   s->loader.retry_ms = 0u;
+  app->home_stale = true;
+  app->home_refresh_ms = 0u;
   for (size_t i = 0u; i < mpx_app_art_slots(app->tier); ++i) {
     if (!app->art[i].ready) {
       app->art[i].hash = 0u;
@@ -39,6 +41,11 @@ static inline void mpx_console_look_for_server(MpxConsoleAppState *s) {
     if (st != MPX_OK && !s->server_gone) {
       printf("MPX_PLEX server_gone=%d\n", (int)st);
       s->server_gone = true;
+    }
+    /* Other pages say so when they ask for more. Home has it all. */
+    if (st != MPX_OK && s->app.screen == MPX_SCREEN_HOME) {
+      mpx_console_explain(s, st == MPX_ERR_NOT_FOUND ? MPX_ERR_IO : st, "",
+                          MPX_ITSELF_TRIES);
     }
   }
   if (!s->plex.server_away && s->server_gone) {

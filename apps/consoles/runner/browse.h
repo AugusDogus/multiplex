@@ -54,7 +54,9 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
     printf("MPX_PLEX said http=%u plex_tv=%d\n", (unsigned)s->plex.last_status,
            (int)s->plex.last_plex);
   }
-  if (st == MPX_OK && event == MPX_LOADER_IDLE) {
+  /* One that is away would keep each picture waiting, and none would be asked for
+   * a second time. */
+  if (st == MPX_OK && event == MPX_LOADER_IDLE && !s->plex.server_away) {
     mpx_artwork_step(&s->artwork, &s->app, &s->plex, &s->hal->gfx);
   }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
