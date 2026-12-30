@@ -24,8 +24,11 @@ import { Skeleton } from "../components/ui/skeleton";
 import { RoomMenu } from "../components/v1/RoomMenu";
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { cn } from "../lib/utils";
-import { Home, type HomeProps } from "./Home";
+import { useBegun } from "./begun";
+import { BegunRow, Home, type HomeProps } from "./Home";
+import { useHomeRefresh } from "./homeRefresh";
 import { ListSkelly } from "./Loading";
+import type { Servers } from "./OfServer";
 import { HiddenHeading } from "./PageTitle";
 import { Faces } from "./pictures";
 import { RoomPoster, type RoomSource, useRoomTitle } from "./roomTitle";
@@ -40,8 +43,20 @@ export const HomeWithRooms = memo(function HomeWithRooms({
   revision,
   onOpenRoom,
   onRemoveRoom,
+  of,
+  isShown,
+  isLive,
+  onLook,
   ...props
-}: Omit<HomeProps, "rooms"> & {
+}: Omit<HomeProps, "rooms" | "begun"> & {
+  /** What cards of another server than Home's act with. */
+  readonly of: Servers;
+  /** Whether Home is on screen, with nothing over it. */
+  readonly isShown: boolean;
+  /** Whether the server has said what is on it, rather than the last visit. */
+  readonly isLive: boolean;
+  /** Looks for what was watched elsewhere on Home's server. */
+  readonly onLook: () => void;
   readonly client: WebClient;
   /** The servers a room may play from. */
   readonly servers: readonly VerifiedServer[];
@@ -61,6 +76,18 @@ export const HomeWithRooms = memo(function HomeWithRooms({
     [client, session, revision],
   );
   const { catalog } = props;
+  const begun = useBegun({
+    client,
+    own: { server: catalog.server, items: catalog.continueWatching },
+    servers,
+    pinned: catalog.pinned,
+    caches: of.caches,
+    isShown,
+  });
+  useHomeRefresh(isShown && isLive, () => {
+    onLook();
+    begun.look();
+  });
   const known = useMemo(() => {
     const items = [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)];
     const { machineIdentifier } = catalog.server;
@@ -71,6 +98,17 @@ export const HomeWithRooms = memo(function HomeWithRooms({
       <HiddenHeading>Home</HiddenHeading>
       <Home
         {...props}
+        begun={
+          begun.row.length === 0 && !begun.isComing ? null : (
+            <BegunRow
+              row={begun.row}
+              isComing={begun.isComing}
+              of={of}
+              server={catalog.server}
+              onTouch={begun.onTouch}
+            />
+          )
+        }
         rooms={
           <WatchTogetherRow
             rooms={rooms}

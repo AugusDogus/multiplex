@@ -664,16 +664,38 @@ export const Library = {
 
   /**
    * In-progress and next-up items. Uses `/hubs/continueWatching`; servers older than that
-   * hub answer 404 and fall back to the classic On Deck list.
+   * hub answer 404 and fall back to the classic On Deck list. `sectionKeys` keeps it to those
+   * libraries.
    */
-  continueWatching: (ctx: PlexContext, server: VerifiedServer) =>
-    pms(ctx, server, "Load Continue Watching", "/hubs/continueWatching", Hubs).pipe(
+  continueWatching: (
+    ctx: PlexContext,
+    server: VerifiedServer,
+    sectionKeys?: readonly string[] | undefined,
+  ) =>
+    pms(
+      ctx,
+      server,
+      "Load Continue Watching",
+      sectionKeys === undefined
+        ? "/hubs/continueWatching"
+        : `/hubs/continueWatching?${query({ contentDirectoryID: sectionKeys.join(",") })}`,
+      Hubs,
+    ).pipe(
       Effect.catchTag("HttpStatusError", (error) =>
         error.status === 404
           ? pms(ctx, server, "Load On Deck", "/library/onDeck", Hubs)
           : Effect.fail(error),
       ),
       Effect.map(hubItems),
+      // On Deck is of every library.
+      Effect.map((items) =>
+        sectionKeys === undefined
+          ? items
+          : items.filter(
+              ({ librarySectionID: section }) =>
+                section === undefined || sectionKeys.includes(String(section)),
+            ),
+      ),
     ),
 
   /**

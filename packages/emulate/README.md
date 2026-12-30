@@ -51,6 +51,10 @@ Discovery advertises Multiplex Local and Multiplex Archive at one origin.
 Only Local matches `/identity`. The stale resource fault advertises a single
 unreachable Local server.
 
+With `startEmulator(0, { fixture: "stress" })` Archive answers as itself: it has
+the same titles under the same numbers, its own watch history, and one library
+that the account has pinned. A third server is listed and never answers.
+
 - List profiles at `/api/v2/home/users`. POST to `/api/v2/home/users/<uuid>/switch`
   for a profile token. Append `?pin=1234` for the protected fixture.
   `/api/users` returns friends as XML.

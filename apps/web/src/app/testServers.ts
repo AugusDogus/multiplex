@@ -11,6 +11,8 @@ type Relay = {
   delayMs: number;
   /** Refuses each request with an access token this one does not know; it says who it is to anybody. */
   knows: (accessToken: string | null) => boolean;
+  /** The path that it answers with an error, while it does all else as it should. */
+  failsOn: string | undefined;
   /** What it was asked: the method, and the path with its query. */
   readonly asked: string[];
   stop: () => void;
@@ -20,7 +22,7 @@ type Relay = {
 const Resources = S.fromJsonString(S.Array(S.Record(S.String, S.Json)));
 
 /** An account with two servers, which number their titles alike. Only what `cabin` calls them differs. */
-export async function testServers() {
+export async function testServers(options: { readonly pinsCabin?: boolean } = {}) {
   const emulator = startEmulator(0);
   let token = "";
   const account = {
@@ -30,8 +32,9 @@ export async function testServers() {
 
   /** Stands in front of the emulator as one of several machines, each with a will of its own. */
   function relay(edit: (path: string, body: string) => string): Relay {
-    const state: Pick<Relay, "mode" | "delayMs" | "knows" | "asked"> = {
+    const state: Pick<Relay, "mode" | "delayMs" | "knows" | "asked" | "failsOn"> = {
       asked: [],
+      failsOn: undefined,
       mode: "Up",
       delayMs: 0,
       knows: () => true,
@@ -46,6 +49,7 @@ export async function testServers() {
         const url = new URL(req.url);
         if (req.method !== "OPTIONS")
           state.asked.push(`${req.method} ${url.pathname}${url.search}`);
+        if (url.pathname === state.failsOn) return new Response("no", { status: 503 });
         const headers = new Headers(req.headers);
         if (url.pathname !== "/identity" && !state.knows(headers.get("X-Plex-Token")))
           return new Response("no", { status: 401 });
@@ -74,6 +78,12 @@ export async function testServers() {
     body.replaceAll("multiplex-local-pms", "cabin").replaceAll("Afterglow", "Low Tide"),
   );
   const plex = relay((path, body) => {
+    // A pin of the first library on Cabin, beside the ones the account has.
+    if (path === "/api/v2/user" && options.pinsCabin === true)
+      return body.replace(
+        '\\"pinnedSources\\":[',
+        '\\"pinnedSources\\":[{\\"machineIdentifier\\":\\"cabin\\",\\"providerIdentifier\\":\\"com.plexapp.plugins.library\\",\\"directoryID\\":\\"1\\",\\"title\\":\\"Films\\",\\"sourceType\\":\\"movies\\"},',
+      );
     if (path !== "/api/v2/resources") return body;
     const [mine] = S.decodeUnknownSync(Resources)(body);
     const access = account.accessToken(asked++);

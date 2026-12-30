@@ -1459,6 +1459,9 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
 });
 
 const decodePin = S.decodeUnknownSync(S.Struct({ id: S.Int, authToken: S.NullOr(S.String) }));
+const decodeBegun = S.decodeUnknownSync(
+  S.Struct({ MediaContainer: S.Struct({ Metadata: S.Array(S.Struct({ ratingKey: S.String })) }) }),
+);
 const decodeServers = S.decodeUnknownSync(
   S.Array(S.Struct({ name: S.String, clientIdentifier: S.String, accessToken: S.String })),
 );
@@ -1481,6 +1484,17 @@ test("the stress fixture's shared server answers as itself with its own token", 
     });
     expect((await at("/library/sections", token)).status).toBe(200);
     expect((await at("/library/sections", "archive.made-up")).status).toBe(401);
+    // What is watched there stays there, and a list can be kept to some libraries.
+    const begun = async (as: string, query = "") =>
+      decodeBegun(
+        await (await at(`/hubs/continueWatching${query}`, as)).json(),
+      ).MediaContainer.Metadata.map(({ ratingKey }) => ratingKey);
+    expect(await begun(token)).toEqual(["104", "213", "101"]);
+    await at("/actions/removeFromContinueWatching?ratingKey=104", token, "PUT");
+    expect(await begun(token)).toEqual(["213", "101"]);
+    expect(await begun(token, "?contentDirectoryID=1")).toEqual(["101"]);
+    expect(await begun(token, "?contentDirectoryID=1,2")).toEqual(["213", "101"]);
+    expect(await begun(authToken ?? "")).toEqual(["104", "213", "101"]);
   } finally {
     await stress.stop();
   }

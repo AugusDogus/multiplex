@@ -1,5 +1,5 @@
 import { Result, Schema as S } from "effect";
-import { ArchiveToken, auth, resources } from "./auth";
+import { archiveIdentifier, ArchiveToken, auth, resources } from "./auth";
 import type { EmulateFixture } from "./catalog";
 import { type Films, readFilms } from "./films";
 import { library, machineIdentifier, songFile, streams } from "./media";
@@ -62,6 +62,8 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
   const films: Films | undefined = folder ? readFilms(folder) : undefined;
   let session = auth(fixture, films);
   let catalog = library(fixture, films);
+  /** The shared server has the same titles, and what was watched there is its own. */
+  let archive = library(fixture, films);
   const watch = rooms();
   const transcodes = new Set<string>();
   const decided = new Set<string>();
@@ -79,6 +81,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     if (req.method === "POST" && path === "/emulate/reset") {
       session = auth(fixture, films);
       catalog = library(fixture, films);
+      archive = library(fixture, films);
       transcodes.clear();
       decided.clear();
       watch.reset();
@@ -150,7 +153,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       return Response.json(resources(url, token, fault.staleResources ?? false, fixture));
     return (
       (await session.account(req, url, id, token)) ??
-      catalog(req, url, id) ??
+      (asked === archiveIdentifier ? archive : catalog)(req, url, id) ??
       (await watch.route(req, url, id)) ??
       Response.json({ error: "Unknown path" }, { status: 404 })
     );

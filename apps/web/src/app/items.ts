@@ -1,25 +1,28 @@
 /** Opening the page of a film, show or anything else a server has. */
 import { Result } from "effect";
+import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import { Problem } from "../client/problem";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import type { Ready } from "./catalogCache";
 import type { Navigation } from "./navigation";
 import type { Page, Stage } from "./page";
-import type { PageCache } from "./pageCache";
+import type { PageCaches } from "./pageCache";
 import { Route } from "./router";
 import { runResult } from "./run";
 import type { Notices } from "./useNotice";
 
 export function itemPages(
   { client, catalog }: Ready,
-  cache: PageCache,
+  caches: PageCaches,
   page: Page,
   nav: Navigation,
   notices: Notices,
 ) {
   const { server } = catalog;
-  const remember = (item: MediaItem) => cache.seen.set(item.ratingKey, item);
+  const cache = caches.of(server.machineIdentifier);
+  const remember = (item: MediaItem, { machineIdentifier }: VerifiedServer = server) =>
+    caches.of(machineIdentifier).seen.set(item.ratingKey, item);
   const inCatalog = () => [
     ...catalog.continueWatching,
     ...catalog.libraries.flatMap((library) => library.items),

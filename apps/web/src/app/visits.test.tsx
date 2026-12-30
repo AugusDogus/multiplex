@@ -19,10 +19,14 @@ const more = {
   MutationObserver: browser.MutationObserver,
   getComputedStyle: browser.getComputedStyle.bind(browser),
   Node: browser.Node,
+  // Nothing is laid out here, so every card counts as in view.
+  IntersectionObserver: undefined,
 };
 beforeAll(() => {
   for (const [name, value] of Object.entries(more))
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  // The player leaves it as it closes.
+  Object.assign(browser.document, { exitFullscreen: () => Promise.resolve() });
 });
 afterAll(() => {
   for (const name of Object.keys(more)) Reflect.deleteProperty(globalThis, name);
@@ -88,13 +92,13 @@ async function click(selector: string, among = 0) {
   if (!(element instanceof HTMLElement)) throw new Error(`There is no ${selector}`);
   await act(async () => element.click());
 }
-const named = (name: string) =>
-  [...document.querySelectorAll("button")].find(
+const allNamed = (name: string) =>
+  [...document.querySelectorAll("button")].filter(
     (button) => (button.getAttribute("aria-label") ?? button.textContent) === name,
   );
-const hasButton = (name: string) => named(name) !== undefined;
-async function press(name: string) {
-  const button = named(name);
+const hasButton = (name: string) => allNamed(name).length > 0;
+async function press(name: string, among = 0) {
+  const button = allNamed(name)[among];
   if (button === undefined) throw new Error(`There is no ${name} button.`);
   await act(async () => button.click());
 }
@@ -269,4 +273,78 @@ test("a mark made while the rest of a server is read is not undone by it", async
   expect(hasButton("Mark Unwatched")).toBe(true);
   const now = app.account?.current()?.visited.get("cabin");
   expect(now?.continueWatching.map(({ ratingKey }) => ratingKey)).not.toContain("101");
+});
+
+const row = () => {
+  const heading = [...document.querySelectorAll("main h2")].find(
+    (h2) => h2.textContent === "Continue Watching",
+  );
+  return [...(heading?.closest("section")?.querySelectorAll("a[aria-label]") ?? [])].map((card) =>
+    card.getAttribute("href"),
+  );
+};
+const onHaus = "/item/101?server=multiplex-local-pms";
+const onCabin = "/item/101?server=cabin";
+async function openJoinedHome() {
+  await servers.stop();
+  servers = await testServers({ pinsCabin: true });
+  await openHome();
+}
+
+test("Continue Watching has what is in progress on both servers, and each card is its server's", async () => {
+  await openJoinedHome();
+  await until(() => row().length === 2, "Cabin's film did not join");
+  expect(row().toSorted()).toEqual([onCabin, onHaus]);
+  expect(servers.cabin.asked).toContain("GET /hubs/continueWatching?contentDirectoryID=1");
+
+  // Opened from the card, Back leads to Home as it was.
+  await click(`main a[href="${onCabin}"]`);
+  await until(() => document.title.includes("First Light"), "Cabin's film did not open");
+  expect(address()).toBe(onCabin);
+  expect(page()).toContain("Cabin");
+  await go("back");
+  expect(row()).toHaveLength(2);
+
+  servers.haus.asked.length = 0;
+  servers.cabin.asked.length = 0;
+  await press("Play First Light", row().indexOf(onCabin));
+  await until(() => address() === "/watch/101?server=cabin", "the player did not open");
+  await until(
+    () => servers.cabin.asked.some((asked) => asked.includes("/library/metadata/101")),
+    "Cabin was not asked for the film",
+  );
+  expect(servers.haus.asked.filter((asked) => /metadata/.test(asked))).toEqual([]);
+  await go("back");
+  expect(row()).toHaveLength(2);
+});
+
+test("a server that is slow or fails is left out until it answers", async () => {
+  await servers.stop();
+  servers = await testServers({ pinsCabin: true });
+  servers.cabin.failsOn = "/hubs/continueWatching";
+  await openHome();
+  await until(
+    () => servers.cabin.asked.some((asked) => asked.includes("/hubs/continueWatching")),
+    "Cabin was not asked",
+  );
+  await pause(50);
+  expect(row()).toEqual([onHaus]);
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  servers.cabin.failsOn = undefined;
+  await openCabinLibrary();
+  await go("back");
+  await until(() => row().length === 2, "Cabin's film did not join");
+});
+
+test("a mark on a title of the row reaches only its own server, and takes only its own card out", async () => {
+  await openJoinedHome();
+  await until(() => row().length === 2, "Cabin's film did not join");
+  servers.haus.asked.length = 0;
+  await click(`main a[href="${onCabin}"]`);
+  await until(() => hasButton("Mark Watched"), "Cabin's film did not open");
+  await press("Mark Watched");
+  await until(() => hasButton("Mark Unwatched"), "it was not marked");
+  await go("back");
+  expect(row()).toEqual([onHaus]);
+  expect(servers.haus.asked.filter((asked) => /scrobble|actions/.test(asked))).toEqual([]);
 });

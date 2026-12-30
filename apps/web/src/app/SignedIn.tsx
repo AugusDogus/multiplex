@@ -3,6 +3,7 @@ import { Result } from "effect";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
+import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
 import { PlayQueue } from "../client/playQueue";
@@ -21,7 +22,6 @@ import { breadcrumbs } from "./breadcrumbs";
 import { Ready, titleOn } from "./catalogCache";
 import { Details, isListed } from "./Details";
 import { Dock } from "./Dock";
-import { useHomeRefresh } from "./homeRefresh";
 import { itemPages } from "./items";
 import { type LibraryRoute, LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { Spinner } from "./Loading";
@@ -87,10 +87,11 @@ export function SignedIn(props: {
   const everywhere = useMemo(() => ({ servers, caches }), [servers, caches]);
   const here = catalog.server.machineIdentifier;
   const cache = caches.of(here);
-  const progress = useProgress(ready, account, cache, notices);
+  const progressOn = useProgress(atHome, account, caches, notices);
+  const progress = progressOn(catalog.server);
   const seats = useRoomSeats(ready, notices);
   const nav = navigation(ready, page, seats, notices);
-  const items = itemPages(ready, cache, page, nav, notices);
+  const items = itemPages(ready, caches, page, nav, notices);
   const player = playing(ready, page, nav, items);
   const rooms = roomPages(ready, account, page, nav, seats, notices);
   const serverLibraries = useServerLibraries(
@@ -126,16 +127,16 @@ export function SignedIn(props: {
   const setDetailed = useCallback((item: MediaItem) => setLoaded({ on: here, item }), [here]);
   const detailed = loaded?.on === here ? loaded.item : undefined;
 
-  useHomeRefresh(
-    props.freshness === "Live" && view.kind === "Home" && stage.kind === "None",
-    () => void progress.look(),
-  );
-
-  /** Plays `item`, or the episode it goes on with, and after a song what follows it in `list`. */
-  async function start(item: MediaItem, list?: readonly MediaItem[]) {
-    if (item.type === "track") return music.play(item, list);
-    const watched = await episodeOf(item, "Play", `${item.title} could not start.`);
-    if (watched !== undefined) await player.play(watched);
+  /**
+   * Plays `item`, or the episode it goes on with, and after a song what follows it in `list`. It
+   * may be on another server than the page.
+   */
+  async function start(item: MediaItem, list?: readonly MediaItem[], on = catalog.server) {
+    if (item.type === "track") return music.play(item, list, on);
+    const watched = await episodeOf(item, on, "Play", `${item.title} could not start.`);
+    if (watched === undefined) return;
+    elsewhere.makeReady(on);
+    await player.play(watched, "Resume", on);
   }
   const play = (item: MediaItem, list?: readonly MediaItem[]) => void start(item, list);
 
@@ -171,16 +172,22 @@ export function SignedIn(props: {
   const lastLibrary = view.kind === "Section" ? { ...view, server: here } : Storage.library();
 
   /**
-   * What is watched of `item`: itself, or the episode that a show or season goes on with. Without
+   * What is watched of `item` of `on`: itself, or the episode a show or season goes on with. Without
    * one it says so, after what `failed`; nothing, when something else was asked for meanwhile.
    */
-  async function episodeOf(item: MediaItem, topic: "Play" | "Room", failed: string) {
+  async function episodeOf(
+    item: MediaItem,
+    on: VerifiedServer,
+    topic: "Play" | "Room",
+    failed: string,
+  ) {
     if (!hasEpisodes(item)) return item;
-    const resume = resumeEpisode(item, catalog.continueWatching);
+    const known = Ready.catalogOf(atHome, on.machineIdentifier);
+    const resume = resumeEpisode(item, known?.continueWatching ?? []);
     if (resume !== undefined) return resume;
     const turn = page.begin();
     page.setStatus(`Finding the next episode of ${item.title}`);
-    const found = await runResult(nextEpisode(client, catalog.server, item));
+    const found = await runResult(nextEpisode(client, on, item));
     if (turn.isOver()) return undefined;
     page.setStatus(null);
     if (Result.isSuccess(found) && found.success !== undefined) {
@@ -197,43 +204,63 @@ export function SignedIn(props: {
   }
 
   /** Picks friends for `item`, or for the episode that a show or season goes on with. */
-  async function inviteTo(item: MediaItem) {
-    const watched = await episodeOf(item, "Room", `${item.title} could not be opened together.`);
-    if (watched !== undefined) page.setModal({ kind: "Invite", item: watched });
+  async function inviteTo(item: MediaItem, on = catalog.server) {
+    const failed = `${item.title} could not be opened together.`;
+    const watched = await episodeOf(item, on, "Room", failed);
+    if (watched !== undefined) page.setModal({ kind: "Invite", item: watched, server: on });
   }
   const watchTogether = (item: MediaItem) => void inviteTo(item);
 
-  const pageActions = usePageActions({
-    onSelect: (item) => items.open(item),
-    onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
-    onPlay: play,
-    onRestart: (item) => void player.play(item, "Start"),
-    onWatchTogether: watchTogether,
-    onOpenHub: ({ key, title }) => nav.open({ kind: "Hub", key, title }),
-    onOpenWatchlist: () => nav.open({ kind: "Watchlist" }),
-    onOpenRoom: (id) => void rooms.open(id, "push"),
-    onRemoveRoom: seats.remove,
-    onRemoveFromContinueWatching: (item) => void progress.removeFromContinueWatching(item),
-    onSetWatched: (item, watched) => void progress.setWatched(item, watched),
-    onToggleWatchlist: (item, on) => void watchlist.set(item, on),
-    onAddToPlaylist: (item) => page.setModal({ kind: "Playlist", item }),
-    onGetInfo: (item) => page.setModal({ kind: "Info", item }),
-    onQueue: (item, end) => void music.queue(item, end),
+  const { page: pageActions, cardsOf } = usePageActions({
+    page: {
+      onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
+      onOpenHub: ({ key, title }) => nav.open({ kind: "Hub", key, title }),
+      onOpenWatchlist: () => nav.open({ kind: "Watchlist" }),
+      onOpenRoom: (id) => void rooms.open(id, "push"),
+      onRemoveRoom: seats.remove,
+    },
+    cards: (server) => ({
+      onSelect: (item) => elsewhere.openItem(item, server),
+      onPlay: (item) => void start(item, undefined, server),
+      onRestart: (item) => {
+        elsewhere.makeReady(server);
+        void player.play(item, "Start", server);
+      },
+      onWatchTogether: (item) => void inviteTo(item, server),
+      onRemoveFromContinueWatching: (item) =>
+        void progressOn(server).removeFromContinueWatching(item),
+      onSetWatched: (item, watched) => void progressOn(server).setWatched(item, watched),
+      onToggleWatchlist: (item, on) => void watchlist.set(item, on),
+      onAddToPlaylist: (item) => page.setModal({ kind: "Playlist", item, server }),
+      onGetInfo: (item) => page.setModal({ kind: "Info", item, server }),
+      onQueue: (item, end) => void music.queue(item, end, server),
+    }),
   });
-  /** What may join the queue changes only as music starts and stops, and with the server. */
+  /** What may join the queue changes only as music starts and stops. */
   const queueServer = music.playing?.server.machineIdentifier;
+  const ofServers = useMemo(
+    () => ({
+      client,
+      caches,
+      cardsOf,
+      isOnWatchlist: (item: MediaItem) => isListed(watchlist.state, item),
+      canQueueOn: (id: string) => (item: MediaItem) =>
+        queueServer === id && PlayQueue.accepts(item),
+    }),
+    [client, caches, cardsOf, watchlist.state, queueServer],
+  );
   const posterActions = useMemo(
     () => ({
-      isOnWatchlist: (item: MediaItem) => isListed(watchlist.state, item),
-      onSetWatched: pageActions.onSetWatched,
-      onToggleWatchlist: pageActions.onToggleWatchlist,
-      onAddToPlaylist: pageActions.onAddToPlaylist,
-      onGetInfo: pageActions.onGetInfo,
-      canQueue: (item: MediaItem) => queueServer === here && PlayQueue.accepts(item),
-      onQueue: pageActions.onQueue,
+      ...cardsOf(catalog.server),
+      isOnWatchlist: ofServers.isOnWatchlist,
+      canQueue: ofServers.canQueueOn(here),
     }),
-    [pageActions, watchlist.state, queueServer, here],
+    [cardsOf, catalog.server, ofServers, here],
   );
+  const homeCards = cardsOf(homeServer);
+  const lookAtHome = useRef(() => {});
+  lookAtHome.current = () => void progressOn(homeServer).look();
+  const [homeLook] = useState(() => () => lookAtHome.current());
 
   const groups = ServerGroups.of({
     session,
@@ -423,7 +450,7 @@ export function SignedIn(props: {
                             seats.leave(stage.joined.room.id);
                             nav.back();
                           }}
-                          onProgressSaved={progress.refresh}
+                          onProgressSaved={progressOn(stage.joined.server).refresh}
                         />
                       </ServerImages>
                     ) : stage.kind === "Opening" ? (
@@ -581,14 +608,16 @@ export function SignedIn(props: {
                             catalog={atHome.catalog}
                             watchlist={watchlist.state}
                             servers={servers}
+                            of={ofServers}
+                            isShown={view.kind === "Home" && stage.kind === "None"}
+                            isLive={props.freshness === "Live"}
+                            onLook={homeLook}
                             onOpenRoom={pageActions.onOpenRoom}
                             onRemoveRoom={pageActions.onRemoveRoom}
-                            onSelect={pageActions.onSelect}
+                            onSelect={homeCards.onSelect}
                             onSelectWatchlist={pageActions.onSelectWatchlist}
-                            onPlay={pageActions.onPlay}
-                            onRestart={pageActions.onRestart}
-                            onWatchTogether={pageActions.onWatchTogether}
-                            onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
+                            onPlay={homeCards.onPlay}
+                            onWatchTogether={homeCards.onWatchTogether}
                             onOpenHub={pageActions.onOpenHub}
                             onOpenWatchlist={pageActions.onOpenWatchlist}
                           />
@@ -601,7 +630,11 @@ export function SignedIn(props: {
                         isOpen={stage.kind === "Listening"}
                         onOpen={() => listen("push")}
                         onMinimize={() => nav.back()}
-                        onProgressSaved={() => void progress.refresh("Quiet")}
+                        onProgressSaved={() => {
+                          // A song that ended with the music leaves none.
+                          const heardOn = music.playing?.server ?? catalog.server;
+                          void progressOn(heardOn).refresh("Quiet");
+                        }}
                       />
                     </Dock>
                   </SidebarInset>
@@ -653,8 +686,8 @@ export function SignedIn(props: {
                   actions={paletteActions}
                   onFound={elsewhere.openFound}
                   onStartRoom={rooms.start}
-                  onAdded={(playlist, said) => {
-                    cache.playlistFilled(playlist.ratingKey);
+                  onAdded={(playlist, said, server) => {
+                    caches.of(server.machineIdentifier).playlistFilled(playlist.ratingKey);
                     page.closeModal();
                     notices.tell("Playlist", said);
                   }}

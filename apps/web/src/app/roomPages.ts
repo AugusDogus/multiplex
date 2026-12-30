@@ -18,7 +18,7 @@ import type { Notices } from "./useNotice";
 import type { PositionProbe } from "./Watch";
 
 export function roomPages(
-  { client, session, catalog, servers }: Ready,
+  { client, session, servers }: Ready,
   account: Account,
   page: Page,
   nav: Navigation,
@@ -92,9 +92,8 @@ export function roomPages(
       return enter(room.success, item.success, server, mode, turn);
     },
 
-    /** Start a room for `item`, with these friends invited. */
-    start: async (item: MediaItem, users: readonly number[]) => {
-      const { server } = catalog;
+    /** Start a room for `item` of `server`, with these friends invited. */
+    start: async (item: MediaItem, users: readonly number[], server: VerifiedServer) => {
       const room = await runResult(
         client.rooms.create(session, {
           title: item.title,

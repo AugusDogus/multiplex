@@ -5,6 +5,7 @@ import type { Collection, MediaItem, SectionHub } from "../client/library";
 import type { Playlist } from "../client/playlists";
 import { ProgressMarks } from "../client/progressMarks";
 import { keep, makeClock, mapped } from "./kept";
+import { reinsert } from "./owner";
 
 /** The part of a long list that has been read, from its start. */
 export type ListPages = {
@@ -60,6 +61,14 @@ export function makePageCache(now?: () => number) {
       },
       onRead: ({ items }) => learnAll(items),
     }),
+    /** What is in progress in the libraries that are pinned, by their keys, for another Home. */
+    begun: keep<readonly MediaItem[]>({
+      ...shared,
+      limit: 1_000,
+      weigh: (items) => items.length,
+      map: mapped,
+      onRead: learnAll,
+    }),
     /** The rows of a library's Recommended tab. */
     hubs: keep<readonly SectionHub[]>({
       ...shared,
@@ -95,7 +104,8 @@ export function makePageCache(now?: () => number) {
     categories: keep<readonly BrowseValue[]>({ ...shared, limit: 20, weigh: one, map: asIs }),
     types: keep<readonly BrowseType[]>({ ...shared, limit: 20, weigh: one, map: asIs }),
   };
-  const withItems = [cache.details, cache.children, cache.lists, cache.hubs, cache.people];
+  const { begun } = cache;
+  const withItems = [cache.details, cache.children, cache.lists, cache.hubs, cache.people, begun];
 
   /** Brings every other copy of `items` up to the progress that the server just gave for them. */
   function learn(items: readonly MediaItem[]) {
@@ -120,6 +130,10 @@ export function makePageCache(now?: () => number) {
       }),
     );
     cache.lists.forget(isByProgress);
+    begun.changeAll((items) => {
+      const others = items.filter((other) => !ProgressMarks.isWithin(other, item));
+      return others.length === items.length ? items : others;
+    });
   }
 
   /** Something was watched: lists that depend on that are not shown as they were. */
@@ -145,6 +159,22 @@ export function makePageCache(now?: () => number) {
     },
     noLongerInProgress,
     progressChanged,
+    /**
+     * Takes a title out of Continue Watching, which the server has heard once it is `saved`. The
+     * answer puts it back where it was.
+     */
+    takeOut: (item: MediaItem, saved: Promise<unknown>) => {
+      const places = [...begun.keys()].map((key) => ({
+        key,
+        index: (begun.peek(key) ?? []).findIndex((other) => other.ratingKey === item.ratingKey),
+      }));
+      for (const { key } of places) begun.change(key, (items) => items, saved);
+      noLongerInProgress(item);
+      return () => {
+        for (const { key, index } of places)
+          if (index !== -1) begun.change(key, (items) => reinsert(items, item, index));
+      };
+    },
 
     playlistRenamed: (ratingKey: string, title: string) => {
       const rename = (playlist: Playlist) =>

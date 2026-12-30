@@ -65,9 +65,12 @@ export type Modal =
   | { readonly kind: "None" }
   | { readonly kind: "Palette" }
   | { readonly kind: "Shortcuts" }
-  | { readonly kind: "Invite"; readonly item: MediaItem }
-  | { readonly kind: "Info"; readonly item: MediaItem }
-  | { readonly kind: "Playlist"; readonly item: MediaItem };
+  /** About a title of `server`, which may not be the one that the page is on. */
+  | {
+      readonly kind: "Invite" | "Info" | "Playlist";
+      readonly item: MediaItem;
+      readonly server: VerifiedServer;
+    };
 
 export const home: View = { kind: "Home" };
 export const idle: Stage = { kind: "None" };

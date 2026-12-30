@@ -52,11 +52,15 @@ afterEach(() => {
 function setUp() {
   const asked: ReturnType<typeof Promise.withResolvers<PlaybackIntent>>[] = [];
   const stopped: string[] = [];
+  /** The servers that were asked for a stream, and where the player was put. */
+  const planned: string[] = [];
+  const places: (string | undefined)[] = [];
   const stages: Stage[] = [];
   let turns = 0;
   const client = fromPartial<WebClient>({
     details: () => Effect.succeed(film),
-    plan: () => {
+    plan: ({ machineIdentifier }: VerifiedServer) => {
+      planned.push(machineIdentifier);
       const answer = Promise.withResolvers<PlaybackIntent>();
       asked.push(answer);
       return Effect.tryPromise({
@@ -77,9 +81,13 @@ function setUp() {
     fromPartial<Ready>({ client, catalog: { server } }),
     fromPartial<Page>({ view: home, begin }),
     fromPartial<Navigation>({
-      settle: (_view: unknown, stage: Stage) => void stages.push(stage),
-      go: (_view: unknown, stage: Stage) => {
+      settle: (_view: unknown, stage: Stage, on?: string) => {
+        stages.push(stage);
+        places.push(on);
+      },
+      go: (_view: unknown, stage: Stage, _mode: unknown, on?: string) => {
         begin();
+        places.push(on);
         stages.push(stage);
       },
     }),
@@ -96,7 +104,7 @@ function setUp() {
     if (answer === undefined) throw new Error("Nothing was asked.");
     return answer;
   };
-  return { player, shown, stopped, asked, answered, close: begin };
+  return { player, planned, places, shown, stopped, asked, answered, close: begin };
 }
 
 test("the player is open before the server has the stream, and asks for one only", async () => {
@@ -133,4 +141,14 @@ test("a stream that cannot be made says so in the player, which can try again", 
   (await answered(2)).resolve(stream);
   await again;
   expect(shown().kind).toBe("Open");
+});
+
+test("a title of another server than the page's plays from there, and so does its address", async () => {
+  const { player, planned, places, answered } = setUp();
+  const cabin = fromPartial<VerifiedServer>({ machineIdentifier: "cabin", local: true });
+  const opened = player.play(film, "Resume", cabin);
+  (await answered(1)).resolve(stream);
+  await opened;
+  expect(planned).toEqual(["cabin"]);
+  expect(places).toEqual(["cabin", "cabin"]);
 });

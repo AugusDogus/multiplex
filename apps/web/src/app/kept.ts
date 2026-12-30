@@ -122,6 +122,7 @@ export function keep<A>(options: StoreOptions<A>) {
 
   return {
     peek,
+    keys: () => entries.keys(),
 
     /** Hears when what is kept under `key` changes, and holds on to it meanwhile. */
     subscribe: (key: string, listener: () => void) => {
@@ -140,13 +141,17 @@ export function keep<A>(options: StoreOptions<A>) {
       };
     },
 
-    /** Reads what belongs under `key`, unless that was just done or is under way. */
-    read: (key: string, load: Load<A>): Promise<Result.Result<A, Failure>> => {
+    /** Reads what belongs under `key`, unless that was done within `maxAgeMs` or is under way. */
+    read: (
+      key: string,
+      load: Load<A>,
+      maxAgeMs: number = freshMs,
+    ): Promise<Result.Result<A, Failure>> => {
       const entry = entries.get(key);
       if (
         entry !== undefined &&
         entry.version === clock.version() &&
-        now() - entry.readAt < freshMs
+        now() - entry.readAt < maxAgeMs
       )
         return Promise.resolve(Result.succeed(entry.value));
       const under = reading.get(key);

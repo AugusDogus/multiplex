@@ -13,6 +13,7 @@ import { HubRows, ListBody, type OpenList } from "./LibraryView";
 import { photosAround } from "./PhotoViewer";
 import { PlayingSongProvider } from "./posterActions";
 import { TrackList } from "./TrackList";
+import { begunOf } from "./testHome";
 
 const noop = () => {};
 const accepted = () => Promise.resolve(true);
@@ -82,7 +83,7 @@ const home = (watchlist: WatchlistState) =>
       onSelect={noop}
       onSelectWatchlist={noop}
       onPlay={noop}
-      onRestart={noop}
+      begun={begunOf(catalog())}
       onWatchTogether={noop}
       onOpenHub={noop}
       onOpenWatchlist={noop}

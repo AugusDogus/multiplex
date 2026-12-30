@@ -3,6 +3,7 @@ import { Result } from "effect";
 import { useRef } from "react";
 import { flushSync } from "react-dom";
 import type { VerifiedServer } from "../client/discovery";
+import type { MediaItem } from "../client/library";
 import { type Described, Problem } from "../client/problem";
 import type { Account } from "./account";
 import { Ready } from "./catalogCache";
@@ -26,6 +27,9 @@ const freshMs = 30_000;
 /** Only all of a server says whether it has Live TV, and which library is the first of a kind. */
 const isEnough = (view: View, catalog: ServerCatalog | undefined) =>
   view.kind !== "Library" || catalog?.partial !== true;
+
+/** Of a server that has said nothing of its libraries yet. */
+const nothing = { sections: [] };
 
 type Answer<A> = Promise<Result.Result<A, Described>>;
 
@@ -55,9 +59,9 @@ export function useServerPages(
   function known(server: VerifiedServer, view: View): ServerCatalog | undefined {
     const { machineIdentifier } = server;
     const listed = sections.get(machineIdentifier);
-    const catalog =
-      Ready.catalogOf(atHome, machineIdentifier) ??
-      (listed?.kind === "Loaded" ? partialCatalog(server, listed) : undefined);
+    const partial = listed?.kind === "Loaded" ? partialCatalog(server, listed) : undefined;
+    const opened = Ready.catalogOf(atHome, machineIdentifier);
+    const catalog = opened?.partial === true ? (partial ?? opened) : (opened ?? partial);
     return isEnough(view, catalog) ? catalog : undefined;
   }
 
@@ -139,7 +143,7 @@ export function useServerPages(
     void readBehind(server);
   }
 
-  return {
+  const pages = {
     /** Puts Home on another server, and goes there. */
     moveHome: async (machineIdentifier: string) => {
       const server = serverOf(machineIdentifier);
@@ -156,6 +160,23 @@ export function useServerPages(
       if (read.catalog === visited) void readBehind(server);
     },
 
+    /** Opens the page of an item on any server. */
+    openItem: (item: MediaItem, on: VerifiedServer, list?: readonly MediaItem[]) => {
+      const { machineIdentifier } = on;
+      if (isOnScreen(machineIdentifier)) return items.open(item, list);
+      items.remember(item, on);
+      notices.settle("Open");
+      const stage: Stage =
+        item.type === "photo" ? { kind: "Photo", photo: item, list } : { kind: "Details", item };
+      void visit(machineIdentifier, home, stage);
+    },
+
+    /** Lets the player open for a title of `server`, which need not be read for that. */
+    makeReady: (server: VerifiedServer) => {
+      if (Ready.catalogOf(atHome, server.machineIdentifier) === undefined)
+        account.visit(token, { catalog: known(server, home) ?? partialCatalog(server, nothing) });
+    },
+
     /** Opens a library on any server. */
     openLibrary: (machineIdentifier: string, library: LibraryRoute) =>
       void visit(machineIdentifier, library),
@@ -166,14 +187,8 @@ export function useServerPages(
       const list =
         "person" in found ? Palette.personPage(found.person) : Palette.collectionPage(found.item);
       page.closeModal();
-      if (list !== undefined) return void visit(machineIdentifier, list);
-      if (!("item" in found)) return;
-      const { item } = found;
-      if (isOnScreen(machineIdentifier)) return items.open(item);
-      caches.of(machineIdentifier).seen.set(item.ratingKey, item);
-      const stage: Stage =
-        item.type === "photo" ? { kind: "Photo", photo: item } : { kind: "Details", item };
-      void visit(machineIdentifier, home, stage);
+      if (list !== undefined) void visit(machineIdentifier, list);
+      else if ("item" in found) pages.openItem(found.item, found.server);
     },
 
     /**
@@ -217,6 +232,7 @@ export function useServerPages(
       show(server, catalog.success);
     },
   };
+  return pages;
 }
 
 export type ServerPages = ReturnType<typeof useServerPages>;

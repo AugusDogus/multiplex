@@ -3,6 +3,8 @@ import { artworkOf, type EmulateFixture } from "./catalog";
 import type { Films } from "./films";
 import { machineIdentifier } from "./media";
 
+export const archiveIdentifier = "multiplex-archive-pms";
+
 const SettingEntry = S.Struct({
   id: S.String,
   type: S.String,
@@ -83,7 +85,7 @@ interface StoredSetting {
   updatedAt: number;
 }
 
-function defaultSettings(): StoredSetting[] {
+function defaultSettings(fixture: EmulateFixture): StoredSetting[] {
   return [
     {
       id: "experience",
@@ -112,6 +114,21 @@ function defaultSettings(): StoredSetting[] {
               serverFriendlyName: "Multiplex Local",
               isFullOwnedServer: true,
             },
+            // The shared server is real there, so it has a library to pin.
+            ...(fixture === "stress"
+              ? [
+                  {
+                    key: `source--movies--${archiveIdentifier}--com.plexapp.plugins.library--1`,
+                    sourceType: "movies",
+                    machineIdentifier: archiveIdentifier,
+                    providerIdentifier: "com.plexapp.plugins.library",
+                    directoryID: "1",
+                    title: "Movies",
+                    serverFriendlyName: "Multiplex Archive",
+                    isFullOwnedServer: false,
+                  },
+                ]
+              : []),
           ],
         },
       }),
@@ -181,7 +198,6 @@ function user(id: number, authToken: string, admin: boolean, settings: readonly 
     },
   };
 }
-const archiveIdentifier = "multiplex-archive-pms";
 
 /** A shared server hands each account its own token, which names both. */
 export const ArchiveToken = {
@@ -282,7 +298,7 @@ export function auth(fixture: EmulateFixture = "default", films?: Films) {
   function settingsFor(id: number): StoredSetting[] {
     let existing = userSettings.get(id);
     if (!existing) {
-      existing = defaultSettings();
+      existing = defaultSettings(fixture);
       userSettings.set(id, existing);
     }
     return existing;

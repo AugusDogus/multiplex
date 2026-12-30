@@ -1,4 +1,5 @@
 import { Facts } from "../client/facts";
+import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import type { Playlist } from "../client/playlists";
 import {
@@ -22,14 +23,18 @@ export function Panels(props: {
   readonly modal: Modal;
   readonly actions: readonly PaletteAction[];
   readonly onFound: (found: Found) => void;
-  readonly onStartRoom: (item: MediaItem, users: readonly number[]) => Promise<void>;
+  readonly onStartRoom: (
+    item: MediaItem,
+    users: readonly number[],
+    server: VerifiedServer,
+  ) => Promise<void>;
   /** The item of the playlist panel is in `playlist` now, which `said` tells the viewer. */
-  readonly onAdded: (playlist: Playlist, said: string) => void;
+  readonly onAdded: (playlist: Playlist, said: string, server: VerifiedServer) => void;
   readonly onClose: () => void;
 }) {
   const { modal } = props;
   const { client, session, servers } = props.ready;
-  const { server } = props.ready.catalog;
+  const server = "server" in modal ? modal.server : props.ready.catalog.server;
   return (
     <>
       <Dialog
@@ -52,7 +57,7 @@ export function Panels(props: {
                 client={client}
                 session={session}
                 item={modal.item}
-                onStart={(users) => props.onStartRoom(modal.item, users)}
+                onStart={(users) => props.onStartRoom(modal.item, users, modal.server)}
                 onCancel={props.onClose}
               />
             </>
@@ -75,7 +80,7 @@ export function Panels(props: {
         server={server}
         item={modal.kind === "Playlist" ? modal.item : null}
         open={modal.kind === "Playlist"}
-        onAdded={props.onAdded}
+        onAdded={(playlist, said) => props.onAdded(playlist, said, server)}
         onOpenChange={(isOpen) => {
           if (!isOpen) props.onClose();
         }}

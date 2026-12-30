@@ -582,7 +582,16 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         .flatMap((key) => items.filter((i) => i.ratingKey === key && i.type !== "track"));
     // The hub's own `key`, which a client pages it from.
     if (path === "/hubs/continueWatching/items") return page(req, q, continued().map(decorate));
-    if (path === "/hubs/continueWatching") return metadata(continued().map(decorate));
+    if (path === "/hubs/continueWatching") {
+      // Titles are numbered after the library they are in.
+      const only = q.get("contentDirectoryID")?.split(",");
+      const inOnly = (key: string) => only === undefined || only.some((id) => key.startsWith(id));
+      return metadata(
+        continued()
+          .filter((i) => inOnly(i.ratingKey))
+          .map(decorate),
+      );
+    }
     if (path === "/hubs") {
       const count = unsigned(q.get("count") ?? "12") ?? 12;
       const Hub = [
