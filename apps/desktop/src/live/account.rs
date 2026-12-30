@@ -122,6 +122,20 @@ impl Reacher {
         Self::new(client, token, Some(wanted), Some(session.clone()), state)
     }
 
+    /// Looks for a server that shows only as it was when it was open last.
+    pub(super) fn again(session: &Session) -> Self {
+        let (name, user) = (&session.endpoint.server_name, session.user.name());
+        let state = Reaching::first(Some(name.clone()), Some(user.to_owned()));
+        let wanted = session.endpoint.machine_identifier.clone();
+        let (client, token) = session.sign_in();
+        Self::new(client, token, Some(wanted), None, state)
+    }
+
+    /// Whether there is nothing to say about it yet.
+    pub(super) fn is_quiet(&self) -> bool {
+        !self.state.has_card()
+    }
+
     fn new(
         client: &Client,
         token: &str,

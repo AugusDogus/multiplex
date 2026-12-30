@@ -3,6 +3,7 @@
 //! Client-direct Plex desktop app with Rune headless verification.
 
 pub mod artwork;
+mod cache;
 pub mod catalog;
 mod credentials;
 pub mod downloads;
