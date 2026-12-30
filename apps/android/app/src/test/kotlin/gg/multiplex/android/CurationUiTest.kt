@@ -443,6 +443,69 @@ class CurationUiTest {
     }
 
     @Test
+    fun `a library opened before shows from this device until its server answers, and is read again after`() = runTest {
+        val pages = mutableListOf<Page>()
+        var down = true
+        fun rows(page: Page, title: String) = ItemsPage((page.start until minOf(page.start + page.size, 70)).map { movie.copy(ratingKey = "$it", title = title) }, page.start, 70)
+        val paged = PagedItems(backgroundScope, kept = { page -> if (page.start == 0) PlexResult.ok(rows(page, "before")) else PlexResult.err(PlexError.ItemNotFound("k", "not kept")) }) { page ->
+            pages += page
+            if (down) PlexResult.err(PlexError.Network("List", "u", "refused", "down")) else PlexResult.ok(rows(page, "now"))
+        }
+        runCurrent()
+        assertEquals(60, paged.state.value.items.size)
+        assertTrue(paged.state.value.isKept)
+        assertEquals("before", paged.state.value.items.first().title)
+        down = false
+        paged.refresh()
+        runCurrent()
+        assertEquals(setOf("now"), paged.state.value.items.map { it.title }.toSet())
+        assertFalse(paged.state.value.isKept)
+        assertNull(paged.state.value.error)
+        paged.more()
+        runCurrent()
+        assertEquals(70, paged.state.value.items.size)
+        // Everything that shows is read again, in the pages it was read in.
+        down = true
+        pages.clear()
+        paged.refresh()
+        runCurrent()
+        assertEquals("nothing goes that was here", 70, paged.state.value.items.size)
+        down = false
+        paged.retry()
+        runCurrent()
+        assertTrue(paged.state.value.done)
+        assertEquals(70, paged.state.value.items.size)
+    }
+
+    @Test
+    fun `a title page keeps what it shows and what it plays when its server goes`() = runTest {
+        MockWebServer().use { server ->
+            var down = false
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (down) return MockResponse.Builder().code(503).build()
+                    val row = if (request.url.encodedPath.endsWith("/children")) """{"ratingKey":"3","key":"/library/metadata/3","type":"track","title":"Spit","Media":[{"container":"mp3","Part":[{"key":"/p/3","container":"mp3"}]}]}""" else """{"ratingKey":"2","key":"/library/metadata/2/children","type":"album","title":"Album"}"""
+                    return MockResponse.Builder().body("""{"MediaContainer":{"Metadata":[$row]}}""").build()
+                }
+            }
+            server.start()
+            val den = VerifiedServer("Den", "den", server.url("/").toString().trimEnd('/'), "t", local = true, relay = false)
+            val catalog = Catalog(LibraryClient(http), backgroundScope)
+            val album = MediaItem("2", "/library/metadata/2", "album", "Album")
+            catalog.load(den, album)
+            down = true
+            catalog.load(den, album)
+            val page = catalog.details(den, album).value
+            assertEquals(listOf("Spit"), page.children?.map { it.title })
+            assertTrue("still plays", page.target is PlayState.Ready)
+            assertEquals("Cannot reach Den. It answers, but only with an error. It may still be starting. Try again in a moment.", page.error?.message)
+            val film = MediaItem("9", "/library/metadata/9", "movie", "Heat")
+            catalog.load(den, film)
+            assertNull("a film that was not read is not complete, so its page says why", catalog.details(den, film).value.children)
+        }
+    }
+
+    @Test
     fun `odd titles in a paged listing shift no place, and even a whole page of them ends nothing early`() = runTest {
         val pages = mutableListOf<Page>()
         // The second page, and every tenth title of the others, cannot be read.

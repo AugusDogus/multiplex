@@ -7,14 +7,20 @@ import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.Reshaping
+import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.resolveUrl
 import gg.multiplex.core.net.valueOrNull
+import gg.multiplex.core.reach.ServerLoss
+import gg.multiplex.core.reach.ServerWatch
+import gg.multiplex.core.reach.Servers
 import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -121,7 +127,26 @@ enum class TimelineState(val wire: String) {
 }
 
 /** Direct Plex Media Server browsing for all five media kinds. */
-class LibraryClient(private val http: PlexHttp) {
+class LibraryClient private constructor(private val http: PlexHttp, private val servers: Servers?, private val answers: KeptAnswers?, private val source: Source) {
+    constructor(http: PlexHttp, servers: Servers? = null, answers: KeptAnswers? = null) : this(http, servers, answers, Source.Watched)
+
+    private sealed interface Source {
+        /** The servers as they are reached now, each of them watched. */
+        data object Watched : Source
+
+        /** The very server that is named, whatever is known of it. */
+        data class Direct(val profile: String) : Source
+
+        /** What they answered before, from this device. */
+        data class Kept(val profile: String?) : Source
+    }
+
+    /** Asks the servers it is given, for finding out whether they are there. What they answer is kept for [profile]. */
+    fun direct(profile: String) = LibraryClient(http, servers, answers, Source.Direct(profile))
+
+    /** Answers from what was kept, of [profile] or of whoever is signed in, and asks no server. */
+    fun kept(profile: String? = null) = LibraryClient(http, servers, answers, Source.Kept(profile))
+
     private suspend fun <T> pms(
         server: VerifiedServer,
         operation: String,
@@ -130,16 +155,59 @@ class LibraryClient(private val http: PlexHttp) {
         method: HttpMethod = HttpMethod.GET,
         timeoutMs: Long? = null,
         headers: Map<String, String> = emptyMap(),
-    ): PlexResult<T> =
-        resolveUrl(operation, server.uri, path).flatMap { url ->
-            http.json(operation, url, Container.serializer(body), token = server.accessToken, method = method, timeoutMs = timeoutMs, headers = headers)
+        /** Whether the answer still says something later. */
+        keeps: Boolean = method == HttpMethod.GET,
+    ): PlexResult<T> {
+        val id = server.machineIdentifier
+        val container = Container.serializer(body)
+        if (source is Source.Kept) return kept(operation, server, path, container).map { it.container }
+        return asked(operation, server) { target, profile ->
+            val season = answers?.season ?: 0
+            resolveUrl(operation, target.uri, path).flatMap { url ->
+                http.json(operation, url, container, target.accessToken, method, timeoutMs = timeoutMs, headers = headers, server = server.name) { text ->
+                    if (keeps && profile != null) answers?.keep(profile, id, path, text, target.accessToken, season)
+                }
+            }
         }.map { it.container }
+    }
+
+    private suspend fun <T> kept(operation: String, server: VerifiedServer, path: String, body: KSerializer<T>): PlexResult<T> {
+        val id = server.machineIdentifier
+        val profile = (source as? Source.Kept)?.profile ?: servers?.known?.value?.profile
+        val text = profile?.let { answers?.read(it, id, path) } ?: return PlexResult.err(PlexError.ItemNotFound(path, "This was not kept on this device."))
+        return resolveUrl(operation, server.uri, path).flatMap { http.decoded(operation, it, body, text) }.also { if (it is PlexResult.Err) answers?.drop(profile, id, path) }
+    }
+
+    /** Sends a request to [server] as it is reached now, for the profile that is known to have it there, and lets the watch hear how it went. */
+    private suspend fun <T> asked(operation: String, server: VerifiedServer, send: suspend (VerifiedServer, profile: String?) -> PlexResult<T>): PlexResult<T> {
+        val id = server.machineIdentifier
+        val servers = servers ?: return send(server, null)
+        when (source) {
+            is Source.Direct -> return send(server, source.profile)
+            is Source.Kept -> return PlexResult.err(Servers.notAsked(operation, server, ServerLoss.Silent))
+            Source.Watched -> Unit
+        }
+        val route = servers.route(server)
+        if (route == null) {
+            servers.listener?.onWanted(id)
+            return PlexResult.err(Servers.notAsked(operation, server, servers.known.value.gone[id] ?: ServerLoss.Silent))
+        }
+        val result = coroutineScope {
+            val slow = launch {
+                delay(ServerWatch.SLOW_MS)
+                servers.listener?.onSlow(id)
+            }
+            send(route.of(server), route.profile.takeIf { id in route.servers }).also { slow.cancel() }
+        }
+        servers.listener?.onAnswer(id, result.errorOrNull()?.let(ServerLoss::of))
+        return result
+    }
 
     suspend fun sections(server: VerifiedServer): PlexResult<List<Section>> =
         pms(server, "List library sections", "/library/sections", SectionsBody.serializer()).map { it.directory }
 
     private suspend fun pmsAction(server: VerifiedServer, operation: String, path: String, method: HttpMethod = HttpMethod.GET): PlexResult<Unit> =
-        resolveUrl(operation, server.uri, path).flatMap { url -> http.empty(operation, url, token = server.accessToken, method = method) }
+        asked(operation, server) { target, _ -> resolveUrl(operation, target.uri, path).flatMap { url -> http.empty(operation, url, token = target.accessToken, method = method, server = server.name) } }
 
     /** Full metadata for one item, including `Media.Part.Stream` tracks and intro / credits markers. */
     suspend fun metadata(server: VerifiedServer, ratingKey: String): PlexResult<MediaItem> =
@@ -270,7 +338,7 @@ class LibraryClient(private val http: PlexHttp) {
 
     /** Global search; each non-empty hub is one result type (movies, shows, episodes, artists, photos...). Plex leaves collections out unless asked for them. */
     suspend fun search(server: VerifiedServer, query: String): PlexResult<List<Hub>> =
-        pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=1", HubsBody.serializer())
+        pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=1", HubsBody.serializer(), keeps = false)
             .map { body -> body.hubs.filter { it.items.isNotEmpty() || it.people.isNotEmpty() } }
 
     /**
@@ -294,8 +362,10 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun timeline(server: VerifiedServer, session: TunedSession, state: TimelineState, timeMs: Long, durationMs: Long): PlexResult<Unit> {
         val operation = "Report Live TV playback"
         val path = "/:/timeline?ratingKey=${encode(session.ratingKey)}&key=${encode(session.key)}&state=${state.wire}&time=${maxOf(0, timeMs)}&duration=${maxOf(1, durationMs)}"
-        return resolveUrl(operation, server.uri, path).flatMap { url ->
-            http.empty(operation, url, token = server.accessToken, method = HttpMethod.GET, headers = mapOf(SESSION_HEADER to session.id))
+        return asked(operation, server) { target, _ ->
+            resolveUrl(operation, target.uri, path).flatMap { url ->
+                http.empty(operation, url, token = target.accessToken, method = HttpMethod.GET, headers = mapOf(SESSION_HEADER to session.id), server = server.name)
+            }
         }
     }
 
@@ -416,10 +486,11 @@ class LibraryClient(private val http: PlexHttp) {
             operation,
             "$provider/grid?type=1,4&beginsAt<=${endsAtMs / 1_000}&endsAt>=${beginsAtMs / 1_000}",
             MetadataBody.serializer(),
+            keeps = false,
         ).map { EpgAiring.fromGrid(it.metadata) }
         val missing = grid is PlexResult.Err && (grid.error as? PlexError.Http)?.status == HTTP_NOT_FOUND
         if (!missing && grid.valueOrNull()?.isEmpty() != true) return grid
-        return pms(server, "Load on-now hub for DVR ${dvr.key}", "$provider/hubs/onnow/all", HubsBody.serializer())
+        return pms(server, "Load on-now hub for DVR ${dvr.key}", "$provider/hubs/onnow/all", HubsBody.serializer(), keeps = false)
             .map { body -> EpgAiring.fromOnNow(body.hubs.flatMap { it.items } + body.metadata, beginsAtMs, endsAtMs).distinct() }
     }
 
@@ -441,9 +512,7 @@ class LibraryClient(private val http: PlexHttp) {
             add("subtitleStreamID=${selection.subtitleStreamId ?: 0}")
             add("allParts=1")
         }.joinToString("&")
-        return resolveUrl(operation, server.uri, "/library/parts/$partId?$query").flatMap { url ->
-            http.empty(operation, url, token = server.accessToken, method = HttpMethod.PUT)
-        }
+        return pmsAction(server, operation, "/library/parts/$partId?$query", HttpMethod.PUT)
     }
 
     companion object {
@@ -511,10 +580,11 @@ class LibraryClient(private val http: PlexHttp) {
                 ?.addQueryParameter("format", "png")
                 ?.addQueryParameter("url", path)
                 ?.addQueryParameter("X-Plex-Token", server.accessToken)
+                ?.fragment(server.machineIdentifier)
                 ?.build()
                 ?.toString()
 
-        /** Server-side image transcode for posters, stills, album art and photos. */
+        /** Server-side image transcode for posters, stills, album art and photos. See [PictureAddress] for how one is found again. */
         fun imageUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? =
             server.uri.toHttpUrlOrNull()?.newBuilder()
                 ?.encodedPath("/photo/:/transcode")
@@ -524,6 +594,7 @@ class LibraryClient(private val http: PlexHttp) {
                 ?.addQueryParameter("upscale", "1")
                 ?.addQueryParameter("url", path)
                 ?.addQueryParameter("X-Plex-Token", server.accessToken)
+                ?.fragment(server.machineIdentifier)
                 ?.build()
                 ?.toString()
     }

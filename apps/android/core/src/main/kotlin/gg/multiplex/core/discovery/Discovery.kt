@@ -9,6 +9,7 @@ import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.resolveUrl
+import gg.multiplex.core.reach.ServerLoss
 import gg.multiplex.core.net.valueOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -195,7 +196,7 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                 resource.name,
                 resource.clientIdentifier,
                 attempts,
-                "${resource.name} does not answer. Your account and libraries are unchanged. Check that the server is on, then try again.",
+                ServerLoss.message(resource.name, failures.any { it.answered }),
                 answered = failures.any { it.answered },
             ),
         )
@@ -222,6 +223,21 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
         return PlexResult.ok(
             VerifiedServer(resource.name, resource.clientIdentifier, connection.uri, accessToken, connection.local, connection.relay, resource.owned),
         )
+    }
+
+    /** Whether [server] still is who it says, at the address it was last reached at. */
+    suspend fun verify(server: VerifiedServer, identityTimeoutMs: Long = IDENTITY_TIMEOUT_MS): PlexResult<Unit> =
+        resolveUrl("Verify Plex Media Server identity", server.uri, "/identity")
+            .flatMap { http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = identityTimeoutMs, server = server.name) }
+            .flatMap {
+                if (it.container.machineIdentifier == server.machineIdentifier) PlexResult.ok(Unit) else PlexResult.err(
+                    PlexError.ServerUnreachable(server.name, server.machineIdentifier, listOf(ConnectionAttempt(server.uri, "machine ID mismatch")), ServerLoss.Silent.message(server.name)),
+                )
+            }
+
+    /** The one server with [machineIdentifier], wherever plex.tv says it is by now. */
+    suspend fun find(machineIdentifier: String, token: String, identityTimeoutMs: Long = IDENTITY_TIMEOUT_MS): PlexResult<VerifiedServer> = resources(token).flatMap { servers ->
+        servers.firstOrNull { it.clientIdentifier == machineIdentifier }?.let { connect(it, token, identityTimeoutMs) } ?: PlexResult.err(noneVerified(emptyList()))
     }
 
     /**

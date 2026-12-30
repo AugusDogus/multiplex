@@ -40,11 +40,13 @@ class HomeLoader(private val library: LibraryClient, private val sidebarPins: Pl
      */
     suspend fun load(session: Session, server: VerifiedServer, watchChanges: () -> Int): PlexResult<HomeParts> = coroutineScope {
         val changesBefore = watchChanges()
+        // This is also how one finds out whether the server is there.
+        val library = library.direct(session.user.uuid)
         // Pins belong to the account, not the server; they load next to the libraries they order.
         val pins = async { sidebarPins.read(session) }
         val hubs = async { library.homeHubs(server) }
         val continueWatching = async { library.continueWatching(server) }
-        val liveTv = async { liveTv(server) }
+        val liveTv = async { liveTv(server, library) }
         when (val libraries = library.libraries(server)) {
             is PlexResult.Err -> {
                 coroutineContext.cancelChildren()
@@ -57,8 +59,21 @@ class HomeLoader(private val library: LibraryClient, private val sidebarPins: Pl
         }
     }
 
+    /** Home of [server] as [profile] last saw it, or null when it was not kept. What is missing of it says nothing. */
+    suspend fun kept(profile: String, server: VerifiedServer, pins: SidebarPins): HomeParts? {
+        val library = library.kept(profile)
+        val libraries = library.libraries(server).valueOrNull() ?: return null
+        return HomeParts(
+            libraries,
+            PlexResult.ok(pins),
+            PlexResult.ok(library.homeHubs(server).valueOrNull().orEmpty()),
+            PlexResult.ok(library.continueWatching(server).valueOrNull().orEmpty()),
+            LiveTvLoad(liveTv(server, library).liveTv),
+        )
+    }
+
     /** Live TV is optional: servers without a DVR simply have no guide. A DVR that fails hides only its own channels. */
-    suspend fun liveTv(server: VerifiedServer): LiveTvLoad = coroutineScope {
+    suspend fun liveTv(server: VerifiedServer, library: LibraryClient = this.library): LiveTvLoad = coroutineScope {
         val dvrs = library.dvrs(server).valueOrNull().orEmpty()
         if (dvrs.isEmpty()) return@coroutineScope LiveTvLoad(null)
         val now = System.currentTimeMillis()

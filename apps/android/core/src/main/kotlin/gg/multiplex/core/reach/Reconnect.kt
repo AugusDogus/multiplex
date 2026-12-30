@@ -92,8 +92,8 @@ class Reconnect<T>(first: Reaching, private val nowMs: () -> Long, private val a
         /** How long the first try may take before the viewer is told. */
         const val PATIENCE_MS = 6_000L
 
-        /** 3 s after the first try, then twice as long each time, up to a minute. */
-        fun delayMs(tries: Int): Long = minOf(3_000L shl minOf(tries, 10), 60_000L)
+        /** 3 s after the first try, then twice as long each time, up to half a minute: whoever has the app open would wait that long at most. */
+        fun delayMs(tries: Int): Long = minOf(3_000L shl minOf(tries, 10), 30_000L)
 
         /** How long a server may take to say who it is: longer each time, for one that is only slow. */
         fun identityTimeoutMs(tries: Int): Long = minOf(4_000L shl minOf(tries, 10), 20_000L)
