@@ -25,9 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How much may arrive before it is made certain that it is on disk. After a crash or a power cut
-/// only what was certain is gone on from.
-const CERTAIN_EVERY: u64 = 32 << 20;
+/// How often it is made certain that what has arrived is on disk. After a crash or a power cut only
+/// that is gone on from.
+const CERTAIN_EVERY: Duration = Duration::from_secs(5);
 /// How often a download that waits looks whether it was stopped.
 const LOOKS_EVERY: Duration = Duration::from_millis(250);
 
@@ -313,6 +313,7 @@ impl Partial {
         };
         let size = version.size;
         let mut at = self.held;
+        let mut certain = Instant::now();
         let rest = Transfer::of(session, &self.part_key, version, at, body);
         let mut source = incoming(rest, STALL);
         tell(self.at(at, false));
@@ -322,6 +323,11 @@ impl Partial {
             }
             if let Err(error) = control.check() {
                 break Some(Cut::from(error));
+            }
+            // Also while nothing comes.
+            if at > self.held && certain.elapsed() >= CERTAIN_EVERY {
+                self.make_certain(dir, &file, at)?;
+                certain = Instant::now();
             }
             let len = match source.read(&mut block) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
@@ -336,9 +342,6 @@ impl Partial {
             file.write_all(&block[..len])?;
             at += len as u64;
             tell(self.at(at, false));
-            if at - self.held >= CERTAIN_EVERY {
-                self.make_certain(dir, &file, at)?;
-            }
         };
         self.make_certain(dir, &file, at)?;
         if let Some(cut) = cut {
