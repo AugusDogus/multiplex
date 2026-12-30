@@ -1,7 +1,6 @@
 import { ArrowLeft, ChevronDown, Pin, PinOff, Radio, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
-import { Route } from "~/app/router";
 import type { LibraryRow, ServerGroup } from "~/app/serverLibraries";
 import type { VerifiedServer } from "~/client/discovery";
 import { SidebarPins } from "~/client/pinnedSources";
@@ -20,8 +19,10 @@ import { cn } from "~/lib/utils";
 import { libraryIcon } from "./libraryIcon";
 import {
   isCurrentRow,
+  isLiveTvOpen,
   libraryHref,
   type LibraryRowActions,
+  liveTvHref,
   RetryServerButton,
   rowKey,
 } from "./SidebarAll";
@@ -33,7 +34,7 @@ export interface LibraryPickerProps extends LibraryRowActions {
   readonly groups: readonly ServerGroup[];
   /** Pinned libraries on any server, in Plex order. */
   readonly pins: readonly LibraryRow[];
-  readonly onOpenLiveTv: () => void;
+  readonly onOpenLiveTv: (machineIdentifier: string) => void;
   readonly onRetryServer: (machineIdentifier: string) => void;
 }
 
@@ -128,9 +129,9 @@ export function LibraryPickerDrawer({
               <AllLibraries
                 groups={groups}
                 onOpenServerSection={openServerSection}
-                onOpenLiveTv={() => {
+                onOpenLiveTv={(machineIdentifier) => {
                   handleOpenChange(false);
-                  onOpenLiveTv();
+                  onOpenLiveTv(machineIdentifier);
                 }}
                 onRetryServer={onRetryServer}
                 {...actions}
@@ -150,64 +151,67 @@ export function AllLibraries({
   onRetryServer,
   ...actions
 }: Omit<LibraryPickerProps, "pins">) {
-  return groups.map(({ server, content }) => (
-    <section
-      key={server.machineIdentifier}
-      aria-label={server.name}
-      aria-busy={content.kind === "Loading" ? true : undefined}
-      className="pb-2"
-    >
-      <div className="text-muted-foreground flex min-h-9 items-center gap-2 px-3 text-xs font-medium">
-        <h3 className="truncate">{server.name}</h3>
-        {content.kind === "Loading" ? (
-          <Spinner className="size-3" aria-label={`Loading ${server.name} libraries`} />
-        ) : null}
-        {content.kind === "Failed" ? (
-          <>
-            <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="sr-only">Server offline</span>
-            <span className="ml-auto">
-              <RetryServerButton
-                serverName={server.name}
-                retrying={content.retrying}
-                onRetry={() => onRetryServer(server.machineIdentifier)}
-              />
-            </span>
-          </>
-        ) : null}
-      </div>
-      {content.kind === "Loading" ? (
-        <div className="flex items-center gap-3 px-3 py-3">
-          <Skeleton className="size-4 rounded" />
-          <Skeleton className="h-4 w-1/2" />
-        </div>
-      ) : content.kind === "Failed" ? (
-        <p className="text-muted-foreground px-3 pb-2 text-xs">{content.message}</p>
-      ) : content.rows.length === 0 && !content.liveTv ? (
-        <p className="text-muted-foreground px-3 pb-2 text-xs">No libraries found</p>
-      ) : (
-        <ul className="flex flex-col">
-          {content.rows.map((row) => (
-            <DrawerLibraryItem key={rowKey(row)} row={row} {...actions} />
-          ))}
-          {content.liveTv ? (
-            <li>
-              <a
-                href={Route.format({ kind: "Library", media: "liveTv" })}
-                onClick={(event) => InAppLink.follow(event, onOpenLiveTv)}
-                className={rowClass(
-                  actions.current.kind === "Library" && actions.current.media === "liveTv",
-                )}
-              >
-                <Radio className="text-muted-foreground size-4 shrink-0" />
-                <span className="truncate">Live TV</span>
-              </a>
-            </li>
+  return groups.map((group) => {
+    const { server, content } = group;
+    return (
+      <section
+        key={server.machineIdentifier}
+        aria-label={server.name}
+        aria-busy={content.kind === "Loading" ? true : undefined}
+        className="pb-2"
+      >
+        <div className="text-muted-foreground flex min-h-9 items-center gap-2 px-3 text-xs font-medium">
+          <h3 className="truncate">{server.name}</h3>
+          {content.kind === "Loading" ? (
+            <Spinner className="size-3" aria-label={`Loading ${server.name} libraries`} />
           ) : null}
-        </ul>
-      )}
-    </section>
-  ));
+          {content.kind === "Failed" ? (
+            <>
+              <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="sr-only">Server offline</span>
+              <span className="ml-auto">
+                <RetryServerButton
+                  serverName={server.name}
+                  retrying={content.retrying}
+                  onRetry={() => onRetryServer(server.machineIdentifier)}
+                />
+              </span>
+            </>
+          ) : null}
+        </div>
+        {content.kind === "Loading" ? (
+          <div className="flex items-center gap-3 px-3 py-3">
+            <Skeleton className="size-4 rounded" />
+            <Skeleton className="h-4 w-1/2" />
+          </div>
+        ) : content.kind === "Failed" ? (
+          <p className="text-muted-foreground px-3 pb-2 text-xs">{content.message}</p>
+        ) : content.rows.length === 0 && !content.liveTv ? (
+          <p className="text-muted-foreground px-3 pb-2 text-xs">No libraries found</p>
+        ) : (
+          <ul className="flex flex-col">
+            {content.rows.map((row) => (
+              <DrawerLibraryItem key={rowKey(row)} row={row} {...actions} />
+            ))}
+            {content.liveTv ? (
+              <li>
+                <a
+                  href={liveTvHref(server.machineIdentifier)}
+                  onClick={(event) =>
+                    InAppLink.follow(event, () => onOpenLiveTv(server.machineIdentifier))
+                  }
+                  className={rowClass(isLiveTvOpen(group, actions.current))}
+                >
+                  <Radio className="text-muted-foreground size-4 shrink-0" />
+                  <span className="truncate">Live TV</span>
+                </a>
+              </li>
+            ) : null}
+          </ul>
+        )}
+      </section>
+    );
+  });
 }
 
 function DrawerLibraryItem({

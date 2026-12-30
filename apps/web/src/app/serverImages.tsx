@@ -25,80 +25,112 @@ const keepBytes = 64 * 1024 * 1024;
 
 const ActiveServerContext = createContext<VerifiedServer | null>(null);
 
-function serverImages(client: WebClient, server: VerifiedServer) {
+type ImagePool = {
+  readonly client: WebClient;
+  /** The pictures of one server, which are the same ones each time it is asked for. */
+  readonly of: (server: VerifiedServer) => ImageSource;
+  /** Lets go of everything: another account takes its place. */
+  readonly clear: () => void;
+};
+
+function imagePool(client: WebClient): ImagePool {
   const entries = new Map<string, Entry>();
   /** The ones nobody shows, the longest unused first. */
   const unused = new Set<string>();
+  const sources = new Map<string, ImageSource>();
 
-  function drop(url: string) {
-    const entry = entries.get(url);
-    entries.delete(url);
-    unused.delete(url);
+  function drop(key: string) {
+    const entry = entries.get(key);
+    entries.delete(key);
+    unused.delete(key);
     if (entry?.url !== undefined) URL.revokeObjectURL(entry.url);
   }
   function trim() {
-    let bytes = [...unused].reduce((sum, url) => sum + (entries.get(url)?.bytes ?? 0), 0);
-    for (const url of unused) {
+    let bytes = [...unused].reduce((sum, key) => sum + (entries.get(key)?.bytes ?? 0), 0);
+    for (const key of unused) {
       if (bytes <= keepBytes) return;
-      bytes -= entries.get(url)?.bytes ?? 0;
-      drop(url);
+      bytes -= entries.get(key)?.bytes ?? 0;
+      drop(key);
     }
   }
-  async function load(url: string, entry: () => Entry | undefined) {
-    const result = await runResult(client.image(server, url));
-    const now = entry();
-    if (now === undefined) return undefined;
-    if (Result.isFailure(result)) {
-      now.failed = true;
-      return undefined;
-    }
-    now.url = URL.createObjectURL(result.success);
-    now.bytes = result.success.size;
-    if (now.holders === 0) trim();
-    return now.url;
-  }
-
-  const source: ImageSource = {
-    peek: (url) => entries.get(url)?.url,
-    acquire(url) {
-      const existing = entries.get(url);
-      if (existing) {
-        existing.holders += 1;
-        unused.delete(url);
-        if (existing.failed) {
-          existing.failed = false;
-          existing.loaded = load(url, () => (entries.get(url) === existing ? existing : undefined));
-        }
-        return existing.loaded;
+  function source(server: VerifiedServer, connection: string): ImageSource {
+    // Servers number their pictures alike, and can even share an address.
+    const keyOf = (url: string) => `${connection} ${url}`;
+    async function load(url: string, entry: () => Entry | undefined) {
+      const result = await runResult(client.image(server, url));
+      const now = entry();
+      if (now === undefined) return undefined;
+      if (Result.isFailure(result)) {
+        now.failed = true;
+        return undefined;
       }
-      const entry: Entry = {
-        holders: 1,
-        url: undefined,
-        bytes: 0,
-        failed: false,
-        loaded: load(url, () => (entries.get(url) === entry ? entry : undefined)),
-      };
-      entries.set(url, entry);
-      return entry.loaded;
-    },
-    release(url) {
-      const entry = entries.get(url);
-      if (!entry) return;
-      entry.holders -= 1;
-      if (entry.holders > 0) return;
-      if (entry.failed) return drop(url);
-      unused.add(url);
-      trim();
-    },
-  };
+      now.url = URL.createObjectURL(result.success);
+      now.bytes = result.success.size;
+      if (now.holders === 0) trim();
+      return now.url;
+    }
+    return {
+      peek: (url) => entries.get(keyOf(url))?.url,
+      acquire(url) {
+        const key = keyOf(url);
+        const existing = entries.get(key);
+        if (existing) {
+          existing.holders += 1;
+          unused.delete(key);
+          if (existing.failed) {
+            existing.failed = false;
+            existing.loaded = load(url, () =>
+              entries.get(key) === existing ? existing : undefined,
+            );
+          }
+          return existing.loaded;
+        }
+        const entry: Entry = {
+          holders: 1,
+          url: undefined,
+          bytes: 0,
+          failed: false,
+          loaded: load(url, () => (entries.get(key) === entry ? entry : undefined)),
+        };
+        entries.set(key, entry);
+        return entry.loaded;
+      },
+      release(url) {
+        const key = keyOf(url);
+        const entry = entries.get(key);
+        if (!entry) return;
+        entry.holders -= 1;
+        if (entry.holders > 0) return;
+        if (entry.failed) return drop(key);
+        unused.add(key);
+        trim();
+      },
+    };
+  }
   return {
-    source,
-    /** Lets go of everything: another server or account takes its place. */
+    client,
+    of: (server) => {
+      const connection = [server.machineIdentifier, server.uri, server.accessToken].join(" ");
+      const known = sources.get(connection);
+      if (known !== undefined) return known;
+      const made = source(server, connection);
+      sources.set(connection, made);
+      return made;
+    },
     clear: () => {
-      const urls = [...entries.keys()];
-      for (const url of urls) drop(url);
+      const keys = [...entries.keys()];
+      for (const key of keys) drop(key);
     },
   };
+}
+
+const ImagePoolContext = createContext<ImagePool | undefined>(undefined);
+
+/** Pictures that were loaded stay for whatever is inside, also while another server is on screen. */
+export function KeptImages(props: { readonly client: WebClient; readonly children: ReactNode }) {
+  const pool = useMemo(() => imagePool(props.client), [props.client]);
+  useEffect(() => pool.clear, [pool]);
+  return <ImagePoolContext.Provider value={pool}>{props.children}</ImagePoolContext.Provider>;
 }
 
 /** Every `Img` and `useServerImage` below loads from `server` with its token in a header. */
@@ -108,22 +140,21 @@ export function ServerImages(props: {
   readonly children: ReactNode;
 }) {
   const { client, server } = props;
+  const kept = useContext(ImagePoolContext);
+  const isKept = kept?.client === client;
+  /** On its own, as in a test, it keeps its pictures only for as long as it is there. */
+  const own = useMemo(() => imagePool(client), [client]);
+  useEffect(() => own.clear, [own]);
   // A refreshed catalog brings an equal server object; images loaded from it are still good.
-  const images = useMemo(
-    () => serverImages(client, server),
-    [client, server.uri, server.accessToken],
-  );
-  useEffect(() => images.clear, [images]);
+  const source = (isKept ? kept : own).of(server);
   return (
     <ActiveServerContext.Provider value={server}>
-      <ImageSourceContext.Provider value={images.source}>
-        {props.children}
-      </ImageSourceContext.Provider>
+      <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>
     </ActiveServerContext.Provider>
   );
 }
 
-/** Loads what is inside from `server`, with the pictures already here when that is the one browsed. */
+/** Loads what is inside from `server`, which may be the one that the page around it is on. */
 export function OnServer(props: Parameters<typeof ServerImages>[0]) {
   const active = useContext(ActiveServerContext);
   return active?.machineIdentifier === props.server.machineIdentifier ? (

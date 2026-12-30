@@ -1,4 +1,4 @@
-/** Everything the pages of one account on one server have read, for as long as it is browsed. */
+/** Everything the pages of one account on one server have read, for as long as the app is open. */
 import type { BrowseType, BrowseValue } from "../client/browse";
 import type { Appearances } from "../client/cast";
 import type { Collection, MediaItem, SectionHub } from "../client/library";
@@ -29,6 +29,8 @@ export function makePageCache(now?: () => number) {
   const shared = { clock, ...(now === undefined ? {} : { now }) };
   const learnAll = (items: readonly MediaItem[]) => learn(items);
 
+  /** Titles that were opened or played, by their rating key, so that Back reopens them at once. */
+  const seen = new Map<string, MediaItem>();
   const cache = {
     /** Titles in full, by their rating key. */
     details: keep<MediaItem>({
@@ -130,12 +132,14 @@ export function makePageCache(now?: () => number) {
 
   return {
     ...cache,
+    seen,
     learn,
     expire,
     /** A title was marked: every copy of it, of what it holds and of what holds it says so. */
     mark: (marked: MediaItem, watched: boolean) => {
       for (const store of withItems)
         store.changeItems((item) => ProgressMarks.marked(item, marked, watched));
+      for (const [key, item] of seen) seen.set(key, ProgressMarks.marked(item, marked, watched));
       if (watched) noLongerInProgress(marked);
       progressChanged();
     },
@@ -173,3 +177,19 @@ export function makePageCache(now?: () => number) {
 }
 
 export type PageCache = ReturnType<typeof makePageCache>;
+
+/** What the pages of one account have read, apart for each server: all of them number from 1. */
+export function makePageCaches() {
+  const caches = new Map<string, PageCache>();
+  return {
+    of: (machineIdentifier: string): PageCache => {
+      const known = caches.get(machineIdentifier);
+      if (known !== undefined) return known;
+      const cache = makePageCache();
+      caches.set(machineIdentifier, cache);
+      return cache;
+    },
+  };
+}
+
+export type PageCaches = ReturnType<typeof makePageCaches>;

@@ -81,7 +81,7 @@ test("only a change in Continue Watching reads the other rows too", async () => 
   const notices = fromPartial<Notices>({ settle: () => {}, remind: () => {} });
   const made: { look?: () => Promise<void> } = {};
   const App = () => {
-    made.look = useProgress(ready, account, { seen: new Map() }, cache, notices).look;
+    made.look = useProgress(ready, account, cache, notices).look;
     return null;
   };
   await act(async () => root.render(<App />));

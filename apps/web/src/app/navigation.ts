@@ -12,13 +12,17 @@ import { runViewTransition } from "./viewTransition";
 const fillsWindow = ({ kind }: Stage) =>
   kind === "Playing" || kind === "Listening" || kind === "Together" || kind === "Photo";
 
-export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, notices: Notices) {
-  const here = catalog.server.machineIdentifier;
+/** The address of a page on `server`. Music goes on from its own, wherever the viewer looks. */
+const addressOf = (view: View, stage: Stage, server: string) =>
+  Route.on(routeOf(view, stage), stage.kind === "Listening" ? stage.server : server);
 
+export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, notices: Notices) {
+  /** The server of the page on screen. */
+  const here = catalog.server.machineIdentifier;
   /** Shows a view and stage together, ending whatever the old stage held open. */
-  function settle(view: View, stage: Stage) {
+  function settle(view: View, stage: Stage, server: string = here) {
     seats.moveOn(page.latestStage(), stage);
-    page.place(view, stage);
+    page.place(view, stage, server);
   }
 
   /** In-app navigation: one Back step per page. */
@@ -26,22 +30,19 @@ export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, not
     view: View,
     stage: Stage = idle,
     mode: "push" | "replace" = "push",
-    /** Another server that the page is on; `show` swaps it in, in the same render. */
-    elsewhere?: { readonly server: string; readonly show: () => void },
+    /** The server that the page is on, when it is another than the one on screen. */
+    server: string = here,
   ) {
-    const update = () => {
-      elsewhere?.show();
-      settle(view, stage);
-    };
+    const update = () => settle(view, stage, server);
     page.begin();
     if (fillsWindow(page.stage) || fillsWindow(stage)) update();
     else runViewTransition(update);
-    write(Route.on(routeOf(view, stage), elsewhere?.server ?? here), mode);
+    write(addressOf(view, stage, server), mode);
   }
 
   /** Puts the address of what is on screen back in the address bar. */
   const restoreAddress = (view: View = page.view, stage: Stage = page.latestStage()) =>
-    write(Route.on(routeOf(view, stage), here), "replace");
+    write(addressOf(view, stage, here), "replace");
 
   return {
     settle,

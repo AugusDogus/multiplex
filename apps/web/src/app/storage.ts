@@ -229,10 +229,12 @@ export const Storage = {
   },
   saveRemembered: (remembered: Remembered | null) =>
     write(keys.remembered, remembered === null ? null : JSON.stringify(remembered)),
-  /** The library last open on a server, with its tab, filters and sort. */
-  library: (machineIdentifier: string): SectionRoute | undefined => {
+  /** The library last open, with its server, tab, filters and sort. */
+  library: (): (SectionRoute & { readonly server: string }) | undefined => {
     const route = Route.parse(`https://library${read(keys.library) ?? ""}`);
-    return route?.kind === "Section" && route.server === machineIdentifier ? route : undefined;
+    return route?.kind === "Section" && route.server !== undefined
+      ? { ...route, server: route.server }
+      : undefined;
   },
   saveLibrary: (machineIdentifier: string, route: SectionRoute) =>
     write(keys.library, Route.format({ ...route, server: machineIdentifier })),

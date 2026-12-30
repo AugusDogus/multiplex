@@ -9,10 +9,9 @@ import {
   ServerUnreachable,
 } from "../client/errors";
 import type { WebClient } from "../client/index";
-import type { PinnedSource } from "../client/pinnedSources";
 import { Problem } from "../client/problem";
 import type { Ready } from "./catalogCache";
-import type { Catalog } from "./Home";
+import type { Catalog, ServerCatalog } from "./Home";
 import { type Outcome, Reaching } from "./reconnect";
 import { runCancellable } from "./run";
 
@@ -62,7 +61,7 @@ function plexFailure(error: { readonly message: string }): Failure {
 }
 
 /** What the account keeps on plex.tv, whichever server it browses: its pins and watchlist. */
-export const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
+const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
   Effect.all(
     [
       Effect.result(client.getPinnedSources(session)),
@@ -71,43 +70,35 @@ export const loadAccount = (client: WebClient, session: Pick<Session, "token">) 
     { concurrency: 2 },
   );
 
+/** What was read of a server, and the words for what is missing from it. */
+export type Read<A = ServerCatalog> = { readonly catalog: A; readonly notice: Problem | null };
+
 /**
- * Libraries are required; Live TV, Continue Watching and the account's synced pins are
- * optional, so a server or plex.tv hiccup there never blocks browsing.
+ * What a server has. Its libraries are required; Live TV and Continue Watching are optional, so a
+ * hiccup there never blocks browsing.
  */
-export function loadCatalog(
-  client: WebClient,
-  server: VerifiedServer,
-  /** {@link loadAccount}, perhaps already under way. */
-  account: ReturnType<typeof loadAccount>,
-  /** Pins are account-wide, so what is already shown outlives a failed re-read. */
-  knownPins: readonly PinnedSource[] = [],
-) {
+export function loadServer(client: WebClient, server: VerifiedServer) {
   return Effect.all(
     [
       client.libraries(server),
       Effect.result(client.channels(server)),
       Effect.result(client.continueWatching(server)),
       Effect.result(client.homeHubs(server)),
-      account,
       // Without them a library shows every tab, so nothing waits long for them.
       client.libraryPivots(server).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
     ],
-    { concurrency: 6 },
+    { concurrency: 5 },
   ).pipe(
-    Effect.map(([libraries, channels, resume, hubs, [pins, wl], tabs]) => {
+    Effect.map(([libraries, channels, resume, hubs, tabs]): Read => {
       const pivots = Result.isSuccess(tabs) ? Option.getOrUndefined(tabs.success) : undefined;
-      const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
-      const catalog: Catalog = {
+      const catalog: ServerCatalog = {
         server,
         libraries,
         channels: Result.getOrElse(channels, () => []),
         continueWatching: Result.getOrElse(resume, () => []),
         // Without them Home falls back to what each library added last.
         hubs: Result.getOrElse(hubs, () => []),
-        pinned: Result.getOrElse(pins, () => knownPins),
         ...(pivots === undefined ? {} : { pivots }),
-        ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
       };
       // Say what is missing instead of failing the whole sign-in.
       const notices = [
@@ -117,7 +108,24 @@ export function loadCatalog(
         ...(Result.isFailure(resume)
           ? [Problem.of(resume.failure, { before: "Continue Watching is missing right now." })]
           : []),
-        ...(Result.isFailure(pins) && knownPins.length === 0
+      ];
+      return { catalog, notice: Problem.all(notices) ?? null };
+    }),
+  );
+}
+
+/** {@link loadServer} with what the account keeps, neither of which waits for the other. */
+const loadCatalog = (
+  client: WebClient,
+  server: VerifiedServer,
+  account: ReturnType<typeof loadAccount>,
+) =>
+  Effect.all([loadServer(client, server), account], { concurrency: 2 }).pipe(
+    Effect.map(([read, [pins, wl]]): Read<Catalog> => {
+      const watchlist = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
+      const notices = [
+        ...(read.notice === null ? [] : [read.notice]),
+        ...(Result.isFailure(pins)
           ? [
               Problem.of(pins.failure, {
                 before: "Your pinned libraries are missing right now.",
@@ -126,10 +134,16 @@ export function loadCatalog(
             ]
           : []),
       ];
-      return { catalog, notice: Problem.all(notices) ?? null };
+      return {
+        catalog: {
+          ...read.catalog,
+          pinned: Result.getOrElse(pins, () => []),
+          ...(watchlist === undefined ? {} : { watchlist }),
+        },
+        notice: Problem.all(notices) ?? null,
+      };
     }),
   );
-}
 
 /** One try at everything the first page needs. */
 function load(
@@ -191,7 +205,7 @@ function load(
       // plex.tv may have a newer access token for a server that refuses this one.
       (refusedByServer(opened) ? library : Effect.fromResult(opened)).pipe(
         Effect.map(({ catalog, notice, answered, everyServer }): Opened => {
-          const ready: Ready = { client, session, servers: answered, catalog };
+          const ready: Ready = { client, session, servers: answered, catalog, visited: new Map() };
           return { ready, notice, everyServer };
         }),
       ),

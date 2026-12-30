@@ -1,6 +1,7 @@
 /** Drawing what the address bar names: at the start, on Back and Forward, and when it is gone. */
 import { Result } from "effect";
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { MediaKind } from "../client/library";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
@@ -10,7 +11,7 @@ import { LibraryTabs } from "./LibraryView";
 import { deadLink, onHome, unknownPage } from "./linkProblems";
 import type { Music } from "./music";
 import type { Navigation } from "./navigation";
-import { idle, type Page, type View, viewOf } from "./page";
+import { home, idle, type Page, type View, viewOf } from "./page";
 import type { Player } from "./playing";
 import type { RoomPages } from "./roomPages";
 import { isRoom } from "./roomSeats";
@@ -20,7 +21,10 @@ import type { Notices } from "./useNotice";
 import { pageDrawn } from "./viewTransition";
 
 export function useAddress(
+  /** As the page on screen sees it. */
   ready: Ready,
+  /** What an address that names no server is on. */
+  homeServer: string,
   freshness: "Cached" | "Live",
   page: Page,
   to: {
@@ -50,14 +54,21 @@ export function useAddress(
     const isOver = route.kind === "Item" || route.kind === "Watch" || route.kind === "Room";
     // Pages draw over the current view; Home or a library replaces it.
     const view = isOver ? page.view : viewOf(route);
-    const linked = Route.server(route);
-    if (linked !== undefined && linked !== server.machineIdentifier) {
+    const here = server.machineIdentifier;
+    // A room is on whichever server it says, and leaves the page under it as it is.
+    const on = route.kind === "Room" ? here : (Route.server(route) ?? homeServer);
+    if (on !== here && on !== homeServer) {
       // The other servers are not known yet. The address is read again once they are.
       if (freshness === "Cached") isDrawn.current = false;
-      else void to.servers.followLink(route, linked, turn, () => latest.current(route, mode));
+      else void to.servers.followLink(route, on, turn, () => latest.current(route, mode));
       return;
     }
-    if (mode === "replace") write(Route.on(route, server.machineIdentifier), "replace");
+    if (on !== here && (route.kind === "Item" || route.kind === "Watch")) {
+      const { ratingKey } = route;
+      flushSync(() => nav.settle(home, { kind: "Opening", ratingKey }, on));
+      return void latest.current(route, mode);
+    }
+    if (mode === "replace") write(Route.on(route, on), "replace");
     switch (route.kind) {
       case "Item":
         return void drawItem(route.ratingKey, view, turn);
@@ -69,7 +80,7 @@ export function useAddress(
           if (!opened && !turn.isOver()) nav.restoreAddress();
         });
       default:
-        return nav.settle(view, idle);
+        return nav.settle(view, idle, on);
     }
   }
 
@@ -94,7 +105,12 @@ export function useAddress(
     if (item.success.type === "photo") return nav.settle(view, items.stageOf(item.success));
     if (item.success.type === "track") {
       if (!to.music.isPlaying(item.success)) void to.music.play(item.success);
-      return nav.settle(view, { kind: "Listening", ratingKey: item.success.ratingKey });
+      const { ratingKey: song } = item.success;
+      return nav.settle(view, {
+        kind: "Listening",
+        ratingKey: song,
+        server: server.machineIdentifier,
+      });
     }
     void to.player.playLinked(item.success, view);
   }
@@ -127,7 +143,12 @@ export function useAddress(
   useEffect(() => {
     if (gone === undefined) return;
     notices.say("Address", Problem.say(gone));
-    const first: View = { kind: "Library", media: null };
+    const { machineIdentifier } = server;
+    const first: View = {
+      kind: "Library",
+      media: null,
+      ...(machineIdentifier === homeServer ? {} : { server: machineIdentifier }),
+    };
     page.setView(first);
     if (page.latestStage().kind === "None") write(first, "replace");
   }, [gone, page.view]);

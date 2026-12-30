@@ -8,7 +8,7 @@ import { PinExpired } from "../client/errors";
 import type { WebClient } from "../client/index";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
-import { CatalogCache, type Ready } from "./catalogCache";
+import { CatalogCache, Ready } from "./catalogCache";
 import {
   boot,
   endpointsOf,
@@ -20,8 +20,9 @@ import {
 } from "./firstScreen";
 import type { Catalog } from "./Home";
 import { linkUnreachable } from "./linkProblems";
-import { openAccount, type Opened, type Unreached } from "./openAccount";
-import { home, type Page } from "./page";
+import { loadServer, openAccount, type Opened, type Read, type Unreached } from "./openAccount";
+import { type Owner, owns } from "./owner";
+import type { Page } from "./page";
 import { usePrefetchedPin } from "./prefetchedPin";
 import type { ReachActions } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
@@ -39,7 +40,7 @@ export type Edits = {
   pins: number;
   /** How many times the watchlist changed. */
   watchlist: number;
-  /** Rating keys removed from Continue Watching. */
+  /** Titles removed from Continue Watching, each as `titleOn` its server. */
   readonly removed: Set<string>;
 };
 
@@ -85,8 +86,7 @@ export function useAccount(page: Page, notices: Notices) {
     const stage = page.latestStage();
     if (stage.kind === "Together") stage.joined.sync.close();
     page.abandon();
-    page.seen.clear();
-    page.uncover();
+    page.toHome();
   }
 
   function reject() {
@@ -96,23 +96,65 @@ export function useAccount(page: Page, notices: Notices) {
     setScreen({ kind: "Connect", error: rejectedSignIn });
   }
 
+  /** Changes what is known of the account on screen, unless another one has taken its place. */
+  const change = (token: string, update: (ready: Ready) => Ready) =>
+    setScreen((now) =>
+      now.kind === "Ready" && now.ready.session.token === token
+        ? { ...now, ready: update(now.ready) }
+        : now,
+    );
+
   /** Everything Plex said, in place of whatever was on screen. */
   function show(token: string, { ready, notice, everyServer: servers }: Opened) {
     const shown = latest.current?.catalog.server.machineIdentifier;
-    // The numbers in a link to another server mean nothing on this one.
+    const opened = ready.catalog.server.machineIdentifier;
     const linked = Route.server(currentRoute());
-    if (linked !== undefined && linked !== ready.catalog.server.machineIdentifier)
-      page.setView(home);
+    // The numbers in a link to another server mean nothing on this one.
+    if (linked !== undefined && linked !== opened) page.toHome(page.latestStage());
     // Another server than the one on screen: its pages and items mean nothing here.
-    if (shown !== undefined && shown !== ready.catalog.server.machineIdentifier) {
-      page.seen.clear();
-      page.uncover();
-      page.setView(home);
+    if (shown !== undefined && shown !== opened) {
+      page.toHome();
       write(Route.home, "replace");
     }
     setMissing(notice);
     setScreen({ kind: "Ready", ready, freshness: "Live" });
     addServers(token, servers);
+    const last = Storage.server();
+    // A link leads away from Home's server for a visit. Anything else opens the next Home.
+    if (last !== undefined && linked === opened && last !== opened)
+      void bringHome(ready, last, servers);
+    else if (Storage.session()?.token === token) Storage.saveServer(opened);
+    // Plex was too slow to say what is on the watchlist, so it is asked again by itself.
+    if (ready.catalog.watchlist === undefined) void readWatchlist(ready);
+  }
+
+  /**
+   * Reads Home's server after the app has opened on another one, for a link. A viewer who went on
+   * to Home before that keeps the one they see, as when this server does not answer.
+   */
+  async function bringHome(
+    { client, session }: Ready,
+    machineIdentifier: string,
+    servers: Promise<readonly VerifiedServer[]>,
+  ) {
+    const server = (await servers).find((s) => s.machineIdentifier === machineIdentifier);
+    if (server === undefined) return;
+    const read = await runResult(loadServer(client, server));
+    if (Result.isFailure(read)) return;
+    const { catalog } = read.success;
+    const isAway = page.latestServer() !== undefined && Storage.server() === machineIdentifier;
+    change(session.token, (now) =>
+      isAway ? Ready.moveHome(now, catalog) : Ready.visit(now, catalog),
+    );
+  }
+
+  async function readWatchlist({ client, session }: Ready) {
+    const changes = edits.watchlist;
+    const entries = await runResult(client.watchlist(session));
+    if (Result.isSuccess(entries) && edits.watchlist === changes)
+      change(session.token, (now) =>
+        Ready.changeAll(now, (catalog) => ({ ...catalog, watchlist: entries.success })),
+      );
   }
 
   /**
@@ -168,6 +210,7 @@ export function useAccount(page: Page, notices: Notices) {
           });
           return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
         });
+        if (ready.catalog.watchlist === undefined) void readWatchlist(ready);
         addServers(token, opened.everyServer);
       },
     });
@@ -254,13 +297,16 @@ export function useAccount(page: Page, notices: Notices) {
     };
   }, []);
 
-  // Every catalog Plex confirms becomes the next reload's first frame.
+  // What Plex confirms of Home's server becomes the next reload's first frame.
   useEffect(() => {
     if (screen.kind !== "Ready" || screen.freshness !== "Live") return;
     const { ready } = screen;
-    // The next start opens this server again, and names it and the viewer while it waits.
-    if (CatalogCache.save(ready) === "NotSignedIn") return;
     const { server } = ready.catalog;
+    // The next start opens Home's server again, and names it and the viewer while it waits. That
+    // is not the one on screen while a link has led to another, or another tab has chosen one.
+    const chosen = Storage.server();
+    if (chosen !== undefined && chosen !== server.machineIdentifier) return;
+    if (CatalogCache.save(ready) === "NotSignedIn") return;
     Storage.saveServer(server.machineIdentifier);
     Storage.saveRemembered({ user: ready.session.user.title, server: server.name });
   }, [screen]);
@@ -294,7 +340,7 @@ export function useAccount(page: Page, notices: Notices) {
     /** Whether a PIN is on its way. */
     signingIn,
     edits,
-    /** The account and server on screen right now, to drop answers for ones since left. */
+    /** The account on screen right now, to drop answers for one since left. */
     current: () => latest.current,
     /** Every server of the account, once the slowest has answered or timed out. */
     everyServer: () => everyServer.current,
@@ -312,7 +358,6 @@ export function useAccount(page: Page, notices: Notices) {
       setReaching(null);
       Storage.forget();
       write(Route.home, "replace");
-      page.setView(home);
       notices.clear();
       setMissing(null);
       setScreen({ kind: "Connect", error: null });
@@ -325,34 +370,32 @@ export function useAccount(page: Page, notices: Notices) {
       Storage.saveRemembered(null);
       Storage.clearCachedCatalog();
       write(Route.home, "replace");
-      page.setView(home);
       notices.clear();
       setMissing(null);
       connect(client, token, "Fresh");
     },
 
-    /** Changes the catalog on screen, if it is still one that `applies`. */
-    changeCatalog: (applies: (ready: Ready) => boolean, change: (catalog: Catalog) => Catalog) =>
-      setScreen((now) =>
-        now.kind === "Ready" && applies(now.ready)
-          ? { ...now, ready: { ...now.ready, catalog: change(now.ready.catalog) } }
-          : now,
+    /** Changes what is known of the owner's server, whether it is Home's or was visited. */
+    changeCatalog: (owner: Owner, update: (catalog: Catalog) => Catalog) =>
+      change(owner.token, (ready) =>
+        owns(ready, owner) ? Ready.change(ready, owner.machineIdentifier, update) : ready,
       ),
 
-    /** Shows another server's catalog, read since the pins had changed `pinEdits` times. */
-    openCatalog: (
-      token: string,
-      opened: { readonly catalog: Catalog; readonly notice: Problem | null },
-      pinEdits: number,
-    ) => {
-      setMissing(opened.notice);
-      setScreen((now) => {
-        if (now.kind !== "Ready" || now.ready.session.token !== token) return now;
-        // Pins changed while the catalog loaded stay as they are shown.
-        const { pinned } = edits.pins === pinEdits ? opened.catalog : now.ready.catalog;
-        const catalog = { ...opened.catalog, pinned };
-        return { kind: "Ready", ready: { ...now.ready, catalog }, freshness: "Live" };
-      });
+    /** Changes what belongs to the account, on whichever server it shows. */
+    changeAccount: (token: string, update: (catalog: Catalog) => Catalog) =>
+      change(token, (ready) => Ready.changeAll(ready, update)),
+
+    /** Another server was read for a page that is on it. Home stays where it is. */
+    visit: (token: string, { catalog, notice }: Read) => {
+      setMissing(notice);
+      change(token, (ready) => Ready.visit(ready, catalog));
+    },
+
+    /** The viewer chose this server for Home, now and at the next start. */
+    moveHome: (token: string, { catalog, notice }: Read) => {
+      Storage.saveServer(catalog.server.machineIdentifier);
+      setMissing(notice);
+      change(token, (ready) => Ready.moveHome(ready, catalog));
     },
 
     /** What the viewer can do while a server does not answer. */

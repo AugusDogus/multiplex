@@ -32,6 +32,9 @@ export type Catalog = {
   readonly watchlist?: readonly WatchlistEntry[] | undefined;
 };
 
+/** What a server says of itself, without what the account keeps on plex.tv. */
+export type ServerCatalog = Omit<Catalog, "pinned" | "watchlist">;
+
 export type WatchlistState =
   | { readonly kind: "Unknown" }
   | { readonly kind: "Known"; readonly entries: readonly WatchlistEntry[] };

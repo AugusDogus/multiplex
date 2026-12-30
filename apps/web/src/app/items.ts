@@ -19,7 +19,7 @@ export function itemPages(
   notices: Notices,
 ) {
   const { server } = catalog;
-  const remember = (item: MediaItem) => page.seen.set(item.ratingKey, item);
+  const remember = (item: MediaItem) => cache.seen.set(item.ratingKey, item);
   const inCatalog = () => [
     ...catalog.continueWatching,
     ...catalog.libraries.flatMap((library) => library.items),
@@ -28,7 +28,7 @@ export function itemPages(
   /** An item that this tab has seen, in full if it was opened, without asking the server. */
   const known = (ratingKey: string) =>
     cache.details.peek(ratingKey) ??
-    page.seen.get(ratingKey) ??
+    cache.seen.get(ratingKey) ??
     inCatalog().find((item) => item.ratingKey === ratingKey);
 
   /** An item for an address: from what this tab has seen, else from the server. */
@@ -79,7 +79,7 @@ export function itemPages(
    * server by title matched on the Discover id. Titles the server does not have say so.
    */
   async function openWatchlisted(entry: WatchlistEntry) {
-    const seen = Watchlist.match(entry, [...page.seen.values(), ...inCatalog()]);
+    const seen = Watchlist.match(entry, [...cache.seen.values(), ...inCatalog()]);
     if (seen) return open(seen);
     const turn = page.begin();
     page.setStatus(`Looking for ${entry.title} on ${server.name}`);

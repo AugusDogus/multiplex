@@ -30,11 +30,12 @@ import { LibraryPickerDrawer, type LibraryPickerProps } from "./LibraryPickerDra
 
 export interface MobileNavProps extends LibraryPickerProps {
   readonly session: Session;
+  /** Home's. */
   readonly server: VerifiedServer;
   readonly servers: readonly VerifiedServer[];
-  /** The library last open on this server, on its tab and with its filters. */
-  readonly lastLibrary: SectionRoute | undefined;
-  readonly onOpenLibrary: (route: SectionRoute) => void;
+  /** The library last open, on its tab and with its filters. */
+  readonly lastLibrary: ServerLibrary | undefined;
+  readonly onOpenLibrary: (library: ServerLibrary) => void;
   /** The Plex Home's profiles; empty outside a Home. */
   readonly homeUsers: readonly HomeUser[];
   readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
@@ -46,6 +47,7 @@ export interface MobileNavProps extends LibraryPickerProps {
 }
 
 type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
+type ServerLibrary = SectionRoute & { readonly server: string };
 type NavOverlay = "libraries" | "you";
 
 export function MobileNav({
@@ -75,11 +77,16 @@ export function MobileNav({
     (overlay === null && (current.kind === "Library" || current.kind === "Section"));
   const isYou = overlay === "you";
 
-  // Back to the library last open on this server, else its first pin; a pin elsewhere would
-  // switch servers, so without either the picker opens.
-  const firstPin = pins.find((row) => row.active)?.source.directoryID;
-  const library: SectionRoute | undefined =
-    lastLibrary ?? (firstPin === undefined ? undefined : { kind: "Section", sectionKey: firstPin });
+  // Back to the library last open, else the first pin on Home's server; one elsewhere can take a
+  // while to open, so without either the picker opens.
+  const firstPin = pins.find((row) => row.source.machineIdentifier === server.machineIdentifier);
+  const library: ServerLibrary | undefined =
+    lastLibrary ??
+    (firstPin && {
+      kind: "Section",
+      sectionKey: firstPin.source.directoryID,
+      server: firstPin.source.machineIdentifier,
+    });
 
   return (
     <>
@@ -100,7 +107,7 @@ export function MobileNav({
         {library !== undefined ? (
           <MobileTabLink
             label="Library"
-            href={Route.format({ ...library, server: server.machineIdentifier })}
+            href={Route.format(library)}
             active={isLibrary}
             icon={LibraryIcon}
             onClick={() => {

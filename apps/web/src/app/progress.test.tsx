@@ -54,25 +54,25 @@ async function open() {
   const cache = makePageCache();
   const rows = [{ id: "movie.inprogress.1", title: "Continue Watching", items: [begun] }];
   await cache.hubs.read("1", () => Effect.succeed(rows));
-  const seen = new Map([[begun.ratingKey, begun]]);
+  cache.seen.set(begun.ratingKey, begun);
   const notices = fromPartial<Notices>({ tell: () => {}, settle: () => {} });
   const made: { progress?: ReturnType<typeof useProgress> } = {};
   const App = () => {
-    made.progress = useProgress(ready, account, { seen }, cache, notices);
+    made.progress = useProgress(ready, account, cache, notices);
     return null;
   };
   await act(async () => root.render(<App />));
   const { progress } = made;
   if (progress === undefined) throw new Error("The app was not drawn.");
-  return { shown, cache, seen, progress };
+  return { shown, cache, progress };
 }
 
 test("a film marked watched is so on Home and on its own page before the server is asked again", async () => {
-  const { shown, cache, seen, progress } = await open();
+  const { shown, cache, progress } = await open();
   await progress.setWatched(begun, true);
   expect(shown.catalog.continueWatching).toEqual([]);
   expect(shown.catalog.hubs[0]?.items.every(Library.isWatched)).toBe(true);
-  expect([...seen.values()].every(Library.isWatched)).toBe(true);
+  expect([...cache.seen.values()].every(Library.isWatched)).toBe(true);
   expect(cache.hubs.peek("1")?.[0]?.items).toEqual([]);
 });
 
