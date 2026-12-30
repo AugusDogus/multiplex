@@ -194,6 +194,7 @@ impl DesktopState {
                         account,
                         open,
                         renews,
+                        is_kept,
                     } = *installed;
                     if renews {
                         self.renew(servers, active, account, catalog);
@@ -203,6 +204,10 @@ impl DesktopState {
                         || matches!(self.panel, Panel::Downloads);
                     let page = self.sidebar_page;
                     self.adopt_servers(servers, active, account, catalog, art);
+                    if is_kept {
+                        // What was not kept is missing only until the server is there.
+                        self.status.clear();
+                    }
                     self.load_watchlist();
                     self.refresh_rooms();
                     self.send_auto_play();
@@ -215,8 +220,8 @@ impl DesktopState {
                         self.sidebar_page = page;
                         self.open_now(open);
                     }
-                    if let Some(id) = self.pending_room.take() {
-                        self.send(Command::Join(id));
+                    if !is_kept {
+                        self.join_pending();
                     }
                 }
                 Update::Server(server) => {
@@ -309,49 +314,17 @@ impl DesktopState {
                         }
                     }
                 }
+                Update::Refused => {
+                    self.forget_account();
+                    self.sign_in = Some(SignIn::Welcome);
+                }
                 Update::SignedOut(client) => {
-                    self.downloads = Downloads::default();
                     // The next step is almost always another sign-in, so have its page ready. The
                     // emulator approves its own PINs, which would undo the sign-out.
                     let prefetch = !client.is_emulator();
                     self.mode = Mode::SignedOut(client);
                     self.sign_in = Some(SignIn::Welcome);
-                    self.gone = None;
-                    self.status.clear();
-                    self.screen = Screen::Home;
-                    self.docked = false;
-                    self.creating_room = false;
-                    self.server_name = None;
-                    self.user_name = None;
-                    self.servers.clear();
-                    self.servers_request = Arc::new(());
-                    self.account = None;
-                    self.profiles.clear();
-                    self.starting = None;
-                    self.opening = None;
-                    self.active_server = None;
-                    self.machine_id = None;
-                    self.rooms_request = Arc::new(());
-                    self.joining = None;
-                    self.shows.clear();
-                    self.sections.clear();
-                    self.forget_pages();
-                    self.watchlist.clear();
-                    self.watchlist_titles.clear();
-                    self.watchlist_request = Arc::new(());
-                    self.pinned_sources.clear();
-                    self.pending_pin = None;
-                    self.library_shelf_count = 0;
-                    self.shelves.clear();
-                    self.guide.clear();
-                    self.watched.clear();
-                    self.panel = Panel::Closed;
-                    self.sidebar_page = SidebarPage::Main;
-                    self.invitations = None;
-                    self.faces = None;
-                    self.room = WatchTogetherState::empty("", &[]);
-                    self.art = Default::default();
-                    self.active_title = "Multiplex".into();
+                    self.forget_account();
                     if prefetch {
                         self.restart_worker();
                     }
@@ -484,6 +457,47 @@ impl DesktopState {
         self.update_chrome() || changed
     }
 
+    /// Forgets whose library it was, and all of it.
+    fn forget_account(&mut self) {
+        self.downloads = Downloads::default();
+        self.gone = None;
+        self.status.clear();
+        self.screen = Screen::Home;
+        self.docked = false;
+        self.creating_room = false;
+        self.server_name = None;
+        self.user_name = None;
+        self.servers.clear();
+        self.servers_request = Arc::new(());
+        self.account = None;
+        self.profiles.clear();
+        self.starting = None;
+        self.opening = None;
+        self.active_server = None;
+        self.machine_id = None;
+        self.rooms_request = Arc::new(());
+        self.joining = None;
+        self.shows.clear();
+        self.sections.clear();
+        self.forget_pages();
+        self.watchlist.clear();
+        self.watchlist_titles.clear();
+        self.watchlist_request = Arc::new(());
+        self.pinned_sources.clear();
+        self.pending_pin = None;
+        self.library_shelf_count = 0;
+        self.shelves.clear();
+        self.guide.clear();
+        self.watched.clear();
+        self.panel = Panel::Closed;
+        self.sidebar_page = SidebarPage::Main;
+        self.invitations = None;
+        self.faces = None;
+        self.room = WatchTogetherState::empty("", &[]);
+        self.art = Default::default();
+        self.active_title = "Multiplex".into();
+    }
+
     /// Closes a dialog whose answer is not coming.
     fn stop_waiting(&mut self) {
         if matches!(
@@ -545,6 +559,8 @@ impl DesktopState {
             self.shelves.iter().position(|shelf| shelf.shelf_id == id)
         };
         let (selected, browsed) = (find(selected), find(browsed));
+        // It is read again here.
+        self.gone = None;
         self.library.index = browsed;
         self.load_missing_libraries();
         if let Some(selected) = selected {
@@ -552,7 +568,20 @@ impl DesktopState {
         } else {
             self.open_home();
         }
+        if self.profiles.is_empty() {
+            self.send_online(Command::Profiles);
+        }
+        self.load_watchlist();
         self.server_is_back();
+        self.sync_downloads();
+        self.join_pending();
+    }
+
+    /// Joins the room that the app was started for.
+    fn join_pending(&mut self) {
+        if let Some(id) = self.pending_room.take() {
+            self.send(Command::Join(id));
+        }
     }
 
     /// The library itself: what is on Home and in the sidebar.

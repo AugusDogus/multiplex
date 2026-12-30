@@ -2,7 +2,7 @@
 use super::{DesktopState, MAX_INPUT, Page, Panel};
 use crate::{
     catalog::PlaylistType,
-    live::{Command, LibraryCommand},
+    live::{Command, LibraryCommand, Look},
     metadata::Metadata,
 };
 use mpx_protocol::MediaItem;
@@ -96,7 +96,13 @@ impl DesktopState {
 
     pub(super) fn load_watchlist(&mut self) {
         self.watchlist_request = Arc::new(());
-        self.send_online(Command::Watchlist(Arc::downgrade(&self.watchlist_request)));
+        let look = if self.watchlist.is_empty() {
+            Look::First
+        } else {
+            Look::Again
+        };
+        let request = Arc::downgrade(&self.watchlist_request);
+        self.send_online(Command::Watchlist(request, look));
     }
 
     /// The Watchlist id of a movie or show. An episode or season is listed as its series.

@@ -33,11 +33,31 @@ pub(super) struct Watch {
     probe: Option<Receiver<Result<(), Why>>>,
     asked: Option<Instant>,
     gone: Option<Box<Reacher>>,
+    is_refused: bool,
 }
 
 impl Watch {
+    /// Before the server was found, while what was there last time shows.
+    pub(super) fn starting(reacher: Reacher, session: &Session) -> Self {
+        session.pulse().found(false);
+        Self {
+            gone: Some(Box::new(reacher)),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_gone(&self) -> bool {
         self.gone.is_some()
+    }
+
+    /// Whether the server is only looked for, and may be there any moment.
+    pub(super) fn is_quiet(&self) -> bool {
+        self.gone.as_ref().is_some_and(|gone| gone.is_quiet())
+    }
+
+    /// Whether plex.tv takes the sign-in no more.
+    pub(super) fn is_refused(&self) -> bool {
+        self.is_refused
     }
 
     /// Looks after the server once, and says when it answers. With `is_hurried`, somebody is looking at
@@ -55,8 +75,12 @@ impl Watch {
                     self.gone = None;
                     Some(Answered::Moved(opened))
                 }
-                // Only a server that never opened says any of these.
-                Reached::Refused | Reached::SignedOut | Reached::Closed => None,
+                Reached::Refused => {
+                    self.is_refused = true;
+                    None
+                }
+                // Only the viewer does any of these.
+                Reached::SignedOut | Reached::Closed => None,
             };
         }
         if let Some(probe) = &self.probe {
@@ -92,7 +116,7 @@ impl Watch {
     /// Looks for a server that is gone while the viewer waits for it. It may be back already.
     fn look_now(&mut self, session: &Session) -> Option<Answered> {
         let reacher = self.gone.as_mut()?;
-        if session.answers(identity_limit(0)).is_ok() {
+        if !session.is_on_disk() && session.answers(identity_limit(0)).is_ok() {
             return Some(self.back(session));
         }
         reacher.try_again(false);
@@ -121,6 +145,12 @@ impl Worker {
         let now = Instant::now();
         if let Some(answered) = self.watch.poll(&self.session, stands, now) {
             self.answered(answered, stands);
+        }
+        // Once there is something to say, or the server is there.
+        if !self.watch.is_quiet()
+            && let Some(pressed) = self.pressed.take()
+        {
+            self.obey(pressed);
         }
         if let Some(state) = self.watch.gone.as_mut().and_then(|gone| gone.news()) {
             (self.send)(Update::Gone(Some(state)));

@@ -43,7 +43,7 @@ mod room;
 mod timeline;
 mod tracks;
 mod watch;
-use account::{Opened, Reached, reach};
+use account::{Opened, Reached, Reacher, reach};
 use browse::{or_empty, patiently};
 use chase::Chase;
 pub(crate) use flow::Flow;
@@ -51,7 +51,7 @@ use flow::Lost;
 use going_on::GoingOn;
 pub(crate) use going_on::{Card, NextEpisode};
 pub(crate) use messages::{
-    Command, Installed, LibraryCommand, ListSource, Opening, QueueEnd, SectionContent, Update,
+    Command, Installed, LibraryCommand, ListSource, Look, Opening, QueueEnd, SectionContent, Update,
 };
 use plan::{ServerTrack, ServerTracks, plex_selection};
 use timeline::{BEGINS_MS, Finish, Reports};
@@ -152,7 +152,10 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             Err(e) => send(Update::Status(e.to_string())),
         }
     }
-    let (session, catalog, late) = loop {
+    if let Some(cache) = client.cache().cloned() {
+        thread::spawn(move || cache.tidy());
+    }
+    loop {
         let Some(login) = token.clone() else {
             if !persist_profile {
                 return Err(Error::Credentials);
@@ -165,33 +168,67 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             token = Some(linked);
             continue;
         };
-        match reach(&client, &login, remembered.take(), rx, send.as_ref()) {
-            Reached::Open(opened) => break *opened,
-            // The saved sign-in is no good any more. A code replaces it.
-            Reached::Refused if persist_profile => {
-                client.forget()?;
-                token = None;
+        let remembered = remembered.take();
+        let kept = remembered.as_ref().and_then(|remembered| {
+            let session = client.open_kept(&login, remembered)?;
+            let catalog = session.launch_catalog().ok()?;
+            Some((session, catalog))
+        });
+        let ended = if let Some((session, catalog)) = kept {
+            // What was there last time shows at once, and is read again behind that.
+            let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
+            let reacher = Reacher::start(&client, &login, remembered);
+            worker.watch = Watch::starting(reacher, &worker.session);
+            worker.show_library(None, false);
+            serve(&mut worker, rx, &send)
+        } else {
+            match reach(&client, &login, remembered, rx, send.as_ref()) {
+                Reached::Open(opened) => {
+                    let (session, catalog, late) = *opened;
+                    downloads(&session, &send);
+                    let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
+                    worker.late = late;
+                    worker.show_library(None, false);
+                    worker.send_places();
+                    serve(&mut worker, rx, &send)
+                }
+                Reached::Refused => Ended::Refused,
+                Reached::SignedOut => {
+                    client.forget()?;
+                    Ended::SignedOut
+                }
+                // Nothing was open before.
+                Reached::Same | Reached::Closed => Ended::Closed,
             }
-            Reached::Refused => return Err(Error::Status("the sign-in".into(), 401)),
-            Reached::SignedOut => {
-                client.forget()?;
+        };
+        match ended {
+            Ended::Closed => return Ok(()),
+            Ended::SignedOut => {
                 send(Update::SignedOut(client));
                 return Ok(());
             }
-            // Nothing was open before.
-            Reached::Same | Reached::Closed => return Ok(()),
+            // The saved sign-in is no good any more. Another one replaces it.
+            Ended::Refused if persist_profile => {
+                client.forget()?;
+                send(Update::Refused);
+                token = None;
+            }
+            Ended::Refused => return Err(Error::Status("the sign-in".into(), 401)),
         }
-    };
-    downloads(&session, &send);
-    send(Update::Library(Box::new(Installed::new(
-        &session,
-        catalog.clone(),
-        None,
-        false,
-    ))));
-    let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
-    worker.late = late;
-    worker.send_places();
+    }
+}
+
+/// Why a library is not served any more.
+enum Ended {
+    /// The app is closing.
+    Closed,
+    SignedOut,
+    /// plex.tv takes the sign-in no more.
+    Refused,
+}
+
+/// Does what the viewer asks of the library that is open.
+fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
     let mut retry = Instant::now();
     let mut last = Instant::now();
     // The room list on screen, while someone still wants it.
@@ -231,6 +268,10 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             worker.add_server(server);
         }
         worker.follow_server();
+        if worker.watch.is_refused() {
+            worker.stop();
+            return Ended::Refused;
+        }
         worker.follow_reports();
         let mut changed = false;
         match rx.recv_timeout(delay) {
@@ -239,8 +280,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 Ok(()) => {
                     worker.stop();
                     worker.cancel_download();
-                    send(Update::SignedOut(client));
-                    return Ok(());
+                    return Ended::SignedOut;
                 }
                 Err(e) => send(Update::Status(e.to_string())),
             },
@@ -249,17 +289,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 if let Command::Rooms(request) = &cmd {
                     rooms = Some((request.clone(), Instant::now()));
                 }
-                let plays = matches!(cmd, Command::Play(_) | Command::PlaySongs(..));
-                let is_press = cmd.is_press_for_server();
-                if let Err(err) = worker.handle(cmd) {
-                    // The app looks for a server that is lost by itself, and says so.
-                    if is_press || !err.is_lost() {
-                        send(Update::Failed(err));
-                    }
-                }
-                if plays {
-                    send(Update::PlayAnswered);
-                }
+                worker.obey(cmd);
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -342,7 +372,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     }
     worker.cancel_download();
     worker.stop();
-    Ok(())
+    Ended::Closed
 }
 
 /// Friends open and close rooms while Home is on screen, and Plex sends nothing to say so.
@@ -389,6 +419,8 @@ struct Worker {
     lost: Option<Lost>,
     /// Whether the server answers.
     watch: Watch,
+    /// What was asked for before the server was found.
+    pressed: Option<Command>,
     /// Where the title stood when its stream was lost.
     place_ms: u64,
     /// Whether this title has played at all. A Watch Together lobby holds it paused at 0:00, and
@@ -450,6 +482,7 @@ impl Worker {
             moved: None,
             lost: None,
             watch: Watch::default(),
+            pressed: None,
             place_ms: 0,
             played: false,
             send,
@@ -556,13 +589,41 @@ impl Worker {
         Ok(())
     }
 
+    /// Does what a command says, and says so if that did not work.
+    fn obey(&mut self, cmd: Command) {
+        let is_press = cmd.is_press_for_server();
+        // The server is on its way, so what needs it waits.
+        if is_press && self.session.is_on_disk() && self.watch.is_quiet() {
+            self.pressed = Some(cmd);
+            return;
+        }
+        let plays = matches!(cmd, Command::Play(_) | Command::PlaySongs(..));
+        if let Err(err) = self.handle(cmd) {
+            // The app looks for a server that is lost by itself, and says so.
+            if is_press || !err.is_lost() {
+                (self.send)(Update::Failed(err));
+            }
+        }
+        if plays {
+            (self.send)(Update::PlayAnswered);
+        }
+    }
+
     fn install(&mut self, session: Session, profile: bool, open: Option<Opening>) -> Result<()> {
-        let catalog = session.launch_catalog()?;
+        let (session, catalog) = match session.launch_catalog() {
+            // As it was when it was open last.
+            Err(error) if error.is_lost() => {
+                let kept = session.as_kept().ok_or(error)?;
+                let catalog = kept.launch_catalog()?;
+                (kept, catalog)
+            }
+            catalog => (session, catalog?),
+        };
         self.adopt(session, catalog, profile, open)
     }
 
     /// The same server at another address, or one that the viewer chose in its place.
-    fn move_to(&mut self, (session, catalog, late): Opened) {
+    fn move_to(&mut self, (session, mut catalog, late): Opened) {
         self.late = late;
         if Scope::new(&session) != Scope::new(&self.session) {
             if let Err(error) = self.adopt(session, catalog, false, None) {
@@ -575,8 +636,13 @@ impl Worker {
         {
             self.direct = session.playback_url(&catalog, item).ok();
         }
+        // Commands that are on their way are about the same library.
+        catalog.id = self.catalog.id;
         self.session = session;
         self.catalog = catalog;
+        if let Err(error) = self.session.remember_downloads() {
+            (self.send)(Update::Status(error.to_string()));
+        }
         self.show_library(None, true);
     }
 
@@ -600,7 +666,11 @@ impl Worker {
         self.cancel_download();
         downloads(&session, &self.send);
         self.session = session;
-        self.watch = Watch::default();
+        self.watch = if self.session.is_on_disk() {
+            Watch::starting(Reacher::again(&self.session), &self.session)
+        } else {
+            Watch::default()
+        };
         (self.send)(Update::Gone(None));
         self.catalog = catalog;
         self.show_library(open, false);
@@ -691,7 +761,7 @@ impl Worker {
                 | Command::Art(..)
                 | Command::Grid(..)
                 | Command::FilterValues(..)
-                | Command::HomeHubs(_)
+                | Command::HomeHubs(..)
                 | Command::Recent
                 | Command::Item(..)
                 | Command::Songs(..)
@@ -708,7 +778,7 @@ impl Worker {
                 | Command::Watching(_)
                 | Command::Section(..)
                 | Command::ServerLibraries(..)
-                | Command::Watchlist(_)
+                | Command::Watchlist(..)
         ) {
             (self.send)(Update::Status(String::new()));
         }
@@ -775,10 +845,8 @@ impl Worker {
                     .iter()
                     .map(|shelf| (shelf.shelf_id.clone(), shelf.kind))
                     .collect();
-                self.ask(request, move |session, request| {
-                    let read = |session: &Session| session.appearances(person, &libraries);
-                    Update::Person(request, patiently(session, read))
-                })
+                let read = move |session: &Session| session.appearances(person, &libraries);
+                self.read(request, Look::First, read, Update::Person)
             }
             Command::Previous => self.play_previous()?,
             Command::Next if self.room.is_some() => self.go_on(Why::Asked)?,
@@ -838,14 +906,18 @@ impl Worker {
                 Update::FilterValues(request, key, values)
             }),
             Command::Recent => self.refresh_recent()?,
-            Command::HomeHubs(request) => self.ask(request, |session, request| {
-                Update::HomeHubs(request, patiently(session, Session::home_hubs))
-            }),
-            Command::Item(request, key) => self.ask(request, move |session, request| {
-                let page = patiently(session, |session| session.item_page(&key));
-                let page = page.map(Box::new);
-                Update::Item(request, key, page)
-            }),
+            Command::HomeHubs(request, look) => {
+                self.read(request, look, Session::home_hubs, Update::HomeHubs)
+            }
+            Command::Item(request, key, look) => {
+                let wanted = key.clone();
+                self.read(
+                    request,
+                    look,
+                    move |session| session.item_page(&wanted).map(Box::new),
+                    move |request, page| Update::Item(request, key.clone(), page),
+                )
+            }
             // Get Info is complete without it, so a failure only leaves View XML out.
             Command::Xml(request, key) => {
                 let (session, send) = (self.session.clone(), self.send.clone());
@@ -949,7 +1021,7 @@ impl Worker {
                     });
                 }
             }
-            Command::Section(source, kind, request) => {
+            Command::Section(source, kind, request, look) => {
                 if !self.owns(&source) {
                     return Ok(());
                 }
@@ -957,24 +1029,32 @@ impl Worker {
                 let send = self.send.clone();
                 thread::spawn(move || {
                     let key = &source.directory_id;
-                    let publish = |content| send(Update::Section(request.clone(), content));
-                    if request.strong_count() > 0 {
-                        let hubs = patiently(&session, |s| s.section_hubs(key, 12));
-                        publish(SectionContent::Hubs(or_empty(hubs)));
-                    }
-                    if request.strong_count() > 0 {
-                        let collections = patiently(&session, |s| s.collections(key));
-                        publish(SectionContent::Collections(or_empty(collections)));
-                    }
-                    if request.strong_count() > 0 {
-                        let playlists = PlaylistType::for_kind(kind).map_or(Ok(vec![]), |kind| {
-                            or_empty(patiently(&session, |s| s.playlists(kind)))
-                        });
-                        publish(SectionContent::Playlists(playlists));
-                    }
-                    if request.strong_count() > 0 {
-                        let categories = patiently(&session, |s| s.categories(key));
-                        publish(SectionContent::Categories(or_empty(categories)));
+                    let kept = session.as_kept().filter(|_| look == Look::First);
+                    // All that was kept, before the first question to the server.
+                    let sessions = kept
+                        .iter()
+                        .chain((!session.is_on_disk()).then_some(&session));
+                    for session in sessions {
+                        let publish = |content| send(Update::Section(request.clone(), content));
+                        if request.strong_count() > 0 {
+                            let hubs = patiently(session, |s| s.section_hubs(key, 12));
+                            publish(SectionContent::Hubs(or_empty(hubs)));
+                        }
+                        if request.strong_count() > 0 {
+                            let collections = patiently(session, |s| s.collections(key));
+                            publish(SectionContent::Collections(or_empty(collections)));
+                        }
+                        if request.strong_count() > 0 {
+                            let kind = PlaylistType::for_kind(kind);
+                            let playlists = kind.map_or(Ok(vec![]), |kind| {
+                                or_empty(patiently(session, |s| s.playlists(kind)))
+                            });
+                            publish(SectionContent::Playlists(playlists));
+                        }
+                        if request.strong_count() > 0 {
+                            let categories = patiently(session, |s| s.categories(key));
+                            publish(SectionContent::Categories(or_empty(categories)));
+                        }
                     }
                 });
             }
@@ -984,18 +1064,14 @@ impl Worker {
                     self.library_command(command)?;
                 }
             }
-            Command::Watchlist(request) => {
-                let session = self.session.clone();
-                let send = self.send.clone();
+            Command::Watchlist(request, look) => {
                 let catalog = &self.catalog;
                 let shelves = catalog.shelves.iter();
                 let libraries: Vec<_> = shelves
                     .filter_map(|shelf| catalog.sections.get(&shelf.shelf_id).cloned())
                     .collect();
-                thread::spawn(move || {
-                    let watchlist = session.matched_watchlist(&libraries);
-                    send(Update::Watchlist(request, watchlist));
-                });
+                let read = move |session: &Session| session.matched_watchlist(&libraries);
+                self.read(request, look, read, Update::Watchlist);
             }
             Command::Search(request, query) => self.search(request, query),
             Command::Watched(key, watched) => {

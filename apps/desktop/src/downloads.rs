@@ -201,7 +201,7 @@ impl Scope {
             origin: session.emulator_origin().unwrap_or("plex.tv").into(),
         }
     }
-    fn path(&self, root: &Path) -> PathBuf {
+    pub(crate) fn path(&self, root: &Path) -> PathBuf {
         root.join(identifier(&[&self.origin, &self.profile, &self.server]))
     }
     fn dir(&self) -> LocalResult<PathBuf> {

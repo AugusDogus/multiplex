@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mpx_core_rs::{rank_connections, verify_endpoint};
 use mpx_protocol::{
-    ConnectionSchemePolicy, MediaKind, PlexServerResource, ServerConnection, VerifiedEndpoint,
-    lenient,
+    ConnectionProtocol, ConnectionSchemePolicy, MediaKind, PlexServerResource, ServerConnection,
+    VerifiedEndpoint, lenient,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -30,6 +30,10 @@ pub enum Error {
         "Cannot access multiplex/session.json. Check your config directory and file permissions."
     )]
     Credentials,
+    #[error(
+        "What Multiplex keeps of your libraries could not be removed, so you are still signed in. Check the permissions of multiplex in your cache directory, then sign out again."
+    )]
+    Wipe,
     #[error("Use a loopback emulator origin such as http://127.0.0.1:32401")]
     Origin,
     /// No answer. The request it was for is in the value, for whoever looks into it.
@@ -187,7 +191,7 @@ pub struct User {
 }
 
 /// The signed-in Plex account, as the user menu shows it.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Account {
     #[serde(deserialize_with = "lenient::whole_number")]
@@ -208,7 +212,7 @@ pub struct Account {
     subscription_description: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Subscription {
     #[serde(deserialize_with = "lenient::flag")]
@@ -586,6 +590,8 @@ pub struct Client {
     pub(crate) credentials: Option<crate::credentials::Store>,
     /// What servers are still to hear.
     places: crate::places::Shelf,
+    /// Where what was opened is kept. Only the interactive app does that.
+    cache: Option<crate::cache::Root>,
     /// How long a server may take to say who it is.
     identity_limit: Duration,
 }
@@ -756,6 +762,38 @@ pub struct Session {
     pub endpoint: VerifiedEndpoint,
     account_token: String,
     server_token: String,
+    /// What was read of this server before.
+    kept: Option<Arc<crate::cache::Kept>>,
+    /// Whether that answers, and nobody else: the server was not found yet, or is not asked.
+    is_on_disk: bool,
+}
+
+const VISIT: &str = "visit";
+const PINS: &str = "pins";
+
+/// Whose library it was, and on which server.
+#[derive(Deserialize, Serialize)]
+struct Visit {
+    user: Account,
+    server_name: String,
+    servers: Vec<VisitedServer>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct VisitedServer {
+    machine: String,
+    name: String,
+    owned: bool,
+}
+
+/// Whether what is at `path` is worth keeping: pages, but neither searches nor what a player asks.
+/// What is on television now is not true for long.
+fn is_kept(path: &str) -> bool {
+    ["/library/", "/hubs", "/playlists"]
+        .iter()
+        .any(|folder| path.starts_with(folder))
+        && !path.starts_with("/hubs/search")
+        && !path.contains("includeMarkers=")
 }
 
 impl Client {
@@ -791,6 +829,7 @@ impl Client {
             emulator,
             credentials: None,
             places: Default::default(),
+            cache: None,
             device: Uuid::new_v4().to_string(),
             identity_limit: crate::reach::identity_limit(0),
         })
@@ -1083,8 +1122,11 @@ impl Client {
             server_token: open.token,
             account_token: token.to_owned(),
             servers,
+            kept: None,
+            is_on_disk: false,
         };
         session.places = session.open_places();
+        session.kept = session.cache_folder();
         Ok((session, late))
     }
 
@@ -1154,7 +1196,9 @@ impl Client {
 
     pub fn with_credentials(self) -> Result<Self> {
         let store = crate::credentials::Store::new(self.emulator.as_deref())?;
-        Ok(self.with_store(store))
+        let mut client = self.with_store(store);
+        client.cache = crate::cache::Root::new();
+        Ok(client)
     }
 
     pub(crate) fn with_store(mut self, store: crate::credentials::Store) -> Self {
@@ -1173,14 +1217,74 @@ impl Client {
         Ok(())
     }
 
-    /// Forgets the sign-in, and what its servers were still to hear.
+    /// Forgets the sign-in, everything that was read with it, and what its servers were still to hear.
     pub(crate) fn forget(&self) -> Result<()> {
+        if let Some(cache) = &self.cache {
+            cache.wipe().map_err(|_| Error::Wipe)?;
+        }
         if let Some(store) = &self.credentials {
             let dir = crate::downloads::places_of(self.origin())?;
             self.places.forget(Some(&dir))?;
             store.update(None)?;
         }
         Ok(())
+    }
+
+    /// Keeps what is opened in `dir`.
+    #[cfg(test)]
+    pub(crate) fn with_cache_in(mut self, dir: &std::path::Path) -> Self {
+        self.cache = Some(crate::cache::Root::at(dir.to_owned()));
+        self
+    }
+
+    pub(crate) fn cache(&self) -> Option<&crate::cache::Root> {
+        self.cache.as_ref()
+    }
+
+    /// The account and server of `login` as they were open last, without asking anybody.
+    pub(crate) fn open_kept(
+        &self,
+        token: &str,
+        login: &crate::downloads::Login,
+    ) -> Option<Session> {
+        let kept = Arc::new(self.cache.as_ref()?.of(&login.scope));
+        let visit: Visit = kept.parse(VISIT)?;
+        let endpoint = |machine: &str, name: &str| VerifiedEndpoint {
+            machine_identifier: machine.to_owned(),
+            server_name: name.to_owned(),
+            // Nothing is asked of it.
+            connection: ServerConnection {
+                uri: String::new(),
+                protocol: ConnectionProtocol::Https,
+                address: String::new(),
+                port: None,
+                local: false,
+                relay: false,
+                ipv6: false,
+            },
+            latency_ms: 0,
+            verified_at_ms: 0,
+        };
+        let servers = visit.servers.iter().map(|server| VerifiedServerCandidate {
+            endpoint: endpoint(&server.machine, &server.name),
+            owned: server.owned,
+            token: String::new(),
+        });
+        let mut session = Session {
+            servers: servers.collect(),
+            pulse: Arc::default(),
+            places: Arc::default(),
+            client: self.clone(),
+            user: visit.user,
+            endpoint: endpoint(&login.scope.server, &visit.server_name),
+            account_token: token.to_owned(),
+            server_token: String::new(),
+            kept: Some(kept),
+            is_on_disk: true,
+        };
+        session.places = session.open_places();
+        // One that says it is somebody else's is not shown.
+        (crate::downloads::Scope::new(&session) == login.scope).then_some(session)
     }
 
     pub(crate) fn origin(&self) -> &str {
@@ -1200,9 +1304,12 @@ impl Client {
     }
 }
 
+/// The most that is read of one answer.
+const LONGEST: u64 = 64 * 1024 * 1024;
+
 fn parse<T: DeserializeOwned>(path: &str, body: ureq::Body) -> Result<T> {
     body.into_with_config()
-        .limit(64 * 1024 * 1024)
+        .limit(LONGEST)
         .read_json()
         .map_err(|_| Error::Invalid(path.to_owned()))
 }
@@ -1250,7 +1357,66 @@ impl Session {
         let is_kept = self.client.credentials.is_some();
         self.client.places.of(&scope, is_kept)
     }
+    fn cache_folder(&self) -> Option<Arc<crate::cache::Kept>> {
+        let scope = crate::downloads::Scope::new(self);
+        Some(Arc::new(self.client.cache.as_ref()?.of(&scope)))
+    }
+
+    pub(crate) fn is_on_disk(&self) -> bool {
+        self.is_on_disk
+    }
+
+    /// This server as it was read before.
+    pub(crate) fn as_kept(&self) -> Option<Self> {
+        self.kept.is_some().then(|| Self {
+            is_on_disk: true,
+            ..self.clone()
+        })
+    }
+
+    fn tokens(&self) -> [&str; 2] {
+        [&self.account_token, &self.server_token]
+    }
+
+    /// What was kept under `name`.
+    fn read_kept<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
+        let kept = self.kept.as_ref().and_then(|kept| kept.parse(name));
+        kept.ok_or_else(|| Error::Transport(name.to_owned()))
+    }
+
+    /// Reads an answer, and keeps it under `name`.
+    fn keep<T: DeserializeOwned>(&self, name: &str, body: ureq::Body) -> Result<T> {
+        let invalid = || Error::Invalid(name.to_owned());
+        let Some(kept) = &self.kept else {
+            return parse(name, body);
+        };
+        let bytes = body.into_with_config().limit(LONGEST).read_to_vec();
+        let bytes = bytes.map_err(|_| invalid())?;
+        let value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        kept.write_json(name, &bytes, &self.tokens());
+        Ok(value)
+    }
+
+    /// Keeps whose library this is, to open it before anybody answers the next time.
+    fn remember_visit(&self) {
+        let Some(kept) = self.kept.as_ref().filter(|_| !self.is_on_disk) else {
+            return;
+        };
+        let servers = self.servers.iter().map(|server| VisitedServer {
+            machine: server.endpoint.machine_identifier.clone(),
+            name: server.endpoint.server_name.clone(),
+            owned: server.owned,
+        });
+        let visit = Visit {
+            user: self.user.clone(),
+            server_name: self.endpoint.server_name.clone(),
+            servers: servers.collect(),
+        };
+        kept.write_value(VISIT, &visit, &self.tokens());
+    }
+
     pub(crate) fn remember_downloads(&self) -> Result<()> {
+        self.remember_visit();
         if self.client.credentials.is_some() {
             crate::downloads::Scope::new(self).remember(
                 &self.account_token,
@@ -1294,7 +1460,18 @@ impl Session {
     }
 
     pub fn fetch_pinned_sources(&self) -> Result<Vec<PinnedSource>> {
-        Ok(pinned_sources(&self.fetch_experience()?))
+        if self.is_on_disk {
+            return self.read_kept(PINS);
+        }
+        let pins = pinned_sources(&self.fetch_experience()?);
+        self.keep_pins(&pins);
+        Ok(pins)
+    }
+
+    fn keep_pins(&self, pins: &[PinnedSource]) {
+        if let Some(kept) = &self.kept {
+            kept.write_value(PINS, &pins, &self.tokens());
+        }
     }
 
     /// Apply the requested state to a fresh read, even if another client changed the pins.
@@ -1334,6 +1511,7 @@ impl Session {
             Some(&self.account_token),
             Some(json!({"value":settings.to_string()})),
         )?;
+        self.keep_pins(&updated);
         Ok(updated)
     }
 
@@ -1565,6 +1743,7 @@ impl Session {
         if !is_same {
             session.pulse = Arc::default();
             session.places = session.open_places();
+            session.kept = session.cache_folder();
         }
         Ok(session)
     }
@@ -1638,7 +1817,7 @@ impl Session {
 
     pub(crate) fn pms_request(&self, method: &str, path: &str) -> Result<ureq::Body> {
         // Whoever asks would wait for nothing.
-        if self.pulse.is_gone() {
+        if self.is_on_disk || self.pulse.is_gone() {
             let operation = path.split('?').next().unwrap_or(path);
             return Err(Error::Transport(operation.to_owned()));
         }
@@ -1727,11 +1906,17 @@ impl Session {
             let path = format!(
                 "/library/sections/watchlist/all?X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}"
             );
-            let Response { page } = self.client.get(
-                self.client.base("https://discover.provider.plex.tv"),
-                &path,
-                Some(&self.account_token),
-            )?;
+            let name = format!("discover:{path}");
+            let Response { page } = if self.is_on_disk {
+                self.read_kept(&name)?
+            } else {
+                let discover = self.client.base("https://discover.provider.plex.tv");
+                let token = Some(&*self.account_token);
+                self.keep(
+                    &name,
+                    self.client.request("GET", discover, &path, token, None)?,
+                )?
+            };
             if page.offset.is_some_and(|offset| offset != start)
                 || page.size.is_some_and(|size| size != page.items.len())
             {
@@ -1768,7 +1953,15 @@ impl Session {
     }
 
     pub(crate) fn pms<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        parse(path, self.pms_request("GET", path)?)
+        if self.is_on_disk {
+            return self.read_kept(path);
+        }
+        let body = self.pms_request("GET", path)?;
+        if is_kept(path) {
+            self.keep(path, body)
+        } else {
+            parse(path, body)
+        }
     }
     /// Tunes a channel under the name `id`. Tuning it again on this device returns the same session.
     pub(crate) fn tune(&self, dvr: &str, channel: &str, id: Uuid) -> Result<Tuned> {
@@ -1886,6 +2079,9 @@ impl Session {
         ))
     }
     fn media_url(&self, key: &str) -> Result<Url> {
+        if self.is_on_disk {
+            return Err(Error::Transport("media".into()));
+        }
         let base = Url::parse(&self.endpoint.connection.uri).map_err(|_| Error::Media)?;
         let url = base.join(key).map_err(|_| Error::Media)?;
         if !key.starts_with('/')
@@ -1898,7 +2094,33 @@ impl Session {
         Ok(url)
     }
 
+    /// A picture that was kept, or else what `fetch` brings, which is kept for the next time. A server
+    /// gives a picture that changes another address.
+    fn picture(&self, name: &str, fetch: impl FnOnce() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+        let is_picture = |bytes: &[u8]| image::guess_format(bytes).is_ok();
+        let kept = self.kept.as_deref();
+        if let Some(bytes) = kept.and_then(|kept| kept.read(name)) {
+            if is_picture(&bytes) {
+                return Ok(bytes);
+            }
+            kept.into_iter().for_each(|kept| kept.drop(name));
+        }
+        let bytes = fetch()?;
+        if let Some(kept) = kept
+            && is_picture(&bytes)
+        {
+            kept.write(name, &bytes);
+        }
+        Ok(bytes)
+    }
+
     pub fn fetch_image(&self, path: &str, width: u32, height: u32) -> Result<Vec<u8>> {
+        self.picture(&format!("picture:{width}x{height}:{path}"), || {
+            self.request_image(path, width, height)
+        })
+    }
+
+    fn request_image(&self, path: &str, width: u32, height: u32) -> Result<Vec<u8>> {
         let source = self.media_url(path)?;
         if source
             .query_pairs()
@@ -1920,6 +2142,12 @@ impl Session {
     /// A Watchlist poster or a person's avatar. Both link to public image hosts, so the request
     /// carries no Plex token or client identifier.
     pub(crate) fn fetch_public_image(&self, thumb: &str) -> Result<Vec<u8>> {
+        self.picture(&format!("public:{thumb}"), || {
+            self.request_public_image(thumb)
+        })
+    }
+
+    fn request_public_image(&self, thumb: &str) -> Result<Vec<u8>> {
         let url = match self.client.emulator.as_deref() {
             Some(origin) => {
                 let base = Url::parse(origin).map_err(|_| Error::Media)?;
@@ -2383,6 +2611,8 @@ mod tests {
             server_token: servers[0].token.clone(),
             account_token: "account".into(),
             servers,
+            kept: None,
+            is_on_disk: false,
         };
         let index = session.server_index("cabin").ok_or("cabin")?;
         let listed = session.switched(index)?.libraries()?;

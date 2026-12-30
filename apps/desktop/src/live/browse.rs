@@ -1,5 +1,5 @@
 //! Reading the library off the worker's thread: lists, grids, search and artwork.
-use super::{ListSource, Notify, Update, Worker};
+use super::{ListSource, Look, Notify, Update, Worker};
 use crate::{
     artwork::ArtRequest,
     catalog::Page,
@@ -20,12 +20,31 @@ pub(super) fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     }
 }
 
+/// Every page of a list that was kept, as one, up to the first that is missing.
+fn all_kept(read: impl Fn(usize) -> Result<Page>) -> Option<Page> {
+    let mut all = read(0).ok()?;
+    while all.sent < all.total {
+        match read(all.sent) {
+            Ok(page) if page.sent > 0 => all = joined(all, page),
+            _ => break,
+        }
+    }
+    Some(all)
+}
+
+fn joined(mut all: Page, next: Page) -> Page {
+    all.items.extend(next.items);
+    all.sent += next.sent;
+    all.total = next.total;
+    all
+}
+
 /// How long it takes to tell a lost request from a server that is gone.
 const VERDICT: Duration = Duration::from_millis(1_500);
 
 /// Reads once more what one lost request was to bring, if the server turns out to be there.
 pub(super) fn patiently<T>(session: &Session, read: impl Fn(&Session) -> Result<T>) -> Result<T> {
-    let was_gone = session.pulse().is_gone();
+    let was_gone = session.is_on_disk() || session.pulse().is_gone();
     match read(session) {
         Err(error) if error.is_lost() && !was_gone => {
             thread::sleep(VERDICT);
@@ -59,20 +78,56 @@ impl Worker {
         });
     }
 
+    /// Reads something for a view, off the worker. What was kept of it comes first, if nothing of it
+    /// shows yet. It stays when the server does not answer.
+    pub(super) fn read<T: 'static>(
+        &self,
+        request: Weak<()>,
+        look: Look,
+        read: impl Fn(&Session) -> Result<T> + Send + 'static,
+        wrap: impl Fn(Weak<()>, Result<T>) -> Update + Send + 'static,
+    ) {
+        let session = self.session.clone();
+        let send = self.send.clone();
+        thread::spawn(move || {
+            let kept = session.as_kept().filter(|_| look == Look::First);
+            let kept = kept.and_then(|kept| read(&kept).ok());
+            let is_shown = kept.is_some();
+            if let Some(kept) = kept {
+                send(wrap(request.clone(), Ok(kept)));
+            }
+            if request.strong_count() == 0 {
+                return;
+            }
+            match patiently(&session, read) {
+                Err(error) if is_shown && error.is_lost() => {}
+                answer => send(wrap(request, answer)),
+            }
+        });
+    }
+
     /// Reads a list page by page until it ends, fails, or nobody is looking at it. The `held` titles
     /// that show already stay until there are as many to take their place.
     fn page_through(
         send: &Notify,
         request: &Weak<()>,
-        held: usize,
+        (session, mut held): (&Session, usize),
         wrap: fn(Weak<()>, Result<Page>) -> Update,
-        read: impl Fn(usize) -> Result<Page>,
+        read: impl Fn(&Session, usize) -> Result<Page>,
     ) {
+        let kept = session.as_kept().filter(|_| held == 0);
+        let kept = kept.and_then(|kept| all_kept(|start| read(&kept, start)));
+        let is_kept = kept.is_some();
+        if let Some(kept) = kept {
+            held = kept.sent;
+            send(wrap(request.clone(), Ok(kept)));
+        }
         let mut start = 0;
         let mut gathered: Option<Page> = None;
         while request.strong_count() > 0 {
-            let page = match read(start) {
+            let page = match patiently(session, |session| read(session, start)) {
                 Ok(page) => page,
+                Err(error) if is_kept && error.is_lost() => break,
                 Err(error) => {
                     send(wrap(request.clone(), Err(error)));
                     break;
@@ -81,12 +136,7 @@ impl Worker {
             start += page.sent;
             let more = page.sent > 0 && start < page.total;
             let page = match gathered.take() {
-                Some(mut all) => {
-                    all.items.extend(page.items);
-                    all.sent += page.sent;
-                    all.total = page.total;
-                    all
-                }
+                Some(all) => joined(all, page),
                 None => page,
             };
             if start >= held || !more {
@@ -109,8 +159,9 @@ impl Worker {
                 ListSource::Collection(key) => format!("/library/collections/{key}/children"),
                 ListSource::Playlist(key) => format!("/playlists/{key}/items"),
             };
-            Self::page_through(&send, &request, held, Update::List, |start| {
-                patiently(&session, |session| session.list(&path, start))
+            let from = (&session, held);
+            Self::page_through(&send, &request, from, Update::List, |session, start| {
+                session.list(&path, start)
             });
         });
     }
@@ -129,12 +180,16 @@ impl Worker {
             let query = match query {
                 Some(query) => query,
                 None => {
-                    // A server without `Meta` still lists its titles by name.
-                    let meta = match patiently(&session, |s| s.library_meta(section)) {
-                        Err(error) if error.is_lost() => {
+                    let kept = session.as_kept().filter(|_| held == 0);
+                    let kept = kept.and_then(|kept| kept.library_meta(section).ok());
+                    let meta = match (kept, patiently(&session, |s| s.library_meta(section))) {
+                        // What the library offers hardly ever changes.
+                        (Some(kept), Err(error)) if error.is_lost() => kept,
+                        (None, Err(error)) if error.is_lost() => {
                             return send(Update::Grid(request, Err(error)));
                         }
-                        meta => meta.unwrap_or_default(),
+                        // A server without `Meta` still lists its titles by name.
+                        (_, meta) => meta.unwrap_or_default(),
                     };
                     let query = meta.default_query().unwrap_or_else(|| {
                         let number = crate::catalog::item_type(&source).unwrap_or(1);
@@ -144,8 +199,9 @@ impl Worker {
                     query
                 }
             };
-            Self::page_through(&send, &request, held, Update::Grid, |start| {
-                patiently(&session, |s| s.library_page(section, &query, start))
+            let from = (&session, held);
+            Self::page_through(&send, &request, from, Update::Grid, |session, start| {
+                session.library_page(section, &query, start)
             });
         });
     }
@@ -267,6 +323,159 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    /// Every file below `dir`, with what is in it.
+    fn files(dir: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> {
+        let mut found = vec![];
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                found.extend(files(&entry.path())?);
+            } else {
+                found.push(std::fs::read(entry.path())?);
+            }
+        }
+        Ok(found)
+    }
+
+    #[test]
+    fn a_library_opens_as_it_was_while_nobody_answers() -> TestResult {
+        use crate::{
+            downloads::{Login, Scope},
+            live::{Look, Worker, tests::plex},
+            net::Client,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const TOKEN: &str = "account-token-of-anna";
+        let dir = tempfile::tempdir()?;
+        let is_off = Arc::new(AtomicBool::new(false));
+        let off = is_off.clone();
+        let origin = plex(move |_, path| {
+            let item = |key: &str, title: &str| {
+                serde_json::json!({"ratingKey": key, "type": "movie", "title": title,
+                    "thumb": format!("/library/metadata/{key}/thumb/1?X-Plex-Token={TOKEN}")})
+            };
+            let list = |items: Vec<serde_json::Value>| serde_json::json!({"MediaContainer": {"totalSize": items.len(), "Metadata": items}});
+            if off.load(Ordering::Acquire) {
+                return Some((503, serde_json::json!({})));
+            }
+            let answer = match path {
+                "/library/sections" => serde_json::json!({"MediaContainer": {"Directory": [
+                    {"key": "1", "type": "movie", "title": "Films"}]}}),
+                "/library/metadata/7" => list(vec![item("7", "Heat")]),
+                "/library/sections/1/all" => list(vec![item("7", "Heat"), item("8", "Ronin")]),
+                _ => return None,
+            };
+            Some((200, answer))
+        })?;
+        let client = Client::new(Some(&origin))?.with_cache_in(dir.path());
+        let session = client.connect_with_token(TOKEN)?;
+        session.remember_downloads()?;
+        session.launch_catalog()?;
+        session.item_page("7")?;
+        let query = LibraryQuery::new(1, None);
+        session.library_page("1", &query, 0)?;
+        let written = files(dir.path())?;
+        assert!(!written.is_empty());
+        for file in &written {
+            let text = String::from_utf8_lossy(file).to_lowercase();
+            assert!(!text.contains(TOKEN) && !text.contains("token"), "{text}");
+        }
+
+        is_off.store(true, Ordering::Release);
+        let login = |scope| Login {
+            scope,
+            server_name: None,
+            user_name: None,
+        };
+        let kept = client.open_kept(TOKEN, &login(Scope::new(&session)));
+        let kept = kept.ok_or("nothing was kept")?;
+        let catalog = kept.launch_catalog()?;
+        assert_eq!(catalog.shelves[0].title, "Films");
+        assert_eq!(kept.user.name(), "Viewer");
+        assert_eq!(kept.item_page("7")?.item.title, "Heat");
+        assert!(kept.item_page("8").is_err_and(|error| error.is_lost()));
+        // It asks nobody, and tells nobody anything.
+        assert!(kept.timeline("7", "stopped", 1, 2).is_err());
+
+        // A page of it comes from there, and nothing else is said while the server is away.
+        let (notify, updates) = std::sync::mpsc::channel();
+        let send: Notify = Arc::new(move |update| {
+            let _ = notify.send(update);
+        });
+        let source = catalog.sections.get("1").ok_or("no library")?.clone();
+        let worker = Worker::new(session.clone(), catalog, send, false);
+        worker.session.pulse().found(false);
+        let request = Arc::new(());
+        worker.grid(Arc::downgrade(&request), source, Some(query), 0);
+        let wait = Duration::from_secs(5);
+        let Update::Grid(_, Ok(page)) = updates.recv_timeout(wait)? else {
+            return Err("no grid".into());
+        };
+        assert_eq!((page.start, page.items.len()), (0, 2));
+        worker.read(
+            Arc::downgrade(&request),
+            Look::First,
+            |session| session.item_page("7").map(Box::new),
+            |request, page| Update::Item(request, "7".into(), page),
+        );
+        assert!(matches!(
+            updates.recv_timeout(wait)?,
+            Update::Item(_, _, Ok(_))
+        ));
+        assert!(updates.recv_timeout(Duration::from_millis(500)).is_err());
+
+        // Signing out leaves nothing of it.
+        client.forget()?;
+        session.remember_downloads()?;
+        assert!(files(dir.path())?.is_empty());
+        let scope = Scope::new(&session);
+        assert!(client.open_kept(TOKEN, &login(scope)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_list_makes_way_only_for_as_many_titles() {
+        use crate::{live::tests::plex, metadata::Kind};
+        let read = |_: &Session, start: usize| {
+            let titles = (start..start + 2).map(|i| i.to_string());
+            Ok(Page {
+                start,
+                items: titles
+                    .map(|key| crate::metadata::Metadata::named(Kind::Movie, &key, &key))
+                    .collect(),
+                sent: 2,
+                total: 8,
+            })
+        };
+        let session = plex(|_, _| None).ok().and_then(|origin| {
+            let client = crate::net::Client::new(Some(&origin)).ok()?;
+            client.connect_with_token("account").ok()
+        });
+        let Some(session) = session else {
+            panic!("no session");
+        };
+        for (held, pages) in [(0, vec![2, 2, 2, 2]), (5, vec![6, 2]), (90, vec![8])] {
+            let (notify, updates) = std::sync::mpsc::channel();
+            let send: Notify = Arc::new(move |update| {
+                let _ = notify.send(update);
+            });
+            let request = Arc::new(());
+            Worker::page_through(
+                &send,
+                &Arc::downgrade(&request),
+                (&session, held),
+                Update::List,
+                read,
+            );
+            drop(send);
+            let arrived = updates.iter().filter_map(|update| match update {
+                Update::List(_, Ok(page)) => Some(page.items.len()),
+                _ => None,
+            });
+            assert_eq!(arrived.collect::<Vec<_>>(), pages);
+        }
     }
 
     #[test]

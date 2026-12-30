@@ -56,6 +56,15 @@ pub(crate) enum Opening {
     Person(Person),
 }
 
+/// Where to read something that is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// Nothing of it shows yet: what was there last time comes first, and then what the server says.
+    First,
+    /// It shows already, so only the server has news.
+    Again,
+}
+
 pub(crate) enum LibraryCommand {
     ChoosePlaylist(String, PlaylistType),
     CreatePlaylist(String, PlaylistType, String),
@@ -112,16 +121,16 @@ pub(crate) enum Command {
     Create(Box<MediaItem>, Vec<u64>),
     /// Searches every connected server.
     Search(Weak<()>, String),
-    Section(Arc<PinnedSource>, MediaKind, Weak<()>),
+    Section(Arc<PinnedSource>, MediaKind, Weak<()>, Look),
     /// A library's grid, in place of so many titles that show already. Without a query, the server's
     /// own types and sorts decide it.
     Grid(Weak<()>, Arc<PinnedSource>, Option<LibraryQuery>, usize),
     FilterValues(Weak<()>, String),
-    HomeHubs(Weak<()>),
+    HomeHubs(Weak<()>, Look),
     /// Reads Continue Watching again.
     Recent,
     /// One title with its credits and what is inside it.
-    Item(Weak<()>, String),
+    Item(Weak<()>, String, Look),
     /// The titles of a list, in place of so many that show already.
     List(Weak<()>, ListSource, usize),
     /// The raw Plex XML of a title, for Get Info.
@@ -145,7 +154,7 @@ pub(crate) enum Command {
     /// Plays at double speed while the video is pressed.
     Hold(bool),
     Library(uuid::Uuid, LibraryCommand),
-    Watchlist(Weak<()>),
+    Watchlist(Weak<()>, Look),
     Switch(usize),
     /// Connect to the library's server, then open it.
     OpenLibrary(Arc<PinnedSource>),
@@ -208,6 +217,8 @@ pub(crate) struct Installed {
     pub open: Option<Opening>,
     /// Whether it is what shows already, read again. The viewer stays where they are.
     pub renews: bool,
+    /// Whether it is as it was last time, and nobody was asked yet.
+    pub is_kept: bool,
 }
 
 impl Installed {
@@ -230,6 +241,7 @@ impl Installed {
             account: session.user.clone(),
             open,
             renews,
+            is_kept: session.is_on_disk(),
         }
     }
 }
@@ -277,6 +289,8 @@ pub(crate) enum Update {
     ServerLibraries(Weak<()>, String, Result<Vec<ServerLibrary>>),
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
+    /// plex.tv takes the sign-in no more.
+    Refused,
     Section(Weak<()>, SectionContent),
     /// The types, filters and sorts of the library being browsed.
     Meta(Weak<()>, LibraryMeta),

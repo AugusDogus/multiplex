@@ -7,7 +7,7 @@ use mpx_protocol::{MediaItem, MediaKind};
 use super::{DesktopState, LibraryPivot, LibraryTab, Listing, Load, Menu, Page, Panel, Screen};
 use crate::{
     catalog::{Category, Collection, FilterValue, Hub, Playlist},
-    live::{Command, SectionContent, Update},
+    live::{Command, Look, SectionContent, Update},
     metadata::Metadata,
 };
 
@@ -157,7 +157,13 @@ impl DesktopState {
 
     pub(super) fn load_hubs(&mut self) {
         self.hubs_request = Arc::new(());
-        self.send_online(Command::HomeHubs(Arc::downgrade(&self.hubs_request)));
+        let look = if self.hubs.is_empty() {
+            Look::First
+        } else {
+            Look::Again
+        };
+        let request = Arc::downgrade(&self.hubs_request);
+        self.send_online(Command::HomeHubs(request, look));
     }
 
     /// Reads the open library again, starting from what the server calls its default.
@@ -183,6 +189,7 @@ impl DesktopState {
             source,
             self.shelves[index].kind,
             Arc::downgrade(&self.library.request),
+            Look::First,
         ));
         self.load_grid();
     }
@@ -197,6 +204,7 @@ impl DesktopState {
                 source,
                 self.shelves[index].kind,
                 Arc::downgrade(&self.library.request),
+                Look::Again,
             ));
         }
     }

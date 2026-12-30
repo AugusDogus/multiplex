@@ -6,7 +6,7 @@ use mpx_protocol::{MediaItem, MediaKind};
 use super::{DesktopState, LibraryTab, Menu, Panel, Screen, live_now::refreshed};
 use crate::{
     catalog::{Appearances, Hub, ItemPage, Page as Titles, Playlist, WatchlistItem},
-    live::{Command, LibraryCommand, ListSource, Opening, QueueEnd, Update},
+    live::{Command, LibraryCommand, ListSource, Look, Opening, QueueEnd, Update},
     metadata::{Kind, Metadata},
     play_list,
 };
@@ -171,6 +171,7 @@ impl DesktopState {
 
     /// Reads a title in full, keeping any earlier copy on screen while it does.
     pub(crate) fn load_item(&mut self, item: &Metadata) {
+        let mut look = Look::Again;
         if !self.item_views.contains_key(&item.rating_key) {
             let machine = self.machine_id.clone().unwrap_or_default();
             // Rows from the server can play as they are. One built from the catalog leaves out where
@@ -192,8 +193,9 @@ impl DesktopState {
                 },
             };
             self.item_views.insert(item.rating_key.clone(), view);
+            look = Look::First;
         }
-        self.request_item(item.rating_key.clone());
+        self.request_item(item.rating_key.clone(), look);
     }
 
     /// Starts reading a title before it is opened, once per server.
@@ -204,13 +206,14 @@ impl DesktopState {
         }
     }
 
-    fn request_item(&mut self, key: String) {
-        self.send_online(Command::Item(Arc::downgrade(&self.catalog_request), key));
+    fn request_item(&mut self, key: String, look: Look) {
+        let request = Arc::downgrade(&self.catalog_request);
+        self.send_online(Command::Item(request, key, look));
     }
 
     pub(super) fn reload_open_item(&mut self) {
         if let Some(Page::Item(key)) = self.pages.last() {
-            self.request_item(key.clone());
+            self.request_item(key.clone(), Look::Again);
         }
     }
 
@@ -227,6 +230,10 @@ impl DesktopState {
         let Some(view) = self.item_views.get_mut(key) else {
             return;
         };
+        // What was read before stays, and the server is looked for already.
+        if view.load == Load::Ready && page.as_ref().is_err_and(crate::net::Error::is_lost) {
+            return;
+        }
         if let Some(mut page) = view.load.settle(page) {
             // A show resumes from Continue Watching, wherever in it that episode is.
             if page.item.kind() == Kind::Show

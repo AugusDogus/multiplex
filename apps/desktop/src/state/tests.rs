@@ -15,7 +15,7 @@ fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog() -> Te
     state.load_library();
     let old_watchlist = Arc::downgrade(&state.watchlist_request);
     state.load_watchlist();
-    let Some(Command::Watchlist(current)) = commands.try_iter().last() else {
+    let Some(Command::Watchlist(current, _)) = commands.try_iter().last() else {
         return Err("watchlist request".into());
     };
     let list = |key: &str| Watchlist {
@@ -213,7 +213,7 @@ fn a_library_read_again_keeps_the_viewer_where_they_are() -> TestResult {
     deliver(&mut rt, &updates, Update::Library(again))?;
     assert!(matches!(rt.state.page(), Some(Page::Item(key)) if key == "7"));
     assert_eq!(rt.state.selection.0, 0);
-    let read = |cmd| matches!(cmd, Command::Item(_, key) if key == "7");
+    let read = |cmd| matches!(cmd, Command::Item(_, key, _) if key == "7");
     assert!(commands.try_iter().any(read));
     Ok(())
 }
@@ -800,7 +800,7 @@ fn watch_together_on_a_show_waits_for_the_episode_it_goes_on_with() -> TestResul
     let show = Metadata::named(Kind::Show, "orbital", "Orbital");
     rt.state.watch_together_later(&show);
     let asked = commands.try_iter().find_map(|command| match command {
-        Command::Item(request, key) => Some((request, key)),
+        Command::Item(request, key, _) => Some((request, key)),
         _ => None,
     });
     let (request, key) = asked.ok_or("the show was not read")?;
@@ -831,7 +831,7 @@ fn a_show_that_could_not_be_read_is_not_called_empty() -> TestResult {
     let show = Metadata::named(Kind::Show, "orbital", "Orbital");
     rt.state.watch_together_later(&show);
     let asked = commands.try_iter().find_map(|command| match command {
-        Command::Item(request, key) => Some((request, key)),
+        Command::Item(request, key, _) => Some((request, key)),
         _ => None,
     });
     let (request, key) = asked.ok_or("the show was not read")?;
@@ -898,6 +898,7 @@ pub(super) fn installed(active: usize, account: u64, open: Option<&str>) -> Upda
         account: signed_in(account),
         open: open.map(|key| Opening::Library(key.into())),
         renews: false,
+        is_kept: false,
     }))
 }
 
