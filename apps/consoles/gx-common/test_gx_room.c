@@ -132,6 +132,7 @@ int main(void) {
                        "gx", g->plex_io, sizeof(g->plex_io)) == MPX_OK);
   strcpy(g->plex.token, "test");
   strcpy(g->plex.machine_id, "pms");
+  g->plex.account_id = 2u;
   strcpy(g->together_url, "https://together.plex.tv");
   strcpy(g->loader.together_url, "https://together.plex.tv");
   strcpy(g->syncplay_url, "https://syncplay.plex.tv");

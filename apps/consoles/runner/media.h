@@ -7,7 +7,7 @@
 #include "connect.h"
 
 /* What should be open now: the title in the player, or in the lobby of a room
- * so everyone is ready when the host starts. */
+ * so it plays at once when anyone starts. */
 static inline const char *mpx_console_wanted_media(const MpxApp *app) {
   if (app->is_demo_mode || app->playing.rating_key[0] == '\0' ||
       app->player_failed != MPX_FAILURE_NONE) {

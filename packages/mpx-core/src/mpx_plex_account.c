@@ -92,6 +92,16 @@ static bool read_source(MpxStrSlice obj, MpxPlexPinnedSource *source) {
   return true;
 }
 
+MpxStatus mpx_plex_know_account(MpxPlexClient *c) {
+  if (!c)
+    return MPX_ERR_INVALID_ARG;
+  if (c->account_id)
+    return MPX_OK;
+  SidebarSettings settings;
+  MpxStatus st = read_sidebar(c, &settings);
+  return c->account_id ? MPX_OK : st != MPX_OK ? st : MPX_ERR_NOT_FOUND;
+}
+
 MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *c,
                                         MpxPlexPinnedSource *sources,
                                         size_t capacity, size_t *out_count) {

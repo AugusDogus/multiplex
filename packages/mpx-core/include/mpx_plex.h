@@ -228,6 +228,9 @@ MpxStatus mpx_plex_delete_playlist(MpxPlexClient *client, const char *playlist);
 /* What Get Info lists. No rows for a title without files. */
 MpxStatus mpx_plex_load_info(MpxPlexClient *client, const char *key,
                              MpxInfoRow *rows, size_t cap, size_t *count);
+/* Asks for the account's id, unless it is known already: Home reads it too, but
+ * goes on without when Plex does not answer. */
+MpxStatus mpx_plex_know_account(MpxPlexClient *client);
 MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
                                         MpxPlexPinnedSource *sources,
                                         size_t capacity, size_t *out_count);

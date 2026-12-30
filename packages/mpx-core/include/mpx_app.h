@@ -801,7 +801,6 @@ typedef struct MpxApp {
    * player and back until the viewer leaves. */
   bool in_room, room_host;
   bool room_away; /* Stepped back to the lobby while the room plays on. */
-  char room_host_name[MPX_APP_NAME_MAX];
   MpxPlexRoom room;
   char room_code[MPX_APP_ROOM_CODE_MAX];
   MpxSyncState sync;

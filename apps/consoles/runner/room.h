@@ -172,7 +172,6 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     }
     s->next_ws_retry_ms = 0u;
   }
-  app->room_linked = true;
   const MpxMediaPlayer *player = s->player;
   bool ready = s->playing_key[0] != '\0' &&
                (player->state == MPX_PLAYER_PLAYING ||
@@ -231,6 +230,8 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     mpx_plex_ws_set_local_position(&s->plex, measured, at);
     MpxStatus st = mpx_plex_ws_poll_room(&s->plex, app, s->now_ms, &evt);
     if (st == MPX_OK) {
+      /* Start counts from where the room is, so there is none before it said. */
+      app->room_linked = true;
       st = mpx_console_apply_remote(s, media, &evt);
       if (st != MPX_OK) {
         mpx_console_media_failed(s, media, st);

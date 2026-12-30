@@ -65,6 +65,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Consoles: anyone in a Watch Together room can start it, not only its host, as in Plex's own apps. The lobby says who has not joined yet.
 - Web: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.
 - Android phones and TV: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.
 - iPhone, iPad and Apple TV: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.

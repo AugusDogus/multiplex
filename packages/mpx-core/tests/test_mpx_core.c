@@ -1981,6 +1981,9 @@ static void run_roster_tests(void) {
   EXPECT(app.seat_count == 2u && app.local_seat_index == 1u,
          "this account's seat is this console's, not one more (%zu)",
          app.seat_count);
+  EXPECT(!app.seats[0].participant.is_present &&
+             app.seats[1].participant.is_present,
+         "nobody else is here before the room says so");
   EXPECT(mpx_plex_ws_connect(&plex, "r") == MPX_OK, "roster connect");
   char name[256] = "";
   MpxStrSlice hello;
@@ -2017,6 +2020,27 @@ static void run_roster_tests(void) {
              app.seats[2].participant.plex_user_id == 9u,
          "someone the room did not list never shows as raw JSON: %s",
          app.seats[2].display_name);
+  /* Older apps join with the username of someone listed as "Maya". */
+  static const struct {
+    const char *name;
+    size_t seats;
+    const char *shown;
+  } plain[] = {{"maya_", 3u, "Maya"}, {" M aya", 3u, "Maya"},
+               {"mayan", 4u, "mayan"}, {"{\\\"user\\\":1}", 5u, "Viewer"}};
+  for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); ++i) {
+    char joins[128];
+    snprintf(joins, sizeof(joins),
+             "{\"Set\":{\"user\":{\"%s\":{\"event\":{\"joined\":true}}}}}",
+             plain[i].name);
+    wire.next_rx = joins;
+    (void)mpx_plex_ws_poll_room(&plex, &app, 2u, &event);
+    const size_t at = plain[i].seats > 3u ? plain[i].seats - 1u : 0u;
+    EXPECT(app.seat_count == plain[i].seats &&
+               !strcmp(app.seats[at].display_name, plain[i].shown),
+           "%s is %s, not %s", plain[i].name, plain[i].shown,
+           app.seats[at].display_name);
+  }
+  app.seat_count = 3u;
   /* This console reconnected while the server still held its lost connection,
    * so it got an underscore. The old one leaving must not take the seat. */
 #define PS4_NAME "{\\\"userID\\\":\\\"8\\\",\\\"deviceIdentifier\\\":\\\"ps4-1\\\"}"
@@ -2511,7 +2535,13 @@ static void run_sidebar_tests(void) {
                !http.posts,
            "never overwrite malformed settings or experience");
   }
+  client.account_id = 0u;
+  http.user = "{\"id\":8,\"settings\":null}";
+  EXPECT(mpx_plex_know_account(&client) == MPX_OK && client.account_id == 8u,
+         "the account is known whatever its settings are");
   http.user = "{\"settings\":[]}";
+  EXPECT(mpx_plex_know_account(&client) == MPX_OK && client.account_id == 8u,
+         "and not asked for again");
   EXPECT(mpx_plex_fetch_pinned_sources(&client, pins, 3, &count) == MPX_OK &&
              count == 0,
          "no experience is an empty sidebar");
