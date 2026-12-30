@@ -73,6 +73,8 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
                                         MPX_KV_LAST_SERVER_KEY);
     }
     s->saved = (MpxConsoleSaved){0};
+    s->places_changed |= s->places.count > 0u;
+    s->places.count = 0u;
     s->discover_after_pin = s->uses_discovery;
     st = mpx_console_request_pin(s);
     if (st != MPX_OK) {

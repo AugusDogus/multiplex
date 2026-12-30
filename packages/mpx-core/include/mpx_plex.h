@@ -1,6 +1,7 @@
 #ifndef MPX_PLEX_H
 #define MPX_PLEX_H
 #include "mpx_app.h"
+#include "mpx_places.h"
 #include "mpx_succession.h"
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,9 @@ typedef struct MpxPlexClient {
   bool logos; /* Ask for title logos, which make every list longer. */
   uint16_t last_status; /* Of the last answer, to explain a refusal, */
   bool last_plex; /* and whether plex.tv was asked, not the server. */
+  /* The last request to the server failed as if it were away or still starting.
+   * mpx_plex_confirm_server tells for sure. */
+  bool server_away;
   uint32_t date_unix_s; /* From the last answer that carried a Date. */
   MpxNetHal net;
   MpxStorageHal storage;
@@ -257,6 +261,9 @@ MpxStatus mpx_plex_start_playback(MpxPlexClient *client, MpxMediaHal *media,
 MpxStatus mpx_plex_report_timeline(MpxPlexClient *client,
                                    const char *rating_key, const char *state,
                                    uint64_t position_ms, uint64_t duration_ms);
+/* What the server knows of where a title was left, and when. */
+MpxStatus mpx_plex_load_view(MpxPlexClient *client, const char *rating_key,
+                             MpxPlexView *out);
 MpxStatus mpx_plex_build_source_uri(const char *machine_id,
                                     const char *rating_key, char *out_uri,
                                     size_t out_cap);

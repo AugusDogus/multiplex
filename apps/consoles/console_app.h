@@ -41,6 +41,7 @@
 #include "runner/room.h"
 #include "runner/idle.h"
 #include "runner/browse.h"
+#include "runner/away.h"
 
 /* Minutes between the console's own clock and UTC, for the guide. A POSIX
  * host knows its zone. A console's RTC is set to local time, so the difference
@@ -232,6 +233,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->app.settings.quality_home = s->app.settings.quality_away = s->app.quality;
   s->app.language = mpx_language_of(hooks.language);
   mpx_console_read_settings(s);
+  mpx_console_read_places(s);
   if (st == MPX_OK) {
     st = mpx_console_configure(s, hal, cfg, server_url_opt);
   }
@@ -322,10 +324,8 @@ static inline void mpx_console_remember_server(MpxConsoleAppState *s) {
 static inline void mpx_console_remember_settings(MpxConsoleAppState *s) {
   const MpxStorageHal *storage = &s->hal->storage;
   MpxApp *app = &s->app;
-  const bool film = app->screen == MPX_SCREEN_PLAYER && !app->player_paused &&
-                    !app->player_waiting && !app->player_reopen &&
-                    app->player_failed == MPX_FAILURE_NONE;
-  if (!app->settings_changed || film || storage->write_blob == NULL) {
+  if (!app->settings_changed || mpx_console_film_moves(app) ||
+      storage->write_blob == NULL) {
     return;
   }
   app->settings_changed = false;
@@ -374,9 +374,13 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
     mpx_console_update_room(s, &hal->media);
   }
   if (s->link == MPX_CONSOLE_LINK_ONLINE) {
-    mpx_console_browse(s);
-    mpx_console_find_zone(s);
+    mpx_console_look_for_server(s);
+    if (!mpx_console_tell_place(s)) {
+      mpx_console_browse(s);
+      mpx_console_find_zone(s);
+    }
   }
+  mpx_console_remember_places(s);
   mpx_console_retry_stop(s, false);
   mpx_console_draw(s);
   char perf_buf[384];
@@ -397,6 +401,7 @@ static inline void mpx_console_app_finish(MpxConsoleAppState *s,
   mpx_console_retry_stop(s, true);
   s->app.player_paused = true; /* No film is left to disturb. */
   mpx_console_remember_settings(s);
+  mpx_console_remember_places(s);
   mpx_console_close_room(s, false);
   printf("MPX_CONSOLE exit link=%d screen=%d frames=%" PRIu64 "\n",
          (int)s->link, (int)s->app.screen, s->app.perf.frame_index);

@@ -111,6 +111,13 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
   "$ROOT_DIR/spec/conformance/playback-preferences.vectors.json" \
   "$ROOT_DIR/apps/web/src/client/languages.json"
 
+echo "Building ASan+UBSan test of places the server does not know with $CC..."
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES "$PKG_DIR/src/mpx_places.c" \
+  "$PKG_DIR/tests/test_mpx_places.c" -o "$BUILD_DIR/test_mpx_places"
+
+"$BUILD_DIR/test_mpx_places"
+
 echo "Building ASan+UBSan sound stretching test with $CC..."
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=address,undefined $INCLUDES "$PKG_DIR/src/mpx_stretch.c" \
