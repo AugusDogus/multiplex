@@ -31,6 +31,7 @@ class ServerWatch<T>(
 ) {
     private class Entry(var missed: Boolean) {
         var link: Reconnect<*>? = null
+        var hurriedAtMs: Long? = null
         var job: Job? = null
     }
 
@@ -82,10 +83,13 @@ class ServerWatch<T>(
         }
     }
 
-    /** A page wants something of it. */
+    /** A page wants something of it, which is a good time for a try, but not for one after the other. */
     fun wanted(id: String) {
         val entry = entries[id] ?: return
         entry.missed = true
+        val now = nowMs()
+        if (entry.hurriedAtMs.let { it != null && now - it < HURRY_MS }) return
+        entry.hurriedAtMs = now
         entry.link?.again()
     }
 
@@ -130,6 +134,9 @@ class ServerWatch<T>(
         /** A request that takes this long has the server looked at, long before it gives up. */
         const val SLOW_MS = 5_000L
         private const val SETTLE_MS = 1_000L
+
+        /** How often pages can bring a try forward. */
+        private const val HURRY_MS = 5_000L
 
         /** One thing that fails over and over is read again by itself this often at most. */
         private const val AGAIN_MS = 60_000L

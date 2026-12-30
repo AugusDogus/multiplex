@@ -509,7 +509,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     is Regained.One -> regain(regained.server)
                 }
                 Attempt.Refused -> settle(Attempt.Refused)
-                is Attempt.Failed -> Unit
+                is Attempt.Failed, Attempt.Over -> Unit
             }
             graph.servers.setGone(id, null)
         },
@@ -838,7 +838,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** One try to get back to a server: where it was, which needs no plex.tv, and then wherever plex.tv says it is. */
     private suspend fun reopen(id: String, tries: Int): Attempt<Regained> {
-        val h = home ?: return Attempt.Refused
+        val h = home ?: return Attempt.Over
         val server = serverNamed(id)
         val why = lookAt(id)
         if (server != null && why == null) {
@@ -856,6 +856,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // plex.tv would only say where it is.
             is Attempt.Failed -> Attempt.Failed(if (opened.why.why == ReachWhy.Plex || opened.why.why == ReachWhy.PlexError) gone else opened.why)
             Attempt.Refused -> Attempt.Refused
+            Attempt.Over -> Attempt.Over
         }
     }
 
@@ -896,7 +897,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** What the last try, or a server picked meanwhile, came to. False when that one does not answer either. */
     private fun settle(end: Attempt<OpenedAccount>): Boolean {
         when (end) {
-            is Attempt.Failed -> return false
+            is Attempt.Failed, Attempt.Over -> return false
             is Attempt.Opened -> show(end.value)
             Attempt.Refused -> {
                 watch.leaveAll()

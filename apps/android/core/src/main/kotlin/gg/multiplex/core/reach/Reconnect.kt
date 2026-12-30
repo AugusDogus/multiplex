@@ -17,13 +17,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 sealed interface Attempt<out T> {
     data class Opened<T>(val value: T) : Attempt<T>
 
-    /** The sign-in itself was refused. Nothing else ends the trying. */
+    /** plex.tv refused the sign-in itself, so the viewer has to sign in again. */
     data object Refused : Attempt<Nothing>
+
+    /** What it was for is not there any more, such as a Home that was left. It says nothing about the sign-in. */
+    data object Over : Attempt<Nothing>
     data class Failed(val why: Unreached) : Attempt<Nothing>
 }
 
 /**
- * Tries until the account opens or the sign-in is refused, further apart each time. [nowMs] is the
+ * Tries until the account opens, the sign-in is refused or nobody needs it any more, further apart each time. [nowMs] is the
  * clock [NextTry.Waiting] is told in.
  */
 class Reconnect<T>(first: Reaching, private val nowMs: () -> Long, private val attempt: suspend (tries: Int) -> Attempt<T>) {
@@ -47,7 +50,7 @@ class Reconnect<T>(first: Reaching, private val nowMs: () -> Long, private val a
         held.value = on
     }
 
-    /** Ends with [Attempt.Opened] or [Attempt.Refused]. */
+    /** Ends with anything but [Attempt.Failed]. */
     suspend fun run(): Attempt<T> = coroutineScope {
         val patience = launch {
             delay(PATIENCE_MS)
@@ -81,7 +84,7 @@ class Reconnect<T>(first: Reaching, private val nowMs: () -> Long, private val a
                     held.first { !it }
                     end = outcome
                 }
-                Attempt.Refused -> end = outcome
+                Attempt.Refused, Attempt.Over -> end = outcome
             }
         }
         patience.cancel()
