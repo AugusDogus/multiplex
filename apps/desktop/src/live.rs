@@ -937,18 +937,17 @@ impl Worker {
                     return Err(Error::Media);
                 }
                 self.session.playback_url(&self.catalog, &item)?;
-                let room = self
-                    .session
-                    .create(&media_item_title(&item), item.key(), &users)?;
-                let id = room.id.clone();
-                if let Err(error) = self.enter(room) {
-                    if let Err(cleanup) = self.session.leave(&id) {
-                        (self.send)(Update::Status(format!(
-                            "Could not close the new room. {cleanup}"
-                        )));
-                    }
-                    return Err(error);
+                if !self.is_playing(&item) {
+                    return self.make_room(&item, &users, Self::enter);
                 }
+                let made = self.make_room(&item, &users, Self::go_on_in);
+                return made.map_err(|error| {
+                    Error::RoomNotMade(Box::new(match error {
+                        // There is no room to leave and join again.
+                        Error::Socket => Error::Transport("/ws".into()),
+                        error => error,
+                    }))
+                });
             }
             Command::Join(id) => {
                 if self.room.is_none() {

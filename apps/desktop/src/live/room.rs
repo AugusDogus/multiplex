@@ -3,12 +3,15 @@ use super::{Command, Update, Worker, chase::Chase};
 use crate::{
     net::{Error, Result, Room, room_rating_key},
     playback::{PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState},
-    state::WatchTogetherState,
+    state::{RoomPhase, WatchTogetherState, media_item_title},
     syncplay_ws::Syncplay,
 };
 use mpx_core_rs::SyncplayAction;
 use mpx_protocol::MediaItem;
 use std::time::{Duration, Instant};
+
+/// How long a new room may take to let its first seat in.
+const SEAT_PATIENCE: Duration = Duration::from_secs(5);
 
 fn nudge_deadline(now: Instant, drift_ms: i64, playback_rate: f64) -> Option<Instant> {
     let delta = (playback_rate - 1.0).abs();
@@ -140,6 +143,59 @@ impl Worker {
         Ok(())
     }
 
+    /// Makes a room of a title and goes into it, with `enter`. One that cannot be used is taken back.
+    pub(super) fn make_room(
+        &mut self,
+        item: &MediaItem,
+        users: &[u64],
+        enter: impl FnOnce(&mut Self, Room) -> Result<()>,
+    ) -> Result<()> {
+        let title = media_item_title(item);
+        let room = self.session.create(&title, item.key(), users)?;
+        let id = room.id.clone();
+        enter(self, room).inspect_err(|_| {
+            if let Err(cleanup) = self.session.leave(&id) {
+                (self.send)(Update::Status(format!(
+                    "Could not close the new room. {cleanup}"
+                )));
+            }
+        })
+    }
+
+    /// Whether this title is in the player now, and its stream there.
+    pub(super) fn is_playing(&self, item: &MediaItem) -> bool {
+        self.player.is_some() && self.playing_key == item.key() && !self.has_stopped()
+    }
+
+    /// Takes the first seat in a room made of what plays, and tells the room where that is. The
+    /// player goes on as it is: nothing is loaded again, and no lobby shows.
+    pub(super) fn go_on_in(&mut self, room: Room) -> Result<()> {
+        let mut room = Syncplay::connect(&self.session, room)?;
+        room.wait_for_seat(SEAT_PATIENCE)?;
+        let tel = self.sample_player()?;
+        if tel.state == TransportState::Idle {
+            return Err(Error::Media);
+        }
+        let paused = tel.state == TransportState::Paused;
+        room.control(tel.position_ms, Some(paused))?;
+        room.state.phase = RoomPhase::Started;
+        self.chase = Chase::default();
+        self.reset_rate = None;
+        self.held_rate = None;
+        // The room sets the speed.
+        if tel.playback_rate != 1.0 {
+            let player = self.player.as_mut().ok_or(Error::Media)?;
+            player.set_rate(1.0)?;
+            self.chase.sent(crate::net::now_ms());
+        }
+        self.queue.clear();
+        self.show_queue();
+        self.last_progress = None;
+        self.room = Some(room);
+        self.in_new_room();
+        Ok(())
+    }
+
     /// Handles an error from the room's socket. Returns whether the room is connecting again.
     pub(super) fn room_failed(&mut self, error: Error) -> bool {
         // The socket is fine. One message is lost, not the room.
@@ -171,10 +227,10 @@ impl Worker {
         let previous = self.room.as_ref().ok_or(Error::Socket)?;
         let mut connecting = previous.state.clone();
         // A room that is already playing keeps its player on screen, not its lobby.
-        connecting.phase = if connecting.phase == crate::state::RoomPhase::Started {
-            crate::state::RoomPhase::Reconnecting
+        connecting.phase = if connecting.phase == RoomPhase::Started {
+            RoomPhase::Reconnecting
         } else {
-            crate::state::RoomPhase::Connecting
+            RoomPhase::Connecting
         };
         (self.send)(Update::Room(Box::new(connecting)));
         let room = self.session.join(&previous.state.room_id)?;
@@ -185,8 +241,8 @@ impl Worker {
         }
         let mut fresh = Syncplay::connect(&self.session, room)?;
         fresh.state.arriving = previous.state.arriving;
-        if previous.state.phase == crate::state::RoomPhase::Started {
-            fresh.state.phase = crate::state::RoomPhase::Reconnecting;
+        if previous.state.phase == RoomPhase::Started {
+            fresh.state.phase = RoomPhase::Reconnecting;
         }
         // Match the fresh machine's paused state until the first room replay.
         if let Some(player) = &mut self.player {
@@ -221,11 +277,10 @@ mod tests {
         in_window::{InWindowPlayer, LivePlayer},
         live::{
             support,
-            tests::{Preroll, TestResult, async_transcode, with_direct_play, with_fixture},
+            tests::{Preroll, TestResult, async_transcode, films, with_direct_play, with_fixture},
         },
         net::Client,
         playback::SeekTarget,
-        state::RoomPhase,
     };
     use mpx_core_rs::SyncplayEvent;
     use mpx_protocol::MediaKind;
@@ -262,6 +317,136 @@ mod tests {
         }
         assert!(matches!(session.leave("500"), Err(Error::Status(_, 500))));
         Ok(())
+    }
+
+    /// Rooms alone: what was asked of them and what the seat in one said. With `lets_in` false, a
+    /// room is made that nobody can take a seat in.
+    fn rooms(lets_in: bool) -> std::io::Result<(String, mpsc::Receiver<String>)> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let (tell, told) = mpsc::channel();
+        let seat = |stream: std::net::TcpStream, tell: mpsc::Sender<String>| -> TestResult {
+            let mut peer = tungstenite::accept(stream)?;
+            let hello = peer.read()?;
+            peer.send(hello)?;
+            // A new room stands at its beginning, and says so to everybody who comes in.
+            let state = serde_json::json!({"State":{"commandId":0,
+                "playstate":{"paused":true,"position":0.0,"doSeek":false,"setBy":null}}});
+            peer.send(tungstenite::Message::text(state.to_string()))?;
+            loop {
+                tell.send(peer.read()?.into_text()?.to_string())?;
+            }
+        };
+        thread::spawn(move || -> std::io::Result<()> {
+            for stream in listener.incoming() {
+                let mut stream = stream?;
+                let mut start = [0; 7];
+                stream.peek(&mut start)?;
+                if start.starts_with(b"GET /ws") {
+                    let tell = tell.clone();
+                    if lets_in {
+                        thread::spawn(move || seat(stream, tell).map_err(|e| e.to_string()));
+                    }
+                    continue;
+                }
+                let mut head = vec![0; 4096];
+                let read = stream.read(&mut head)?;
+                let head = String::from_utf8_lossy(&head[..read]);
+                let line: Vec<_> = head.split(' ').take(2).collect();
+                let _ = tell.send(line.join(" "));
+                let body = serde_json::json!({"id":"new","title":"First Light",
+                    "users":[{"id":1,"title":"Viewer 1"}]});
+                let body = body.to_string();
+                let length = body.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                )?;
+            }
+            Ok(())
+        });
+        Ok((origin, told))
+    }
+
+    #[test]
+    fn what_plays_goes_on_in_its_new_room() -> TestResult {
+        for paused in [false, true] {
+            with_fixture(|worker, fixture| {
+                let [film, next] = films(worker)?;
+                worker.queue.push_back(next);
+                let player = worker.player.as_mut().ok_or("player")?;
+                player.seek_ms(40_000)?;
+                player.set_rate(1.5)?;
+                if paused {
+                    player.pause()?;
+                } else {
+                    player.play()?;
+                }
+                let stream = player.telemetry().media_key;
+                let (origin, told) = rooms(true)?;
+                let own = worker.session.clone();
+                worker.session = own.with_rooms_at(&origin);
+                let made = worker.handle(Command::Create(Box::new(film), vec![2]));
+                worker.session = own;
+                made?;
+
+                let room = &worker.room.as_ref().ok_or("room")?.state;
+                assert_eq!(room.phase, RoomPhase::Started, "no lobby");
+                let clock = room.syncplay.snapshot();
+                assert_eq!((clock.position_ms, clock.paused), (40_000, paused));
+                assert_eq!(told.recv()?, "POST /rooms");
+                let said = std::iter::from_fn(|| told.recv_timeout(Duration::from_secs(3)).ok());
+                let state = said
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+                    .find(|frame| frame["State"]["ignoringOnTheFly"]["client"] == 1)
+                    .ok_or("the room was not told")?;
+                let place = &state["State"]["playstate"];
+                assert_eq!(place["position"], 40.0);
+                assert_eq!(place["paused"], paused);
+
+                let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+                assert_eq!((tel.media_key, tel.position_ms), (stream, 40_000));
+                assert_eq!(tel.state == TransportState::Paused, paused);
+                assert_eq!(tel.playback_rate, 1.0, "the room sets the speed");
+                assert!(worker.queue.is_empty());
+                let opened = |u| matches!(u, Update::Details(..) | Update::Stopped);
+                assert!(!fixture.updates.try_iter().any(opened));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_room_that_cannot_be_used_is_taken_back_and_the_film_goes_on() -> TestResult {
+        with_fixture(|worker, fixture| {
+            let [film, _] = films(worker)?;
+            let player = worker.player.as_mut().ok_or("player")?;
+            player.seek_ms(40_000)?;
+            player.play()?;
+            let (origin, told) = rooms(false)?;
+            let own = worker.session.clone();
+            worker.session = own.with_rooms_at(&origin);
+            let made = worker.handle(Command::Create(Box::new(film), vec![]));
+            worker.session = own;
+            let said = made.err().ok_or("it was made")?.to_string();
+            assert_eq!(
+                said,
+                "The room was not made. Plex did not answer. Check your connection, then try again."
+            );
+            assert!(worker.room.is_none());
+            let asked: Vec<_> = told.try_iter().collect();
+            assert_eq!(asked, ["POST /rooms", "DELETE /rooms/new"]);
+            let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+            assert_eq!(
+                (tel.position_ms, tel.state),
+                (40_000, TransportState::Playing)
+            );
+            let gone = |u| matches!(u, Update::Stopped | Update::Room(_));
+            assert!(!fixture.updates.try_iter().any(gone));
+            Ok(())
+        })
     }
 
     #[test]

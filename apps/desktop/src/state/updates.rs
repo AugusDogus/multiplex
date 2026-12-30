@@ -384,6 +384,8 @@ impl DesktopState {
                 Update::Room(room) => {
                     let changed = self.room.room_id != room.room_id;
                     let left = room.room_id.is_empty();
+                    // Only what plays already makes a room that is under way at once.
+                    let goes_on = self.creating_room && room.phase == RoomPhase::Started;
                     if changed {
                         self.invitations = None;
                         self.rooms_request = Arc::new(());
@@ -400,6 +402,7 @@ impl DesktopState {
                     self.load_faces();
                     match (changed, left) {
                         (true, false) if arriving => {}
+                        (true, false) if goes_on => self.panel = Panel::Closed,
                         (true, false) => self.show_lobby(),
                         (true, true) if self.screen == Screen::Rooms => self.open_home(),
                         (true, true) => self.refresh_rooms(),

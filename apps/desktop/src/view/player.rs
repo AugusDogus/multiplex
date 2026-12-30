@@ -613,6 +613,17 @@ fn side() -> El {
     row().grow(1.0).flex_basis(0.0).min_w(0.0).items_center()
 }
 
+/// Makes a room of what plays, where the room's own button is once there is one.
+fn together_button() -> El {
+    icon_control(
+        "player-together",
+        "Watch Together",
+        &ICON_USERS,
+        space::LG + space::XS,
+        |s| s.watch_together(s.playing_to_share()),
+    )
+}
+
 /// Opens the queue. It shows only while something is in it.
 fn queue_button(s: &DesktopState) -> Option<El> {
     let button = icon_control(
@@ -684,10 +695,11 @@ fn controls(s: &DesktopState, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
                 .child(transport_button(s, TransportControl::ToggleMute))
                 .child(volume(s)),
         )
-        .children(
-            s.in_room()
-                .then(|| transport_button(s, TransportControl::ToggleRoom)),
-        )
+        .children(if s.in_room() {
+            Some(transport_button(s, TransportControl::ToggleRoom))
+        } else {
+            s.playing_to_share().map(|_| together_button())
+        })
         .children(queue_button(s))
         .child(settings_button(s))
         .child(
