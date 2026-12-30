@@ -353,6 +353,16 @@ public enum Discovery {
         }
     }
 
+    /// The same for a server that did not answer `tries` times: a slow one gets longer each time, and the
+    /// first time one lost request does not count.
+    public static func check(_ ctx: PlexContext, _ server: VerifiedServer, tries: Int) async -> ReachWhy? {
+        let timeout = ReconnectTiming.identityTimeout(tries)
+        let why = await check(ctx, server, timeout: timeout)
+        guard why != nil, tries == 0 else { return why }
+        try? await Task.sleep(for: .seconds(1))
+        return await check(ctx, server, timeout: timeout)
+    }
+
     /// Asks every media server of the account who it is, owned servers first.
     public static func survey(_ ctx: PlexContext, token: String, timeout: Duration = .seconds(4)) async throws(PlexError) -> ServerSurvey {
         let servers = try await resources(ctx, token: token)

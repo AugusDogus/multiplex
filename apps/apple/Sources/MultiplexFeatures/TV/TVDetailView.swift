@@ -27,7 +27,7 @@ struct TVDetailView: View {
     /// The actions sit right above the first shelf's place, so the top of the next row shows.
     private static let headerHeight = TVFrame.shelfTop + TVFrame.gap
 
-    private var shown: MediaItem { full ?? item }
+    private var shown: MediaItem { app.placed(full ?? item) }
 
     var body: some View {
         let spotlight = app.spotlight(for: shown)
@@ -304,7 +304,7 @@ struct TVSeasonView: View {
                         label: [episode.episodeCode, episode.title].compactMap { $0 }.joined(separator: ", "),
                         artwork: app.artwork(episode.thumb ?? episode.backdropPath, width: TVFrame.still * displayScale, aspect: MultiplexTile.Shape.still.aspect),
                         shape: .still,
-                        progress: episode.progressFraction,
+                        progress: app.placed(episode).progressFraction,
                         caption: TVCaption(title: episode.title, detail: episode.episodeListLabel),
                         spotlight: app.spotlight(for: episode)
                     ) {

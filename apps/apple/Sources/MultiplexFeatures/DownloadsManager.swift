@@ -200,11 +200,13 @@ public final class DownloadsManager {
         title: String,
         positionMs: UInt64,
         durationMs: UInt64,
-        isAtEnd: Bool
+        isAtEnd: Bool,
+        known: KnownPlace?
     ) {
         guard durationMs > 0 else { return }
         let clampedPosition = min(positionMs, durationMs)
-        let wasFinished = pendingProgress.first(where: { $0.key == key })?.isFinished ?? false
+        let kept = pendingProgress.first { $0.key == key }
+        let wasFinished = kept?.isFinished ?? false
         let updated = OfflinePlaybackProgress(
             key: key,
             title: title,
@@ -212,7 +214,8 @@ public final class DownloadsManager {
             durationMs: durationMs,
             isFinished: isAtEnd || wasFinished,
             isAtEnd: isAtEnd,
-            updatedAt: Date()
+            updatedAt: Date(),
+            known: known ?? kept?.known
         )
         if let idx = pendingProgress.firstIndex(where: { $0.key == key }) {
             pendingProgress[idx] = updated
@@ -227,7 +230,7 @@ public final class DownloadsManager {
     func acknowledgeProgress(for key: DownloadKey, isWatched: Bool, positionMs: UInt64) {
         guard let current = pendingProgress.first(where: { $0.key == key }) else { return }
         guard current.isFinished, !isWatched else { return clearOfflineProgress(for: key) }
-        recordOfflineProgress(key: key, title: current.title, positionMs: positionMs, durationMs: current.durationMs, isAtEnd: false)
+        recordOfflineProgress(key: key, title: current.title, positionMs: positionMs, durationMs: current.durationMs, isAtEnd: false, known: current.known)
     }
 
     public func clearOfflineProgress(for key: DownloadKey) {

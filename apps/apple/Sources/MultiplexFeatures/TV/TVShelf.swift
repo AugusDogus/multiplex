@@ -223,7 +223,7 @@ struct TVItemTile: View {
             artwork: app.artwork(item.flatMap { ItemTile.artworkPath(for: $0, shape: shape) }, width: width * displayScale, aspect: shape.aspect, from: source),
             shape: shape,
             width: width,
-            progress: item?.progressFraction,
+            progress: item.map(app.placed)?.progressFraction,
             badge: item?.playable == .live ? .live : nil,
             caption: captioned ? item.map(caption) ?? TVCaption(title: " ") : nil,
             spotlight: item.map { app.spotlight(for: $0, on: source) },

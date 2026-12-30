@@ -30,7 +30,7 @@ struct DetailView: View {
         let revision: Int
     }
 
-    private var shown: MediaItem { full ?? item }
+    private var shown: MediaItem { app.placed(full ?? item) }
     private var isCompact: Bool { CardLayout.isCompact(sizeClass) }
     private var isMusic: Bool { ["artist", "album"].contains(item.type) }
     /// Played as a list, and not something to tick off as watched.
@@ -566,7 +566,7 @@ private struct EpisodeRow: View {
                         .background(theme.palette.accent.color, in: Circle())
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if let progress = episode.progressFraction {
+                    if let progress = app.placed(episode).progressFraction {
                         MultiplexTokens.dark.textPrimary.color
                             .frame(width: width * progress, height: CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx))
                     }

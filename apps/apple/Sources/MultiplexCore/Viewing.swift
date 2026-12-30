@@ -93,8 +93,16 @@ public final class ViewingReporter {
     }
 
     private var heard = Heard.nothing
+    /// What the server has of each viewing, by its `id`.
+    private var known: [String: KnownPlace] = [:]
 
     public init() {}
+
+    /// What the server had of a title when it was opened.
+    public func opens(_ id: String, _ place: KnownPlace?) { known[id] = place }
+
+    /// What the server is known to have by now.
+    public func known(_ id: String) -> KnownPlace? { known[id] }
 
     /// Whether the server owes the viewing `id` a view for `report`, were it to get lost.
     public func owes(_ report: ProgressReport, id: String) -> Bool {
@@ -112,6 +120,11 @@ public final class ViewingReporter {
         }
         try await PlexLibrary.timeline(
             context, server, ratingKey: report.ratingKey, state: report.state, timeMs: report.positionMs, durationMs: report.durationMs
+        )
+        let views = known[id]?.viewCount ?? 0
+        known[id] = KnownPlace(
+            offsetMs: report.isWatched ? 0 : report.positionMs,
+            viewCount: report.isWatched && heard != .counted(id) ? views + 1 : views
         )
         heard = report.isWatched ? .counted(id) : report.positionMs > 0 ? .underway(id) : .nothing
     }

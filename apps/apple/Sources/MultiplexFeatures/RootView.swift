@@ -395,7 +395,7 @@ struct ItemTile: View {
             subtitle: subtitle,
             artwork: app.artwork(Self.artworkPath(for: item, shape: shape), width: tileWidth * displayScale, aspect: shape.aspect),
             shape: shape,
-            progress: item.progressFraction,
+            progress: app.placed(item).progressFraction,
             badge: item.playable == .live ? .live : nil,
             width: width,
             action: action

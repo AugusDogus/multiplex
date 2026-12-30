@@ -131,8 +131,29 @@ public struct DownloadKey: Codable, Sendable, Hashable {
     }
 }
 
-/// Playback progress persisted locally while offline and sent to PMS automatically once the user
-/// reconnects.
+/// What a server is known to have had of the viewer's own in a title.
+public struct KnownPlace: Codable, Sendable, Equatable {
+    public let offsetMs: UInt64
+    public let viewCount: Int
+
+    public init(offsetMs: UInt64, viewCount: Int) {
+        self.offsetMs = offsetMs
+        self.viewCount = viewCount
+    }
+
+    public init(_ item: MediaItem) {
+        self.init(offsetMs: UInt64(max(0, item.viewOffset ?? 0).whole), viewCount: item.viewCount ?? 0)
+    }
+
+    /// Two reports of one place can differ by this much.
+    private static let samePlaceMs: UInt64 = 1_000
+
+    func isNear(_ positionMs: UInt64) -> Bool { max(offsetMs, positionMs) - min(offsetMs, positionMs) <= Self.samePlaceMs }
+
+    func isSame(as other: KnownPlace) -> Bool { viewCount == other.viewCount && isNear(other.offsetMs) }
+}
+
+/// Playback progress kept on this device while its server does not answer, and sent once that does.
 public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiable {
     public let key: DownloadKey
     public let title: String
@@ -144,6 +165,8 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
     /// were all judged as videos.
     private var atEnd: Bool?
     public var updatedAt: Date
+    /// What the server had when it last answered; `nil` in records from before this was kept.
+    public private(set) var known: KnownPlace?
 
     public var id: String { key.storageID }
 
@@ -155,7 +178,7 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
     public var startMs: UInt64 { isAtEnd ? 0 : positionMs }
 
     enum CodingKeys: String, CodingKey {
-        case key, title, positionMs, durationMs, atEnd, updatedAt
+        case key, title, positionMs, durationMs, atEnd, updatedAt, known
         case isFinished = "scrobbled"
     }
 
@@ -166,7 +189,8 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
         durationMs: UInt64,
         isFinished: Bool,
         isAtEnd: Bool? = nil,
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        known: KnownPlace? = nil
     ) {
         self.key = key
         self.title = title
@@ -175,6 +199,33 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
         self.isFinished = isFinished
         atEnd = isAtEnd
         self.updatedAt = updatedAt
+        self.known = known
+    }
+
+    enum Verdict: Equatable {
+        case send
+        /// The server has it already.
+        case arrived
+        /// The title was watched or marked elsewhere since.
+        case newer
+    }
+
+    /// The clocks of two machines can differ by this much.
+    private static let clockSkew: TimeInterval = 60
+
+    /// What to do with this record, now that its server says what it has of the title.
+    func verdict(_ item: MediaItem) -> Verdict {
+        let there = KnownPlace(item)
+        if isFinished {
+            if let known, there.viewCount > known.viewCount { return .arrived }
+        } else if there.offsetMs > 0, there.isNear(positionMs) {
+            return .arrived
+        }
+        if there.isSame(as: known ?? KnownPlace(offsetMs: 0, viewCount: 0)) { return .send }
+        // Without a time, or with one as good as the same, what the server has counts as newer: a place
+        // lost is better than one overwritten.
+        guard let viewedAt = item.lastViewedAt else { return .newer }
+        return Date(timeIntervalSince1970: TimeInterval(viewedAt)) + Self.clockSkew < updatedAt ? .send : .newer
     }
 
     /// Returns the verified server that owns this offline progress record for `profileUUID`,
@@ -190,7 +241,8 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
     /// Sends matching pending progress records to their owning PMS. A finished viewing goes as one
     /// `/:/scrobble`, which is one view; a report from the end as well could count another. A place
     /// that is not at the end goes as a `stopped` `/:/timeline`, after the scrobble, which drops it.
-    /// Records belonging to other profiles or to servers absent from `servers` are skipped untouched
+    /// A record is dropped unsent when the server has it already, or has something newer, or no longer has
+    /// the title. Records belonging to other profiles or to servers absent from `servers` are skipped untouched
     /// and preserved locally, and so is a finished viewing of `playing`, whose own reports go on.
     public static func flush(
         _ records: [OfflinePlaybackProgress],
@@ -206,6 +258,11 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
                   !(record.isFinished && record.key == playing)
             else { continue }
             do throws(PlexError) {
+                let now = try await PlexLibrary.metadata(context, targetServer, ratingKey: record.key.ratingKey, includeMarkers: false)
+                guard record.verdict(now) == .send else {
+                    flushedKeys.append(record.key)
+                    continue
+                }
                 if record.isFinished {
                     try await PlexLibrary.scrobble(context, targetServer, ratingKey: record.key.ratingKey)
                     // Sending a counted viewing again would count it twice, so its place is not worth a retry.
@@ -222,6 +279,8 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
                     )
                     if !record.isFinished { flushedKeys.append(record.key) }
                 }
+            } catch .httpStatus(_, _, 404), .itemNotFound {
+                flushedKeys.append(record.key)
             } catch {
                 failures.append(OfflineProgressFlushFailure(key: record.key, error: error))
             }

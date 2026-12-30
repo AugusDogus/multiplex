@@ -162,6 +162,7 @@ public final class PlayerModel {
             MainActor.assumeIsolated {
                 // A room's title waiting in its lobby has not started: its resume point stays.
                 guard let self, self.controller.state.positionMs > 0 else { return }
+                if self.controller.state.isUnderWay, let snapshot = self.snapshotCurrentTimeline() { self.keep(snapshot) }
                 self.reportTimelineNow(state: self.controller.state.isUnderWay ? .playing : .paused)
             }
         }
@@ -360,7 +361,8 @@ public final class PlayerModel {
     }
 
     /// Plans and starts `item`. Tracks start a queue (`queue` defaults to just this track).
-    public func play(_ item: MediaItem, queue tracks: [MediaItem] = [], episodeQueue episodes: [MediaItem] = []) {
+    /// - Parameter fromStart: Whether to leave the place this device or the server keeps alone.
+    public func play(_ item: MediaItem, queue tracks: [MediaItem] = [], episodeQueue episodes: [MediaItem] = [], fromStart: Bool = false) {
         if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
             flushStopped(previous)
         }
@@ -383,7 +385,7 @@ public final class PlayerModel {
             followingEpisode = nextInSeason
             upNextEpisodeQueue = nextInSeason != nil ? episodes : []
             startAtDefaultQuality(on: server)
-            start(item, presentation: .video(item))
+            start(item, presentation: .video(item), fromStart: fromStart)
             isFullScreen = true
         }
         updateRemoteControls(for: item)
@@ -437,10 +439,10 @@ public final class PlayerModel {
         nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
     }
 
-    private func start(_ item: MediaItem, presentation: Presentation) {
+    private func start(_ item: MediaItem, presentation: Presentation, fromStart: Bool = false) {
         let scopedKey = currentScopedDownloadKey(for: item.ratingKey)
         let offline = scopedKey.flatMap { downloads?.offlineProgress(for: $0) }
-        let resumeMs = item.placeMs(saved: offline?.startMs)
+        let resumeMs = fromStart ? 0 : item.placeMs(saved: offline?.startMs)
         start(
             item,
             presentation: presentation,
@@ -598,6 +600,10 @@ public final class PlayerModel {
             ?? (isSameItem ? activeDownloadKey : nil)
             ?? currentScopedDownloadKey(for: item.ratingKey)
         activeDownloadKey = resolvedDownloadKey
+        if !isSameItem {
+            let kept = resolvedDownloadKey.flatMap { downloads?.offlineProgress(for: $0) }
+            reporter.opens(resolvedDownloadKey?.storageID ?? item.ratingKey, kept.map(\.known) ?? KnownPlace(item))
+        }
         let targetServer = targetServer(for: resolvedDownloadKey)
 
         // A downloaded title starts from its file, and moves to the server only for a track or quality
@@ -723,6 +729,8 @@ public final class PlayerModel {
                   let self,
                   self.current?.ratingKey == ratingKey,
                   self.targetServerForPlayback?.machineIdentifier == server.machineIdentifier else { return }
+            // The tile it was opened from can be older than what the server has.
+            self.reporter.opens(self.playingKey?.storageID ?? ratingKey, KnownPlace(enriched))
             // A copy on this device plays the tracks chosen here, which the server does not hear of.
             if self.isPlayingLocalFile, let key = self.activeDownloadKey { enriched = self.withPreferredTracks(enriched, key: key) }
             if let deviceChoice = self.deviceChoice { enriched = enriched.selecting(deviceChoice) }
@@ -943,7 +951,12 @@ public final class PlayerModel {
     /// - Parameter isTurn: Whether this is the report that makes the item watched.
     private func send(_ state: TimelineState, _ snapshot: TimelineSnapshot, isTurn: Bool = false) {
         // Decided now: the current server may be another one by the time the reports before this are through.
-        guard let targetServer = targetServer(for: snapshot.downloadKey) else { return keep(snapshot) }
+        guard let targetServer = targetServer(for: snapshot.downloadKey) else {
+            keep(snapshot)
+            return
+        }
+        // A server that takes long to answer must not cost the place when the app is closed meanwhile.
+        if state != .playing { keep(snapshot) }
         let previous = lastReport
         let report = Task { [weak self] in
             await previous?.value
@@ -974,30 +987,41 @@ public final class PlayerModel {
                 downloads?.acknowledgeProgress(for: key, isWatched: snapshot.isWatched, positionMs: snapshot.positionMs)
             }
         } catch {
-            keep(snapshot)
-            reportNonFatal(
-                error,
-                key: "timeline-\(snapshot.item.ratingKey)",
-                userMessage: state == .stopped
-                    ? "\(targetServer.name) was not told where you stopped in \"\(snapshot.item.title)\"."
-                    : "\(targetServer.name) is not hearing how far you are, so it may not remember your place."
-            )
+            let isKept = keep(snapshot)
+            // While it plays, a place that is kept is nothing to know about.
+            if state == .stopped || !isKept {
+                reportNonFatal(
+                    error,
+                    key: "timeline-\(snapshot.item.ratingKey)",
+                    userMessage: "\(targetServer.name) was not told where you are in \"\(snapshot.item.title)\"."
+                        + (isKept ? " Your place is kept on this device, and sent once it answers." : "")
+                )
+            }
+            if error.isTransient { onServerSilent?() }
         }
         if state == .stopped || isTurn { onProgressCommitted?() }
     }
 
-    /// Keeps `snapshot` on this device to send later.
-    private func keep(_ snapshot: TimelineSnapshot) {
-        guard let key = snapshot.downloadKey else { return }
+    /// Whether what plays comes from the server. A report that another title has stopped would end it there.
+    var isStreaming: Bool { current != nil && !isPlayingLocalFile }
+    /// Whether the last title's own report that it stopped is still on its way.
+    var isSayingGoodbye: Bool { farewell != nil }
+
+    /// Keeps `snapshot` on this device to send later. Returns whether it could.
+    @discardableResult
+    private func keep(_ snapshot: TimelineSnapshot) -> Bool {
+        guard let key = snapshot.downloadKey else { return false }
         // From the end of a viewing Plex has counted already, there is nothing left to say.
-        if snapshot.isWatched, !reporter.owes(snapshot.report(.stopped), id: snapshot.viewingID) { return }
+        if snapshot.isWatched, !reporter.owes(snapshot.report(.stopped), id: snapshot.viewingID) { return true }
         downloads?.recordOfflineProgress(
             key: key,
             title: snapshot.item.title,
             positionMs: snapshot.positionMs,
             durationMs: snapshot.durationMs,
-            isAtEnd: snapshot.isWatched
+            isAtEnd: snapshot.isWatched,
+            known: reporter.known(snapshot.viewingID)
         )
+        return downloads != nil
     }
 
     private func reportNonFatal(_ error: PlexError, key: String, userMessage: String) {

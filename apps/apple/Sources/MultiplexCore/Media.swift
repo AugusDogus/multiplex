@@ -1610,6 +1610,15 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     /// whose place is worth keeping.
     public var isShortSong: Bool { type == "track" && (duration ?? 0) < 20 * 60 * 1000 }
 
+    /// The same item with the place this device keeps for it, which its server has not heard of.
+    public func placed(at kept: OfflinePlaybackProgress?) -> MediaItem {
+        guard let kept else { return self }
+        if kept.isAtEnd { return markingWatched(true) }
+        var copy = self
+        copy.viewOffset = Double(kept.positionMs)
+        return copy
+    }
+
     /// Where Play goes on from, or 0. `saved` is a place this device still has to tell the server.
     public func placeMs(saved: UInt64? = nil) -> UInt64 {
         isShortSong ? 0 : saved ?? UInt64(max(0, viewOffset ?? 0).whole)
