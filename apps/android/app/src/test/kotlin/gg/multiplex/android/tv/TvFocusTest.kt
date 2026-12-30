@@ -38,6 +38,7 @@ import gg.multiplex.android.ui.tv.Tv
 import gg.multiplex.android.ui.tv.TvColumn
 import gg.multiplex.android.ui.tv.TvFocus
 import gg.multiplex.android.ui.tv.TvFocusScope
+import gg.multiplex.android.ui.tv.TvList
 import gg.multiplex.android.ui.tv.TvMenu
 import gg.multiplex.android.ui.tv.TvPage
 import gg.multiplex.android.ui.tv.TvPanelList
@@ -256,6 +257,31 @@ class TvFocusTest {
         press(Direction.Left)
         assertEquals(listOf(Direction.Left), edges)
         node("a0").assertIsFocused()
+    }
+
+    @Test
+    fun `a short list stays where it is as focus goes down it, and a long one scrolls just enough`() {
+        val focus = TvFocus()
+        var count by mutableStateOf(3)
+        compose.setContent {
+            TvTheme {
+                val rows = (0 until count).map { "copy$it" }
+                TvFocusScope(focus, rows.map { FocusRow(it, listOf(it)) }, active = true, Modifier.fillMaxSize()) {
+                    TvList(rows, gap = 8.dp) { rows.forEach { row -> item(key = row) { Box(Modifier.size(400.dp, 60.dp).focusSpot(row, row).testTag(row).focusable()) } } }
+                }
+            }
+        }
+        val first = node("copy0").getUnclippedBoundsInRoot().top
+        press(Direction.Down, Direction.Down)
+        node("copy2").assertIsFocused()
+        assertEquals(first.value, node("copy0").getUnclippedBoundsInRoot().top.value, 1f)
+        count = 30
+        compose.waitForIdle()
+        repeat(27) { press(Direction.Down) }
+        node("copy29").assertIsFocused()
+        assertTrue("${node("copy29").getUnclippedBoundsInRoot()}", node("copy29").getUnclippedBoundsInRoot().bottom <= 540.dp)
+        repeat(29) { press(Direction.Up) }
+        assertEquals(first.value, node("copy0").getUnclippedBoundsInRoot().top.value, 1f)
     }
 
     @Test

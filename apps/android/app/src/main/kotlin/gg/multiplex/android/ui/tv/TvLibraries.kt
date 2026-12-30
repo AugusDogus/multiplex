@@ -155,7 +155,7 @@ internal fun TvOfflineLibrary(copies: List<DownloadState.Done>, viewModel: AppVi
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize()) {
         PageTitle("Offline Downloads")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
-            TvColumn(rows.map { it.key }, rest = gridRest, gap = Tv.quarter) {
+            TvList(rows.map { it.key }, gap = Tv.quarter) {
                 copies.forEach { copy ->
                     val key = copy.file.absolutePath
                     item(key = key) {
