@@ -539,6 +539,7 @@ export function useTrackSettings(args: {
     setClientTrack({
       url: URL.createObjectURL(new Blob([result.success], { type: "text/vtt" })),
       label,
+      isStyled: Subtitles.isStyled(result.success),
       ...(language === undefined ? {} : { language }),
     });
   }, []);

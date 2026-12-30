@@ -234,6 +234,9 @@ export const Subtitles = {
       : Result.fail(`no ${format.toUpperCase()} cues with valid timings were found`);
   },
 
+  /** Whether a WebVTT file says how its lines look. */
+  isStyled: (vtt: string) => /^STYLE[ \t]*$/m.test(vtt),
+
   /** Fetch an external subtitle file from the verified server and convert it to WebVTT. */
   load: (
     ctx: PlexContext,

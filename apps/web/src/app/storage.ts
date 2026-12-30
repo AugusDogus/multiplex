@@ -1,6 +1,7 @@
 import { Result, Schema as S } from "effect";
 import { MediaItem, MediaKind } from "../client/library";
 import { PinnedSource } from "../client/pinnedSources";
+import { CaptionSize } from "../components/ui/captionSize";
 import { PlaybackPreferences, Preferences } from "../client/playbackPreferences";
 import { WatchlistEntry } from "../client/watchlist";
 
@@ -120,6 +121,7 @@ const keys = {
   sound: "mpx.sound",
   speed: "mpx.speed",
   chosenTracks: "mpx.chosenTracks",
+  captionSize: "mpx.captionSize",
   pendingAuth: "mpx.pendingAuth",
 } as const;
 
@@ -208,6 +210,8 @@ export const Storage = {
     const others = chosenTracks().filter((chosen) => chosen !== video);
     write(keys.chosenTracks, [...others, video].slice(-chosenLimit).join("\n"));
   },
+  captionSize: (): CaptionSize => CaptionSize.parse(read(keys.captionSize)) ?? CaptionSize.standard,
+  saveCaptionSize: (size: CaptionSize) => write(keys.captionSize, size),
   /** Machine identifier of the server last browsed, which the next start opens. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
