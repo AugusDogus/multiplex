@@ -1,10 +1,12 @@
 /** Pages on the account's other servers, and choosing the server that Home is on. */
 import { Result } from "effect";
+import { useRef } from "react";
 import { flushSync } from "react-dom";
 import type { VerifiedServer } from "../client/discovery";
-import { Problem } from "../client/problem";
+import { type Described, Problem } from "../client/problem";
 import type { Account } from "./account";
 import { Ready } from "./catalogCache";
+import type { ServerCatalog } from "./Home";
 import type { ItemPages } from "./items";
 import type { LibraryRoute } from "./LibraryView";
 import { deadLink, linkUnreachable } from "./linkProblems";
@@ -15,9 +17,19 @@ import type { PageCaches } from "./pageCache";
 import { type Found, Palette } from "./palette";
 import type { Route } from "./router";
 import { runResult } from "./run";
+import { partialCatalog, type SectionsByServer } from "./serverLibraries";
 import type { Notices } from "./useNotice";
 
-export function serverPages(
+/** A server that was read this recently is not read again when a page on it opens. */
+const freshMs = 30_000;
+
+/** Only all of a server says whether it has Live TV, and which library is the first of a kind. */
+const isEnough = (view: View, catalog: ServerCatalog | undefined) =>
+  view.kind !== "Library" || catalog?.partial !== true;
+
+type Answer<A> = Promise<Result.Result<A, Described>>;
+
+export function useServerPages(
   /** As it is for Home. */
   atHome: Ready,
   account: Account,
@@ -25,6 +37,7 @@ export function serverPages(
   nav: Navigation,
   items: ItemPages,
   caches: PageCaches,
+  sections: SectionsByServer,
   notices: Notices,
 ) {
   const { client, session, servers } = atHome;
@@ -32,14 +45,69 @@ export function serverPages(
   const here = Ready.at(atHome, page.server).catalog.server;
   const homeServer = atHome.catalog.server;
   const isOnScreen = (machineIdentifier: string) => machineIdentifier === here.machineIdentifier;
+  const serverOf = (machineIdentifier: string) =>
+    servers.find((s) => s.machineIdentifier === machineIdentifier);
+  const isSignedIn = () => account.current()?.session.token === token;
+  /** When each server was last read behind a page on it, or that it is being read. */
+  const reads = useRef(new Map<string, "Reading" | number>());
 
-  /** Reads a server, saying so in the header; nothing if it fails or something else was opened. */
-  async function read(server: VerifiedServer): Promise<Read | undefined> {
+  /** What `view` can open with right now, without asking the server. */
+  function known(server: VerifiedServer, view: View): ServerCatalog | undefined {
+    const { machineIdentifier } = server;
+    const listed = sections.get(machineIdentifier);
+    const catalog =
+      Ready.catalogOf(atHome, machineIdentifier) ??
+      (listed?.kind === "Loaded" ? partialCatalog(server, listed) : undefined);
+    return isEnough(view, catalog) ? catalog : undefined;
+  }
+
+  /** As little as `view` can open with, for a server that nothing is known of. */
+  async function ask(server: VerifiedServer, view: View): Answer<ServerCatalog> {
+    if (view.kind === "Library")
+      return Result.map(await runResult(loadServer(client, server)), ({ catalog }) => catalog);
+    const listed = await runResult(client.sections(server));
+    return Result.map(listed, (all) => partialCatalog(server, { sections: all }));
+  }
+
+  /**
+   * Reads all of a server while a page on it is open already. What the viewer changes there
+   * meanwhile may not be in the answer, so it is asked again then.
+   */
+  async function readBehind(server: VerifiedServer) {
+    const id = server.machineIdentifier;
+    const last = reads.current.get(id);
+    if (last === "Reading" || (last !== undefined && performance.now() - last < freshMs)) return;
+    reads.current.set(id, "Reading");
+    const { clock } = caches.of(id).details;
+    const changes = () => `${clock.version()} ${account.edits.removed.size}`;
+    async function read(): Answer<Read> {
+      const before = changes();
+      const result = await runResult(loadServer(client, server));
+      return before === changes() || !isSignedIn() ? result : read();
+    }
+    const result = await read();
+    reads.current.delete(id);
+    if (!isSignedIn()) return;
+    if (Result.isSuccess(result)) {
+      reads.current.set(id, performance.now());
+      return account.visit(token, result.success);
+    }
+    // Its pages stay, and say themselves what did not come.
+    const shown = account.current()?.visited.get(id);
+    if (page.latestServer() === id && shown?.partial === true)
+      notices.remind(
+        "Server",
+        Problem.of(result.failure, { before: `Not everything on ${server.name} could be read.` }),
+      );
+  }
+
+  /** Waits for something that has to be there first, with a spinner in the header. */
+  async function waitFor<A>(server: VerifiedServer, asked: Answer<A>) {
     const turn = page.begin();
     const label = `Opening ${server.name}`;
     page.setStatus(label);
-    const result = await runResult(loadServer(client, server));
-    if (account.current()?.session.token !== token) return undefined;
+    const result = await asked;
+    if (!isSignedIn()) return undefined;
     page.setStatus((now) => (now === label ? null : now));
     // Opening anything else meanwhile, such as a library on a third server, wins.
     if (turn.isOver()) return undefined;
@@ -59,26 +127,33 @@ export function serverPages(
 
   /** Opens `view`, with `stage` over it, on any server. Home stays on its own. */
   async function visit(machineIdentifier: string, view: View, stage: Stage = idle) {
+    const go = () => nav.go(view, stage, "push", machineIdentifier);
     if (isOnScreen(machineIdentifier) || machineIdentifier === homeServer.machineIdentifier)
-      return nav.go(view, stage, "push", machineIdentifier);
-    const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
+      return go();
+    const server = serverOf(machineIdentifier);
     if (server === undefined) return;
-    const opened = await read(server);
-    if (opened === undefined) return;
-    account.visit(token, opened);
-    nav.go(view, stage, "push", machineIdentifier);
+    const catalog = known(server, view) ?? (await waitFor(server, ask(server, view)));
+    if (catalog === undefined) return;
+    account.visit(token, { catalog });
+    go();
+    void readBehind(server);
   }
 
   return {
     /** Puts Home on another server, and goes there. */
     moveHome: async (machineIdentifier: string) => {
-      const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
+      const server = serverOf(machineIdentifier);
       if (server === undefined || machineIdentifier === homeServer.machineIdentifier) return;
-      const opened = await read(server);
-      if (opened === undefined) return;
-      account.moveHome(token, opened);
+      const visited = Ready.catalogOf(atHome, machineIdentifier);
+      const read =
+        visited !== undefined && visited.partial !== true
+          ? { catalog: visited, notice: null }
+          : await waitFor(server, runResult(loadServer(client, server)));
+      if (read === undefined) return;
+      account.moveHome(token, read);
       // Back returns to a page of the old server, whose address names it. Home names none.
       nav.go(home, idle, "replace", machineIdentifier);
+      if (read.catalog === visited) void readBehind(server);
     },
 
     /** Opens a library on any server. */
@@ -102,41 +177,46 @@ export function serverPages(
     },
 
     /**
-     * Go where an address on another server leads: read that server, then `draw` the page. If it
+     * Go where an address on another server leads: move to that server, then `draw` the page. If it
      * cannot be reached, say so and stay, since the same number here is something else.
      */
     followLink: async (route: Route, machineIdentifier: string, turn: Turn, draw: () => void) => {
+      // Never while React is drawing, which could not show the server before `draw` runs.
+      await Promise.resolve();
+      if (turn.isOver()) return;
+      const view = viewOf(route);
+      function show(server: VerifiedServer, catalog: ServerCatalog) {
+        const stage: Stage =
+          route.kind === "Item" || route.kind === "Watch"
+            ? { kind: "Opening", ratingKey: route.ratingKey }
+            : idle;
+        flushSync(() => {
+          account.visit(token, { catalog });
+          nav.settle(view, stage, machineIdentifier);
+        });
+        draw();
+        if (machineIdentifier !== homeServer.machineIdentifier) void readBehind(server);
+      }
+      const connected = serverOf(machineIdentifier);
+      const already = connected && known(connected, view);
+      if (connected && already) return show(connected, already);
+
       page.setStatus("Opening the server this link is on");
-      const isLinked = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
       // Not connected (yet): it may be one that is still answering.
-      const server = servers.find(isLinked) ?? (await account.everyServer()).find(isLinked);
+      const server =
+        connected ??
+        (await account.everyServer()).find((s) => s.machineIdentifier === machineIdentifier);
       if (turn.isOver()) return;
       if (server === undefined) return nav.stay(linkUnreachable);
-      const ratingKey =
-        route.kind === "Item" || route.kind === "Watch" ? route.ratingKey : undefined;
-      const [opened, item] = await Promise.all([
-        runResult(loadServer(client, server)),
-        ratingKey === undefined ? undefined : runResult(client.details(server, ratingKey)),
-      ]);
-      if (turn.isOver() || account.current()?.session.token !== token) return;
-      const failed = (error: { readonly message: string }) =>
-        nav.stay(deadLink(error, server.name, `You are still browsing ${here.name}.`));
-      if (Result.isFailure(opened)) return failed(opened.failure);
-      if (item !== undefined && Result.isFailure(item)) return failed(item.failure);
-      if (item !== undefined)
-        caches.of(machineIdentifier).seen.set(item.success.ratingKey, item.success);
-      flushSync(() => {
-        account.visit(token, opened.success);
-        // An item keeps its server only while it is open: the page under it is Home.
-        nav.settle(
-          viewOf(route),
-          ratingKey === undefined ? idle : { kind: "Opening", ratingKey },
-          machineIdentifier,
+      const catalog = await ask(server, view);
+      if (turn.isOver() || !isSignedIn()) return;
+      if (Result.isFailure(catalog))
+        return nav.stay(
+          deadLink(catalog.failure, server.name, `You are still browsing ${here.name}.`),
         );
-      });
-      draw();
+      show(server, catalog.success);
     },
   };
 }
 
-export type ServerPages = ReturnType<typeof serverPages>;
+export type ServerPages = ReturnType<typeof useServerPages>;

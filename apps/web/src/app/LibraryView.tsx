@@ -60,7 +60,9 @@ export const playlistShape: Record<PlaylistType, GridShape> = {
   photo: "photo",
 };
 
-const drawable = (library: Library) =>
+/** A library shows when it holds something, or when nobody knows yet whether it does. */
+const isShown = (catalog: Catalog, library: Library) =>
+  catalog.partial === true ||
   library.items.some((item) => shelfTypes[library.kind].includes(item.type));
 
 export type LibraryRoute = Extract<Route, { readonly kind: "Library" | "Section" }>;
@@ -76,7 +78,7 @@ export const LibraryTabs = {
   available: (catalog: Catalog): readonly MediaKind[] =>
     tabOrder.filter(
       (kind) =>
-        catalog.libraries.some((l) => l.kind === kind && drawable(l)) ||
+        catalog.libraries.some((l) => l.kind === kind && isShown(catalog, l)) ||
         (kind === "liveTv" && catalog.channels.length > 0),
     ),
 
@@ -84,7 +86,7 @@ export const LibraryTabs = {
     catalog.pinned.flatMap((pin) => {
       const library = catalog.libraries.find(
         (l) =>
-          drawable(l) &&
+          isShown(catalog, l) &&
           SidebarPins.isSection(pin, catalog.server.machineIdentifier, l.section.key),
       );
       return library === undefined ? [] : [library];
@@ -98,7 +100,7 @@ export const LibraryTabs = {
           ? [{ kind: "LiveTv" }]
           : []
         : catalog.libraries
-            .filter((l) => l.kind === kind && drawable(l) && !pinned.includes(l))
+            .filter((l) => l.kind === kind && isShown(catalog, l) && !pinned.includes(l))
             .map((library) => ({ kind: "Section", library, pinned: false })),
     );
     return [

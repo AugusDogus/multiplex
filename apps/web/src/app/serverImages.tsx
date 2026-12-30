@@ -133,6 +133,14 @@ export function KeptImages(props: { readonly client: WebClient; readonly childre
   return <ImagePoolContext.Provider value={pool}>{props.children}</ImagePoolContext.Provider>;
 }
 
+/** The pictures of each server. Outside `KeptImages`, as in a test, they go with the caller. */
+export function useImagesOf(client: WebClient): (server: VerifiedServer) => ImageSource {
+  const kept = useContext(ImagePoolContext);
+  const own = useMemo(() => imagePool(client), [client]);
+  useEffect(() => own.clear, [own]);
+  return (kept?.client === client ? kept : own).of;
+}
+
 /** Every `Img` and `useServerImage` below loads from `server` with its token in a header. */
 export function ServerImages(props: {
   readonly client: WebClient;
@@ -140,13 +148,8 @@ export function ServerImages(props: {
   readonly children: ReactNode;
 }) {
   const { client, server } = props;
-  const kept = useContext(ImagePoolContext);
-  const isKept = kept?.client === client;
-  /** On its own, as in a test, it keeps its pictures only for as long as it is there. */
-  const own = useMemo(() => imagePool(client), [client]);
-  useEffect(() => own.clear, [own]);
   // A refreshed catalog brings an equal server object; images loaded from it are still good.
-  const source = (isKept ? kept : own).of(server);
+  const source = useImagesOf(client)(server);
   return (
     <ActiveServerContext.Provider value={server}>
       <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>

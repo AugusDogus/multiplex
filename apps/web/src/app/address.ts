@@ -1,7 +1,6 @@
 /** Drawing what the address bar names: at the start, on Back and Forward, and when it is gone. */
 import { Result } from "effect";
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { flushSync } from "react-dom";
 import { MediaKind } from "../client/library";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
@@ -11,7 +10,7 @@ import { LibraryTabs } from "./LibraryView";
 import { deadLink, onHome, unknownPage } from "./linkProblems";
 import type { Music } from "./music";
 import type { Navigation } from "./navigation";
-import { home, idle, type Page, type View, viewOf } from "./page";
+import { idle, type Page, type View, viewOf } from "./page";
 import type { Player } from "./playing";
 import type { RoomPages } from "./roomPages";
 import { isRoom } from "./roomSeats";
@@ -57,16 +56,12 @@ export function useAddress(
     const here = server.machineIdentifier;
     // A room is on whichever server it says, and leaves the page under it as it is.
     const on = route.kind === "Room" ? here : (Route.server(route) ?? homeServer);
-    if (on !== here && on !== homeServer) {
+    const isItem = route.kind === "Item" || route.kind === "Watch";
+    if (on !== here && (on !== homeServer || isItem)) {
       // The other servers are not known yet. The address is read again once they are.
       if (freshness === "Cached") isDrawn.current = false;
       else void to.servers.followLink(route, on, turn, () => latest.current(route, mode));
       return;
-    }
-    if (on !== here && (route.kind === "Item" || route.kind === "Watch")) {
-      const { ratingKey } = route;
-      flushSync(() => nav.settle(home, { kind: "Opening", ratingKey }, on));
-      return void latest.current(route, mode);
     }
     if (mode === "replace") write(Route.on(route, on), "replace");
     switch (route.kind) {
@@ -156,6 +151,7 @@ export function useAddress(
 
 /** Why the library that `view` names cannot be shown, if it cannot. */
 function missingLibrary({ catalog }: Ready, view: View) {
+  if (catalog.partial === true) return undefined;
   if (view.kind === "Library" && view.media !== null)
     return LibraryTabs.available(catalog).includes(view.media)
       ? undefined
