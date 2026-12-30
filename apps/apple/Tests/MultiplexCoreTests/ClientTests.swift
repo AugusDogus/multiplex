@@ -287,7 +287,7 @@ struct PlaybackTests {
         #expect(UUID(uuidString: session2) != nil)
         #expect(session1 != session2)
         #expect(q1["session"] == session1)
-        #expect(q1["X-Plex-Session-Identifier"] == session1)
+        #expect(q1["X-Plex-Session-Identifier"] == nil, "progress reports have no such name either")
         #expect(q2["session"] == session2)
     }
 

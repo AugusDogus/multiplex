@@ -225,8 +225,8 @@ object PlaybackPlanner {
         val copies = track == MediaTrack.Video && cap == null && burned == null && !needsVideo
         val copyProfile = if (copies) copyProfile(media, audioCodec.takeUnless { needsAudio }) else null
         val url = session(identity, server, path) { builder ->
+            // No X-Plex-Session-Identifier: progress reports carry none, and PMS would not see that both are one viewing.
             builder.setQueryParameter("session", transcodeSession)
-            builder.setQueryParameter("X-Plex-Session-Identifier", transcodeSession)
             builder.setQueryParameter("path", item.key)
             if (track == MediaTrack.Audio) builder.setQueryParameter("X-Plex-Client-Profile-Extra", MUSIC_PROFILE)
             // Always explicit: PMS would otherwise apply its own subtitle default to the stream.

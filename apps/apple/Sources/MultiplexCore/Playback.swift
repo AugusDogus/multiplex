@@ -304,8 +304,9 @@ public enum PlaybackPlanner {
             ("waitForSegments", "1"),
             ("session", session),
         ]
-        // PMS serves no media for a tuned channel to an identifier it was not tuned with.
-        if let identifier = item.isTunedSession ? tuned : session {
+        // PMS serves no media for a tuned channel to an identifier it was not tuned with. A film gets none:
+        // progress reports carry none, and PMS would not see that both are one viewing.
+        if item.isTunedSession, let identifier = tuned {
             items.append(("X-Plex-Session-Identifier", identifier))
         }
         if media == .audio { items.append(("X-Plex-Client-Profile-Extra", musicProfile)) }
