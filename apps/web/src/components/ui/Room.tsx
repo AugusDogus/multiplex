@@ -99,6 +99,8 @@ export const People = {
         }),
     ];
   },
+  /** Whether two names are one person's, whichever of the two ways above they are written. */
+  isSame: (a: string, b: string): boolean => seatKey(a) === seatKey(b),
   /** Who is in the room now, each person once and by the name the lobby gives them. */
   here: (people: readonly PersonView[]): readonly SeatView[] =>
     people.flatMap(({ name, picture, seat }) => (seat ? [{ ...seat, name, picture }] : [])),

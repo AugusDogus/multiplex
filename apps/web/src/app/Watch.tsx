@@ -59,6 +59,7 @@ import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
 import { usePictures } from "./pictures";
+import { RoomNewsLine, useRoomNews } from "./RoomNewsLine";
 import { Route } from "./router";
 import { preloadEngine } from "./preloadEngine";
 import { runCancellable, runResult } from "./run";
@@ -1128,6 +1129,7 @@ export function TogetherSession(props: {
         </Dialog>
       </div>
     );
+  const news = useRoomNews(sync, props.session, members, lobby === null);
   if (!planned) return lobby;
 
   return (
@@ -1169,6 +1171,7 @@ export function TogetherSession(props: {
         hidden={lobby !== null}
       >
         {lobby ? null : <OverPicture>{banner}</OverPicture>}
+        <RoomNewsLine news={news} />
       </Transport>
       {lobby}
     </>
