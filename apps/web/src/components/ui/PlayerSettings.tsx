@@ -1,5 +1,5 @@
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { Check, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 
 type SettingsChoice = { readonly id: string; readonly label: string };
@@ -10,7 +10,11 @@ export type SettingsGroup = {
   readonly label: string;
   readonly choices: readonly SettingsChoice[];
   readonly selected: string;
-  readonly onSelect: (id: string) => void;
+  /**
+   * A promise says when the choice has taken effect, and takes the menu back to its first list.
+   * Without one the choices stay on screen.
+   */
+  readonly onSelect: (id: string) => Promise<void> | void;
 };
 
 /** A setting that is only on or off, e.g. Auto Play. */
@@ -38,11 +42,31 @@ export function PlayerSettings(props: {
   const { groups, toggles = [] } = props;
   const [opened, setOpened] = useState(props.initial);
   const pane = groups.find((group) => group.id === opened);
+  /** The choice that is on its way. Nothing else can be picked meanwhile. */
+  const [pending, setPending] = useState<string>();
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
+
+  async function pick(group: SettingsGroup, id: string) {
+    if (pending !== undefined) return;
+    const effect = group.onSelect(id);
+    if (effect === undefined) return;
+    setPending(id);
+    await effect;
+    if (!isOpen.current) return;
+    setPending(undefined);
+    setOpened(undefined);
+  }
   return (
     <div
       data-player-panel=""
       className={cn(
-        "animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 max-h-[min(22rem,65cqh)] w-72 max-w-[calc(100%-2rem)] origin-[calc(100%-3.5rem)_100%] overflow-y-auto rounded-xl border border-white/15 bg-black/85 p-1.5 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6",
+        "animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 max-h-[min(22rem,65cqh)] w-80 max-w-[calc(100%-2rem)] origin-[calc(100%-3.5rem)_100%] overflow-y-auto rounded-xl border border-white/15 bg-black/85 p-1.5 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6",
         props.className,
       )}
       role="dialog"
@@ -103,13 +127,21 @@ export function PlayerSettings(props: {
                   type="button"
                   role="radio"
                   aria-checked={selected}
-                  onClick={() => pane.onSelect(choice.id)}
-                  className={rowClass}
+                  aria-disabled={pending !== undefined}
+                  onClick={() => void pick(pane, choice.id)}
+                  className={cn(
+                    rowClass,
+                    "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent",
+                  )}
                 >
-                  <Check
-                    className={cn("size-4 shrink-0", !selected && "invisible")}
-                    aria-hidden="true"
-                  />
+                  {choice.id === pending ? (
+                    <LoaderCircle className="size-4 shrink-0 animate-spin" aria-label="Changing" />
+                  ) : (
+                    <Check
+                      className={cn("size-4 shrink-0", !selected && "invisible")}
+                      aria-hidden="true"
+                    />
+                  )}
                   {choice.label}
                 </button>
               );

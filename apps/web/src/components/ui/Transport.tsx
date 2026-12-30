@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Storage } from "~/app/storage";
 import { cn } from "~/lib/utils";
@@ -7,7 +8,7 @@ import type { ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness } from "../../client/syncplay/readiness";
 import { useFullscreen } from "./fullscreen";
 import { LiveBar, type LiveProgress } from "./LiveBar";
-import { isLive, type PlaybackSample, usePlayback } from "./playback";
+import { isLive, type PlaybackSample, type Skipped, usePlayback } from "./playback";
 import { usePlayerChrome } from "./playerChrome";
 import { usePlayerKeys, usePlayerWheel } from "./playerKeys";
 import type { SyncCommand } from "./playerSync";
@@ -181,6 +182,45 @@ export const Captions = {
 /** The speed a title starts at: the one last picked, if that is still one of the choices. */
 const startRate = (remembered: boolean) =>
   (remembered ? Player.rates.find((rate) => rate === Storage.speed()) : undefined) ?? 1;
+/** What a skip added up to, on the side it went to. */
+function SkipNotice(props: { readonly skipped: Skipped; readonly hasRipple: boolean }) {
+  const { seconds } = props.skipped;
+  const isForward = seconds > 0;
+  const chevron = "size-7 shrink-0 motion-reduce:animate-none";
+  return (
+    <div
+      className={cn(
+        "pointer-events-none absolute inset-y-0 z-20 flex w-1/2 items-center gap-2 overflow-hidden px-16 text-white drop-shadow-lg drop-shadow-black/70",
+        props.hasRipple && "bg-black/20",
+        isForward ? "right-0 justify-end" : "left-0",
+      )}
+      role="status"
+    >
+      {props.hasRipple ? (
+        <span
+          className={cn(
+            "animate-skip-ripple absolute top-1/2 size-72 -translate-y-1/2 rounded-full bg-white/20 motion-reduce:hidden",
+            isForward ? "-right-36" : "-left-36",
+          )}
+          aria-hidden="true"
+        />
+      ) : null}
+      {isForward ? null : (
+        <ChevronLeft className={cn(chevron, "animate-skip-back")} strokeWidth={2.5} aria-hidden />
+      )}
+      <span className="animate-skip-label text-xl font-semibold tabular-nums motion-reduce:animate-none">
+        {isForward ? "+" : "-"} {Math.abs(seconds)}
+      </span>
+      {isForward ? (
+        <ChevronRight
+          className={cn(chevron, "animate-skip-forward")}
+          strokeWidth={2.5}
+          aria-hidden
+        />
+      ) : null}
+    </div>
+  );
+}
 
 export function Transport(props: TransportProps) {
   const { intent } = props;
@@ -198,6 +238,7 @@ export function Transport(props: TransportProps) {
     command: props.command,
     speedAllowed,
     startRate: () => startRate(props.remembersSpeed === true),
+    followsDrag: props.roomPanel === undefined,
     onSeek: props.onSeek,
     onPlayPause: props.onPlayPause,
     onSample: props.onSample,
@@ -259,6 +300,7 @@ export function Transport(props: TransportProps) {
             onSelect: (id: string) => {
               playback.setRate(Number(id));
               if (props.remembersSpeed) Storage.saveSpeed(Number(id));
+              return Promise.resolve();
             },
           },
         ]
@@ -284,7 +326,7 @@ export function Transport(props: TransportProps) {
     const next = Captions.toggle(subtitles, lastSubtitle.current);
     if (subtitles === undefined || next === undefined) return false;
     if (subtitles.selected !== "off") lastSubtitle.current = subtitles.selected;
-    subtitles.onSelect(next);
+    void subtitles.onSelect(next);
     return true;
   }
   const skipWay = (way: "Back" | "Forward") =>
@@ -335,7 +377,11 @@ export function Transport(props: TransportProps) {
       setPopover("None");
       chrome.hide();
     },
-    onDoubleTap: skipWay,
+    onDoubleTap: (way) => {
+      skipWay(way);
+      // The first tap brought the controls, which nobody asked for.
+      chrome.hide();
+    },
     onDismiss: props.onClose,
   });
   const facts = [...(props.meta ?? []), ...(props.subtitle ? [props.subtitle] : [])];
@@ -528,15 +574,7 @@ export function Transport(props: TransportProps) {
         </p>
       ) : null}
       {playback.skipped === null ? null : (
-        <p
-          className={cn(
-            "pointer-events-none absolute inset-y-0 z-20 flex w-1/2 items-center px-16 text-xl font-semibold tabular-nums drop-shadow-md",
-            playback.skipped > 0 ? "right-0 justify-end" : "left-0",
-          )}
-          role="status"
-        >
-          {playback.skipped > 0 ? "+" : "-"} {Math.abs(playback.skipped)}
-        </p>
+        <SkipNotice key={playback.skipped.turn} skipped={playback.skipped} hasRipple={phone} />
       )}
       <header
         className="pointer-events-none absolute inset-x-0 top-0 z-20 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-[max(1.5rem,var(--edge-x))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-12 transition-opacity duration-200 group-data-[chrome=hidden]/transport:opacity-0"
@@ -620,7 +658,7 @@ export function Transport(props: TransportProps) {
             duration={isOpening ? (props.lengthSeconds ?? Number.NaN) : time.duration}
             isOpening={isOpening}
             buffered={time.buffered}
-            onScrub={playback.setScrub}
+            onScrub={playback.dragTo}
             onCommit={seekTo}
           />
         )}

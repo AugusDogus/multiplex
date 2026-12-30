@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Jump } from "./playerKeys";
+import { canFollow, Skipped } from "./playback";
 import { SeekRange } from "./seekRange";
 import { Volume } from "./volume";
 
@@ -65,4 +66,23 @@ test("digits, Home and End go to a part of the film", () => {
   expect(key("Home")).toEqual({ kind: "To", fraction: 0 });
   expect(key("End")).toEqual({ kind: "To", fraction: 1 });
   expect(key("F5")).toBeUndefined();
+});
+
+test("the picture follows a drag anywhere in a file, and in a made stream only through what is here", () => {
+  const here = ranges([0, 20], [60, 80]);
+  expect(canFollow("Direct", here, 500)).toBe(true);
+  expect(canFollow("Hls", here, 70)).toBe(true);
+  // The server would have to start again there.
+  expect(canFollow("Hls", here, 40)).toBe(false);
+  expect(canFollow(undefined, ranges(), 0)).toBe(false);
+});
+
+test("skips one way within a moment add up", () => {
+  const first = Skipped.next(null, 10, 0);
+  const second = Skipped.next(first, 10, 1_400);
+  expect([first.seconds, second.seconds]).toEqual([10, 20]);
+  expect(Skipped.next(second, -10, 1_500).seconds).toBe(-10);
+  expect(Skipped.next(second, 10, 2_801).seconds).toBe(10);
+  // Each one is shown anew.
+  expect(second.turn).not.toBe(first.turn);
 });

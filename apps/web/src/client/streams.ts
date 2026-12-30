@@ -206,17 +206,18 @@ export const Streams = {
   },
 } as const;
 
-export type SkipKind = "intro" | "credits";
+export type SkipKind = "intro" | "credits" | "commercial";
 export type SkipMarker = {
   readonly kind: SkipKind;
   readonly startMs: number;
   readonly endMs: number;
 };
 
-const isSkipKind = (type: string): type is SkipKind => type === "intro" || type === "credits";
+const isSkipKind = (type: string): type is SkipKind =>
+  type === "intro" || type === "credits" || type === "commercial";
 
 export const Markers = {
-  /** Intro and credits markers with a positive span; other marker types are ignored. */
+  /** Intro, credits and commercial markers with a positive span; other marker types are ignored. */
   of: (item: MediaItem): readonly SkipMarker[] =>
     (item.Marker ?? []).flatMap((marker: Marker) =>
       isSkipKind(marker.type) && marker.endTimeOffset > marker.startTimeOffset

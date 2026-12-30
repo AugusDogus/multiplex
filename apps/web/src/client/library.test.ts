@@ -331,6 +331,7 @@ describe("streams and markers", () => {
     ]);
     expect(Markers.of(item)).toEqual([
       { kind: "intro", startMs: 10_000, endMs: 70_000 },
+      { kind: "commercial", startMs: 100_000, endMs: 110_000 },
       { kind: "credits", startMs: 5_000_000, endMs: 6_000_000 },
     ]);
   });
