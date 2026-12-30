@@ -9,6 +9,7 @@ import { createWebClient, type WebClient } from "./index";
 import { Library, type MediaItem } from "./library";
 import { SidebarPins } from "./pinnedSources";
 import type { MediaEnvironment } from "./playback";
+import { SeatName } from "./syncplay/seatName";
 
 let emulator: ReturnType<typeof startEmulator>;
 let endpoints: EmulatorEndpoints;
@@ -21,6 +22,9 @@ afterEach(async () => {
 });
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+
+const nameOf = (session: Session, client: WebClient) =>
+  SeatName.of(session.user.id, client.ctx.identity);
 
 const browser: MediaEnvironment = {
   decodingInfo: () => Promise.resolve({ supported: true, smooth: true }),
@@ -123,7 +127,7 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
     run(alice.syncplay(aliceSession, room)),
     run(bob.syncplay(bobSession, joined)),
   ]);
-  const names = [aliceSession.user.username, bobSession.user.username];
+  const names = [nameOf(aliceSession, alice), nameOf(bobSession, bob)];
   const seated = (s: typeof a) => names.every((n) => s.seats().has(n));
   await run(
     Effect.all([
@@ -156,7 +160,7 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
 
   // 9. Bob drops; Alice seeks while he is away; Bob reconnects to the latest state.
   b.close();
-  await run(a.waitUntil("bob left", () => !a.seats().has(bobSession.user.username)));
+  await run(a.waitUntil("bob left", () => !a.seats().has(nameOf(bobSession, bob))));
   await run(a.seek(90_000));
   await run(a.waitUntil("seek confirmed", () => a.state().authority.kind === "Confirmed"));
   await run(b.reconnect());

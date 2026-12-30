@@ -23,6 +23,7 @@ import {
 import { type PinAction, type PinnedSource, SidebarPins } from "./pinnedSources";
 import { type Playlist, Playlists } from "./playlists";
 import { type SubtitlePlan, Subtitles } from "./subtitles";
+import { SeatName } from "./syncplay/seatName";
 import { connectSyncPlay } from "./syncplay/session";
 import { type Room, type RoomInput, Together } from "./together";
 import { Watchlist } from "./watchlist";
@@ -185,7 +186,7 @@ export function createWebClient(ctx: PlexContext) {
             // Live SyncPlay never receives the Plex token; only the emulator checks membership.
             ...(ctx.endpoints.kind === "Emulator" ? { token: session.token } : {}),
             room: room.id,
-            username: session.user.username,
+            username: SeatName.of(session.user.id, ctx.identity),
             ...(room.sourceUri === undefined ? {} : { sourceUri: room.sourceUri }),
             ...options,
           }),

@@ -662,7 +662,7 @@ const screens: readonly Screen[] = [
       "Watch Together",
       "Participants",
       "In lobby",
-      "Waiting for sam to buffer",
+      "Everyone is here. Start when you like.",
       "Start",
       labels.inviteFriends,
       labels.copyRoomLink,
