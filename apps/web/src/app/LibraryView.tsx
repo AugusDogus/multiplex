@@ -1,6 +1,6 @@
 import { Effect, Result } from "effect";
-import { ArrowLeft, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Check, Pencil, Trash2 } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   BrowseQuery,
   type BrowseType,
@@ -27,10 +27,12 @@ import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { Ambience } from "./Ambience";
 import { gridClass } from "./gridClass";
 import { type Catalog, HubLink, type HubPage, ItemTile, RowTitle, shelfTypes } from "./Home";
+import { worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
 import { GridSkelly, ListSkelly } from "./Loading";
 import { type GridShape, PagedGrid } from "./PagedGrid";
 import { HiddenHeading } from "./PageTitle";
+import { PlaylistEditor } from "./PlaylistEditor";
 import { useProgressRevision } from "./posterActions";
 import { type ListAbout, ListHeader } from "./ListHeader";
 import { Route } from "./router";
@@ -311,7 +313,7 @@ function useLoaded<A>(
       cancelled = true;
     };
   }, [...dependencies, attempt, revision]);
-  return { state, retry: () => setAttempt((a) => a + 1) };
+  return { state, setState, retry: () => setAttempt((a) => a + 1) };
 }
 
 /** Pictures start as far below the header as the words that head a row do. */
@@ -674,6 +676,7 @@ export function ListView(
     readonly heading?: "h1" | "h2";
     readonly onBack: () => void;
     readonly onDeleted?: (playlist: Playlist) => void;
+    readonly onRenamed?: (title: string) => void;
     /** What is in it, once that is known. */
     readonly onLoaded?: (items: readonly MediaItem[]) => void;
   },
@@ -683,13 +686,16 @@ export function ListView(
   const ratingKey =
     list.kind === "Collection" ? list.collection.ratingKey : list.playlist.ratingKey;
 
-  const { state, retry } = useLoaded(
+  const [isEditing, setEditing] = useState(false);
+  /** Bumped to read the list again while it stays up. */
+  const [reread, setReread] = useState(0);
+  const { state, setState, retry } = useLoaded(
     (): Effect.Effect<readonly MediaItem[], { readonly message: string }> =>
       list.kind === "Collection"
         ? client.collectionItems(server, ratingKey)
         : client.playlistItems(server, ratingKey),
     [client, server, list.kind, ratingKey],
-    useProgressRevision(),
+    useProgressRevision() + reread,
   );
 
   const known = useCollectionAbout(
@@ -722,6 +728,26 @@ export function ListView(
       shape={props.shape}
       items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
+      editor={
+        // A smart playlist fills and orders itself.
+        list.kind === "Playlist" && list.playlist.smart !== true && state.kind === "Loaded"
+          ? {
+              isOpen: isEditing,
+              onToggle: () => setEditing(!isEditing),
+              content: (
+                <PlaylistEditor
+                  client={client}
+                  server={server}
+                  playlist={list.playlist}
+                  items={state.value}
+                  onItems={(items) => setState({ kind: "Loaded", value: items })}
+                  onOutOfDate={() => setReread((n) => n + 1)}
+                  onRenamed={props.onRenamed}
+                />
+              ),
+            }
+          : undefined
+      }
       {...(props.heading === undefined ? {} : { heading: props.heading })}
       onBack={props.onBack}
       onRetry={retry}
@@ -743,6 +769,10 @@ export function ListBody(
     readonly shape: GridShape;
     readonly items: ListItems;
     readonly deleting: Deleting;
+    /** Renaming and reordering, for a list that can be changed. */
+    readonly editor?:
+      | { readonly isOpen: boolean; readonly onToggle: () => void; readonly content: ReactNode }
+      | undefined;
     readonly heading?: "h1" | "h2";
     readonly onBack: () => void;
     readonly onRetry: () => void;
@@ -750,7 +780,7 @@ export function ListBody(
     readonly onCancelDelete: () => void;
   },
 ) {
-  const { list, items, deleting, onPlay, heading = "h2" } = props;
+  const { list, items, deleting, editor, onPlay, heading = "h2" } = props;
   const listsSongs = list.kind === "Playlist" && list.playlist.playlistType === "audio";
   const loaded = items.kind === "Loaded" ? items.items : undefined;
   const about = listAbout(list, props.server, loaded ?? []);
@@ -775,6 +805,20 @@ export function ListBody(
         items={loaded}
         onPlay={onPlay}
       >
+        {editor === undefined ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className={worded}
+            title={editor.isOpen ? "Done" : "Edit"}
+            aria-expanded={editor.isOpen}
+            onClick={editor.onToggle}
+          >
+            {editor.isOpen ? <Check /> : <Pencil />}
+            <span className={words}>{editor.isOpen ? "Done" : "Edit"}</span>
+          </Button>
+        )}
         {list.kind === "Playlist" ? (
           <>
             <Button
@@ -805,7 +849,9 @@ export function ListBody(
 
       {deleting.kind === "Failed" ? <ProblemText problem={deleting.problem} /> : null}
 
-      {items.kind === "Loading" && listsSongs ? (
+      {editor?.isOpen === true ? (
+        editor.content
+      ) : items.kind === "Loading" && listsSongs ? (
         <ListSkelly name="multiplex-songs" count={6} label={`Loading ${title}`} />
       ) : items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />

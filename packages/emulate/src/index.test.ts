@@ -1343,6 +1343,26 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
     MediaContainer: { size: 1, Metadata: [{ title: "Weekend", leafCount: 2 }] },
   });
   expect((await request("/playlists/9999", token)).status).toBe(404);
+
+  // Rename, and move by the numbers its entries have there
+  expect((await request(`/playlists/${newPlKey}?title=Sunday`, token, "PUT")).status).toBe(200);
+  expect((await request(`/playlists/${newPlKey}?title=`, token, "PUT")).status).toBe(400);
+  const listed = S.Struct({
+    MediaContainer: S.Struct({
+      Metadata: S.Array(S.Struct({ ratingKey: S.String, playlistItemID: S.Int })),
+    }),
+  });
+  const entries = async () =>
+    S.decodeUnknownSync(listed)(await (await request(`/playlists/${newPlKey}/items`, token)).json())
+      .MediaContainer.Metadata;
+  const [first, second] = await entries();
+  const move = async (id: number | undefined, after = "") =>
+    (await request(`/playlists/${newPlKey}/items/${id}/move${after}`, token, "PUT")).status;
+  expect(await move(second?.playlistItemID)).toBe(200);
+  expect(await entries()).toMatchObject([{ ratingKey: "102" }, { ratingKey: "101" }]);
+  expect(await move(second?.playlistItemID, `?after=${first?.playlistItemID}`)).toBe(200);
+  expect(await entries()).toMatchObject([{ ratingKey: "101" }, { ratingKey: "102" }]);
+  expect(await move(first?.playlistItemID, "?after=1")).toBe(404);
   expect((await request(`/playlists/${newPlKey}`, token, "DELETE")).status).toBe(200);
 
   // Discover Watchlist

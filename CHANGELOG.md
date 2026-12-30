@@ -30,7 +30,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The web app plays shows and seasons from their poster**, from the episode you are at. The rows of a library's Recommended tab open in full from their title, and if the app ever crashes, a page says so and offers Try Again.
 - **Watch Together** is a button beside Play on the page of a movie, show or episode, instead of an entry in the menu, in the web, desktop, Android, iPhone and iPad apps.
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
-- **A playlist in the web app** has an address of its own, so Back returns to it, and a reload or a bookmark opens it.
+- **A playlist in the web app** has an address of its own, so Back returns to it, and a reload or a bookmark opens it. Edit on its page renames it and moves its titles up and down.
 - **Up Next on Android phones** is a card that says when the next episode starts, with Play Now and Dismiss, as in the web, iPhone and iPad apps.
 - **The room, from the player**: the Android phone and TV players have a Room button now, as the other apps do. It shows who is watching along and who is still buffering, with Invite Friends and Leave Room.
 - **The web player remembers** how loud it was and how fast it played, and stays in full screen from one episode to the next. A click beside an open menu only closes it, the mouse pointer hides with the controls, and more keys work: the arrows up and down for volume, Shift with an arrow for 30 seconds, and 0 to 9 for a place in the film.

@@ -466,6 +466,11 @@ export function SignedIn(props: {
                         known={playlists.get(playlistId(view.ratingKey))}
                         onKnown={(playlist) => playlists.set(playlistId(view.ratingKey), playlist)}
                         onBack={() => nav.back(libraryRoute ?? home)}
+                        onRenamed={(title) => {
+                          const renamed = { ...view, title };
+                          page.setView(renamed);
+                          nav.restoreAddress(renamed);
+                        }}
                         onDeleted={() => {
                           playlists.delete(playlistId(view.ratingKey));
                           nav.back(libraryRoute ?? home);
