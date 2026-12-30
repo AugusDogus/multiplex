@@ -158,6 +158,13 @@ static inline bool mpx_console_no_answer(MpxStatus st) {
   return st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT;
 }
 
+/* The player could not reach the server, or found it still starting. */
+static inline bool mpx_console_lost_server(const MpxConsoleAppState *s,
+                                           MpxStatus st) {
+  return mpx_console_no_answer(st) ||
+         (st == MPX_ERR_PROTOCOL && s->player->last_status >= 500u);
+}
+
 /* Closes media after a failure. A 401 (from playback or the stopped report)
  * returns to PIN auth; the pending transcode stop picks up the new token on
  * the next open of the same server. */
@@ -168,7 +175,11 @@ static inline void mpx_console_media_failed(MpxConsoleAppState *s,
     /* Never send the rejected token with the stopped report. */
     (void)mpx_plex_clear_token(&s->plex);
   }
-  if (mpx_console_no_answer(reason)) {
+  const bool lost = mpx_console_lost_server(s, reason);
+  /* A server says 503 of itself. Other errors can be about the title. */
+  const bool away = lost && (reason != MPX_ERR_PROTOCOL ||
+                             s->player->last_status == 503u);
+  if (lost) {
     s->plex.server_away = true;
   }
   MpxStatus tl = MPX_OK;
@@ -192,8 +203,7 @@ static inline void mpx_console_media_failed(MpxConsoleAppState *s,
     return;
   }
   mpx_app_fail_player(&s->app,
-                      reason == MPX_ERR_IO || reason == MPX_ERR_TIMEOUT
-                          ? MPX_FAILURE_LINK
+                      away ? MPX_FAILURE_LINK
                       : reason == MPX_ERR_UNSUPPORTED || reason == MPX_ERR_PARSE
                           ? MPX_FAILURE_PICTURE
                           : MPX_FAILURE_SERVER);
@@ -314,7 +324,7 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
                      ? s->hooks.step_media(s->hooks.ctx, step_ms)
                      : mpx_player_step(s->player, step_ms);
   mpx_console_end_picture(s);
-  if (st != MPX_ERR_INCOMPLETE && st != MPX_ERR_TIMEOUT && st != MPX_ERR_IO) {
+  if (st != MPX_ERR_INCOMPLETE && !mpx_console_lost_server(s, st)) {
     s->stall_end_ms = 0u;
     return st;
   }

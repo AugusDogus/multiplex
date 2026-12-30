@@ -106,6 +106,7 @@ typedef struct MpxMediaPlayer {
   /* The last request for the title ran out of time. The server is not asked to
    * stop then, which would take as long again: that waits in pending_stops. */
   bool silent;
+  uint16_t last_status; /* Of the last answer for the title, or 0 without one. */
   /* Music: a server lists a track a second at a time, however long it is, so the
    * list is read in parts. Entries of one length, named by numbers in order, say
    * about where any second is, and which one was found there. */

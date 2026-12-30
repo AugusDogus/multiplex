@@ -1243,6 +1243,7 @@ static struct {
   uint64_t ended_ms;
   bool away;       /* Nothing answers at its address. */
   bool silent;     /* Something does, and then says nothing. */
+  uint16_t error;  /* It answers everything with this. */
   uint32_t date_s; /* The server's clock, if it says. */
   bool knows;      /* It lists the title, left as in view. */
   MpxPlexView view;
@@ -1265,6 +1266,10 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
     return MPX_ERR_IO;
   }
   *resp = (MpxHttpResponse){.status_code = 200u, .date_unix_s = plays.date_s};
+  if (plays.error != 0u) {
+    resp->status_code = plays.error;
+    return MPX_OK;
+  }
   if (strstr(url, "/identity") != NULL) {
     n = (size_t)snprintf((char *)buf, cap,
                          "{\"machineIdentifier\":\"pms\",\"version\":\"1\"}");
@@ -1462,6 +1467,13 @@ static void verify_the_server_counts(void) {
         "one left at 91 is watched, at once and without a request");
 }
 
+/* A clock that a request can hold up for as long as it waits. */
+static uint64_t held_us;
+static uint64_t held_now(void *ctx) {
+  (void)ctx;
+  return mpx_console_state.last_frame_us + held_us;
+}
+
 /* Frames as the console makes them, 50 ms each. */
 static void frames_for(MpxPlatformHal *hal, uint32_t ms) {
   MpxConsoleAppState *s = &mpx_console_state;
@@ -1489,7 +1501,8 @@ static void start_signed_in(MpxPlatformHal *hal, MpxMediaPlayer *player,
   strcpy(s->app.profile_name, "Ana");
   s->app.libraries_load = s->app.home_load = MPX_LOAD_READY;
   s->app.home_refresh_ms = UINT64_MAX;
-  s->hooks.now_us = NULL;
+  s->hooks.now_us = held_now;
+  held_us = 0u;
 }
 
 static size_t stored_places(const MpxPlatformHal *hal, char text[MPX_KV_VALUE_MAX]) {
@@ -1554,12 +1567,6 @@ static void verify_a_place_is_told_later(void) {
         "a film seen to its end counts one view");
 }
 
-/* A clock that a request can hold up for as long as it waits. */
-static uint64_t held_us;
-static uint64_t held_now(void *ctx) {
-  (void)ctx;
-  return mpx_console_state.last_frame_us + held_us;
-}
 static uint32_t held_timeout_ms;
 static void held_set_timeout(void *ctx, uint32_t ms) {
   (void)ctx;
@@ -1594,7 +1601,6 @@ static void verify_a_silent_server_is_found_out_soon(void) {
   MpxPlatformHal hal = {.net = {.http_request = silent_http,
                                 .set_timeout = held_set_timeout}};
   start_signed_in(&hal, &player, &kv, 5000u);
-  s->hooks.now_us = held_now;
   plays.silent = true;
   mpx_app_play(&s->app, &film, 20000u);
   mpx_console_update_media(s, &hal.media, 16u);
@@ -1614,8 +1620,6 @@ static void verify_a_silent_server_is_found_out_soon(void) {
         "and the transcode is stopped later, not after another 20 seconds");
 
   start_signed_in(&hal, &player, &kv, 5000u);
-  s->hooks.now_us = held_now;
-  held_us = 0u;
   mpx_app_play(&s->app, &film, 20000u);
   while (player.position_ms < 23000u) {
     (void)held_frame(&hal);
@@ -1629,6 +1633,40 @@ static void verify_a_silent_server_is_found_out_soon(void) {
             s->places.count == 1u,
         "a film that loses it stops after the patience there is");
   printf("  [INFO] a silent server ends a film after %u ms\n", (unsigned)still_ms);
+}
+
+/* A server that has just been started again answers 503 for a while. */
+static void verify_a_starting_server_is_waited_for(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_signed_in(&hal, &player, &kv, 5000u);
+  mpx_app_play(&s->app, &film, 20000u);
+  frames_for(&hal, 3000u);
+  plays.error = 503u;
+  frames_for(&hal, 20000u);
+  const uint64_t at = s->app.player_pos_ms;
+  CHECK(s->app.player_failed == MPX_FAILURE_NONE && s->app.player_waiting,
+        "a film waits with a spinner while its server starts");
+  plays.error = 0u;
+  frames_for(&hal, 3000u);
+  CHECK(player.state == MPX_PLAYER_PLAYING && !s->app.player_waiting &&
+            player.position_ms > at,
+        "and goes on by itself");
+  for (unsigned error = 500u; error <= 503u; error += 3u) {
+    plays.error = (uint16_t)error;
+    frames_for(&hal, 29000u);
+    CHECK(s->app.player_failed == MPX_FAILURE_NONE, "for as long as any other");
+    frames_for(&hal, 4000u);
+    CHECK(s->app.player_failed ==
+              (error == 503u ? MPX_FAILURE_LINK : MPX_FAILURE_SERVER),
+          "and then says why it stopped");
+    plays.error = 0u;
+    mpx_app_retry_player(&s->app);
+    frames_for(&hal, 1000u);
+    CHECK(player.state == MPX_PLAYER_PLAYING, "Try Again plays");
+  }
 }
 
 /* It plays on after all: the server hears of it from the film itself. */
@@ -1739,6 +1777,7 @@ int main(void) {
   verify_a_place_is_told_later();
   verify_a_film_that_goes_on_forgets_its_place();
   verify_a_silent_server_is_found_out_soon();
+  verify_a_starting_server_is_waited_for();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
