@@ -8,6 +8,7 @@ import { Friends } from "./home";
 import { createWebClient, type WebClient } from "./index";
 import type { MediaItem } from "./library";
 import { Arbiter } from "./syncplay/arbiter";
+import { SeatName } from "./syncplay/seatName";
 import { Playlists } from "./playlists";
 import { Progress, type ProgressEvent, type ProgressState } from "./progress";
 import { Watchlist } from "./watchlist";
@@ -207,10 +208,8 @@ test("commands in quick succession leave both devices of one account where the l
   );
   const join = () => run(client.syncplay(session, room));
   const [first, second] = [await join(), await join()];
-  expect([first.username(), second.username()]).toEqual([
-    session.user.username,
-    `${session.user.username}_`,
-  ]);
+  const name = SeatName.of(session.user.id, client.ctx.identity);
+  expect([first.username(), second.username()]).toEqual([name, `${name}_`]);
   const together = (positionMs: number, paused: boolean) =>
     Promise.all(
       [first, second].map((device) =>

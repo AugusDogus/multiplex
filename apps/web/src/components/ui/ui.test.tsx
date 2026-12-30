@@ -337,42 +337,38 @@ const seatStates = (html: string) =>
 describe("Room", () => {
   const props: RoomProps = {
     title: "Movie Night",
-    seats,
     people: People.of(
       seats.map((seat) => ({ name: seat.name, you: seat.you })),
       seats,
     ),
     isHost: true,
+    canStart: true,
     onStart: noop,
     onLeave: noop,
   };
 
-  test("Start stays disabled until every seat is ready", () => {
-    const waiting = renderToStaticMarkup(<Room {...props} />);
-    expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>.*Start<\/button>/);
-    const ready = renderToStaticMarkup(
-      <Room {...props} seats={seats.map((s): SeatView => Object.assign({}, s, { ready: true }))} />,
-    );
-    expect(ready).not.toMatch(/disabled=""[^>]*>.*Start/);
-    expect(renderToStaticMarkup(<Room {...props} isHost={false} />)).toContain(
-      "Waiting for the host to start",
-    );
+  test("anybody can start, however far the others are, once there is something to start", () => {
+    const disabled = /<button[^>]*disabled=""[^>]*>.*Start<\/button>/;
+    for (const isHost of [true, false]) {
+      const lobby = renderToStaticMarkup(<Room {...props} isHost={isHost} />);
+      expect(lobby).toContain("Start</button>");
+      expect(lobby).not.toMatch(disabled);
+    }
+    expect(renderToStaticMarkup(<Room {...props} canStart={false} />)).toMatch(disabled);
   });
 
-  test("the host reads who is missing, and that everyone is ready only once everyone is", () => {
+  test("the lobby says who is missing, and that everyone is here only once everyone is", () => {
     const me = seated("ada", true, true);
     const lobby = (names: readonly string[], here: readonly SeatView[] = [me]) => {
       const invited = [{ name: "Ada", you: true }, ...names.map((name) => ({ name, you: false }))];
-      return renderToStaticMarkup(
-        <Room {...props} seats={here} people={People.of(invited, here)} />,
-      );
+      return renderToStaticMarkup(<Room {...props} people={People.of(invited, here)} />);
     };
     expect(lobby(["Jo"])).toContain("Jo has not joined yet. You can start without them.");
     expect(lobby(["Jo", "Sam"])).toContain("Jo and Sam have not joined yet.");
     expect(lobby(["Jo", "Sam", "Kim"])).toContain("3 friends have not joined yet.");
     expect(lobby([])).toContain("Nobody else is invited yet.");
     expect(lobby(["Jo"], [me, seated("jo", true)])).toContain(
-      "Everyone you invited is ready. Start when you like.",
+      "Everyone is here. Start when you like.",
     );
     expect(lobby(["Jo", "Sam"], [me, seated("jo", true)])).not.toContain("Everyone");
   });
@@ -381,7 +377,7 @@ describe("Room", () => {
     const buffering = seats.map((s): SeatView => Object.assign({}, s, { ready: false }));
     for (const html of [
       renderToStaticMarkup(<Room {...props} />),
-      renderToStaticMarkup(<Room {...props} seats={buffering} isHost={false} />),
+      renderToStaticMarkup(<Room {...props} people={People.of(seats, buffering)} isHost={false} />),
     ]) {
       expect(html).not.toMatch(/i(&#x27;|')m ready/i);
       expect(html).not.toMatch(/mark ready/i);
@@ -390,8 +386,6 @@ describe("Room", () => {
       const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1] ?? "");
       expect(buttons.some((label) => /ready|buffering/i.test(label))).toBe(false);
     }
-    // Who is still buffering is the status line's business, not each person's.
-    expect(renderToStaticMarkup(<Room {...props} />)).toContain("Waiting for bob to buffer");
   });
 
   test("one person on two devices is in the room once, ready when both are", () => {
@@ -582,12 +576,12 @@ describe("settings popover polish", () => {
 describe("Watch Together invite", () => {
   const lobby: RoomProps = {
     title: "Movie Night",
-    seats,
     people: People.of(
       seats.map((seat) => ({ name: seat.name, you: seat.you })),
       seats,
     ),
     isHost: true,
+    canStart: true,
     onStart: noop,
     onLeave: noop,
   };

@@ -327,30 +327,17 @@ export function RoomPanel(props: RoomPanelProps) {
 
 const named = (names: readonly string[]) => names.join(" and ");
 
-/** What the host reads: who Start still waits for, else who has not come yet. */
-function lobbyStatus(seats: readonly SeatView[], people: readonly PersonView[]): string {
-  const buffering = bufferingStatus(seats);
-  if (buffering !== null) return buffering;
+/** Who has not come yet. Start waits for nobody. */
+function lobbyStatus(people: readonly PersonView[]): string {
   const others = people.filter((person) => !person.you);
   if (others.length === 0) return "Nobody else is invited yet. Invite friends, or start alone.";
   const missing = others.filter((person) => person.status === "Invited");
-  if (missing.length === 0) return "Everyone you invited is ready. Start when you like.";
+  if (missing.length === 0) return "Everyone is here. Start when you like.";
   const who =
     missing.length > 2
       ? `${missing.length} friends have`
       : `${named(missing.map((person) => person.name))} ${missing.length === 1 ? "has" : "have"}`;
   return `${who} not joined yet. You can start without them.`;
-}
-
-/** Who Start is waiting on, or `null` once every seat has buffered. */
-function bufferingStatus(seats: readonly SeatView[]): string | null {
-  const waiting = seats.filter((seat) => seat.ready !== true);
-  if (seats.length > 0 && waiting.length === 0) return null;
-  if (waiting.length !== 1 && waiting.length === seats.length)
-    return "Waiting for everyone to buffer";
-  if (waiting.length > 2) return `Waiting for ${waiting.length} viewers to buffer`;
-  const names = waiting.map((seat) => (seat.you ? "you" : seat.name));
-  return `Waiting for ${named(names)} to buffer`;
 }
 
 export type RoomPhase = "lobby" | "live";
@@ -363,9 +350,11 @@ export type RoomProps = {
   readonly badges?: readonly string[];
   readonly posterUrl?: string;
   readonly backdropUrl?: string;
-  readonly seats: readonly SeatView[];
   readonly people: readonly PersonView[];
+  /** Plex lets only the host invite. */
   readonly isHost: boolean;
+  /** The room is there, and so is what this viewer would watch. */
+  readonly canStart: boolean;
   readonly onStart: () => void;
   readonly onLeave: () => void;
   readonly link?: RoomLink;
@@ -373,11 +362,10 @@ export type RoomProps = {
 };
 
 /**
- * The Watch Together lobby: what will play, who is coming, and Start for the host once everyone
- * here has buffered (there is no manual ready button).
+ * The Watch Together lobby: what will play, who is coming, and Start. As in Plex's own apps anybody
+ * may start, nobody is waited for, and once the room plays everyone in the lobby goes along.
  */
 export function Room(props: RoomProps) {
-  const buffering = bufferingStatus(props.seats);
   const [first, ...rest] = props.badges ?? [];
   return (
     <section
@@ -427,9 +415,7 @@ export function Room(props: RoomProps) {
               </div>
             )}
             <p className="text-muted-foreground text-sm" role="status">
-              {props.isHost
-                ? lobbyStatus(props.seats, props.people)
-                : "Waiting for the host to start"}
+              {lobbyStatus(props.people)}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {props.isHost && props.onInviteFriends ? (
@@ -453,12 +439,10 @@ export function Room(props: RoomProps) {
                 <LogOut />
                 Leave
               </Button>
-              {props.isHost ? (
-                <Button type="button" disabled={buffering !== null} onClick={props.onStart}>
-                  <Play className="fill-current" />
-                  Start
-                </Button>
-              ) : null}
+              <Button type="button" disabled={!props.canStart} onClick={props.onStart}>
+                <Play className="fill-current" />
+                Start
+              </Button>
             </div>
           </div>
         </div>

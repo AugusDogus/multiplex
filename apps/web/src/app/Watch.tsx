@@ -1076,9 +1076,9 @@ export function TogetherSession(props: {
           badges={[Facts.typeLabel(item.type), ...meta.slice(0, 2), ...(rating ? [rating] : [])]}
           {...(poster ? { posterUrl: poster } : {})}
           {...(backdrop ? { backdropUrl: backdrop } : {})}
-          seats={view.seats}
           people={people}
           isHost={view.isHost}
+          canStart={view.connected && planned !== null}
           onStart={() => act(sync.setPaused(false, 0))}
           onLeave={() => exit(props.onLeave)}
           link={link}

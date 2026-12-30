@@ -60,7 +60,7 @@ export function useRoom(
             setLive(sync.hasAuthoritativeState());
             setConnected(true);
             // Our own command: the player already moved, but it must still adopt the paused
-            // state (for example the host's Start, issued from the lobby).
+            // state (for example Start, pressed in the lobby).
             const { state, action } = event.step;
             const carryOut = (next: ArbiterAction) => {
               seq.current += 1;
