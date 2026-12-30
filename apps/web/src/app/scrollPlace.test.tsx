@@ -12,7 +12,7 @@ function Area(props: { readonly page: string | undefined; readonly onBack: () =>
     window.addEventListener("popstate", onBack);
     return () => window.removeEventListener("popstate", onBack);
   }, [onBack]);
-  return <main {...useScrollPlace(props.page)} />;
+  return <main {...useScrollPlace(props.page).box} />;
 }
 
 const area = () => {

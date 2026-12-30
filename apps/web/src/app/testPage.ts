@@ -18,6 +18,7 @@ export function testPage() {
     Event: page.Event,
     MouseEvent: page.MouseEvent,
     PointerEvent: page.PointerEvent,
+    KeyboardEvent: page.KeyboardEvent,
     IntersectionObserver: page.IntersectionObserver,
     requestAnimationFrame: page.requestAnimationFrame.bind(page),
     cancelAnimationFrame: page.cancelAnimationFrame.bind(page),

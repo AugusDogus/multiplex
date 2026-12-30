@@ -12,6 +12,7 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
 import { InAppLink } from "./inAppLink";
 import { itemPosterThumb } from "./itemPictures";
+import { itemSubtitle } from "./itemWords";
 import { hasEpisodes } from "./nextEpisode";
 import { OfServer, type Servers } from "./OfServer";
 import { usePosterActions } from "./posterActions";
@@ -78,15 +79,6 @@ function itemDisplayTitle(item: MediaItem): string {
   return item.title;
 }
 
-function itemSubtitle(item: MediaItem): string | undefined {
-  if (item.type === "episode") {
-    const lines = [item.title, Library.episodeCode(item)].filter(Boolean);
-    return lines.length > 0 ? lines.join("\n") : undefined;
-  }
-  if (item.year !== undefined) return String(item.year);
-  return item.type === "show" ? "TV Show" : undefined;
-}
-
 /** A show or season is watched from the episode it goes on with. */
 export const canWatchTogether = (item: MediaItem) =>
   hasEpisodes(item) ||
@@ -96,6 +88,8 @@ export const canWatchTogether = (item: MediaItem) =>
 export const ItemTile = memo(function ItemTile(props: {
   readonly item: MediaItem;
   readonly priority?: boolean;
+  /** Lines to leave room for under its name, where every card has to be as tall. */
+  readonly lines?: number | undefined;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay?: ((item: MediaItem) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
@@ -118,6 +112,7 @@ export const ItemTile = memo(function ItemTile(props: {
       progress={Library.progress(item)}
       watched={Library.isWatched(item)}
       priority={props.priority ?? false}
+      lines={props.lines}
       onOpen={() => props.onSelect(item)}
       onRest={warm === undefined ? undefined : () => warm.item(item)}
       onNavigateClick={props.onNavigateClick}

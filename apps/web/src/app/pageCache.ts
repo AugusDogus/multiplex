@@ -1,19 +1,55 @@
 /** Everything the pages of one account on one server have read, for as long as the app is open. */
-import type { BrowseType, BrowseValue } from "../client/browse";
+import { Effect, Result } from "effect";
+import type { BrowsePage, BrowseType, BrowseValue } from "../client/browse";
 import type { Appearances } from "../client/cast";
-import type { Collection, MediaItem, SectionHub } from "../client/library";
+import type { Collection, ListRow, MediaItem, SectionHub } from "../client/library";
 import type { Playlist } from "../client/playlists";
 import { ProgressMarks } from "../client/progressMarks";
+import { linesUnder } from "./itemWords";
 import { keep, makeClock, mapped } from "./kept";
 import { reinsert } from "./owner";
 
-/** The part of a long list that has been read, from its start. */
-export type ListPages = {
-  readonly items: readonly MediaItem[];
-  /** Where the next page starts; rows Multiplex cannot show still count. */
-  readonly next: number;
-  readonly totalSize: number;
+/** The rows of a long list from one place on, a page of them. */
+export type ListPage = {
+  readonly rows: readonly ListRow[];
+  /** How long the server said that the whole list is. */
+  readonly claimed: number;
 };
+
+/** What is known of a long list, whichever of its pages are here. */
+export type ListAbout = {
+  readonly claimed: number;
+  /** How long it is: as long as the server says, unless it was found to end before that. */
+  readonly totalSize: number;
+  readonly changedAt: number;
+  /** The most lines that any title has had under its name, for which all rows leave room. */
+  readonly lines: number;
+};
+
+export const pageSize = 60;
+export const listPageKey = (listKey: string, index: number) => `${listKey}#${index}`;
+
+/** Servers that give one list two lengths would otherwise have it read over and over. */
+const settleMs = 5_000;
+
+/** A page of a list. A server may send fewer rows at once than it was asked for. */
+const wholePage = (
+  load: LoadPage,
+  start: number,
+  size: number,
+): Effect.Effect<BrowsePage, { readonly message: string }> =>
+  load({ start, size }).pipe(
+    Effect.flatMap((page) => {
+      const got = page.rows.length;
+      // One that knows no pages sends the whole list each time.
+      if (got > size)
+        return Effect.succeed({ rows: page.rows.slice(start, start + size), totalSize: got });
+      if (got === 0 || got === size || start + got >= page.totalSize) return Effect.succeed(page);
+      return wholePage(load, start + got, size - got).pipe(
+        Effect.map((rest) => ({ ...rest, rows: [...page.rows, ...rest.rows] })),
+      );
+    }),
+  );
 
 /** Playlists belong to the server, not to one of its libraries. */
 export const everyPlaylist = "all";
@@ -21,6 +57,14 @@ export const everyPlaylist = "all";
 /** Rows of what is being watched, and lists that are filtered or ordered by it, by their names. */
 const isByProgress = (name: string) =>
   /continue|inprogress|ondeck|unwatched|viewcount|viewedat|viewoffset/i.test(name);
+
+export type LoadPage = (options: {
+  readonly start: number;
+  readonly size: number;
+}) => Effect.Effect<BrowsePage, { readonly message: string }>;
+
+export const titlesIn = (rows: readonly ListRow[]): readonly MediaItem[] =>
+  rows.flatMap((row) => (row.kind === "Title" ? [row.item] : []));
 
 const one = () => 1;
 const asIs = <A>(value: A) => value;
@@ -51,15 +95,21 @@ export function makePageCache(now?: () => number) {
       map: mapped,
       onRead: learnAll,
     }),
-    lists: keep<ListPages>({
+    lists: keep<ListAbout>({ ...shared, limit: 100, weigh: one, map: asIs }),
+    /** Each by the name of its list and its number, under `listPageKey`. */
+    listPages: keep<ListPage>({
       ...shared,
       limit: 6_000,
-      weigh: ({ items }) => items.length,
-      map: (pages, change) => {
-        const items = mapped(pages.items, change);
-        return items === pages.items ? pages : { ...pages, items };
+      weigh: ({ rows }) => rows.length,
+      map: (page, change) => {
+        const rows = mapped(page.rows, (row): ListRow => {
+          if (row.kind === "Unshown") return row;
+          const item = change(row.item);
+          return item === row.item ? row : { kind: "Title", item };
+        });
+        return rows === page.rows ? page : { ...page, rows };
       },
-      onRead: ({ items }) => learnAll(items),
+      onRead: ({ rows }) => learnAll(titlesIn(rows)),
     }),
     /** What is in progress in the libraries that are pinned, by their keys, for another Home. */
     begun: keep<readonly MediaItem[]>({
@@ -105,7 +155,14 @@ export function makePageCache(now?: () => number) {
     types: keep<readonly BrowseType[]>({ ...shared, limit: 20, weigh: one, map: asIs }),
   };
   const { begun } = cache;
-  const withItems = [cache.details, cache.children, cache.lists, cache.hubs, cache.people, begun];
+  const withItems = [
+    cache.details,
+    cache.children,
+    cache.listPages,
+    cache.hubs,
+    cache.people,
+    begun,
+  ];
 
   /** Brings every other copy of `items` up to the progress that the server just gave for them. */
   function learn(items: readonly MediaItem[]) {
@@ -115,6 +172,31 @@ export function makePageCache(now?: () => number) {
         const newer = latest.get(item.ratingKey);
         return newer === undefined ? item : ProgressMarks.learned(item, newer);
       });
+  }
+
+  /** What a page of a list that was just read says of the whole list. */
+  function noteList(listKey: string, index: number, { rows, claimed }: ListPage) {
+    const { lists, listPages } = cache;
+    const before = lists.peek(listKey);
+    const isNews = before?.claimed !== claimed;
+    const totalSize =
+      rows.length < pageSize
+        ? Math.min(claimed, index * pageSize + rows.length)
+        : isNews
+          ? claimed
+          : before.totalSize;
+    const lines = Math.max(before?.lines ?? 0, ...titlesIn(rows).map(linesUnder));
+    if (!isNews && before.totalSize === totalSize && before.lines === lines) return;
+    const at = (now ?? Date.now)();
+    lists.set(listKey, {
+      claimed,
+      totalSize,
+      lines,
+      changedAt: isNews ? at : before.changedAt,
+    });
+    // Titles were added or removed, so those of other pages may have moved to another place.
+    if (isNews && before !== undefined && at - before.changedAt > settleMs)
+      listPages.outdate((key, page) => key.startsWith(`${listKey}#`) && page.claimed !== claimed);
   }
 
   /** Something has changed on the server: what is kept still shows, but is read again. */
@@ -130,6 +212,7 @@ export function makePageCache(now?: () => number) {
       }),
     );
     cache.lists.forget(isByProgress);
+    cache.listPages.forget(isByProgress);
     begun.changeAll((items) => {
       const others = items.filter((other) => !ProgressMarks.isWithin(other, item));
       return others.length === items.length ? items : others;
@@ -139,6 +222,7 @@ export function makePageCache(now?: () => number) {
   /** Something was watched: lists that depend on that are not shown as they were. */
   function progressChanged() {
     cache.lists.forget(isByProgress);
+    cache.listPages.forget(isByProgress);
     // One that fills itself may ask for what is unwatched.
     cache.children.forget((key) => cache.playlist.peek(key)?.smart === true);
     expire();
@@ -149,6 +233,19 @@ export function makePageCache(now?: () => number) {
     seen,
     learn,
     expire,
+    /** Reads one page of a list, unless that was done within `maxAgeMs` or is under way. */
+    readList: async (listKey: string, index: number, load: LoadPage, maxAgeMs?: number) => {
+      const page = await cache.listPages.read(
+        listPageKey(listKey, index),
+        () =>
+          wholePage(load, index * pageSize, pageSize).pipe(
+            Effect.map(({ rows, totalSize }) => ({ rows, claimed: totalSize })),
+          ),
+        maxAgeMs,
+      );
+      if (Result.isSuccess(page)) noteList(listKey, index, page.success);
+      return page;
+    },
     /** A title was marked: every copy of it, of what it holds and of what holds it says so. */
     mark: (marked: MediaItem, watched: boolean) => {
       for (const store of withItems)

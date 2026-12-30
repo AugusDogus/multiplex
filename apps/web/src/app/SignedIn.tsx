@@ -52,7 +52,7 @@ import { useRoomSeats } from "./roomSeats";
 import { type Destination, Route } from "./router";
 import { cn } from "../lib/utils";
 import { runResult } from "./run";
-import { useScrollPlace } from "./scrollPlace";
+import { ScrollAreaProvider, useScrollPlace } from "./scrollPlace";
 import { ServerImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { useServerPages } from "./serverPages";
@@ -325,7 +325,7 @@ export function SignedIn(props: {
   const current = routeOf(shownView, stage);
   const isCovered =
     stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo";
-  const scrollPlace = useScrollPlace(
+  const { scrollArea, box } = useScrollPlace(
     isCovered ? undefined : Route.format(Route.on(routeOf(view, stage), here)),
   );
   const crumbs = breadcrumbs(page, detailed, activeLibraryTitle, catalog, nav, items);
@@ -389,7 +389,7 @@ export function SignedIn(props: {
                   />
 
                   <SidebarInset
-                    {...scrollPlace}
+                    {...box}
                     className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]"
                   >
                     <AppHeader
@@ -484,41 +484,45 @@ export function SignedIn(props: {
                         onSwitchProfile={switchToProfile}
                       />
                     ) : view.kind === "Library" || view.kind === "Section" ? (
-                      <LibraryView
-                        client={client}
-                        catalog={catalog}
-                        route={view}
-                        onRoute={(route, mode) => nav.go(route, idle, mode)}
-                        onSelect={items.open}
-                        onPlay={play}
-                        onWatchTogether={watchTogether}
-                        onOpenHub={pageActions.onOpenHub}
-                        onOpenCollection={(collection, sectionKey) => {
-                          const { ratingKey, title } = collection;
-                          shelve(ratingKey, sectionKey);
-                          nav.open({ kind: "Collection", ratingKey, title, about: collection });
-                        }}
-                        onTune={player.tune}
-                        onOpenPlaylist={(playlist, sectionKey) => {
-                          const { ratingKey, title } = playlist;
-                          shelve(ratingKey, sectionKey);
-                          cache.playlist.offer(ratingKey, playlist);
-                          nav.open({ kind: "Playlist", ratingKey, title });
-                        }}
-                      />
-                    ) : view.kind === "Hub" ? (
-                      <GridPage startsWith="Posters">
-                        <HiddenHeading>{viewName}</HiddenHeading>
-                        <PagedGrid
-                          listKey={`hub:${view.key}`}
-                          load={(options) => client.hubPage(catalog.server, view.key, options)}
-                          label={view.title}
-                          shape={LibraryTabs.rowShape(catalog, view.key)}
-                          emptyMessage={`${view.title} is empty.`}
+                      <ScrollAreaProvider value={scrollArea}>
+                        <LibraryView
+                          client={client}
+                          catalog={catalog}
+                          route={view}
+                          onRoute={(route, mode) => nav.go(route, idle, mode)}
                           onSelect={items.open}
                           onPlay={play}
                           onWatchTogether={watchTogether}
+                          onOpenHub={pageActions.onOpenHub}
+                          onOpenCollection={(collection, sectionKey) => {
+                            const { ratingKey, title } = collection;
+                            shelve(ratingKey, sectionKey);
+                            nav.open({ kind: "Collection", ratingKey, title, about: collection });
+                          }}
+                          onTune={player.tune}
+                          onOpenPlaylist={(playlist, sectionKey) => {
+                            const { ratingKey, title } = playlist;
+                            shelve(ratingKey, sectionKey);
+                            cache.playlist.offer(ratingKey, playlist);
+                            nav.open({ kind: "Playlist", ratingKey, title });
+                          }}
                         />
+                      </ScrollAreaProvider>
+                    ) : view.kind === "Hub" ? (
+                      <GridPage startsWith="Posters">
+                        <HiddenHeading>{viewName}</HiddenHeading>
+                        <ScrollAreaProvider value={scrollArea}>
+                          <PagedGrid
+                            listKey={`hub:${view.key}`}
+                            load={(options) => client.hubPage(catalog.server, view.key, options)}
+                            label={view.title}
+                            shape={LibraryTabs.rowShape(catalog, view.key)}
+                            emptyMessage={`${view.title} is empty.`}
+                            onSelect={items.open}
+                            onPlay={play}
+                            onWatchTogether={watchTogether}
+                          />
+                        </ScrollAreaProvider>
                       </GridPage>
                     ) : view.kind === "Collection" ? (
                       <GridPage startsWith="Words">
