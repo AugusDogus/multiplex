@@ -23,7 +23,7 @@ const PlaylistType = S.Literals(["video", "audio", "photo"]);
 export type PlaylistType = typeof PlaylistType.Type;
 
 /** A playlist on the server (`GET /playlists`). Smart playlists fill themselves from a filter. */
-const Playlist = S.Struct({
+export const Playlist = S.Struct({
   ratingKey: S.String,
   key: S.String,
   title: S.String,

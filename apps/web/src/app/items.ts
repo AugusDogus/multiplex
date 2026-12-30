@@ -37,6 +37,7 @@ export function itemPages(
 
   /** An item for an address: from what this tab has seen, else from the server. */
   async function resolve(ratingKey: string) {
+    if (known(ratingKey) === undefined) await cache.loaded();
     const seen = known(ratingKey);
     if (seen) return Result.succeed(seen);
     const read = () => cache.details.read(ratingKey, () => client.details(server, ratingKey));

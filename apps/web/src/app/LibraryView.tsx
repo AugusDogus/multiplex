@@ -1,4 +1,4 @@
-import { type Effect, Result } from "effect";
+import { Effect, Result } from "effect";
 import { ArrowLeft, Check, Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { BrowseQuery, type BrowseType, type BrowseValue, LibraryPivot } from "../client/browse";
@@ -603,27 +603,25 @@ function useCollectionAbout(
   list: OpenList,
   items: readonly MediaItem[] | undefined,
 ): OpenList {
-  const [found, setFound] = useState<Collection>();
-  const wanted =
+  const { collection } = usePageCache();
+  const { ratingKey } = list.kind === "Collection" ? list.collection : list.playlist;
+  const isPictured =
     list.kind === "Collection" &&
-    list.collection.thumb === undefined &&
-    list.collection.art === undefined
-      ? list.collection.ratingKey
-      : undefined;
+    (list.collection.thumb !== undefined || list.collection.art !== undefined);
+  // For its address, which names it only.
+  const about = isPictured ? list.collection : undefined;
   useEffect(() => {
-    if (wanted === undefined || items === undefined) return;
-    let cancelled = false;
-    void runResult(client.collectionOf(server, wanted, items)).then((result) => {
-      // Without it the page still has its titles.
-      if (!cancelled && Result.isSuccess(result)) setFound(result.success);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, wanted, items]);
-  return wanted !== undefined && found?.ratingKey === wanted
-    ? { kind: "Collection", collection: found }
-    : list;
+    if (about !== undefined) collection.offer(ratingKey, { collection: { key: "", ...about } });
+  }, [collection, ratingKey, about]);
+  const isWanted = list.kind === "Collection" && !isPictured && items !== undefined;
+  const { state } = useKept(collection, isWanted ? ratingKey : undefined, () =>
+    client
+      .collectionOf(server, ratingKey, items ?? [])
+      .pipe(Effect.map((found) => (found === undefined ? {} : { collection: found }))),
+  );
+  // Without it the page still has its titles.
+  const found = isWanted && state.kind === "Loaded" ? state.value.collection : undefined;
+  return found === undefined ? list : { kind: "Collection", collection: found };
 }
 
 type ListItems =

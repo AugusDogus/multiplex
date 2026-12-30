@@ -294,7 +294,7 @@ export type SectionHub = {
 };
 
 /** A collection in a library section (`/library/sections/{key}/collections`). */
-const Collection = S.Struct({
+export const Collection = S.Struct({
   ratingKey: S.String,
   key: S.String,
   title: S.String,
@@ -327,7 +327,7 @@ export const listingItems = (listing: typeof Listing.Type) =>
 export type ListRow =
   | { readonly kind: "Title"; readonly item: MediaItem }
   /** Something that Multiplex cannot show, under the name the server gives it, if any. */
-  | { readonly kind: "Unshown"; readonly title: string | undefined };
+  | { readonly kind: "Unshown"; readonly title?: string | undefined };
 
 const decodeName = S.decodeUnknownResult(S.Struct({ title: S.String }));
 

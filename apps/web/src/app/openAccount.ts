@@ -1,6 +1,6 @@
 import { Effect, Fiber, Option, Result } from "effect";
 import type { Session } from "../client/auth";
-import type { VerifiedServer } from "../client/discovery";
+import type { ListedServer, VerifiedServer } from "../client/discovery";
 import {
   HttpStatusError,
   NetworkError,
@@ -179,6 +179,7 @@ function load(
     readonly preferred: string | undefined;
     readonly otherwise: string | undefined;
     readonly identityTimeoutMs?: number;
+    readonly onListed?: (servers: readonly ListedServer[]) => void;
   },
 ) {
   const account = client.signIn(token).pipe(Effect.mapError(plexFailure));
@@ -223,14 +224,18 @@ export async function openAccount(
     /** How many tries failed before this one: a slow server gets longer each time. */
     readonly tries?: number;
     readonly signal?: AbortSignal;
+    /** Hears of the account's servers as soon as plex.tv has answered. */
+    readonly onListed?: (servers: readonly ListedServer[]) => void;
   },
 ): Promise<Outcome<Opened, Unreached>> {
   const { preferred, otherwise, tries = 0, signal = new AbortController().signal } = options;
+  const { onListed } = options;
   const result = await runCancellable(
     load(client, token, {
       preferred,
       otherwise,
       identityTimeoutMs: Reaching.identityTimeoutMs(tries),
+      ...(onListed === undefined ? {} : { onListed }),
     }),
     signal,
   );

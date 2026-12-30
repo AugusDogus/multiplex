@@ -3,13 +3,7 @@ import type { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { Catalog, ServerCatalog } from "./Home";
-import {
-  type CatalogScope,
-  type CatalogSnapshot,
-  type SavedSession,
-  SessionFingerprint,
-  Storage,
-} from "./storage";
+import { type CatalogScope, type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
 
 /** A signed-in browser, and what is known of the servers it has opened. */
 export type Ready = {
@@ -111,18 +105,17 @@ const ofAccount = ({ catalog }: Ready, read: ServerCatalog): Catalog => ({
 
 /**
  * Stale-while-revalidate for the Home screen: the last verified catalog is painted on the first
- * frame of a reload, then replaced by the live one. Only servers that accept the session token
- * itself (owned servers) are snapshotted, so restoring needs no stored server token; any other
- * server boots through the neutral skeleton instead.
+ * frame of a reload, then replaced by the live one. No token is stored. A server that takes the
+ * session's own (the viewer's) needs no other; a shared one waits for plex.tv to give its token
+ * again, which it does whether the server itself answers or not.
  */
 export const CatalogCache = {
   scope: (endpoints: Endpoints): CatalogScope =>
     endpoints.kind === "Live" ? { mode: "Live" } : { mode: "Emulator", origin: endpoints.origin },
 
-  snapshot: (ready: Ready): CatalogSnapshot | undefined => {
+  snapshot: (ready: Ready): CatalogSnapshot => {
     const { session, catalog } = ready;
     const { server } = catalog;
-    if (server.accessToken !== session.token) return undefined;
     const { id, uuid, username, title, thumb } = session.user;
     return {
       user: { id, uuid, username, title, ...(thumb === undefined ? {} : { thumb }) },
@@ -133,6 +126,7 @@ export const CatalogCache = {
         local: server.local,
         relay: server.relay,
       },
+      access: server.accessToken === session.token ? "Account" : "Server",
       libraries: catalog.libraries,
       continueWatching: catalog.continueWatching,
       hubs: catalog.hubs,
@@ -143,21 +137,16 @@ export const CatalogCache = {
   },
 
   /**
-   * Persist the live catalog, or drop a snapshot that no longer applies. A tab whose account is
+   * Persist the live catalog. A tab whose account is
    * no longer the saved sign-in (another tab signed in or switched profile since) writes nothing,
    * so it never replaces the current account's snapshot.
    */
-  save: (ready: Ready): "Saved" | "Refused" | "Cleared" | "NotSignedIn" => {
+  save: (ready: Ready): "Saved" | "Refused" | "NotSignedIn" => {
     if (Storage.session()?.token !== ready.session.token) return "NotSignedIn";
-    const snapshot = CatalogCache.snapshot(ready);
-    if (snapshot === undefined) {
-      Storage.clearCachedCatalog();
-      return "Cleared";
-    }
     return Storage.saveCachedCatalog(
       CatalogCache.scope(ready.client.ctx.endpoints),
       SessionFingerprint.of(ready.session.token),
-      snapshot,
+      CatalogCache.snapshot(ready),
       [ready.session.token, ready.catalog.server.accessToken],
     );
   },
@@ -184,12 +173,21 @@ export const CatalogCache = {
     ),
   }),
 
-  /** The Ready a snapshot describes, signed with the saved session's token. */
-  restore: (client: WebClient, saved: SavedSession, snapshot: CatalogSnapshot): Ready => {
-    const server: VerifiedServer = { ...snapshot.server, accessToken: saved.token };
+  /** The last snapshot of the sign-in, which no other one gets. */
+  last: (endpoints: Endpoints, token: string) =>
+    Storage.cachedCatalog(CatalogCache.scope(endpoints), SessionFingerprint.of(token)),
+
+  /** The Ready a snapshot describes, for the session's token and the server's. */
+  restore: (
+    client: WebClient,
+    token: string,
+    snapshot: CatalogSnapshot,
+    accessToken: string,
+  ): Ready => {
+    const server: VerifiedServer = { ...snapshot.server, accessToken };
     return {
       client,
-      session: { user: snapshot.user, token: saved.token },
+      session: { user: snapshot.user, token },
       servers: [server],
       visited: new Map(),
       catalog: {

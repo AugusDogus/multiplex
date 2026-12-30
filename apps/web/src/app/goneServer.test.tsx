@@ -158,6 +158,23 @@ test("the place in a film that was closed while its server was away gets there a
   expect((await Effect.runPromise(client.details(haus, "101"))).viewOffset).toBe(45_000);
 });
 
+test("whom a server is shared with gets the last Home as soon as plex.tv has answered", async () => {
+  servers.account.accessToken = () => "of-the-server";
+  await openHome();
+  await until(() => window.localStorage.getItem("mpx.catalog") !== null, "Home was not kept");
+  expect(window.localStorage.getItem("mpx.catalog")).not.toContain("of-the-server");
+  servers.haus.mode = 503;
+  await reload("/");
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  expect(page()).toContain("Afterglow");
+  expect(banner()).toContain("You are seeing what was here last time.");
+  servers.haus.mode = "Up";
+  await press("Try Again");
+  await until(() => banner() === undefined, "the banner does not go");
+  expect(page()).toContain("Afterglow");
+  expect(app.account?.screen).toMatchObject({ kind: "Ready", freshness: "Live" });
+});
+
 test("signing out leaves no place behind, not even that of the film that closes with it", async () => {
   await openHome();
   await press("Play First Light");

@@ -1,13 +1,14 @@
 /** Everything the pages of one account on one server have read, for as long as the app is open. */
-import { Effect, Result } from "effect";
-import type { BrowsePage, BrowseType, BrowseValue } from "../client/browse";
+import { Effect, Result, Schema as S } from "effect";
+import { type BrowsePage, BrowseType, BrowseValue } from "../client/browse";
 import type { Appearances } from "../client/cast";
-import type { Collection, ListRow, MediaItem, SectionHub } from "../client/library";
-import type { Playlist } from "../client/playlists";
+import { Collection, type ListRow, MediaItem, type SectionHub } from "../client/library";
+import { Playlist } from "../client/playlists";
 import { ProgressMarks } from "../client/progressMarks";
 import { linesUnder } from "./itemWords";
 import { keep, makeClock, mapped } from "./kept";
 import { reinsert } from "./owner";
+import type { PageDisk, ServerDisk } from "./pageDisk";
 import { alwaysThere, type Reachability } from "./serverWatch";
 
 /** The rows of a long list from one place on, a page of them. */
@@ -18,14 +19,34 @@ export type ListPage = {
 };
 
 /** What is known of a long list, whichever of its pages are here. */
-export type ListAbout = {
-  readonly claimed: number;
+const ListAbout = S.Struct({
+  claimed: S.Finite,
   /** How long it is: as long as the server says, unless it was found to end before that. */
-  readonly totalSize: number;
-  readonly changedAt: number;
+  totalSize: S.Finite,
+  changedAt: S.Finite,
   /** The most lines that any title has had under its name, for which all rows leave room. */
-  readonly lines: number;
-};
+  lines: S.Finite,
+});
+export type ListAbout = typeof ListAbout.Type;
+
+/** The other things that are kept over a reload, as they are written. */
+const Titles = S.Array(MediaItem);
+const KeptPage = S.Struct({
+  rows: S.Array(
+    S.Union([
+      S.Struct({ kind: S.Literal("Title"), item: MediaItem }),
+      S.Struct({ kind: S.Literal("Unshown"), title: S.optional(S.String) }),
+    ]),
+  ),
+  claimed: S.Finite,
+});
+const Hubs = S.Array(
+  S.Struct({ id: S.String, title: S.String, key: S.optionalKey(S.String), items: Titles }),
+);
+const Cast = S.Struct({ movies: Titles, shows: Titles, episodes: Titles });
+/** Something that only looks better when it is known, so that it is not there is an answer too. */
+const Found = S.Struct({ collection: S.optionalKey(Collection) });
+const Face = S.Struct({ picture: S.optionalKey(S.String) });
 
 export const pageSize = 60;
 export const listPageKey = (listKey: string, index: number) => `${listKey}#${index}`;
@@ -70,7 +91,14 @@ export const titlesIn = (rows: readonly ListRow[]): readonly MediaItem[] =>
 const one = () => 1;
 const asIs = <A>(value: A) => value;
 
-export function makePageCache(now?: () => number, reach: Reachability = alwaysThere) {
+export function makePageCache(
+  now?: () => number,
+  reach: Reachability = alwaysThere,
+  disk?: ServerDisk,
+) {
+  const shelf = <A>(kind: string, shape: S.Codec<A, unknown>) => ({
+    disk: disk?.shelf(kind, shape),
+  });
   const clock = makeClock();
   const shared = { clock, reach, ...(now === undefined ? {} : { now }) };
   const learnAll = (items: readonly MediaItem[]) => learn(items);
@@ -81,6 +109,7 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
     /** Titles in full, by their rating key. */
     details: keep<MediaItem>({
       ...shared,
+      ...shelf("details", MediaItem),
       limit: 200,
       weigh: one,
       map: (item, change) => change(item),
@@ -91,15 +120,23 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
     /** What is in a show, a season or an album, and in a collection or a playlist. */
     children: keep<readonly MediaItem[]>({
       ...shared,
+      ...shelf("children", Titles),
       limit: 3_000,
       weigh: (items) => items.length,
       map: mapped,
       onRead: learnAll,
     }),
-    lists: keep<ListAbout>({ ...shared, limit: 100, weigh: one, map: asIs }),
+    lists: keep<ListAbout>({
+      ...shared,
+      ...shelf("lists", ListAbout),
+      limit: 100,
+      weigh: one,
+      map: asIs,
+    }),
     /** Each by the name of its list and its number, under `listPageKey`. */
     listPages: keep<ListPage>({
       ...shared,
+      ...shelf("listPages", KeptPage),
       limit: 6_000,
       weigh: ({ rows }) => rows.length,
       map: (page, change) => {
@@ -123,6 +160,7 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
     /** The rows of a library's Recommended tab. */
     hubs: keep<readonly SectionHub[]>({
       ...shared,
+      ...shelf("hubs", Hubs),
       limit: 20,
       weigh: one,
       map: (hubs, change) =>
@@ -135,6 +173,7 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
     /** What a member of a cast is in. */
     people: keep<Appearances>({
       ...shared,
+      ...shelf("people", Cast),
       limit: 1_500,
       weigh: ({ movies, shows, episodes }) => movies.length + shows.length + episodes.length,
       map: (found, change) => {
@@ -147,13 +186,59 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
       },
       onRead: ({ movies, shows, episodes }) => learnAll([...movies, ...shows, ...episodes]),
     }),
-    collections: keep<readonly Collection[]>({ ...shared, limit: 20, weigh: one, map: asIs }),
+    /** What each person looks like, by the same number. */
+    faces: keep<typeof Face.Type>({
+      ...shared,
+      ...shelf("faces", Face),
+      limit: 100,
+      weigh: one,
+      map: asIs,
+    }),
+    /** What is known of a collection besides its titles, by its rating key. */
+    collection: keep<typeof Found.Type>({
+      ...shared,
+      ...shelf("collection", Found),
+      limit: 100,
+      weigh: one,
+      map: asIs,
+    }),
+    collections: keep<readonly Collection[]>({
+      ...shared,
+      ...shelf("collections", S.Array(Collection)),
+      limit: 20,
+      weigh: one,
+      map: asIs,
+    }),
     /** All of the server, under `everyPlaylist`. */
-    playlists: keep<readonly Playlist[]>({ ...shared, limit: 1, weigh: one, map: asIs }),
+    playlists: keep<readonly Playlist[]>({
+      ...shared,
+      ...shelf("playlists", S.Array(Playlist)),
+      limit: 1,
+      weigh: one,
+      map: asIs,
+    }),
     /** Each one that was opened, by its rating key. */
-    playlist: keep<Playlist>({ ...shared, limit: 50, weigh: one, map: asIs }),
-    categories: keep<readonly BrowseValue[]>({ ...shared, limit: 20, weigh: one, map: asIs }),
-    types: keep<readonly BrowseType[]>({ ...shared, limit: 20, weigh: one, map: asIs }),
+    playlist: keep<Playlist>({
+      ...shared,
+      ...shelf("playlist", Playlist),
+      limit: 50,
+      weigh: one,
+      map: asIs,
+    }),
+    categories: keep<readonly BrowseValue[]>({
+      ...shared,
+      ...shelf("categories", S.Array(BrowseValue)),
+      limit: 20,
+      weigh: one,
+      map: asIs,
+    }),
+    types: keep<readonly BrowseType[]>({
+      ...shared,
+      ...shelf("types", S.Array(BrowseType)),
+      limit: 20,
+      weigh: one,
+      map: asIs,
+    }),
   };
   const { begun } = cache;
   const withItems = [
@@ -203,8 +288,15 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
   /** Something has changed on the server: what is kept still shows, but is read again. */
   const expire = clock.tick;
 
+  /** What is left of the last time with `item` in it does not show it as it was then. */
+  const forgetOld = ({ ratingKey, parentRatingKey, grandparentRatingKey }: MediaItem) =>
+    disk?.forgetTitles(
+      [ratingKey, parentRatingKey, grandparentRatingKey].filter((key) => key !== undefined),
+    );
+
   /** Takes what is within `item` out of the rows of what is being watched. */
   function noLongerInProgress(item: MediaItem) {
+    forgetOld(item);
     cache.hubs.changeAll((hubs) =>
       mapped(hubs, (hub) => {
         if (!isByProgress(hub.id)) return hub;
@@ -232,6 +324,8 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
   return {
     ...cache,
     reach,
+    /** Settled once what was here last time can be asked for, or takes too long. */
+    loaded: () => disk?.loaded() ?? Promise.resolve(),
     seen,
     learn,
     expire,
@@ -254,6 +348,7 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
     },
     /** A title was marked: every copy of it, of what it holds and of what holds it says so. */
     mark: (marked: MediaItem, watched: boolean) => {
+      forgetOld(marked);
       for (const store of withItems)
         store.changeItems((item) => ProgressMarks.marked(item, marked, watched));
       for (const [key, item] of seen) seen.set(key, ProgressMarks.marked(item, marked, watched));
@@ -314,13 +409,18 @@ export type PageCache = ReturnType<typeof makePageCache>;
 /** What the pages of one account have read, apart for each server: all of them number from 1. */
 export function makePageCaches(
   reachOf: (machineIdentifier: string) => Reachability = () => alwaysThere,
+  disk?: PageDisk,
 ) {
   const caches = new Map<string, PageCache>();
   return {
     of: (machineIdentifier: string): PageCache => {
       const known = caches.get(machineIdentifier);
       if (known !== undefined) return known;
-      const cache = makePageCache(undefined, reachOf(machineIdentifier));
+      const cache = makePageCache(
+        undefined,
+        reachOf(machineIdentifier),
+        disk?.of(machineIdentifier),
+      );
       caches.set(machineIdentifier, cache);
       return cache;
     },

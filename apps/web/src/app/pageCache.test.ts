@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Effect, Result } from "effect";
 import { Library, type MediaItem } from "../client/library";
 import type { BrowsePage } from "../client/browse";
+import { makePageDisk } from "./pageDisk";
+import { testPages } from "./testPages";
 import { listPageKey, makePageCache, type PageCache, pageSize, titlesIn } from "./pageCache";
 
 const film = (ratingKey: string, extra: Partial<MediaItem> = {}): MediaItem => ({
@@ -217,4 +219,99 @@ test("a page past the end of a list that has become shorter does not make it lon
   const cache = makePageCache();
   await cache.readList("movies", 9, () => Effect.succeed(list([], 100)));
   expect(cache.lists.peek("movies")?.totalSize).toBe(100);
+});
+
+/** The app, as it opens again and again in one browser. */
+function browser() {
+  const { store } = testPages();
+  const open = async () => {
+    const waiting: (() => void)[] = [];
+    const disk = makePageDisk({
+      owner: "anna",
+      store,
+      secrets: () => [],
+      later: (run) => {
+        waiting.push(run);
+        return () => {};
+      },
+    });
+    const cache = makePageCache(undefined, undefined, disk.of("haus"));
+    await Bun.sleep(0);
+    const settle = async () => {
+      for (const run of waiting.splice(0)) run();
+      await Bun.sleep(0);
+    };
+    return { cache, settle };
+  };
+  return Object.assign(open, { store });
+}
+
+describe("over a reload", () => {
+  test("everything that was read is there at once, and is read again behind that", async () => {
+    const open = browser();
+    const before = await open();
+    await before.cache.readList("movies", 0, () => Effect.succeed(list(films(3))));
+    await before.cache.details.read("1", () => Effect.succeed(film("1", { summary: "All of it" })));
+    before.cache.types.set("1", [
+      { id: undefined, type: "movie", title: "Movies", filters: [], sorts: [] },
+    ]);
+    await before.settle();
+    const { cache } = await open();
+    expect(kept(cache, "movies")?.map(({ title }) => title)).toEqual([
+      "Film 0",
+      "Film 1",
+      "Film 2",
+    ]);
+    expect(cache.lists.peek("movies")?.totalSize).toBe(3);
+    expect(cache.details.peek("1")?.summary).toBe("All of it");
+    expect(cache.types.peek("1")?.[0]?.title).toBe("Movies");
+    // However lately it was read, it is old now.
+    const { asked, load } = answering(film("1"));
+    await cache.details.read("1", load);
+    expect(asked.times).toBe(1);
+  });
+
+  test("a page that was drawn before the disk was read hears of it", async () => {
+    const open = browser();
+    const before = await open();
+    before.cache.details.set("1", film("1"));
+    await before.settle();
+    const { store } = open;
+    const disk = makePageDisk({ owner: "anna", store, secrets: () => [] });
+    const { details } = makePageCache(undefined, undefined, disk.of("haus"));
+    const drawn = [details.peek("1")];
+    details.subscribe("1", () => drawn.push(details.peek("1")));
+    await Bun.sleep(0);
+    expect(drawn).toEqual([undefined, film("1")]);
+    disk.close();
+  });
+
+  test("a film marked before its list was looked at again is not shown as it was", async () => {
+    const open = browser();
+    const before = await open();
+    await before.cache.readList("movies", 0, () => Effect.succeed(list(films(3))));
+    await before.cache.readList("others", 0, () => Effect.succeed(list(films(3, 50))));
+    await before.settle();
+    const { cache, settle } = await open();
+    cache.mark(film("1"), true);
+    expect(kept(cache, "movies")).toBeUndefined();
+    expect(kept(cache, "others")).toHaveLength(3);
+    await settle();
+    expect(kept((await open()).cache, "movies")).toBeUndefined();
+  });
+
+  test("a playlist that was deleted, or changed, does not come back as it was", async () => {
+    const open = browser();
+    const before = await open();
+    before.cache.children.set("7", films(2));
+    before.cache.children.set("8", films(2));
+    await before.settle();
+    const { cache, settle } = await open();
+    cache.playlistDeleted("7");
+    cache.playlistMoved("8", films(2).toReversed(), Promise.resolve());
+    await settle();
+    const after = await open();
+    expect(after.cache.children.peek("7")).toBeUndefined();
+    expect(after.cache.children.peek("8")?.map(({ ratingKey }) => ratingKey)).toEqual(["1", "0"]);
+  });
 });
