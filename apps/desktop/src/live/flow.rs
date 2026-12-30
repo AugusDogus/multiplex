@@ -84,7 +84,9 @@ impl Worker {
         }
         self.report_readiness(false);
         self.set_flow(Flow::Stopped(match error {
-            Error::Transport(_) => "Playback stopped because the server no longer answers.".into(),
+            error if error.is_lost() => {
+                "Playback stopped because the server no longer answers.".into()
+            }
             error => format!("Playback stopped. {error}"),
         }));
     }
@@ -95,7 +97,7 @@ impl Worker {
         tel.media_key.clone_from(&self.playing_key);
         tel.position_ms = self.place_ms;
         // A title that had ended still has, so what follows it can start.
-        if tel.state != TransportState::Idle {
+        if tel.state != TransportState::Idle || tel.is_cut_short() {
             tel.state = TransportState::Paused;
         }
         Some(tel)
@@ -115,7 +117,7 @@ impl Worker {
 
     fn open_again(&mut self) -> Result<()> {
         let tel = self.player.as_ref().ok_or(Error::Media)?.telemetry();
-        if tel.state == TransportState::Idle {
+        if tel.state == TransportState::Idle && !tel.is_cut_short() {
             return self.play_next();
         }
         if self.direct.is_some() {
@@ -145,7 +147,7 @@ mod tests {
     use crate::{
         live::{
             Command,
-            tests::{Preroll, TestResult, async_transcode, with_fixture},
+            tests::{Preroll, TestResult, async_transcode, films, with_fixture},
         },
         playback::SeekTarget,
         syncplay_ws::Syncplay,
@@ -178,6 +180,42 @@ mod tests {
                 (60_000, TransportState::Playing)
             );
             assert!(!fx.updates.try_iter().any(|u| matches!(u, Update::Stopped)));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_stream_cut_short_neither_ends_the_title_nor_starts_the_next() -> TestResult {
+        with_fixture(|worker, fx| {
+            let [_, following] = films(worker)?;
+            let preroll = async_transcode(worker, fx)?;
+            worker.details.next = Some(Box::new(following));
+            worker.played = true;
+            worker.reopened = Some(Instant::now());
+            worker.player.as_mut().ok_or("player")?.seek_ms(40_000)?;
+            preroll.set(Preroll::Ends);
+            let lost = worker.tick().err().ok_or("still plays")?;
+            worker.break_off(&lost);
+            worker.tick()?;
+            let tel = worker.standing().ok_or("closed")?;
+            assert_eq!(
+                (tel.position_ms, tel.state),
+                (40_000, TransportState::Paused)
+            );
+            // Asked for again it is the same title, from the same place.
+            worker.try_again();
+            assert_eq!(preroll.get(), Preroll::Loading);
+            assert_eq!(worker.playing_key, "101");
+            let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+            assert_eq!(tel.position_ms, 40_000);
+            let gone = |u| matches!(u, Update::Stopped | Update::Watched(..));
+            assert!(!fx.updates.try_iter().any(gone));
+
+            // At its end the next one follows.
+            worker.player.as_mut().ok_or("player")?.seek_ms(119_000)?;
+            preroll.set(Preroll::Ends);
+            worker.tick()?;
+            assert_ne!(worker.playing_key, "101");
             Ok(())
         })
     }

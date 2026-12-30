@@ -1079,7 +1079,7 @@ mod tests {
     }
 
     /// Serves a whole HLS stream the way PMS does when asked to begin at `starts_at`, and says which
-    /// pieces are asked for.
+    /// pieces are asked for. For one that is not there it answers as a server that is starting.
     #[cfg(target_os = "linux")]
     fn stream_from(
         dir: std::path::PathBuf,
@@ -1108,7 +1108,11 @@ mod tests {
                         let path = request.split(' ').nth(1).unwrap_or_default();
                         let name = path.split('?').next().unwrap_or_default();
                         let name = name.trim_start_matches('/');
-                        let mut body = std::fs::read(dir.join(name))?;
+                        let Ok(mut body) = std::fs::read(dir.join(name)) else {
+                            let starting = "HTTP/1.1 503 Starting\r\nContent-Length: 0\r\n\r\n";
+                            socket.write_all(starting.as_bytes())?;
+                            continue;
+                        };
                         if name == "start.m3u8" {
                             let start = format!("#EXTM3U\n#EXT-X-START:TIME-OFFSET={starts_at}");
                             let text = String::from_utf8_lossy(&body);
@@ -1174,6 +1178,43 @@ mod tests {
         player.seek_ms(1_000)?;
         settle(&mut player, 1_000)?;
         assert!(asked.try_iter().any(|name| name == "00000.ts"));
+        Ok(())
+    }
+
+    /// GStreamer passes a piece that the server refuses off as the end of the stream.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_stream_whose_pieces_are_refused_was_cut_short() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=24"])
+                .args(["-c:v", "libx264", "-g", "24", "-sc_threshold", "0"])
+                .args(["-t", "8", "-hls_time", "1", "-hls_playlist_type", "vod"])
+                .args(["-hls_segment_filename"])
+                .arg(dir.path().join("%05d.ts"))
+                .arg(dir.path().join("start.m3u8"))
+                .status()?
+                .success()
+        );
+        let (url, _asked) = stream_from(dir.path().to_owned(), 0.0)?;
+        let end =
+            |url: &str| -> std::result::Result<PlaybackTelemetry, Box<dyn std::error::Error>> {
+                let mut player = InWindowPlayer::new(NativeSurface::new())?;
+                player.load(url, MediaKind::Movie, 8_000)?;
+                let start = Instant::now();
+                while player.telemetry().state != TransportState::Idle {
+                    assert!(start.elapsed().as_secs() < 30, "{:?}", player.telemetry());
+                    run_for(&mut player, Duration::from_millis(5))?;
+                }
+                Ok(player.telemetry())
+            };
+        let whole = end(&url)?;
+        assert!(!whole.is_cut_short(), "{whole:?}");
+        std::fs::remove_file(dir.path().join("00004.ts"))?;
+        let cut = end(&url)?;
+        assert!(cut.is_cut_short(), "{cut:?}");
         Ok(())
     }
 

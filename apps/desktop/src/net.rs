@@ -94,6 +94,17 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// Whether nobody was there to answer, rather than somebody who refused. A server that is starting
+    /// answers everything with 503.
+    pub(crate) fn is_lost(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport(_) | Self::Unreached(_) | Self::Status(_, 502..=504)
+        )
+    }
+}
+
 /// What a status means to the viewer.
 const fn refusal(status: u16) -> &'static str {
     match status {
