@@ -229,6 +229,40 @@ struct OfflineDownloadsCover: View {
 
     var body: some View {
         @Bindable var player = app.player
+        pages
+        .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
+            PlayerScreen()
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
+        }
+    }
+
+    #if os(tvOS)
+    /// The system draws a toolbar's buttons as smears here, and leaves the page under a cover to show through.
+    private var pages: some View {
+        VStack(alignment: .leading, spacing: theme.gap) {
+            HStack(spacing: theme.gap / 2) {
+                Text("Offline Downloads")
+                    .font(theme.font(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: theme.gap)
+                Button(ReachCopy.tryAgain, action: tryAgain).multiplexButton()
+                Button("Close", action: dismiss).multiplexButton()
+            }
+            .focusSection()
+            DownloadsView(embedded: true, offlineMode: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .focusSection()
+        }
+        .padding(.horizontal, TVFrame.inset)
+        .padding(.top, TVFrame.safe)
+        .background(theme.palette.canvas.color)
+        .ignoresSafeArea()
+        .onExitCommand(perform: dismiss)
+    }
+    #else
+    private var pages: some View {
         NavigationStack {
             DownloadsView(embedded: true, offlineMode: true)
                 .safeAreaInset(edge: .bottom) {
@@ -243,18 +277,16 @@ struct OfflineDownloadsCover: View {
                         Button("Close", action: dismiss)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(ReachCopy.tryAgain) {
-                            app.tryAgain()
-                            dismiss()
-                        }
+                        Button(ReachCopy.tryAgain, action: tryAgain)
                     }
                 }
         }
-        .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
-            PlayerScreen()
-                .environment(app)
-                .environment(\.multiplexTheme, theme)
-        }
+    }
+    #endif
+
+    private func tryAgain() {
+        app.tryAgain()
+        dismiss()
     }
 
     private func dismissedPlayer() {
