@@ -19,6 +19,26 @@ public final class RoomModel {
         case disconnected(reason: String)
     }
 
+    /// What this viewer does about the next episode of the room.
+    public enum GoingOn: Equatable, Sendable {
+        case staying
+        /// It is on its way: its room is found or made, and its video looked up.
+        case opening(MediaItem)
+        /// It did not open. The viewer is still in the room, which works, and can try again.
+        case failed(MediaItem)
+        /// The others went on to it while this viewer sat in the lobby.
+        case leftBehind(MediaItem)
+
+        var next: MediaItem? {
+            switch self {
+            case .staying: nil
+            case let .opening(next), let .failed(next), let .leftBehind(next): next
+            }
+        }
+
+        var isOpening: Bool { if case .opening = self { true } else { false } }
+    }
+
     /// What a room plays and the discovered server holding it, so its Home card shows artwork
     /// even when that is not the active server.
     public struct Media: Sendable, Equatable {
@@ -41,6 +61,9 @@ public final class RoomModel {
     public private(set) var isRoomPlaying = false
     /// What the active room plays, for its lobby and for reopening its player after it was closed.
     public private(set) var roomItem: MediaItem?
+    public private(set) var goingOn: GoingOn = .staying
+    /// Whether the viewer came here from the episode before, and the room has not started yet.
+    public private(set) var isGathering = false
     /// Loaded room media by `sourceUri`.
     private var mediaBySource: [String: Media] = [:]
 
@@ -52,6 +75,8 @@ public final class RoomModel {
     @ObservationIgnored var onRoomServer: (@MainActor (VerifiedServer) async -> Void)?
     /// The room was joined and its lobby can show.
     @ObservationIgnored var onJoined: (@MainActor () -> Void)?
+    /// Something to say that is no failure of the room, or `nil` when it no longer holds.
+    @ObservationIgnored var onNotice: (@MainActor (Problem?) -> Void)?
     /// The room was left or ended, so its lobby has nothing to show.
     @ObservationIgnored var onLeft: (@MainActor () -> Void)?
     @ObservationIgnored weak var player: PlayerModel?
@@ -71,6 +96,14 @@ public final class RoomModel {
     @ObservationIgnored private var follower = RoomFollower()
     /// Waits for a jump to land, or for a hold or a nudge to be over.
     @ObservationIgnored private var settling: Task<Void, Never>?
+    /// The way to the room of the next episode, until the player closes or the room does.
+    @ObservationIgnored private var going: Task<Void, Never>?
+    /// Watches whether the others go on.
+    @ObservationIgnored private var companions: Task<Void, Never>?
+    /// Starts the room of the next episode once everybody is there.
+    @ObservationIgnored private var starting: Task<Void, Never>?
+    /// What follows the room's episode. The player forgets it when it closes.
+    @ObservationIgnored private var nextEpisode: MediaItem?
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
     @ObservationIgnored private var mediaTask: Task<Void, Never>?
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
@@ -88,9 +121,10 @@ public final class RoomModel {
     /// `sync` as the viewer sees it. The room's clock runs on without a picture that waits for data or
     /// has stopped, so neither is in sync.
     var shownSync: MultiplexSyncState {
+        if isGathering, link == .connected, !isRoomPlaying { return .gathering }
         guard isRoomPlaying, let state = player?.controller.state else { return sync }
         switch sync {
-        case .solo, .reconnecting, .disconnected: return sync
+        case .solo, .gathering, .reconnecting, .disconnected: return sync
         case .inSync, .correcting:
             if case .failed = state.status { return .solo }
             return state.status == .loading || state.isBuffering ? .correcting(rate: 1) : sync
@@ -246,19 +280,7 @@ public final class RoomModel {
             guard server?.machineIdentifier == roomServer.machineIdentifier else {
                 throw .roomMediaUnavailable(room: room.title, reason: "Multiplex could not switch to \(roomServer.name)")
             }
-            let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
-                guard let reading = player?.controller.reading, !reading.isLoading else { return nil }
-                return reading.positionMs
-            }
-            let syncPlay = try SyncPlaySession(options: .init(
-                url: Together.syncPlayURL(context, room: room),
-                // Live SyncPlay never receives the Plex token; only the emulator checks membership.
-                token: context.endpoints.isEmulator ? session.token : nil,
-                room: room.id,
-                username: SeatName.of(userID: session.user.id, identity: context.identity),
-                localPositionMs: probe,
-                sourceUri: source.rawValue
-            ))
+            let syncPlay = try seat(in: room, playing: item, source: source, session: session)
             playerReady = false
             follower = RoomFollower()
             listen(to: syncPlay)
@@ -277,6 +299,7 @@ public final class RoomModel {
                 open(item, in: player, at: machine, presenting: false)
                 awaitReadiness(of: player, then: syncPlay)
                 reportReadiness(of: player, to: syncPlay)
+                watchCompanions(in: syncPlay)
             }
             onJoined?()
         } catch {
@@ -284,6 +307,157 @@ public final class RoomModel {
             self.error = error
             resetLocalState()
         }
+    }
+
+    /// A seat in `room` for the player of `item`, not connected yet.
+    private func seat(in room: Room, playing item: MediaItem, source: SourceURI, session: PlexSession) throws(PlexError) -> SyncPlaySession {
+        // Between two episodes the player can still hold the one before.
+        let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
+            guard let player, player.current?.ratingKey == item.ratingKey else { return nil }
+            let reading = player.controller.reading
+            return reading.isLoading ? nil : reading.positionMs
+        }
+        return try SyncPlaySession(options: .init(
+            url: Together.syncPlayURL(context, room: room),
+            // Live SyncPlay never receives the Plex token; only the emulator checks membership.
+            token: context.endpoints.isEmulator ? session.token : nil,
+            room: room.id,
+            username: SeatName.of(userID: session.user.id, identity: context.identity),
+            localPositionMs: probe,
+            sourceUri: source.rawValue
+        ))
+    }
+
+    // MARK: The next episode
+
+    /// Takes this viewer to the room of `next`, which this seat or another one makes. They stay where they are
+    /// until it is there, so a failure leaves them in a room that works.
+    func goOn(to next: MediaItem, why: GoOn) {
+        guard going == nil, let session, let server, let from = room, let syncPlay else { return }
+        if case .failed = goingOn { onNotice?(nil) }
+        goingOn = .opening(next)
+        going = Task { [weak self, context] in
+            var seat: SyncPlaySession?
+            do throws(PlexError) {
+                let names = await syncPlay.seats.map(\.username)
+                let own = await syncPlay.machine.localDeviceID
+                let source = SourceURI(machineIdentifier: server.machineIdentifier, key: next.key)
+                let opened = try await NextRoom(rooms: AccountRooms(context: context, session: session))
+                    .open(from: .init(room: from, names: names, own: own), title: next.title, source: source, why: why)
+                guard !Task.isCancelled, let opened, let self else { return }
+                let item = try await self.loadRoomItem(room: opened.room, source: source, from: server)
+                let taken = try self.seat(in: opened.room, playing: item, source: source, session: session)
+                seat = taken
+                try await taken.connect()
+                let hasStarted = await taken.hasAuthoritativeState
+                let machine = await taken.machine
+                guard !Task.isCancelled, self.syncPlay === syncPlay else { return await taken.close() }
+                // Before anybody had left for the next one.
+                let awaited = Succession.others(names, own: own)
+                self.arrive(in: opened, on: taken, playing: item, from: server, awaited: awaited, atMs: hasStarted ? machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()) : 0)
+            } catch {
+                await seat?.close()
+                guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }
+                self.going = nil
+                self.goingOn = .failed(next)
+                self.onNotice?(Problem(error, after: "The next episode did not open for the room, and you are still in this one."))
+            }
+        }
+    }
+
+    /// Moves to the room of the next episode, and leaves the one before it.
+    private func arrive(in opened: NextRoom.Opened, on seat: SyncPlaySession, playing item: MediaItem, from server: VerifiedServer, awaited: [String], atMs: UInt64) {
+        guard let player else { return }
+        let before = (room: room, syncPlay: syncPlay)
+        endFollowing()
+        follower = RoomFollower()
+        let room = opened.room
+        self.room = room
+        syncPlay = seat
+        roomItem = item
+        isRoomPlaying = false
+        isGathering = true
+        roster = []
+        sync = .solo
+        link = .connected
+        error = nil
+        if let left = before.room { rooms.removeAll { $0.id == left.id } }
+        list(room, playing: Media(item: item, server: server))
+        listen(to: seat)
+        player.prepareForRoom(item, atMs: atMs, presenting: true, keepsQuality: true)
+        awaitReadiness(of: player, then: seat, isReopening: true)
+        reportReadiness(of: player, to: seat)
+        watchCompanions(in: seat)
+        starting = Task { [weak self] in
+            let isTurn = await NextRoom.awaitStart(of: room, awaited: awaited) {
+                NextRoom.Sight(own: await seat.machine.localDeviceID, seats: await seat.seats, hasStarted: await seat.hasAuthoritativeState)
+            }
+            guard isTurn, !Task.isCancelled, let self, self.syncPlay === seat else { return }
+            self.requestPause(false, at: 0)
+        }
+        if !opened.leftOut.isEmpty {
+            let names = opened.leftOut.formatted(.list(type: .and))
+            onNotice?(Problem("\(names) could not be invited to this episode, because Plex did not let you. Somebody who is friends with them on Plex has to start it for them."))
+        }
+        Task {
+            await before.syncPlay?.close()
+            if let left = before.room { await remove(left) }
+        }
+    }
+
+    /// Calls off a next episode that is still on its way: whoever closes the player is not taken along.
+    private func stay() {
+        going?.cancel()
+        going = nil
+        goingOn = .staying
+    }
+
+    /// With Auto Play on, goes along when somebody goes on while Up Next is up here too, and when the room has
+    /// played out while this player still loads. In the lobby it only tells that the others have gone.
+    private func watchCompanions(in syncPlay: SyncPlaySession) {
+        companions?.cancel()
+        companions = Task { [weak self] in
+            /// Whoever goes on leaves the room, so another number in it is a reason to look.
+            var seatsSeen: Int?
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(NextRoomTimes().lookMs))
+                guard !Task.isCancelled, let self, self.syncPlay === syncPlay, let player = self.player else { return }
+                let isRoomItem = self.roomItem != nil && player.current?.ratingKey == self.roomItem?.ratingKey
+                if isRoomItem, let following = player.followingEpisode { self.nextEpisode = following }
+                guard let next = self.nextEpisode, self.going == nil else { continue }
+                guard isRoomItem, player.isFullScreen else {
+                    if seatsSeen == self.roster.count { continue }
+                    seatsSeen = self.roster.count
+                    let haveGone = await self.haveGoneOn(to: next)
+                    if self.going == nil, !Task.isCancelled { self.goingOn = haveGone ? .leftBehind(next) : .staying }
+                    continue
+                }
+                seatsSeen = nil
+                if case .leftBehind = self.goingOn { self.goingOn = .staying }
+                guard player.autoPlaysNextEpisode, !player.upNextDismissed else { continue }
+                if self.goingOn == .staying, await self.isOver(syncPlay) { self.goOn(to: next, why: .due) }
+                let others = Succession.others(self.roster.map(\.username), own: await syncPlay.machine.localDeviceID)
+                guard player.shouldShowUpNext, !others.isEmpty, await self.haveGoneOn(to: next), !Task.isCancelled else { continue }
+                self.goOn(to: next, why: .due)
+            }
+        }
+    }
+
+    /// How long after its end a room takes along a player that never got there.
+    private static let stuckMs: UInt64 = 3_000
+
+    /// Whether the room has played out, which a player that is still loading has not.
+    private func isOver(_ syncPlay: SyncPlaySession) async -> Bool {
+        guard let durationMs = player?.durationMs, await syncPlay.hasAuthoritativeState else { return false }
+        let machine = await syncPlay.machine
+        return !machine.paused && machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()) > durationMs + Self.stuckMs
+    }
+
+    /// Whether others have made the room for `next`. A look that fails finds none.
+    private func haveGoneOn(to next: MediaItem) async -> Bool {
+        guard let session, let server, let room else { return false }
+        let source = SourceURI(machineIdentifier: server.machineIdentifier, key: next.key)
+        return (try? await NextRoom(rooms: AccountRooms(context: context, session: session)).look(from: room, for: source)) != nil
     }
 
     /// Shows the joined room on Home at once, without waiting for the next room list from Plex.
@@ -296,6 +470,7 @@ public final class RoomModel {
     /// `reopenPlayer`, and the empty player reports this seat as not ready.
     func detachPlayer() {
         guard isActive else { return }
+        stay()
         playerReady = false
         readiness?.cancel()
         readiness = nil
@@ -480,18 +655,7 @@ public final class RoomModel {
     }
 
     private func resetLocalState() {
-        events?.cancel()
-        events = nil
-        readiness?.cancel()
-        readiness = nil
-        readySignal?.cancel()
-        readySignal = nil
-        readyReporter.reset()
-        carryOut(follower.end())
-        inviteReset?.cancel()
-        inviteReset = nil
-        inviteConfirmation = nil
-        playerReady = false
+        endFollowing()
         if syncPlay != nil { player?.controller.setRate(1) }
         // Prepared behind the lobby and never opened: nothing is left to play it for.
         if syncPlay != nil, let player, !player.isFullScreen, case .video = player.presentation { player.stop() }
@@ -499,11 +663,34 @@ public final class RoomModel {
         room = nil
         roomItem = nil
         isRoomPlaying = false
+        isGathering = false
         player?.isRoomActive = false
         onLeft?()
         roster = []
         sync = .solo
         link = .idle
+    }
+
+    /// Stops everything that keeps the player with the room it is in.
+    private func endFollowing() {
+        stay()
+        events?.cancel()
+        events = nil
+        readiness?.cancel()
+        readiness = nil
+        readySignal?.cancel()
+        readySignal = nil
+        companions?.cancel()
+        companions = nil
+        starting?.cancel()
+        starting = nil
+        nextEpisode = nil
+        readyReporter.reset()
+        carryOut(follower.end())
+        inviteReset?.cancel()
+        inviteReset = nil
+        inviteConfirmation = nil
+        playerReady = false
     }
 
     // MARK: Transport through the arbiter
@@ -592,6 +779,7 @@ public final class RoomModel {
         case .softNudge: isRoomPlaying = true
         case .none: break
         }
+        if isRoomPlaying { isGathering = false }
     }
 
     /// Playback is starting: opens the prepared player over the lobby.
@@ -604,7 +792,10 @@ public final class RoomModel {
     private func rejoin(_ machine: SyncplayMachine) {
         guard let controller = player?.controller else { return }
         isRoomPlaying = !machine.paused
-        if isRoomPlaying { openPlayerOnStart() }
+        if isRoomPlaying {
+            isGathering = false
+            openPlayerOnStart()
+        }
         carryOut(follower.rejoin(machine, player: controller.reading, nowMs: SyncPlaySession.wallClockMs()))
         sync = .inSync
     }

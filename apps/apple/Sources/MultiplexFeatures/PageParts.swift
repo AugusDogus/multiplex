@@ -160,17 +160,19 @@ struct FlowLayout: Layout {
 struct ActionLabel: View {
     let title: String
     let symbol: String
+    let isBusy: Bool
     @Environment(\.multiplexTheme) private var theme
 
-    init(_ title: String, _ symbol: String) {
+    init(_ title: String, _ symbol: String, isBusy: Bool = false) {
         self.title = title
         self.symbol = symbol
+        self.isBusy = isBusy
     }
 
     var body: some View {
         HStack(spacing: theme.gap / 3) {
             // VoiceOver reads the title alone, and a checkmark would add that the button is selected.
-            Image(systemName: symbol).accessibilityHidden(true)
+            if isBusy { ButtonSpinner() } else { Image(systemName: symbol).accessibilityHidden(true) }
             Text(title)
         }
         .fixedSize()

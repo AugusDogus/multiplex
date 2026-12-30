@@ -7,6 +7,8 @@ public enum MultiplexSyncState: Sendable, Equatable {
     case solo
     case inSync
     case correcting(rate: Double)
+    /// Come from the episode before, with the others on their way. The room has not started yet.
+    case gathering
     /// The SyncPlay socket dropped and is being re-opened.
     case reconnecting
     /// The SyncPlay socket dropped; the room is no longer in sync until reconnected.

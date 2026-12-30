@@ -113,7 +113,7 @@ struct LobbyView: View {
         case .reconnecting: return WatchTogetherCopy.reconnecting
         case .disconnected: return WatchTogetherCopy.disconnectedHint
         case .idle, .connected:
-            return LobbyRoster.hint(
+            return app.goneOnHint ?? LobbyRoster.hint(
                 participants: participants, needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
             )
         }
@@ -131,6 +131,11 @@ struct LobbyView: View {
             Button { app.leaveRoom() } label: { ActionLabel("Leave", "rectangle.portrait.and.arrow.right") }
                 .multiplexButton()
                 .accessibilityLabel(WatchTogetherCopy.leave)
+            if app.room.goingOn.next != nil {
+                Button { app.followRoom() } label: { ActionLabel(WatchTogetherCopy.follow, "play.fill", isBusy: app.room.goingOn.isOpening) }
+                    .multiplexButton(prominent: true)
+                    .disabled(app.room.goingOn.isOpening)
+            }
             startButton
             Button(action: copyLink) { ActionLabel(copiedLink ? "Copied" : WatchTogetherCopy.copyRoomLink, copiedLink ? "checkmark" : "link") }
                 .multiplexButton()
@@ -143,8 +148,9 @@ struct LobbyView: View {
             Button { Task { await app.room.reconnect() } } label: { ActionLabel(WatchTogetherCopy.reconnect, "arrow.clockwise") }
                 .multiplexButton(prominent: true)
         } else if app.room.isRoomPlaying || needsRejoin {
+            // Following the others is what most want once they have gone.
             Button { app.room.reopenPlayer() } label: { ActionLabel("Join", "play.fill") }
-                .multiplexButton(prominent: true)
+                .multiplexButton(prominent: app.room.goingOn.next == nil)
         } else {
             let canStart = app.room.canStart
             Button { app.room.startForEveryone() } label: { ActionLabel(WatchTogetherCopy.start, "play.fill") }

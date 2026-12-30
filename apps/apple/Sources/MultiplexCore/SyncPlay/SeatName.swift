@@ -12,12 +12,14 @@ public enum SeatName {
 
     private struct Joined: Decodable {
         let userID: Int?
+        let deviceName: String?
 
-        enum CodingKeys: CodingKey { case userID }
+        enum CodingKeys: CodingKey { case userID, deviceName }
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let text = try? c.decode(String.self, forKey: .userID) { userID = Int(text) } else { userID = try c.decode(Int.self, forKey: .userID) }
+            userID = (try? c.decode(String.self, forKey: .userID)).map { Int($0) } ?? (try? c.decode(Int.self, forKey: .userID))
+            deviceName = try? c.decode(String.self, forKey: .deviceName)
         }
     }
 
@@ -37,8 +39,17 @@ public enum SeatName {
     static func isStructured(_ name: String) -> Bool { name.hasPrefix("{") }
 
     /// The Plex account in `name`, if it says.
-    static func account(_ name: String) -> Int? {
+    static func account(_ name: String) -> Int? { read(name)?.userID }
+
+    /// Whether the seat goes on to the next episode by itself, as every app of ours does. They join as
+    /// "Multiplex iOS", "Multiplex Web" and so on, and consoles as "Multiplex".
+    static func goesOn(_ name: String) -> Bool {
+        guard let app = read(name)?.deviceName else { return false }
+        return app == "Multiplex" || app.hasPrefix("Multiplex ")
+    }
+
+    private static func read(_ name: String) -> Joined? {
         guard isStructured(name) else { return nil }
-        return (try? JSONDecoder().decode(Joined.self, from: Data(Seat.bare(name).utf8)))?.userID
+        return try? JSONDecoder().decode(Joined.self, from: Data(Seat.bare(name).utf8))
     }
 }

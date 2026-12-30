@@ -64,7 +64,9 @@ public struct PlayerScreen: View {
     // Live comes from what the item is, never from a missing duration.
     private var isLive: Bool { app.player.current?.playable == .live }
     private var durationMs: UInt64? { app.player.durationMs }
-    private var hasPrompt: Bool { app.player.activeMarker != nil || showsUpNext }
+    private var hasPrompt: Bool { prompted != nil }
+    /// Which prompt is up. One can follow on another when somebody jumps.
+    private var prompted: String? { showsUpNext ? "up next" : app.player.activeMarker.map { "\($0.id)" } }
     private var showsUpNext: Bool { app.player.shouldShowUpNext && app.player.upNextItem != nil }
     private var failure: Problem? { app.player.failure }
 
@@ -96,7 +98,7 @@ public struct PlayerScreen: View {
         .onPlayPauseCommand { togglePlay() }
         .onExitCommand(perform: back)
         // After the update that brings the new controls in: focus cannot move to what is not there yet.
-        .task(id: Layout(chrome: chrome, hasPrompt: hasPrompt)) {
+        .task(id: Layout(chrome: chrome, prompted: prompted)) {
             switch chrome {
             case .hidden: focus = hasPrompt ? .prompt : .picture
             case .controls: if focus == nil || focus == .picture { focus = .scrubber }
@@ -124,11 +126,15 @@ public struct PlayerScreen: View {
             scrubSteps = 0
         }
         .tvPanel(item: $panel) { TVPlayerPanel(panel: $0) }
+        // The pages that say it otherwise are behind the player, and a room goes on in here.
+        .overlay(alignment: .top) {
+            if app.room.isActive { NoticeBanner().frame(maxWidth: TVFrame.panel * 1.5).padding(.top, TVFrame.inset) }
+        }
     }
 
     private struct Layout: Equatable {
         let chrome: Chrome
-        let hasPrompt: Bool
+        let prompted: String?
     }
 
     private struct IdleKey: Equatable {
@@ -275,7 +281,8 @@ public struct PlayerScreen: View {
         if showsUpNext, let next = app.player.upNextItem {
             UpNextCard(
                 episode: next,
-                countdownSeconds: app.player.upNextCountdownSeconds,
+                countdownSeconds: app.upNextCountdown,
+                isOpening: app.room.goingOn.isOpening,
                 onPlay: { app.player.playUpNext() },
                 onDismiss: { app.player.dismissUpNext(); if chrome == .hidden { focus = .picture } }
             )
@@ -492,6 +499,7 @@ private struct TVSyncChip: View {
         case .solo, .inSync: ("\(WatchTogetherCopy.inSync) · \(here)", "person.2.fill", theme.palette.syncActive.color)
         case let .correcting(rate):
             (rate >= 1 ? WatchTogetherCopy.catchingUp : WatchTogetherCopy.easingBack, "arrow.triangle.2.circlepath", theme.palette.warning.color)
+        case .gathering: (WatchTogetherCopy.gathering, "person.2.fill", theme.palette.textSecondary.color)
         case .reconnecting: (WatchTogetherCopy.reconnecting, "arrow.triangle.2.circlepath", theme.palette.warning.color)
         case .disconnected: (WatchTogetherCopy.disconnected(reason: nil), "wifi.exclamationmark", theme.palette.offline.color)
         }

@@ -14,8 +14,13 @@ public struct Room: Codable, Sendable, Equatable, Identifiable {
     public let syncplayHost: String?
     public let syncplayPort: Int?
     public let users: [RoomUser]
-    /// The account that made the room; live Plex only.
+    /// The account that made the room.
     public var createdBy: Int?
+    /// When it was made, in whole seconds.
+    public var startsAt: Int?
+
+    /// Who made the room. Where nothing says so, they are listed first.
+    public var hostID: Int? { createdBy ?? users.first?.id }
 
     /// A room that everybody but the account `userID` has left. Plex keeps listing it to them until they
     /// leave too, or it expires. In one that somebody else made there is nothing to join any more.

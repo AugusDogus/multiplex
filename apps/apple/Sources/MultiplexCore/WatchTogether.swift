@@ -6,7 +6,7 @@ import Foundation
 public enum WatchTogether {
     /// Whether `userID` hosts `room` (live Plex says who made it; otherwise the first user is the host).
     public static func isHost(of room: Room, userID: Int) -> Bool {
-        (room.createdBy ?? room.users.first?.id) == userID
+        room.hostID == userID
     }
 
     /// Where Start plays the room from: where this player is, or where the room is while the video
@@ -61,10 +61,18 @@ public enum WatchTogetherCopy {
     public static let reconnect = "Reconnect"
     public static let reconnecting = "Reconnecting"
     public static let inSync = "In sync"
+    public static let gathering = "Starts when the others are here"
+    /// Goes after the others to the next episode.
+    public static let follow = "Follow"
     public static let catchingUp = "Catching up"
     public static let easingBack = "Easing back"
     public static let connected = "SyncPlay connected"
     public static let disconnectedHint = "Lost the connection to the room. Playback stays where it is; reconnect to sync again, or leave the room."
+
+    /// What the lobby says once the others have gone on. `someoneStayed` is whether anybody else is still here.
+    public static func goneOn(to next: MediaItem, someoneStayed: Bool) -> String {
+        "\(someoneStayed ? "Others" : "The others") have gone on to \(next.episodeCode ?? next.title)."
+    }
 
     /// `Create room`, or `Invite 2` once somebody is picked.
     public static func createRoom(inviting count: Int) -> String {
@@ -162,7 +170,7 @@ public enum AppleScreenCopy {
                 WatchTogetherCopy.createRoom, WatchTogetherCopy.copyRoomLink, "Invite", "Leave", "Join", "Participants",
                 LobbyParticipant.Status.inLobby.label, LobbyParticipant.Status.invited.label,
                 WatchTogetherCopy.inviteFriends, WatchTogetherCopy.noFriends, WatchTogetherCopy.waitingForViewers,
-                WatchTogetherCopy.start, WatchTogetherCopy.seatReady,
+                WatchTogetherCopy.start, WatchTogetherCopy.follow, WatchTogetherCopy.seatReady,
                 WatchTogetherCopy.seatBuffering, WatchTogetherCopy.seatJoining, WatchTogetherCopy.leave, WatchTogetherCopy.reconnect,
                 WatchTogetherCopy.reconnecting, WatchTogetherCopy.inSync, WatchTogetherCopy.connected,
                 WatchTogetherCopy.disconnectedHint, WatchTogetherCopy.disconnected(reason: nil),
@@ -184,7 +192,7 @@ public enum AppleScreenCopy {
             [WatchTogetherCopy.title, WatchTogetherCopy.createRoom(inviting: 0), WatchTogetherCopy.createRoom(inviting: 2), "LIVE", "Quality", "Playback Speed", "Audio Stream", "Subtitles", "Auto Play", "Skip Intro", "Skip Credits", "Up Next"]
         case .playerRoom:
             [
-                WatchTogetherCopy.inSync, WatchTogetherCopy.catchingUp, WatchTogetherCopy.easingBack,
+                WatchTogetherCopy.inSync, WatchTogetherCopy.gathering, WatchTogetherCopy.catchingUp, WatchTogetherCopy.easingBack,
                 WatchTogetherCopy.reconnecting, WatchTogetherCopy.disconnected(reason: nil), WatchTogetherCopy.reconnect,
                 WatchTogetherCopy.leave, WatchTogetherCopy.inviteFriends,
             ]
