@@ -1,7 +1,10 @@
 import { Result, Schema as S } from "effect";
 import type { ClientIdentity } from "../config";
 
-const PlexSeat = S.Struct({ userID: S.Union([S.String, S.Int]) });
+const PlexSeat = S.Struct({
+  userID: S.Union([S.String, S.Int]),
+  deviceName: S.optionalKey(S.String),
+});
 const decode = S.decodeUnknownResult(S.fromJsonString(PlexSeat));
 
 /**
@@ -9,6 +12,10 @@ const decode = S.decodeUnknownResult(S.fromJsonString(PlexSeat));
  * which show nobody who joined under another kind of name. Multiplex on phones and Apple TV still
  * joins with the account's username.
  */
+/** What such a name says. SyncPlay appends underscores to a name already taken. */
+const read = (username: string) =>
+  username.startsWith("{") ? Result.getOrUndefined(decode(username.replace(/_+$/, ""))) : undefined;
+
 export const SeatName = {
   /** The name this browser joins with. */
   of: (userId: number, identity: ClientIdentity): string =>
@@ -18,13 +25,16 @@ export const SeatName = {
       deviceName: `${identity.product} ${identity.device}`,
     }),
 
-  /** The Plex account in such a name. SyncPlay appends underscores to a name already taken. */
+  /** The Plex account in such a name. */
   account: (username: string): number | undefined => {
-    if (!username.startsWith("{")) return undefined;
-    const seat = decode(username.replace(/_+$/, ""));
-    if (Result.isFailure(seat)) return undefined;
-    const id = Number(seat.success.userID);
+    const id = Number(read(username)?.userID);
     return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  },
+
+  /** Whether two names say that they joined with the same app. */
+  sameApp: (a: string, b: string): boolean => {
+    const app = read(a)?.deviceName;
+    return app !== undefined && app === read(b)?.deviceName;
   },
 
   /** Whether two names are one person's: a second device gets the first one's name and underscores. */

@@ -6,6 +6,7 @@ import type { Problem } from "../client/problem";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import { currentRoute } from "./addressBar";
+import type { Follows } from "./goingOn";
 import type { Route } from "./router";
 import type { Planned, PositionProbe } from "./Watch";
 
@@ -16,6 +17,8 @@ export type Joined = {
   readonly probe: PositionProbe;
   /** The server the room's item plays from; may differ from the one being browsed. */
   readonly server: VerifiedServer;
+  /** Set when this seat came here with the others, from the episode before. */
+  readonly follows?: Follows;
 };
 
 /** The page under any item, player or room. */

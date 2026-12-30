@@ -73,10 +73,11 @@ export function useRoomNews(
   members: Room["users"],
   /** Whether the player shows, rather than the lobby. */
   isWatching: boolean,
+  isMoving: () => boolean,
 ): RoomNews | undefined {
   const [line, setLine] = useState<NewsLine>(NewsLine.empty);
-  const latest = useRef({ session, members, isWatching });
-  latest.current = { session, members, isWatching };
+  const latest = useRef({ session, members, isWatching, isMoving });
+  latest.current = { session, members, isWatching, isMoving };
 
   useEffect(() => {
     const hear = RoomNews.listener({
@@ -84,6 +85,7 @@ export function useRoomNews(
       person: (username) =>
         roomPerson(username, latest.current.members, latest.current.session.user),
       isWatching: () => latest.current.isWatching,
+      isMoving: () => latest.current.isMoving(),
     });
     return sync.subscribe((event) => {
       const news = hear(event);

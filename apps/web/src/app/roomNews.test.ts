@@ -49,12 +49,13 @@ async function together() {
   const members = room.users.map(({ id }) => ({ id, title: named(id) }));
   const mine = await run(me.client.syncplay(me.session, room));
   const hers = () => run(anna.client.syncplay(anna.session, room));
-  const viewer = { isWatching: false, atMs: 0 };
+  const viewer = { isWatching: false, isMoving: false, atMs: 0 };
   const said: string[] = [];
   const hear = RoomNews.listener({
     sync: mine,
     person: (username) => roomPerson(username, members, me.session.user),
     isWatching: () => viewer.isWatching,
+    isMoving: () => viewer.isMoving,
     now: () => viewer.atMs,
   });
   mine.subscribe((event) => {
@@ -153,6 +154,47 @@ describe("news of a room", () => {
     await settled({ mine });
     expect(said).toEqual([]);
     anna.close();
+    mine.close();
+  });
+});
+
+describe("news while a room goes on to the next episode", () => {
+  test.concurrent("who stays behind is not told that the others leave, but still of a pause", async () => {
+    const { mine, hers, viewer, said } = await together();
+    const anna = await hers();
+    await until("Anna's seat", () => mine.seats().size === 2);
+    await run(anna.setReady(true));
+    await run(anna.setPaused(false, 0));
+    viewer.isWatching = true;
+    viewer.isMoving = true;
+    await settled({ mine });
+    await run(anna.setPaused(true, 118_000));
+    await until("Anna's pause", () => said.length === 1);
+    anna.close();
+    await until("Anna goes", () => mine.seats().size === 1);
+    expect(said).toEqual(["Anna paused"]);
+    mine.close();
+  });
+
+  test.concurrent("who comes along late is no news, nor is the start", async () => {
+    const { mine, hers, viewer, said } = await together();
+    viewer.isWatching = true;
+    viewer.isMoving = true;
+    viewer.atMs = 9_000;
+    const anna = await hers();
+    await until("Anna's seat", () => mine.seats().size === 2);
+    await run(anna.setPaused(false, 0));
+    await until("the start", () => !mine.state().paused);
+    viewer.isMoving = false;
+    viewer.atMs = 20_000;
+    // Her player gets there after everybody else's.
+    await run(anna.setReady(true));
+    await settled({ mine });
+    expect(said).toEqual([]);
+    // From here on it is as in any room.
+    anna.close();
+    await until("Anna goes", () => said.length === 1);
+    expect(said).toEqual(["Anna left"]);
     mine.close();
   });
 });

@@ -13,6 +13,7 @@ export function testPage() {
     devicePixelRatio: 1,
     HTMLElement: page.HTMLElement,
     HTMLIFrameElement: page.HTMLIFrameElement,
+    HTMLMediaElement: page.HTMLMediaElement,
     Element: page.Element,
     Event: page.Event,
     MouseEvent: page.MouseEvent,

@@ -1,16 +1,19 @@
 /** Starting, joining and reopening Watch Together rooms. */
-import { Result } from "effect";
+import { Effect, Result } from "effect";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
+import { NextRoom } from "../client/nextRoom";
 import { Problem } from "../client/problem";
+import { Succession } from "../client/syncplay/succession";
 import { type Room as RoomData, Together } from "../client/together";
 import type { Account } from "./account";
 import type { Ready } from "./catalogCache";
+import type { Follows, OpenNext } from "./goingOn";
 import { closedRoom } from "./linkProblems";
 import type { Navigation } from "./navigation";
-import type { Page, Turn } from "./page";
+import type { Joined, Page, Turn } from "./page";
 import type { RoomSeats } from "./roomSeats";
-import { runResult } from "./run";
+import { runCancellable, runResult } from "./run";
 import type { Notices } from "./useNotice";
 import type { PositionProbe } from "./Watch";
 
@@ -31,7 +34,8 @@ export function roomPages(
   ) {
     const kept = seats.resume(room.id);
     if (kept) {
-      nav.go(page.view, { kind: "Together", joined: { ...kept, room, item, server } }, mode);
+      const { sync, probe } = kept;
+      nav.go(page.view, { kind: "Together", joined: { room, sync, item, probe, server } }, mode);
       return true;
     }
     const probe: PositionProbe = { current: () => undefined };
@@ -105,6 +109,47 @@ export function roomPages(
         );
       await enter(room.success, item, server, "push", page.begin());
     },
+
+    /**
+     * Opens the room of the next episode for the people of `from`. They stay where they are until
+     * it is entered, so a failure leaves them in a room that works.
+     */
+    openNext:
+      (from: Joined): OpenNext =>
+      async (next, why, signal) => {
+        // Before anybody has left for the next one.
+        const awaited = Succession.others(from.sync.seats().keys(), from.sync.username());
+        const probe: PositionProbe = { current: () => undefined };
+        const opened = await runCancellable(
+          NextRoom.open(client, session, from, next, why).pipe(
+            Effect.flatMap(({ room, leftOut }) =>
+              client
+                .syncplay(session, room, { localPositionMs: () => probe.current() })
+                .pipe(Effect.map((sync) => ({ room, leftOut, sync }))),
+            ),
+          ),
+          signal,
+        );
+        if (opened === undefined) return undefined;
+        if (Result.isFailure(opened))
+          return Result.fail(
+            Problem.of(opened.failure, {
+              before: "The next episode did not open for the room.",
+              after: "You are still in this one. Press Play Now to try again.",
+            }),
+          );
+        const { room, leftOut, sync } = opened.success;
+        return Result.succeed((quality) => {
+          const follows: Follows = {
+            awaited,
+            leftOut,
+            ...(quality === undefined ? {} : { quality }),
+          };
+          const joined = { room, sync, item: next, probe, server: from.server, follows };
+          nav.go(page.view, { kind: "Together", joined }, "replace");
+          seats.goneOn(from.room.id);
+        });
+      },
   };
 }
 

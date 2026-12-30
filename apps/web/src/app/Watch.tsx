@@ -20,8 +20,9 @@ import { Preferences } from "../client/playbackPreferences";
 import { type Described, Problem } from "../client/problem";
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
 import { Farewells } from "../client/farewells";
-import { Markers, resolveUpNext, Streams } from "../client/streams";
+import { Markers, Streams } from "../client/streams";
 import { type SubtitlePlan, Subtitles } from "../client/subtitles";
+import { NextRoom } from "../client/nextRoom";
 import { ReadyPublisher } from "../client/syncplay/readiness";
 import { Arbiter } from "../client/syncplay/arbiter";
 import type { SyncPlaySession } from "../client/syncplay/session";
@@ -51,9 +52,16 @@ import {
   type TextTrackSource,
   Transport,
   type TransportHandle,
-  UpNext,
-  type UpNextPrompt,
 } from "../components/ui";
+import {
+  type Follows,
+  isGoingOn,
+  type OpenNext,
+  upNextPrompt,
+  useAutoPlay,
+  useGoingOn,
+  useNextEpisode,
+} from "./goingOn";
 import { type LiveChannel, release, retuned, useLiveChannel } from "./liveChannel";
 import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
@@ -819,13 +827,13 @@ export function SoloPlayer(props: {
     autoplay: true,
   };
   const notices = useNotice();
-  const [next, setNext] = useState<MediaItem | undefined>(undefined);
-  const [autoPlay, setAutoPlay] = useState(Storage.autoPlay);
+  const autoPlay = useAutoPlay();
   const handle = useRef<TransportHandle>(null);
   const [flow, setFlow] = useState<Flow>("Playing");
   const { say } = notices;
   // A re-plan swaps in the item with its new stream pair; the episode itself never changes here.
   const episode = opened?.item.type === "episode" ? opened.item : undefined;
+  const next = useNextEpisode(client, server, episode, say);
   const progress = useProgress(client, server, item, notices);
   const onReplanned = (replanned: Planned, resume: Resume) =>
     setReplaced({ planned: replanned, resume });
@@ -843,23 +851,6 @@ export function SoloPlayer(props: {
     planned,
     onRestore: settings.restore,
   });
-
-  useEffect(() => {
-    if (episode === undefined) return;
-    let cancelled = false;
-    // Next in the season, else the first episode of the next season.
-    runResult(resolveUpNext(episode, (ratingKey) => client.children(server, ratingKey))).then(
-      (result) => {
-        if (cancelled) return;
-        if (Result.isSuccess(result)) setNext(result.success);
-        else
-          say("UpNext", Problem.of(result.failure, { before: "The next episode was not found." }));
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, episode, say]);
 
   async function retune(channel: LiveChannel) {
     const outcome = await retuned(client, server, channel, (tuned) =>
@@ -894,17 +885,7 @@ export function SoloPlayer(props: {
     return channel === undefined ? settings.retry() : retune(channel);
   }
 
-  const credits = Markers.of(item).find((m) => m.kind === "credits");
-  const code = next ? Library.episodeCode(next) : undefined;
-  const upNext: UpNextPrompt | undefined = next
-    ? {
-        title: code ? `${code} · ${next.title}` : next.title,
-        ...(next.grandparentTitle ? { detail: next.grandparentTitle } : {}),
-        ...(credits ? { fromMs: credits.startMs } : {}),
-        ...(autoPlay ? { autoplaySeconds: UpNext.autoplaySeconds } : {}),
-        onPlay: () => playNext(next),
-      }
-    : undefined;
+  const upNext = next ? upNextPrompt(next, item, autoPlay.on, () => playNext(next)) : undefined;
 
   return (
     <Transport
@@ -919,18 +900,7 @@ export function SoloPlayer(props: {
       settings={settings.groups}
       remembersSpeed
       toggles={
-        channel !== undefined || (intent?.kind === "Hls" && intent.live)
-          ? []
-          : [
-              {
-                label: "Auto Play",
-                on: autoPlay,
-                onChange: (on) => {
-                  Storage.saveAutoPlay(on);
-                  setAutoPlay(on);
-                },
-              },
-            ]
+        channel !== undefined || (intent?.kind === "Hls" && intent.live) ? [] : [autoPlay.toggle]
       }
       {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
       skips={skips(item)}
@@ -964,11 +934,15 @@ export function TogetherSession(props: {
   readonly sync: SyncPlaySession;
   readonly item: MediaItem;
   readonly probe: PositionProbe;
+  /** Set when the others are on their way here too, from the episode before. */
+  readonly follows?: Follows;
+  /** Finds or makes the room of the next episode. */
+  readonly onOpenNext: OpenNext;
   /** Give up the seat for good. The others keep the room. */
   readonly onLeave: () => void;
   readonly onProgressSaved: () => void;
 }) {
-  const { client, server, sync, probe } = props;
+  const { client, server, sync, probe, follows } = props;
   const handle = useRef<TransportHandle>(null);
   const [planned, setPlanned] = useState<Planned | null>(null);
   // The player loads paused behind the lobby; the room's commands decide when it plays.
@@ -978,11 +952,13 @@ export function TogetherSession(props: {
    * whatever the others do, until they press Join. That opens the player before its stream is there.
    */
   const [part, setPart] = useState<"Following" | "Closed" | "Joined">(() =>
-    Route.roomStep(window.history.state) === "Lobby" ? "Closed" : "Following",
+    follows === undefined && Route.roomStep(window.history.state) === "Lobby"
+      ? "Closed"
+      : "Following",
   );
-  /** Picked in the player that was closed. */
-  const quality = useRef<Quality>(undefined);
-  const notices = useNotice();
+  /** Picked in the player that was closed, or in that of the episode before. */
+  const quality = useRef(follows?.quality);
+  const notices = useNotice(follows ? leftOut(follows) : null);
   const [flow, setFlow] = useState<Flow>("Playing");
   const { say } = notices;
   const [picking, setPicking] = useState(false);
@@ -997,8 +973,10 @@ export function TogetherSession(props: {
   );
   const view = useRoom(sync, props.room, props.session, members);
   const live = view.phase === "live";
-  const isClosed = live && part === "Closed";
-  const isShown = live && !isClosed && (planned !== null || part === "Joined");
+  const isClosed = part === "Closed";
+  // Everybody comes from the episode before: no lobby in between, and nobody has to press Start.
+  const isArriving = follows !== undefined && part === "Following" && (live || view.connected);
+  const isShown = !isClosed && (isArriving || (live && (planned !== null || part === "Joined")));
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, notices);
   const onReplanned = (replanned: Planned, resume: Resume) => {
@@ -1039,13 +1017,13 @@ export function TogetherSession(props: {
     runResult(prepare(client, server, props.item, options)).then((result) => {
       if (cancelled) return;
       if (Result.isSuccess(result)) return setPlanned(result.success);
-      if (part === "Joined") toLobby.current();
+      if (part === "Joined" || follows !== undefined) toLobby.current();
       say("Play", Problem.of(result.failure, { before: `${props.item.title} could not start.` }));
     });
     return () => {
       cancelled = true;
     };
-  }, [planned, isClosed, part, client, server, sync, props.item, say]);
+  }, [planned, isClosed, part, follows, client, server, sync, props.item, say]);
 
   const ready = useReadyPublisher(sync, view.connected, notices);
   const rejoin = useReconnect(sync, notices);
@@ -1064,6 +1042,7 @@ export function TogetherSession(props: {
 
   /** Closes the player. The seat stays, and says that nothing plays here. */
   function close() {
+    goingOn.cancel();
     savePlace();
     if (planned?.prefs.qualityPicked) quality.current = planned.prefs.quality;
     setPart("Closed");
@@ -1087,6 +1066,46 @@ export function TogetherSession(props: {
   const toLobby = useRef(close);
   toLobby.current = close;
 
+  useEffect(() => {
+    if (follows === undefined) return;
+    const abort = new AbortController();
+    void runCancellable(NextRoom.start(sync, props.room, follows.awaited), abort.signal).then(
+      (result) => {
+        if (result !== undefined && Result.isFailure(result))
+          say("Room", Problem.of(result.failure));
+      },
+    );
+    return () => abort.abort();
+  }, [follows, sync, props.room, say]);
+
+  const autoPlay = useAutoPlay();
+  const episode = item.type === "episode" ? props.item : undefined;
+  const next = useNextEpisode(client, server, episode, say);
+  const goingOn = useGoingOn({
+    client,
+    session: props.session,
+    server,
+    room: props.room,
+    sync,
+    next,
+    durationMs: item.duration,
+    autoPlay: autoPlay.on,
+    isShown,
+    seated: view.seats.length,
+    notices,
+    open: props.onOpenNext,
+    enter: (go) => {
+      savePlace();
+      go(planned?.prefs.qualityPicked ? planned.prefs.quality : quality.current);
+    },
+  });
+  const upNext = next
+    ? {
+        ...upNextPrompt(next, item, autoPlay.on, (why) => void goingOn.goOn(why)),
+        ...goingOn.card,
+      }
+    : undefined;
+
   const disconnected = view.connected ? null : (
     <div className={noticeCard} role="status">
       <span>
@@ -1109,6 +1128,23 @@ export function TogetherSession(props: {
     <>
       <PlayerNotice notices={notices} flow={flow} />
       {disconnected}
+      {goingOn.haveGoneOn && next ? (
+        <div className={noticeCard} role="status">
+          <span>
+            {view.seats.some((seat) => !seat.you) ? "Others" : "The others"} have gone on to{" "}
+            {Library.episodeCode(next) ?? next.title}.
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={goingOn.isOpening}
+            onClick={() => void goingOn.goOn("Asked")}
+          >
+            Follow
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 
@@ -1153,7 +1189,10 @@ export function TogetherSession(props: {
         isHost={view.isHost}
         hasStarted={live}
         canStart={view.connected && (planned !== null || isClosed)}
-        onStart={live ? join : () => act(sync.setPaused(false, 0))}
+        onStart={() => {
+          if (live || isClosed) join();
+          if (!live) void act(sync.setPaused(false, 0));
+        }}
         onLeave={leave}
         link={link}
         onInviteFriends={() => setPicking(true)}
@@ -1174,7 +1213,10 @@ export function TogetherSession(props: {
       </Dialog>
     </div>
   );
-  const news = useRoomNews(sync, props.session, members, isShown);
+  const [cameAtMs] = useState(() => (follows ? Date.now() : undefined));
+  const news = useRoomNews(sync, props.session, members, isShown, () =>
+    isGoingOn(sync.state(), upNext, item.duration, cameAtMs, Date.now()),
+  );
   if (!planned && !isShown) return lobby;
 
   return (
@@ -1184,9 +1226,11 @@ export function TogetherSession(props: {
         {...heading(item)}
         {...(item.duration ? { lengthSeconds: item.duration / 1000 } : {})}
         subtitle={
-          view.connected
-            ? `Watching together · ${here.length} in room`
-            : "Watching without the room"
+          !view.connected
+            ? "Watching without the room"
+            : live
+              ? `Watching together · ${here.length} in room`
+              : "Starts when the others are here"
         }
         startAtSeconds={start.atSeconds}
         autoplay={start.autoplay}
@@ -1206,6 +1250,8 @@ export function TogetherSession(props: {
         settings={settings.groups}
         {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
         skips={skips(item)}
+        toggles={episode ? [autoPlay.toggle] : []}
+        {...(upNext ? { upNext } : {})}
         onSample={progress.onSample}
         onStreamLost={settings.reopen}
         onRetry={settings.retry}
@@ -1223,6 +1269,17 @@ export function TogetherSession(props: {
     </>
   );
 }
+
+/** Says who could not come along, once the player of the next episode is there. */
+const leftOut = ({ leftOut: names }: Follows) =>
+  names.length === 0
+    ? null
+    : {
+        topic: "Room" as const,
+        problem: Problem.say(
+          `${new Intl.ListFormat("en").format(names)} could not be invited to this episode, because Plex did not let you. Somebody who is friends with them on Plex has to start it for them.`,
+        ),
+      };
 
 /**
  * Rejoins a room whose link dropped; the room's replayed state then moves the player. Leaving the

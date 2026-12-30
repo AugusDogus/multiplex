@@ -664,6 +664,7 @@ const screens: readonly Screen[] = [
         sync={lobby}
         item={movie("101")}
         probe={{ current: () => undefined }}
+        onOpenNext={() => Promise.resolve(undefined)}
         onLeave={noop}
         onProgressSaved={noop}
       />

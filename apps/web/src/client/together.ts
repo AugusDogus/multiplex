@@ -16,6 +16,8 @@ export const Room = S.Struct({
   users: S.Array(RoomUser),
   /** The account that made the room; live Plex only. */
   createdBy: S.optionalKey(S.Int),
+  /** When it was made, in whole seconds. */
+  startsAt: S.optionalKey(S.Finite),
 });
 export type Room = typeof Room.Type;
 
