@@ -875,7 +875,7 @@ fn watch_together(
         "Home while a room waits in its lobby",
     )?;
     audit.click("transport-expand")?;
-    // The host starts once everyone is here, which opens the player for them all.
+    // Somebody starts, which opens the player for them all.
     let until = |audit: &mut Audit,
                  peer: &mut Syncplay,
                  what: &str,

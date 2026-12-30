@@ -148,7 +148,7 @@ fn hero(s: &DesktopState, width: f32) -> El {
     )
 }
 
-/// The one thing the room is waiting for, or how it is playing.
+/// Who has not come yet, or how the room is doing.
 fn status(s: &DesktopState) -> String {
     match s.room.phase {
         RoomPhase::Offline => "Not connected".into(),
@@ -160,10 +160,10 @@ fn status(s: &DesktopState) -> String {
 }
 
 fn actions(s: &DesktopState) -> El {
-    let host = s.room.is_host();
     let started = matches!(s.room.phase, RoomPhase::Started | RoomPhase::Reconnecting);
     let mut bar = row().flex_wrap().items_center().gap(space::SM);
-    if host {
+    // Plex lets nobody but the host invite.
+    if s.room.is_host() {
         bar = bar.child(button(
             "room-invite",
             "Invite",
@@ -187,10 +187,6 @@ fn actions(s: &DesktopState) -> El {
             Tone::Primary,
             DesktopState::expand_player,
         ));
-    }
-    // Alone there is nobody to start for, and a guest waits for the host.
-    if !host || s.room.participants.len() <= 1 {
-        return bar;
     }
     let start = button(
         "room-start",

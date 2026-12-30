@@ -228,10 +228,13 @@ mod tests {
         in_window::{InWindowPlayer, LivePlayer},
         live::{
             support,
-            tests::{TestResult, with_direct_play, with_fixture},
+            tests::{Preroll, TestResult, async_transcode, with_direct_play, with_fixture},
         },
         net::Client,
+        playback::SeekTarget,
+        state::RoomPhase,
     };
+    use mpx_core_rs::SyncplayEvent;
     use mpx_protocol::MediaKind;
     use std::{
         sync::{
@@ -267,6 +270,49 @@ mod tests {
             assert!(updates.any(|u| matches!(u, Update::Status(status) if status == told)));
             Ok(())
         })
+    }
+
+    #[test]
+    fn a_guest_starts_the_room_from_its_place_even_while_the_player_opens() -> TestResult {
+        for lost in [false, true] {
+            with_fixture(|worker, fixture| {
+                let preroll = async_transcode(worker, fixture)?;
+                preroll.set(Preroll::Loading);
+                let mut room = Syncplay::connect(&worker.session, worker.session.room("room-1")?)?;
+                // The room lists somebody else first, and they are not ready.
+                room.state.local_user_id = 2;
+                assert!(!room.state.is_host());
+                room.state.phase = RoomPhase::Lobby;
+                worker.room = Some(room);
+                let early = worker.handle(Command::Pause(false));
+                assert!(matches!(early, Err(Error::Lobby)), "the room said nothing");
+
+                let clock = &mut worker.room_mut()?.state.syncplay;
+                clock.apply(SyncplayEvent::RemoteState {
+                    now_ms: 0,
+                    from_device_id: "server".into(),
+                    command_id: 0,
+                    paused: true,
+                    position_ms: 40_000,
+                    local_position_ms: None,
+                });
+                let skipped = worker.handle(Command::Seek(SeekTarget::Absolute(9_000)));
+                assert!(matches!(skipped, Err(Error::Lobby)));
+                if lost {
+                    worker.break_off(&Error::Transport("/".into()));
+                }
+                worker.handle(Command::Pause(false))?;
+                let room = &worker.room_mut()?.state;
+                let clock = room.syncplay.snapshot();
+                assert_eq!((clock.position_ms, clock.paused), (40_000, false));
+                assert_eq!(room.phase, RoomPhase::Started);
+                assert!(!worker.has_stopped());
+                let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+                assert_eq!(tel.state, TransportState::Playing);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]

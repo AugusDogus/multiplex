@@ -75,9 +75,15 @@ struct Ready {
 #[derive(Deserialize)]
 struct Identity {
     #[serde(rename = "userID")]
-    id: String,
-    #[serde(rename = "deviceIdentifier")]
+    id: AccountId,
+    #[serde(rename = "deviceIdentifier", default)]
     device: String,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AccountId {
+    Number(u64),
+    Text(String),
 }
 /// A name without the underscores SyncPlay appends to one that is taken.
 fn bare(name: &str) -> &str {
@@ -85,7 +91,20 @@ fn bare(name: &str) -> &str {
 }
 fn identity(name: &str) -> Option<(u64, String)> {
     let decoded: Identity = serde_json::from_str(bare(name)).ok()?;
-    Some((decoded.id.parse().ok()?, decoded.device))
+    let id = match decoded.id {
+        AccountId::Number(id) => id,
+        AccountId::Text(id) => id.parse().ok()?,
+    };
+    Some((id, decoded.device))
+}
+/// Whether two plain names are one person's. Older apps join with the username, "viewer36", of
+/// someone the room lists as "Viewer 36".
+fn is_same_person(a: &str, b: &str) -> bool {
+    let key = |name| {
+        let letters = bare(name).chars().filter(|c| !c.is_whitespace());
+        letters.flat_map(char::to_lowercase).collect::<String>()
+    };
+    key(a) == key(b)
 }
 
 // Frames of the real server carry no command, only counters. A client counter acknowledges our own
@@ -365,7 +384,7 @@ impl WatchTogetherState {
             .find(|p| p.display_name == name || p.device_id == name)
             .or_else(|| {
                 self.participants.iter().find(|p| {
-                    bare(&p.display_name) == bare(name) || bare(&p.device_id) == bare(name)
+                    is_same_person(&p.display_name, name) || bare(&p.device_id) == bare(name)
                 })
             })
         {
@@ -381,7 +400,8 @@ impl WatchTogetherState {
             .unwrap_or_else(|| {
                 self.participants.push(participant(
                     id,
-                    if identity(name).is_some() {
+                    // An account the room does not list, or a name made for apps to read.
+                    if name.starts_with('{') {
                         "Viewer"
                     } else {
                         name
@@ -1132,6 +1152,48 @@ mod tests {
         assert!(state.participants[1].is_present);
         state.presence("bob_", false, None);
         assert!(!state.participants[1].is_present);
+    }
+
+    #[test]
+    fn people_go_by_the_name_the_room_lists_for_them() -> serde_json::Result<()> {
+        let users: Vec<User> = serde_json::from_value(json!([
+            {"id":7,"title":"Alice"},{"id":36,"title":"Viewer 36"}
+        ]))?;
+        for name in [
+            r#"{"userID":"36","deviceIdentifier":"phone","deviceName":"Plex for Android"}"#,
+            r#"{"userID":"36","deviceIdentifier":"phone"}_"#,
+            r#"{"userID":36}"#,
+            "viewer36",
+            "Viewer 36_",
+        ] {
+            let mut state = WatchTogetherState::empty("mine", &users);
+            state.presence(name, true, None);
+            assert_eq!(state.participants.len(), 2, "{name}");
+            assert!(state.participants[1].is_present, "{name}");
+        }
+        // Someone the room does not list has a name too, and it is never the one apps read.
+        let mut state = WatchTogetherState::empty("mine", &users);
+        for name in [r#"{"userID":"9","deviceIdentifier":"tv"}"#, r#"{"user":1}"#] {
+            state.presence(name, true, None);
+        }
+        let strangers: Vec<_> = state.participants[2..].iter().collect();
+        assert!(
+            matches!(&strangers[..], [a, b] if a.display_name == "Viewer" && b.display_name == "Viewer")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn this_desktop_joins_as_a_plex_app_does_by_account_and_device()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let hello = Frames::for_host("together.plex.tv").hello("room", 7, "desk-1");
+        let name = hello["Hello"]["username"].as_str().ok_or("no name")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(name)?,
+            json!({"userID":"7","deviceIdentifier":"desk-1","deviceName":"Multiplex Desktop"})
+        );
+        assert_eq!(identity(name), Some((7, "desk-1".into())));
+        Ok(())
     }
 
     #[test]

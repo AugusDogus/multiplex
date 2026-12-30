@@ -42,15 +42,24 @@ fn room_navigation_and_lobby_controls_use_the_selected_seat()
     room.local_user_id = 1002;
     room.syncplay = SyncplayMachine::new("desktop", 0, true, 0, 0, DriftConfig::default());
     rt.state.room = room;
+    // Neither before the room has said where it is, nor without anything to play.
     rt.state.player = Some(("First Light".into(), rt.state.video.telemetry()));
     rt.state.handle_key(&Key::Enter);
+    hear_from(&mut rt.state.room);
+    let player = rt.state.player.take();
     rt.state.handle_key(&Key::Text(" ".into()));
     assert!(commands.try_recv().is_err());
+    rt.state.player = player;
+    // A guest starts like the host, while somebody here is not ready.
+    rt.state.room.participants[0].is_ready = false;
+    rt.state.handle_key(&Key::Text(" ".into()));
+    assert!(matches!(commands.try_recv()?, Command::Pause(false)));
+    rt.update(|s, _| s.expand_player());
+    rt.frame(0.);
+    rt.click("room-start");
+    assert!(matches!(commands.try_recv()?, Command::Pause(false)));
+    assert!(rt.find("room-invite").is_none(), "only the host invites");
     rt.state.room.local_user_id = 1001;
-    rt.state.room.participants[1].is_ready = false;
-    rt.state.handle_key(&Key::Text(" ".into()));
-    assert!(commands.try_recv().is_err());
-    rt.state.room.participants[1].is_ready = true;
     rt.state.handle_key(&Key::Enter);
     assert!(matches!(commands.try_recv()?, Command::Pause(false)));
 
@@ -94,28 +103,48 @@ fn room_navigation_and_lobby_controls_use_the_selected_seat()
     Ok(())
 }
 
+/// The room says where it is, as it does right after somebody joined.
+fn hear_from(room: &mut WatchTogetherState) {
+    room.syncplay.apply(SyncplayEvent::RemoteState {
+        now_ms: 0,
+        from_device_id: "server".into(),
+        command_id: 0,
+        paused: true,
+        position_ms: 0,
+        local_position_ms: None,
+    });
+}
+
 #[test]
-fn start_waits_for_everyone_here_and_nobody_else() {
-    let mut state = DesktopState::demo();
-    state.room.phase = RoomPhase::Lobby;
-    let host = state.room.local_user_id;
-    for seat in &mut state.room.participants {
-        seat.is_host = seat.plex_user_id == host;
-        seat.is_present = true;
-        seat.is_ready = true;
+fn anyone_in_the_lobby_can_start_and_nobody_is_waited_for() {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let room = &mut rt.state.room;
+    room.phase = RoomPhase::Lobby;
+    room.syncplay = SyncplayMachine::new("desktop", 0, true, 0, 0, DriftConfig::default());
+    assert!(!room.can_start(), "the room has not said where it is");
+    hear_from(room);
+    for seat in &mut room.participants {
+        seat.is_ready = false;
     }
-    assert!(state.room_can_start());
-    let guest = state.room.participants.iter().position(|p| !p.is_host);
-    let guest = guest.unwrap_or_default();
-    state.room.participants[guest].is_ready = false;
-    assert!(!state.room_can_start(), "a guest here is still buffering");
-    state.room.participants[guest].is_present = false;
-    assert!(
-        state.room_can_start(),
-        "a guest who never came is not waited for"
-    );
-    state.room.local_user_id = state.room.participants[guest].plex_user_id;
-    assert!(!state.room_can_start(), "only the host starts");
+    let seats = room.participants.clone();
+    rt.state.open_rooms();
+    let mut says = |seats: &[Participant], user, words: &str| {
+        rt.state.room.participants = seats.to_vec();
+        rt.state.room.local_user_id = user;
+        rt.update(|_, _| {});
+        rt.frame(0.);
+        assert!(rt.state.room_can_start());
+        assert!(rt.find("room-start").is_some());
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains(words), "{words}");
+    };
+    for user in [1001, 1002] {
+        says(&seats, user, "Everyone is here. Start when you like.");
+    }
+    says(&seats[..1], 1001, "Invite friends, or start alone.");
+    let mut missing = seats;
+    missing[2].is_present = false;
+    says(&missing, 1002, "Kenji has not joined yet.");
 }
 
 #[test]
@@ -320,7 +349,7 @@ fn a_room_waits_in_its_lobby_then_outlives_its_player() -> TestResult {
     rt.frame(0.);
     assert!(rt.find("lobby-hero").is_some());
 
-    // The host's Start opens the player for everyone, wherever they are.
+    // Anybody's Start opens the player for everyone, wherever they are.
     rt.click("nav-home");
     rt.frame(0.);
     let mut started = lobby;

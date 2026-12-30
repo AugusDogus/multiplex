@@ -144,36 +144,24 @@ impl SeatStatus {
     }
 }
 
-/// What the lobby waits for, in the words every client uses: who Start still waits for, else who
-/// has not come yet.
+/// Who has not come to the lobby yet, in the words every client uses. Start waits for nobody.
 #[must_use]
 pub fn lobby_hint(seats: &[Participant], local_user_id: u64) -> String {
-    let is_local = |p: &Participant| p.plex_user_id == local_user_id;
-    if !seats.iter().any(|p| p.is_host && is_local(p)) {
-        return "Waiting for the host to start".into();
+    let mut others = seats
+        .iter()
+        .filter(|p| p.plex_user_id != local_user_id)
+        .peekable();
+    if others.peek().is_none() {
+        return "Nobody else is invited yet. Invite friends, or start alone.".into();
     }
-    if seats.len() <= 1 {
-        return "Invite a friend to start watching together.".into();
-    }
-    let here = |p: &&Participant| p.is_present || is_local(p);
-    let named = |people: &[&Participant]| {
-        let names: Vec<_> = people
-            .iter()
-            .map(|p| if is_local(p) { "you" } else { &*p.display_name })
-            .collect();
-        names.join(" and ")
-    };
-    let buffering: Vec<_> = seats.iter().filter(here).filter(|p| !p.is_ready).collect();
-    match buffering.len() {
-        0 => {}
-        n if n > 2 => return format!("Waiting for {n} viewers to buffer"),
-        _ => return format!("Waiting for {} to buffer", named(&buffering)),
-    }
-    let missing: Vec<_> = seats.iter().filter(|p| !here(p)).collect();
+    let missing: Vec<_> = others
+        .filter(|p| !p.is_present)
+        .map(|p| &*p.display_name)
+        .collect();
     let who = match missing.len() {
-        0 => return "Everyone you invited is ready. Start when you like.".into(),
-        1 => format!("{} has", named(&missing)),
-        2 => format!("{} have", named(&missing)),
+        0 => return "Everyone is here. Start when you like.".into(),
+        1 => format!("{} has", missing[0]),
+        2 => format!("{} have", missing.join(" and ")),
         n => format!("{n} friends have"),
     };
     format!("{who} not joined yet. You can start without them.")
@@ -211,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lobby_says_who_is_missing_and_when_everyone_is_ready() {
+    fn the_lobby_says_who_is_missing_and_waits_for_nobody() {
         let hint = |others: &[(bool, bool)], local| {
             let others = others.iter().zip(2..);
             let others = others.map(|((present, ready), id)| seat(id, *present, *ready));
@@ -219,18 +207,23 @@ mod tests {
             lobby_hint(&seats, local)
         };
         let (gone, loads, ready) = ((false, false), (true, false), (true, true));
-        assert_eq!(hint(&[], 1), "Invite a friend to start watching together.");
+        assert_eq!(
+            hint(&[], 1),
+            "Nobody else is invited yet. Invite friends, or start alone."
+        );
         assert_eq!(
             hint(&[gone, ready], 1),
             "Viewer 2 has not joined yet. You can start without them."
         );
         assert!(hint(&[gone, gone], 1).starts_with("Viewer 2 and Viewer 3 have not joined"));
         assert!(hint(&[gone, gone, gone], 1).starts_with("3 friends have not joined"));
-        assert_eq!(hint(&[loads, gone], 1), "Waiting for Viewer 2 to buffer");
-        assert_eq!(
-            hint(&[ready, ready], 1),
-            "Everyone you invited is ready. Start when you like."
-        );
-        assert_eq!(hint(&[ready], 2), "Waiting for the host to start");
+        assert!(hint(&[loads, gone], 1).starts_with("Viewer 3 has not joined"));
+        // The same for a guest, and however far the others are.
+        for local in [1, 2] {
+            assert_eq!(
+                hint(&[loads, ready], local),
+                "Everyone is here. Start when you like."
+            );
+        }
     }
 }

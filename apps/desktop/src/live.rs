@@ -963,22 +963,30 @@ impl Worker {
                 (self.send)(Update::Setting(setting));
             }
             Command::Toggle | Command::Pause(_) | Command::Seek(_) => {
+                let starts = self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.state.can_start())
+                    && matches!(cmd, Command::Pause(false));
                 if let Some(room) = &self.room
                     && room.state.phase != crate::state::RoomPhase::Started
                     && !matches!(cmd, Command::Pause(true))
-                    && (!matches!(cmd, Command::Pause(false)) || !room.state.can_start())
+                    && !starts
                 {
                     return Err(Error::Lobby);
                 }
                 if let Some(tel) = self.standing().filter(|_| self.has_stopped()) {
                     match cmd {
-                        Command::Pause(true) => {}
+                        Command::Pause(true) => return Ok(()),
                         Command::Seek(target) if self.room.is_none() => {
                             self.place_ms = target.resolve(&tel).unwrap_or(self.place_ms);
+                            return Ok(());
                         }
                         _ => self.try_again(),
                     }
-                    return Ok(());
+                    if !starts || self.has_stopped() {
+                        return Ok(());
+                    }
                 }
                 let tel = match self.sample_player() {
                     Ok(tel) => tel,
@@ -1017,9 +1025,18 @@ impl Worker {
                     if pause {
                         player.pause()?
                     } else {
+                        // One that still opens joins the room once it has, like any late player.
+                        if starts && !player.ready() {
+                            player.hold(true)?;
+                        }
                         player.play()?
                     }
-                    (tel.position_ms, Some(pause))
+                    // A room starts from its own place, wherever this player got to.
+                    let from = match self.room.as_ref().filter(|_| starts) {
+                        Some(room) => room.state.syncplay.snapshot().position_ms,
+                        None => tel.position_ms,
+                    };
+                    (from, Some(pause))
                 };
                 self.report(false);
                 if let Some(room) = &mut self.room {
