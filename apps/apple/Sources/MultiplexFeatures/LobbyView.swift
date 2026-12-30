@@ -14,7 +14,7 @@ struct LobbyView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    /// How often the invite list is re-read, since friends can invite friends.
+    /// How often the invite list is re-read, since the host can invite more friends.
     private static let refreshInterval = Duration.seconds(10)
 
     var body: some View {
@@ -114,8 +114,7 @@ struct LobbyView: View {
         case .disconnected: return WatchTogetherCopy.disconnectedHint
         case .idle, .connected:
             return LobbyRoster.hint(
-                participants: participants, isHost: app.room.isHost,
-                needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
+                participants: participants, needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
             )
         }
     }
@@ -125,8 +124,10 @@ struct LobbyView: View {
 
     private var actions: some View {
         FlowLayout(spacing: theme.gap / 2) {
-            Button { app.router.sheet = .roomInvite } label: { ActionLabel("Invite", "person.badge.plus") }
-                .multiplexButton()
+            if app.room.isHost {
+                Button { app.router.sheet = .roomInvite } label: { ActionLabel("Invite", "person.badge.plus") }
+                    .multiplexButton()
+            }
             Button { app.leaveRoom() } label: { ActionLabel("Leave", "rectangle.portrait.and.arrow.right") }
                 .multiplexButton()
                 .accessibilityLabel(WatchTogetherCopy.leave)
@@ -144,13 +145,13 @@ struct LobbyView: View {
         } else if app.room.isRoomPlaying || needsRejoin {
             Button { app.room.reopenPlayer() } label: { ActionLabel("Join", "play.fill") }
                 .multiplexButton(prominent: true)
-        } else if app.room.isHost {
+        } else {
             let canStart = app.room.canStart
             Button { app.room.startForEveryone() } label: { ActionLabel(WatchTogetherCopy.start, "play.fill") }
                 .multiplexButton(prominent: true)
                 .disabled(!canStart)
                 .opacity(canStart ? 1 : MultiplexTokens.Primitive.sheetScrimOpacity)
-                .accessibilityHint(canStart ? "Starts playback for everyone" : "Unlocks once the stream is ready for everyone here")
+                .accessibilityHint(canStart ? "Starts playback for everyone" : "Unlocks once this device is connected to the room")
         }
     }
 

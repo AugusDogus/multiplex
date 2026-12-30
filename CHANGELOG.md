@@ -66,6 +66,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 - Web: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.
 - Android phones and TV: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.
+- iPhone, iPad and Apple TV: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.
 - Web: signing in goes to Plex and back in the same page, instead of a pop-up window. While your server answers, the page shows as a skeleton, without a card over it.
 - Web: posters no longer flash an icon before their picture, more of them fit in a library, and the links to the show and the season on an episode's page no longer restart the app and stop the music.
 - Web: what shows while a page loads has the shape of that page: rows for Recommended, posters for seasons, stills for episodes. Reloading a film, or opening a link to one, no longer shows Home first.

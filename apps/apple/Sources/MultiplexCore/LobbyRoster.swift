@@ -30,10 +30,6 @@ public struct LobbyParticipant: Sendable, Equatable, Identifiable {
 }
 
 public enum LobbyRoster {
-    /// Official Plex clients name themselves in SyncPlay with a JSON object; Multiplex uses the
-    /// account's username.
-    private struct PlexSeatName: Decodable { let userID: String }
-
     /// The room's invited users in Plex order (host first), marked by who is connected, then
     /// anyone connected Plex did not list. The local viewer is always in the lobby.
     public static func participants(room: Room, seats: [Seat], isPlaying: Bool = false, localUser: PlexUser, friends: [PlexFriend] = []) -> [LobbyParticipant] {
@@ -49,7 +45,7 @@ public enum LobbyRoster {
                     .filter { !$0.isEmpty }
             )
             // One person can be here on several devices.
-            let isTheirs = { (seat: Seat) in names.contains(matchable(seat.username)) || plexUserID(seat) == user.id }
+            let isTheirs = { (seat: Seat) in names.contains(matchable(seat.username)) || SeatName.account(seat.username) == user.id }
             let devices = unmatched.filter(isTheirs)
             unmatched.removeAll(where: isTheirs)
             return LobbyParticipant(
@@ -63,15 +59,17 @@ public enum LobbyRoster {
             )
         }
         while let seat = unmatched.first {
-            let devices = unmatched.filter { $0.isSeat(of: seat.username) }
-            unmatched.removeAll { $0.isSeat(of: seat.username) }
-            let isLocal = seat.isSeat(of: localUser.username)
+            let account = SeatName.account(seat.username)
+            let isTheirs = { (other: Seat) in other.isSeat(of: seat.username) || (account != nil && SeatName.account(other.username) == account) }
+            let devices = unmatched.filter(isTheirs)
+            unmatched.removeAll(where: isTheirs)
+            let isLocal = account.map { $0 == localUser.id } ?? seat.isSeat(of: localUser.username)
             if isLocal, list.contains(where: \.isLocal) { continue }
-            let friend = plexUserID(seat).flatMap { friendsByID[$0] }
+            let friend = account.flatMap { friendsByID[$0] }
             list.append(LobbyParticipant(
                 id: "seat-\(seat.username)",
-                name: friend?.displayName ?? (isLocal ? localUser.title : seat.username),
-                thumb: friend?.thumb,
+                name: friend?.displayName ?? (isLocal ? localUser.title : guestName(seat)),
+                thumb: friend?.thumb ?? (isLocal ? localUser.thumb : nil),
                 isLocal: isLocal,
                 isHost: false,
                 status: connected,
@@ -92,31 +90,21 @@ public enum LobbyRoster {
         String(name.lowercased().filter { $0.isLetter || $0.isNumber })
     }
 
-    private static func plexUserID(_ seat: Seat) -> Int? {
-        guard seat.username.hasPrefix("{"),
-              let name = try? JSONDecoder().decode(PlexSeatName.self, from: Data(Seat.bare(seat.username).utf8))
-        else { return nil }
-        return Int(name.userID)
+    /// What to call somebody whom neither the room nor the friends list names.
+    private static func guestName(_ seat: Seat) -> String {
+        let name = Seat.bare(seat.username)
+        return SeatName.isStructured(name) || name.isEmpty ? "Plex user" : name
     }
 
-    /// The lobby's status line, in the words every app uses: who Start still waits for, else who has
-    /// not come yet. `needsRejoin` is whether this device's player was closed, so it cannot get ready.
-    public static func hint(participants: [LobbyParticipant], isHost: Bool, needsRejoin: Bool = false, isPlaying: Bool) -> String {
+    /// The lobby's status line, in the words every app uses: who has not come yet. Start waits for
+    /// nobody. `needsRejoin` is whether this device's player was closed.
+    public static func hint(participants: [LobbyParticipant], needsRejoin: Bool = false, isPlaying: Bool) -> String {
         if isPlaying { return "Playing now. Join to catch up." }
         if needsRejoin { return "Join to open the player again." }
-        guard isHost else { return WatchTogetherCopy.waitingForHost }
         let missing = participants.filter { $0.status == .invited }
-        let here = participants.filter { $0.status != .invited }
-        let waiting = here.filter { $0.isReady != true }
-        func named(_ people: [LobbyParticipant]) -> String {
-            people.map { $0.isLocal ? "you" : $0.name }.joined(separator: " and ")
-        }
-        if waiting.count > 1, waiting.count == here.count { return "Waiting for everyone to buffer" }
-        if waiting.count > 2 { return "Waiting for \(waiting.count) viewers to buffer" }
-        if !waiting.isEmpty { return "Waiting for \(named(waiting)) to buffer" }
         if participants.count <= 1 { return "Nobody else is invited yet. Invite friends, or start alone." }
-        if missing.isEmpty { return "Everyone you invited is ready. Start when you like." }
-        let who = missing.count > 2 ? "\(missing.count) friends have" : "\(named(missing)) \(missing.count == 1 ? "has" : "have")"
+        if missing.isEmpty { return "Everyone is here. Start when you like." }
+        let who = missing.count > 2 ? "\(missing.count) friends have" : "\(missing.map(\.name).joined(separator: " and ")) \(missing.count == 1 ? "has" : "have")"
         return "\(who) not joined yet. You can start without them."
     }
 }

@@ -103,8 +103,8 @@ public final class RoomModel {
         return WatchTogether.isHost(of: room, userID: session.user.id)
     }
 
-    /// The host's Start unlocks once everyone present is ready, as on Web and Desktop.
-    public var canStart: Bool { link == .connected && WatchTogether.canStart(seats: roster) }
+    /// Anyone may start, and nobody is waited for: it takes only the room and something to play.
+    public var canStart: Bool { link == .connected && roomItem != nil }
 
     /// Keeps Home's rooms current while it is on screen: friends open and close them, and Plex sends
     /// nothing to say so. Runs until cancelled.
@@ -255,7 +255,7 @@ public final class RoomModel {
                 // Live SyncPlay never receives the Plex token; only the emulator checks membership.
                 token: context.endpoints.isEmulator ? session.token : nil,
                 room: room.id,
-                username: session.user.username,
+                username: SeatName.of(userID: session.user.id, identity: context.identity),
                 localPositionMs: probe,
                 sourceUri: source.rawValue
             ))
@@ -511,10 +511,14 @@ public final class RoomModel {
         }
     }
 
-    /// Host only: starts playback for everyone once every seat is ready.
+    /// Start, for anyone in the room: plays its video for everyone.
     public func startForEveryone() {
-        guard isHost, canStart, let player else { return }
-        requestPause(false, at: player.controller.state.positionMs)
+        guard canStart else { return }
+        let reading = playerReady ? player?.controller.reading : nil
+        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
+            let position = await WatchTogether.startPositionMs(player: reading, room: syncPlay.machine, nowMs: SyncPlaySession.wallClockMs())
+            try await syncPlay.setPaused(false, at: position)
+        }
     }
 
     private func perform(_ action: @escaping @Sendable (SyncPlaySession) async throws(PlexError) -> Void) {
@@ -553,8 +557,13 @@ public final class RoomModel {
         case let .playback(outcome, _):
             // Before the room's item is ready, keep the room state in the session's machine and
             // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.
+            let wasPlaying = isRoomPlaying
             noteRoomPlaying(outcome.action)
-            guard playerReady else { return }
+            guard playerReady else {
+                // Started from the lobby while the video still loads: the player shows that.
+                if isRoomPlaying, !wasPlaying, let roomItem, player?.current?.ratingKey == roomItem.ratingKey { openPlayerOnStart() }
+                return
+            }
             apply(outcome)
         case let .protocolError(message):
             error = .syncPlay(.undecodableFrame(reason: message))

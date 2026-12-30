@@ -672,7 +672,7 @@ private struct TVPlayerPanel: View {
     // MARK: Room
 
     @ViewBuilder private var room: some View {
-        if case let .host(enabled, start) = app.roomStartControl, enabled {
+        if let start = app.startRoom {
             TVPanelRow(title: WatchTogetherCopy.start, symbol: "play.fill") {
                 start()
                 dismiss()
@@ -681,7 +681,9 @@ private struct TVPlayerPanel: View {
         if case .disconnected = app.room.link {
             TVPanelRow(title: WatchTogetherCopy.reconnect, symbol: "arrow.clockwise") { Task { await app.room.reconnect() } }
         }
-        TVPanelRow(title: WatchTogetherCopy.inviteFriends, symbol: "person.badge.plus") { isInviting = true }
+        if app.room.isHost {
+            TVPanelRow(title: WatchTogetherCopy.inviteFriends, symbol: "person.badge.plus") { isInviting = true }
+        }
         TVPanelRow(title: WatchTogetherCopy.leave, symbol: "rectangle.portrait.and.arrow.right") {
             app.leaveRoom()
             dismiss()
