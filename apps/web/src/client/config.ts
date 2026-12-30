@@ -55,6 +55,11 @@ export const Endpoints = {
       origin: base.origin,
     };
   },
+  /** clients.plex.tv for live plex.tv; any other origin (the emulator) serves both itself. */
+  clients: (endpoints: Endpoints) =>
+    new URL(endpoints.plexTv).origin === "https://plex.tv"
+      ? "https://clients.plex.tv"
+      : endpoints.plexTv,
   allowsPlainHttpServers: (endpoints: Endpoints) => endpoints.kind === "Emulator",
 } as const;
 

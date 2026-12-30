@@ -56,7 +56,7 @@ The rules that keep a room together are written five times: in TypeScript for th
 
 There is no Multiplex account, and your Plex sign-in, library and video never pass through a Multiplex server: the website only hands out the app's files and, like any website, sees which address you open. The apps have no analytics or tracking code, and keep your sign-in on your device.
 
-They talk to Plex, to your Plex servers and to the addresses Plex gives for pictures. The one exception is [open-vsx.org](https://open-vsx.org), when you search there for a color theme.
+They talk to Plex, to your Plex servers and to the addresses Plex gives for pictures. The one exception is [open-vsx.org](https://open-vsx.org), when you search there for a color theme. The [privacy page](https://multiplex.gg/privacy) has the details for the web app.
 
 ## How AI was used
 

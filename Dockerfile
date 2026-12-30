@@ -17,6 +17,9 @@ COPY spec/tokens/ spec/tokens/
 COPY packages/tokens/ packages/tokens/
 COPY apps/web/ apps/web/
 
+# Railway sets these. A pull request's build names its own address in its link previews.
+ARG RAILWAY_ENVIRONMENT_NAME
+ARG RAILWAY_PUBLIC_DOMAIN
 RUN bun --filter @multiplex/web build
 RUN bun build apps/web/serve.ts --target=bun --outfile=/out/serve.js
 

@@ -1,7 +1,7 @@
 /** The account: signing in, reaching its server, and the catalog that came back. */
 import { Result } from "effect";
 import { useEffect, useRef, useState } from "react";
-import { Auth, type Pin } from "../client/auth";
+import type { Pin } from "../client/auth";
 import { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import { PinExpired } from "../client/errors";
@@ -9,6 +9,7 @@ import type { WebClient } from "../client/index";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
 import { CatalogCache, Ready } from "./catalogCache";
+import { EmulatorSwitch } from "./emulatorSwitch";
 import {
   boot,
   endpointsOf,
@@ -23,12 +24,13 @@ import { linkUnreachable } from "./linkProblems";
 import { loadServer, openAccount, type Opened, type Read, type Unreached } from "./openAccount";
 import { type Owner, owns } from "./owner";
 import type { Page } from "./page";
-import { usePrefetchedPin } from "./prefetchedPin";
+import { PendingAuth } from "./pendingAuth";
+import { PlexSignIn } from "./plexPin";
 import type { ReachActions } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { Route } from "./router";
 import { runCancellable, runResult } from "./run";
-import { type PendingAuth, Storage } from "./storage";
+import { Storage } from "./storage";
 import type { Notices } from "./useNotice";
 
 /**
@@ -47,10 +49,6 @@ export type Edits = {
 /** Plex has approved the PIN before it sends the viewer back, so the wait is only for its answer. */
 const comeBackMs = 2_000;
 
-const storageBlocked = Problem.say(
-  "This browser does not let Multiplex save anything, and signing in needs that. Allow site data for this page, then try again.",
-);
-
 export function useAccount(page: Page, notices: Notices) {
   const [screen, setScreen] = useState<Screen>(boot);
   /** How the tries to reach the server go, while what was here last time shows. */
@@ -58,7 +56,6 @@ export function useAccount(page: Page, notices: Notices) {
   /** What the server or Plex left out of the pages, apart from anything the viewer did. */
   const [missing, setMissing] = useState<Problem | null>(null);
   const [signingIn, setSigningIn] = useState(false);
-  const takePin = usePrefetchedPin(screen.kind === "Connect");
   /** The wait for a PIN to be approved. */
   const approval = useRef<AbortController | null>(null);
   /** The tries to open the account, until one does or the sign-in is refused. */
@@ -239,49 +236,34 @@ export function useAccount(page: Page, notices: Notices) {
     });
   }
 
-  /** A new PIN, or why there is none. */
-  async function newPin(client: WebClient, strong: boolean) {
-    setSigningIn(true);
-    const pin = await runResult(client.createPin({ strong }));
-    setSigningIn(false);
-    return Result.map(pin, (created) => ({ client, pin: created }));
-  }
-
   async function signIn(endpoints: Endpoints) {
     if (signingIn) return;
-    const isLive = endpoints.kind === "Live";
-    let asked = isLive ? takePin() : undefined;
-    if (asked instanceof Promise) {
-      setSigningIn(true);
-      asked = await asked;
-      setSigningIn(false);
-    }
-    if (asked === undefined) {
-      const created = await newPin(makeClient(endpoints), isLive);
-      if (Result.isFailure(created))
-        return setScreen({ kind: "Connect", error: Problem.of(created.failure) });
-      asked = created.success;
-    }
-    const { client, pin } = asked;
-    if (!isLive) return awaitApproval(client, pin);
-
-    // Plex's page sends the viewer back to this address, where the PIN has to be known.
-    if (!Storage.savePendingAuth({ id: pin.id, code: pin.code }))
-      return setScreen({ kind: "Connect", error: storageBlocked });
     setSigningIn(true);
-    window.location.assign(Auth.oauthUrl(client.ctx, pin, window.location.href));
+    if (endpoints.kind === "Live") {
+      const problem = await PlexSignIn.go();
+      if (problem === undefined) return;
+      setSigningIn(false);
+      return setScreen({ kind: "Connect", error: problem });
+    }
+    const client = makeClient(endpoints);
+    const pin = await runResult(client.createPin());
+    setSigningIn(false);
+    if (Result.isFailure(pin))
+      return setScreen({ kind: "Connect", error: Problem.of(pin.failure) });
+    await awaitApproval(client, pin.success);
   }
 
-  // The browser's Back button can bring this page back as it was left.
+  // A PIN ahead of time, so that Sign in with Plex goes to Plex's page at once.
+  const isSignedOut = screen.kind === "Connect";
   useEffect(() => {
-    const shown = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
-      Storage.savePendingAuth(null);
+    if (!isSignedOut) return PlexSignIn.drop();
+    if (EmulatorSwitch.offered(window.location.search) !== undefined) return;
+    PlexSignIn.prefetch();
+    return PlexSignIn.watchBack(() => {
       setSigningIn(false);
-    };
-    window.addEventListener("pageshow", shown);
-    return () => window.removeEventListener("pageshow", shown);
-  }, []);
+      PlexSignIn.prefetch();
+    });
+  }, [isSignedOut]);
 
   // A network that is back, or a viewer who is, need not sit out the wait.
   useEffect(() => {
@@ -326,9 +308,9 @@ export function useAccount(page: Page, notices: Notices) {
             : makeClient(endpointsOf(saved));
       return connect(client, saved.token, screen.kind === "Ready" ? "Cached" : "Fresh");
     }
-    const pending = Storage.pendingAuth();
+    const pending = PendingAuth.saved();
     if (pending === undefined) return;
-    Storage.savePendingAuth(null);
+    PendingAuth.clear();
     void comeBack(pending);
   }, []);
 
@@ -347,7 +329,7 @@ export function useAccount(page: Page, notices: Notices) {
     signIn,
     cancelSignIn: () => {
       approval.current?.abort();
-      Storage.savePendingAuth(null);
+      PendingAuth.clear();
       notices.clear();
       setScreen({ kind: "Connect", error: null });
     },

@@ -11,6 +11,7 @@ import type { Unreached } from "./openAccount";
 import { Route } from "./router";
 import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
 import { currentRoute } from "./addressBar";
+import { PendingAuth } from "./pendingAuth";
 
 export type Screen =
   | { readonly kind: "Connect"; readonly error: Problem | null }
@@ -68,7 +69,7 @@ export function save(endpoints: Endpoints, token: string) {
 export function boot(): Screen {
   const saved = savedSession();
   if (saved === undefined)
-    return Storage.pendingAuth() === undefined
+    return PendingAuth.saved() === undefined
       ? { kind: "Connect", error: null }
       : { kind: "Returning" };
   const snapshot = Storage.cachedCatalog(

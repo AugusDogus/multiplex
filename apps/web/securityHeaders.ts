@@ -19,7 +19,8 @@ const scriptHashes = (page: string) =>
  *   *.plex.direct on any port, Open VSX for themes) is HTTPS too. Plain HTTP servers are refused.
  * - `wss:` is only for Watch Together, on the hosts `Together.syncplayUrl` accepts.
  * - `img-src https:` is artwork that Plex hosts elsewhere; the server's own arrives as `blob:`.
- * - `media-src` is direct play from the server; HLS and subtitles arrive as `blob:`.
+ * - `media-src` is the front door's clip and direct play from the server; HLS and subtitles arrive
+ *   as `blob:`.
  * - `worker-src blob:` is where hls.js unpacks a stream.
  */
 function contentSecurityPolicy(page: string) {
@@ -31,7 +32,7 @@ function contentSecurityPolicy(page: string) {
     "style-src": ["'self'"],
     "font-src": ["'self'"],
     "img-src": ["'self'", "data:", "blob:", "https:", ...emulator],
-    "media-src": ["blob:", "https:", ...emulator],
+    "media-src": ["'self'", "blob:", "https:", ...emulator],
     "worker-src": ["blob:"],
     "connect-src": [
       "'self'",

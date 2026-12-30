@@ -33,3 +33,7 @@ test("only a build for the emulator may use plain HTTP and WebSockets", () => {
     expect.arrayContaining(plain),
   );
 });
+
+test("the front door may play its own clip", () => {
+  expect(directives("").get("media-src")).toContain("'self'");
+});

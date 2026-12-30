@@ -509,8 +509,21 @@ type Screen = {
 
 const screens: readonly Screen[] = [
   {
+    // The same screen for someone who came to the plain address: the front door.
     name: "connect",
-    element: <Connect error={null} toRoom onLive={noop} onEmulator={noop} />,
+    element: <Connect error={null} wanted={{ kind: "Home" }} onLive={noop} onEmulator={noop} />,
+    controls: ["Multiplex", labels.signIn, "not affiliated with or endorsed by Plex"],
+  },
+  {
+    name: "connect",
+    element: (
+      <Connect
+        error={null}
+        wanted={{ kind: "Room", roomId: liveRoom.id }}
+        onLive={noop}
+        onEmulator={noop}
+      />
+    ),
     controls: ["Multiplex", labels.signIn, "Sign in to open the Watch Together room"],
   },
   {

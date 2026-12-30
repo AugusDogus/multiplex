@@ -1,5 +1,5 @@
 import { Effect, Result, Schema as S } from "effect";
-import type { Endpoints, PlexContext } from "./config";
+import { Endpoints, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { type RequestError, SidebarSettingsUnreadable } from "./errors";
 import { requestJson, requestVoid } from "./http";
@@ -125,12 +125,6 @@ const plexWeb = { "X-Plex-Product": "Plex Web" } as const;
  * `(machineIdentifier, providerIdentifier, directoryID)`.
  */
 export const SidebarPins = {
-  /** clients.plex.tv for live plex.tv; any other origin (the emulator) serves both itself. */
-  origin: (endpoints: Endpoints) =>
-    new URL(endpoints.plexTv).origin === "https://plex.tv"
-      ? "https://clients.plex.tv"
-      : endpoints.plexTv,
-
   same,
 
   /** Whether `pin` is library section `sectionKey` on the server `machineIdentifier`. */
@@ -228,7 +222,7 @@ export const SidebarPins = {
 
   /** `GET {clients}/api/v2/user` with settings: the account's sidebar as plex.tv has it now. */
   read: (ctx: PlexContext, token: string) => {
-    const url = new URL("/api/v2/user", SidebarPins.origin(ctx.endpoints));
+    const url = new URL("/api/v2/user", Endpoints.clients(ctx.endpoints));
     for (const name of [
       "includeSubscriptions",
       "includeProviders",
@@ -272,7 +266,7 @@ export const SidebarPins = {
         source,
         action,
       );
-      const url = new URL("/api/v2/user/settings", SidebarPins.origin(ctx.endpoints));
+      const url = new URL("/api/v2/user/settings", Endpoints.clients(ctx.endpoints));
       url.searchParams.set("sharedSettings", "1");
       yield* requestVoid(op, url, {
         identity: ctx.identity,

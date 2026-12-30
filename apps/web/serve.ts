@@ -1,6 +1,8 @@
 import { extname, resolve, sep } from "node:path";
 import { Config, Effect } from "effect";
+import { LinkPreview } from "./linkPreview";
 import { securityHeaders as headersFor } from "./securityHeaders";
+import { SitePage } from "./src/site/sitePage";
 
 const distDir = resolve(import.meta.dir, "dist");
 const indexPath = resolve(distDir, "index.html");
@@ -33,7 +35,7 @@ const accepts = (header: string, encoding: string) =>
   });
 
 /** A file from the build, in the smallest form the browser takes. */
-async function send(request: Request, path: string, cacheControl: string) {
+async function send(request: Request, path: string, cacheControl: string, status = 200) {
   const file = Bun.file(path);
   const headers = {
     "cache-control": cacheControl,
@@ -46,9 +48,12 @@ async function send(request: Request, path: string, cacheControl: string) {
     if (!accepts(offered, name)) continue;
     const compressed = Bun.file(path + extension);
     if (await compressed.exists())
-      return new Response(compressed, { headers: { ...headers, "content-encoding": name } });
+      return new Response(compressed, {
+        status,
+        headers: { ...headers, "content-encoding": name },
+      });
   }
-  return new Response(file, { headers });
+  return new Response(file, { status, headers });
 }
 
 const port = await Effect.runPromise(Config.Port("PORT").pipe(Config.withDefault(3000)));
@@ -66,11 +71,11 @@ const server = Bun.serve({
       });
     }
     const { pathname } = new URL(request.url);
-    const target = resolveSafePath(pathname === "/" ? "/index.html" : pathname);
+    const target = resolveSafePath(pathname);
     if (target === null) {
       return new Response("Bad Request", { status: 400, headers: securityHeaders });
     }
-    if (await Bun.file(target).exists()) {
+    if (target !== distDir && (await Bun.file(target).exists())) {
       const cacheControl = pathname.startsWith("/assets/")
         ? "public, max-age=31536000, immutable"
         : "no-cache";
@@ -80,7 +85,10 @@ const server = Bun.serve({
     if (extname(pathname) !== "" || pathname.startsWith("/.well-known/")) {
       return new Response("Not Found", { status: 404, headers: securityHeaders });
     }
-    return send(request, indexPath, "no-cache");
+    // The same page says that nothing is here; the status tells everyone else.
+    const status = SitePage.of(request.url) === "NotFound" ? 404 : 200;
+    const page = resolve(distDir, LinkPreview.file(LinkPreview.of(request.url)));
+    return send(request, page, "no-cache", status);
   },
 });
 

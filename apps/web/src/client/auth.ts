@@ -2,7 +2,7 @@ import { Effect, Schema as S } from "effect";
 import type { ClientIdentity, EmulatorEndpoints, PlexContext } from "./config";
 import { PinExpired } from "./errors";
 import { requestJson } from "./http";
-import { SidebarPins } from "./pinnedSources";
+import { SignInAddresses } from "./signInAddresses";
 
 export const Pin = S.Struct({
   id: S.Int,
@@ -38,26 +38,13 @@ const isExpired = (pin: Pin, nowMs: number) =>
 export const Auth = {
   /** `POST /api/v2/pins`. Strong PINs authorize via 1-click Plex OAuth; non-strong yield a 4-char code. */
   createPin: (ctx: PlexContext, options?: { readonly strong?: boolean }) => {
-    // Plex's sign-in page looks a strong PIN up at clients.plex.tv. plex.tv has no IPv6 address, so
-    // a PIN made there can seem to come from another device, and the page then warns of an attack.
-    const url = new URL(
-      "/api/v2/pins",
-      options?.strong ? SidebarPins.origin(ctx.endpoints) : ctx.endpoints.plexTv,
-    );
-    url.searchParams.set("strong", options?.strong ? "true" : "false");
+    const url = SignInAddresses.pin(ctx.endpoints, options?.strong === true);
     return requestJson("Create Plex PIN", url, Pin, { identity: ctx.identity, method: "POST" });
   },
 
   /** Official Plex Web OAuth URL for a strong PIN: opens 1-click sign-in with no manual code entry. */
-  oauthUrl: (ctx: PlexContext, pin: Pick<Pin, "code">, forwardUrl?: string) => {
-    const params = new URLSearchParams({
-      clientID: ctx.identity.clientIdentifier,
-      code: pin.code,
-      "context[device][product]": ctx.identity.product,
-    });
-    if (forwardUrl !== undefined) params.set("forwardUrl", forwardUrl);
-    return `https://app.plex.tv/auth#?${params.toString()}`;
-  },
+  oauthUrl: (ctx: PlexContext, pin: Pick<Pin, "code">, forwardUrl?: string) =>
+    SignInAddresses.page(ctx.identity, pin.code, forwardUrl),
 
   /** `GET /api/v2/pins/:id`. Strong PIN checks include `code`. */
   checkPin: (ctx: PlexContext, pinId: number, code?: string) => {
@@ -78,6 +65,19 @@ export const Auth = {
         // A poll the network dropped (a phone asleep) says nothing about the PIN: ask again.
         const pin = yield* Auth.checkPin(ctx, pinId, options.code).pipe(
           Effect.catchTag("NetworkError", () => Effect.succeed(undefined)),
+          // Plex drops a PIN once it has run out or has been used.
+          Effect.catchTag("HttpStatusError", (error) =>
+            Effect.fail(
+              error.status === 404
+                ? new PinExpired({
+                    pinId,
+                    message:
+                      "This sign-in ran out or was already used. Nothing was saved. Sign in with Plex again to get a new one.",
+                    detail: error.detail,
+                  })
+                : error,
+            ),
+          ),
         );
         if (pin?.authToken) return pin.authToken;
         if ((pin !== undefined && isExpired(pin, Date.now())) || Date.now() >= deadline)

@@ -8,7 +8,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### New
 
-- **Apps of their own** for the desktop, Android, Android TV, iPhone, iPad and Apple TV, next to the web app, and for consoles: Dreamcast, GameCube, Wii, PlayStation 2, 3 and 4, the first Xbox, Xbox One and Nintendo Switch. None has run on a real console yet. The apps for PlayStation 5 and Xbox 360 are experiments that cannot be used. They all talk to Plex directly, with no Multiplex server between.
+- **Apps of their own** for the desktop, Android, Android TV, iPhone, iPad and Apple TV, next to the web app, and for consoles: Dreamcast, GameCube, Wii, PlayStation 2, 3 and 4, the first Xbox, Xbox One and Nintendo Switch. Version 1 ran on a real GameCube; these new apps have only run in emulators so far. The apps for PlayStation 5 and Xbox 360 are experiments that cannot be used. They all talk to Plex directly, with no Multiplex server between.
 - **Watch Together in every app that can be used**: pick a title, invite friends, and start once everybody is ready.
 - **Live TV**: a guide by time, what is on now and how long it still runs. You can go back on a channel and return to live.
 - **Music and photos** next to films and shows. Long tracks keep their place, and show their chapters on consoles.
