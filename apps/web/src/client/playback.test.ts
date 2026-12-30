@@ -612,6 +612,12 @@ test("the copy profile is never sent when PMS must encode the video", async () =
     planWith(channel("/livetv/sessions/abc", "/livetv/sessions/abc/1/index.m3u8"), all),
   ]);
   for (const intent of intents) expect(profile(intent)).toEqual(unchanged);
+  // Only where the video could have stayed as it is does the subtitle cost anything.
+  const refused = await planWith(mkv("hevc", 10, [inside]), env(false));
+  const forSubtitle = [...intents, refused].map(
+    (intent) => intent.kind === "Hls" && intent.encodedForSubtitle === true,
+  );
+  expect(forSubtitle).toEqual([false, true, true, false, false]);
   // Music has a profile of its own, which says nothing of video.
   expect(profile(await planWith(track, all)).extra).not.toContain("videoProfile");
   // Encoded, so PMS reads the profile as one parameter value.

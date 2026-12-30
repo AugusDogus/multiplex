@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 
 type SettingsChoice = { readonly id: string; readonly label: string };
@@ -10,6 +10,8 @@ export type SettingsGroup = {
   readonly label: string;
   readonly choices: readonly SettingsChoice[];
   readonly selected: string;
+  /** What the selected choice costs, when it is worth knowing. */
+  readonly note?: string | undefined;
   /**
    * A promise says when the choice has taken effect, and takes the menu back to its first list.
    * Without one the choices stay on screen.
@@ -75,7 +77,10 @@ export function PlayerSettings(props: {
       {pane === undefined ? (
         <>
           {groups.map((group) => (
-            <SettingRow key={group.id} group={group} onOpen={() => setOpened(group.id)} />
+            <Fragment key={group.id}>
+              <SettingRow group={group} onOpen={() => setOpened(group.id)} />
+              <SettingNote group={group} />
+            </Fragment>
           ))}
           {groups.length > 0 && toggles.length > 0 ? (
             <div className="my-1 h-px bg-white/10" />
@@ -117,6 +122,7 @@ export function PlayerSettings(props: {
             <ChevronLeft className="size-4 text-white/60" aria-hidden="true" />
             {pane.label}
           </button>
+          <SettingNote group={pane} />
           <div className="my-1 h-px bg-white/10" />
           <div role="radiogroup" aria-label={pane.label}>
             {pane.choices.map((choice) => {
@@ -150,6 +156,12 @@ export function PlayerSettings(props: {
         </>
       )}
     </div>
+  );
+}
+
+function SettingNote({ group }: { readonly group: SettingsGroup }) {
+  return group.note === undefined ? null : (
+    <p className="px-3 pb-2 text-xs text-pretty text-white/60">{group.note}</p>
   );
 }
 

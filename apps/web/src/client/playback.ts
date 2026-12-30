@@ -124,6 +124,8 @@ export type PlaybackIntent =
       readonly url: string;
       readonly live: boolean;
       readonly startSeconds: number;
+      /** The video could have stayed as it is, if no subtitle had to be drawn into it. */
+      readonly encodedForSubtitle?: true;
       /**
        * The universal transcode session behind this playlist, stopped with
        * `Playback.stopTranscode` once playback moves off it. Absent for server-native HLS.
@@ -198,10 +200,6 @@ function copiedVideoCodec(name: string | undefined, stream: Stream | undefined) 
     return bitDepth === 8 ? videoCodecs[name] : hevcMain10;
   return undefined;
 }
-
-/** Whether Plex lists the video as HDR10, HLG or Dolby Vision. */
-const isHdr = (stream: Stream | undefined) =>
-  stream?.colorTrc === "smpte2084" || stream?.colorTrc === "arib-std-b67";
 
 function sessionParams(url: URL, ctx: PlexContext, server: VerifiedServer) {
   for (const [name, value] of Object.entries(ClientIdentity.headers(ctx.identity)))
@@ -521,10 +519,10 @@ export function planPlayback(
       delivery.kind === "Transcoded"
         ? delivery.subtitles === "burn"
         : Streams.selectedSubtitle(item) !== undefined;
-    const videoStream = Streams.all(item).find((stream) => stream.streamType === 1);
-    const refusesHdr = engine === "native" && !env.hdrScreen && isHdr(videoStream);
+    const videoStream = Streams.video(item);
+    const refusesHdr = engine === "native" && !env.hdrScreen && Streams.isHdr(videoStream);
     const copyCodec =
-      isAudio || live || quality.kind === "Capped" || mayBurn || refusesHdr
+      isAudio || live || quality.kind === "Capped" || refusesHdr
         ? undefined
         : copiedVideoCodec(videoName, videoStream);
     const type = engine === "hls.js" ? "media-source" : "file";
@@ -532,8 +530,9 @@ export function planPlayback(
       copyCodec === undefined
         ? undefined
         : yield* probe({ type, video: videoConfig(`video/mp4; codecs="${copyCodec}"`) });
+    const isCopyable = copied?.supported === true && copied.smooth;
     let copy: CopyTarget | undefined;
-    if (copied?.supported && copied.smooth) {
+    if (isCopyable && !mayBurn) {
       const dolby = yield* Effect.filter(dolbyCodecs, ([, codec]) =>
         probe({ type, audio: { contentType: `audio/mp4; codecs="${codec}"` } }).pipe(
           Effect.map((info) => info.supported),
@@ -558,6 +557,7 @@ export function planPlayback(
       session: transcode.session,
       live: false,
       startSeconds: offsetSeconds,
+      ...(isCopyable && mayBurn ? { encodedForSubtitle: true } : {}),
     } satisfies PlaybackIntent;
   });
 }
