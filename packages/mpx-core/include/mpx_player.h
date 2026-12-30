@@ -103,6 +103,9 @@ typedef struct MpxMediaPlayer {
   void *play_on_ctx;
   uint32_t since_reopen_ms; /* Played since a dropped transcode was reopened. */
   bool restarting; /* The last new start did not get as far as a picture. */
+  /* The last request for the title ran out of time. The server is not asked to
+   * stop then, which would take as long again: that waits in pending_stops. */
+  bool silent;
   /* Music: a server lists a track a second at a time, however long it is, so the
    * list is read in parts. Entries of one length, named by numbers in order, say
    * about where any second is, and which one was found there. */
@@ -140,8 +143,8 @@ uint64_t mpx_player_heard_ms(const MpxMediaPlayer *player, uint32_t lead_ms);
  * nothing left. A failure leaves playback as it was: mpx_player_step asks again
  * when the segment is due. */
 MpxStatus mpx_player_fetch_ahead(MpxMediaPlayer *player);
-/* Retries all queued stops except a reused active session. MPX_OK means
- * the queue is empty. A full queue retains the oldest failed stops. */
+/* Retries all queued stops except a reused active session, until a server does
+ * not answer: its others wait then. MPX_OK means the queue is empty. A full queue retains the oldest failed stops. */
 MpxStatus mpx_player_retry_stop(MpxMediaPlayer *player);
 
 #ifdef __cplusplus

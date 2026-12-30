@@ -64,6 +64,15 @@ static MpxStatus transcode_headers(const char *source, const char *url,
   return n < 0 || (size_t)n >= cap - used ? MPX_ERR_BUFFER_TOO_SMALL : MPX_OK;
 }
 
+/* Every request for the title goes through here or http_stream. */
+static MpxStatus request(MpxMediaPlayer *p, const char *url, const char *headers,
+                         MpxHttpResponse *response) {
+  MpxStatus st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0,
+                                     p->net_buf, p->net_buf_cap, response);
+  p->silent = st == MPX_ERR_TIMEOUT;
+  return st;
+}
+
 typedef enum BodyKind { PLAYLIST, DIRECT, TRANSPORT_STREAM } BodyKind;
 enum {
   REOPEN_MS = 30000,
@@ -117,9 +126,9 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   if (kind != PLAYLIST && p->net.http_stream) {
     st = p->net.http_stream(p->net.ctx, "GET", url, headers, NULL, 0, consume,
                             &sink, &response);
+    p->silent = st == MPX_ERR_TIMEOUT;
   } else {
-    st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0,
-                             p->net_buf, p->net_buf_cap, &response);
+    st = request(p, url, headers, &response);
     if (st == MPX_OK &&
         (response.status_code == 200 || response.status_code == 206)) {
       if (response.body_len > p->net_buf_cap)
@@ -175,8 +184,7 @@ static MpxStatus ask_decision(MpxMediaPlayer *p, const char *url) {
   if (st != MPX_OK)
     return st;
   MpxHttpResponse response = {0};
-  st = p->net.http_request(p->net.ctx, "GET", decision, headers, NULL, 0,
-                           p->net_buf, p->net_buf_cap, &response);
+  st = request(p, decision, headers, &response);
   if (response.status_code == 401)
     return MPX_ERR_UNAUTHORIZED;
   return st == MPX_ERR_BUFFER_TOO_SMALL ? MPX_OK : st;
@@ -195,8 +203,7 @@ static MpxStatus list_part(MpxMediaPlayer *p, uint64_t from, MpxHlsPart *part) {
            "Range: bytes=%llu-%llu\r\n", (unsigned long long)from,
            (unsigned long long)from + PART_BYTES - 1u);
   MpxHttpResponse response = {0};
-  st = p->net.http_request(p->net.ctx, "GET", p->playlist_url, headers, NULL, 0,
-                           p->net_buf, p->net_buf_cap, &response);
+  st = request(p, p->playlist_url, headers, &response);
   if (response.status_code == 401)
     return MPX_ERR_UNAUTHORIZED;
   if (st != MPX_OK)
@@ -617,13 +624,23 @@ static MpxStatus send_stop(MpxMediaPlayer *p, const char *url,
   return MPX_OK;
 }
 
+static bool same_server(const char *a, const char *b) {
+  if (!b)
+    return false;
+  const char *scheme = strstr(a, "://");
+  const char *path = scheme ? strchr(scheme + 3, '/') : NULL;
+  return path && !strncmp(a, b, (size_t)(path + 1 - a));
+}
+
 /* Compact failures in place, then try the closing session once even if the
- * queue was full. Never send an older stop for a reused active session. */
+ * queue was full. A server that does not answer is asked only once. Never send
+ * an older stop for a reused active session. */
 static MpxStatus retry_stops(MpxMediaPlayer *p, MpxPendingStop *closing,
                              const char *next_source) {
   MpxStatus result = MPX_OK;
   size_t kept = 0;
   size_t count = MPX_PLAYER_MAX_PENDING_STOPS;
+  const char *silent = !p->silent ? NULL : closing ? closing->url : next_source;
   if (closing)
     count++;
   for (size_t i = 0; i < count; i++) {
@@ -643,12 +660,16 @@ static MpxStatus retry_stops(MpxMediaPlayer *p, MpxPendingStop *closing,
         memcpy(stop->headers, headers, sizeof(headers));
     }
     MpxStatus st = active && !closing ? MPX_ERR_INCOMPLETE
-                                      : send_stop(p, stop->url, stop->headers);
+                   : same_server(stop->url, silent)
+                       ? MPX_ERR_IO
+                       : send_stop(p, stop->url, stop->headers);
     if (st == MPX_OK)
       continue;
     if (kept == MPX_PLAYER_MAX_PENDING_STOPS)
       return MPX_ERR_CAPACITY;
     p->pending_stops[kept++] = *stop;
+    if (st == MPX_ERR_IO)
+      silent = p->pending_stops[kept - 1].url;
     result = st;
   }
   for (size_t i = kept; i < MPX_PLAYER_MAX_PENDING_STOPS; i++)

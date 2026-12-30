@@ -153,6 +153,11 @@ static inline bool mpx_console_end_media(MpxConsoleAppState *s,
   return true;
 }
 
+/* Whatever else a title needs would only wait as long again. */
+static inline bool mpx_console_no_answer(MpxStatus st) {
+  return st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT;
+}
+
 /* Closes media after a failure. A 401 (from playback or the stopped report)
  * returns to PIN auth; the pending transcode stop picks up the new token on
  * the next open of the same server. */
@@ -162,6 +167,9 @@ static inline void mpx_console_media_failed(MpxConsoleAppState *s,
   if (reason == MPX_ERR_UNAUTHORIZED) {
     /* Never send the rejected token with the stopped report. */
     (void)mpx_plex_clear_token(&s->plex);
+  }
+  if (mpx_console_no_answer(reason)) {
+    s->plex.server_away = true;
   }
   MpxStatus tl = MPX_OK;
   bool left = false;
@@ -210,14 +218,15 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
     if (st != MPX_OK) {
       printf("MPX_PLEX markers=%d\n", (int)st);
     }
-    if (st == MPX_ERR_UNAUTHORIZED) {
+    if (st == MPX_ERR_UNAUTHORIZED || mpx_console_no_answer(st)) {
       return st;
     }
   }
   if (music && !reopen && app->player_dur_ms >= MPX_APP_LONG_TRACK_MS) {
     /* Its chapters, which it can do without. */
     MpxStatus st = mpx_plex_load_detail(&s->plex, key, NULL, NULL, NULL, app);
-    if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED) {
+    if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED ||
+        mpx_console_no_answer(st)) {
       return st;
     }
   }
@@ -309,9 +318,14 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
     s->stall_end_ms = 0u;
     return st;
   }
+  /* The request itself may have used up what patience there was. */
+  const uint64_t since_ms =
+      (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000);
+  const uint64_t now_ms = since_ms > s->now_ms ? since_ms : s->now_ms;
   if (!stalled) {
     s->stall_end_ms = s->now_ms + MPX_CONSOLE_STALL_MAX_MS;
-  } else if (s->now_ms >= s->stall_end_ms) {
+  }
+  if (now_ms >= s->stall_end_ms) {
     return st;
   }
   printf("MPX_MEDIA waiting=%d\n", (int)st);
@@ -509,7 +523,9 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
       mpx_console_update_live(s);
     }
   }
-  if (st == MPX_OK && watching && player->state != MPX_PLAYER_ENDED) {
+  /* While it waits for the server its place stays, and so does the report. */
+  if (st == MPX_OK && watching && player->state != MPX_PLAYER_ENDED &&
+      s->stall_end_ms == 0u) {
     st = mpx_console_report(s, live);
   }
   if (st != MPX_OK) {
