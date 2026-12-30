@@ -39,11 +39,11 @@ export const PageName = {
   },
 } as const;
 
-/** Names the browser tab after the page while it is on screen. */
-export function PageTitle(props: { readonly name: string }) {
+/** Names the browser tab after the page while it is on screen, or after the app until it has a name. */
+export function PageTitle(props: { readonly name: string | undefined }) {
   const { name } = props;
   useEffect(() => {
-    document.title = `${name} | ${site}`;
+    document.title = name === undefined ? site : `${name} | ${site}`;
     return () => {
       document.title = site;
     };

@@ -23,6 +23,8 @@ export type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;
 /** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
 export type Stage =
   | { readonly kind: "None" }
+  /** An item that an address names by its number, until the server has said what it is. */
+  | { readonly kind: "Opening"; readonly ratingKey: string }
   | { readonly kind: "Details"; readonly item: MediaItem }
   /** A photo in the whole window. Its album, or the list it is in, stays as it was behind it. */
   | {
@@ -61,8 +63,15 @@ export function viewOf(route: Route | undefined): View {
   return route;
 }
 
+/** What an address opens over its view before anything is known about it. */
+function openingOf(route: Route | undefined): Stage {
+  return route?.kind === "Item" ? { kind: "Opening", ratingKey: route.ratingKey } : idle;
+}
+
 export function routeOf(view: View, stage: Stage): Route {
   switch (stage.kind) {
+    case "Opening":
+      return { kind: "Item", ratingKey: stage.ratingKey };
     case "Details":
       return { kind: "Item", ratingKey: stage.item.ratingKey };
     case "Photo":
@@ -83,7 +92,7 @@ export type Turn = { readonly isOver: () => boolean };
 
 export function usePage() {
   const [view, setView] = useState<View>(() => viewOf(currentRoute()));
-  const [stage, setStage] = useState<Stage>(idle);
+  const [stage, setStage] = useState<Stage>(() => openingOf(currentRoute()));
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
   const latestStage = useRef(stage);

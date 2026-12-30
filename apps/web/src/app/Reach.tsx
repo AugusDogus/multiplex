@@ -12,8 +12,10 @@ import {
 } from "../components/ui/dialog";
 import { problemCard } from "../components/ui/problem";
 import { cn } from "../lib/utils";
-import { LoadingShell, Spinner } from "./Loading";
+import { Spinner } from "./Loading";
+import { LoadingShell } from "./LoadingShell";
 import { PageTitle } from "./PageTitle";
+import type { Route } from "./router";
 import type { Unreached } from "./openAccount";
 import type { Reaching } from "./reconnect";
 
@@ -208,12 +210,15 @@ export function ReachPage(
   props: ReachActions & {
     readonly state: Reaching<Unreached>;
     readonly waiting: Waiting;
+    /** The page to show a skeleton of. */
+    readonly route: Route | undefined;
     readonly onSignOut: () => void;
   },
 ) {
   const { state, waiting } = props;
   const { dialog, open, choose } = useServerChoice(state, props);
-  if (state.failure === undefined && !state.slow) return <LoadingShell server={waiting.server} />;
+  if (state.failure === undefined && !state.slow)
+    return <LoadingShell server={waiting.server} route={props.route} />;
   const offer = otherServer(state);
   return (
     <main

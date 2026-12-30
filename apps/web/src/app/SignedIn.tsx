@@ -34,6 +34,7 @@ import { PagedGrid } from "./PagedGrid";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { Panels } from "./Panels";
+import { DetailsSkelly } from "./pageSkeletons";
 import { PeoplePictures } from "./pictures";
 import { PersonPage } from "./PersonPage";
 import { PlaylistPage } from "./PlaylistPage";
@@ -234,7 +235,10 @@ export function SignedIn(props: {
   const opened =
     stage.kind === "Details" ? stage.item : stage.kind === "Photo" ? stage.behind : undefined;
   const activeLibraryTab =
-    opened === undefined && stage.kind !== "Together" && libraryRoute !== undefined
+    opened === undefined &&
+    stage.kind !== "Together" &&
+    stage.kind !== "Opening" &&
+    libraryRoute !== undefined
       ? LibraryTabs.select(LibraryTabs.of(catalog), libraryRoute)
       : undefined;
   const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
@@ -262,10 +266,12 @@ export function SignedIn(props: {
   }
 
   const viewName = PageName.of(view, activeLibraryTitle);
-  const stageName = ((): string => {
+  const stageName = ((): string | undefined => {
     switch (stage.kind) {
       case "None":
         return viewName;
+      case "Opening":
+        return undefined;
       case "Details":
         return PageName.item(detailed?.ratingKey === stage.item.ratingKey ? detailed : stage.item);
       case "Photo":
@@ -371,6 +377,8 @@ export function SignedIn(props: {
                         onProgressSaved={progress.refresh}
                       />
                     </ServerImages>
+                  ) : stage.kind === "Opening" ? (
+                    <DetailsSkelly />
                   ) : opened !== undefined ? (
                     <Details
                       key={opened.ratingKey}

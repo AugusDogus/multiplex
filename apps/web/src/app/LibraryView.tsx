@@ -29,8 +29,9 @@ import { gridClass } from "./gridClass";
 import { type Catalog, HubLink, type HubPage, ItemTile, RowTitle, shelfTypes } from "./Home";
 import { worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
-import { GridSkelly, ListSkelly } from "./Loading";
+import { GridSkelly } from "./Loading";
 import { type GridShape, PagedGrid } from "./PagedGrid";
+import { RowsSkelly, SongsSkelly } from "./pageSkeletons";
 import { HiddenHeading } from "./PageTitle";
 import { PlaylistEditor } from "./PlaylistEditor";
 import { useProgressRevision } from "./posterActions";
@@ -333,11 +334,7 @@ function Recommended(props: SectionProps & { readonly onOpenHub: (hub: HubPage) 
   );
   if (state.kind === "Loading")
     return (
-      <GridSkelly
-        name="multiplex-recommended"
-        shape={gridShape[library.kind]}
-        label={`Loading ${title} recommendations`}
-      />
+      <RowsSkelly shape={gridShape[library.kind]} label={`Loading ${title} recommendations`} />
     );
   if (state.kind === "Failed")
     return <LoadFailed what={`${title} recommendations`} problem={state.problem} onRetry={retry} />;
@@ -852,7 +849,10 @@ export function ListBody(
       {editor?.isOpen === true ? (
         editor.content
       ) : items.kind === "Loading" && listsSongs ? (
-        <ListSkelly name="multiplex-songs" count={6} label={`Loading ${title}`} />
+        <SongsSkelly
+          count={list.kind === "Playlist" ? list.playlist.leafCount : undefined}
+          label={`Loading ${title}`}
+        />
       ) : items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (

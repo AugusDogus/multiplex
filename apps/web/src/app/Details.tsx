@@ -43,7 +43,7 @@ import {
 import { useDownload } from "./download";
 import { ActionProblem, heroButton, HeroFrame, Poster, worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
-import { ListSkelly } from "./Loading";
+import { ChildrenSkelly } from "./pageSkeletons";
 import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
 import { firstToWatch, nextEpisode, resumeEpisode } from "./nextEpisode";
@@ -791,8 +791,7 @@ function ItemChildren(props: {
 }) {
   const { item, children } = props;
   const label = childLabel(item);
-  if (children.kind === "Loading")
-    return <ListSkelly name={`multiplex-details-${label}`} count={3} label={`Loading ${label}`} />;
+  if (children.kind === "Loading") return <ChildrenSkelly of={item} label={`Loading ${label}`} />;
   if (children.kind === "Failed")
     return <LoadFailed what={`the ${label}`} problem={children.problem} />;
   if (children.value.length === 0)
