@@ -38,7 +38,8 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { cn } from "../lib/utils";
-import type { PlayerStage } from "./page";
+import type { GoesOn, PlayerStage } from "./page";
+import type { Here } from "./roomHere";
 import { itemPosterThumb } from "./itemPictures";
 import {
   type Flow,
@@ -49,6 +50,7 @@ import {
   RoomPanel,
   type SettingsGroup,
   type SkipPrompt,
+  StartRoomPanel,
   type TextTrackSource,
   Transport,
   type TransportHandle,
@@ -65,7 +67,8 @@ import {
 import { type LiveChannel, release, retuned, useLiveChannel } from "./liveChannel";
 import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
-import { InviteFriends } from "./People";
+import { canWatchTogether } from "./Home";
+import { InviteFriends, InviteHere } from "./People";
 import { usePictures } from "./pictures";
 import { RoomNewsLine, useRoomNews } from "./RoomNewsLine";
 import { Route } from "./router";
@@ -356,6 +359,13 @@ export function useProgress(
   );
 
   const stop = useCallback(() => dispatch({ kind: "Stopped", nowMs: Date.now() }), [dispatch]);
+  /**
+   * The title goes on in another player here, which reports from now on. Saying that it stopped would
+   * have PMS end the stream of that one as well: both are the same viewer's.
+   */
+  const handOver = useCallback(() => {
+    state.current = { kind: "Stopped" };
+  }, []);
   /** Reports afresh: the viewer closed the player of a room, and comes back to it. */
   const restart = useCallback(() => {
     state.current = Progress.initial;
@@ -394,7 +404,7 @@ export function useProgress(
       }),
     [],
   );
-  return { onSample, stop, restart };
+  return { onSample, stop, handOver, restart };
 }
 
 type ClientPlan = Extract<SubtitlePlan, { readonly kind: "Client" }>;
@@ -812,6 +822,9 @@ export function SoloPlayer(props: {
   /** Its stream can still be on the way: the player is there before it. */
   readonly playing: PlayerStage;
   readonly onClose: () => void;
+  readonly session: Session;
+  /** Makes a room of what plays, for these friends. Resolves to why it did not. */
+  readonly onStartRoom: (here: Here) => Promise<Problem | undefined>;
   /** Puts `item` in place of this one. `quality` is what the viewer picked here, if they did. */
   readonly onPlayNext: (item: MediaItem, quality: Quality | undefined) => void;
   /** After the final `stopped` report lands, so Continue Watching reflects this session. */
@@ -894,8 +907,44 @@ export function SoloPlayer(props: {
 
   const upNext = next ? upNextPrompt(next, item, autoPlay.on, () => playNext(next)) : undefined;
 
+  /** Goes on with the same quality and tracks: the server has them selected for what plays. */
+  const startRoom = async (from: Planned, users: readonly number[]) =>
+    props.onStartRoom({
+      item: from.item,
+      users,
+      place: () => {
+        const { atSeconds, autoplay } = resumeFrom(handle);
+        // Until its stream opens, the player has no place but the one it is to start at.
+        return { atSeconds: atSeconds || start.atSeconds, autoplay };
+      },
+      plan: (atSeconds) =>
+        planFor(client, server, from.item, from.prefs, atSeconds).pipe(
+          Effect.map((again): Planned => ({ ...from, intent: again })),
+        ),
+      handOver: progress.handOver,
+    });
+
   return (
     <Transport
+      {...(planned && planned.live === undefined && canWatchTogether(planned.item)
+        ? {
+            startRoom: (close: () => void) => (
+              <StartRoomPanel>
+                <InviteHere
+                  client={client}
+                  session={props.session}
+                  onStart={async (users) => {
+                    const problem = await startRoom(planned, users);
+                    if (problem === undefined) return;
+                    close();
+                    say("Room", problem);
+                  }}
+                  onCancel={close}
+                />
+              </StartRoomPanel>
+            ),
+          }
+        : {})}
       intent={intent}
       {...(stream.kind === "Failed" ? { problem: stream.problem } : {})}
       {...(live?.view ?? heading(item))}
@@ -943,25 +992,31 @@ export function TogetherSession(props: {
   readonly probe: PositionProbe;
   /** Set when the others are on their way here too, from the episode before. */
   readonly follows?: Follows;
+  /** Set when the title played here already: the room goes on with it, from there. */
+  readonly goesOn?: GoesOn;
   /** Finds or makes the room of the next episode. */
   readonly onOpenNext: OpenNext;
   /** Give up the seat for good. The others keep the room. */
   readonly onLeave: () => void;
   readonly onProgressSaved: () => void;
 }) {
-  const { client, server, sync, probe, follows } = props;
+  const { client, server, sync, probe, follows, goesOn } = props;
   const handle = useRef<TransportHandle>(null);
-  const [planned, setPlanned] = useState<Planned | null>(null);
+  const [planned, setPlanned] = useState<Planned | null>(goesOn?.planned ?? null);
   // The player loads paused behind the lobby; the room's commands decide when it plays.
-  const [start, setStart] = useState<Resume>(notYet);
+  const [start, setStart] = useState<Resume>(goesOn?.resume ?? notYet);
+  /** Whether the room still has to hear where it is: from the player here, as soon as that can play. */
+  const isUntold = useRef(goesOn !== undefined);
   /**
    * Following, the viewer goes along once the room plays. Who closes the player stays in the lobby,
    * whatever the others do, until they press Join. That opens the player before its stream is there.
    */
   const [part, setPart] = useState<"Following" | "Closed" | "Joined">(() =>
-    follows === undefined && Route.roomStep(window.history.state) === "Lobby"
-      ? "Closed"
-      : "Following",
+    goesOn !== undefined
+      ? "Joined"
+      : follows === undefined && Route.roomStep(window.history.state) === "Lobby"
+        ? "Closed"
+        : "Following",
   );
   /** Picked in the player that was closed, or in that of the episode before. */
   const quality = useRef(follows?.quality);
@@ -979,7 +1034,7 @@ export function TogetherSession(props: {
     [users, invited],
   );
   const view = useRoom(sync, props.room, props.session, members);
-  const live = view.phase === "live";
+  const live = view.phase === "live" || goesOn !== undefined;
   const isClosed = part === "Closed";
   // Everybody comes from the episode before: no lobby in between, and nobody has to press Start.
   const isArriving = follows !== undefined && part === "Following" && (live || view.connected);
@@ -1041,6 +1096,12 @@ export function TogetherSession(props: {
       else notices.settle("Room");
     });
 
+  /** Tells the room to play or pause, and where. */
+  function tell(paused: boolean, positionMs: number) {
+    isUntold.current = false;
+    return act(sync.setPaused(paused, positionMs));
+  }
+
   const savePlace = () => void progress.stop().then(props.onProgressSaved);
   function leave() {
     savePlace();
@@ -1050,6 +1111,7 @@ export function TogetherSession(props: {
   /** Closes the player. The seat stays, and says that nothing plays here. */
   function close() {
     goingOn.cancel();
+    if (isUntold.current) void tell(!start.autoplay, start.atSeconds * 1000);
     savePlace();
     if (planned?.prefs.qualityPicked) quality.current = planned.prefs.quality;
     setPart("Closed");
@@ -1263,9 +1325,13 @@ export function TogetherSession(props: {
         onStreamLost={settings.reopen}
         onRetry={settings.retry}
         onFlow={setFlow}
-        onReadiness={ready.report}
-        onSeek={(ms) => act(sync.seek(ms))}
-        onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
+        onReadiness={(isReady) => {
+          ready.report(isReady);
+          const at = handle.current?.positionMs();
+          if (isReady && isUntold.current && at !== undefined) void tell(!start.autoplay, at);
+        }}
+        onSeek={(ms) => void (isUntold.current ? tell(!start.autoplay, ms) : act(sync.seek(ms)))}
+        onPlayPause={(paused, ms) => void tell(paused, ms)}
         onClose={close}
         hidden={!isShown}
       >

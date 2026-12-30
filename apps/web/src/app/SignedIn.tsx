@@ -445,6 +445,7 @@ export function SignedIn(props: {
                           item={stage.joined.item}
                           probe={stage.joined.probe}
                           {...(stage.joined.follows ? { follows: stage.joined.follows } : {})}
+                          {...(stage.joined.goesOn ? { goesOn: stage.joined.goesOn } : {})}
                           onOpenNext={rooms.openNext(stage.joined)}
                           onLeave={() => {
                             seats.leave(stage.joined.room.id);
@@ -668,7 +669,9 @@ export function SignedIn(props: {
                     key={titleOn(here, stage.item.ratingKey)}
                     client={client}
                     server={catalog.server}
+                    session={session}
                     playing={stage}
+                    onStartRoom={(film) => rooms.startHere(film, catalog.server)}
                     onClose={() => nav.back()}
                     onPlayNext={player.playNext}
                     onProgressSaved={progress.refresh}

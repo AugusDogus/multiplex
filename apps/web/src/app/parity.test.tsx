@@ -633,12 +633,14 @@ const screens: readonly Screen[] = [
           item: movie("m1"),
           stream: { kind: "Open", planned: await planned(movie("m1")) },
         }}
+        session={session}
+        onStartRoom={() => Promise.resolve(undefined)}
         onClose={noop}
         onPlayNext={noop}
         onProgressSaved={noop}
       />
     ),
-    controls: ["Feature m1", "2005", "2h 1m", "<video"],
+    controls: ["Feature m1", "2005", "2h 1m", "<video", 'aria-label="Watch Together"'],
   },
   {
     // The contract counts a photo as something watched alone.

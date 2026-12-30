@@ -15,6 +15,7 @@ export {
   type RoomProps,
   People,
   type SeatView,
+  StartRoomPanel,
 } from "./Room";
 export {
   DriftStatus,
