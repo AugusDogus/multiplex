@@ -66,7 +66,12 @@ export function useProgress(ready: Ready, account: Account, notices: Notices) {
           before: `${item.title} was not marked ${watched ? "watched" : "unwatched"}.`,
         }),
       );
-    notices.settle("Watched");
+    marked(watched);
+  }
+
+  /** The server has taken a mark. */
+  function marked(watched: boolean) {
+    notices.tell("Watched", watched ? "Marked as watched" : "Marked as unwatched");
     void refresh();
   }
 
@@ -87,7 +92,7 @@ export function useProgress(ready: Ready, account: Account, notices: Notices) {
     change((row) => row.filter((i) => i.ratingKey !== item.ratingKey));
     const result = await runResult(client.removeFromContinueWatching(server, item.ratingKey));
     if (Result.isSuccess(result)) {
-      notices.settle("ContinueWatching");
+      notices.tell("ContinueWatching", "Removed from Continue Watching");
       return true;
     }
     removed.delete(item.ratingKey);
@@ -104,5 +109,5 @@ export function useProgress(ready: Ready, account: Account, notices: Notices) {
   }
 
   /** `revision` grows with every refresh, for pages that read progress themselves. */
-  return { revision, refresh, setWatched, removeFromContinueWatching };
+  return { revision, refresh, setWatched, marked, removeFromContinueWatching };
 }

@@ -136,7 +136,7 @@ export function Details(
     readonly item: MediaItem;
     readonly watchlist: WatchlistState;
     readonly onOpenPerson: (person: Extract<Route, { readonly kind: "Person" }>) => void;
-    readonly onChanged: () => void;
+    readonly onChanged: (watched: boolean) => void;
     /** The whole item arrived, with the library and parents a row may not name. */
     readonly onLoaded?: ((item: MediaItem) => void) | undefined;
     readonly onSetWatchlist: (item: MediaItem, on: boolean) => Promise<boolean>;
@@ -599,7 +599,7 @@ function useWatched(
   client: WebClient,
   server: VerifiedServer,
   item: MediaItem,
-  onChanged: () => void,
+  onChanged: (watched: boolean) => void,
 ) {
   /** What the viewer just chose, until the item itself says the same. */
   const [chosen, setChosen] = useState<boolean | undefined>(undefined);
@@ -621,7 +621,7 @@ function useWatched(
       });
     setChosen(target);
     setState({ kind: "Idle" });
-    onChanged();
+    onChanged(target);
   }
   const watched = chosen ?? Library.isWatched(item);
   return {
