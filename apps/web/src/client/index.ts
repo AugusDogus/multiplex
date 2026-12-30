@@ -92,7 +92,9 @@ export function createWebClient(ctx: PlexContext) {
       Cast.appearances(ctx, server, person, libraries),
     personPicture: (server: VerifiedServer, person: string, title: MediaItem) =>
       Cast.picture(ctx, server, person, title),
-    continueWatching: (server: VerifiedServer) => Library.continueWatching(ctx, server),
+    /** What is in progress on a server, or only in the libraries with these keys. */
+    continueWatching: (server: VerifiedServer, sectionKeys?: readonly string[]) =>
+      Library.continueWatching(ctx, server, sectionKeys),
     removeFromContinueWatching: (server: VerifiedServer, ratingKey: string) =>
       Library.removeFromContinueWatching(ctx, server, ratingKey),
     sectionHubs: (server: VerifiedServer, sectionKey: string, count?: number) =>

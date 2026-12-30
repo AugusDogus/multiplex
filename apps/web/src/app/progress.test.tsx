@@ -5,7 +5,7 @@ import { Library, type MediaItem } from "../client/library";
 import type { Account } from "./account";
 import type { Ready } from "./catalogCache";
 import type { Catalog } from "./Home";
-import { makePageCache } from "./pageCache";
+import { makePageCaches } from "./pageCache";
 import { useProgress } from "./progress";
 import { testPage } from "./testPage";
 import type { Notices } from "./useNotice";
@@ -23,7 +23,9 @@ const begun: MediaItem = {
 const never = () => Effect.never;
 
 /** Home with one film that was begun, on a server that takes a mark and then answers nothing. */
-async function open() {
+async function open(
+  remove: () => Effect.Effect<void, { readonly message: string }> = () => Effect.void,
+) {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -31,7 +33,7 @@ async function open() {
     session: { token: "token" },
     client: {
       scrobble: () => Effect.void,
-      removeFromContinueWatching: () => Effect.void,
+      removeFromContinueWatching: remove,
       libraries: never,
       continueWatching: never,
       homeHubs: never,
@@ -51,14 +53,15 @@ async function open() {
       shown.catalog = change(shown.catalog);
     },
   });
-  const cache = makePageCache();
+  const caches = makePageCaches();
+  const cache = caches.of("haus");
   const rows = [{ id: "movie.inprogress.1", title: "Continue Watching", items: [begun] }];
   await cache.hubs.read("1", () => Effect.succeed(rows));
   cache.seen.set(begun.ratingKey, begun);
-  const notices = fromPartial<Notices>({ tell: () => {}, settle: () => {} });
-  const made: { progress?: ReturnType<typeof useProgress> } = {};
+  const notices = fromPartial<Notices>({ tell: () => {}, settle: () => {}, say: () => {} });
+  const made: { progress?: ReturnType<ReturnType<typeof useProgress>> } = {};
   const App = () => {
-    made.progress = useProgress(ready, account, cache, notices);
+    made.progress = useProgress(ready, account, caches, notices)(ready.catalog.server);
     return null;
   };
   await act(async () => root.render(<App />));
@@ -81,4 +84,16 @@ test("a film removed from Continue Watching is gone from the library's row too",
   await progress.removeFromContinueWatching(begun);
   expect(shown.catalog.continueWatching).toEqual([]);
   expect(cache.hubs.peek("1")?.[0]?.items).toEqual([]);
+});
+
+test("a title of another Home's row comes back at its place when its server refuses to remove it", async () => {
+  const { cache, progress } = await open(() => Effect.fail({ message: "No." }));
+  const others = [2, 3].map((n) => ({ ...begun, ratingKey: String(n) }));
+  const [second, third] = others;
+  if (second === undefined || third === undefined) throw new Error("There are two.");
+  await cache.begun.read("1", () => Effect.succeed([second, begun, third]));
+  const removed = progress.removeFromContinueWatching(begun);
+  expect(cache.begun.peek("1")).toEqual([second, third]);
+  expect(await removed).toBe(false);
+  expect(cache.begun.peek("1")).toEqual([second, begun, third]);
 });

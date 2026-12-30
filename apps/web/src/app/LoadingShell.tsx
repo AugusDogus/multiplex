@@ -95,10 +95,10 @@ function PageSkelly({ route }: { readonly route: Route | undefined }) {
         <Home
           catalog={placeholderCatalog}
           watchlist={{ kind: "Unknown" }}
+          begun={null}
           onSelectWatchlist={noop}
           onSelect={noop}
           onPlay={noop}
-          onRestart={noop}
           onWatchTogether={noop}
           onOpenHub={noop}
           onOpenWatchlist={noop}

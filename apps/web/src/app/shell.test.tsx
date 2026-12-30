@@ -10,6 +10,7 @@ import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { type Catalog, Home, homeRows, ItemTile } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { type LibraryRoute, LibraryTabs, LibraryView } from "./LibraryView";
+import { begunOf } from "./testHome";
 
 const noop = () => {};
 
@@ -281,7 +282,7 @@ const renderHome = (data: Catalog) =>
       onSelectWatchlist={noop}
       onSelect={noop}
       onPlay={noop}
-      onRestart={noop}
+      begun={begunOf(data)}
       onWatchTogether={noop}
       onOpenHub={noop}
       onOpenWatchlist={noop}

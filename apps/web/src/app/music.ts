@@ -104,8 +104,12 @@ export function useMusic({ client, session, catalog }: Ready, notices: Notices) 
     added,
 
     /** Plays `song` and then what follows it in `list`, or in its album when it came alone. */
-    play: async (song: MediaItem, list?: readonly MediaItem[]) => {
-      const from = { client, server: catalog.server };
+    play: async (
+      song: MediaItem,
+      list?: readonly MediaItem[],
+      server: VerifiedServer = catalog.server,
+    ) => {
+      const from = { client, server };
       const started = start(from, PlayQueue.from(song, list));
       const { turn } = latest.current ?? {};
       if (list === undefined && song.parentRatingKey !== undefined) {
@@ -124,11 +128,9 @@ export function useMusic({ client, session, catalog }: Ready, notices: Notices) 
       playing.server.machineIdentifier === catalog.server.machineIdentifier,
 
     /** Adds a song, or all of an album's. */
-    queue: async (item: MediaItem, end: QueueEnd) => {
+    queue: async (item: MediaItem, end: QueueEnd, server: VerifiedServer = catalog.server) => {
       const songs = await runResult(
-        item.type === "album"
-          ? client.children(catalog.server, item.ratingKey)
-          : Effect.succeed([item]),
+        item.type === "album" ? client.children(server, item.ratingKey) : Effect.succeed([item]),
       );
       if (Result.isFailure(songs))
         return notices.say(

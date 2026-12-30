@@ -30,6 +30,7 @@ import { Route } from "./router";
 import { runResult } from "./run";
 import { PhotoViewer } from "./PhotoViewer";
 import { type Planned, SoloPlayer, TogetherSession } from "./Watch";
+import { begunOf } from "./testHome";
 
 /** `spec/conformance/parity.contract.json`, decoded at the boundary: only what this suite reads. */
 const Contract = S.Struct({
@@ -520,7 +521,7 @@ const screens: readonly Screen[] = [
         onSelectWatchlist={noop}
         onSelect={noop}
         onPlay={noop}
-        onRestart={noop}
+        begun={begunOf(catalog())}
         onWatchTogether={noop}
         onOpenHub={noop}
         onOpenWatchlist={noop}

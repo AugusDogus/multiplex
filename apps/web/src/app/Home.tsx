@@ -6,12 +6,14 @@ import type { VerifiedServer } from "../client/discovery";
 import { type Channel, Library, type MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
 import type { WatchlistEntry } from "../client/watchlist";
+import { Begun } from "./begun";
 import { ContinueWatchingDrawer } from "../components/v1/ContinueWatchingDrawer";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
 import { InAppLink } from "./inAppLink";
 import { itemPosterThumb } from "./itemPictures";
 import { hasEpisodes } from "./nextEpisode";
+import { OfServer, type Servers } from "./OfServer";
 import { usePosterActions } from "./posterActions";
 import type { Route } from "./router";
 import { useServerHref } from "./serverImages";
@@ -166,13 +168,12 @@ export interface HomeProps {
   readonly watchlist: WatchlistState;
   /** The row of Watch Together rooms. */
   readonly rooms?: ReactNode;
+  /** Continue Watching, of every server. */
+  readonly begun: ReactNode;
   readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: (item: MediaItem) => void;
-  /** Plays from the start, whatever was watched. */
-  readonly onRestart: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
-  readonly onRemoveFromContinueWatching?: ((item: MediaItem) => void) | undefined;
   readonly onOpenHub: (hub: HubPage) => void;
   readonly onOpenWatchlist: () => void;
   readonly loading?: boolean;
@@ -208,12 +209,91 @@ export const homeRows = (catalog: Catalog): readonly HomeHub[] =>
 
 const onPhone = () => window.matchMedia("(max-width: 767px)").matches;
 
+/** Continue Watching. Each card acts on the server it is from. */
+export function BegunRow(props: {
+  readonly row: readonly Begun[];
+  /** Nothing is there yet, but it may be about to be. */
+  readonly isComing: boolean;
+  readonly of: Servers;
+  /** Home's, whose cards need nothing of their own. */
+  readonly server: VerifiedServer;
+  /** The viewer points at the row, touches it or moves it. */
+  readonly onTouch: () => void;
+}) {
+  const { row, server, onTouch } = props;
+  const [chosen, setChosen] = useState<Begun | null>(null);
+  const { cardsOf } = props.of;
+  const isOwn = (begun: Begun) => begun.server.machineIdentifier === server.machineIdentifier;
+  if (row.length === 0 && !props.isComing && chosen === null) return null;
+  const drawer = chosen ?? { server, item: null };
+  const drawerActions = cardsOf(drawer.server);
+  return (
+    <>
+      {row.length > 0 || props.isComing ? (
+        <div
+          className="contents"
+          onPointerOver={onTouch}
+          onPointerDown={onTouch}
+          onFocus={onTouch}
+          onWheel={onTouch}
+        >
+          <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>
+            {props.isComing
+              ? PLACEHOLDER_ITEMS.map(placeholderCard)
+              : row.map((begun, index) => {
+                  const actions = cardsOf(begun.server);
+                  const key = Begun.key(begun);
+                  const tile = (
+                    <ItemTile
+                      key={key}
+                      item={begun.item}
+                      priority={index < 6}
+                      onSelect={actions.onSelect}
+                      onPlay={actions.onPlay}
+                      onWatchTogether={actions.onWatchTogether}
+                      onRemoveFromContinueWatching={actions.onRemoveFromContinueWatching}
+                      onNavigateClick={(event) => {
+                        if (!onPhone()) return;
+                        event.preventDefault();
+                        setChosen(begun);
+                      }}
+                    />
+                  );
+                  return isOwn(begun) ? (
+                    tile
+                  ) : (
+                    <OfServer key={key} server={begun.server} of={props.of}>
+                      {tile}
+                    </OfServer>
+                  );
+                })}
+          </MediaCarousel>
+        </div>
+      ) : null}
+      <OfServer server={drawer.server} of={props.of}>
+        <ContinueWatchingDrawer
+          item={drawer.item}
+          open={chosen !== null}
+          onOpenChange={(open) => {
+            if (!open) setChosen(null);
+          }}
+          serverName={drawer.server.name}
+          onPlay={drawerActions.onPlay}
+          onRestart={drawerActions.onRestart}
+          onWatchTogether={drawerActions.onWatchTogether}
+          onViewDetails={drawerActions.onSelect}
+          onRemove={drawerActions.onRemoveFromContinueWatching}
+        />
+      </OfServer>
+    </>
+  );
+}
+
 export function Home(props: HomeProps) {
   const { catalog, loading = false } = props;
-  const [drawerItem, setDrawerItem] = useState<MediaItem | null>(null);
   const hubs = loading ? placeholderHubs : homeRows(catalog);
   const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
-  const empty = catalog.continueWatching.length === 0 && hubs.length === 0;
+  const empty = props.begun === null && hubs.length === 0;
 
   return (
     // Unnamed, or it would measure every element on Home each time it opens, to draw this skeleton
@@ -222,28 +302,13 @@ export function Home(props: HomeProps) {
       <div className="flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8">
         {loading ? null : props.rooms}
 
-        {loading || catalog.continueWatching.length > 0 ? (
+        {loading ? (
           <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>
-            {loading
-              ? PLACEHOLDER_ITEMS.map(placeholderCard)
-              : catalog.continueWatching.map((item, index) => (
-                  <ItemTile
-                    key={item.ratingKey}
-                    item={item}
-                    priority={index < 6}
-                    onSelect={props.onSelect}
-                    onPlay={props.onPlay}
-                    onWatchTogether={props.onWatchTogether}
-                    onRemoveFromContinueWatching={props.onRemoveFromContinueWatching}
-                    onNavigateClick={(event) => {
-                      if (!onPhone()) return;
-                      event.preventDefault();
-                      setDrawerItem(item);
-                    }}
-                  />
-                ))}
+            {PLACEHOLDER_ITEMS.map(placeholderCard)}
           </MediaCarousel>
-        ) : null}
+        ) : (
+          props.begun
+        )}
 
         {!loading && watchlist.length > 0 ? (
           <MediaCarousel
@@ -295,22 +360,6 @@ export function Home(props: HomeProps) {
             {catalog.server.name} has nothing to show on Home yet. Add movies or shows to it in Plex
             and they appear here.
           </p>
-        ) : null}
-
-        {!loading ? (
-          <ContinueWatchingDrawer
-            item={drawerItem}
-            open={drawerItem !== null}
-            onOpenChange={(open) => {
-              if (!open) setDrawerItem(null);
-            }}
-            serverName={catalog.server.name}
-            onPlay={props.onPlay}
-            onRestart={props.onRestart}
-            onWatchTogether={props.onWatchTogether}
-            onViewDetails={props.onSelect}
-            onRemove={props.onRemoveFromContinueWatching}
-          />
         ) : null}
       </div>
     </Skelly>

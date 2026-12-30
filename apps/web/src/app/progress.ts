@@ -1,27 +1,55 @@
 /** What the viewer has watched: marks, Continue Watching, and reading both again. */
 import { Effect, Result } from "effect";
 import { useRef } from "react";
+import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import { Problem } from "../client/problem";
 import { ProgressMarks } from "../client/progressMarks";
 import type { Account } from "./account";
 import { Ready, titleOn } from "./catalogCache";
-import { ownerOf, owns, reinsert } from "./owner";
-import type { PageCache } from "./pageCache";
+import { type Owner, owns, reinsert } from "./owner";
+import type { PageCache, PageCaches } from "./pageCache";
 import { runResult } from "./run";
 import type { Notices } from "./useNotice";
 
-export function useProgress(ready: Ready, account: Account, cache: PageCache, notices: Notices) {
-  const { client, catalog } = ready;
-  const { server } = catalog;
-  const here = server.machineIdentifier;
+/** What can be done about watching, on each server. */
+export function useProgress(
+  /** As it is for Home. */
+  atHome: Ready,
+  account: Account,
+  caches: PageCaches,
+  notices: Notices,
+) {
   /**
    * Numbers each refresh of a server, and the newest one shown, so a slow older answer never
    * replaces it.
    */
-  const numbered = useRef(new Map<string, { started: number; shown: number }>());
-  const refreshes = numbered.current.get(here) ?? { started: 0, shown: 0 };
-  numbered.current.set(here, refreshes);
+  const numbered = useRef(new Map<string, Refreshes>());
+  return (server: VerifiedServer) => {
+    const id = server.machineIdentifier;
+    const refreshes = numbered.current.get(id) ?? { started: 0, shown: 0 };
+    numbered.current.set(id, refreshes);
+    return progressOn(server, atHome, account, caches.of(id), refreshes, notices);
+  };
+}
+
+type Refreshes = { started: number; shown: number };
+
+function progressOn(
+  server: VerifiedServer,
+  { client, session }: Ready,
+  account: Account,
+  cache: PageCache,
+  refreshes: Refreshes,
+  notices: Notices,
+) {
+  const here = server.machineIdentifier;
+  const owner: Owner = { token: session.token, machineIdentifier: here };
+  /** What is known of the server right now; nothing once another account is signed in. */
+  function known() {
+    const latest = account.current();
+    return latest && owns(latest, owner) ? Ready.catalogOf(latest, here) : undefined;
+  }
 
   /**
    * Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. `Quiet`
@@ -29,8 +57,10 @@ export function useProgress(ready: Ready, account: Account, cache: PageCache, no
    */
   async function refresh(how: "Say" | "Quiet" = "Say") {
     cache.progressChanged();
+    // Nobody has opened it as a whole, so there is no more of it to bring up to date.
+    const whole = known();
+    if (whole === undefined || whole.partial === true) return;
     const id = ++refreshes.started;
-    const owner = ownerOf(ready);
     const result = await runResult(
       Effect.all(
         [
@@ -41,7 +71,7 @@ export function useProgress(ready: Ready, account: Account, cache: PageCache, no
         { concurrency: 3 },
       ),
     );
-    if (!owns(account.current(), owner) || id < refreshes.shown) return;
+    if (known() === undefined || id < refreshes.shown) return;
     if (Result.isFailure(result) && how === "Quiet") return;
     if (Result.isFailure(result))
       return notices.remind(
@@ -62,12 +92,10 @@ export function useProgress(ready: Ready, account: Account, cache: PageCache, no
 
   /** Asks for Continue Watching alone, and reads the rest again only if something was watched. */
   async function look() {
-    const owner = ownerOf(ready);
     const { removed } = account.edits;
     const before = { refreshes: refreshes.started, removed: removed.size };
     const result = await runResult(client.continueWatching(server));
-    const latest = account.current();
-    const now = latest && owns(latest, owner) ? Ready.catalogOf(latest, here) : undefined;
+    const now = known();
     // Nobody asked for this, so nobody is told that it failed: what is on screen stays.
     if (Result.isFailure(result) || now === undefined) return;
     // The viewer has changed something meanwhile, which this answer may not know of.
@@ -93,7 +121,6 @@ export function useProgress(ready: Ready, account: Account, cache: PageCache, no
   /** The server has taken a mark: whatever shows the title says so now, and is read again. */
   function marked(item: MediaItem, watched: boolean) {
     notices.tell("Watched", watched ? "Marked as watched" : "Marked as unwatched");
-    const owner = ownerOf(ready);
     const mark = (copy: MediaItem) => ProgressMarks.marked(copy, item, watched);
     cache.mark(item, watched);
     account.changeCatalog(owner, (now) => ({
@@ -112,19 +139,19 @@ export function useProgress(ready: Ready, account: Account, cache: PageCache, no
    * this item back where it was, and says so.
    */
   async function removeFromContinueWatching(item: MediaItem) {
-    const owner = ownerOf(ready);
     const { removed } = account.edits;
     const change = (update: (row: readonly MediaItem[]) => readonly MediaItem[]) =>
       account.changeCatalog(owner, (now) => ({
         ...now,
         continueWatching: update(now.continueWatching),
       }));
-    const index = catalog.continueWatching.findIndex((i) => i.ratingKey === item.ratingKey);
+    const index = known()?.continueWatching.findIndex((i) => i.ratingKey === item.ratingKey) ?? -1;
     const title = titleOn(here, item.ratingKey);
     removed.add(title);
     change((row) => row.filter((i) => i.ratingKey !== item.ratingKey));
-    cache.noLongerInProgress(item);
-    const result = await runResult(client.removeFromContinueWatching(server, item.ratingKey));
+    const asked = runResult(client.removeFromContinueWatching(server, item.ratingKey));
+    const putBack = cache.takeOut(item, asked);
+    const result = await asked;
     // Taken or refused, the server says which rows it is in now.
     cache.expire();
     if (Result.isSuccess(result)) {
@@ -132,7 +159,8 @@ export function useProgress(ready: Ready, account: Account, cache: PageCache, no
       return true;
     }
     removed.delete(title);
-    if (!owns(account.current(), owner)) return false;
+    if (account.current()?.session.token !== owner.token) return false;
+    putBack();
     if (index !== -1) change((row) => reinsert(row, item, index));
     notices.say(
       "ContinueWatching",

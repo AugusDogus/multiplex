@@ -6,7 +6,7 @@ import type { Account } from "./account";
 import type { Ready } from "./catalogCache";
 import type { Catalog } from "./Home";
 import { useHomeRefresh } from "./homeRefresh";
-import { makePageCache } from "./pageCache";
+import { makePageCaches } from "./pageCache";
 import { useProgress } from "./progress";
 import { testPage } from "./testPage";
 import type { Notices } from "./useNotice";
@@ -77,11 +77,11 @@ test("only a change in Continue Watching reads the other rows too", async () => 
       shown.catalog = change(shown.catalog);
     },
   });
-  const cache = makePageCache();
+  const caches = makePageCaches();
   const notices = fromPartial<Notices>({ settle: () => {}, remind: () => {} });
   const made: { look?: () => Promise<void> } = {};
   const App = () => {
-    made.look = useProgress(ready, account, cache, notices).look;
+    made.look = useProgress(ready, account, caches, notices)(ready.catalog.server).look;
     return null;
   };
   await act(async () => root.render(<App />));
