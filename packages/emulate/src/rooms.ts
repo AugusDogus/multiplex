@@ -267,19 +267,12 @@ export function rooms() {
       all.set(id, room);
       return Response.json(room.snapshot(), { status: 201 });
     }
-    const match = /^\/rooms\/([^/]+)(?:\/(join|leave|invite))?$/.exec(path);
+    const match = /^\/rooms\/([^/]+)(?:\/(join|invite))?$/.exec(path);
     const id = match?.[1];
     const room = id ? all.get(id) : undefined;
     if (!room || !id) return;
     const action = match?.[2];
     const isMember = room.users.has(userId);
-    // As `together.plex.tv`: leaving takes only whoever asks off the room, whoever made it, and the
-    // room ends with the last one in it.
-    const leave = () => {
-      room.users.delete(userId);
-      room.disconnect(userId);
-      if (room.users.size === 0) all.delete(id);
-    };
     if (req.method === "POST" && action === "invite") {
       // `together.plex.tv`: the host adds Plex friends to a room that already exists.
       if (room.host !== userId)
@@ -289,11 +282,13 @@ export function rooms() {
         return Response.json({ error: "Invite needs { users: [Plex user IDs] }" }, { status: 400 });
       for (const user of input.success.users) room.users.add(user);
     } else if (req.method === "POST" && action === "join") room.users.add(userId);
-    else if (req.method === "POST" && action === "leave") {
-      leave();
-    } else if (req.method === "DELETE" && !action) {
+    else if (req.method === "DELETE" && !action) {
+      // As `together.plex.tv`: leaving takes only whoever asks off the room, whoever made it, and
+      // the room ends with the last one in it.
       if (!isMember) return Response.json({ error: "Room not found" }, { status: 404 });
-      leave();
+      room.users.delete(userId);
+      room.disconnect(userId);
+      if (room.users.size === 0) all.delete(id);
       return new Response(null, { status: 204 });
     } else if (req.method !== "GET" || action) return;
     else if (!isMember) return Response.json({ error: "Not in this room" }, { status: 403 });

@@ -303,7 +303,7 @@ struct ParityTogetherTests {
 
     @Test func emulatorOnlyEndpointsAreNeverCalledOnLivePlex() async throws {
         let contract = try ParityContract.load()
-        #expect(contract.plexTogether.emulatorOnlyEndpoints == ["POST /rooms/{id}/join", "POST /rooms/{id}/leave"])
+        #expect(contract.plexTogether.emulatorOnlyEndpoints == ["POST /rooms/{id}/join"])
         let http = Self.liveHTTP()
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
         _ = try await Together.join(ctx, session: Self.session(), id: "room-1")
