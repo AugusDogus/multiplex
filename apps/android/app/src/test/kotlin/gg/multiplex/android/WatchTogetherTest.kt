@@ -144,6 +144,16 @@ class WatchTogetherTest {
     }
 
     @Test
+    fun `starting before the video has loaded here keeps the room's place`() {
+        val room = RoomSnapshot(SyncplayMachine("augie", commandId = 3, paused = true, positionMs = 60_000, lastUpdateMs = 0), emptyMap(), LinkState.Open)
+        fun from(status: PlaybackStatus) = WatchTogether.startPositionMs(room, status, roomItem.ratingKey, wallMs = 5_000, elapsedMs = 5_000)
+        assertEquals(60_000, from(PlaybackStatus.Idle))
+        assertEquals("still opening", 60_000, from(active(positionMs = 0, buffering = true)))
+        assertEquals("other media", 60_000, from(active(positionMs = 9_000, nowPlaying = roomItem.copy(ratingKey = "2"))))
+        assertEquals("the viewer's own place", 59_800, from(active(positionMs = 59_800)))
+    }
+
+    @Test
     fun `the room UI has no manual ready toggle`() {
         val sources = File(System.getProperty("multiplex.appSources") ?: error("multiplex.appSources system property is not set by Gradle"))
         val all = sources.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()

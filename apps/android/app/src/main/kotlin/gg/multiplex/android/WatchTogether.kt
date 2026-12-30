@@ -20,14 +20,11 @@ import kotlinx.coroutines.flow.map
 
 /** What the room's primary action offers this seat. */
 sealed interface RoomStart {
-    /** The host, once everyone present is ready (buffered on an open link) and the link is open. */
+    /** The link is open. As in Plex's own apps anybody may start, and nobody is waited for. */
     data object Ready : RoomStart
 
-    /** The host, while someone present is not ready yet. */
-    data object WaitingForReady : RoomStart
-
-    /** A guest: the host starts the room. */
-    data object WaitingForHost : RoomStart
+    /** The link is still opening. */
+    data object Connecting : RoomStart
 
     /** Anyone whose link to the room is closed: nothing else works until it opens again. */
     data object Reconnect : RoomStart
@@ -61,22 +58,16 @@ object WatchTogether {
     fun creation(title: String, source: SourceUri, invited: Set<Long> = emptySet()): RoomInput =
         RoomInput(title, source.toString(), invited.sorted())
 
-    /** The lobby's status line, in the words every app uses: who Start still waits for, else who has not come yet. */
+    /** The lobby's status line, in the words every app uses: who has not come yet. Start waits for nobody. */
     internal fun lobbyHint(start: RoomStart, seats: List<Seat>, playing: Boolean): String {
         if (start == RoomStart.Reconnect) return "Lost the connection to the room. Reconnect to sync again."
         if (playing) return "Playing now. Join to catch up."
-        if (start == RoomStart.WaitingForHost) return "Waiting for the host to start"
-        val (missing, here) = seats.partition { it.participant.status == ParticipantStatus.Invited }
-        val waiting = here.filterNot { it.ready }
-        fun named(people: List<Seat>) = people.joinToString(" and ") { if (it.participant.isYou) "you" else it.participant.name }
+        val missing = seats.filter { it.participant.status == ParticipantStatus.Invited }
         return when {
-            waiting.size > 1 && waiting.size == here.size -> "Waiting for everyone to buffer"
-            waiting.size > 2 -> "Waiting for ${waiting.size} viewers to buffer"
-            waiting.isNotEmpty() -> "Waiting for ${named(waiting)} to buffer"
             seats.size <= 1 -> "Nobody else is invited yet. Invite friends, or start alone."
-            missing.isEmpty() -> "Everyone you invited is ready. Start when you like."
+            missing.isEmpty() -> "Everyone is here. Start when you like."
             missing.size > 2 -> "${missing.size} friends have not joined yet. You can start without them."
-            else -> "${named(missing)} ${if (missing.size == 1) "has" else "have"} not joined yet. You can start without them."
+            else -> "${missing.joinToString(" and ") { it.participant.name }} ${if (missing.size == 1) "has" else "have"} not joined yet. You can start without them."
         }
     }
 
@@ -84,15 +75,18 @@ object WatchTogether {
     fun serverFor(source: SourceUri, servers: List<VerifiedServer>): VerifiedServer? =
         servers.firstOrNull { it.machineIdentifier == source.machineIdentifier }
 
-    fun everyoneReady(snapshot: RoomSnapshot): Boolean =
-        snapshot.seats.isNotEmpty() && snapshot.seats.values.all { it.isReady == true }
-
-    fun start(snapshot: RoomSnapshot, hosting: Boolean): RoomStart = when {
-        snapshot.link == LinkState.Closed -> RoomStart.Reconnect
-        !hosting -> RoomStart.WaitingForHost
-        snapshot.link == LinkState.Open && everyoneReady(snapshot) -> RoomStart.Ready
-        else -> RoomStart.WaitingForReady
+    fun start(link: LinkState): RoomStart = when (link) {
+        LinkState.Closed -> RoomStart.Reconnect
+        LinkState.Open -> RoomStart.Ready
+        LinkState.Idle, LinkState.Connecting -> RoomStart.Connecting
     }
+
+    /**
+     * Where Start plays the room from: where this player is, or where the room is while the video loads
+     * here, so that starting early never sends the others back.
+     */
+    fun startPositionMs(snapshot: RoomSnapshot, status: PlaybackStatus, roomRatingKey: String?, wallMs: Long, elapsedMs: Long): Long =
+        measuredPositionMs(status, roomRatingKey, elapsedMs) ?: snapshot.machine.projectedPositionMs(wallMs)
 
     /** The least time between two automatic rejoins, so a server that keeps closing is not hammered. */
     const val REJOIN_SPACING_MS = 30_000L

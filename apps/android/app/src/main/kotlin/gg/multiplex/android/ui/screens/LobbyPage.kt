@@ -69,7 +69,7 @@ import gg.multiplex.core.together.ParticipantStatus
 
 const val COPY_ROOM_LINK = "Copy Room Link"
 
-/** The room before (and between) playback: what it plays, what it is waiting for, and everyone invited. */
+/** The room before (and between) playback: what it plays, and everyone invited. */
 @Composable
 internal fun LobbyPage(viewModel: AppViewModel, home: Home) {
     val together by viewModel.together.collectAsStateWithLifecycle()
@@ -97,7 +97,7 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
     var inviting by remember(room.room.id) { mutableStateOf(false) }
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val roster = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
-    val start = WatchTogether.start(snapshot, room.hosting)
+    val start = WatchTogether.start(snapshot.link)
     val hint = WatchTogether.lobbyHint(start, roster, playing)
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
@@ -138,16 +138,15 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
                 // Invite, Leave and Start share one row on a phone.
                 val tight = PaddingValues(horizontal = spacing.half + spacing.quarter)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
-                    OutlinedButton(onClick = { inviting = true }, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Invite Friends" }) { ButtonLabel("Invite", Icons.Default.PersonAdd) }
+                    // Plex lets only the host invite.
+                    if (room.hosting) OutlinedButton(onClick = { inviting = true }, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Invite Friends" }) { ButtonLabel("Invite", Icons.Default.PersonAdd) }
                     OutlinedButton(onClick = viewModel::leaveRoom, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Leave Room" }) { ButtonLabel("Leave", Icons.AutoMirrored.Filled.Logout) }
                     when {
                         start == RoomStart.Reconnect -> Button(onClick = viewModel::reconnectRoom, contentPadding = tight) { ButtonLabel("Reconnect", Icons.Default.Refresh) }
                         item == null -> Unit
                         playing -> Button(onClick = openPlayer, contentPadding = tight) { ButtonLabel("Join", Icons.Default.PlayArrow) }
-                        // Anyone may open the room's video while it waits, as from any other Plex app.
-                        start == RoomStart.WaitingForHost -> Button(onClick = openPlayer, contentPadding = tight) { ButtonLabel("Open Player", Icons.Default.PlayArrow) }
                         else -> Button(onClick = viewModel::startRoom, enabled = start == RoomStart.Ready, contentPadding = tight) {
-                            ButtonLabel("Start", Icons.Default.PlayArrow, busy = start == RoomStart.WaitingForReady)
+                            ButtonLabel("Start", Icons.Default.PlayArrow, busy = start == RoomStart.Connecting)
                         }
                     }
                     OutlinedButton(onClick = {

@@ -429,7 +429,7 @@ private fun InvitePanel(viewModel: AppViewModel, nav: TvNavigator, focus: TvFocu
     }
 }
 
-/** Who is watching along, asking more friends, and leaving, without leaving the video first. */
+/** Who is watching along, asking more friends (only the host may), and leaving, without leaving the video first. */
 @Composable
 private fun PlayerRoomPanel(viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
     val together by viewModel.together.collectAsStateWithLifecycle()
@@ -440,7 +440,7 @@ private fun PlayerRoomPanel(viewModel: AppViewModel, nav: TvNavigator, focus: Tv
     val seats = seatsHere(room, viewModel)
     val entries = listOfNotNull(
         PanelEntry("reconnect", "Reconnect", icon = Icons.Default.Refresh, onClick = viewModel::reconnectRoom).takeIf { snapshot.link == LinkState.Closed },
-        PanelEntry("invite", INVITE_FRIENDS, icon = Icons.Default.PersonAdd, opens = true) { nav.openPanel(TvPanel.Invite) },
+        PanelEntry("invite", INVITE_FRIENDS, icon = Icons.Default.PersonAdd, opens = true) { nav.openPanel(TvPanel.Invite) }.takeIf { room.hosting },
         PanelEntry("leave", LEAVE_ROOM, icon = Icons.AutoMirrored.Filled.Logout) {
             nav.clearPanels()
             nav.playerOpen = false

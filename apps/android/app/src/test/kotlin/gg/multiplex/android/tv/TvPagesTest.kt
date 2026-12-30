@@ -333,12 +333,14 @@ class TvPagesTest {
     // Watch Together
 
     @Test
-    fun `the lobby offers Start to the host, the player to guests, and always a way out`() {
-        assertEquals(listOf("Start", "Invite", "Leave"), lobbyActions(RoomStart.Ready, playing = false, hasVideo = true))
-        assertEquals(listOf("Open Player", "Invite", "Leave"), lobbyActions(RoomStart.WaitingForHost, playing = false, hasVideo = true))
-        assertEquals(listOf("Join", "Invite", "Leave"), lobbyActions(RoomStart.WaitingForHost, playing = true, hasVideo = true))
-        assertEquals(listOf("Invite", "Leave"), lobbyActions(RoomStart.Ready, playing = false, hasVideo = false))
-        assertEquals(listOf("Reconnect", "Invite", "Leave"), lobbyActions(RoomStart.Reconnect, playing = false, hasVideo = false))
+    fun `the lobby offers Start to everyone, Invite to the host, and always a way out`() {
+        fun actions(start: RoomStart = RoomStart.Ready, playing: Boolean = false, hasVideo: Boolean = true, hosting: Boolean = false) = lobbyActions(start, playing, hasVideo, hosting)
+        assertEquals(listOf("Start", "Invite", "Leave"), actions(hosting = true))
+        assertEquals(listOf("Start", "Leave"), actions())
+        assertEquals(listOf("Start", "Leave"), actions(RoomStart.Connecting))
+        assertEquals(listOf("Join", "Leave"), actions(playing = true))
+        assertEquals(listOf("Leave"), actions(hasVideo = false))
+        assertEquals(listOf("Reconnect", "Leave"), actions(RoomStart.Reconnect, hasVideo = false))
     }
 
     @Test

@@ -127,9 +127,10 @@ class PhoneScreensTest {
         val machine = SyncplayMachine("augie", 0, paused = false, positionMs = 0, lastUpdateMs = 0)
         val snapshot = RoomSnapshot(machine, mapOf("augie" to SyncplaySeat("augie", true), "sam" to SyncplaySeat("sam", false)), LinkState.Open)
         val pressed = mutableListOf<String>()
+        var hosting by mutableStateOf(true)
         assertEquals("nobody is known to be in a room that is gone", emptyList<Seat>(), Seat.here(room, snapshot.copy(link = LinkState.Closed), you, emptyList()))
         compose.setContent {
-            MultiplexTheme { RoomPanel(Seat.here(room, snapshot, you, emptyList()), { pressed += "invite" }, onReconnect = null, { pressed += "leave" }, {}) }
+            MultiplexTheme { RoomPanel(Seat.here(room, snapshot, you, emptyList()), { pressed += "invite" }.takeIf { hosting }, onReconnect = null, { pressed += "leave" }, {}) }
         }
         compose.onNodeWithText("2 viewers").assertExists()
         compose.onNodeWithText("Augie (You)").assertExists()
@@ -139,6 +140,8 @@ class PhoneScreensTest {
         compose.onNodeWithText("Invite Friends").performClick()
         compose.onNodeWithText("Leave Room").performClick()
         assertEquals(listOf("invite", "leave"), pressed)
+        hosting = false
+        compose.onAllNodesWithText("Invite Friends").assertCountEquals(0)
     }
 
     @Test

@@ -73,9 +73,9 @@ internal fun SeatRow(seat: Seat, modifier: Modifier = Modifier, photo: Dp = Seat
     }
 }
 
-/** The room beside its video: who is here, asking more friends along, and leaving. */
+/** The room beside its video: who is here, asking more friends along, which Plex allows only the host, and leaving. */
 @Composable
-internal fun RoomPanel(seats: List<Seat>, onInvite: () -> Unit, onReconnect: (() -> Unit)?, onLeave: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+internal fun RoomPanel(seats: List<Seat>, onInvite: (() -> Unit)?, onReconnect: (() -> Unit)?, onLeave: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     BackHandler(onBack = onDismiss)
@@ -96,7 +96,7 @@ internal fun RoomPanel(seats: List<Seat>, onInvite: () -> Unit, onReconnect: (()
         }
         seats.forEach { SeatRow(it) }
         if (onReconnect != null) Button(onReconnect, Modifier.fillMaxWidth()) { ButtonLabel("Reconnect", Icons.Default.Refresh) }
-        OutlinedButton(onInvite, Modifier.fillMaxWidth()) { ButtonLabel(INVITE_FRIENDS, Icons.Default.PersonAdd) }
+        if (onInvite != null) OutlinedButton(onInvite, Modifier.fillMaxWidth()) { ButtonLabel(INVITE_FRIENDS, Icons.Default.PersonAdd) }
         OutlinedButton(onLeave, Modifier.fillMaxWidth()) { ButtonLabel(LEAVE_ROOM, Icons.AutoMirrored.Filled.Logout) }
     }
 }
