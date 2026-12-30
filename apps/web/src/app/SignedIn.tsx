@@ -67,6 +67,7 @@ import { useServerPages } from "./serverPages";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
 import { Storage } from "./storage";
 import { useHomeUsers } from "./useHomeUsers";
+import { UnsentPlaces } from "./unsentPlaces";
 import type { Notices } from "./useNotice";
 import { SoloPlayer, TogetherSession } from "./Watch";
 import { Browsing } from "./warm";
@@ -109,6 +110,11 @@ export function SignedIn(props: {
     servers,
     homeServer.machineIdentifier,
   );
+  const sendPlaces = useRef<(machineIdentifier: string) => void>(() => {});
+  sendPlaces.current = (id) => {
+    const server = Ready.catalogOf(atHome, id)?.server;
+    if (server !== undefined && UnsentPlaces.has(server)) void progressOn(server).refresh("Quiet");
+  };
   // What is on screen of a server that is back is read again, with the pictures that did not come.
   const renewImages = useRenewImages(client);
   const { retry: listAgain } = serverLibraries;
@@ -118,9 +124,15 @@ export function SignedIn(props: {
         caches.of(id).expire();
         renewImages(id);
         listAgain(id);
+        sendPlaces.current(id);
       }),
     [watch, caches, renewImages, listAgain],
   );
+  // A place that a server was never told goes there as soon as a page of it is open.
+  const isLive = props.freshness === "Live";
+  useEffect(() => {
+    if (isLive) sendPlaces.current(here);
+  }, [isLive, here]);
   const homeId = homeServer.machineIdentifier;
   useEffect(() => watch.leaveUnwatched(), [watch, here, homeId]);
   const standing = useSyncExternalStore(watch.subscribe, () => watch.standing(here));

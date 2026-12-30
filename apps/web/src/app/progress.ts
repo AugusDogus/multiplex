@@ -11,6 +11,7 @@ import { type Owner, owns, reinsert } from "./owner";
 import type { PageCache, PageCaches } from "./pageCache";
 import { runResult } from "./run";
 import { isGone } from "./serverWatch";
+import { UnsentPlaces } from "./unsentPlaces";
 import type { Notices } from "./useNotice";
 
 /** What can be done about watching, on each server. */
@@ -57,6 +58,7 @@ function progressOn(
    * after a song, which changes none of them, so nothing on screen is out of date if it fails.
    */
   async function refresh(how: "Say" | "Quiet" = "Say") {
+    if (UnsentPlaces.has(server)) await sendPlaces();
     cache.progressChanged();
     // Nobody has opened it as a whole, so there is no more of it to bring up to date.
     const whole = known();
@@ -93,6 +95,19 @@ function progressOn(
       continueWatching,
       hubs: Result.getOrElse(hubs, () => now.hubs),
     }));
+  }
+
+  /** Tells the server where the viewer was in what it has not heard of, and shows that meanwhile. */
+  async function sendPlaces() {
+    const onto = (item: MediaItem) => UnsentPlaces.onto(server, item);
+    cache.changeItems(onto);
+    account.changeCatalog(owner, (now) => ({
+      ...now,
+      libraries: now.libraries.map((l) => ({ ...l, items: l.items.map(onto) })),
+      hubs: now.hubs.map((hub) => ({ ...hub, items: hub.items.map(onto) })),
+      continueWatching: now.continueWatching.map(onto),
+    }));
+    await UnsentPlaces.settle(client, server, cache.reach);
   }
 
   /** Asks for Continue Watching alone, and reads the rest again only if something was watched. */
