@@ -4,11 +4,6 @@ import gg.multiplex.core.net.LenientBoolean
 import gg.multiplex.core.net.LenientInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonTransformingSerializer
 
 /** The five first-class Multiplex media kinds. */
 enum class MediaKind(val label: String) {
@@ -34,15 +29,6 @@ enum class MediaKind(val label: String) {
 
 @Serializable
 data class Section(val key: String, val type: String, val title: String)
-
-/**
- * A part's streams. Plex can list captions built into the video before it gives them an id. They
- * cannot be picked without one, and must not cost the whole item.
- */
-private object IdentifiedStreams : JsonTransformingSerializer<List<Stream>>(ListSerializer(Stream.serializer())) {
-    override fun transformDeserialize(element: JsonElement): JsonElement =
-        if (element is JsonArray) JsonArray(element.filter { it is JsonObject && "id" in it }) else element
-}
 
 /** Plex `Stream.streamType`: 1 video, 2 audio, 3 subtitle. Other stream types are ignored. */
 enum class StreamKind(val wire: Int) {
@@ -108,7 +94,8 @@ data class Part(
     /** File size in bytes. */
     val size: Long? = null,
     val duration: Long? = null,
-    @SerialName("Stream") @Serializable(IdentifiedStreams::class) val streams: List<Stream> = emptyList(),
+    /** Plex can list captions built into the video before it gives them an id. They cannot be picked without one, and are left out. */
+    @SerialName("Stream") val streams: List<Stream> = emptyList(),
 ) {
     fun streams(kind: StreamKind): List<Stream> = streams.filter { it.kind == kind }
 }
@@ -284,7 +271,8 @@ data class HubPerson(val tag: String? = null, val key: String? = null, val thumb
 @Serializable
 data class Hub(
     val hubIdentifier: String? = null,
-    val title: String,
+    /** Empty when the server gives none. Its items still count where hubs are not shown as rows. */
+    val title: String = "",
     val type: String? = null,
     val size: Int? = null,
     /** Server path of everything in the hub, not only the [items] it came with. */
@@ -338,9 +326,25 @@ data class LibrarySort(val attribute: String, val descending: Boolean = false) {
     val wire: String get() = if (descending) "$attribute:desc" else attribute
 }
 
-/** A window of a section listing plus the total the server reported, for infinite scroll. */
-data class ItemsPage(val items: List<MediaItem>, val start: Int, val totalSize: Int?) {
-    val hasMore: Boolean get() = totalSize != null && start + items.size < totalSize
+/**
+ * A window of a section listing plus the total the server reported, for infinite scroll. [missing] are the
+ * places in the listing of titles that could not be read, so that the ones after them keep theirs. [asked]
+ * is how many were asked for.
+ */
+data class ItemsPage(val items: List<MediaItem>, val start: Int, val totalSize: Int?, val missing: List<Int> = emptyList(), val asked: Int? = null) {
+    private val received: Int get() = items.size + missing.size
+
+    /** Where the next page starts. */
+    val next: Int get() = start + received
+
+    /** Without a total, a full page may have another after it. */
+    val hasMore: Boolean get() = if (totalSize != null) received > 0 && next < totalSize else asked != null && received >= asked
+
+    companion object {
+        /** [rows] as they came for [page], null for each that could not be read. */
+        fun of(rows: List<MediaItem?>, page: Page, totalSize: Int?): ItemsPage =
+            ItemsPage(rows.filterNotNull(), page.start, totalSize, rows.indices.filter { rows[it] == null }.map { page.start + it }, page.size)
+    }
 }
 
 // Live TV

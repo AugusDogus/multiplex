@@ -1,6 +1,7 @@
 package gg.multiplex.core.media
 
 import gg.multiplex.core.net.LenientInt
+import gg.multiplex.core.net.Listing
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.net.URLDecoder
@@ -54,7 +55,7 @@ data class LibraryCategory(val key: String, val title: String, val thumb: String
 }
 
 @Serializable
-internal data class BrowseMeta(@SerialName("Type") val types: List<BrowseType> = emptyList())
+internal data class BrowseMeta(@Listing @SerialName("Type") val types: List<BrowseType> = emptyList())
 
 @Serializable
 internal data class BrowseMetaBody(@SerialName("Meta") val meta: BrowseMeta? = null) {
@@ -62,16 +63,16 @@ internal data class BrowseMetaBody(@SerialName("Meta") val meta: BrowseMeta? = n
 }
 
 @Serializable
-internal data class FilterValuesBody(@SerialName("Directory") val values: List<FilterValue> = emptyList())
+internal data class FilterValuesBody(@Listing @SerialName("Directory") val values: List<FilterValue> = emptyList())
 
 @Serializable
-internal data class CategoriesBody(@SerialName("Directory") val categories: List<LibraryCategory> = emptyList())
+internal data class CategoriesBody(@Listing @SerialName("Directory") val categories: List<LibraryCategory> = emptyList())
 
 @Serializable
 internal data class RawLetter(val title: String, @Serializable(with = LenientInt::class) val size: Int = 0)
 
 @Serializable
-internal data class LettersBody(@SerialName("Directory") val letters: List<RawLetter> = emptyList())
+internal data class LettersBody(@Listing @SerialName("Directory") val letters: List<RawLetter> = emptyList())
 
 /** One letter, and the position of its first title in the listing. */
 data class LetterStart(val letter: String, val start: Int)

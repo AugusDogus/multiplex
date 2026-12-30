@@ -35,7 +35,22 @@ internal fun <T> PlexResult<T>.toRemote(): Remote<T> = when (this) {
 
 /** A listing that loads a page at a time as it is scrolled. */
 class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (Page) -> PlexResult<ItemsPage>) {
-    data class State(val items: List<MediaItem> = emptyList(), val total: Int? = null, val loading: Boolean = true, val done: Boolean = false, val error: PlexError? = null)
+    /** [missing] are the places in the listing whose titles could not be read, and [next] is where the next page starts. */
+    data class State(
+        val items: List<MediaItem> = emptyList(),
+        val total: Int? = null,
+        val loading: Boolean = true,
+        val done: Boolean = false,
+        val error: PlexError? = null,
+        val missing: List<Int> = emptyList(),
+        val next: Int = 0,
+    ) {
+        /** Which of [items] is at [place] in the listing, or the first after it. */
+        fun indexAt(place: Int): Int = place - missing.count { it < place }
+
+        /** The place in the listing of the title at [index] of [items]. */
+        fun placeOf(index: Int): Int = missing.fold(index) { place, gap -> if (gap <= place) place + 1 else place }
+    }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -55,30 +70,34 @@ class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (
         if (_state.value.error != null) load()
     }
 
-    /** Loads everything up to and including [position] in one request, for jumping ahead. False when it could not be reached. */
-    suspend fun reach(position: Int): Boolean {
+    /** Loads everything up to and including [place] in one request, for jumping ahead. False when it could not be reached. */
+    suspend fun reach(place: Int): Boolean {
         job?.join()
         val current = _state.value
-        if (position < current.items.size) return true
+        if (place < current.next) return true
         if (current.done) return false
-        load(maxOf(PAGE_SIZE, position + PAGE_SIZE - current.items.size))
+        load(maxOf(PAGE_SIZE, place + PAGE_SIZE - current.next))
         job?.join()
-        return position < _state.value.items.size
+        return place < _state.value.next
     }
 
     private fun load(size: Int = PAGE_SIZE) {
         _state.update { it.copy(loading = true, error = null) }
         job = scope.launch {
-            val start = _state.value.items.size
-            when (val page = fetch(Page(start, size))) {
-                is PlexResult.Err -> _state.update { it.copy(loading = false, error = page.error) }
-                is PlexResult.Ok -> _state.update { state ->
-                    val items = (state.items + page.value.items).distinctBy { it.ratingKey }
-                    // A page that adds nothing would be asked for again forever.
-                    val done = !page.value.hasMore || items.size == state.items.size
-                    state.copy(items = items, total = page.value.totalSize ?: items.size, loading = false, done = done)
+            val shown = _state.value.items.size
+            do {
+                when (val page = fetch(Page(_state.value.next, size))) {
+                    is PlexResult.Err -> _state.update { it.copy(loading = false, error = page.error) }
+                    is PlexResult.Ok -> _state.update { state ->
+                        val items = (state.items + page.value.items).distinctBy { it.ratingKey }
+                        // A page that adds nothing would be asked for again forever, unless none of its titles could be read.
+                        val done = !page.value.hasMore || (items.size == state.items.size && page.value.missing.isEmpty())
+                        // Such a page has nothing to scroll to either, so the next one follows by itself.
+                        val loading = !done && items.size == shown
+                        state.copy(items = items, total = page.value.totalSize ?: items.size, loading = loading, done = done, missing = state.missing + page.value.missing, next = page.value.next)
+                    }
                 }
-            }
+            } while (_state.value.loading)
         }
     }
 

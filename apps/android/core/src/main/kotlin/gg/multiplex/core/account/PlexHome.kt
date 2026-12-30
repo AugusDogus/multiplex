@@ -3,10 +3,12 @@ package gg.multiplex.core.account
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.net.HttpMethod
+import gg.multiplex.core.net.Listing
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.Reshaping
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.resolveUrl
@@ -15,7 +17,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonTransformingSerializer
 import java.net.URLEncoder
 
 /** One Plex Home profile from `GET /api/v2/home/users`. */
@@ -34,11 +35,11 @@ data class HomeUser(
 )
 
 @Serializable
-private data class HomeUsersBody(val users: List<HomeUser> = emptyList())
+private data class HomeUsersBody(@Listing val users: List<HomeUser> = emptyList())
 
 /** plex.tv answers either `{"users":[...]}` or a bare array depending on the API revision. */
-private object HomeUsersSerializer : JsonTransformingSerializer<HomeUsersBody>(HomeUsersBody.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement =
+private object HomeUsersSerializer : Reshaping<HomeUsersBody>(HomeUsersBody.serializer()) {
+    override fun shape(element: JsonElement): JsonElement =
         if (element is JsonArray) JsonObject(mapOf("users" to element)) else element
 }
 

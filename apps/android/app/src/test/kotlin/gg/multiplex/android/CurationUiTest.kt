@@ -441,4 +441,28 @@ class CurationUiTest {
         runCurrent()
         assertEquals(3, pages.size)
     }
+
+    @Test
+    fun `odd titles in a paged listing shift no place, and even a whole page of them ends nothing early`() = runTest {
+        val pages = mutableListOf<Page>()
+        // The second page, and every tenth title of the others, cannot be read.
+        fun isOdd(place: Int) = place in 60 until 120 || place % 10 == 3
+        val paged = PagedItems(backgroundScope) { page ->
+            pages += page
+            val rows = (page.start until minOf(page.start + page.size, 150)).map { place -> movie.copy(ratingKey = "$place").takeUnless { isOdd(place) } }
+            PlexResult.ok(ItemsPage.of(rows, page, 150))
+        }
+        runCurrent()
+        // Nothing on a page without titles can be scrolled to, so it leads on to the next by itself.
+        paged.more()
+        runCurrent()
+        assertEquals(listOf(0, 60, 120), pages.map { it.start })
+        val state = paged.state.value
+        assertEquals((0 until 150).filterNot(::isOdd).map(Int::toString), state.items.map { it.ratingKey })
+        state.items.forEachIndexed { index, item ->
+            assertEquals(item.ratingKey, "${state.placeOf(index)}")
+            assertEquals(index, state.indexAt(state.placeOf(index)))
+        }
+        assertEquals("the first after a gap", "124", state.items[state.indexAt(123)].ratingKey)
+    }
 }

@@ -80,6 +80,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android phones and TV: one title, server or library with a detail that makes no sense no longer keeps the app, a page or a list from opening. Only that detail is missing, or that one entry.
 - Consoles: a room you leave stays there for the others, also when it was yours, and closing the app keeps your place in it.
 - Android phones and TV: leaving a Watch Together room, or removing it from Home, takes you out of it for good, also if somebody else made it. The others keep the room. Closing the app, or opening another room, no longer leaves it for you.
 - iPhone, iPad and Apple TV: leaving a Watch Together room takes you out of it for good, also if somebody else made it, and any room on Home can be removed. The others keep the room. Playing something else no longer leaves it for you.

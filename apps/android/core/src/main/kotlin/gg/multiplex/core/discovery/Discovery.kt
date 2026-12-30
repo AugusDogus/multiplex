@@ -26,12 +26,12 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** Connection candidate advertised by `plex.tv/api/v2/resources` (`*.plex.direct`, LAN, or relay). */
 @Serializable
 data class Connection(
-    val protocol: String,
-    val address: String,
-    val port: Int,
+    val protocol: String? = null,
+    val address: String? = null,
+    val port: Int? = null,
     val uri: String,
-    val local: Boolean,
-    val relay: Boolean,
+    val local: Boolean = false,
+    val relay: Boolean = false,
     @SerialName("IPv6") val ipv6: Boolean = false,
 ) {
     /** The scheme the URI really parses to; the advertised [protocol] field is not trusted. */
@@ -45,7 +45,7 @@ data class Connection(
 @Serializable
 data class Resource(
     val name: String,
-    val product: String,
+    val product: String? = null,
     val provides: String,
     val clientIdentifier: String,
     val accessToken: String? = null,

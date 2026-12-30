@@ -12,6 +12,7 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.ClientIdentity
+import gg.multiplex.core.net.Lenient
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.net.PlexResult
@@ -85,7 +86,7 @@ class OfflineTranscodeGuideTest {
 
     @Test
     fun `a track Plex has not numbered yet never costs the item, and a room everyone else left is abandoned`() {
-        val part = PlexJson.decodeFromString(Part.serializer(), """{"key":"/p","Stream":[{"streamType":3,"codec":"eia_608"},{"id":7,"streamType":2,"codec":"aac"}]}""")
+        val part = Lenient.decode(Part.serializer(), """{"key":"/p","Stream":[{"streamType":3,"codec":"eia_608"},{"id":7,"streamType":2,"codec":"aac"}]}""")
         assertEquals(listOf(7L), part.streams.map { it.id })
         val me = RoomUser(2, "me")
         assertTrue(Room("r", "t", users = listOf(me), createdBy = 1).isAbandoned(2))

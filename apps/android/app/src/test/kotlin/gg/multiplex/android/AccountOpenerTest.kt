@@ -40,6 +40,9 @@ class AccountOpenerTest {
     private var known: String? = null
     private var onRefused = {}
 
+    /** What plex.tv lists before the two servers. */
+    private var before = ""
+
     private val network = Interceptor { chain ->
         val url = chain.request().url
         val refused = known != null && url.host == "haus" && url.encodedPath != "/identity" && chain.request().header("X-Plex-Token") != known
@@ -47,7 +50,7 @@ class AccountOpenerTest {
         if (status == OFF) throw IOException("connection refused")
         val body = when (url.encodedPath) {
             "/api/v2/user" -> """{"id":1,"uuid":"u","username":"augie","title":"Augie"}"""
-            "/api/v2/resources" -> accessToken(asked++).let { "[${resource("Haus", owned = true, it)},${resource("Cabin", owned = false, it)}]" }
+            "/api/v2/resources" -> accessToken(asked++).let { "[$before${resource("Haus", owned = true, it)},${resource("Cabin", owned = false, it)}]" }
             "/identity" -> """{"MediaContainer":{"machineIdentifier":"${url.host}"}}"""
             "/library/sections" -> """{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"}]}}"""
             else -> """{"MediaContainer":{}}"""
@@ -83,6 +86,12 @@ class AccountOpenerTest {
         assertEquals("a server that has left the account gives way", "Cabin", serverOf(open("gone")))
         failing.clear()
         assertEquals("back", "Haus", serverOf(open()))
+    }
+
+    @Test
+    fun `the app opens with an odd server and a server with an odd address in the list`() {
+        before = """{"odd":true},7,null,{"name":"Attic","provides":"server","clientIdentifier":"attic","product":null,"connections":[{"port":"x"}]},"""
+        assertEquals("Haus", serverOf(open()))
     }
 
     @Test

@@ -84,8 +84,8 @@ class LenientDecodingTest {
     }
 
     @Test
-    fun `a non-numeric community idRaw is a decode error, not a guessed id`() = runTest {
-        val friends = communityFriends("""{"data":{"allFriendsV2":[{"user":{"idRaw":"friend-81"}}]}}""")
-        assertTrue((friends as? PlexResult.Err)?.error is PlexError.Decode)
+    fun `a non-numeric community idRaw costs that friend alone, and is no guessed id`() = runTest {
+        val friends = communityFriends("""{"data":{"allFriendsV2":[{"user":{"idRaw":"friend-81"}},{"user":{"idRaw":83}}]}}""")
+        assertEquals(listOf(83L), (friends as? PlexResult.Ok)?.value?.map { it.id })
     }
 }

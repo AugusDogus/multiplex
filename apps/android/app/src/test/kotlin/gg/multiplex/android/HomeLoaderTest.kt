@@ -45,7 +45,7 @@ class HomeLoaderTest {
     /** Paths that do not answer until every path they wait for has been asked for. */
     private val waiting = ConcurrentHashMap<String, Set<String>>()
 
-    private val bodies = mapOf(
+    private val bodies = mutableMapOf(
         PINS to """{"settings":[]}""",
         SECTIONS to """{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"}]}}""",
         HUBS to """{"MediaContainer":{"Hub":[{"hubIdentifier":"h","type":"movie","title":"New","Metadata":[${item("5")}]}]}}""",
@@ -117,6 +117,21 @@ class HomeLoaderTest {
             assertEquals(setOf(path), failed.keys)
             assertNull(parts.liveTv.guideError)
         }
+    }
+
+    @Test
+    fun `the app opens with an odd library, film, row, recorder and channel among the others`() {
+        val odd = """{"odd":true},7,null"""
+        bodies[SECTIONS] = """{"MediaContainer":{"Directory":[$odd,{"key":"1","type":"movie","title":"Movies","agent":7},{"key":2,"type":"show","title":"No key"}]}}"""
+        bodies[HUBS] = """{"MediaContainer":{"Hub":[$odd,{"hubIdentifier":7,"title":"New","Metadata":[$odd,${item("5").dropLast(1)},"year":"soon"}]}]}}"""
+        bodies[RESUME] = """{"MediaContainer":{"Metadata":[$odd,${item("7")}]}}"""
+        bodies[DVRS] = """{"MediaContainer":{"Dvr":[$odd,{"key":"1","lineup":"l","epgIdentifier":"epg"}]}}"""
+        bodies[CHANNELS] = """{"MediaContainer":{"Channel":[$odd,{"key":"c1","title":"One","vcn":{}}]}}"""
+        val parts = parts(load())
+        assertEquals(listOf("1"), parts.libraries.map { it.section.key })
+        assertEquals(listOf("5"), parts.hubs.valueOrNull()?.flatMap { it.items }?.map { it.ratingKey })
+        assertEquals(listOf("7"), parts.continueWatching.valueOrNull()?.map { it.ratingKey })
+        assertEquals(listOf("c1"), parts.liveTv.liveTv?.channels?.map { it.id })
     }
 
     @Test
