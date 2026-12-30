@@ -207,7 +207,8 @@ fn private_dirs(root: &Path, dir: &Path) -> io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
-    downloads::private_dir(root)?;
+    // Other things of the app may be kept beside it.
+    fs::create_dir_all(root)?;
     if let Some(version) = dir.parent() {
         downloads::private_dir(version)?;
     }
@@ -292,7 +293,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = |path: &Path| Ok::<_, io::Error>(path.metadata()?.permissions().mode());
             assert_eq!(mode(&anna.path("/hubs"))? & 0o777, 0o600);
-            for folder in [&root.dir, &anna.dir] {
+            for folder in [&root.dir.join(VERSION), &anna.dir] {
                 assert_eq!(mode(folder)? & 0o777, 0o700);
             }
         }
