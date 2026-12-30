@@ -1,25 +1,23 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
-/** Countdown refresh; well under a second so the shown number never lags. */
-const countdownTickMs = 250;
-
 /** The next item card, shown in the last stretch of playback or once credits begin. */
 export type UpNextPrompt = {
   readonly title: string;
   readonly detail?: string;
-  /** Show the card from here (for example the credits marker) instead of only near the end. */
+  /** Offer it from here (for example the credits marker) instead of only near the end. */
   readonly fromMs?: number;
   /**
-   * Solo playback only: count down this many seconds once credits begin (or the media ends),
-   * then play. Dismiss cancels; Watch Together never autoplays.
+   * Solo playback only: count down over this many seconds before the end, then play. Dismiss
+   * cancels; Watch Together never autoplays.
    */
   readonly autoplaySeconds?: number;
   readonly onPlay: () => void;
 };
 
 export const UpNext = {
-  leadSeconds: 30,
-  autoplaySeconds: 10,
+  /** Without a marker the card covers no more than the countdown. */
+  leadSeconds: 5,
+  autoplaySeconds: 5,
   /** In the last `leadSeconds` of a known duration, or once `fromMs` (credits) is reached. */
   visible: (prompt: UpNextPrompt, currentSeconds: number, durationSeconds: number) =>
     Number.isFinite(durationSeconds) &&
@@ -27,13 +25,21 @@ export const UpNext = {
     (durationSeconds - currentSeconds <= UpNext.leadSeconds ||
       (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
   /**
-   * Whether the autoplay countdown runs: only for prompts that autoplay, and only once the
-   * credits marker is reached or the media has ended, so no episode is cut short. Pausing the
-   * credits holds it.
+   * Seconds to say until it plays by itself: only in the last ones, since a film can go on during
+   * and after its credits, and not while paused there.
    */
-  countdownDue: (prompt: UpNextPrompt, currentSeconds: number, ended: boolean, paused = false) =>
-    prompt.autoplaySeconds !== undefined &&
-    (ended || (!paused && prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
+  countdown: (
+    prompt: UpNextPrompt,
+    time: { readonly current: number; readonly duration: number; readonly paused: boolean },
+  ): number | null => {
+    const left = time.duration - time.current;
+    return prompt.autoplaySeconds !== undefined &&
+      !time.paused &&
+      left > 0 &&
+      left <= prompt.autoplaySeconds
+      ? Math.ceil(left)
+      : null;
+  },
 } as const;
 
 /** Fraction of the Up Next countdown still to run, for its draining meter. */
@@ -47,36 +53,18 @@ export function useUpNext(
   ended: boolean,
 ) {
   const [dismissed, setDismissed] = useState(false);
-  const [countdown, setCountdown] = useState<number | null>(null);
   const shown =
     prompt !== undefined &&
     !dismissed &&
     (UpNext.visible(prompt, time.current, time.duration) || ended);
-  const autoplaySeconds = prompt?.autoplaySeconds;
-  const countingDown =
-    prompt !== undefined &&
-    shown &&
-    autoplaySeconds !== undefined &&
-    UpNext.countdownDue(prompt, time.current, ended, time.paused);
+  /** The last picture has gone by. The card stays up while the next item loads. */
+  const isDue = ended && shown && prompt.autoplaySeconds !== undefined;
   const playNext = useRef(prompt?.onPlay);
   playNext.current = prompt?.onPlay;
   useEffect(() => {
-    if (!countingDown || autoplaySeconds === undefined) {
-      setCountdown(null);
-      return;
-    }
-    const startedAt = Date.now();
-    setCountdown(autoplaySeconds);
-    const timer = setInterval(() => {
-      const left = autoplaySeconds - Math.floor((Date.now() - startedAt) / 1000);
-      if (left > 0) return setCountdown(left);
-      clearInterval(timer);
-      // The card stays up without a count while the next item loads, or if it cannot start.
-      setCountdown(null);
-      playNext.current?.();
-    }, countdownTickMs);
-    return () => clearInterval(timer);
-  }, [countingDown, autoplaySeconds]);
+    if (isDue) playNext.current?.();
+  }, [isDue]);
+  const countdown = shown && !ended ? UpNext.countdown(prompt, time) : null;
 
   return { shown: shown ? prompt : undefined, countdown, dismiss: () => setDismissed(true) };
 }

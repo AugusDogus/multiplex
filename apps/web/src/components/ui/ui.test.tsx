@@ -240,37 +240,29 @@ describe("Player settings, skips and up next", () => {
     ).not.toContain("Skip Intro");
   });
 
-  test("Up Next appears in the last 30 seconds or once credits start", () => {
+  test("Up Next is offered from the credits on, else only in the last seconds", () => {
     const prompt = { title: "S01E02 · Orbit 2", onPlay: noop };
     expect(UpNext.visible(prompt, 0, 0)).toBe(false);
-    expect(UpNext.visible(prompt, 100, 140)).toBe(false);
-    expect(UpNext.visible(prompt, 110, 140)).toBe(true);
+    expect(UpNext.visible(prompt, 134, 140)).toBe(false);
+    expect(UpNext.visible(prompt, 135, 140)).toBe(true);
+    expect(UpNext.visible({ ...prompt, fromMs: 90_000 }, 89, 140)).toBe(false);
     expect(UpNext.visible({ ...prompt, fromMs: 90_000 }, 95, 140)).toBe(true);
     expect(UpNext.visible(prompt, 0, Number.POSITIVE_INFINITY)).toBe(false);
   });
 
-  test("autoplay counts down only once credits start or the media ends, never cutting content", () => {
-    const prompt = { title: "S02E01 · Orbit 3", onPlay: noop };
+  test("it counts down to the very end, so nothing in the credits is cut off", () => {
+    const prompt = { title: "S02E01 · Orbit 3", onPlay: noop, fromMs: 90_000 };
     const auto = { ...prompt, autoplaySeconds: UpNext.autoplaySeconds };
-    expect(UpNext.autoplaySeconds).toBe(10);
-    expect(UpNext.countdownDue(prompt, 139, true)).toBe(false);
-    expect(UpNext.countdownDue(auto, 115, false)).toBe(false);
-    expect(UpNext.countdownDue(auto, 140, true)).toBe(true);
-    expect(UpNext.countdownDue({ ...auto, fromMs: 90_000 }, 89, false)).toBe(false);
-    expect(UpNext.countdownDue({ ...auto, fromMs: 90_000 }, 90, false)).toBe(true);
-  });
-
-  test("a pause during the credits holds the countdown; one that ended goes on", () => {
-    const credits = {
-      title: "S02E01 · Orbit 3",
-      onPlay: noop,
-      autoplaySeconds: UpNext.autoplaySeconds,
-      fromMs: 90_000,
-    };
-    expect(UpNext.countdownDue(credits, 95, false, true)).toBe(false);
-    expect(UpNext.countdownDue(credits, 95, false, false)).toBe(true);
-    // An ended element reports itself paused too.
-    expect(UpNext.countdownDue(credits, 120, true, true)).toBe(true);
+    const at = (current: number, paused = false) =>
+      UpNext.countdown(auto, { current, duration: 140, paused });
+    expect(at(95)).toBeNull();
+    expect(at(134)).toBeNull();
+    expect(at(135)).toBe(5);
+    expect(at(139.5)).toBe(1);
+    // Paused at the end, it waits.
+    expect(at(137, true)).toBeNull();
+    // Auto Play is off.
+    expect(UpNext.countdown(prompt, { current: 137, duration: 140, paused: false })).toBeNull();
   });
 
   test("the full-bleed player hides the page scrollbar and restores it on close", () => {
