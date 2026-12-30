@@ -39,21 +39,19 @@ import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.tokens.MultiplexTokens
 
-/** The lobby's actions in order: a dropped room is rejoined first, Start is the host's, and only a room with a video can be opened. */
-internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean): List<String> = listOfNotNull(
+/** The lobby's actions in order: a dropped room is rejoined first, only a room with a video can be started, and Plex lets only the host invite. */
+internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean, hosting: Boolean): List<String> = listOfNotNull(
     when {
         start == RoomStart.Reconnect -> "Reconnect"
         !hasVideo -> null
         playing -> "Join"
-        // Anyone may open the room's video while it waits, as from any other Plex app.
-        start == RoomStart.WaitingForHost -> "Open Player"
         else -> "Start"
     },
-    "Invite",
+    "Invite".takeIf { hosting },
     "Leave",
 )
 
-/** The room before, and between, playback: what it plays, who is here and ready, and the host's Start. */
+/** The room before, and between, playback: what it plays, who is here and ready, and Start. */
 @Composable
 internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val together by viewModel.together.collectAsStateWithLifecycle()
@@ -64,9 +62,9 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
     val shown = media[room.room.id]
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val people = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
-    val start = WatchTogether.start(snapshot, room.hosting)
+    val start = WatchTogether.start(snapshot.link)
     val hint = WatchTogether.lobbyHint(start, people, playing)
-    val actions = lobbyActions(start, playing, hasVideo = shown != null)
+    val actions = lobbyActions(start, playing, hasVideo = shown != null, hosting = room.hosting)
     val stage = shown?.let { TvStage.of(it.server, it.item, page = true) } ?: TvStage(null, room.room.title.ifBlank { WATCH_TOGETHER }, summary = "This room's video is not available to you, so playback cannot open here.")
     OnStage(stage)
     val openPlayer = {
@@ -83,7 +81,7 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
                         "Invite" -> TvButton(spot, action, { nav.openPanel(TvPanel.Invite) }, icon = Icons.Default.PersonAdd)
                         "Leave" -> TvButton(spot, action, viewModel::leaveRoom, icon = Icons.AutoMirrored.Filled.Logout)
                         "Reconnect" -> TvButton(spot, action, viewModel::reconnectRoom, icon = Icons.Default.Refresh)
-                        "Start" -> TvButton(spot, action, viewModel::startRoom, icon = Icons.Default.PlayArrow, busy = start == RoomStart.WaitingForReady)
+                        "Start" -> TvButton(spot, action, viewModel::startRoom, icon = Icons.Default.PlayArrow, busy = start == RoomStart.Connecting)
                         else -> TvButton(spot, action, openPlayer, icon = Icons.Default.PlayArrow)
                     }
                 }

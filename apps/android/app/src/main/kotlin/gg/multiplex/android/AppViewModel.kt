@@ -76,6 +76,7 @@ import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.together.Room
+import gg.multiplex.core.together.SeatName
 import gg.multiplex.core.together.SourceUri
 import gg.multiplex.tokens.MultiplexTokens
 import java.util.Locale
@@ -230,15 +231,16 @@ internal class PlaybackRequests(private val scope: CoroutineScope) {
         _opening.value = null
     }
 
-    fun open(what: Opening, block: suspend () -> Unit) {
+    /** Null when nothing was opened. */
+    fun open(what: Opening, block: suspend () -> Unit): Job? {
         // Each tune can take another of the server's tuners, so one is waited for.
-        if (what is Opening.Channel && _opening.value is Opening.Channel) return
+        if (what is Opening.Channel && _opening.value is Opening.Channel) return null
         cancel()
-        job = scope.launch {
+        return scope.launch {
             _opening.value = what
             block()
             _opening.value = null
-        }
+        }.also { job = it }
     }
 
     fun changeQuality(current: PlaybackQuality, requested: PlaybackQuality, block: suspend () -> Unit) {
@@ -1831,6 +1833,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun isPlayingRoomMedia(room: TogetherState.InRoom): Boolean =
         WatchTogether.syncs(room, (engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.ratingKey)
 
+    private fun isOpeningRoomMedia(room: TogetherState.InRoom): Boolean =
+        room.itemRatingKey != null && playbackRequests.opening.value == Opening.Title(room.itemRatingKey)
+
     // Transport, routed through SyncPlay when playing the room's bound item so unrelated media never leaks.
 
     fun setPaused(paused: Boolean, positionMs: Long) {
@@ -2038,7 +2043,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun reopenRoomVideo() {
         val room = _together.value as? TogetherState.InRoom ?: return
         val media = _roomMedia.value[room.room.id] ?: return
-        if (isPlayingRoomMedia(room)) return
+        // Started from the lobby, a room can play before its video has loaded here.
+        if (isPlayingRoomMedia(room) || isOpeningRoomMedia(room)) return
         videoQueue.value = emptyList()
         playbackRequests.open(Opening.Title(media.item.ratingKey)) {
             val position = follower?.takeIf { room.session.hasAuthoritativeState }?.startMs(room.session.state.value.machine) ?: 0L
@@ -2065,7 +2071,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // Live SyncPlay never receives the Plex token; only the emulator checks membership.
                 token = h.session.token.takeIf { graph.plex.endpoints is Endpoints.Emulator },
                 room = room.id,
-                username = h.session.user.username,
+                username = SeatName.of(h.session.user.id, graph.identity),
                 sourceUri = room.sourceUri,
             ),
             graph.syncPlayTransport,
@@ -2102,15 +2108,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // Prepare the room's item paused; the room, not personal resume state, decides where to play. Opened
             // anywhere else, the player would have to load that place before it could leave it.
             if (media != null) {
-                playbackRequests.cancel()
-                startAtDefaultQuality(media.server)
-                val startMs = if (session.hasAuthoritativeState) following.startMs(session.state.value.machine) else 0
-                play(media.item, listOf(media.item), autoPlay = false, startMs = startMs, server = media.server)
+                playbackRequests.open(Opening.Title(media.item.ratingKey)) {
+                    startAtDefaultQuality(media.server)
+                    val startMs = if (session.hasAuthoritativeState) following.startMs(session.state.value.machine) else 0
+                    play(media.item, listOf(media.item), autoPlay = false, startMs = startMs, server = media.server)
+                    if (connected is PlexResult.Ok) rejoinTimeline(session)
+                }?.join()
             }
-            when (connected) {
-                is PlexResult.Err -> notify(connected.error)
-                is PlexResult.Ok -> if (item != null) rejoinTimeline(session)
-            }
+            if (connected is PlexResult.Err) notify(connected.error)
         }.join()
     }
 
@@ -2169,17 +2174,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** The host's Start: plays the room's item for everyone once everyone present is ready. */
+    /** Start, for anyone in the lobby: plays the room's item for everyone. */
     fun startRoom() {
         val room = _together.value as? TogetherState.InRoom ?: return
         val snapshot = room.session.state.value
-        if (WatchTogether.start(snapshot, room.hosting) != RoomStart.Ready) return
-        val playingRoomMedia = isPlayingRoomMedia(room)
-        val position = (engine.status.value as? PlaybackStatus.Active)?.takeIf { playingRoomMedia }?.positionAt(SystemClock.elapsedRealtime())
-            ?: snapshot.machine.projectedPositionMs(System.currentTimeMillis())
+        if (WatchTogether.start(snapshot.link) != RoomStart.Ready) return
+        val position = WatchTogether.startPositionMs(snapshot, engine.status.value, room.itemRatingKey, System.currentTimeMillis(), SystemClock.elapsedRealtime())
         when (val sent = room.session.setPaused(false, position)) {
             is PlexResult.Err -> notify(sent.error)
-            is PlexResult.Ok -> if (playingRoomMedia) engine.play()
+            is PlexResult.Ok -> if (isPlayingRoomMedia(room)) engine.play()
         }
     }
 
@@ -2193,7 +2196,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         follower?.end()
         follower = null
         current.session.close()
-        if (isPlayingRoomMedia(current)) stopPlayback()
+        if (isPlayingRoomMedia(current)) stopPlayback() else if (isOpeningRoomMedia(current)) playbackRequests.cancel()
         _together.value = TogetherState.Lobby(emptyList())
         val h = home ?: return
         val live = graph.plex.endpoints !is Endpoints.Emulator

@@ -36,12 +36,9 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Section
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.syncplay.LinkState
-import gg.multiplex.core.syncplay.RoomSnapshot
-import gg.multiplex.core.syncplay.Seat
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
-import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.RoomUser
 import gg.multiplex.core.together.SourceUri
@@ -120,16 +117,10 @@ class UiStateParityTest {
     private val room = Room("room-1", "Heat", sourceUri = SourceUri(cabin.machineIdentifier, movie.key).toString())
     private fun inRoom(hosting: Boolean) = TogetherState.InRoom(room, idleSession(room.id), itemRatingKey = movie.ratingKey, hosting = hosting)
 
-    private fun snapshot(link: LinkState, vararg seats: Pair<String, Boolean?>) = RoomSnapshot(
-        machine = SyncplayMachine(session.user.username, 0, paused = true, positionMs = 0, lastUpdateMs = 0),
-        seats = seats.associate { (name, ready) -> name to Seat(name, ready) },
-        link = link,
-    )
-
     private fun person(name: String, status: ParticipantStatus = ParticipantStatus.InLobby, ready: Boolean = true) =
         gg.multiplex.android.Seat(Participant(name, name, null, isYou = name == "Augie", status), ready)
 
-    private fun lobbyHints(): List<String> = listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost, RoomStart.Reconnect).flatMap { start ->
+    private fun lobbyHints(): List<String> = listOf(RoomStart.Ready, RoomStart.Connecting, RoomStart.Reconnect).flatMap { start ->
         val rooms = listOf(listOf(person("Augie")), listOf(person("Augie", ready = false), person("Jo")), listOf(person("Augie"), person("Jo", ParticipantStatus.Invited)))
         rooms.flatMap { seats -> listOf(true, false).map { WatchTogether.lobbyHint(start, seats, playing = it) } }
     }
@@ -264,7 +255,7 @@ class UiStateParityTest {
     }
 
     @Test
-    fun `the lobby says what it is waiting for and never promises more`() {
+    fun `the lobby says who has not come yet, and waits for nobody`() {
         val you = person("Augie")
         fun hint(vararg others: gg.multiplex.android.Seat, start: RoomStart = RoomStart.Ready, playing: Boolean = false) = WatchTogether.lobbyHint(start, listOf(you) + others, playing)
         fun missing(name: String) = person(name, ParticipantStatus.Invited, ready = false)
@@ -272,11 +263,9 @@ class UiStateParityTest {
         assertEquals("Jo has not joined yet. You can start without them.", hint(missing("Jo")))
         assertEquals("Jo and Sam have not joined yet. You can start without them.", hint(missing("Jo"), missing("Sam")))
         assertEquals("3 friends have not joined yet. You can start without them.", hint(missing("Jo"), missing("Sam"), missing("Kim")))
-        assertEquals("Waiting for Jo to buffer", hint(person("Jo", ready = false), missing("Sam"), start = RoomStart.WaitingForReady))
-        assertEquals("Waiting for everyone to buffer", WatchTogether.lobbyHint(RoomStart.WaitingForReady, listOf(person("Augie", ready = false), person("Jo", ready = false)), playing = false))
-        assertEquals("Everyone you invited is ready. Start when you like.", hint(person("Jo")))
-        assertEquals("Waiting for the host to start", hint(missing("Jo"), start = RoomStart.WaitingForHost))
-        assertEquals("Playing now. Join to catch up.", hint(start = RoomStart.WaitingForHost, playing = true))
+        assertEquals("Everyone is here. Start when you like.", hint(person("Jo", ready = false)))
+        assertEquals("Jo has not joined yet. You can start without them.", hint(missing("Jo"), person("Sam", ready = false), start = RoomStart.Connecting))
+        assertEquals("Playing now. Join to catch up.", hint(playing = true))
         assertEquals("Lost the connection to the room. Reconnect to sync again.", hint(start = RoomStart.Reconnect))
     }
 
@@ -297,17 +286,10 @@ class UiStateParityTest {
     }
 
     @Test
-    fun `only the host gets Start, and it unlocks once everyone present is ready on an open link`() {
-        val host = session.user.username
-        assertEquals(RoomStart.WaitingForHost, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), hosting = false))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open), hosting = true))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to false), hosting = true))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to null), hosting = true))
-        assertEquals(RoomStart.WaitingForReady, WatchTogether.start(snapshot(LinkState.Connecting, host to true, "sam" to true), hosting = true))
-        assertEquals(RoomStart.Ready, WatchTogether.start(snapshot(LinkState.Open, host to true, "sam" to true), hosting = true))
-        val second = snapshot(LinkState.Open, host to true, "${host}_" to true).joinedAs("${host}_")
-        assertEquals("the host's second device can start too", RoomStart.Ready, WatchTogether.start(second, hosting = true))
-        listOf(true, false).forEach { assertEquals("a dropped link offers Reconnect to everyone", RoomStart.Reconnect, WatchTogether.start(snapshot(LinkState.Closed, host to true), it)) }
+    fun `anyone can start as soon as the link is open`() {
+        assertEquals(RoomStart.Ready, WatchTogether.start(LinkState.Open))
+        listOf(LinkState.Idle, LinkState.Connecting).forEach { assertEquals(RoomStart.Connecting, WatchTogether.start(it)) }
+        assertEquals("a dropped link offers Reconnect", RoomStart.Reconnect, WatchTogether.start(LinkState.Closed))
     }
 
     // player-solo vs player-room

@@ -2,10 +2,6 @@ package gg.multiplex.core.together
 
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.auth.PlexUser
-import gg.multiplex.core.net.PlexJson
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 enum class ParticipantStatus(val label: String) {
     Watching("Watching"),
@@ -32,7 +28,7 @@ object LobbyRoster {
             val isYou = user.id == you.id
             val friend = friends.firstOrNull { it.id == user.id }
             val names = setOfNotNull(user.title, friend?.username, friend?.title, you.username.takeIf { isYou }, you.title.takeIf { isYou }).map(::normalized)
-            val here = unmatched.filter { seat -> accountId(seat)?.let { it == user.id } ?: (normalized(seat) in names) }
+            val here = unmatched.filter { seat -> SeatName.account(seat)?.let { it == user.id } ?: (normalized(seat) in names) }
             unmatched.removeAll(here)
             Participant(
                 key = user.id.toString(),
@@ -43,23 +39,15 @@ object LobbyRoster {
                 status = if (here.isNotEmpty() || isYou) connected else ParticipantStatus.Invited,
             )
         }
-        val guests = unmatched.map { seat ->
-            val isYou = normalized(seat) == normalized(you.username)
-            Participant("seat:$seat", if (isYou) you.title else seat.trimEnd('_').takeIf { accountId(seat) == null && it.isNotBlank() } ?: "Plex user", if (isYou) you.thumb else null, isYou, connected)
+        fun isYou(seat: String) = SeatName.account(seat)?.let { it == you.id } ?: (normalized(seat) == normalized(you.username))
+        val guests = unmatched.groupBy { seat -> if (isYou(seat)) you.id.toString() else SeatName.account(seat)?.toString() ?: "seat:$seat" }.map { (key, seats) ->
+            val seat = seats.first()
+            val friend = SeatName.account(seat)?.let { id -> friends.firstOrNull { it.id == id } }
+            val plain = seat.trimEnd('_').takeIf { !SeatName.isStructured(seat) && it.isNotBlank() }
+            if (isYou(seat)) Participant(key, you.title, you.thumb, isYou = true, connected)
+            else Participant(key, friend?.displayName ?: plain ?: "Plex user", friend?.thumb, isYou = false, connected)
         }
         return (invited + guests).sortedByDescending { it.isYou }
-    }
-
-    /** The account in the JSON username Plex's own clients join with, `{"userID":"81",...}`. */
-    private fun accountId(seat: String): Long? {
-        if (!seat.startsWith("{")) return null
-        val identity = try {
-            // SyncPlay appends underscores to a name already taken.
-            PlexJson.parseToJsonElement(seat.trimEnd('_'))
-        } catch (_: SerializationException) {
-            return null
-        }
-        return ((identity as? JsonObject)?.get("userID") as? JsonPrimitive)?.content?.toLongOrNull()
     }
 
     /** `Viewer 81` and `viewer81_` are one person. */

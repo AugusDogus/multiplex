@@ -8,6 +8,7 @@ import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaReport
+import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.together.LobbyRoster
@@ -15,6 +16,7 @@ import gg.multiplex.core.together.ParticipantStatus.InLobby
 import gg.multiplex.core.together.ParticipantStatus.Invited
 import gg.multiplex.core.together.ParticipantStatus.Watching
 import gg.multiplex.core.together.RoomUser
+import gg.multiplex.core.together.SeatName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -134,6 +136,26 @@ class PresentationTest {
         val roster = LobbyRoster.of(invited, seats, playing = false, you = you, friends = friends)
         assertEquals(listOf("Viewer 37" to InLobby, "Sam & Jo" to InLobby, "Viewer 82" to InLobby), roster.map { it.name to it.status })
         assertEquals("/sam.png", roster[1].thumb)
+    }
+
+    @Test
+    fun `a device joins by account and device, and is found by that again`() {
+        val name = SeatName.of(37, ClientIdentity("phone-1", device = "Pixel 9"))
+        assertEquals("""{"userID":"37","deviceIdentifier":"phone-1","deviceName":"Multiplex Android"}""", name)
+        assertEquals(37L, SeatName.account(name))
+        assertEquals(37L, SeatName.account("${name}__"))
+        listOf("viewer37", "{", """{"userID":"me"}""", """{"deviceName":"TV"}""").forEach { assertEquals(it, null, SeatName.account(it)) }
+    }
+
+    @Test
+    fun `nobody is ever called by the JSON they joined with`() {
+        fun seat(id: Int, device: String) = """{"userID":"$id","deviceIdentifier":"$device","deviceName":"App"}"""
+        val seats = listOf(seat(37, "phone"), seat(37, "tv"), seat(90, "tv"), seat(90, "phone"), seat(91, "tv"), """{"userID":"92","devi""")
+        val roster = LobbyRoster.of(emptyList(), seats, playing = false, you = you, friends = listOf(Friend(90, "Pat", "pat", "/pat.png")))
+        assertEquals(listOf("Viewer 37", "Pat", "Plex user", "Plex user"), roster.map { it.name })
+        assertEquals(listOf(true, false, false, false), roster.map { it.isYou })
+        assertEquals("/pat.png", roster[1].thumb)
+        assertEquals("one entry each", roster.size, roster.map { it.key }.toSet().size)
     }
 
     @Test

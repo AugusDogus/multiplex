@@ -429,7 +429,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 onInvite = {
                     roomOpen = false
                     inviting = true
-                },
+                }.takeIf { room.hosting },
                 onReconnect = viewModel::reconnectRoom.takeIf { snapshot.link == LinkState.Closed },
                 onLeave = onLeaveRoom,
                 onDismiss = closePanels,
