@@ -6,6 +6,16 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
+/// A stream lost again within this long of being reopened is not coming back.
+pub(super) const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long after its stream was lost a title still goes on by itself. By then nobody may be there any
+/// more, and it would start in an empty room.
+const GOES_ON_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How many times in a row a stream is asked for that does not come although the server answers.
+const FRUITLESS: u8 = 3;
+
 /// Shorter than this, a wait is the ordinary one after a seek.
 const WAITS_AFTER: Duration = Duration::from_secs(1);
 /// How long a viewer looks at a spinner before the player says something.
@@ -35,6 +45,28 @@ impl Flow {
     }
 }
 
+/// A stream that was lost, until its title has played on for a while.
+pub(super) struct Lost {
+    since: Instant,
+    why: String,
+    /// Whether the server went away, rather than that it sends what cannot be played.
+    is_gone: bool,
+    /// Whether the title plays once the stream is back. The viewer may have paused it.
+    plays: bool,
+    fruitless: u8,
+    reopened: Option<Instant>,
+}
+
+impl Lost {
+    pub(super) fn plays(&self) -> bool {
+        self.plays
+    }
+
+    fn goes_on(&self) -> bool {
+        self.since.elapsed() < GOES_ON_FOR && self.fruitless < FRUITLESS
+    }
+}
+
 impl Worker {
     pub(super) fn has_stopped(&self) -> bool {
         matches!(self.flow, Flow::Stopped(_))
@@ -54,6 +86,11 @@ impl Worker {
     }
 
     pub(super) fn follow_flow(&mut self, tel: &PlaybackTelemetry, now: Instant) {
+        let holds = |lost: &Lost| {
+            let reopened = lost.reopened.unwrap_or(lost.since);
+            now.saturating_duration_since(reopened) >= REOPEN_INTERVAL
+        };
+        self.lost = self.lost.take().filter(|lost| !holds(lost));
         // A picture held for a room could go on at any moment.
         if tel.state != TransportState::Playing || self.chase.is_holding() {
             return self.flows_anew();
@@ -79,16 +116,58 @@ impl Worker {
             (self.send)(Update::Status(error.to_string()));
             return;
         };
-        if !self.has_stopped() {
-            self.place_ms = player.telemetry().position_ms;
+        let tel = player.telemetry();
+        let is_new = !self.has_stopped();
+        let lost = self.lost.get_or_insert_with(|| Lost {
+            since: Instant::now(),
+            why: String::new(),
+            is_gone: false,
+            plays: true,
+            fruitless: 0,
+            reopened: None,
+        });
+        if is_new {
+            self.place_ms = tel.position_ms;
+            lost.plays = tel.state != TransportState::Paused;
         }
+        lost.is_gone = error.is_lost();
+        lost.why = if lost.is_gone {
+            "Playback stopped because the server no longer answers.".into()
+        } else {
+            format!("Playback stopped. {error}")
+        };
         self.report_readiness(false);
-        self.set_flow(Flow::Stopped(match error {
-            error if error.is_lost() => {
-                "Playback stopped because the server no longer answers.".into()
-            }
-            error => format!("Playback stopped. {error}"),
-        }));
+        self.tell_stopped();
+    }
+
+    /// Whether the title that stands still goes on without being told to.
+    pub(super) fn goes_on(&self) -> bool {
+        self.has_stopped() && self.lost.as_ref().is_some_and(Lost::goes_on)
+    }
+
+    /// Whether the stream that is lost plays once it is back.
+    pub(super) fn plays_again(&self) -> bool {
+        self.goes_on() && self.lost.as_ref().is_some_and(|lost| lost.plays)
+    }
+
+    /// Says why the title stands, and whether it goes on by itself.
+    pub(super) fn tell_stopped(&mut self) {
+        let Some(lost) = &self.lost else {
+            return;
+        };
+        let mut why = lost.why.clone();
+        if lost.is_gone && lost.plays && lost.goes_on() {
+            why.push_str(" It goes on by itself once the server is back.");
+        }
+        self.set_flow(Flow::Stopped(why));
+    }
+
+    /// Pauses a title that stands still, or takes that back.
+    pub(super) fn plays_later(&mut self, plays: bool) {
+        if let Some(lost) = &mut self.lost {
+            lost.plays = plays;
+        }
+        self.tell_stopped();
     }
 
     /// What the player shows once its stream is lost.
@@ -98,7 +177,11 @@ impl Worker {
         tel.position_ms = self.place_ms;
         // A title that had ended still has, so what follows it can start.
         if tel.state != TransportState::Idle || tel.is_cut_short() {
-            tel.state = TransportState::Paused;
+            tel.state = if self.plays_again() {
+                TransportState::Playing
+            } else {
+                TransportState::Paused
+            };
         }
         Some(tel)
     }
@@ -106,13 +189,35 @@ impl Worker {
     /// Asks for the stream again because the viewer said so, from the same place, or from where the
     /// room is by now.
     pub(super) fn try_again(&mut self) {
+        // The viewer is there, and wants it to play.
+        if let Some(lost) = &mut self.lost {
+            lost.since = Instant::now();
+            lost.fruitless = 0;
+            lost.plays = true;
+        }
+        self.look_now();
+        self.reopen();
+        // Whatever came of it, the button is done.
+        (self.send)(Update::Flow(self.flow.clone()));
+    }
+
+    /// Asks for the stream again because the server answers.
+    pub(super) fn go_on_by_itself(&mut self, was_gone: bool) {
+        if let Some(lost) = &mut self.lost {
+            lost.fruitless = if was_gone { 0 } else { lost.fruitless + 1 };
+        }
+        self.reopen();
+    }
+
+    fn reopen(&mut self) {
         self.reopened = None;
         self.retuned = None;
+        if let Some(lost) = &mut self.lost {
+            lost.reopened = Some(Instant::now());
+        }
         if let Err(error) = self.open_again() {
             self.break_off(&error);
         }
-        // Whatever came of it, the button is done.
-        (self.send)(Update::Flow(self.flow.clone()));
     }
 
     fn open_again(&mut self) -> Result<()> {
@@ -131,11 +236,18 @@ impl Worker {
         let mut items = self.catalog.shelves.iter().flat_map(|shelf| &shelf.items);
         let known = items.find(|item| item.key() == self.playing_key).cloned();
         let item = known.map_or_else(|| self.session.library_item(&self.playing_key), Ok)?;
-        self.load(&item, None)?;
-        if self.tuned.is_none()
-            && let Some(player) = &mut self.player
-        {
-            player.seek_ms(at)?;
+        let lost = self.lost.take();
+        let is_paused = lost.as_ref().is_some_and(|lost| !lost.plays);
+        let loaded = self.load(&item, None);
+        self.lost = lost;
+        loaded?;
+        if let Some(player) = &mut self.player {
+            if self.tuned.is_none() {
+                player.seek_ms(at)?;
+            }
+            if is_paused {
+                player.pause()?;
+            }
         }
         Ok(())
     }
@@ -167,11 +279,11 @@ mod tests {
             assert!(worker.has_stopped());
             assert_eq!(worker.standing().map(|tel| tel.position_ms), Some(40_000));
 
-            // The viewer can still choose another place, and Play asks for the stream there.
+            // The viewer can still choose another place, and the stream is asked for there.
             worker.handle(Command::Seek(SeekTarget::Absolute(60_000)))?;
             worker.tick()?;
             assert!(worker.has_stopped());
-            worker.handle(Command::Toggle)?;
+            worker.handle(Command::Reopen)?;
             assert_eq!(preroll.get(), Preroll::Loading);
             assert_eq!(worker.flow, Flow::Playing);
             let tel = worker.player.as_ref().ok_or("player")?.telemetry();
@@ -201,10 +313,8 @@ mod tests {
             worker.break_off(&lost);
             worker.tick()?;
             let tel = worker.standing().ok_or("closed")?;
-            assert_eq!(
-                (tel.position_ms, tel.state),
-                (40_000, TransportState::Paused)
-            );
+            assert_eq!(tel.position_ms, 40_000);
+            assert_ne!(tel.state, TransportState::Idle);
             // Asked for again it is the same title, from the same place.
             worker.try_again();
             assert_eq!(preroll.get(), Preroll::Loading);
@@ -215,10 +325,96 @@ mod tests {
             assert!(!fx.updates.try_iter().any(gone));
 
             // At its end the next one follows.
-            worker.player.as_mut().ok_or("player")?.seek_ms(119_000)?;
+            let end = tel.duration_ms - 1_000;
+            worker.player.as_mut().ok_or("player")?.seek_ms(end)?;
             preroll.set(Preroll::Ends);
             worker.tick()?;
             assert_eq!(worker.playing, "Second Light");
+            Ok(())
+        })
+    }
+
+    /// Waits for the server as the worker does, until `done`.
+    fn wait(worker: &mut Worker, done: impl Fn(&Worker) -> bool) -> TestResult {
+        let began = Instant::now();
+        while !done(worker) {
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                worker.flow
+            );
+            worker.follow_server();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_film_goes_on_by_itself_once_the_server_is_back() -> TestResult {
+        for is_paused in [false, true] {
+            with_fixture(|worker, fx| {
+                let preroll = async_transcode(worker, fx)?;
+                worker.reopened = Some(Instant::now());
+                worker.player.as_mut().ok_or("player")?.seek_ms(40_000)?;
+                let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+                let gone = format!("http://{address}");
+                let uri = std::mem::replace(&mut worker.session.endpoint.connection.uri, gone);
+                preroll.set(Preroll::Fails);
+                worker
+                    .tick()
+                    .err()
+                    .iter()
+                    .for_each(|lost| worker.break_off(lost));
+                let is_playing = |worker: &Worker| {
+                    let tel = worker.standing();
+                    tel.is_some_and(|tel| tel.state == TransportState::Playing)
+                };
+                assert!(is_playing(worker));
+                if is_paused {
+                    worker.handle(Command::Toggle)?;
+                    assert!(!is_playing(worker));
+                }
+                wait(worker, |worker| worker.watch.is_gone())?;
+                assert!(worker.has_stopped());
+                worker.session.endpoint.connection.uri = uri;
+                wait(worker, |worker| !worker.has_stopped())?;
+                let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+                let state = if is_paused {
+                    TransportState::Paused
+                } else {
+                    TransportState::Playing
+                };
+                assert_eq!((tel.position_ms, tel.state), (40_000, state));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_film_does_not_start_by_itself_after_a_long_time_or_for_ever() -> TestResult {
+        with_fixture(|worker, fx| {
+            async_transcode(worker, fx)?;
+            worker.break_off(&Error::Transport("/".into()));
+            assert!(matches!(&worker.flow, Flow::Stopped(why) if why.contains("by itself")));
+            let lost = worker.lost.as_mut().ok_or("nothing is lost")?;
+            lost.since = lost.since.checked_sub(GOES_ON_FOR).ok_or("clock")?;
+            worker.tick()?;
+            assert!(!worker.goes_on());
+            assert!(matches!(&worker.flow, Flow::Stopped(why) if !why.contains("by itself")));
+            // Play still asks for it, and whoever presses that is there again.
+            worker.handle(Command::Toggle)?;
+            assert!(!worker.has_stopped());
+
+            // The server answers, and yet what it sends does not play.
+            let broken = Error::Playback(crate::playback::PlaybackError::Pipeline("decode this"));
+            worker.break_off(&broken);
+            for _ in 0..FRUITLESS {
+                assert!(worker.goes_on());
+                worker.go_on_by_itself(false);
+                worker.break_off(&broken);
+            }
+            assert!(!worker.goes_on());
             Ok(())
         })
     }

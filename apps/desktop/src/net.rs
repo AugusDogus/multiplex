@@ -1,7 +1,7 @@
 //! Plex account, server discovery and Watch Together REST. Tokens stay scoped to
 //! either the account services or the identity-verified PMS.
 use std::sync::{
-    Arc,
+    Arc, Mutex, MutexGuard, PoisonError,
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, RecvTimeoutError, channel},
 };
@@ -682,9 +682,74 @@ fn first_servers<T>(
     known.into_iter().flatten().flatten().collect()
 }
 
+/// How long a request may take before the server is doubted.
+const LONG: Duration = Duration::from_secs(4);
+
+/// How the requests to one server fare, for whoever looks after it.
+#[derive(Default)]
+pub(crate) struct Pulse(Mutex<Beat>);
+
+#[derive(Default)]
+struct Beat {
+    /// Whether the last one to end found nobody there.
+    is_lost: bool,
+    /// Whether the server was looked for and is not there. Nothing is asked of it then.
+    is_gone: bool,
+    /// When those under way began, and whether the server was doubted for them already.
+    waiting: Vec<(Instant, bool)>,
+}
+
+impl Pulse {
+    fn beat(&self) -> MutexGuard<'_, Beat> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn follow<T>(&self, request: impl FnOnce() -> Result<T>) -> Result<T> {
+        let began = Instant::now();
+        self.beat().waiting.push((began, false));
+        let answer = request();
+        let mut beat = self.beat();
+        if let Some(place) = beat.waiting.iter().position(|(since, _)| *since == began) {
+            beat.waiting.swap_remove(place);
+        }
+        beat.is_lost = answer.as_ref().is_err_and(Error::is_lost);
+        answer
+    }
+
+    /// The server was looked for, and answers or does not.
+    pub(crate) fn found(&self, answers: bool) {
+        let mut beat = self.beat();
+        beat.is_lost = !answers;
+        beat.is_gone = !answers;
+    }
+
+    pub(crate) fn is_gone(&self) -> bool {
+        self.beat().is_gone
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.beat().is_lost
+    }
+
+    /// Whether there is a reason to ask the server if it is there. A request that takes long is one
+    /// only once.
+    pub(crate) fn is_in_doubt(&self, now: Instant) -> bool {
+        let mut beat = self.beat();
+        let mut is_slow = false;
+        for (since, is_known) in &mut beat.waiting {
+            if !*is_known && now.saturating_duration_since(*since) >= LONG {
+                *is_known = true;
+                is_slow = true;
+            }
+        }
+        beat.is_lost || is_slow
+    }
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub servers: Vec<VerifiedServerCandidate>,
+    pulse: Arc<Pulse>,
     client: Client,
     pub user: Account,
     pub endpoint: VerifiedEndpoint,
@@ -818,11 +883,7 @@ impl Client {
     }
 
     fn get<T: DeserializeOwned>(&self, base: &str, path: &str, token: Option<&str>) -> Result<T> {
-        self.request("GET", base, path, token, None)?
-            .with_config()
-            .limit(64 * 1024 * 1024)
-            .read_json()
-            .map_err(|_| Error::Invalid(path.to_owned()))
+        parse(path, self.request("GET", base, path, token, None)?)
     }
 
     /// A PIN for [`Self::sign_in_page`]. Its code is long and nobody types it. Made where that page
@@ -1015,6 +1076,7 @@ impl Client {
                 .clone()
                 .with_identity_limit(crate::reach::identity_limit(0)),
             user,
+            pulse: Arc::default(),
             endpoint: open.endpoint,
             server_token: open.token,
             account_token: token.to_owned(),
@@ -1123,6 +1185,13 @@ impl Client {
     pub fn is_emulator(&self) -> bool {
         self.emulator.is_some()
     }
+}
+
+fn parse<T: DeserializeOwned>(path: &str, body: ureq::Body) -> Result<T> {
+    body.into_with_config()
+        .limit(64 * 1024 * 1024)
+        .read_json()
+        .map_err(|_| Error::Invalid(path.to_owned()))
 }
 
 fn rating_action(action: &str, key: &str) -> Result<String> {
@@ -1404,14 +1473,7 @@ impl Session {
 
     pub(crate) fn subtitle_text(&self, key: &str) -> Result<String> {
         self.media_url(key)?;
-        self.client
-            .request(
-                "GET",
-                &self.endpoint.connection.uri,
-                key,
-                Some(&self.server_token),
-                None,
-            )?
+        self.pms_request("GET", key)?
             .with_config()
             .limit(8 * 1024 * 1024)
             .read_to_string()
@@ -1481,7 +1543,13 @@ impl Session {
 
     pub fn switched(&self, index: usize) -> Result<Self> {
         let choice = self.servers.get(index).ok_or(Error::Discovery)?;
+        let is_same = choice.endpoint.machine_identifier == self.endpoint.machine_identifier;
         Ok(Self {
+            pulse: if is_same {
+                self.pulse.clone()
+            } else {
+                Arc::default()
+            },
             endpoint: choice.endpoint.clone(),
             server_token: choice.token.clone(),
             ..self.clone()
@@ -1502,24 +1570,13 @@ impl Session {
         }
         // A title split over several files has one part for each.
         query.append_pair("allParts", "1");
-        self.client.request(
-            "PUT",
-            &self.endpoint.connection.uri,
-            &format!("/library/parts/{part}?{}", query.finish()),
-            Some(&self.server_token),
-            None,
-        )?;
+        let path = format!("/library/parts/{part}?{}", query.finish());
+        self.pms_request("PUT", &path)?;
         Ok(())
     }
     pub(crate) fn stop_transcode(&self, session: Uuid) -> Result<()> {
-        let stopped = self.client.request(
-            "GET",
-            &self.endpoint.connection.uri,
-            &format!("/video/:/transcode/universal/stop?session={session}"),
-            Some(&self.server_token),
-            None,
-        );
-        match stopped {
+        let path = format!("/video/:/transcode/universal/stop?session={session}");
+        match self.pms_request("GET", &path) {
             // PMS already ended it, as it does with one left paused.
             Ok(_) | Err(Error::Status(_, 404)) => Ok(()),
             Err(error) => Err(error),
@@ -1529,13 +1586,7 @@ impl Session {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(params)
             .finish();
-        self.client.request(
-            "GET",
-            &self.endpoint.connection.uri,
-            &format!("/:/{operation}?{query}"),
-            Some(&self.server_token),
-            None,
-        )?;
+        self.pms_request("GET", &format!("/:/{operation}?{query}"))?;
         Ok(())
     }
     pub fn timeline(
@@ -1573,13 +1624,40 @@ impl Session {
     }
 
     pub(crate) fn pms_request(&self, method: &str, path: &str) -> Result<ureq::Body> {
-        self.client.request(
-            method,
-            &self.endpoint.connection.uri,
-            path,
-            Some(&self.server_token),
-            None,
-        )
+        // Whoever asks would wait for nothing.
+        if self.pulse.is_gone() {
+            let operation = path.split('?').next().unwrap_or(path);
+            return Err(Error::Transport(operation.to_owned()));
+        }
+        let uri = &self.endpoint.connection.uri;
+        let token = Some(&*self.server_token);
+        self.pulse
+            .follow(|| self.client.request(method, uri, path, token, None))
+    }
+
+    pub(crate) fn pulse(&self) -> &Pulse {
+        &self.pulse
+    }
+
+    /// Asks the server whether it is there, apart from everything else that it is asked. It has
+    /// `limit` to say who it is.
+    pub(crate) fn answers(&self, limit: Duration) -> std::result::Result<(), Why> {
+        let client = self.client.clone().with_identity_limit(limit);
+        let uri = &self.endpoint.connection.uri;
+        let why = |error| match error {
+            Error::Status(_, 401) => Why::Refused,
+            Error::Status(..) => Why::ServerError,
+            _ => Why::Server,
+        };
+        let identity: Value = client.get(uri, "/identity", None).map_err(why)?;
+        let machine = identity["MediaContainer"]["machineIdentifier"].as_str();
+        if machine != Some(&self.endpoint.machine_identifier) {
+            return Err(Why::Server);
+        }
+        // One that is starting can say who it is before it can do anything else.
+        let token = Some(&*self.server_token);
+        let libraries = client.request("GET", uri, "/library/sections", token, None);
+        libraries.map(drop).map_err(why)
     }
 
     pub fn remove_from_continue_watching(&self, key: &str) -> Result<()> {
@@ -1655,11 +1733,7 @@ impl Session {
     }
 
     pub(crate) fn pms<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        self.client.get(
-            &self.endpoint.connection.uri,
-            path,
-            Some(&self.server_token),
-        )
+        parse(path, self.pms_request("GET", path)?)
     }
     /// Tunes a channel under the name `id`. Tuning it again on this device returns the same session.
     pub(crate) fn tune(&self, dvr: &str, channel: &str, id: Uuid) -> Result<Tuned> {
@@ -1676,9 +1750,7 @@ impl Session {
         );
         let ask = || {
             let path = format!("{path}?{SESSION_IDENTIFIER}={id}");
-            let uri = &self.endpoint.connection.uri;
-            self.client
-                .request("POST", uri, &path, Some(&self.server_token), None)
+            self.pms_request("POST", &path)
         };
         // A disk waking up can outlast one request. Asking again takes no second tuner.
         let mut answer = ask().or_else(|error| match error {
@@ -1803,14 +1875,7 @@ impl Session {
         let transcode = format!(
             "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={encoded}"
         );
-        self.client
-            .request(
-                "GET",
-                &self.endpoint.connection.uri,
-                &transcode,
-                Some(&self.server_token),
-                None,
-            )?
+        self.pms_request("GET", &transcode)?
             .with_config()
             .limit(8 * 1024 * 1024)
             .read_to_vec()
@@ -2277,6 +2342,7 @@ mod tests {
         let session = Session {
             client: Client::new(Some(&haus))?,
             user: serde_json::from_value(json!({"id":1}))?,
+            pulse: Arc::default(),
             endpoint: servers[0].endpoint.clone(),
             server_token: servers[0].token.clone(),
             account_token: "account".into(),

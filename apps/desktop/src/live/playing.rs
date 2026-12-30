@@ -1,6 +1,7 @@
 //! Starting a title, following its player, and stopping it.
 use super::{
     Finish, Flow, ServerTracks, Update, Worker,
+    flow::REOPEN_INTERVAL,
     timeline::{About, BEGINS_MS},
 };
 use crate::{
@@ -19,9 +20,6 @@ use std::time::{Duration, Instant};
 
 /// The speed a press and hold plays at.
 const HOLD_RATE: f64 = 2.0;
-
-/// A stream lost again within this long of being reopened is not coming back.
-const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long a title waits to hear where its room is. Loading it from the wrong place costs seconds.
 const ROOM_PATIENCE: Duration = Duration::from_millis(300);
@@ -44,9 +42,10 @@ impl Worker {
                 return Err(self.abandon_switch(error.into()));
             }
             if self.fallback {
+                // A server that is gone does not make a stream either, and says nothing of the file.
+                self.change_quality(crate::quality::Quality::Original, true)?;
                 self.direct_failed = true;
                 self.tell_converted();
-                self.change_quality(crate::quality::Quality::Original, true)?;
                 (self.send)(Update::Status(
                     "Direct playback failed. Playing a Plex transcode.".into(),
                 ));
@@ -134,6 +133,7 @@ impl Worker {
         // The player closes at once. What Plex has to hear can take long, if it does not answer.
         let report = self.due_report(true);
         self.flow = Flow::default();
+        self.lost = None;
         self.moved = None;
         if self.player.take().is_some() {
             (self.send)(Update::Stopped);

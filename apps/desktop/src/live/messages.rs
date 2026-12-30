@@ -173,6 +173,25 @@ pub(crate) enum Command {
     Stop,
 }
 
+impl Command {
+    /// Whether the viewer asks for something that only the server can do.
+    pub(super) fn is_press_for_server(&self) -> bool {
+        matches!(
+            self,
+            Self::Play(_)
+                | Self::PlaySongs(..)
+                | Self::PlayQueued(..)
+                | Self::Songs(..)
+                | Self::Next
+                | Self::Create(..)
+                | Self::Join(_)
+                | Self::Download(_)
+                | Self::Watched(..)
+                | Self::Library(..)
+        )
+    }
+}
+
 /// One server's catalog, now the one being browsed.
 pub(crate) struct Installed {
     pub catalog: Catalog,

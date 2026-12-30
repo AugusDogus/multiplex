@@ -540,7 +540,11 @@ pub fn serve_all(
                 } else {
                     "/movie"
                 };
-                playable("101", "movie", "Desktop movie", part)
+                let mut page = playable("101", "movie", "Desktop movie", part);
+                if offset > 0 {
+                    page["MediaContainer"]["Metadata"][0]["viewOffset"] = json!(offset);
+                }
+                page
             }
             ("GET", "/library/metadata/206") => {
                 assert_eq!(query, "includeMarkers=1");
