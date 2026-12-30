@@ -185,6 +185,8 @@ export const MediaItem = S.Struct({
   duration: S.optionalKey(S.Finite),
   viewOffset: S.optionalKey(S.Finite),
   viewCount: S.optionalKey(S.Finite),
+  /** In seconds, as Plex counts time. */
+  lastViewedAt: S.optionalKey(S.Finite),
   leafCount: S.optionalKey(S.Finite),
   viewedLeafCount: S.optionalKey(S.Finite),
   /** Collections in search results can carry this as a numeric string. */

@@ -4,7 +4,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import type { FoundPerson } from "../client/people";
 import { Palette, type PaletteAction } from "./palette";
-import { ShortcutsDialog, subtitle } from "./CommandPalette";
+import { ShortcutsDialog, subtitle, SearchNews } from "./CommandPalette";
 
 const noop = () => {};
 const action = (id: string, label: string, keywords: readonly string[] = []): PaletteAction => ({
@@ -44,6 +44,11 @@ const person: FoundPerson = {
 
 const ids = (query: string) =>
   Palette.sections(actions, query, []).flatMap((s) => s.rows.map((r) => r.id));
+
+const news = (props: Partial<Parameters<typeof SearchNews>[0]>) =>
+  renderToStaticMarkup(
+    <SearchNews results={{ kind: "Idle" }} query="light" isEmpty={false} {...props} />,
+  );
 
 describe("command palette", () => {
   test("an empty query lists every action", () => {
@@ -156,6 +161,21 @@ describe("command palette", () => {
     expect(Palette.move(2, 1, 3)).toBe(0);
     expect(Palette.move(0, -1, 3)).toBe(2);
     expect(Palette.move(0, -1, 0)).toBe(0);
+  });
+
+  test("search says that it is under way, that there is nothing, and who did not answer", () => {
+    const found = { kind: "Found", query: "light", groups: [], failed: [] } as const;
+    expect(news({ query: "" })).toBe("");
+    // Before the first search, and while the next word is typed.
+    expect(news({})).toContain("Searching your servers");
+    expect(news({ results: { ...found, query: "lig" } })).toContain("Searching your servers");
+    expect(news({ results: found })).toBe("");
+    expect(news({ results: found, isEmpty: true })).toContain("No results for “light”");
+    expect(news({ results: { ...found, failed: ["Cabin"] } })).toContain("Could not search Cabin.");
+    const problem = { text: "It does not answer." };
+    expect(news({ results: { kind: "Failed", query: "light", problem } })).toContain(
+      "Could not search. It does not answer.",
+    );
   });
 
   test("the shortcuts sheet lists playback and navigation keys", () => {

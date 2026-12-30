@@ -1,4 +1,4 @@
-import { ChevronRight, CirclePlay, Play, Trash2, Users } from "lucide-react";
+import { ChevronRight, CirclePlay, Play, RotateCcw, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import { itemPosterThumb } from "~/app/Home";
 import { useServerImage } from "~/app/serverImages";
@@ -15,11 +15,34 @@ import {
 } from "~/components/ui/drawer";
 import { MediaProgressBar } from "./MediaProgressBar";
 
+const dayMs = 24 * 60 * 60 * 1000;
+const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+
+/** On which day it was last watched, by the viewer's own calendar. */
+export function lastWatched(item: MediaItem, now: number): string | undefined {
+  if (item.lastViewedAt === undefined) return undefined;
+  const at = item.lastViewedAt * 1000;
+  // Rounded, since a day is an hour longer or shorter when the clocks change.
+  const days = Math.round((midnight(now) - midnight(at)) / dayMs);
+  if (days <= 0) return "Watched today";
+  if (days === 1) return "Watched yesterday";
+  if (days < 7) return `Watched ${days} days ago`;
+  const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+  return `Watched ${new Date(at).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  })}`;
+}
+
 export interface ContinueWatchingDrawerProps {
   readonly item: MediaItem | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly serverName: string;
   readonly onPlay: (item: MediaItem) => void;
+  /** Plays from the start. */
+  readonly onRestart: (item: MediaItem) => void;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
   readonly onViewDetails: (item: MediaItem) => void;
   readonly onRemove?: ((item: MediaItem) => void) | undefined;
@@ -29,7 +52,9 @@ export function ContinueWatchingDrawer({
   item,
   open,
   onOpenChange,
+  serverName,
   onPlay,
+  onRestart,
   onWatchTogether,
   onViewDetails,
   onRemove,
@@ -59,9 +84,12 @@ export function ContinueWatchingDrawer({
     isEpisode ? "Episode" : item.type === "movie" ? "Movie" : undefined,
     episodeCode && episodeCode.length > 0 ? episodeCode : undefined,
     item.year !== undefined ? String(item.year) : undefined,
+    item.contentRating,
     durationLabel,
   ].filter((v): v is string => v !== undefined);
 
+  const watchedOn = lastWatched(item, Date.now());
+  const place = [item.librarySectionTitle, serverName].filter(Boolean).join(" · ");
   const canPlay = Library.isPlayable(item);
   const canTogether = canPlay && ["movie", "episode", "clip"].includes(item.type);
 
@@ -69,6 +97,12 @@ export function ContinueWatchingDrawer({
     if (!item) return;
     onOpenChange(false);
     onPlay(item);
+  }
+
+  function handleRestart() {
+    if (!item) return;
+    onOpenChange(false);
+    onRestart(item);
   }
 
   function handleWatchTogether() {
@@ -137,6 +171,7 @@ export function ContinueWatchingDrawer({
               {episodeTitle ? (
                 <p className="text-foreground/80 line-clamp-2 text-sm leading-5">{episodeTitle}</p>
               ) : null}
+              {watchedOn ? <p className="text-muted-foreground text-xs">{watchedOn}</p> : null}
             </div>
           </div>
 
@@ -168,11 +203,13 @@ export function ContinueWatchingDrawer({
               {hasProgress ? "Resume" : "Play"}
             </Button>
 
-            <div
-              className={
-                canTogether && onWatchTogether ? "grid grid-cols-2 gap-2.5" : "grid grid-cols-1"
-              }
-            >
+            <div className="flex flex-wrap gap-2.5 *:min-w-[40%] *:flex-1">
+              {hasProgress && canPlay ? (
+                <Button variant="outline" onClick={handleRestart} className="min-h-11">
+                  <RotateCcw className="size-4" />
+                  Restart
+                </Button>
+              ) : null}
               {canTogether && onWatchTogether ? (
                 <Button variant="outline" onClick={handleWatchTogether} className="min-h-11">
                   <Users className="size-4" />
@@ -197,6 +234,8 @@ export function ContinueWatchingDrawer({
               Remove from Continue Watching
             </Button>
           ) : null}
+
+          <p className="text-muted-foreground text-center text-xs">{place}</p>
         </div>
       </DrawerPopup>
     </Drawer>

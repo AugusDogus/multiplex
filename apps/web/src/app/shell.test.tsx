@@ -282,6 +282,7 @@ const renderHome = (data: Catalog, rooms: readonly Room[] = []) =>
       onSelectWatchlist={noop}
       onSelect={noop}
       onPlay={noop}
+      onRestart={noop}
       onWatchTogether={noop}
       onOpenHub={noop}
       onOpenWatchlist={noop}

@@ -98,6 +98,7 @@ function PageSkelly({ route }: { readonly route: Route | undefined }) {
           onSelectWatchlist={noop}
           onSelect={noop}
           onPlay={noop}
+          onRestart={noop}
           onWatchTogether={noop}
           onOpenHub={noop}
           onOpenWatchlist={noop}
