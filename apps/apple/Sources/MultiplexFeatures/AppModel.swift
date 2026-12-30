@@ -698,7 +698,7 @@ public final class AppModel {
         guard next.machineIdentifier != server?.machineIdentifier else { return false }
         player.stop()
         // Joining a room on `next` switches to it on the way in, and must not stop that join.
-        if room.isActive { room.leave() }
+        if room.isActive { room.close() }
         server = next
         downloads.setScope(profileUUID: session?.user.uuid ?? downloads.activeProfileUUID, serverMachineIdentifier: next.machineIdentifier)
         player.server = next
@@ -1350,7 +1350,7 @@ public final class AppModel {
                 player.release(session)
                 return nil
             }
-            if room.isActive { room.leave() }
+            if room.isActive { room.close() }
             tuned = (channel, session.item.key)
             player.play(session)
             return nil
@@ -1479,7 +1479,7 @@ public final class AppModel {
 
     // MARK: Playback (routes through Watch Together when a room is active)
 
-    /// Plays `item`. The active room's own title returns to the room; any other title leaves the
+    /// Plays `item`. The active room's own title returns to the room; any other title closes the
     /// room first, so solo playback never routes play, pause or seek to an old room.
     public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = []) {
         if room.isActive {
@@ -1487,7 +1487,7 @@ public final class AppModel {
                 room.reopenPlayer()
                 return
             }
-            room.leave()
+            room.close()
         }
         player.play(item, queue: queue, episodeQueue: episodeQueue)
     }
@@ -1545,7 +1545,7 @@ public final class AppModel {
     }
 
     /// Closes the player. A Watch Together room stays open, one tap away on Home's Watch Together
-    /// shelf; only Leave Room ends it.
+    /// shelf; only Leave Room takes you out of it.
     public func closePlayer() {
         room.detachPlayer()
         player.stop()
@@ -1566,7 +1566,7 @@ public final class AppModel {
     /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,
     /// working both online and during airplane-mode cold start.
     public func playDownloaded(_ entry: DownloadEntry) {
-        if room.isActive { room.leave() }
+        if room.isActive { room.close() }
         player.playDownloaded(entry)
     }
 

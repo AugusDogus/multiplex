@@ -288,7 +288,7 @@ struct ParityTogetherTests {
         _ = try await Together.create(ctx, session: session, title: "Movie Night", source: try #require(room.source), invite: [2])
         _ = try await Together.get(ctx, session: session, id: "room-1")
         try await Together.invite(ctx, session: session, roomId: "room-1", users: [7, 9])
-        try await Together.remove(ctx, session: session, id: "room-1")
+        try await Together.leave(ctx, session: session, id: "room-1")
 
         let requests = await http.requests
         let made = requests.map { "\($0.method.rawValue) \($0.url.path)" }
@@ -307,27 +307,26 @@ struct ParityTogetherTests {
         let http = Self.liveHTTP()
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
         _ = try await Together.join(ctx, session: Self.session(), id: "room-1")
-        try await Together.leave(ctx, session: Self.session(), id: "room-1")
         try await Together.invite(ctx, session: Self.session(), roomId: "room-1", users: [])
         let made = await http.requests.map { "\($0.method.rawValue) \($0.url.path)" }
         #expect(made == ["GET /rooms/room-1"])
     }
 
-    @Test func hostDeletesTheRoomWhileGuestsOnlyCloseSyncPlayOnLivePlex() async throws {
+    @Test func theMakerOfARoomIsItsHost() throws {
         let room = try Self.room()
         #expect(WatchTogether.isHost(of: room, userID: 1))
         #expect(!WatchTogether.isHost(of: room, userID: 2))
-        #expect(WatchTogether.departure(isHost: true, isEmulator: false) == .deleteRoom)
-        #expect(WatchTogether.departure(isHost: true, isEmulator: true) == .deleteRoom)
-        #expect(WatchTogether.departure(isHost: false, isEmulator: false) == .closeSocketOnly)
-        #expect(WatchTogether.departure(isHost: false, isEmulator: true) == .leaveEmulatorRoom)
+    }
 
-        let http = Self.liveHTTP()
-        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
-        try await Together.depart(ctx, session: Self.session(userID: 2), room: room, as: .closeSocketOnly)
-        #expect(await http.requests.isEmpty)
-        try await Together.depart(ctx, session: Self.session(), room: room, as: .deleteRoom)
-        #expect(await http.requests.map { "\($0.method.rawValue) \($0.url.path)" } == ["DELETE /rooms/room-1"])
+    @Test func whoeverIsOutOfARoomAlreadyHasLeftItAndAnyOtherRefusalIsTold() async throws {
+        func leave(answering status: Int) async throws(PlexError) {
+            let http = FakeHTTP(["together.plex.tv/rooms/room-1": FakeHTTP.json("", status: status)])
+            let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+            try await Together.leave(ctx, session: Self.session(userID: 2), id: "room-1")
+            #expect(await http.requests.map { "\($0.method.rawValue) \($0.url.path)" } == ["DELETE /rooms/room-1"])
+        }
+        for status in [204, 403, 404] { try await leave(answering: status) }
+        await #expect(throws: PlexError.self) { try await leave(answering: 401) }
     }
 
     @Test func activeRoomStaysListedWhenPlexLeavesItOut() throws {
