@@ -48,6 +48,7 @@ export const CatalogCache = {
       continueWatching: catalog.continueWatching,
       hubs: catalog.hubs,
       pinned: catalog.pinned,
+      ...(catalog.pivots === undefined ? {} : { pivots: catalog.pivots }),
       ...(catalog.watchlist === undefined ? {} : { watchlist: catalog.watchlist }),
     };
   },
@@ -105,6 +106,7 @@ export const CatalogCache = {
         continueWatching: snapshot.continueWatching,
         hubs: snapshot.hubs ?? [],
         pinned: snapshot.pinned ?? [],
+        ...(snapshot.pivots === undefined ? {} : { pivots: snapshot.pivots }),
         ...(snapshot.watchlist === undefined ? {} : { watchlist: snapshot.watchlist }),
       },
     };

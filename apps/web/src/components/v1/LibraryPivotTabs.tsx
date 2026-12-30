@@ -8,6 +8,9 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { InAppLink } from "~/app/inAppLink";
+import type { Route } from "~/app/router";
+import { useServerHref } from "~/app/serverImages";
 import type { LibraryPivot } from "~/client/browse";
 import { cn } from "~/lib/utils";
 
@@ -72,14 +75,19 @@ function pillStyle(pill: PillMetrics): CSSProperties {
 }
 
 export interface LibraryPivotTabsProps {
+  /** The tabs this library has. */
+  readonly pivots: readonly LibraryPivot[];
   readonly active: LibraryPivot;
-  readonly onSelect: (pivot: LibraryPivot) => void;
+  readonly routeOf: (pivot: LibraryPivot) => LibraryRoute;
+  readonly onSelect: (route: LibraryRoute) => void;
 }
+type LibraryRoute = Extract<Route, { readonly kind: "Section" }>;
 
-export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
+export function LibraryPivotTabs({ pivots, active, routeOf, onSelect }: LibraryPivotTabsProps) {
+  const hrefOf = useServerHref();
   const scrollRef = useRef<HTMLElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
-  const tabRefs = useRef(new Map<LibraryPivot, HTMLButtonElement>());
+  const tabRefs = useRef(new Map<LibraryPivot, HTMLAnchorElement>());
   const hasMeasuredRef = useRef(false);
   const slidingRef = useRef(false);
   const moveRafRef = useRef(0);
@@ -200,19 +208,22 @@ export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
         )}
         style={pillStyle(pill)}
       />
-      {PIVOTS.map((pivot) => {
+      {PIVOTS.filter((pivot) => pivots.includes(pivot.id)).map((pivot) => {
         const Icon = pivot.icon;
         const isActive = active === pivot.id;
+        const route = routeOf(pivot.id);
         return (
-          <button
+          <a
             key={pivot.id}
             ref={(node) => {
               if (node) tabRefs.current.set(pivot.id, node);
               else tabRefs.current.delete(pivot.id);
             }}
-            type="button"
-            aria-pressed={isActive}
-            onClick={() => onSelect(pivot.id)}
+            href={hrefOf(route)}
+            aria-current={isActive ? "page" : undefined}
+            // It would drag the link along instead of scrolling the row.
+            draggable={false}
+            onClick={(event) => InAppLink.follow(event, () => onSelect(route))}
             className={cn(
               "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none md:rounded-full md:border-0 @2xl/appheader:px-3 @2xl/appheader:text-sm @6xl/appheader:gap-2 @6xl/appheader:px-4",
               isActive
@@ -230,7 +241,7 @@ export function LibraryPivotTabs({ active, onSelect }: LibraryPivotTabsProps) {
               />
               {pivot.label}
             </span>
-          </button>
+          </a>
         );
       })}
     </nav>

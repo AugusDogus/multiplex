@@ -29,12 +29,17 @@ const activeType = (types: readonly BrowseType[], query: BrowseQuery) =>
 export function LibraryControls(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
-  readonly types: readonly BrowseType[];
+  /** Undefined until the server has named them. */
+  readonly types: readonly BrowseType[] | undefined;
+  /** What the first type is called, if there are several, until then. */
+  readonly firstType: string | undefined;
   readonly query: BrowseQuery;
   readonly total: number | undefined;
   readonly onChange: (next: BrowseQuery) => void;
 }) {
-  const { types, query, onChange } = props;
+  const { query, onChange } = props;
+  const types = props.types ?? [];
+  const isLoading = props.types === undefined;
   const type = activeType(types, query);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filters = type?.filters ?? [];
@@ -47,7 +52,7 @@ export function LibraryControls(props: {
 
   return (
     <div className="-ml-2 flex min-h-8 flex-wrap items-center gap-x-1 gap-y-2 text-sm">
-      {filters.length > 0 ? (
+      {isLoading || filters.length > 0 ? (
         <Menu open={filtersOpen} onOpenChange={setFiltersOpen}>
           <Trigger label={`Filter: ${filtered ? "Filtered" : "All"}`}>
             {filtered ? "Filtered" : "All"}
@@ -60,6 +65,11 @@ export function LibraryControls(props: {
             >
               All
             </MenuCheckboxItem>
+            {isLoading ? (
+              <div className="flex justify-center py-2">
+                <Spinner className="size-4" aria-label="Loading filters" />
+              </div>
+            ) : null}
             {toggles.map((filter) => (
               <MenuCheckboxItem
                 key={filter.filter}
@@ -85,7 +95,13 @@ export function LibraryControls(props: {
         </Menu>
       ) : null}
 
-      {types.length > 1 && type !== undefined ? (
+      {isLoading && props.firstType !== undefined && query.type === undefined ? (
+        // The words beside it would move over once it is known.
+        <span className="text-muted-foreground flex items-center gap-1 px-2 py-1 font-medium">
+          {props.firstType}
+          <ChevronDown className="size-4" aria-hidden="true" />
+        </span>
+      ) : types.length > 1 && type !== undefined ? (
         <Menu>
           <Trigger label={`Show: ${type.title}`}>
             {type.title}

@@ -90,10 +90,13 @@ export function loadCatalog(
       Effect.result(client.continueWatching(server)),
       Effect.result(client.homeHubs(server)),
       account,
+      // Without them a library shows every tab, so nothing waits long for them.
+      client.libraryPivots(server).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
     ],
-    { concurrency: 5 },
+    { concurrency: 6 },
   ).pipe(
-    Effect.map(([libraries, channels, resume, hubs, [pins, wl]]) => {
+    Effect.map(([libraries, channels, resume, hubs, [pins, wl], tabs]) => {
+      const pivots = Result.isSuccess(tabs) ? Option.getOrUndefined(tabs.success) : undefined;
       const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
       const catalog: Catalog = {
         server,
@@ -103,6 +106,7 @@ export function loadCatalog(
         // Without them Home falls back to what each library added last.
         hubs: Result.getOrElse(hubs, () => []),
         pinned: Result.getOrElse(pins, () => knownPins),
+        ...(pivots === undefined ? {} : { pivots }),
         ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
       };
       // Say what is missing instead of failing the whole sign-in.

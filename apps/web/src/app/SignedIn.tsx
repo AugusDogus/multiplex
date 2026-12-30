@@ -126,14 +126,14 @@ export function SignedIn(props: {
     if (listening !== undefined && song !== listening) follow.current(song);
   }, [listening, song]);
 
-  // The phone's Library button returns to the library last open on this server.
+  // The phone's Library button returns to the library last open on this server, as it was.
   const here = catalog.server.machineIdentifier;
-  const openedSection = view.kind === "Section" ? view.sectionKey : undefined;
   useEffect(() => {
-    if (openedSection !== undefined) Storage.saveLibrary(here, openedSection);
-  }, [here, openedSection]);
-  const saved = Storage.library(here);
-  const lastLibrary = saved !== undefined && LibraryTabs.has(catalog, saved) ? saved : undefined;
+    if (view.kind === "Section") Storage.saveLibrary(here, view);
+  }, [here, view]);
+  const saved = view.kind === "Section" ? view : Storage.library(here);
+  const lastLibrary =
+    saved !== undefined && LibraryTabs.has(catalog, saved.sectionKey) ? saved : undefined;
 
   /**
    * What is watched of `item`: itself, or the episode that a show or season goes on with. Without
@@ -245,6 +245,10 @@ export function SignedIn(props: {
   const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
   const activeSectionKey =
     activeLibraryTab?.kind === "Section" ? activeLibraryTab.library.section.key : undefined;
+  const pivots =
+    activeSectionKey !== undefined && libraryRoute !== undefined
+      ? LibraryTabs.pivots(catalog, activeSectionKey, libraryRoute)
+      : [];
   // `/library/movies` shows a library too, which the sidebar knows by its key.
   const shownView: View =
     libraryRoute !== undefined && activeSectionKey !== undefined
@@ -326,10 +330,14 @@ export function SignedIn(props: {
                     center={
                       activeSectionKey !== undefined && libraryRoute !== undefined ? (
                         <LibraryPivotTabs
-                          active={LibraryTabs.pivot(libraryRoute)}
-                          onSelect={(pivot) =>
-                            nav.go({ kind: "Section", sectionKey: activeSectionKey, pivot })
-                          }
+                          pivots={pivots}
+                          active={LibraryTabs.pivot(libraryRoute, pivots)}
+                          routeOf={(pivot) => ({
+                            kind: "Section",
+                            sectionKey: activeSectionKey,
+                            pivot,
+                          })}
+                          onSelect={(route) => nav.go(route)}
                         />
                       ) : undefined
                     }
@@ -559,6 +567,7 @@ export function SignedIn(props: {
                   current={current}
                   {...libraryPicker}
                   lastLibrary={lastLibrary}
+                  onOpenLibrary={(route) => nav.open(route)}
                   homeUsers={homeUsers}
                   onSwitchProfile={switchToProfile}
                   onNavigate={navigate}

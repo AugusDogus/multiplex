@@ -1,5 +1,5 @@
 import { Result, Schema as S } from "effect";
-import { BrowseQuery, type LibraryPivot } from "../client/browse";
+import { BrowseQuery, LibraryPivot } from "../client/browse";
 import { type Collection, MediaKind } from "../client/library";
 
 /**
@@ -112,19 +112,12 @@ const kindSlugs = {
 const kindOfSlug = (slug: string): MediaKind | undefined =>
   MediaKind.all.find((kind) => kindSlugs[kind] === slug);
 
-const pivots: readonly LibraryPivot[] = [
-  "recommended",
-  "library",
-  "collections",
-  "playlists",
-  "categories",
-];
 const filterName = /^[A-Za-z][A-Za-z0-9.]{0,40}$/;
 const own = new Set(["section", "pivot", "type", "sort", "server"]);
 
 /** Tab, filters and sort from a library address; parts that make no sense are left out. */
 function section(sectionKey: string, params: URLSearchParams): Route {
-  const pivot = pivots.find((p) => p === params.get("pivot"));
+  const pivot = LibraryPivot.literals.find((p) => p === params.get("pivot"));
   if (pivot !== "library")
     return {
       kind: "Section",

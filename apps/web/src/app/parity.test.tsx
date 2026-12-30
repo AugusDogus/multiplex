@@ -836,6 +836,7 @@ test("the phone nav has exactly the contract's tabs", () => {
       server={server}
       servers={[server]}
       lastLibrary={undefined}
+      onOpenLibrary={noop}
       homeUsers={[]}
       onSwitchProfile={() => Promise.resolve(undefined)}
       current={Route.home}

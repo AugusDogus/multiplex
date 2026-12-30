@@ -267,6 +267,40 @@ function page(
   });
 }
 
+const pivots = (type: string | undefined) =>
+  type === "photo"
+    ? ["recommended", "library", "playlists"]
+    : ["recommended", "library", "collections", "playlists", "categories"];
+/** What the server has to browse, and by which tabs. Photos have no collections or genres here. */
+function providers() {
+  const Directory = sections.map(({ key, type, title }) => ({
+    id: key,
+    key: `/library/sections/${key}`,
+    type,
+    title,
+    Pivot: pivots(type).map((id) => ({ id, key: `/library/sections/${key}/${id}`, title: id })),
+  }));
+  return {
+    MediaContainer: {
+      size: 1,
+      MediaProvider: [
+        {
+          identifier: "com.plexapp.plugins.library",
+          title: "Library",
+          Feature: [
+            {
+              key: "/library/sections",
+              type: "content",
+              Directory: [{ title: "Home" }, ...Directory],
+            },
+            { key: "/hubs/search", type: "search" },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 export function library(fixture: EmulateFixture = "default", films?: Films) {
   const tuners = new Map<string, Tuner>();
   const history = playbackHistory(fixture, films);
@@ -505,6 +539,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
     if (req.method !== "GET" && req.method !== "HEAD") return;
     if (path === "/library/sections")
       return Response.json({ MediaContainer: { size: sections.length, Directory: sections } });
+    if (path === "/media/providers") return Response.json(providers());
     const match = /^\/library\/metadata\/(\d+)(\/children)?$/.exec(path);
     const includeMarkers = q.get("includeMarkers") === "1" || (match && !match[2]);
     /** Shows and seasons carry how many episodes they hold and how many were watched. */

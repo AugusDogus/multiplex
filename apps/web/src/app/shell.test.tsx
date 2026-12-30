@@ -171,14 +171,32 @@ describe("Library", () => {
 
   test("a library opens on Recommended; its address picks another tab", () => {
     const route: LibraryRoute = { kind: "Section", sectionKey: "1" };
-    expect(LibraryTabs.pivot(route)).toBe("recommended");
-    expect(LibraryTabs.pivot({ ...route, pivot: "categories" })).toBe("categories");
     const data = catalog({ libraries: [films] });
+    const pivots = LibraryTabs.pivots(data, "1", route);
+    expect(LibraryTabs.pivot(route, pivots)).toBe("recommended");
+    expect(LibraryTabs.pivot({ ...route, pivot: "categories" }, pivots)).toBe("categories");
     expect(render(data, route)).toContain("Loading Movies recommendations");
     expect(render(data, { ...route, pivot: "categories" })).toContain("Loading Movies categories");
     const browse = render(data, { ...route, pivot: "library" });
     expect(browse).toContain('aria-label="Sort by Title, ascending"');
     expect(browse).toContain("Loading Movies");
+  });
+
+  test("a library has the tabs its server offers, and the one its address asks for", () => {
+    const route: LibraryRoute = { kind: "Section", sectionKey: "1" };
+    const all = ["recommended", "library", "collections", "playlists", "categories"] as const;
+    expect(LibraryTabs.pivots(catalog({ libraries: [films] }), "1", route)).toEqual(all);
+    const data = catalog({ libraries: [films], pivots: { "1": ["library", "playlists"] } });
+    const pivots = LibraryTabs.pivots(data, "1", route);
+    expect(pivots).toEqual(["library", "playlists"]);
+    expect(LibraryTabs.pivot(route, pivots)).toBe("library");
+    expect(LibraryTabs.pivots(data, "1", { ...route, pivot: "categories" })).toEqual([
+      "library",
+      "playlists",
+      "categories",
+    ]);
+    // A library that the server did not name keeps them all.
+    expect(LibraryTabs.pivots(data, "2", route)).toEqual(all);
   });
 
   test("every section is its own library under its real title, even two of one kind", () => {
