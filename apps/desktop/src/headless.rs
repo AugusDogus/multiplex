@@ -295,6 +295,7 @@ pub fn capture_player(
             crate::quality::Quality::Original,
             id,
             crate::quality::Subtitles::Off,
+            0,
         )?;
         session.prime_transcode(&hls)?;
         hls

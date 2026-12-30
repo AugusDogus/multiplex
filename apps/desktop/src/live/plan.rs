@@ -88,12 +88,14 @@ impl Worker {
         result
     }
 
-    // Plans `details`, which a track switch commits only after its stream loads.
+    // Plans `details`, which a track switch commits only after its stream loads. Whoever loads it
+    // seeks to `at_ms`.
     pub(super) fn plan(
         &mut self,
         details: &PlaybackDetails,
         quality: Quality,
         force_hls: bool,
+        at_ms: u64,
     ) -> Result<url::Url> {
         let direct = self.direct.as_ref().ok_or(Error::Media)?;
         let subtitles = Subtitles::for_details(details);
@@ -109,7 +111,7 @@ impl Worker {
             self.persist_streams(audio, subtitle)?;
             let hls = self
                 .session
-                .hls(&self.playing_key, quality, id, subtitles)?;
+                .hls(&self.playing_key, quality, id, subtitles, at_ms)?;
             self.session.prime_transcode(&hls)?;
             hls
         } else {
@@ -159,7 +161,8 @@ impl Worker {
         } else if let Some(ms) = player.sample()? {
             tel.position_ms = ms;
         }
-        let url = self.plan(details, quality, force_hls)?;
+        let at_ms = player.prepared_from(tel.position_ms);
+        let url = self.plan(details, quality, force_hls, at_ms)?;
         self.report_readiness(false);
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut reload = || -> Result<()> {

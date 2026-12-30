@@ -3,6 +3,7 @@
 //! libsoup before 3.6.6, which Ubuntu 24.04 ships, reads a null pointer when a request is cancelled
 //! just as its headers arrive. Every seek and every close cancels one, and nothing outside libsoup
 //! can choose the moment, so the player does not use it.
+use crate::head_start::{self, HeadStart};
 use gstreamer::{self as gst, glib, prelude::*, subclass::prelude::*};
 use gstreamer_base::{
     self as gst_base,
@@ -57,6 +58,13 @@ glib::wrapper! {
     pub struct HttpSource(ObjectSubclass<imp::HttpSource>)
         @extends gst_base::PushSrc, gst_base::BaseSrc, gst::Element, gst::Object,
         @implements gst::URIHandler;
+}
+
+impl HttpSource {
+    /// Lets the source see whether the player that reads from it still has to seek.
+    pub(crate) fn follow(&self, start: HeadStart) {
+        *lock(&self.imp().start) = Some(start);
+    }
 }
 
 /// What the headers said about the whole file.
@@ -161,12 +169,23 @@ fn read(
         200..=299 => response.body().content_length(),
         status => return Err(Failure::Status(status)),
     };
-    let head = Head {
+    let playlist = start == 0 && stop.is_none() && head_start::is_playlist(uri);
+    let mut head = Head {
         size,
         // A server may leave out that it serves ranges, but not that it does not.
         ranges: text(header::ACCEPT_RANGES).is_none_or(|v| !v.eq_ignore_ascii_case("none")),
         address: response.get_uri().to_string(),
     };
+    if playlist {
+        let mut body = response.into_body();
+        let text = body.read_to_string().map_err(|_| Failure::Connection)?;
+        let text = head_start::mark(&text).unwrap_or(text);
+        head.size = Some(text.len() as u64);
+        if messages.send(Message::Head(head)).is_err() {
+            return Ok(());
+        }
+        return send_all(text.as_bytes(), messages);
+    }
     if messages.send(Message::Head(head)).is_err() {
         return Ok(());
     }
@@ -443,6 +462,9 @@ mod imp {
     #[derive(Default)]
     pub struct HttpSource {
         reader: Reader,
+        /// The address as it was given, which may name another piece to read instead.
+        given: Mutex<Option<String>>,
+        pub(super) start: Mutex<Option<HeadStart>>,
         /// Whether the segment knows the length.
         told: AtomicBool,
     }
@@ -499,7 +521,8 @@ mod imp {
                 let message = "The address cannot change while it is being read";
                 return Err(glib::Error::new(gst::URIError::BadState, message));
             }
-            *lock(&self.reader.uri) = Some(uri.to_owned());
+            *lock(&self.given) = Some(uri.to_owned());
+            *lock(&self.reader.uri) = Some(head_start::resolve(uri, None));
             Ok(())
         }
     }
@@ -509,6 +532,11 @@ mod imp {
         fn start(&self) -> Result<(), gst::ErrorMessage> {
             self.told.store(false, Ordering::Relaxed);
             self.reader.reset();
+            let start = lock(&self.start);
+            let given = lock(&self.given);
+            *lock(&self.reader.uri) = given
+                .as_ref()
+                .map(|given| head_start::resolve(given, start.as_ref()));
             Ok(())
         }
 

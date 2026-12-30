@@ -68,19 +68,37 @@ pub(crate) fn transcode_session(url: &Url) -> Option<uuid::Uuid> {
     let (_, id) = url.query_pairs().find(|(name, _)| name == "session")?;
     uuid::Uuid::parse_str(&id).ok()
 }
+/// Where the server was told to begin preparing the stream at `address`.
+#[cfg(test)]
+pub(crate) fn begins_ms(address: &str) -> u64 {
+    let url = Url::parse(address).ok();
+    let offset = url.as_ref().and_then(|url| {
+        let (_, offset) = url.query_pairs().find(|(name, _)| name == "offset")?;
+        offset.parse::<f64>().ok()
+    });
+    (offset.unwrap_or(0.0) * 1000.0).round() as u64
+}
 impl Session {
     /// Original here means uncapped fallback after a failed direct decode.
     pub fn transcode_url(&self, key: &str, quality: Quality) -> Result<Url> {
-        self.hls(key, quality, uuid::Uuid::new_v4(), Subtitles::Off)
+        self.hls(key, quality, uuid::Uuid::new_v4(), Subtitles::Off, 0)
     }
+    /// PMS prepares the stream from `at_ms`. The playlist still covers the whole title and its clock
+    /// stays the same, so the player has to seek there as well.
     pub(crate) fn hls(
         &self,
         key: &str,
         quality: Quality,
         session: uuid::Uuid,
         subtitles: Subtitles,
+        at_ms: u64,
     ) -> Result<Url> {
-        self.hls_path(&metadata_path(key)?, quality, session, subtitles)
+        let mut url = self.hls_path(&metadata_path(key)?, quality, session, subtitles)?;
+        if at_ms > 0 {
+            let seconds = (at_ms as f64 / 1000.0).to_string();
+            url.query_pairs_mut().append_pair("offset", &seconds);
+        }
+        Ok(url)
     }
     /// Transcodes whatever PMS serves at `path`: a library item or a tuned live session.
     pub(crate) fn hls_path(
