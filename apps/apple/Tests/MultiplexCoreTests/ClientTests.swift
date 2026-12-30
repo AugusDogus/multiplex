@@ -1439,6 +1439,7 @@ struct AccountAndDeepLinkTests {
 
         // Once Server A reconnects, flush sends the finished title strictly to Server A, as one view, and ignores other profiles.
         let httpBoth = FakeHTTP([
+            "server-a.abc.plex.direct/library/metadata/101": FakeHTTP.json(#"{"MediaContainer":{"Metadata":[{"ratingKey":"101","key":"/library/metadata/101","type":"movie","title":"Patton"}]}}"#),
             "server-a.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
             "server-a.abc.plex.direct/:/scrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
             "server-b.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
@@ -1456,7 +1457,7 @@ struct AccountAndDeepLinkTests {
         let requests = await httpBoth.requests
         #expect(requests.allSatisfy { $0.url.host == "server-a.abc.plex.direct" })
         #expect(requests.allSatisfy { $0.headers["X-Plex-Token"] == "token-a" })
-        #expect(requests.map(\.url.path) == ["/:/scrobble"])
+        #expect(requests.map(\.url.path) == ["/library/metadata/101", "/:/scrobble"])
     }
 
     @Test func plexHomeListsUsersAndSwitchesWithPIN() async throws {

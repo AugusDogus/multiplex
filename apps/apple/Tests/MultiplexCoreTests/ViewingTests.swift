@@ -11,7 +11,11 @@ private actor CountingServer: HTTPTransport {
     private(set) var views = 0
     private(set) var placeMs = 0.0
 
-    init(threshold: Double, losing: Int = 0) {
+    /// What the server had before.
+    private let title: String
+
+    init(threshold: Double, losing: Int = 0, title: String = #""ratingKey":"101""#) {
+        self.title = #"{"MediaContainer":{"Metadata":[{"key":"/library/metadata/101","type":"movie","title":"Heat",\#(title)}]}}"#
         self.threshold = threshold
         self.losing = losing
     }
@@ -21,6 +25,7 @@ private actor CountingServer: HTTPTransport {
             losing -= 1
             throw .transport(operation: operation, url: request.url.absoluteString, reason: "lost")
         }
+        if request.url.path == "/library/metadata/101" { return HTTPResponse(status: 200, body: Data(title.utf8)) }
         let items = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func number(_ name: String) -> Double { items.first { $0.name == name }?.value.flatMap(Double.init) ?? 0 }
         if request.url.path == "/:/scrobble" {
@@ -129,6 +134,52 @@ struct ViewingTests {
             #expect(sent.flushedKeys == [key])
             #expect(await http.views == 1)
             #expect(await http.placeMs == placeMs)
+        }
+    }
+
+    /// What becomes of a kept place, given what its server has of the title by then.
+    @Test(arguments: [
+        ("untouched", #""viewOffset":20000,"lastViewedAt":900"#, 50_000.0),
+        ("already there", #""viewOffset":50400,"lastViewedAt":2000"#, 0),
+        ("watched on elsewhere", #""viewOffset":70000,"lastViewedAt":2000"#, 0),
+        ("finished elsewhere", #""viewCount":1,"lastViewedAt":2000"#, 0),
+        ("elsewhere before that", #""viewOffset":70000,"lastViewedAt":900"#, 50_000),
+        ("the clocks may differ", #""viewOffset":70000,"lastViewedAt":950"#, 0),
+        ("no word of when", #""viewOffset":70000"#, 0),
+    ])
+    func aKeptPlaceNeverReplacesANewerOne(_ what: String, there: String, sentMs: Double) async {
+        let http = CountingServer(threshold: 0.9, title: #""ratingKey":"101",\#(there)"#)
+        let record = OfflinePlaybackProgress(
+            key: key, title: "Heat", positionMs: 50_000, durationMs: 100_000, isFinished: false, isAtEnd: false,
+            updatedAt: Date(timeIntervalSince1970: 1_000), known: KnownPlace(offsetMs: 20_000, viewCount: 0)
+        )
+        let result = await OfflinePlaybackProgress.flush([record], profileUUID: "u", servers: [Fixtures.server], context: context(http))
+        #expect(result.flushedKeys == [key], "\(what)")
+        #expect(await http.placeMs == sentMs, "\(what)")
+    }
+
+    @Test func aViewingTheServerCountedIsNotCountedAgain() async {
+        let finished = OfflinePlaybackProgress(
+            key: key, title: "Heat", positionMs: 100_000, durationMs: 100_000, isFinished: true, isAtEnd: true,
+            updatedAt: Date(timeIntervalSince1970: 1_000), known: KnownPlace(offsetMs: 20_000, viewCount: 1)
+        )
+        for (views, sent) in [(1, 1), (2, 0)] {
+            let http = CountingServer(threshold: 0.9, title: #""viewOffset":\#(views == 1 ? 20_000 : 0),"viewCount":\#(views),"ratingKey":"101""#)
+            let result = await OfflinePlaybackProgress.flush([finished], profileUUID: "u", servers: [Fixtures.server], context: context(http))
+            #expect(result.flushedKeys == [key])
+            #expect(await http.views == sent)
+        }
+    }
+
+    @Test func theReporterKnowsWhatTheServerHas() async throws {
+        let reporter = ViewingReporter()
+        reporter.opens("101", KnownPlace(offsetMs: 5_000, viewCount: 2))
+        for (positionMs, known) in [(50_000, KnownPlace(offsetMs: 50_000, viewCount: 2)), (95_000, KnownPlace(offsetMs: 0, viewCount: 3)), (99_000, KnownPlace(offsetMs: 0, viewCount: 3))] {
+            let report = ProgressReport(
+                ratingKey: "101", state: .playing, positionMs: UInt64(positionMs), durationMs: 100_000, isWatched: positionMs >= 90_000, placeMs: 50_000
+            )
+            try await reporter.send(report, id: "101", context: context(CountingServer(threshold: 0.9)), server: Fixtures.server)
+            #expect(reporter.known("101") == known)
         }
     }
 }

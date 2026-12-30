@@ -19,7 +19,7 @@ struct AppSheetView: View {
         switch sheet {
         case .account: AccountDrawer()
         case .libraries: LibrarySwitcher()
-        case let .continueWatching(item): ContinueWatchingDrawer(item: item)
+        case let .continueWatching(item): ContinueWatchingDrawer(item: app.placed(item))
         case let .invite(item): InviteSheet(purpose: .newRoom(item), dismiss: close)
         case .roomInvite: InviteSheet(purpose: .activeRoom, dismiss: close)
         case let .info(item): MediaInfoSheet(item: item, dismiss: close)

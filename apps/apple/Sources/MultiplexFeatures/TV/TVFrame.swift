@@ -54,6 +54,7 @@ struct TVSpotlight: Equatable {
 extension AppModel {
     /// `item` as a title block and backdrop.
     func spotlight(for item: MediaItem, on source: VerifiedServer? = nil) -> TVSpotlight {
+        let item = source == nil || source == server ? placed(item) : item
         // Music has covers, not backdrops: stretched across the page they only repeat the tile.
         let isMusic = ["artist", "album", "track"].contains(item.type)
         let backdrop = isMusic ? item.art ?? item.grandparentArt : item.backdropPath

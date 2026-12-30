@@ -90,6 +90,9 @@ public final class AppModel {
     /// The sign-in `reconnect` opens, and whether it is the saved one.
     @ObservationIgnored private var reachingAccount: (token: String, persist: Bool)?
     @ObservationIgnored private var pickTask: Task<Void, Never>?
+    /// Asks the current server until it answers again, after it did not.
+    @ObservationIgnored private var watch: Reconnect<Void>?
+    @ObservationIgnored private var isSendingPlaces = false
     /// The server picked from the list while the wanted one does not answer.
     private(set) var serverPick: ServerPick?
     @ObservationIgnored private var watchlistTask: Task<Void, Never>?
@@ -193,8 +196,12 @@ public final class AppModel {
         player.onProgressCommitted = { [weak self] in
             guard let self else { return }
             self.libraryRevision += 1
-            Task { await self.refreshContinueWatching() }
+            Task {
+                await self.sendKeptPlaces()
+                await self.refreshContinueWatching()
+            }
         }
+        player.onServerSilent = { [weak self] in self?.doubtServer() }
         player.onWatched = { [weak self] item in
             self?.updateCached(item.ratingKey) { $0.markingWatched(true) }
         }
@@ -225,6 +232,7 @@ public final class AppModel {
                 self.reconnect?.again(restart: true)
                 return
             }
+            self.watch?.again(restart: true)
             self.player.askServerAgain()
             Task { await self.refresh() }
         }
@@ -619,6 +627,7 @@ public final class AppModel {
         reachingAccount = nil
         pickTask?.cancel()
         serverPick = nil
+        stopWatch()
     }
 
     /// Tries now, for a viewer who asks for it or is back in front.
@@ -704,6 +713,7 @@ public final class AppModel {
         player.stop()
         // Joining a room on `next` switches to it on the way in, and must not stop that join.
         if room.isActive { room.close() }
+        stopWatch()
         server = next
         downloads.setScope(profileUUID: session?.user.uuid ?? downloads.activeProfileUUID, serverMachineIdentifier: next.machineIdentifier)
         player.server = next
@@ -712,6 +722,57 @@ public final class AppModel {
         router.clearPages()
         remember(next)
         return true
+    }
+
+    // MARK: A server that went away
+
+    /// Looks whether the current server is still there, and asks until it is. One that answers is never asked.
+    private func doubtServer() {
+        guard phase == .ready, watch == nil, let server, let session else { return }
+        let link = Reconnect<Void>(
+            Reaching(server: server.name, user: session.user.title),
+            attempt: { [context] tries in
+                await Discovery.check(context, server, tries: tries).map { .failed(Unreached($0)) } ?? .opened(())
+            },
+            onChange: { _ in },
+            onOpened: { [weak self] in self?.serverIsBack() },
+            onRefused: {}
+        )
+        watch = link
+        link.start()
+    }
+
+    private func serverIsBack() {
+        watch = nil
+        player.askServerAgain()
+        Task {
+            if await sendKeptPlaces() { await refreshContinueWatching() }
+        }
+    }
+
+    private func stopWatch() {
+        watch?.stop()
+        watch = nil
+    }
+
+    /// Tells the servers the places they have not heard of. Not while they send something: at a report that a
+    /// title has stopped, a Plex server ends every file on its way to the account. Returns whether any went.
+    @discardableResult
+    private func sendKeptPlaces() async -> Bool {
+        guard let profileUUID = session?.user.uuid, !servers.isEmpty, !player.isStreaming, !player.isSayingGoodbye, !isSendingPlaces else { return false }
+        isSendingPlaces = true
+        defer { isSendingPlaces = false }
+        let before = downloads.pendingProgress.count
+        await flushPendingOfflineProgress(profileUUID: profileUUID, servers: servers)
+        return downloads.pendingProgress.count < before
+    }
+
+    /// `item` where the viewer left it, also when its server does not know yet.
+    func placed(_ item: MediaItem) -> MediaItem {
+        guard let server, let profileUUID = session?.user.uuid else { return item }
+        return item.placed(at: downloads.offlineProgress(for: DownloadKey(
+            profileUUID: profileUUID, serverMachineIdentifier: server.machineIdentifier, ratingKey: item.ratingKey
+        )))
     }
 
     // MARK: Opening pages
@@ -921,9 +982,7 @@ public final class AppModel {
     /// guide and Watch Together rooms.
     public func refresh() async {
         let rooms = Task { await self.room.refreshRooms() }
-        if let profileUUID = session?.user.uuid, !servers.isEmpty {
-            await flushPendingOfflineProgress(profileUUID: profileUUID, servers: servers)
-        }
+        await sendKeptPlaces()
         refreshWatchlistInBackground()
         do throws(PlexError) {
             try await reload()
@@ -1486,7 +1545,7 @@ public final class AppModel {
 
     /// Plays `item`. The active room's own title returns to the room; any other title closes the
     /// room first, so solo playback never routes play, pause or seek to an old room.
-    public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = []) {
+    public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = [], fromStart: Bool = false) {
         if room.isActive {
             if room.room?.source?.key == item.key {
                 room.reopenPlayer()
@@ -1494,7 +1553,7 @@ public final class AppModel {
             }
             room.close()
         }
-        player.play(item, queue: queue, episodeQueue: episodeQueue)
+        player.play(item, queue: queue, episodeQueue: episodeQueue, fromStart: fromStart)
     }
 
     /// Plays a list from its first title. Songs go on through it, or through `shuffled` in any order.
@@ -1521,7 +1580,7 @@ public final class AppModel {
 
     /// Plays `item` from the beginning, ignoring its resume point.
     func restart(_ item: MediaItem) {
-        play(item.clearingResumePoint())
+        play(item.clearingResumePoint(), fromStart: true)
     }
 
     /// Whether Play Next and Add to Queue apply to `item`: only while something like it plays from this server.
