@@ -3,6 +3,7 @@ package gg.multiplex.core.discover
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.HttpMethod
+import gg.multiplex.core.net.Listing
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
@@ -61,11 +62,12 @@ private data class WatchlistBody(@SerialName("MediaContainer") val container: Wa
 @Serializable
 private data class WatchlistContainer(
     val totalSize: Int? = null,
-    @SerialName("Metadata") val metadata: List<WatchlistItem> = emptyList(),
+    /** Null for each entry that cannot be read. */
+    @Listing @SerialName("Metadata") val metadata: List<WatchlistItem?> = emptyList(),
 )
 
-/** One page of the watchlist and the total Discover reported. */
-data class WatchlistPage(val items: List<WatchlistItem>, val totalSize: Int?)
+/** One page of the watchlist and the total Discover reported. [received] also counts the entries that could not be read. */
+data class WatchlistPage(val items: List<WatchlistItem>, val totalSize: Int?, val received: Int = items.size)
 
 /** Client-direct Discover Watchlist on `discover.provider.plex.tv`, with the account token. */
 class WatchlistClient(private val context: PlexContext, private val http: PlexHttp) {
@@ -74,7 +76,7 @@ class WatchlistClient(private val context: PlexContext, private val http: PlexHt
         val path = "/library/sections/watchlist/all?X-Plex-Container-Start=${start.coerceAtLeast(0)}&X-Plex-Container-Size=${size.coerceAtLeast(1)}"
         return resolveUrl(operation, context.endpoints.discover, path).flatMap { url ->
             http.json(operation, url, WatchlistBody.serializer(), token = session.token)
-        }.map { WatchlistPage(it.container.metadata, it.container.totalSize) }
+        }.map { WatchlistPage(it.container.metadata.filterNotNull(), it.container.totalSize, it.container.metadata.size) }
     }
 
     /**
@@ -91,9 +93,9 @@ class WatchlistClient(private val context: PlexContext, private val http: PlexHt
                 is PlexResult.Err -> return loaded
             }
             items += page.items
-            start += page.items.size
+            start += page.received
             val total = page.totalSize
-            if (page.items.isEmpty() || total == null || start >= total) return PlexResult.ok(items.distinctBy { it.ratingKey })
+            if (page.received == 0 || total == null || start >= total) return PlexResult.ok(items.distinctBy { it.ratingKey })
         }
         return PlexResult.ok(items.distinctBy { it.ratingKey })
     }

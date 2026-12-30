@@ -10,10 +10,18 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonPrimitive
 
+/** Which spellings each serializer here accepts, by the name of its descriptor. */
+internal val LenientSpellings: Map<String, (JsonPrimitive) -> Boolean> = mapOf(
+    LenientInt.descriptor.serialName to { it.content.toIntOrNull() != null },
+    LenientLong.descriptor.serialName to { it.content.toLongOrNull() != null },
+    LenientBoolean.descriptor.serialName to { LenientBoolean.parse(it) != null },
+)
+
 /**
  * Real Plex servers send some numeric and flag fields as strings (`"childCount":"3"`) or as `0`/`1`.
  * These serializers accept exactly those spellings and still reject anything else (`"three"`,
  * `"yes"`, `2.5`, `null` where a value is required), so a field only gets the leniency Plex actually needs.
+ * What they reject is odd, and [Lenient] drops it.
  */
 private fun Decoder.primitive(kind: String): JsonPrimitive {
     val json = this as? JsonDecoder ?: throw SerializationException("$kind fields can only be decoded from JSON")
@@ -51,9 +59,10 @@ internal object LenientBoolean : KSerializer<Boolean> {
 
     override fun deserialize(decoder: Decoder): Boolean {
         val primitive = decoder.primitive("a boolean")
-        val accepted = if (primitive.isString) STRING_FLAGS else BARE_FLAGS
-        return accepted[primitive.content] ?: throw SerializationException("Expected a boolean or 0/1, got $primitive")
+        return parse(primitive) ?: throw SerializationException("Expected a boolean or 0/1, got $primitive")
     }
+
+    fun parse(primitive: JsonPrimitive): Boolean? = (if (primitive.isString) STRING_FLAGS else BARE_FLAGS)[primitive.content]
 
     override fun serialize(encoder: Encoder, value: Boolean) = encoder.encodeBoolean(value)
 

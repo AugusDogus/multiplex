@@ -3,6 +3,7 @@ package gg.multiplex.core.together
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.HttpMethod
+import gg.multiplex.core.net.Listing
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
@@ -17,8 +18,9 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.net.URLEncoder
 
+/** Whoever has no name that can be shown is in the room all the same, which others then have not left. */
 @Serializable
-data class RoomUser(val id: Long, val title: String)
+data class RoomUser(val id: Long, val title: String = "Someone")
 
 @Serializable
 data class Room(
@@ -51,7 +53,7 @@ data class RoomInput(val title: String, val sourceUri: String, val users: List<L
 private data class InviteInput(val users: List<Long>)
 
 @Serializable
-private data class RoomList(val rooms: List<Room> = emptyList())
+private data class RoomList(@Listing val rooms: List<Room> = emptyList())
 
 /** `server://<machineIdentifier>/com.plexapp.plugins.library<key>`, as Plex clients name what a room plays. */
 data class SourceUri(val machineIdentifier: String, val key: String) {

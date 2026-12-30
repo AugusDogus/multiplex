@@ -49,7 +49,7 @@ class PlexHttp(
 
     private fun <T> decode(operation: String, url: HttpUrl, decoder: DeserializationStrategy<T>, text: String): PlexResult<T> =
         try {
-            PlexResult.ok(PlexJson.decodeFromString(decoder, text))
+            PlexResult.ok(Lenient.decode(decoder, text))
         } catch (e: IllegalArgumentException) {
             // A SerializationException is one of these too. It goes on to quote the answer, which may hold a token.
             PlexResult.err(PlexError.Decode(operation, redact(url), e.message?.lineSequence()?.first() ?: "unreadable JSON", unreadable(url)))

@@ -2,9 +2,11 @@ package gg.multiplex.core.media
 
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.net.HttpMethod
+import gg.multiplex.core.net.Listing
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.Reshaping
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.resolveUrl
@@ -19,7 +21,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonTransformingSerializer
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLEncoder
 import kotlin.math.roundToInt
@@ -28,33 +29,37 @@ import kotlin.math.roundToInt
 private data class Container<T>(@SerialName("MediaContainer") val container: T)
 
 @Serializable
-private data class MetadataBody(@SerialName("Metadata") val metadata: List<MediaItem> = emptyList())
+private data class MetadataBody(@Listing @SerialName("Metadata") val metadata: List<MediaItem> = emptyList())
 
+/** The answer about one title. */
+@Serializable
+private data class OneItemBody(@Listing(needsOne = true) @SerialName("Metadata") val metadata: List<MediaItem> = emptyList())
+
+/** A part of a long list, with a null for each row that cannot be read. */
 @Serializable
 private data class PagedMetadataBody(
     val totalSize: Int? = null,
-    val offset: Int? = null,
-    @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
+    @Listing @SerialName("Metadata") val metadata: List<MediaItem?> = emptyList(),
 )
 
 /** Some PMS versions wrap hub items in `Hub`, others (`/hubs/.../items`) return `Metadata` directly. */
 @Serializable
 private data class HubsBody(
-    @SerialName("Hub") val hubs: List<Hub> = emptyList(),
-    @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
+    @Listing @SerialName("Hub") val hubs: List<Hub> = emptyList(),
+    @Listing @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
 )
 
 @Serializable
-private data class CollectionsBody(@SerialName("Metadata") val metadata: List<MediaCollection> = emptyList())
+private data class CollectionsBody(@Listing @SerialName("Metadata") val metadata: List<MediaCollection> = emptyList())
 
 @Serializable
-private data class PlaylistsBody(@SerialName("Metadata") val metadata: List<RawPlaylist> = emptyList())
+private data class PlaylistsBody(@Listing @SerialName("Metadata") val metadata: List<RawPlaylist> = emptyList())
 
 @Serializable
-private data class SectionsBody(@SerialName("Directory") val directory: List<Section> = emptyList())
+private data class SectionsBody(@Listing @SerialName("Directory") val directory: List<Section> = emptyList())
 
 @Serializable
-private data class DvrBody(@SerialName("Dvr") val dvrs: List<Dvr> = emptyList())
+private data class DvrBody(@Listing @SerialName("Dvr") val dvrs: List<Dvr> = emptyList())
 
 @Serializable
 private data class RawChannel(
@@ -83,8 +88,8 @@ private data class RawChannel(
 }
 
 /** One program, which Plex sends bare here though it lists programs everywhere else. */
-private object TunedProgram : JsonTransformingSerializer<List<MediaItem>>(ListSerializer(MediaItem.serializer())) {
-    override fun transformDeserialize(element: JsonElement): JsonElement = element as? JsonArray ?: JsonArray(listOf(element))
+private object TunedProgram : Reshaping<List<MediaItem>>(ListSerializer(MediaItem.serializer())) {
+    override fun shape(element: JsonElement): JsonElement = element as? JsonArray ?: JsonArray(listOf(element))
 }
 
 @Serializable
@@ -106,7 +111,7 @@ private data class TuneBody(
 }
 
 @Serializable
-private data class ChannelBody(@SerialName("Channel") val channels: List<RawChannel> = emptyList())
+private data class ChannelBody(@Listing @SerialName("Channel") val channels: List<RawChannel> = emptyList())
 
 /** `/:/timeline` playback states, as on Web: a stall is still `playing`, so buffering is never its own report. */
 enum class TimelineState(val wire: String) {
@@ -160,18 +165,18 @@ class LibraryClient(private val http: PlexHttp) {
     /** One library's own hubs (`/hubs/sections/{key}`), such as Recently Added in it; empty hubs are dropped. */
     suspend fun sectionHubs(server: VerifiedServer, sectionKey: String, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
         pms(server, "Load hubs for library section $sectionKey", "/hubs/sections/${encode(sectionKey)}?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
-            .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
+            .map { body -> body.hubs.filter { it.title.isNotBlank() && it.items.isNotEmpty() } }
 
     /** The server's Home rows (`GET /hubs`) under their Plex titles. Continue Watching has its own row, and empty hubs are dropped. */
     suspend fun homeHubs(server: VerifiedServer, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
         pms(server, "Load Home on ${server.name}", "/hubs?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
-            .map { body -> body.hubs.filter { it.items.isNotEmpty() && !it.isContinueWatching } }
+            .map { body -> body.hubs.filter { it.title.isNotBlank() && it.items.isNotEmpty() && !it.isContinueWatching } }
 
     /** One [page] of everything behind a hub's `key`. */
     suspend fun hubItems(server: VerifiedServer, key: String, page: Page): PlexResult<ItemsPage> {
         val separator = if ('?' in key) '&' else '?'
         return pms(server, "Load $key", "$key$separator${page.query}", PagedMetadataBody.serializer())
-            .map { ItemsPage(it.metadata, it.offset ?: page.start, it.totalSize) }
+            .map { ItemsPage.of(it.metadata, page, it.totalSize) }
     }
 
     /** What the Library tab can show for a section: its types, each with the filters and sorts the server offers. */
@@ -187,7 +192,7 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun browse(server: VerifiedServer, sectionKey: String, query: LibraryQuery, page: Page): PlexResult<ItemsPage> {
         val parameters = query.parameters.joinToString("&") { (name, value) -> "${encode(name)}=${encode(value)}" }
         return pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all?$parameters&${page.query}", PagedMetadataBody.serializer())
-            .map { ItemsPage(it.metadata, it.offset ?: page.start, it.totalSize) }
+            .map { ItemsPage.of(it.metadata, page, it.totalSize) }
     }
 
     /** The values [filter] offers, such as every genre in the section. */
@@ -204,7 +209,7 @@ class LibraryClient(private val http: PlexHttp) {
     /** The rows of titles like [ratingKey]: similar ones, and more with its cast. */
     suspend fun related(server: VerifiedServer, ratingKey: String, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
         pms(server, "Load titles related to $ratingKey", "/library/metadata/${encode(ratingKey)}/related?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
-            .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
+            .map { body -> body.hubs.filter { it.title.isNotBlank() && it.items.isNotEmpty() } }
 
     /** The section's genres as art tiles; each opens the Library tab filtered to it. */
     suspend fun categories(server: VerifiedServer, sectionKey: String): PlexResult<List<LibraryCategory>> =
@@ -320,7 +325,7 @@ class LibraryClient(private val http: PlexHttp) {
 
     /** One item by metadata key, for example the one a Watch Together room points at. */
     suspend fun item(server: VerifiedServer, key: String): PlexResult<MediaItem> =
-        pms(server, "Load $key", key, MetadataBody.serializer()).flatMap { body ->
+        pms(server, "Load $key", key, OneItemBody.serializer()).flatMap { body ->
             val first = body.metadata.firstOrNull()
             if (first == null) {
                 PlexResult.err(PlexError.ItemNotFound(key, "${server.name} no longer has this. It may have been moved or removed. Pick something else to watch."))

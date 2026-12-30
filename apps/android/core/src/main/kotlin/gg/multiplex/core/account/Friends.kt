@@ -3,6 +3,7 @@ package gg.multiplex.core.account
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.net.HttpMethod
 import gg.multiplex.core.net.LenientLong
+import gg.multiplex.core.net.Listing
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
@@ -70,6 +71,7 @@ object FriendsXml {
             return malformed(source, e.message)
         }
         val root = document.documentElement ?: return malformed(source, "empty document")
+        if (root.tagName != "MediaContainer") return malformed(source, "a <${root.tagName}> instead of a list")
         val users = root.childNodes.let { nodes -> (0 until nodes.length).map(nodes::item) }
             .filterIsInstance<Element>()
             .filter { it.tagName == "User" }
@@ -111,7 +113,7 @@ private data class CommunityUser(
 private data class CommunityFriend(val user: CommunityUser)
 
 @Serializable
-private data class CommunityData(val allFriendsV2: List<CommunityFriend> = emptyList())
+private data class CommunityData(@Listing val allFriendsV2: List<CommunityFriend> = emptyList())
 
 @Serializable
 private data class GraphqlError(val message: String)

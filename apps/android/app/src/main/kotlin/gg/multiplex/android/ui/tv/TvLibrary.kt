@@ -151,7 +151,7 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
         else -> MessageRows
     }
     val rows = listOf(tabsRow(tabs.tabs), FocusRow(CHIPS, chips)) + content + strip.map { FocusRow("letter:${it.letter}", listOf(it.letter), column = LETTERS) }
-    val at = grid.position(focus.current)?.let(letters::at)?.letter
+    val at = grid.position(focus.current)?.let { letters.at(state.placeOf(it)) }?.letter
     LaunchedEffect(at) { at?.let { focus.lead("letter:$it", LETTERS) } }
     OnStage(null)
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
@@ -220,8 +220,10 @@ private fun LetterStrip(letters: LetterIndex, at: String?, paged: PagedItems, fo
                         scope.launch {
                             // The grid's keys follow from the listing, so the place is known before it is drawn.
                             if (paged.reach(start)) {
-                                val item = paged.state.value.items.getOrNull(start)
-                                if (item != null) focus.head(FocusSpot("browse:${start / columns}", item.ratingKey))
+                                val listed = paged.state.value
+                                val index = listed.indexAt(start)
+                                val item = listed.items.getOrNull(index)
+                                if (item != null) focus.head(FocusSpot("browse:${index / columns}", item.ratingKey))
                             }
                             jumping = null
                         }
