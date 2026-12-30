@@ -42,7 +42,9 @@ struct TVDetailView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.libraryRevision)) { await load() }
+        .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.readings)) { await load() }
+        // It opens with what its tile knew, which is not all of it.
+        .gap(full == nil)
     }
 
     private func header(_ spotlight: TVSpotlight) -> some View {
@@ -286,14 +288,14 @@ struct TVSeasonView: View {
                 TVTabs(tabs: seasons.map { ($0.ratingKey, $0.title) }, selection: $selected)
             }
         }
-        .task {
+        .task(id: app.serverReturns) {
             guard let show = season.parentRatingKey else { return }
             let all = Loadable(await app.fetch { ctx, server throws(PlexError) in
                 try await LibraryClient.children(ctx, server, of: show, includeMarkers: false)
             }).value ?? []
-            seasons = all.filter { $0.type == "season" }
+            if !all.isEmpty { seasons = all.filter { $0.type == "season" } }
         }
-        .task(id: LoadKey(season: selected, revision: app.libraryRevision)) { await load(selected) }
+        .task(id: LoadKey(season: selected, revision: app.readings)) { await load(selected) }
     }
 
     private func row(_ shown: [MediaItem]) -> some View {

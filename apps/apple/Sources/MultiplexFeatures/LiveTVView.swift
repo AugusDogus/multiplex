@@ -27,7 +27,9 @@ public struct LiveTVView: View {
 
     private var content: some View {
         Group {
-            if app.channels.isEmpty {
+            if app.channels.isEmpty, !app.isLineupKnown || app.watch.away != nil {
+                ScrollView { SkeletonRows(height: theme.gap * 3).padding(.top, theme.gap) }
+            } else if app.channels.isEmpty {
                 Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
                     .font(theme.font(.body))
                     .foregroundStyle(theme.palette.textSecondary.color)
@@ -183,7 +185,9 @@ public struct LiveTVView: View {
     private func programRow(_ grid: Grid, channel: LiveChannel, row: Int, now: Date) -> some View {
         let cells = EpgGuide.row(app.guide, channel: channel.id, start: grid.start, slots: grid.hours, slotMinutes: Self.hour)
         return ZStack(alignment: .leading) {
-            if cells.isEmpty {
+            if cells.isEmpty, app.guide.isEmpty, app.watch.away != nil {
+                SkeletonBlock(width: grid.hourWidth, height: grid.rowHeight - theme.gap / 3).padding(.leading, theme.gap / 2).gap()
+            } else if cells.isEmpty {
                 Text("No programming scheduled")
                     .font(theme.fineFont)
                     .foregroundStyle(theme.palette.textSecondary.color)

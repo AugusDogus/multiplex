@@ -9,6 +9,11 @@ import SwiftUI
 public struct TVShell: View {
     @State private var photo: UIImage?
     @State private var isMusicOpen = false
+    /// How far down the notice about the server reaches.
+    @State private var noticeBottom: CGFloat = 0
+    /// The entry that has been open for a moment. The keyboard of the search page comes later than the page, and
+    /// the notice would take the focus from it.
+    @State private var settledOn: TVDestination?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -23,7 +28,27 @@ public struct TVShell: View {
             trailingTabs
         }
         .tabViewStyle(.sidebarAdaptable)
+        .task(id: app.router.destination) {
+            app.viewerAsks()
+            settledOn = nil
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            settledOn = app.router.destination
+        }
         .task(id: app.session?.user.thumb) { photo = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb)) }
+        .environment(\.serverNoticeBottom, app.watch.away == nil || isOnKeyboard ? 0 : noticeBottom)
+        // Right of the title block, one press up from the first row. On the search page the keyboard is there.
+        .overlay(alignment: isOnKeyboard ? .bottom : .topTrailing) {
+            ServerNotice()
+                .disabled(isOnKeyboard && settledOn != .search)
+                .frame(width: TVFrame.panel)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { noticeBottom = $0 }
+                .padding(.trailing, isOnKeyboard ? 0 : TVFrame.inset)
+                // As wide as the screen, so that Up finds it from anything below.
+                .frame(width: TVFrame.screenWidth, alignment: isOnKeyboard ? .center : .trailing)
+                .focusSection()
+                .padding(.vertical, TVFrame.tabTop + (isOnKeyboard ? 0 : TVFrame.tabHeight + theme.gap / 2))
+                .ignoresSafeArea()
+        }
         .overlay(alignment: .bottomTrailing) {
             if case .music = app.player.presentation {
                 MiniPlayer { isMusicOpen = true }
@@ -111,6 +136,8 @@ public struct TVShell: View {
     private func dismissedPlayer() {
         if case .video = app.player.presentation { app.closePlayer() }
     }
+
+    private var isOnKeyboard: Bool { app.router.destination == .search && app.router.path(for: .search).isEmpty }
 
     // MARK: Libraries in the menu
 

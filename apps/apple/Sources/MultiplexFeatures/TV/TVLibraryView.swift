@@ -30,6 +30,7 @@ struct TVLibraryView: View {
             }
         }
         .onChange(of: app.libraryRevision) { Task { await model.refresh() } }
+        .onChange(of: app.serverReturns) { Task { await model.serverReturned() } }
     }
 
     @ViewBuilder private func content(_ model: LibraryModel) -> some View {
@@ -38,7 +39,7 @@ struct TVLibraryView: View {
             TVShelfPage(resting: model.hubs.value?.first?.items.first.map { app.spotlight(for: $0) }, isLoading: model.hubs.isLoading) {
                 switch model.hubs {
                 case .loading: TVSkeletonShelf()
-                case let .failed(problem): LoadFailure(problem: problem) { Task { await model.load(.recommended) } }.padding(.leading, TVFrame.inset)
+                case let .failed(problem): LoadFailure(problem: problem) { Task { await model.load(.recommended) } } shapes: { TVSkeletonShelf() }
                 case let .loaded(hubs): ForEach(hubs) { TVHubShelf(hub: $0) }
                 }
             }
@@ -70,10 +71,11 @@ struct TVLibraryView: View {
         columns: Int = TVFrame.gridColumns,
         @ViewBuilder tile: @escaping (Value) -> some View
     ) -> some View {
-        TVGridPage(columns: columns, isLoading: state.isLoading, notice: state.failure.map { text in .failure(text) { Task { await model.load(model.tab) } } }) {
+        let isWaiting = state.isLoading || state.failure.map(app.isExplained) == true
+        return TVGridPage(columns: columns, isLoading: isWaiting, notice: isWaiting ? nil : state.failure.map { text in .failure(text) { Task { await model.load(model.tab) } } }) {
             switch state {
             case .loading: TVSkeletonCells(columns: columns)
-            case .failed: EmptyView()
+            case .failed: if isWaiting { TVSkeletonCells(columns: columns) }
             case let .loaded(values): ForEach(values, id: id, content: tile)
             }
         }
@@ -119,11 +121,13 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
     @ViewBuilder let trailing: () -> Trailing
     @ViewBuilder let content: () -> Content
     @State private var position = ScrollPosition(edge: .top)
+    @Environment(\.serverNoticeBottom) private var noticeBottom
     @Environment(\.multiplexTheme) private var theme
 
-    /// On the title block's line.
-    private static var controlsTop: CGFloat { TVFrame.inset }
-    private static var gridTop: CGFloat { controlsTop + TVFrame.action + TVFrame.gap / 2 }
+    /// On the title block's line, or beside the buttons of the notice about the server, which would cover the
+    /// last tiles of the first row.
+    private var controlsTop: CGFloat { max(TVFrame.inset, noticeBottom - TVFrame.action) }
+    private var gridTop: CGFloat { controlsTop + TVFrame.action + TVFrame.gap / 2 }
 
     var body: some View {
         TVPage(isTintOnly: true) { _ in
@@ -142,10 +146,10 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
             // Rows stop whole at the top, never cut off under the controls.
             .scrollTargetBehavior(.viewAligned)
             .backToTop($position, isLoading: isLoading)
-            .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight - Self.gridTop)
+            .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight - gridTop)
             // Reached from anywhere above, however few items it has.
             .focusSection()
-            .padding(.top, Self.gridTop)
+            .padding(.top, gridTop)
             Group {
                 switch notice {
                 case nil: EmptyView()
@@ -157,12 +161,12 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
                         .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
                         .focusable()
                         .focusEffectDisabled()
+                        .padding(.leading, TVFrame.inset)
                 case let .failure(problem, retry):
-                    LoadFailure(problem: problem, retry: retry).frame(maxWidth: TVFrame.copyWidth)
+                    LoadFailure(problem: problem, retry: retry) { EmptyView() }
                 }
             }
-            .padding(.leading, TVFrame.inset)
-            .offset(y: Self.gridTop + theme.gap)
+            .offset(y: gridTop + theme.gap)
             HStack(spacing: theme.gap / 2) {
                 if let title {
                     Text(title)
@@ -175,7 +179,7 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
             .padding(.leading, TVFrame.inset)
             .frame(width: TVFrame.screenWidth, height: TVFrame.action, alignment: .leading)
             .focusSection()
-            .padding(.top, Self.controlsTop)
+            .padding(.top, controlsTop)
             trailing().frame(width: TVFrame.screenWidth, alignment: .topTrailing)
         }
     }
@@ -196,7 +200,7 @@ struct TVSkeletonCells: View {
         let aspect = columns == TVFrame.gridColumns ? MultiplexTile.Shape.poster.aspect : MultiplexTile.Shape.still.aspect
         ForEach(0..<columns * 2, id: \.self) { index in
             let block = SkeletonBlock(height: TVFrame.columnWidth(columns: columns) / CGFloat(aspect.ratio))
-            if index == 0 { block.modifier(HoldsFocus()) } else { block }
+            if index == 0 { block.modifier(HoldsFocus()).gap() } else { block }
         }
     }
 }
@@ -205,13 +209,14 @@ struct TVSkeletonCells: View {
 private struct TVLibraryGrid: View {
     let model: LibraryModel
     @State private var lastIndex = 0
+    @Environment(AppModel.self) private var app
     @FocusState private var focused: Int?
 
     var body: some View {
         let slots = model.slots
         let shape = slots.places.first.flatMap(slots.item(at:)).map(MultiplexTile.Shape.hub(for:)) ?? .poster
         ScrollViewReader { scroller in
-            TVGridPage(isLoading: slots.total == nil && slots.failure == nil, notice: notice) {
+            TVGridPage(isLoading: slots.total == nil && notice == nil, notice: notice) {
                 TVLibraryControls(model: model)
             } trailing: {
                 if model.letters.count > 1 {
@@ -239,7 +244,7 @@ private struct TVLibraryGrid: View {
 
     private var notice: TVGridNotice? {
         if model.slots.total == 0 { return .message(LibraryTab.library.emptyMessage) }
-        guard model.slots.total == nil, let failure = model.slots.failure else { return nil }
+        guard model.slots.total == nil, let failure = model.slots.failure, !app.isExplained(failure) else { return nil }
         return .failure(failure) { Task { await model.loadPage() } }
     }
 
@@ -440,7 +445,7 @@ struct TVHubPage: View {
 
     var body: some View {
         TVItemGrid(title: title, items: pages.items, isLoading: pages.total == nil, failure: pages.failure, loadMore: load)
-            .task { if pages.items.isEmpty { await load() } }
+            .task(id: app.serverReturns) { if pages.items.isEmpty || pages.failure != nil { await load() } }
     }
 
     private func load() async {
@@ -495,8 +500,8 @@ struct TVItemGrid<Controls: View>: View {
 
     private var notice: TVGridNotice? {
         guard items.isEmpty else { return nil }
-        if let failure { return .failure(failure) { Task { await loadMore() } } }
-        return isLoading ? nil : .message("Nothing here yet.")
+        if let failure, !app.isExplained(failure) { return .failure(failure) { Task { await loadMore() } } }
+        return isLoading || failure != nil ? nil : .message("Nothing here yet.")
     }
 }
 
@@ -517,7 +522,8 @@ struct TVLibrariesView: View {
                 Section {
                     switch libraries.load {
                     case .loading: TVSkeletonCells(columns: 4)
-                    case .failed: LoadFailure(problem: "This server did not answer.") { app.reloadLibraries(on: libraries.server) }
+                    case .failed where libraries.id == app.watch.away?.failure?.server?.id: TVSkeletonCells(columns: 4)
+                    case .failed: LoadFailure(problem: "This server did not answer.") { app.reloadLibraries(on: libraries.server) } shapes: { EmptyView() }
                     case .loaded: tiles(libraries)
                     }
                 } header: {

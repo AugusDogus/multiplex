@@ -71,6 +71,10 @@ public struct ServerChoice: Sendable, Equatable, Identifiable {
         self.reachable = reachable
     }
 
+    public init(_ server: VerifiedServer, reachable: Bool) {
+        self.init(machineIdentifier: server.machineIdentifier, name: server.name, reachable: reachable)
+    }
+
     /// What its row says, given the server picked from the list.
     public func line(_ pick: ServerPick?) -> String {
         switch pick {
@@ -189,6 +193,11 @@ public struct Reaching: Sendable, Equatable {
 
     public var why: String { failure?.why.words ?? "It is taking a long time to answer." }
 
+    /// Over a page that shows what it has. One that `lacks` something has no last time to speak of.
+    public func notice(lacks: Bool, hasNetwork: Bool = true) -> String {
+        "\(hasNetwork ? why : ReachCopy.noNetwork) \(lacks ? ReachCopy.missing : ReachCopy.lastTime)"
+    }
+
     public func status(at now: Date) -> String {
         switch next {
         case let .waiting(until): "Trying again in \(max(0, Int(until.timeIntervalSince(now).rounded(.up)))) s"
@@ -211,6 +220,10 @@ public enum ReachCopy {
     public static let chooseServer = "Choose Server"
     public static let offlineDownloads = "Open Offline Downloads"
     public static let signOut = "Sign Out"
+    /// Over pages that were read before the server went away.
+    public static let lastTime = "You are seeing what was here last time."
+    public static let missing = "What is missing here comes as soon as it is back."
+    public static let noNetwork = "This device has no network."
     public static let chooseDetail = "The next start opens the one you choose, too."
     public static let noServersYet = "plex.tv lists your servers, and it has not answered yet."
     public static let refused = "Plex no longer accepts this device's saved sign-in. Nothing on your server changed. Sign in again to continue."
@@ -218,5 +231,5 @@ public enum ReachCopy {
     public static func answers(_ server: ServerChoice) -> String { "\(server.name) answers." }
     public static func open(_ server: ServerChoice) -> String { "Open \(server.name)" }
 
-    static let all = [tryAgain, chooseServer, offlineDownloads, signOut, chooseDetail, noServersYet, refused]
+    static let all = [tryAgain, chooseServer, offlineDownloads, signOut, lastTime, missing, noNetwork, chooseDetail, noServersYet, refused]
 }

@@ -70,6 +70,7 @@ public final class PagedItems {
         items = fresh
         next = freshNext
         total = freshTotal
+        failure = nil
     }
 
     /// Adds what is new in `page` to `items` and returns how many there are in all. A server that

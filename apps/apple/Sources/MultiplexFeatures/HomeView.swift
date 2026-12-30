@@ -27,7 +27,11 @@ struct HomeView: View {
                     MultiplexShelf("Watchlist", items: app.watchlist) { WatchlistCard(entry: $0) }
                 }
                 ForEach(app.homeHubs) { HubShelf(hub: $0) }
-                if isEmpty {
+                if isEmpty, !app.hasHomeAnswered || app.watch.away != nil {
+                    // Only a server that answers can say that it has nothing.
+                    SkeletonShelf()
+                    SkeletonShelf()
+                } else if isEmpty {
                     Text("Nothing on \(app.server?.name ?? "this server") yet. Add something in Plex and it shows up here.")
                         .font(theme.font(.caption))
                         .foregroundStyle(theme.palette.textSecondary.color)
@@ -107,7 +111,7 @@ struct HubPage: View {
             PagedGrid(pages: pages, emptyMessage: "Nothing here yet.", loadMore: load)
                 .padding(.vertical, theme.gap / 2)
         }
-        .task { if pages.items.isEmpty { await load() } }
+        .task(id: app.serverReturns) { if pages.items.isEmpty || pages.failure != nil { await load() } }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -157,7 +161,9 @@ struct PagedGrid: View {
                 ProgressView().accessibilityLabel("Loading more")
             }
             if let failure = pages.failure {
-                LoadFailure(problem: failure) { Task { await loadMore() } }
+                LoadFailure(problem: failure) { Task { await loadMore() } } shapes: {
+                    if pages.items.isEmpty { SkeletonGrid() } else { Color.clear.frame(height: 0) }
+                }
             }
         }
     }

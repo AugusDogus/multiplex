@@ -380,7 +380,10 @@ extension DownloadsManager {
     private func noticeSilence() {
         guard !isLeaving else { return }
         let silent = running.filter { $0.value.movedAt.duration(to: .now) > Self.patienceWithSilence }.keys
-        for id in silent where !unanswered.contains(id) { unanswered.insert(id) }
+        for id in silent where !unanswered.contains(id) {
+            unanswered.insert(id)
+            if let entry = allEntries.first(where: { $0.id == id }) { onServerSilent?(entry.key.serverMachineIdentifier) }
+        }
     }
 
     // MARK: Converted copies

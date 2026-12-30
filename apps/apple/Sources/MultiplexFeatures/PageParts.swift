@@ -12,11 +12,46 @@ extension AppModel {
     }
 }
 
-/// Grey shapes the size of what is loading.
+/// Tells the notice about the server that something of the page is not here, for as long as it shows.
+private struct Gap: ViewModifier {
+    let isThere: Bool
+    @State private var id = UUID()
+    @State private var isShown = false
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { isShown = true }
+            .onDisappear {
+                isShown = false
+                app.setGap(id, false)
+            }
+            .onChange(of: isThere && isShown, initial: true) { _, now in app.setGap(id, now) }
+    }
+}
+
+extension View {
+    /// Whether this stands where something of the page is not here yet.
+    func gap(_ isThere: Bool = true) -> some View { modifier(Gap(isThere: isThere)) }
+}
+
+/// What VoiceOver says of a skeleton.
+struct SkeletonLabel: ViewModifier {
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement()
+            .accessibilityLabel(app.watch.away == nil ? "Loading" : "Not here yet")
+    }
+}
+
+/// Grey shapes the size of what is loading. They stand still while the server is away.
 struct SkeletonBlock: View {
     var width: CGFloat? = nil
     let height: CGFloat
     @State private var isDim = false
+    @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,9 +60,8 @@ struct SkeletonBlock: View {
             .fill(theme.palette.surface3.color)
             .frame(width: width, height: height)
             .opacity(isDim ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { isDim = true }
+            .onChange(of: app.watch.away != nil || reduceMotion, initial: true) { _, isStill in
+                withAnimation(isStill ? .default : .easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { isDim = !isStill }
             }
             .accessibilityHidden(true)
     }
@@ -58,31 +92,41 @@ struct SteadyImage: View {
     }
 }
 
-/// A page section that could not load, with a way to try again.
-struct LoadFailure: View {
+/// A page section that could not load, with a way to try again. While the server is away the page's own
+/// shapes stand there instead: the notice says why, and what is missing comes by itself.
+struct LoadFailure<Shapes: View>: View {
     let problem: Problem
     let retry: () -> Void
+    @ViewBuilder let shapes: () -> Shapes
     @State private var showsDetails = false
+    @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.gap / 2) {
-            Text(problem.message)
+        if app.isExplained(problem) {
+            shapes().gap()
+        } else {
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                Text(problem.message)
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                HStack(spacing: theme.gap / 2) {
+                    Button("Try Again", systemImage: "arrow.clockwise", action: retry)
+                    if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
+                }
                 .font(theme.font(.overline))
-                .foregroundStyle(theme.palette.textSecondary.color)
-            HStack(spacing: theme.gap / 2) {
-                Button("Try Again", systemImage: "arrow.clockwise", action: retry)
-                if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
+                .multiplexButton()
+                if showsDetails, let details = problem.details { DetailsText(details) }
             }
-            .font(theme.font(.overline))
-            .multiplexButton()
-            if showsDetails, let details = problem.details { DetailsText(details) }
+            #if os(iOS)
+            // On Apple TV the page around it sets the margin.
+            .padding(.horizontal, theme.edgeInset)
+            #else
+            .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
+            .padding(.leading, TVFrame.inset)
+            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        #if os(iOS)
-        // On Apple TV the page around it sets the margin.
-        .padding(.horizontal, theme.edgeInset)
-        #endif
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

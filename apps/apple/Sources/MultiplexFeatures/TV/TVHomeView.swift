@@ -14,7 +14,9 @@ struct TVHomeView: View {
     private static let onNowLimit = 16
 
     var body: some View {
-        TVShelfPage(resting: isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) }) {
+        // Only a server that answers can say that it has nothing.
+        let isWaiting = isEmpty && (!app.hasHomeAnswered || app.watch.away != nil)
+        TVShelfPage(resting: isWaiting ? TVSpotlight(title: app.server?.name ?? "Home") : isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) }) {
             if !app.room.rooms.isEmpty {
                 TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
             }
@@ -38,6 +40,7 @@ struct TVHomeView: View {
                 }
             }
             ForEach(app.homeHubs) { TVHubShelf(hub: $0) }
+            if isWaiting { TVSkeletonShelf() }
         }
         .task(id: RoomWatch(user: app.session?.user.uuid, isActive: scenePhase == .active)) {
             if scenePhase == .active { await app.room.watchRooms() }
@@ -136,13 +139,13 @@ private struct TVWatchlistTile: View {
             shape: .poster,
             spotlight: local.map { app.spotlight(for: $0) } ?? TVSpotlight(
                 title: entry.title,
-                facts: [entry.year.map(String.init), "Not in your libraries"].compactMap { $0 }
+                facts: [entry.year.map(String.init), app.watchlistNote(on: entry).short].compactMap { $0 }
             )
         ) {
             if let local {
                 app.open(local)
             } else {
-                app.presentNotice("\"\(entry.title)\" is not in your libraries, so there is nothing to play yet. It stays on your Watchlist.")
+                app.presentNotice(app.watchlistNote(on: entry).full)
             }
         }
         .contextMenu {

@@ -23,7 +23,7 @@ struct PersonPage: View {
                 case .loading:
                     SkeletonGrid()
                 case let .failed(problem):
-                    LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } }
+                    LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } } shapes: { SkeletonGrid() }
                 case let .loaded(found) where found.rows.isEmpty:
                     Text(person.nothing(on: app.server?.name))
                         .font(theme.font(.overline))
@@ -46,7 +46,7 @@ struct PersonPage: View {
         .navigationTitle("Cast & Crew")
         .navigationBarTitleDisplayMode(.inline)
         // Watched marks may have changed on a page opened from here. What is on screen stays meanwhile.
-        .task(id: app.libraryRevision) {
+        .task(id: app.readings) {
             let next = await app.appearances(of: person)
             if found.value == nil || next.value != nil { found = next }
         }

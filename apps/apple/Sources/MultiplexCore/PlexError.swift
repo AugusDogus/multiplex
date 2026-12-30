@@ -66,6 +66,15 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
         }
     }
 
+    /// Whether it is `server` that did not answer, or only with an error of its own.
+    public func isSilence(of server: VerifiedServer) -> Bool {
+        guard isTransient else { return false }
+        switch self {
+        case let .transport(_, url, _), let .httpStatus(_, url, _): return URL(string: url).map { PlexURL.sameOrigin($0, server.uri) } ?? false
+        default: return false
+        }
+    }
+
     public var description: String {
         switch self {
         case let .invalidURL(operation, value):

@@ -27,6 +27,7 @@ struct AppSheetView: View {
         case .queue: MusicPlayer(dismiss: close).modifier(FittedDrawer())
         case .playback: SettingsSheet { PlaybackSettingsView() }
         case .about: SettingsSheet { AboutView() }
+        case .servers: ServerSheet(dismiss: close).modifier(FittedDrawer())
         }
     }
 
@@ -270,6 +271,13 @@ private struct LibrarySwitcher: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityLabel("Loading libraries on \(libraries.server.name)")
+            case .failed where libraries.id == app.watch.away?.failure?.server?.id:
+                // The page under this sheet says why.
+                VStack(spacing: theme.gap / 3) {
+                    ForEach(0..<3, id: \.self) { _ in SkeletonBlock(height: theme.gap * 2) }
+                }
+                .padding(.horizontal, theme.gap / 2)
+                .modifier(SkeletonLabel())
             case .failed:
                 HStack {
                     Text("\(libraries.server.name) does not answer. It may be off, or on a network this device cannot get to.")
