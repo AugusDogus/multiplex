@@ -26,7 +26,7 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { Ambience } from "./Ambience";
 import { gridClass } from "./gridClass";
-import { type Catalog, ItemTile, shelfTypes } from "./Home";
+import { type Catalog, HubLink, type HubPage, ItemTile, RowTitle, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { GridSkelly, ListSkelly } from "./Loading";
 import { type GridShape, PagedGrid } from "./PagedGrid";
@@ -124,6 +124,13 @@ export const LibraryTabs = {
 
   title: sectionTitle,
 
+  /** The shape of what a row lists, which its library tells. */
+  rowShape: (catalog: Catalog, rowKey: string): GridShape => {
+    const sectionKey = /^\/(?:library|hubs)\/sections\/([^/?]+)/.exec(rowKey)?.[1];
+    const library = catalog.libraries.find((l) => l.section.key === sectionKey);
+    return library === undefined ? "poster" : gridShape[library.kind];
+  },
+
   /** Which of a library's tabs an address shows. */
   pivot: (route: LibraryRoute): LibraryPivot =>
     (route.kind === "Section" ? route.pivot : undefined) ?? "recommended",
@@ -148,6 +155,8 @@ export function LibraryView(
     readonly route: LibraryRoute;
     /** Another tab of this library, or the same one filtered or sorted differently. */
     readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
+    /** Opens everything in one of the library's rows. */
+    readonly onOpenHub: (hub: HubPage) => void;
     /** Opens the page of a collection in the library `sectionKey`. */
     readonly onOpenCollection: (collection: Collection, sectionKey: string) => void;
     readonly onTune: (channel: Channel) => void;
@@ -188,6 +197,7 @@ export function LibraryView(
           pivot={LibraryTabs.pivot(route)}
           query={route.kind === "Section" ? route.query : undefined}
           onRoute={props.onRoute}
+          onOpenHub={props.onOpenHub}
           onOpenCollection={(collection) =>
             props.onOpenCollection(collection, current.library.section.key)
           }
@@ -211,6 +221,7 @@ function Section(
     readonly pivot: LibraryPivot;
     readonly query: BrowseQuery | undefined;
     readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
+    readonly onOpenHub: (hub: HubPage) => void;
     readonly onOpenCollection: (collection: Collection) => void;
   },
 ) {
@@ -232,7 +243,7 @@ function Section(
   };
   switch (props.pivot) {
     case "recommended":
-      return <Recommended {...shared} />;
+      return <Recommended {...shared} onOpenHub={props.onOpenHub} />;
     case "library":
       return (
         <BrowseTab
@@ -299,7 +310,7 @@ const Quiet = ({ children }: { readonly children: string }) => (
   <p className="text-muted-foreground text-sm">{children}</p>
 );
 
-function Recommended(props: SectionProps) {
+function Recommended(props: SectionProps & { readonly onOpenHub: (hub: HubPage) => void }) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
   const { state, retry } = useLoaded(
@@ -321,7 +332,11 @@ function Recommended(props: SectionProps) {
 }
 
 export function HubRows(
-  props: ItemActions & { readonly title: string; readonly hubs: readonly SectionHub[] },
+  props: ItemActions & {
+    readonly title: string;
+    readonly hubs: readonly SectionHub[];
+    readonly onOpenHub: (hub: HubPage) => void;
+  },
 ) {
   const hubs = props.hubs.filter((hub) => hub.items.length > 0);
   if (hubs.length === 0)
@@ -331,7 +346,13 @@ export function HubRows(
       {hubs.map((hub) => (
         <MediaCarousel
           key={hub.id}
-          header={<h2 className="text-2xl font-semibold tracking-tight">{hub.title}</h2>}
+          header={
+            hub.key === undefined ? (
+              <RowTitle>{hub.title}</RowTitle>
+            ) : (
+              <HubLink hub={{ key: hub.key, title: hub.title }} onOpen={props.onOpenHub} />
+            )
+          }
         >
           {hub.items.map((item) => (
             <ItemTile

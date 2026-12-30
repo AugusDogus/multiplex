@@ -18,6 +18,8 @@ test("a show opens on its first unfinished season, skipping specials", () => {
     defaultSeason([season("s0", 0, 0), season("s1", 1, 10), season("s2", 2, 3)])?.ratingKey,
   ).toBe("s2");
   expect(defaultSeason([season("s1", 1, 10), season("s2", 2, 10)])?.ratingKey).toBe("s1");
+  expect(defaultSeason([season("s0", 0, 0), season("s1", 1, 10)])?.ratingKey).toBe("s1");
+  expect(defaultSeason([season("s0", 0, 0)])?.ratingKey).toBe("s0");
   expect(defaultSeason([])).toBeUndefined();
 });
 

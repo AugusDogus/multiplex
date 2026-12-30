@@ -905,7 +905,16 @@ describe("section extras and Continue Watching removal", () => {
               type: "movie",
               title: "Continue Watching",
               size: 2,
+              key: "/hubs/sections/1/continueWatching/items",
+              more: false,
               Metadata: [movie("1"), { title: "no rating key" }],
+            },
+            {
+              hubIdentifier: "movie.recentlyadded.1",
+              title: "Recently Added",
+              key: "/library/sections/1/all?sort=addedAt:desc",
+              more: "1",
+              Metadata: [movie("3")],
             },
             { hubIdentifier: "movie.empty.1", title: "Nothing Here", size: 0 },
             { title: "Untagged", Metadata: [movie("2")] },
@@ -917,9 +926,15 @@ describe("section extras and Continue Watching removal", () => {
     const hubs = Result.getOrThrow(await run(Library.sectionHubs(ctx, server, "1", 5)));
     expect(calls[0]?.url.pathname).toBe("/hubs/sections/1");
     expect(calls[0]?.url.searchParams.get("count")).toBe("5");
-    expect(hubs.map((h) => [h.id, h.title, h.items.map((i) => i.ratingKey)])).toEqual([
-      ["movie.inprogress.1", "Continue Watching", ["1"]],
-      ["Untagged", "Untagged", ["2"]],
+    expect(hubs.map((h) => [h.id, h.title, h.items.map((i) => i.ratingKey), h.key])).toEqual([
+      ["movie.inprogress.1", "Continue Watching", ["1"], undefined],
+      [
+        "movie.recentlyadded.1",
+        "Recently Added",
+        ["3"],
+        "/library/sections/1/all?sort=addedAt:desc",
+      ],
+      ["Untagged", "Untagged", ["2"], undefined],
     ]);
   });
 

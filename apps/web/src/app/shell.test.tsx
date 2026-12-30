@@ -118,9 +118,19 @@ const render = (data: Catalog, route: MediaKind | null | LibraryRoute) =>
         route !== null && typeof route === "object" ? route : { kind: "Library", media: route }
       }
       onRoute={noop}
+      onOpenHub={noop}
       onSelect={noop}
       onOpenCollection={noop}
       onTune={noop}
+    />,
+  );
+
+const showTile = (type: string) =>
+  renderToStaticMarkup(
+    <ItemTile
+      item={{ ratingKey: "s1", key: "/s1", type, title: "Night Shift" }}
+      onSelect={noop}
+      onPlay={noop}
     />,
   );
 
@@ -208,6 +218,19 @@ describe("Library", () => {
     expect(html).toContain('aria-label="Watch Multiplex TV"');
     expect(html).toMatch(/>Now (<!-- -->)?\d/);
     expect(html).not.toContain("Sort by");
+  });
+
+  test("shows and seasons play from their poster, and albums open", () => {
+    expect(showTile("show")).toContain('aria-label="Play Night Shift"');
+    expect(showTile("season")).toContain('aria-label="Play Night Shift"');
+    expect(showTile("album")).not.toContain('aria-label="Play Night Shift"');
+  });
+
+  test("everything in a row takes the shape of its library's titles", () => {
+    const data = catalog({ libraries: [films, titled("3", "music", "Music", "artist")] });
+    expect(LibraryTabs.rowShape(data, "/library/sections/3/all?sort=addedAt:desc")).toBe("square");
+    expect(LibraryTabs.rowShape(data, "/hubs/sections/1/continueWatching/items")).toBe("poster");
+    expect(LibraryTabs.rowShape(data, "/hubs/home/recentlyAdded?type=1")).toBe("poster");
   });
 
   test("movie cards show the year alone, as v1 did", () => {

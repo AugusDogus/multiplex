@@ -288,18 +288,29 @@ describe("Library tabs", () => {
         title="Movies"
         hubs={[
           { id: "movie.recentlyadded.1", title: "Recently Added in Movies", items: [movie("1")] },
+          {
+            id: "movie.top.1",
+            title: "Top Rated",
+            key: "/library/sections/1/all?sort=rating:desc",
+            items: [movie("2")],
+          },
           { id: "movie.empty.1", title: "Nothing Here", items: [] },
         ]}
+        onOpenHub={noop}
         onSelect={noop}
       />,
     );
     expect(page).toContain(">Recently Added in Movies<");
     expect(page).toContain('aria-label="Movie 1, 2005"');
     expect(page).not.toContain("Nothing Here");
+    // Only a row with more in it than it shows leads anywhere.
+    expect(Array.from(page.matchAll(/href="(\/hub[^"]*)"/g), (m) => m[1])).toEqual([
+      "/hub?key=%2Flibrary%2Fsections%2F1%2Fall%3Fsort%3Drating%3Adesc&amp;title=Top+Rated",
+    ]);
   });
 
   test("a library Plex has no rows for says so", () => {
-    expect(html(<HubRows title="Movies" hubs={[]} onSelect={noop} />)).toContain(
+    expect(html(<HubRows title="Movies" hubs={[]} onOpenHub={noop} onSelect={noop} />)).toContain(
       "Plex has no recommendations for Movies yet.",
     );
   });

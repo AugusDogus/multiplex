@@ -146,6 +146,20 @@ const Media = S.Struct({
 
 /** Plex JSON sends some counts as numbers and others as numeric strings. */
 export const PlexCount = S.Union([S.Finite, S.FiniteFromString]);
+/** PMS sends a flag, such as `smart`, as a boolean, a bit or a bit string depending on version and endpoint. */
+export const PlexFlag = S.Union([
+  S.Boolean,
+  S.BooleanFromBit,
+  S.Literals(["0", "1"]).pipe(
+    S.decodeTo(
+      S.Boolean,
+      SchemaTransformation.transform({
+        decode: (bit) => bit === "1",
+        encode: (flag): "0" | "1" => (flag ? "1" : "0"),
+      }),
+    ),
+  ),
+]);
 
 export const MediaItem = S.Struct({
   ratingKey: S.String,
@@ -253,6 +267,8 @@ const SectionHubs = S.Struct({
 const decodeHub = S.decodeUnknownResult(
   S.Struct({
     hubIdentifier: S.optionalKey(S.String),
+    key: S.optionalKey(S.String),
+    more: S.optionalKey(PlexFlag),
     title: S.String,
     Metadata: S.optionalKey(S.Array(S.Unknown)),
   }),
@@ -262,6 +278,8 @@ const decodeHub = S.decodeUnknownResult(
 export type SectionHub = {
   readonly id: string;
   readonly title: string;
+  /** Lists everything in the hub; absent when `items` is all there is. */
+  readonly key?: string;
   readonly items: readonly MediaItem[];
 };
 
@@ -683,9 +701,12 @@ export const Library = {
         (r.MediaContainer.Hub ?? []).flatMap((raw) => {
           const hub = decodeHub(raw);
           if (Result.isFailure(hub)) return [];
-          const { hubIdentifier, title } = hub.success;
-          const items = decodeItems(hub.success.Metadata ?? []);
-          return items.length === 0 ? [] : [{ id: hubIdentifier ?? title, title, items }];
+          const { hubIdentifier, key, more, title } = hub.success;
+          const received = hub.success.Metadata ?? [];
+          const items = decodeItems(received);
+          if (items.length === 0) return [];
+          const all = key !== undefined && (more ?? received.length >= count) ? { key } : {};
+          return [{ id: hubIdentifier ?? title, title, ...all, items }];
         }),
       ),
       Effect.catchTag("HttpStatusError", (error) =>

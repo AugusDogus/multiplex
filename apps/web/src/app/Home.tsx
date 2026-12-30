@@ -13,6 +13,7 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { InAppLink } from "./inAppLink";
+import { hasEpisodes } from "./nextEpisode";
 import { usePosterActions } from "./posterActions";
 import type { Route } from "./router";
 import { useServerHref } from "./serverImages";
@@ -85,7 +86,7 @@ function itemSubtitle(item: MediaItem): string | undefined {
 
 /** A show or season is watched from the episode it goes on with. */
 export const canWatchTogether = (item: MediaItem) =>
-  ["show", "season"].includes(item.type) ||
+  hasEpisodes(item) ||
   (Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type));
 
 /** Memoized, so a grid that grows by a page only draws the new page. */
@@ -120,7 +121,11 @@ export const ItemTile = memo(function ItemTile(props: {
           ? () => props.onRemoveFromContinueWatching?.(item)
           : undefined
       }
-      onPlay={props.onPlay && Library.isPlayable(item) ? () => props.onPlay?.(item) : undefined}
+      onPlay={
+        props.onPlay && (Library.isPlayable(item) || hasEpisodes(item))
+          ? () => props.onPlay?.(item)
+          : undefined
+      }
       onWatchTogether={
         props.onWatchTogether && canWatchTogether(item)
           ? () => props.onWatchTogether?.(item)
@@ -163,7 +168,7 @@ export interface HomeProps {
   readonly onPlay: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onRemoveFromContinueWatching?: ((item: MediaItem) => void) | undefined;
-  readonly onOpenHub: (hub: HomeHub) => void;
+  readonly onOpenHub: (hub: HubPage) => void;
   readonly onOpenWatchlist: () => void;
   readonly loading?: boolean;
 }
@@ -280,12 +285,7 @@ export function Home(props: HomeProps) {
               loading || hub.key === undefined ? (
                 <RowTitle>{hub.title}</RowTitle>
               ) : (
-                <RowLink
-                  route={{ kind: "Hub", key: hub.key, title: hub.title }}
-                  onOpen={() => props.onOpenHub(hub)}
-                >
-                  {hub.title}
-                </RowLink>
+                <HubLink hub={{ key: hub.key, title: hub.title }} onOpen={props.onOpenHub} />
               )
             }
           >
@@ -326,6 +326,22 @@ export function Home(props: HomeProps) {
         ) : null}
       </div>
     </Skelly>
+  );
+}
+
+/** One of the server's rows, by the list it has of everything in it. */
+export type HubPage = { readonly key: string; readonly title: string };
+
+/** The title of one of the server's rows, which opens everything in it. */
+export function HubLink(props: { readonly hub: HubPage; readonly onOpen: (hub: HubPage) => void }) {
+  const { hub } = props;
+  return (
+    <RowLink
+      route={{ kind: "Hub", key: hub.key, title: hub.title }}
+      onOpen={() => props.onOpen(hub)}
+    >
+      {hub.title}
+    </RowLink>
   );
 }
 
@@ -371,7 +387,7 @@ export function WatchlistTile(props: {
   );
 }
 
-function RowTitle({ children }: { readonly children: string }) {
+export function RowTitle({ children }: { readonly children: string }) {
   return <h2 className="w-fit text-2xl font-semibold tracking-tight">{children}</h2>;
 }
 

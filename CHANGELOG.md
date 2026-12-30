@@ -27,6 +27,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Better
 
+- **The web app plays shows and seasons from their poster**, from the episode you are at. The rows of a library's Recommended tab open in full from their title, and if the app ever crashes, a page says so and offers Try Again.
 - **Watch Together** is a button beside Play on the page of a movie, show or episode, instead of an entry in the menu, in the web, desktop, Android, iPhone and iPad apps.
 - **A server that does not answer** no longer costs you your sign-in. The app says what is wrong, keeps trying, and offers another server.
 - **Up Next on Android phones** is a card that says when the next episode starts, with Play Now and Dismiss, as in the web, iPhone and iPad apps.
