@@ -387,8 +387,8 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
   }
 }
 
-/* Stops media (retrying a failed transcode stop once more) and leaves the
- * room. Call before the HAL shuts down its network stack. */
+/* Stops media (retrying a failed transcode stop once more) and hangs up in the
+ * room, whose seat the viewer keeps. Call before the HAL shuts down its network stack. */
 static inline void mpx_console_app_finish(MpxConsoleAppState *s,
                                           MpxPlatformHal *hal) {
   if (s->playing_key[0] != '\0') {
@@ -397,7 +397,7 @@ static inline void mpx_console_app_finish(MpxConsoleAppState *s,
   mpx_console_retry_stop(s, true);
   s->app.player_paused = true; /* No film is left to disturb. */
   mpx_console_remember_settings(s);
-  mpx_console_close_room(s);
+  mpx_console_close_room(s, false);
   printf("MPX_CONSOLE exit link=%d screen=%d frames=%" PRIu64 "\n",
          (int)s->link, (int)s->app.screen, s->app.perf.frame_index);
 }

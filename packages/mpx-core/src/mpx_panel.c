@@ -14,6 +14,7 @@ typedef enum RowAction {
   ROW_PLAY,
   ROW_RESTART,
   ROW_ROOM,
+  ROW_LEAVE_ROOM,
   ROW_HISTORY,
   ROW_SHOW,
   ROW_DETAILS,
@@ -87,6 +88,15 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
   const bool page = app->panel_on_page;
   const bool list =
       item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST;
+  if (item->type == MPX_ITEM_ROOM) {
+    add(rows, n, (Row){.label = "Join",
+                       .icon = MPX_ICON_PLAY,
+                       .action = ROW_DETAILS});
+    add(rows, n, (Row){.label = "Leave Room",
+                       .icon = MPX_ICON_LEAVE,
+                       .action = ROW_LEAVE_ROOM});
+    return;
+  }
   if ((titled || music || list) && mpx_play_list_plays(app, item) && !page)
     add(rows, n, (Row){.label = mpx_item_started(item) ? "Resume" : "Play",
                        .icon = MPX_ICON_PLAY,
@@ -607,6 +617,13 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     mpx_app_play(app, &item, 0u);
     return;
   }
+  case ROW_LEAVE_ROOM:
+    if (app->panel_item.episode >= app->room_total)
+      return;
+    mpx_nav_request(app, MPX_REQUEST_LEAVE_ROOM);
+    mpx_copy_text(app->request.key, sizeof(app->request.key),
+                  app->rooms[app->panel_item.episode].code);
+    return;
   case ROW_HISTORY:
     mpx_nav_request(app, MPX_REQUEST_HISTORY);
     app->request.history = (MpxHistoryAction)row->arg;

@@ -34,6 +34,7 @@ static inline MpxConsoleWait mpx_console_browse_wait(const MpxApp *app) {
   case MPX_REQUEST_PLAYLIST_CREATE:
   case MPX_REQUEST_PLAYLIST_DELETE:
   case MPX_REQUEST_ROOM:
+  case MPX_REQUEST_LEAVE_ROOM:
   case MPX_REQUEST_SWITCH_PROFILE:
   case MPX_REQUEST_SWITCH_SERVER:
   case MPX_REQUEST_INVITE:

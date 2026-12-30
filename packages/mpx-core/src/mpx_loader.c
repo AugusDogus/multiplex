@@ -803,6 +803,276 @@ static void take_room(const MpxPlexClient *c, MpxApp *app, bool created) {
   mpx_copy_text(app->room_code, sizeof(app->room_code), app->room.code);
 }
 
+/* ---- The next episode of a room ------------------------------------------- */
+
+/* The first row of a listing after a number, by the rows' own numbers. */
+static MpxStatus first_after(MpxLoader *ld, MpxPlexClient *c, const char *key,
+                             MpxItemType type, uint32_t after,
+                             MpxCatalogItem *out) {
+  char path[64];
+  uint32_t start = 0u, total = 0u;
+  MpxStatus st;
+  out->type = MPX_ITEM_UNKNOWN;
+  snprintf(path, sizeof(path), "/library/metadata/%s/children", key);
+  do {
+    size_t count = 0u;
+    uint32_t size = MPX_APP_GRID_PAGE;
+    st = MPX_ERR_BUFFER_TOO_SMALL;
+    for (; size > 0u && st == MPX_ERR_BUFFER_TOO_SMALL; size /= 2u)
+      st = mpx_plex_fetch_page(c, MPX_SOURCE_SERVER, path, type, start, size,
+                               ld->rows, MPX_APP_GRID_PAGE, &count, &total);
+    for (size_t i = 0u; st == MPX_OK && i < count; ++i) {
+      const MpxCatalogItem *row = &ld->rows[i];
+      const bool season = type == MPX_ITEM_SEASON;
+      const uint32_t at = season ? row->season : row->episode;
+      if (row->type == type && at > after &&
+          (out->type == MPX_ITEM_UNKNOWN ||
+           at < (season ? out->season : out->episode)))
+        *out = *row;
+    }
+    start += (uint32_t)count;
+    if (count == 0u)
+      break;
+  } while (st == MPX_OK && start < total);
+  return st == MPX_OK && out->type == MPX_ITEM_UNKNOWN ? MPX_ERR_NOT_FOUND : st;
+}
+
+/* The next in its season, else the first of the next season: what every app in
+ * the room goes on with. */
+static MpxStatus find_following(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
+  const MpxCatalogItem *at = &app->playing;
+  if (at->parent_key[0] == '\0' || at->episode == 0u)
+    return MPX_ERR_NOT_FOUND;
+  MpxCatalogItem found;
+  MpxStatus st = first_after(ld, c, at->parent_key, MPX_ITEM_EPISODE,
+                             at->episode, &found);
+  if (st == MPX_ERR_NOT_FOUND && at->show_key[0] != '\0') {
+    st = first_after(ld, c, at->show_key, MPX_ITEM_SEASON, at->season, &found);
+    if (st == MPX_OK) {
+      const MpxCatalogItem season = found;
+      st = first_after(ld, c, season.rating_key, MPX_ITEM_EPISODE, 0u, &found);
+    }
+  }
+  if (st == MPX_OK)
+    app->next.item = found;
+  return st;
+}
+
+/* Everybody here but this viewer. */
+static size_t members(MpxLoader *ld, MpxPlexClient *c, const MpxApp *app,
+                      uint64_t *ids, size_t cap) {
+  size_t count = 0u, n = 0u;
+  /* Friends may have been invited since, and others have left it. */
+  if (mpx_plex_room_members(c, ld->together_url, app->room.code, ids, cap,
+                            &count) != MPX_OK)
+    for (count = 0u; count < app->room.user_count && count < cap; ++count)
+      ids[count] = app->room.users[count].plex_user_id;
+  for (size_t i = 0u; i < count; ++i)
+    if (ids[i] != c->account_id && ids[i] != 0u)
+      ids[n++] = ids[i];
+  return n;
+}
+
+static bool has_user(const MpxPlexRoom *room, uint64_t id) {
+  for (size_t i = 0u; i < room->user_count; ++i)
+    if (room->users[i].plex_user_id == id)
+      return true;
+  return room->user_count == MPX_APP_ROOM_USERS; /* It lists no more here. */
+}
+
+static MpxStatus make_next(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                           const char *source, bool for_friends) {
+  MpxGoingOn *next = &app->next;
+  uint64_t ids[MPX_PLEX_MAX_INVITED], asked[MPX_PLEX_MAX_INVITED];
+  const size_t count = members(ld, c, app, ids, MPX_PLEX_MAX_INVITED);
+  size_t n = 0u;
+  MpxStatus st = MPX_OK;
+  if (for_friends)
+    st = mpx_plex_load_friends(c, app->people, MPX_APP_PEOPLE,
+                               &app->people_count);
+  for (size_t i = 0u; i < count; ++i) {
+    bool allowed = !for_friends;
+    for (size_t p = 0u; !allowed && p < app->people_count; ++p)
+      allowed = app->people[p].id == ids[i];
+    if (allowed)
+      asked[n++] = ids[i];
+  }
+  if (st == MPX_OK) {
+    c->last_status = 0u;
+    st = mpx_plex_create_room_with(c, ld->together_url, next->item.title, source,
+                                   asked, n, &next->room);
+  }
+  if (st != MPX_OK)
+    return st;
+  next->left_out[0] = '\0';
+  for (size_t i = 0u; i < count; ++i)
+    for (size_t s = 0u; !has_user(&next->room, ids[i]) && s < app->seat_count; ++s)
+      if (app->seats[s].participant.plex_user_id == ids[i])
+        mpx_join_text(next->left_out, sizeof(next->left_out),
+                      app->seats[s].display_name);
+  return MPX_OK;
+}
+
+static void next_failed(MpxPlexClient *c, MpxApp *app, MpxStatus st) {
+  mpx_app_stay(app);
+  say_failed(c, app, st,
+             "The next episode did not open for the room. You are still in this "
+             "one.");
+}
+
+/* One request towards the room of the next episode. */
+static MpxStatus open_next(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                           MpxNextStep step) {
+  MpxGoingOn *next = &app->next;
+  char source[sizeof(app->room.source_uri)];
+  MpxStatus st = mpx_plex_build_source_uri(c->machine_id, next->item.rating_key,
+                                           source, sizeof(source));
+  if (st != MPX_OK) {
+    next_failed(c, app, st);
+    return st;
+  }
+  if (step == MPX_NEXT_LOOK) {
+    const MpxPlexNextRoom *seen = &ld->seen;
+    st = mpx_plex_find_next_room(c, ld->together_url, &app->room, source,
+                                 &ld->seen);
+    if (st == MPX_ERR_CANCELLED || st == MPX_ERR_UNAUTHORIZED)
+      return st;
+    if (st == MPX_OK && seen->found && strcmp(next->room.code, seen->room.code)) {
+      next->room = seen->room;
+      next->left_out[0] = '\0';
+    }
+    for (size_t i = 0u; st == MPX_OK && i < seen->twin_count; ++i)
+      memcpy(next->twins[i], seen->twins[i], sizeof(next->twins[i]));
+    next->twin_count = st == MPX_OK ? (uint8_t)seen->twin_count : 0u;
+    if (!mpx_next_looked(&next->open, st == MPX_OK, st == MPX_OK && seen->found,
+                         app->now_ms))
+      next_failed(c, app, st);
+    return st;
+  }
+  st = make_next(ld, c, app, source, step == MPX_NEXT_MAKE_FOR_FRIENDS);
+  if (st == MPX_OK)
+    mpx_next_made(&next->open, app->now_ms);
+  else if (st == MPX_ERR_CANCELLED)
+    mpx_next_lost(&next->open, app->now_ms);
+  else if (step == MPX_NEXT_MAKE && c->last_status >= 400u &&
+           c->last_status < 500u && c->last_status != 401u &&
+           c->last_status != 429u)
+    mpx_next_refused(&next->open, app->now_ms);
+  else if (st != MPX_ERR_UNAUTHORIZED)
+    next_failed(c, app, st);
+  return st;
+}
+
+/* Whether the others have gone on without this seat. */
+static MpxStatus look_after_others(MpxLoader *ld, MpxPlexClient *c,
+                                   MpxApp *app) {
+  char source[sizeof(app->room.source_uri)];
+  MpxStatus st =
+      mpx_plex_build_source_uri(c->machine_id, app->next.item.rating_key, source,
+                                sizeof(source));
+  if (st == MPX_OK)
+    st = mpx_plex_find_next_room(c, ld->together_url, &app->room, source,
+                                 &ld->seen);
+  if (st != MPX_OK)
+    return st;
+  app->next.gone = ld->seen.found && app->screen == MPX_SCREEN_ROOM;
+  if (ld->seen.found && mpx_app_is_offered_next(app))
+    mpx_app_go_on(app, false);
+  return MPX_OK;
+}
+
+/* A room on its way to its next episode, one request a time. */
+static bool next_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                      MpxStatus *st) {
+  MpxGoingOn *next = &app->next;
+  if (!app->in_room || app->room.code[0] == '\0')
+    return false;
+  char code[MPX_APP_ROOM_CODE_MAX];
+  if (next->twin_count > 0u) {
+    if (c != NULL) {
+      /* Plex ends a room nobody is in any more. Until then it only stays in a
+       * list. */
+      memcpy(code, next->twins[--next->twin_count], sizeof(code));
+      *st = mpx_plex_leave_room(c, ld->together_url, code);
+      *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+    }
+    return true;
+  }
+  if (next->behind[0] != '\0' && next->linked) {
+    /* Everybody takes only themselves out of the room they come from. */
+    if (c != NULL) {
+      memcpy(code, next->behind, sizeof(code));
+      *st = mpx_plex_leave_room(c, ld->together_url, code);
+      if (*st != MPX_ERR_CANCELLED)
+        next->behind[0] = '\0';
+      if (*st != MPX_OK)
+        say_failed(c, app, *st, "The room of the last episode is still in your "
+                                "list.");
+      *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+    }
+    return true;
+  }
+  if (next->load == MPX_LOAD_WANTED) {
+    if (app->now_ms < ld->retry_ms || !app->room_linked)
+      return false;
+    if (c != NULL) {
+      *st = find_following(ld, c, app);
+      next->load = *st == MPX_OK              ? MPX_LOAD_READY
+                   : *st == MPX_ERR_NOT_FOUND ? MPX_LOAD_IDLE
+                                              : next->load;
+      *st = *st == MPX_ERR_NOT_FOUND ? MPX_OK : failed(ld, c, app, *st);
+    }
+    return true;
+  }
+  if (next->load != MPX_LOAD_READY)
+    return false;
+  if (next->opening) {
+    if (!next->begun) {
+      if (c == NULL)
+        return true;
+      MpxNextSeats seats;
+      mpx_plex_ws_seats(c, &app->room, &seats);
+      mpx_next_open(&next->open, &seats, next->asked, app->now_ms);
+      mpx_next_arrive(&next->arrival, &seats);
+      next->room.code[0] = next->left_out[0] = '\0';
+      next->begun = true;
+    }
+    const MpxNextStep step = mpx_next_step(&next->open, app->now_ms);
+    if (step == MPX_NEXT_WAIT)
+      return false;
+    if (c != NULL && step == MPX_NEXT_DONE) {
+      char said[sizeof(app->message)], left_out[sizeof(next->left_out)];
+      memcpy(left_out, next->left_out, sizeof(left_out));
+      mpx_app_enter_next(app, &next->room);
+      const uint64_t host = mpx_plex_room_host(&app->room);
+      app->room_host = host != 0u && host == c->account_id;
+      mpx_plex_apply_room_users(&app->room, app, c->client_id, c->account_id);
+      if (left_out[0] != '\0') {
+        snprintf(said, sizeof(said),
+                 "%s could not be invited to this episode, because Plex did not "
+                 "let you.",
+                 left_out);
+        mpx_app_say(app, said);
+      }
+    } else if (c != NULL) {
+      *st = open_next(ld, c, app, step);
+      *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+    }
+    return true;
+  }
+  const bool lobby = app->screen == MPX_SCREEN_ROOM;
+  if (!next->look || !app->room_linked)
+    return false;
+  if (!lobby && !mpx_app_is_offered_next(app))
+    return false; /* At the end of the episode it goes on in any case. */
+  if (c != NULL) {
+    next->look = false;
+    *st = look_after_others(ld, c, app);
+    *st = *st == MPX_ERR_UNAUTHORIZED ? *st : MPX_OK;
+  }
+  return true;
+}
+
 static MpxStatus do_room(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   char source[sizeof(app->room.source_uri)];
   bool created = false;
@@ -813,7 +1083,14 @@ static MpxStatus do_room(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   /* Without the account in this console's name, Plex's apps would not show it. */
   if (st == MPX_OK)
     (void)mpx_plex_know_account(c);
-  if (st == MPX_OK) {
+  if (st == MPX_OK && rejoins) {
+    char code[MPX_APP_ROOM_CODE_MAX];
+    memcpy(code, app->room.code, sizeof(code));
+    st = mpx_plex_load_room(c, ld->together_url, code, &app->room);
+    if (c->last_status == 403u || c->last_status == 404u)
+      st = MPX_ERR_NOT_FOUND;
+  }
+  if ((st == MPX_OK && !rejoins) || (st == MPX_ERR_NOT_FOUND && rejoins)) {
     st = mpx_plex_discover_room_for_media(c, ld->together_url, source,
                                           &app->room);
     if (st == MPX_ERR_NOT_FOUND) {
@@ -1005,6 +1282,16 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     break;
   case MPX_REQUEST_ROOM_ITEM:
     st = do_room_item(c, app);
+    break;
+  case MPX_REQUEST_LEAVE_ROOM:
+    st = mpx_plex_leave_room(c, ld->together_url, app->request.key);
+    if (st != MPX_OK) {
+      say_failed(c, app, st, "You are still in the room.");
+      break;
+    }
+    app->panel_depth = 0u;
+    app->home_refresh_ms = 0u;
+    mpx_app_say(app, "You left the room.");
     break;
   case MPX_REQUEST_STREAM:
     st = do_stream(c, app);
@@ -1328,6 +1615,8 @@ static bool step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app, MpxStatus *st,
       *st = run_request(ld, c, app, event);
     return true;
   }
+  if (next_step(ld, c, app, st))
+    return true;
   if (app->now_ms < ld->retry_ms)
     return false;
   if (app->libraries_load == MPX_LOAD_WANTED) {

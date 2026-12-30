@@ -50,7 +50,7 @@ SYNC_TEST := $(BUILD_DIR)/test-console-sync
 SYNC_TEST_SRCS := $(CURDIR)/test_console_sync.c $(CURDIR)/../ps4/ps4_hal.c \
 	$(CURDIR)/../switch/switch_hal.c
 # Each group has its own emulator, so `make -j test` runs them side by side.
-SYNC_GROUPS := watch rooms recovery library
+SYNC_GROUPS := watch next rooms recovery library
 # What the controller feels like: real journeys against a server that can be
 # slow, large or gone.
 JOURNEY_TEST := $(BUILD_DIR)/test-journeys

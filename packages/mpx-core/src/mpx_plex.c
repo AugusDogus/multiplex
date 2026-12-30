@@ -1031,13 +1031,14 @@ static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
     }
   }
   (void)mpx_json_find_u64(obj, "createdBy", &room.created_by);
+  (void)mpx_json_find_u64(obj, "startsAt", &room.starts_at);
   *out = room;
   return MPX_OK;
 }
 
-/* When a host leaves, Plex takes only the host off the room and keeps listing
- * it to everyone invited until it expires. With nobody else there, there is
- * nothing to join. */
+/* A room everybody else has left. Plex keeps listing it to the last one in it
+ * until they leave too, or it expires. In one that somebody else made there is
+ * nothing to join any more. */
 static bool abandoned(const MpxPlexClient *c, const MpxPlexRoom *room) {
   if (!c->account_id || !room->created_by || room->created_by == c->account_id)
     return false;
@@ -1112,17 +1113,54 @@ MpxStatus mpx_plex_leave_room(MpxPlexClient *c, const char *together,
   MpxStatus st = endpoint(together, false, base);
   if (st != MPX_OK)
     return st;
-  MpxUrlParts origin;
-  if (!parse_origin(base, &origin))
-    return MPX_ERR_INVALID_ARG;
   char path[128];
-  bool is_live = plex_tv(origin.host);
-  int n = is_live ? snprintf(path, sizeof(path), "/rooms/%s", room_code)
-                  : snprintf(path, sizeof(path), "/rooms/%s/leave", room_code);
+  int n = snprintf(path, sizeof(path), "/rooms/%s", room_code);
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;
-  return mpx_px_request_at(c, RESOURCES, base, is_live ? "DELETE" : "POST", path, NULL,
-                    NULL);
+  c->last_status = 0u;
+  st = mpx_px_request_at(c, RESOURCES, base, "DELETE", path, NULL, NULL);
+  return c->last_status == 403u || c->last_status == 404u ? MPX_OK : st;
+}
+
+static MpxStatus request_room(MpxPlexClient *c, const char *together,
+                              const char *room_code, MpxStrSlice *body) {
+  if (!c || !together || !mpx_px_identifier(room_code))
+    return MPX_ERR_INVALID_ARG;
+  char base[256], path[128];
+  MpxStatus st = endpoint(together, false, base);
+  if (st != MPX_OK)
+    return st;
+  int n = snprintf(path, sizeof(path), "/rooms/%s", room_code);
+  if (n < 0 || (size_t)n >= sizeof(path))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  return mpx_px_request_at(c, RESOURCES, base, "GET", path, NULL, body);
+}
+
+MpxStatus mpx_plex_load_room(MpxPlexClient *c, const char *together,
+                             const char *room_code, MpxPlexRoom *room) {
+  MpxStrSlice body;
+  if (!room)
+    return MPX_ERR_INVALID_ARG;
+  MpxStatus st = request_room(c, together, room_code, &body);
+  return st == MPX_OK ? read_room(body, room) : st;
+}
+
+MpxStatus mpx_plex_room_members(MpxPlexClient *c, const char *together,
+                                const char *room_code, uint64_t *ids,
+                                size_t capacity, size_t *count) {
+  MpxStrSlice body, users, user;
+  if (!ids || !count)
+    return MPX_ERR_INVALID_ARG;
+  *count = 0u;
+  MpxStatus st = request_room(c, together, room_code, &body);
+  if (st == MPX_OK)
+    st = mpx_json_find_value(body, "users", &users);
+  bool first = true;
+  while (st == MPX_OK && *count < capacity &&
+         mpx_json_array_next(&users, &first, &user) == MPX_OK)
+    if (mpx_json_find_u64(user, "id", &ids[*count]) == MPX_OK && ids[*count])
+      ++*count;
+  return st;
 }
 
 static MpxStatus list_rooms(MpxPlexClient *c, const char *together,
@@ -1174,15 +1212,91 @@ MpxStatus mpx_plex_discover_room(MpxPlexClient *c, const char *together,
   return mpx_plex_discover_room_for_media(c, together, NULL, room);
 }
 
+/* ---- The room of the next episode ----------------------------------------- */
+
+/* By age, and within one second by id: the same for every seat that looks. */
+static bool goes_first(const MpxPlexRoom *a, const MpxPlexRoom *b) {
+  return a->starts_at != b->starts_at ? a->starts_at < b->starts_at
+                                      : strcmp(a->code, b->code) < 0;
+}
+
+static bool met(const MpxPlexRoom *current, uint64_t account, uint64_t who) {
+  bool found = who && (who == account || who == mpx_plex_room_host(current));
+  for (size_t i = 0; !found && who && i < current->user_count; ++i)
+    found = current->users[i].plex_user_id == who;
+  return found;
+}
+
+static void add_twin(MpxPlexNextRoom *next, const char *code) {
+  if (next->twin_count < MPX_PLEX_MAX_TWINS)
+    mpx_copy_text(next->twins[next->twin_count++], MPX_APP_ROOM_CODE_MAX, code);
+}
+
+void mpx_plex_consider_room(MpxPlexNextRoom *next, const MpxPlexRoom *room,
+                            const MpxPlexRoom *current, const char *source,
+                            uint64_t account) {
+  if (!strcmp(room->code, current->code) ||
+      !mpx_plex_source_uri_matches(source, room->source_uri) ||
+      (room->starts_at && current->starts_at &&
+       room->starts_at < current->starts_at))
+    return;
+  /* Whoever was invited after this seat opened the room is not known here, but
+   * makes rooms too. */
+  const bool known = met(current, account, mpx_plex_room_host(room));
+  const bool first = !next->found || (known && !next->known) ||
+                     (known == next->known && goes_first(room, &next->room));
+  if (first && next->found && next->known)
+    add_twin(next, next->room.code);
+  if (!first && known)
+    add_twin(next, room->code);
+  if (!first)
+    return;
+  next->found = true;
+  next->known = known;
+  next->room = *room;
+}
+
+MpxStatus mpx_plex_find_next_room(MpxPlexClient *c, const char *together,
+                                  const MpxPlexRoom *current,
+                                  const char *source, MpxPlexNextRoom *next) {
+  if (!c || !current || !source || !next)
+    return MPX_ERR_INVALID_ARG;
+  *next = (MpxPlexNextRoom){0};
+  MpxStrSlice body, rooms, obj;
+  MpxStatus st = request_rooms(c, together, "GET", NULL, &body);
+  if (st != MPX_OK)
+    return st;
+  if (mpx_json_find_value(body, "rooms", &rooms) != MPX_OK)
+    return MPX_ERR_PARSE;
+  bool first = true;
+  while ((st = mpx_json_array_next(&rooms, &first, &obj)) == MPX_OK) {
+    MpxPlexRoom room;
+    if (read_room(obj, &room) == MPX_OK && !abandoned(c, &room))
+      mpx_plex_consider_room(next, &room, current, source, c->account_id);
+  }
+  return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
+}
+
 MpxStatus mpx_plex_create_room_for_media(MpxPlexClient *c, const char *together,
                                          const char *title, const char *source,
                                          MpxPlexRoom *room) {
+  return mpx_plex_create_room_with(c, together, title, source, NULL, 0u, room);
+}
+
+MpxStatus mpx_plex_create_room_with(MpxPlexClient *c, const char *together,
+                                    const char *title, const char *source,
+                                    const uint64_t *users, size_t user_count,
+                                    MpxPlexRoom *room) {
   if (!room)
     return MPX_ERR_INVALID_ARG;
   static const char prefix[] = "{\"title\":\"",
-                    middle[] = "\",\"sourceUri\":\"", end[] = "\"}";
-  char json[sizeof(prefix) + sizeof(middle) + sizeof(end) +
-            6 * (sizeof(room->title) + sizeof(room->source_uri))];
+                    middle[] = "\",\"sourceUri\":\"";
+  enum { USER_MAX = 21 }; /* The digits of an account and a comma. */
+  char json[sizeof(prefix) + sizeof(middle) + sizeof("\",\"users\":[]}") +
+            6 * (sizeof(room->title) + sizeof(room->source_uri)) +
+            MPX_PLEX_MAX_INVITED * USER_MAX];
+  if (user_count > MPX_PLEX_MAX_INVITED)
+    user_count = MPX_PLEX_MAX_INVITED;
   bool media = (title && *title) || (source && *source);
   if (media) {
     if (!title || !source)
@@ -1194,7 +1308,10 @@ MpxStatus mpx_plex_create_room_for_media(MpxPlexClient *c, const char *together,
     char *p = mpx_px_escape_json(json + sizeof(prefix) - 1, title);
     memcpy(p, middle, sizeof(middle) - 1);
     p = mpx_px_escape_json(p + sizeof(middle) - 1, source);
-    memcpy(p, end, sizeof(end));
+    p += sprintf(p, "\"%s", users ? ",\"users\":[" : "");
+    for (size_t i = 0; users && i < user_count; ++i)
+      p += sprintf(p, "%s%" PRIu64, i ? "," : "", users[i]);
+    (void)sprintf(p, "%s}", users ? "]" : "");
   }
   MpxStrSlice body;
   MpxStatus st = request_rooms(c, together, "POST", media ? json : NULL, &body);
@@ -1435,6 +1552,21 @@ static bool plex_name(const char *username, uint64_t *id, char *device,
   return mpx_json_find_u64_or_string(json, "userID", id) == MPX_OK && *id != 0u;
 }
 
+uint64_t mpx_plex_seat_account(const char *name) {
+  uint64_t id = 0;
+  char device[MPX_PLEX_WS_NAME_MAX];
+  return name && plex_name(name, &id, device, sizeof(device)) ? id : 0u;
+}
+
+void mpx_plex_ws_seats(const MpxPlexClient *c, const MpxPlexRoom *room,
+                       MpxNextSeats *out) {
+  *out = (MpxNextSeats){.own = c->ws_name, .host = mpx_plex_room_host(room)};
+  for (size_t i = 0; i < c->ws_link_count && i < MPX_NEXT_SEATS; ++i) {
+    out->names[out->count] = c->ws_links[i].name;
+    out->ready[out->count++] = c->ws_links[i].ready;
+  }
+}
+
 static size_t bare_length(const char *name) {
   size_t n = strlen(name);
   while (n && name[n - 1] == '_')
@@ -1493,20 +1625,21 @@ static uint64_t name_hash(const char *name) {
  * are. ready is NULL when the frame does not say. */
 static void set_link(MpxPlexClient *c, MpxRoomSeat *seat, const char *username,
                      bool here, const bool *ready) {
-  const uint64_t name = name_hash(username);
   const uint64_t person = seat->participant.plex_user_id
                               ? seat->participant.plex_user_id
                               : name_hash(seat->participant.device_id);
   size_t at = 0u;
-  while (at < c->ws_link_count && c->ws_links[at].name != name)
+  while (at < c->ws_link_count && strcmp(c->ws_links[at].name, username))
     at++;
   if (!here) {
     if (at < c->ws_link_count)
       c->ws_links[at] = c->ws_links[--c->ws_link_count];
   } else {
-    if (at == c->ws_link_count && at < MPX_PLEX_MAX_WS_LINKS)
-      c->ws_links[c->ws_link_count++] =
-          (MpxPlexWsLink){.name = name, .person = person};
+    if (at == c->ws_link_count && at < MPX_PLEX_MAX_WS_LINKS) {
+      MpxPlexWsLink *link = &c->ws_links[c->ws_link_count++];
+      *link = (MpxPlexWsLink){.person = person};
+      mpx_copy_text(link->name, sizeof(link->name), username);
+    }
     if (at < c->ws_link_count && ready)
       c->ws_links[at].ready = *ready;
   }
@@ -1623,6 +1756,8 @@ static void apply_ws_set(MpxPlexClient *c, MpxApp *app, MpxStrSlice set_obj) {
         MpxRoomSeat *seat = find_seat(app, username);
         if (seat)
           set_link(c, seat, username, false, NULL);
+        /* Whoever goes on leaves once the next room is there. */
+        app->next.look = true;
       } else if (mpx_json_find_bool(ev, "joined", &joined) == MPX_OK &&
                  joined) {
         MpxRoomSeat *seat = find_or_add_seat(c, app, username);

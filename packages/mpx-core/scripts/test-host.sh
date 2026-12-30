@@ -85,6 +85,14 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 
 "$BUILD_DIR/test_mpx_app"
 
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
+  $SRCS "$PKG_DIR/tests/test_mpx_succession.c" -lm \
+  -o "$BUILD_DIR/test_mpx_succession"
+
+"$BUILD_DIR/test_mpx_succession" \
+  "$ROOT_DIR/spec/conformance/succession.vectors.json"
+
 echo "Building ASan+UBSan playback settings test with $CC..."
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \

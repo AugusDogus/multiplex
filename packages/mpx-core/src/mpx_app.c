@@ -177,6 +177,7 @@ static void start_player(MpxApp *app, uint64_t from_ms) {
   app->player_failed = MPX_FAILURE_NONE;
   app->prompt_col = 0u;
   app->stay = false;
+  app->next.ended = false;
   app->marker_count = app->chapter_count = 0u;
   app->hud = MPX_HUD_BAR;
   app->hud_until_ms = app->now_ms + 4000u;
@@ -236,6 +237,9 @@ void mpx_app_stop_player(MpxApp *app) {
   app->scrubbing = false;
   app->hud = MPX_HUD_HIDDEN;
   if (app->in_room) {
+    /* Whoever closes the player is not taken along any more. */
+    app->next.opening = app->next.ended = false;
+    app->next.look = true;
     app->room_away = true;
     app->player_paused = true;
     app->prev_screen = app->screen;
@@ -301,8 +305,14 @@ void mpx_app_finish_player(MpxApp *app) {
     mpx_app_stop_player(app);
     return;
   }
-  const MpxCatalogItem *next = app->in_room ? NULL : mpx_player_next(app);
-  if (next != NULL) {
+  const MpxCatalogItem *next = mpx_player_next(app);
+  if (app->in_room && next != NULL && !app->stay && !app->settings.play_one) {
+    /* Closed, so that it does not start over while the next room opens. */
+    app->next.ended = true;
+    mpx_app_go_on(app, false);
+    return;
+  }
+  if (next != NULL && !app->in_room) {
     const MpxCatalogItem item = *next;
     mpx_app_play_on(app, &item);
     return;
@@ -351,6 +361,60 @@ void mpx_app_live_times(const MpxApp *app, uint64_t *into_ms,
 
 /* ---- Watch Together ------------------------------------------------------ */
 
+/* What follows the title of this room, for the loader to find. */
+static void look_ahead(MpxApp *app) {
+  app->next = (MpxGoingOn){
+      .load = app->playing.type == MPX_ITEM_EPISODE ? MPX_LOAD_WANTED
+                                                    : MPX_LOAD_IDLE,
+      .look = true};
+}
+
+bool mpx_app_room_is_over(const MpxApp *app) {
+  return app->in_room && !app->sync.paused &&
+         room_finished(app, mpx_sync_projected_position_ms(&app->sync,
+                                                           app->now_ms));
+}
+
+void mpx_app_go_on(MpxApp *app, bool asked) {
+  MpxGoingOn *next = &app->next;
+  if (!app->in_room || next->load != MPX_LOAD_READY || next->opening)
+    return;
+  next->asked = asked;
+  next->opening = true;
+  next->begun = false;
+}
+
+void mpx_app_stay(MpxApp *app) {
+  app->next.opening = false;
+  if (app->next.ended)
+    mpx_app_stop_player(app);
+}
+
+void mpx_app_enter_next(MpxApp *app, const MpxPlexRoom *room) {
+  const uint8_t quality = app->quality;
+  const MpxGoingOn before = app->next;
+  const MpxPlexRoom entered = *room;
+  app->playing = before.item;
+  look_ahead(app);
+  mpx_copy_text(app->next.behind, sizeof(app->next.behind), app->room.code);
+  app->next.arrival = before.arrival;
+  app->next.arriving = true;
+  app->room = entered;
+  mpx_copy_text(app->room_code, sizeof(app->room_code), entered.code);
+  app->room_linked = app->room_away = false;
+  app->sync_ok = true;
+  app->last_drift_ms = 0;
+  /* The runner takes the clock of the new room once it has joined. */
+  app->sync.paused = true;
+  app->sync.position_ms = 0u;
+  app->stream_path[0] = '\0';
+  app->live_channel = 0u;
+  mpx_settings_use_quality(app);
+  start_player(app, 0u);
+  app->quality = quality;
+  app->player_paused = true;
+}
+
 void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
                        const MpxPlexRoom *known) {
   if (app == NULL || item == NULL || app->in_room)
@@ -381,6 +445,7 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->row = app->col = 0u;
   app->panel_depth = 0u;
   app->menu_open = false;
+  look_ahead(app);
   if (known != NULL) {
     app->room = *known;
     mpx_nav_request(app, MPX_REQUEST_ROOM_ITEM);
@@ -393,6 +458,7 @@ void mpx_app_leave_room(MpxApp *app) {
   if (app == NULL || !app->in_room)
     return;
   app->in_room = app->player_in_room = app->room_away = false;
+  app->next = (MpxGoingOn){0};
   app->room_linked = false;
   app->last_drift_ms = 0;
   app->player_paused = true;
@@ -829,6 +895,8 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
     mpx_nav_tick_menu(app, pressed);
     pressed = 0u;
   }
+  if (app->screen == MPX_SCREEN_PLAYER)
+    mpx_player_follow_room(app);
   if (app->screen == MPX_SCREEN_ROOM &&
       app->now_ms - app->failed_ms >= LOBBY_RETRY_MS)
     app->player_failed = MPX_FAILURE_NONE;

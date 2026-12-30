@@ -27,6 +27,20 @@ static MpxStatus request(void *ctx, const char *method, const char *url,
     return MPX_OK;
   }
   assert(!strcmp(method, "GET") && !body && !len);
+  static const char one[] = "https://together.plex.tv/rooms/";
+  if (!strncmp(url, one, strlen(one))) {
+    /* A room to come back to, unless it has ended meanwhile. */
+    char code[16];
+    snprintf(code, sizeof(code), "\"code\":\"%s\"", url + strlen(one));
+    const char *listed = strchr(rooms, '[') + 1;
+    const size_t n = strlen(listed) - strlen("]}");
+    const bool is_there = strstr(listed, code) != NULL;
+    assert(n <= cap);
+    memcpy(buf, listed, n);
+    *resp = (MpxHttpResponse){.status_code = is_there ? 200 : 404,
+                              .body_len = is_there ? n : 0u};
+    return MPX_OK;
+  }
   assert(!strcmp(url, "https://together.plex.tv/rooms"));
   assert(rooms && strlen(rooms) <= cap);
   memcpy(buf, rooms, strlen(rooms));
@@ -262,5 +276,8 @@ int main(void) {
   update_room(7400);
   assert(connections == 5 && claims == 4 && g->app.sync.command_id == 0 &&
          g->app.sync.authority == MPX_AUTH_CONFIRMED);
+  /* Closing the console is not leaving: the room stays in the viewer's list. */
+  mpx_console_close_room(g, false);
+  assert(!g->plex.ws_connected && leaves == 1);
   puts("PASS: GX live SyncPlay compliance, rollback on disconnect and leave");
 }
