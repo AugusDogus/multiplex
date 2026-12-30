@@ -771,6 +771,19 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
             std::thread::sleep(Duration::from_millis(15));
         }
     };
+    // What the server hears next. The app has to run meanwhile: its library opens from disk before the
+    // server is there, and it speaks only after that.
+    let heard = |rt: &mut rune::Runtime<DesktopState>| -> TestResult<String> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            rt.state.poll_live();
+            match rx.recv_timeout(Duration::from_millis(15)) {
+                Ok(heard) => return Ok(heard),
+                Err(_) if Instant::now() < deadline => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    };
     let mut rt = launch()?;
     // Item actions live on the title's own page, not on Home.
     wait(&mut rt, |rt| film_on_home(&rt.state).is_some())?;
@@ -818,7 +831,7 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     drop(rt);
     let mut rt = launch()?;
     wait(&mut rt, |rt| !rt.state.shelves.is_empty())?;
-    let offset = rx.recv_timeout(PATIENCE)?.parse::<u64>()?;
+    let offset = heard(&mut rt)?.parse::<u64>()?;
     assert!(
         offset.abs_diff(paused_at + 2200) < 500,
         "paused at {paused_at}, resumes at {offset}"
@@ -839,7 +852,7 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
         s.handle_key(&rune::Key::Escape);
     });
     // Watched to the end: one mark, and no report that would count a second view.
-    assert_eq!(rx.recv_timeout(PATIENCE)?, "/:/scrobble");
+    assert_eq!(heard(&mut rt)?, "/:/scrobble");
     assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
     rt.frame(0.);
     rt.click("delete-download-0");
