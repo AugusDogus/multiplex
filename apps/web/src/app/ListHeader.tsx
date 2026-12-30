@@ -8,7 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { HeroFrame, Poster, type PosterShape, worded, words } from "./Hero";
 import type { Route } from "./router";
-import { useServerImage } from "./serverImages";
+import { useServerImage, useServerPicture } from "./serverImages";
 import { ShareButton } from "./ShareButton";
 
 export type ListAbout = {
@@ -36,7 +36,7 @@ export function ListHeader(props: {
 }) {
   const { about, items, onPlay, heading: Heading } = props;
   const square = about.shape === "square";
-  const cover = useServerImage(about.cover, 440, square ? 440 : 660);
+  const cover = useServerPicture(about.cover, 440, square ? 440 : 660);
   const backdrop = useServerImage(about.backdrop, 1280, 720);
   const first = items === undefined ? undefined : PlayList.first(items);
   const songs = PlayList.songsToMix(items ?? []);
@@ -50,7 +50,7 @@ export function ListHeader(props: {
   return (
     <HeroFrame
       backdrop={backdrop}
-      cover={<Poster src={cover} title={about.title} shape={about.shape} />}
+      cover={<Poster picture={cover} title={about.title} shape={about.shape} />}
       words={
         <>
           <div className="flex flex-wrap items-center gap-2">

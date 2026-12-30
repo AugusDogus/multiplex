@@ -21,7 +21,7 @@ import {
 import { type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { useNearViewport } from "~/app/nearViewport";
-import { useServerImage } from "~/app/serverImages";
+import { useServerPicture } from "~/app/serverImages";
 import type { QueueEnd } from "~/client/playQueue";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
@@ -102,10 +102,11 @@ export function MediaPosterCard({
 }: MediaPosterCardProps) {
   // Off-screen cards keep their title and link but load no artwork and mount no menu.
   const [tile, near] = useNearViewport<HTMLDivElement>();
-  const imageSrc = useServerImage(thumb, 320, 480, near);
+  const picture = useServerPicture(thumb, 320, 480, near);
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
-  const artworkSrc = imageSrc !== failedSrc ? imageSrc : undefined;
+  const artworkSrc =
+    picture.kind === "Shown" && picture.url !== failedSrc ? picture.url : undefined;
   const PlaceholderIcon = PLACEHOLDER_ICONS[shape];
 
   const progressPercent =
@@ -160,7 +161,7 @@ export function MediaPosterCard({
           className="h-full w-full rounded-[inherit] object-cover"
           onError={() => setFailedSrc(artworkSrc)}
         />
-      ) : (
+      ) : picture.kind === "Loading" ? null : (
         <div className="flex h-full w-full items-center justify-center rounded-[inherit]">
           <PlaceholderIcon className="text-muted-foreground size-8 opacity-40" aria-hidden="true" />
         </div>

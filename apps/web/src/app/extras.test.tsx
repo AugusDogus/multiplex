@@ -96,6 +96,7 @@ const details = (item: MediaItem, data: Catalog, watchlist: WatchlistState) =>
       item={item}
       watchlist={watchlist}
       onSelect={noop}
+      onOpenKey={noop}
       onPlay={noop}
       onWatchTogether={noop}
       onOpenPerson={noop}

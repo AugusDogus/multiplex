@@ -44,12 +44,13 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Search in the web app** finds people too, each of them once, with the libraries they are in.
 - **iPhone, iPad and Apple TV**: buttons no longer cut their own word short, posters on iPad start where the page does, and in the TV guide no line runs through the titles and channels go by their name. On Apple TV a list opens on the entry that is chosen.
 - **A film's page in the web app** shows its art as wide as the page, up to the top, instead of in a box.
-- **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at. Posters are larger.
+- **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed
 
 - Web: signing in goes to Plex and back in the same page, instead of a pop-up window. While your server answers, the page shows as a skeleton, without a card over it.
+- Web: posters no longer flash an icon before their picture, more of them fit in a library, and the links to the show and the season on an episode's page no longer restart the app and stop the music.
 - Web: the app brings its own font, Inter, instead of showing whichever one your device has. Grey text is easier to read in light mode.
 - A finished title counts as watched once, not twice.
 - **Music that a device cannot play itself** plays again: the web, Android, iPhone, iPad and Apple TV apps now tell the server what to convert it to. In the web app, audiobooks and songs in MP4 files play as they are.

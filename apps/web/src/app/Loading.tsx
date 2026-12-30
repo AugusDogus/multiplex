@@ -16,6 +16,7 @@ import {
 } from "../components/ui/sidebar";
 import { Skeleton } from "../components/ui/skeleton";
 import { cn } from "../lib/utils";
+import { gridClass } from "./gridClass";
 import { type Catalog, Home } from "./Home";
 import { PageTitle } from "./PageTitle";
 
@@ -74,7 +75,7 @@ export function GridSkelly(props: {
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(176px,1fr))] sm:gap-x-5 sm:gap-y-7">
+          <div className={gridClass}>
             {Array.from({ length: 12 }, (_, idx) => (
               <div key={idx} className="flex w-full flex-col gap-2">
                 <div className={cn("bg-muted rounded-md", boxClass)} />

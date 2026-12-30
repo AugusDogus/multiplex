@@ -47,14 +47,14 @@ import { ListSkelly } from "./Loading";
 import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
 import { firstToWatch, nextEpisode, resumeEpisode } from "./nextEpisode";
-import { gridClass } from "./PagedGrid";
+import { gridClass } from "./gridClass";
 import { usePosterActions, useProgressRevision } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
 import { runResult } from "./run";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemCard } from "../components/ui/problem";
-import { useServerHref, useServerImage } from "./serverImages";
+import { Picture, useServerHref, useServerImage, useServerPicture } from "./serverImages";
 import { ShareButton } from "./ShareButton";
 import { isMusic, songLine, songThumb } from "./songs";
 import { TrackList } from "./TrackList";
@@ -121,6 +121,8 @@ function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem)
 
 type Actions = {
   readonly onSelect: (item: MediaItem) => void;
+  /** Opens a page known only by its key, such as an episode's show. */
+  readonly onOpenKey: (ratingKey: string) => void;
   /** Plays an item, and after a song the ones that follow it in `list`. */
   readonly onPlay: (item: MediaItem, list?: readonly MediaItem[]) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
@@ -184,7 +186,7 @@ function Hero(props: HeroProps) {
   const hrefOf = useServerHref();
   const backdrop = useServerImage(item.art ?? item.grandparentArt, 1920, 1080);
   const music = isMusic(item);
-  const poster = useServerImage(
+  const poster = useServerPicture(
     item.type === "track" ? songThumb(item) : itemPosterThumb(item),
     440,
     music ? 440 : 660,
@@ -207,6 +209,7 @@ function Hero(props: HeroProps) {
       : item.type === "episode"
         ? item.grandparentRatingKey
         : undefined;
+  const season = item.parentRatingKey;
 
   return (
     <HeroFrame
@@ -214,7 +217,7 @@ function Hero(props: HeroProps) {
       cover={
         <>
           <Poster
-            src={poster}
+            picture={poster}
             title={item.title}
             shape={
               music
@@ -246,7 +249,11 @@ function Hero(props: HeroProps) {
             {show === undefined ? (
               title
             ) : (
-              <a href={hrefOf({ kind: "Item", ratingKey: show })} className="hover:underline">
+              <a
+                href={hrefOf({ kind: "Item", ratingKey: show })}
+                onClick={(event) => InAppLink.follow(event, () => props.onOpenKey(show))}
+                className="hover:underline"
+              >
                 {title}
               </a>
             )}
@@ -262,11 +269,12 @@ function Hero(props: HeroProps) {
               {facts.map((fact) => (
                 <span key={fact}>{fact}</span>
               ))}
-              {code === undefined ? null : item.parentRatingKey === undefined ? (
+              {code === undefined ? null : season === undefined ? (
                 <span>{code}</span>
               ) : (
                 <a
-                  href={hrefOf({ kind: "Item", ratingKey: item.parentRatingKey })}
+                  href={hrefOf({ kind: "Item", ratingKey: season })}
+                  onClick={(event) => InAppLink.follow(event, () => props.onOpenKey(season))}
                   className="hover:text-foreground hover:underline"
                 >
                   {code}
@@ -888,7 +896,7 @@ function SeasonCard(props: {
   readonly onSelect: (item: MediaItem) => void;
 }) {
   const { season } = props;
-  const poster = useServerImage(season.thumb ?? season.parentThumb, 300, 450);
+  const poster = useServerPicture(season.thumb ?? season.parentThumb, 300, 450);
   const hrefOf = useServerHref();
   const watched =
     season.leafCount && season.viewedLeafCount
@@ -901,18 +909,12 @@ function SeasonCard(props: {
       className="focus-visible:ring-ring group flex w-40 shrink-0 flex-col gap-3 rounded-xl focus-visible:ring-2 focus-visible:outline-none"
     >
       <div className="bg-muted ring-border relative aspect-2/3 overflow-hidden rounded-xl shadow-lg ring-1 transition-shadow group-hover:shadow-xl">
-        {poster ? (
-          <img
-            src={poster}
-            alt=""
-            decoding="async"
-            className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
-          />
-        ) : (
-          <div className="flex size-full items-center justify-center">
-            <Play className="text-muted-foreground size-10" />
-          </div>
-        )}
+        <Picture
+          of={poster}
+          alt=""
+          className="transition-transform duration-200 group-hover:scale-105"
+          icon={<Play className="text-muted-foreground size-10" />}
+        />
         {season.leafCount ? (
           <Badge className="absolute top-2 right-2 shadow-sm">{season.leafCount}</Badge>
         ) : null}
@@ -942,8 +944,7 @@ function EpisodeCard(props: {
 }) {
   const { episode } = props;
   const [card, near] = useNearViewport<HTMLElement>();
-  const still = useServerImage(episode.thumb ?? episode.art, 480, 270, near);
-  const [failed, setFailed] = useState<string | undefined>(undefined);
+  const still = useServerPicture(episode.thumb ?? episode.art, 480, 270, near);
   const progress = Library.progress(episode);
   const watched = Library.isWatched(episode);
   const href = useServerHref()({ kind: "Item", ratingKey: episode.ratingKey });
@@ -958,19 +959,12 @@ function EpisodeCard(props: {
           aria-label={`View details for ${episode.title}`}
           className="bg-muted block size-full"
         >
-          {still && still !== failed ? (
-            <img
-              src={still}
-              alt=""
-              decoding="async"
-              className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
-              onError={() => setFailed(still)}
-            />
-          ) : (
-            <div className="flex size-full items-center justify-center">
-              <Play className="text-muted-foreground size-8 sm:size-10" />
-            </div>
-          )}
+          <Picture
+            of={still}
+            alt=""
+            className="transition-transform duration-200 group-hover:scale-105"
+            icon={<Play className="text-muted-foreground size-8 sm:size-10" />}
+          />
           <div className="pointer-events-none absolute inset-0 bg-linear-to-t from-black/60 via-transparent to-transparent opacity-80" />
           {watched && progress === undefined ? (
             <span className="absolute top-2 right-2 flex size-5 items-center justify-center rounded-full bg-black/65 text-white">

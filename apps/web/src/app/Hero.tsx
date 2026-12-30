@@ -1,9 +1,10 @@
 /** The top of a title's page, and of a list's: art behind a cover, what it is, and what to do with it. */
 import { Play } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import type { Problem } from "../client/problem";
 import { ProblemText } from "../components/ui/problem";
 import { cn } from "../lib/utils";
+import { Picture, type ServerPicture } from "./serverImages";
 
 export function HeroFrame(props: {
   readonly backdrop: string | undefined;
@@ -40,12 +41,10 @@ const posterShapes = {
 export type PosterShape = keyof typeof posterShapes;
 
 export function Poster(props: {
-  readonly src: string | undefined;
+  readonly picture: ServerPicture;
   readonly title: string;
   readonly shape: PosterShape;
 }) {
-  const { src, title } = props;
-  const [failed, setFailed] = useState<string | undefined>(undefined);
   return (
     <div
       className={cn(
@@ -53,19 +52,11 @@ export function Poster(props: {
         posterShapes[props.shape],
       )}
     >
-      {src && src !== failed ? (
-        <img
-          src={src}
-          alt={`${title} poster`}
-          decoding="async"
-          className="size-full object-cover"
-          onError={() => setFailed(src)}
-        />
-      ) : (
-        <div className="flex size-full items-center justify-center">
-          <Play className="text-muted-foreground size-10 lg:size-12" />
-        </div>
-      )}
+      <Picture
+        of={props.picture}
+        alt={`${props.title} poster`}
+        icon={<Play className="text-muted-foreground size-10 lg:size-12" />}
+      />
     </div>
   );
 }

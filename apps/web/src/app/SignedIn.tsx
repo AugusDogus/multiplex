@@ -363,6 +363,7 @@ export function SignedIn(props: {
                       item={opened}
                       watchlist={watchlist.state}
                       onSelect={items.open}
+                      onOpenKey={(ratingKey) => void items.openByKey(ratingKey)}
                       onPlay={play}
                       onWatchTogether={watchTogether}
                       onOpenPerson={(person) => nav.open(person)}

@@ -1,7 +1,7 @@
 import type { WatchlistEntry } from "../client/watchlist";
 import { type WatchlistState, WatchlistTile } from "./Home";
 import { GridSkelly } from "./Loading";
-import { gridClass } from "./PagedGrid";
+import { gridClass } from "./gridClass";
 
 export function WatchlistGrid(props: {
   readonly watchlist: WatchlistState;
