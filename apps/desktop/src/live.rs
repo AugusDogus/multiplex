@@ -1362,6 +1362,8 @@ pub(crate) mod tests {
         Loading,
         Fails,
         FailLoad,
+        /// The stream is over, wherever it got to.
+        Ends,
     }
 
     /// Prerolls every load until the test resolves it, like the GStreamer player.
@@ -1406,7 +1408,11 @@ pub(crate) mod tests {
             self.surface.tick(delta_ms)
         }
         fn telemetry(&self) -> PlaybackTelemetry {
-            self.surface.telemetry()
+            let mut tel = self.surface.telemetry();
+            if self.preroll.get() == Preroll::Ends {
+                tel.state = TransportState::Idle;
+            }
+            tel
         }
     }
     impl LivePlayer for AsyncPlayer {
@@ -1430,7 +1436,7 @@ pub(crate) mod tests {
             self.surface.external(session, key)
         }
         fn ready(&self) -> bool {
-            self.preroll.get() == Preroll::Ready
+            matches!(self.preroll.get(), Preroll::Ready | Preroll::Ends)
         }
     }
 

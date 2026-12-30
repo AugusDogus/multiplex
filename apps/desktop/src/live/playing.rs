@@ -4,7 +4,7 @@ use crate::{
     catalog::{PlaybackDetails, resume_ms},
     in_window::{InWindowPlayer, LivePlayer, Setting},
     net::{Error, Result, Tuned},
-    playback::{MpvIpcBackend, PlaybackTelemetry},
+    playback::{MpvIpcBackend, PlaybackError, PlaybackTelemetry},
     quality::Quality,
     state::{media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
@@ -27,7 +27,12 @@ const FAREWELL: Duration = Duration::from_millis(1_500);
 impl Worker {
     pub(super) fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
         let player = self.player.as_mut().ok_or(Error::Media)?;
-        if let Err(error) = player.tick(0) {
+        let ticked = player.tick(0).and_then(|()| {
+            // Taken for the end, it would close the player and count as watched.
+            let is_whole = !player.telemetry().is_cut_short();
+            is_whole.then_some(()).ok_or(PlaybackError::CutShort)
+        });
+        if let Err(error) = ticked {
             if self.pending_switch.take().is_some() {
                 // The old stream is gone, so the committed tracks cannot resume.
                 self.stop();

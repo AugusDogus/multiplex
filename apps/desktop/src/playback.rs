@@ -34,6 +34,8 @@ pub enum PlaybackError {
         "No readable timed captions were found. Choose another track or check that the file is valid SRT, WebVTT, ASS or SSA."
     )]
     SubtitleFormat,
+    #[error("The server stopped sending this title before its end.")]
+    CutShort,
     #[error("GStreamer could not {0}. Check the media and installed playback plugins.")]
     Pipeline(&'static str),
     #[error(
@@ -52,10 +54,10 @@ pub enum PlaybackError {
     SurfacePushFailed { reason: String },
 }
 
-/// Where playback got to: the very end once the stream has played out, which can be a little short
-/// of the length Plex lists. One that broke off earlier than that stays where it was.
+/// Where playback got to: the very end once the stream has played out. One that was cut short stays
+/// where it was.
 pub(crate) fn reached(t: &PlaybackTelemetry) -> u64 {
-    if t.state == TransportState::Idle && t.position_ms >= t.duration_ms - t.duration_ms / 20 {
+    if t.state == TransportState::Idle && !t.is_cut_short() {
         t.duration_ms
     } else {
         t.position_ms.min(t.duration_ms)
@@ -131,10 +133,21 @@ impl SeekTarget {
     }
 }
 
+/// A stream can end this much before the length Plex lists for its title, or a twentieth of it.
+const ENDS_EARLY_MS: u64 = 60_000;
+
 /// Less than this left on one side is nowhere to skip to: a live stream's end moves in steps.
 const LEAST_SKIP_MS: u64 = 5_000;
 
 impl PlaybackTelemetry {
+    /// Whether what played stopped well before its end. A server that goes away can look like the end
+    /// of the stream, and a channel has none.
+    pub(crate) fn is_cut_short(&self) -> bool {
+        let early = (self.duration_ms / 20).min(ENDS_EARLY_MS);
+        self.state == TransportState::Idle
+            && (self.media_kind == MediaKind::LiveTv || self.position_ms < self.duration_ms - early)
+    }
+
     /// Whether skipping `delta_ms` gets anywhere. A recording can always go to its start or end.
     pub(crate) fn can_skip(&self, delta_ms: i64) -> bool {
         if self.media_kind != MediaKind::LiveTv {
