@@ -22,7 +22,7 @@ fun SyncStatusLabel(sync: SyncStatus) {
     val color = when (sync) {
         SyncStatus.InSync -> palette.syncActive
         SyncStatus.Syncing, SyncStatus.Connecting, SyncStatus.Reconnecting -> palette.warning
-        SyncStatus.Paused, SyncStatus.Connected -> palette.textSecondary
+        SyncStatus.Paused, SyncStatus.Gathering, SyncStatus.Connected -> palette.textSecondary
         SyncStatus.Offline -> palette.offline
     }
     Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {

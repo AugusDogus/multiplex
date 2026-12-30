@@ -40,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.GoingOn
 import gg.multiplex.android.MainActivity
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.SyncStatus
@@ -79,6 +81,7 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.TrackMenu
+import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
 import gg.multiplex.android.ui.primitives.MultiplexScrubber
@@ -240,8 +243,8 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             chrome = false
         }
     }
-    // In a room everyone plays the room's item; personal Up Next would desync the group.
-    val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
+    val goingOn by viewModel.goingOn.collectAsStateWithLifecycle()
+    val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next) } ?: PlayerPrompt.None
     val spacing = Multiplex.spacing
     val canSkip = status.durationMs != null || live
     // The gesture handlers outlive recompositions, so they read the newest state through these.
@@ -367,19 +370,21 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             // As far from the bottom as from the side.
             val corner = Modifier.displayCutoutPadding().padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter)
             // The countdown runs to the very end, which can be past the credits.
-            val following = (prompt as? PlayerPrompt.UpNext)?.next ?: (autoPlay as? AutoPlay.Countdown)?.takeUnless { synced }?.next
+            val isOpening = goingOn is GoingOn.Opening
+            val following = (goingOn as? GoingOn.Opening)?.next ?: (prompt as? PlayerPrompt.UpNext)?.next ?: (autoPlay as? AutoPlay.Countdown)?.next ?: playing?.next?.takeIf { synced && GoingOn.isEnding(status) }
             if (following != null) {
-                if (!upNextDismissed) {
-                    val startsItself = autoPlayEnabled || upNext.isNotEmpty()
+                if (!upNextDismissed || isOpening) {
+                    val startsItself = (autoPlayEnabled || upNext.isNotEmpty()) && goingOn is GoingOn.Staying
                     UpNextCard(
                         following,
+                        isOpening = isOpening,
                         seconds = status.durationMs?.takeIf { startsItself }?.let { ceil((it - status.positionMs).coerceAtLeast(0) / 1_000.0).toInt() },
                         onDismiss = {
                             upNextDismissed = true
                             viewModel.cancelAutoPlay()
                         },
                         onPlay = { viewModel.playNext(following) },
-                        corner,
+                        modifier = corner,
                     )
                 }
             } else {
@@ -443,7 +448,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                     quality = quality.takeIf { canPickQuality },
                     speed = status.rate.toDouble().takeIf { !synced && !live },
                     tracks = tracks,
-                    autoPlay = autoPlayEnabled.takeIf { !synced && !live },
+                    autoPlay = autoPlayEnabled.takeIf { !live && (!synced || playing?.item?.type == "episode") },
                 ),
                 onQuality = viewModel::setQuality,
                 onSpeed = viewModel::setSpeed,
@@ -571,9 +576,9 @@ private fun HoldPill(modifier: Modifier = Modifier) {
 
 private val UpNextWidth = 300.dp
 
-/** The next episode, over the credits: when it starts by itself, if it does, and a way out of it. */
+/** The next episode, over the credits: when it starts by itself, if it does, and a way out of it. In a room it can take a moment to open. */
 @Composable
-internal fun UpNextCard(next: MediaItem, seconds: Int?, onDismiss: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UpNextCard(next: MediaItem, seconds: Int?, onDismiss: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier, isOpening: Boolean = false) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val type = MaterialTheme.typography
@@ -584,8 +589,10 @@ internal fun UpNextCard(next: MediaItem, seconds: Int?, onDismiss: () -> Unit, o
             if (seconds != null) Text("Playing in ${seconds}s", style = type.bodySmall, color = palette.textSecondary)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            Button(onClick = onPlay, modifier = Modifier.weight(1f)) { Text("Play Now") }
-            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Dismiss") }
+            Button(onClick = onPlay, enabled = !isOpening, modifier = Modifier.weight(1f)) {
+                if (isOpening) BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = "Opening the next episode" }) else Text("Play Now")
+            }
+            if (!isOpening) OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Dismiss") }
         }
     }
 }

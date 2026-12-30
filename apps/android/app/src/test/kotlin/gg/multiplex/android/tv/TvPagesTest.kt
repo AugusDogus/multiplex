@@ -341,6 +341,7 @@ class TvPagesTest {
         assertEquals(listOf("Join", "Leave"), actions(playing = true))
         assertEquals(listOf("Leave"), actions(hasVideo = false))
         assertEquals(listOf("Reconnect", "Leave"), actions(RoomStart.Reconnect, hasVideo = false))
+        assertEquals("following those who went on comes first", listOf("Follow", "Join", "Leave"), lobbyActions(RoomStart.Ready, playing = true, hasVideo = true, hosting = false, haveGoneOn = true))
     }
 
     @Test

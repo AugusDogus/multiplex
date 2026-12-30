@@ -5,6 +5,8 @@ import gg.multiplex.android.playback.PlaybackProblem
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.screens.homeRooms
 import gg.multiplex.android.ui.screens.roomParticipants
+import gg.multiplex.core.media.Marker
+import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.Authority
@@ -151,6 +153,32 @@ class WatchTogetherTest {
         assertEquals("still opening", 60_000, from(active(positionMs = 0, buffering = true)))
         assertEquals("other media", 60_000, from(active(positionMs = 9_000, nowPlaying = roomItem.copy(ratingKey = "2"))))
         assertEquals("the viewer's own place", 59_800, from(active(positionMs = 59_800)))
+    }
+
+    @Test
+    fun `a viewer is offered the next episode for as long as its card is up`() {
+        val credits = Marker(type = "credits", startTimeOffset = 90_000, endTimeOffset = 110_000)
+        val episode = MediaItem("1", "/library/metadata/1", "episode", "Pilot")
+        val next = MediaItem("2", "/library/metadata/2", "episode", "The next one")
+        fun offered(atMs: Long, item: MediaItem = episode, next: MediaItem? = MediaItem("2", "/library/metadata/2", "episode", "The next one")) = GoingOn.isOffered(item, next, atMs, 120_000)
+        assertFalse(offered(89_000))
+        assertTrue(offered(90_000))
+        assertFalse("the last one", offered(119_000, next = null))
+        val marked = episode.copy(markers = listOf(credits))
+        assertEquals(listOf(false, true, false, true), listOf(89_000L, 95_000L, 112_000L, 116_000L).map { offered(it, marked, next) })
+    }
+
+    @Test
+    fun `the next episode stays on offer through a room's last seconds`() {
+        assertEquals(listOf(false, true, true), listOf(114_000L, 115_000L, 120_000L).map { GoingOn.isEnding(active(positionMs = it, durationMs = 120_000)) })
+        assertFalse(GoingOn.isEnding(active(durationMs = null)))
+    }
+
+    @Test
+    fun `a player that never got to the end is taken along three seconds after it`() {
+        assertFalse(GoingOn.isOver(roomMs = 123_000, durationMs = 120_000))
+        assertTrue(GoingOn.isOver(roomMs = 123_001, durationMs = 120_000))
+        assertFalse("nobody knows where the end is", GoingOn.isOver(roomMs = 999_000, durationMs = null))
     }
 
     @Test

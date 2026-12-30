@@ -267,6 +267,8 @@ class UiStateParityTest {
         assertEquals("Jo has not joined yet. You can start without them.", hint(missing("Jo"), person("Sam", ready = false), start = RoomStart.Connecting))
         assertEquals("Playing now. Join to catch up.", hint(playing = true))
         assertEquals("Lost the connection to the room. Reconnect to sync again.", hint(start = RoomStart.Reconnect))
+        assertEquals("The others have gone on to S1 · E2.", WatchTogether.goneOnHint(episode.copy(parentIndex = 1, index = 2), someoneStayed = false))
+        assertEquals("Others have gone on to S1 · E2.", WatchTogether.goneOnHint(episode.copy(parentIndex = 1, index = 2), someoneStayed = true))
     }
 
     @Test

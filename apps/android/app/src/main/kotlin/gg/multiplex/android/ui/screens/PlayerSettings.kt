@@ -53,7 +53,7 @@ data class PlayerSettings(
     /** Null in a room, where SyncPlay owns the rate. */
     val speed: Double?,
     val tracks: TrackMenu,
-    /** Null where nothing follows by itself: in a room, and for live streams. */
+    /** Null where nothing follows by itself: for live streams, and in a room that plays a film. */
     val autoPlay: Boolean?,
 ) {
     /** Each row's label and current value, top to bottom. */

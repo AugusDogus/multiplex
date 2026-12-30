@@ -3,6 +3,8 @@ package gg.multiplex.android
 import gg.multiplex.android.playback.END_SLACK_MS
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaFormat
+import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.LinkState
@@ -39,6 +41,9 @@ enum class SyncStatus(val label: String) {
     Syncing("Syncing"),
     Paused("Paused"),
 
+    /** Come from the episode before, with the others on their way. */
+    Gathering("Starts when the others are here"),
+
     /** The room is playing, but this device is not playing the room's video. */
     Connected("Connected"),
     Connecting("Connecting"),
@@ -70,6 +75,10 @@ object WatchTogether {
             else -> "${missing.joinToString(" and ") { it.participant.name }} ${if (missing.size == 1) "has" else "have"} not joined yet. You can start without them."
         }
     }
+
+    /** What the lobby says once the others have gone on to [next]. [someoneStayed] is whether anybody else is still here. */
+    internal fun goneOnHint(next: MediaItem, someoneStayed: Boolean): String =
+        "${if (someoneStayed) "Others" else "The others"} have gone on to ${MediaFormat.episodeCode(next.parentIndex, next.index) ?: next.title}."
 
     /** The discovered server a room's `sourceUri` names, whichever one is selected. */
     fun serverFor(source: SourceUri, servers: List<VerifiedServer>): VerifiedServer? =

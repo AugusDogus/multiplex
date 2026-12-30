@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.GoingOn
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomDeepLink
@@ -64,10 +65,22 @@ import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.together.ParticipantStatus
 
 const val COPY_ROOM_LINK = "Copy Room Link"
+
+/** Goes after the others to the next episode. */
+const val FOLLOW = "Follow"
+
+/** The episode that others have gone on to, while this viewer sits in the lobby. It stays offered while it opens, and if that fails. */
+internal fun nextOutOfReach(goingOn: GoingOn): MediaItem? = when (goingOn) {
+    GoingOn.Staying -> null
+    is GoingOn.LeftBehind -> goingOn.next
+    is GoingOn.Opening -> goingOn.next
+    is GoingOn.Failed -> goingOn.next
+}
 
 /** The room before (and between) playback: what it plays, and everyone invited. */
 @Composable
@@ -98,7 +111,9 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val roster = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
     val start = WatchTogether.start(snapshot.link)
-    val hint = WatchTogether.lobbyHint(start, roster, playing)
+    val goingOn by viewModel.goingOn.collectAsStateWithLifecycle()
+    val following = nextOutOfReach(goingOn)
+    val hint = following?.let { next -> WatchTogether.goneOnHint(next, snapshot.seats.size > 1) } ?: WatchTogether.lobbyHint(start, roster, playing)
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val type = MaterialTheme.typography
@@ -141,11 +156,17 @@ private fun LobbyCard(room: TogetherState.InRoom, media: RoomMedia?, home: Home,
                     // Plex lets only the host invite.
                     if (room.hosting) OutlinedButton(onClick = { inviting = true }, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Invite Friends" }) { ButtonLabel("Invite", Icons.Default.PersonAdd) }
                     OutlinedButton(onClick = viewModel::leaveRoom, contentPadding = tight, modifier = Modifier.semantics { contentDescription = "Leave Room" }) { ButtonLabel("Leave", Icons.AutoMirrored.Filled.Logout) }
+                    if (following != null) {
+                        val busy = goingOn is GoingOn.Opening
+                        Button(onClick = { viewModel.playNext(following) }, enabled = !busy, contentPadding = tight) { ButtonLabel(FOLLOW, Icons.Default.PlayArrow, busy) }
+                    }
                     when {
                         start == RoomStart.Reconnect -> Button(onClick = viewModel::reconnectRoom, contentPadding = tight) { ButtonLabel("Reconnect", Icons.Default.Refresh) }
                         item == null -> Unit
+                        // Following the others is what most want then.
+                        playing && following != null -> OutlinedButton(onClick = openPlayer, contentPadding = tight) { ButtonLabel("Join", Icons.Default.PlayArrow) }
                         playing -> Button(onClick = openPlayer, contentPadding = tight) { ButtonLabel("Join", Icons.Default.PlayArrow) }
-                        else -> Button(onClick = viewModel::startRoom, enabled = start == RoomStart.Ready, contentPadding = tight) {
+                        else -> Button(onClick = { viewModel.startRoom(); if (room.arriving) openPlayer() }, enabled = start == RoomStart.Ready, contentPadding = tight) {
                             ButtonLabel("Start", Icons.Default.PlayArrow, busy = start == RoomStart.Connecting)
                         }
                     }

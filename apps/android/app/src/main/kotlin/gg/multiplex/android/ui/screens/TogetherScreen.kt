@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -369,14 +370,16 @@ internal fun InviteSheet(room: Room, viewModel: AppViewModel, onDismiss: () -> U
 
 /** How this device is doing against [room], measured from its session and the player. */
 @Composable
-internal fun roomSyncStatus(viewModel: AppViewModel, room: TogetherState.InRoom): SyncStatus {
+internal fun roomSyncStatus(viewModel: AppViewModel, room: TogetherState.InRoom): SyncStatus = key(room) {
+    // Keyed, or the room of the next episode begins with the last word of the one before.
     val measure = remember(room) {
         { snapshot: RoomSnapshot, playback: PlaybackStatus ->
-            WatchTogether.syncStatus(snapshot, playback, room.itemRatingKey, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+            val sync = WatchTogether.syncStatus(snapshot, playback, room.itemRatingKey, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+            if (sync == SyncStatus.Paused && room.arriving && !room.session.hasAuthoritativeState) SyncStatus.Gathering else sync
         }
     }
     val status = viewModel.engine.status
     val sync by remember(room) { combine(room.session.state, status, measure) }
         .collectAsStateWithLifecycle(remember(room) { measure(room.session.state.value, status.value) })
-    return sync
+    sync
 }
