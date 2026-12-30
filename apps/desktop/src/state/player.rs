@@ -3,7 +3,7 @@ use super::{DesktopState, FocusTarget, Mode, Panel, RoomPhase, Screen};
 use crate::{
     catalog::PlaybackDetails,
     in_window::Setting,
-    live::{Command, Flow},
+    live::{Card, Command, Flow, NextEpisode},
     metadata::{Kind, Metadata},
     playback::{PlaybackBackend, SeekTarget, TransportState},
 };
@@ -85,6 +85,8 @@ pub(crate) struct Cinema {
     pub holding: bool,
     /// When the open channel's stream began, once it shows a picture.
     pub(super) live_since_ms: Option<u64>,
+    /// How the room goes on to its next episode.
+    pub next_episode: NextEpisode,
     pub flow: Flow,
     /// Whether the viewer asked for the stream again and has no answer yet.
     pub is_reopening: bool,
@@ -96,6 +98,19 @@ impl Cinema {
     pub(crate) fn next(&self, auto_play: bool) -> Option<&MediaItem> {
         let following = self.details.next.as_deref().filter(|_| auto_play);
         self.queue.first().or(following)
+    }
+
+    /// What a room goes on with, while its card is up.
+    pub(crate) fn offered_to_room(
+        &self,
+        tel: &crate::playback::PlaybackTelemetry,
+    ) -> Option<&MediaItem> {
+        let is_up = match self.next_episode.card {
+            Card::Offered => self.details.offers_next(tel),
+            Card::Dismissed => false,
+            Card::Opening => true,
+        };
+        self.details.next.as_deref().filter(|_| is_up)
     }
 
     pub(super) fn apply_setting(&mut self, setting: Setting) {
@@ -163,6 +178,7 @@ impl DesktopState {
     /// Keeps playing in the bar under the library, so more can be found to queue.
     pub(crate) fn minimize_player(&mut self) {
         self.docked = true;
+        self.tell_watching();
         self.show_transport_overlay = true;
         self.panel = Panel::Closed;
         self.focus = FocusTarget::HeroCta;
@@ -174,6 +190,7 @@ impl DesktopState {
         if self.in_lobby() {
             self.show_lobby();
         }
+        self.tell_watching();
         self.reveal_controls();
     }
 
@@ -417,11 +434,11 @@ impl DesktopState {
 
     /// Returns whether playback is currently paused.
     #[must_use]
+    /// Whether nothing moves. The player of a room can stand at the end of an episode.
     pub fn is_paused(&self) -> bool {
-        self.player
-            .as_ref()
-            .map_or_else(|| self.video.telemetry().state, |(_, tel)| tel.state)
-            == TransportState::Paused
+        let state = self.player.as_ref().map(|(_, tel)| tel.state);
+        let state = state.unwrap_or_else(|| self.video.telemetry().state);
+        state == TransportState::Paused || (state == TransportState::Idle && self.in_room())
     }
 }
 

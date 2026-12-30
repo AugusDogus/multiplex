@@ -1,7 +1,9 @@
 //! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state uses
 //! milliseconds. Only explicit user actions raise a claim.
 use mpx_core_rs::{
-    Authority, LobbyMachine, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
+    Authority, LobbyMachine, RoomListing, SeatName, SyncplayAction, SyncplayEvent, SyncplayMachine,
+    SyncplayOutcome,
+    succession::{Seat, Seated},
 };
 use mpx_protocol::{DriftConfig, LobbyStartPolicy, Participant};
 use serde::Deserialize;
@@ -72,30 +74,11 @@ struct Ready {
     is_ready: Option<bool>,
 }
 
-#[derive(Deserialize)]
-struct Identity {
-    #[serde(rename = "userID")]
-    id: AccountId,
-    #[serde(rename = "deviceIdentifier", default)]
-    device: String,
-}
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum AccountId {
-    Number(u64),
-    Text(String),
-}
-/// A name without the underscores SyncPlay appends to one that is taken.
 fn bare(name: &str) -> &str {
-    name.trim_end_matches('_')
+    SeatName::bare(name)
 }
 fn identity(name: &str) -> Option<(u64, String)> {
-    let decoded: Identity = serde_json::from_str(bare(name)).ok()?;
-    let id = match decoded.id {
-        AccountId::Number(id) => id,
-        AccountId::Text(id) => id.parse().ok()?,
-    };
-    Some((id, decoded.device))
+    SeatName::read(name).map(|seat| (seat.account, seat.device))
 }
 /// Whether two plain names are one person's. Older apps join with the username, "viewer36", of
 /// someone the room lists as "Viewer 36".
@@ -334,7 +317,8 @@ pub struct Syncplay {
     ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
     pub state: WatchTogetherState,
     frames: Frames,
-    source_uri: String,
+    /// The room as Plex listed it.
+    listing: RoomListing,
     watchdog: LivenessWatchdog,
     before_claim: Option<SyncplayMachine>,
     latency: Latency,
@@ -364,6 +348,7 @@ impl WatchTogetherState {
             local_user_id: 0,
             last_drift_ms: 0,
             clock_ms: now,
+            arriving: false,
         }
     }
     pub(crate) fn invited(&mut self, users: &[User]) {
@@ -478,6 +463,7 @@ impl Syncplay {
         tcp.set_read_timeout(Some(Duration::from_millis(30)))
             .map_err(|_| Error::Socket)?;
         let device = session.device().to_owned();
+        let listing = RoomListing::from(&room);
         let mut users = room.users.clone();
         // The first seat is the host's, and live Plex says whose that is.
         users.sort_by_key(|user| room.created_by.is_some_and(|host| user.id != host));
@@ -488,7 +474,7 @@ impl Syncplay {
         state.phase = RoomPhase::Connecting;
         let frames = Frames::for_host(url.host_str().ok_or(Error::Socket)?);
         let hello = frames.hello(&state.room_id, session.user.id, &device);
-        let mut this = Self::joining(ws, state, frames, room.source_uri);
+        let mut this = Self::joining(ws, state, frames, listing);
         this.send(hello)?;
         Ok(this)
     }
@@ -497,13 +483,13 @@ impl Syncplay {
         ws: WebSocket<MaybeTlsStream<TcpStream>>,
         state: WatchTogetherState,
         frames: Frames,
-        source_uri: String,
+        listing: RoomListing,
     ) -> Self {
         Self {
             ws: Some(ws),
             state,
             frames,
-            source_uri,
+            listing,
             watchdog: LivenessWatchdog::new(15_000, 5_000),
             before_claim: None,
             latency: Latency::default(),
@@ -545,6 +531,36 @@ impl Syncplay {
 
     fn send(&mut self, frame: Value) -> Result<()> {
         self.send_message(Message::text(frame.to_string()))
+    }
+    /// Everybody connected, and this connection's own name.
+    pub(crate) fn seats(&self) -> (Vec<Seat>, &str) {
+        let seat = |(name, connection): (&String, &Connection)| Seat {
+            name: name.clone(),
+            is_ready: connection.is_ready,
+        };
+        let seats = self.state.connections.iter().map(seat).collect();
+        (seats, self.state.syncplay.local_device_id())
+    }
+    /// What this seat goes on from, to the room of the next episode.
+    pub(crate) fn seated(&self) -> Seated {
+        let (seats, own) = self.seats();
+        let mut room = self.listing.clone();
+        // Friends may have been invited since this seat opened the room.
+        let invited = self.state.participants.iter().map(|p| p.plex_user_id);
+        room.users.extend(invited);
+        Seated {
+            room,
+            names: seats.into_iter().map(|seat| seat.name).collect(),
+            own: own.to_owned(),
+            account: self.state.local_user_id,
+        }
+    }
+    pub(crate) fn host(&self) -> Option<u64> {
+        self.listing.host()
+    }
+    /// Whether the room has a timeline: it plays, or somebody has changed it.
+    pub(crate) fn has_started(&self) -> bool {
+        self.state.phase == RoomPhase::Started || self.state.syncplay.snapshot().command_id > 0
     }
     pub(crate) fn connected(&self) -> bool {
         self.ws.is_some() && matches!(self.state.phase, RoomPhase::Lobby | RoomPhase::Started)
@@ -686,7 +702,7 @@ impl Syncplay {
                 if let Some(name) = username {
                     self.state.syncplay.joined_as(name);
                 }
-                for frame in self.frames.after_hello(&self.source_uri, now) {
+                for frame in self.frames.after_hello(&self.listing.source_uri, now) {
                     self.send(frame)?;
                 }
                 self.state.phase = match self.state.phase {
@@ -934,7 +950,14 @@ mod tests {
         let ws = WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
         let state = WatchTogetherState::empty("alice", &[]);
         let frames = Frames::for_host("syncplay.plex.tv");
-        let mut client = Syncplay::joining(ws, state, frames, String::new());
+        let listing = RoomListing {
+            id: "room-1".into(),
+            created_by: None,
+            starts_at: None,
+            source_uri: String::new(),
+            users: vec![],
+        };
+        let mut client = Syncplay::joining(ws, state, frames, listing);
         let mut server = WebSocket::from_raw_socket(server, Role::Server, None);
         let hello = json!({"Hello":{"version":"1.6.4","username":name,"room":{"name":"room-1"}}});
         client.receive(&hello.to_string(), || None)?;

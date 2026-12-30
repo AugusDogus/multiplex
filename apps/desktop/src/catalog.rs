@@ -1615,7 +1615,7 @@ impl Session {
             items,
         }))
     }
-    pub(crate) fn library_item(&self, key: &str) -> Result<MediaItem> {
+    pub fn library_item(&self, key: &str) -> Result<MediaItem> {
         self.items(&metadata_path(key)?)?
             .into_iter()
             .find(|item| item.rating_key == key)
@@ -1777,6 +1777,29 @@ fn play_first(children: &[Metadata]) -> Option<Metadata> {
 }
 
 impl PlaybackDetails {
+    /// How long before the end a room offers its next episode, and counts down to it. All apps have
+    /// the same, so that everybody in a room sees it together.
+    const ROOM_COUNTDOWN_MS: u64 = 5_000;
+
+    /// Whether a room offers the next episode by now: from the credits, or shortly before the end.
+    pub(crate) fn offers_next(&self, t: &crate::playback::PlaybackTelemetry) -> bool {
+        let credits = self.markers.iter().filter(|m| m.kind == "credits");
+        let credits = credits.map(|m| m.start_time_offset).min();
+        self.next.is_some()
+            && t.duration_ms > 0
+            && (t.state == crate::playback::TransportState::Idle
+                || t.position_ms + Self::ROOM_COUNTDOWN_MS >= t.duration_ms
+                || credits.is_some_and(|start| t.position_ms >= start))
+    }
+
+    /// Seconds until a room goes on by itself, in the last ones, and not while it is paused there.
+    pub(crate) fn room_countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {
+        let left = t.duration_ms.saturating_sub(t.position_ms);
+        let counts = t.state == crate::playback::TransportState::Playing
+            && (1..=Self::ROOM_COUNTDOWN_MS).contains(&left);
+        counts.then(|| left.div_ceil(1000))
+    }
+
     /// Drive the countdown from the media clock so pausing and seeking also
     /// pause and reposition Up Next. Without credits use the last ten seconds.
     pub(crate) fn countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {

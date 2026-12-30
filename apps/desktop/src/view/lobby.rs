@@ -1,5 +1,6 @@
 //! The Watch Together page: the open room before and while it plays, or the rooms to join.
 use mpx_core_rs::{SeatStatus, lobby_hint};
+use mpx_protocol::MediaItem;
 use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::{
     artwork::ArtSlot,
-    live::Command,
+    live::{Card, Command},
     metadata::Metadata,
     net::Room,
     state::{DesktopState, Panel, RoomPhase, media_kind_badge},
@@ -142,10 +143,44 @@ fn hero(s: &DesktopState, width: f32) -> El {
             ))
             .child(
                 about
-                    .child(note(status(s)).key("lobby-status").role("status"))
+                    .child(match s.others_went_on_to() {
+                        Some(next) => gone_on(s, next),
+                        None => note(status(s)).key("lobby-status").role("status"),
+                    })
                     .child(actions(s)),
             ),
     )
+}
+
+/// The others watch the next episode by now, and this viewer can go after them.
+fn gone_on(s: &DesktopState, next: &MediaItem) -> El {
+    let next = Metadata::from(next);
+    let mut seats = s.room.participants.iter();
+    let is_company = seats.any(|p| p.is_present && p.plex_user_id != s.room.local_user_id);
+    let who = if is_company { "Others" } else { "The others" };
+    let episode = next.episode_code().unwrap_or(next.title);
+    let follow = button(
+        "room-follow",
+        "Follow",
+        None,
+        Tone::Primary,
+        DesktopState::follow_others,
+    );
+    row()
+        .key("room-gone-on")
+        .role("status")
+        .flex_wrap()
+        .items_center()
+        .gap(space::MD)
+        .child(
+            text(format!("{who} have gone on to {episode}."))
+                .font(font(TypeRole::Body, 0.0))
+                .color(c(p().text_primary)),
+        )
+        .child(match s.cinema.next_episode.card {
+            Card::Opening => busy(follow),
+            Card::Offered | Card::Dismissed => follow,
+        })
 }
 
 /// Who has not come yet, or how the room is doing.
@@ -184,7 +219,12 @@ fn actions(s: &DesktopState) -> El {
             "room-return",
             "Return to Player",
             Some(&ICON_PLAY),
-            Tone::Primary,
+            // Follow leads on from here.
+            if s.others_went_on_to().is_some() {
+                Tone::Secondary
+            } else {
+                Tone::Primary
+            },
             DesktopState::expand_player,
         ));
     }
@@ -373,6 +413,13 @@ fn empty() -> El {
 
 fn room_row(s: &DesktopState, index: usize, room: &Room) -> El {
     let joining = s.is_joining(room);
+    let id = room.id.clone();
+    let leave = square_button(
+        format!("leave-room-button-{index}"),
+        "Leave this room",
+        &ICON_CLOSE,
+        move |s| s.leave_invitation(id.clone()),
+    );
     let title = if room.title.is_empty() {
         "Watch Together"
     } else {
@@ -423,7 +470,8 @@ fn room_row(s: &DesktopState, index: usize, room: &Room) -> El {
                 .child(note(people.join(", ")).truncate()),
         )
         .child(super::browse::faces(s, &room.users, 4))
-        .child(if joining { busy(join) } else { join });
+        .child(if joining { busy(join) } else { join })
+        .child(leave);
     if focused {
         entry = entry.child(super::focus_ring(space::MD));
     }

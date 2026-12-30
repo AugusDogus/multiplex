@@ -27,7 +27,7 @@ fn fixture() -> TestResult<(TcpListener, Session)> {
     let server = thread::spawn(move || support::serve(http));
     let client = Client::new(Some(&format!("http://{}", listener.local_addr()?)))?;
     let session = client.connect_with_token("account")?;
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server.join().map_err(|_| "HTTP peer panicked")??;
     Ok((listener, session))
 }
@@ -51,6 +51,7 @@ fn connect(listener: &TcpListener, session: &Session) -> TestResult<(Syncplay, P
         syncplay_host: None,
         syncplay_port: None,
         created_by: None,
+        starts_at: None,
     };
     let (mut client, mut peer) = thread::scope(|scope| -> TestResult<_> {
         let client = scope.spawn(|| Syncplay::connect(session, room));

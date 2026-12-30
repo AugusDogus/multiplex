@@ -209,7 +209,7 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     drop(b);
     guest.leave(&id)?;
     drop(a);
-    host.delete(&id)?;
+    host.leave(&id)?;
     Ok(())
 }
 
@@ -239,7 +239,7 @@ fn mixed_section_responses_and_paginated_watchlist() -> TestResult {
     let watchlist = session.watchlist()?;
     assert_eq!(watchlist.len(), 53);
     assert_eq!(watchlist[52].rating_key, "52");
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server
         .join()
         .map_err(|_| "scripted server panicked")?
@@ -255,7 +255,7 @@ fn movies_tracks_and_photos_continue_past_the_first_120_items() -> TestResult {
         std::thread::spawn(move || support::serve_catalog(listener, None, None, None, true));
     let session = sign_in(&origin)?;
     let catalog = session.catalog()?;
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server
         .join()
         .map_err(|_| "scripted server panicked")?
@@ -325,7 +325,7 @@ fn token_login_installs_the_verified_library_and_artwork_on_the_ui_thread() -> T
     rt.state.select_tile(shelf, tile);
     arrives(&mut rt, ArtSlot::Backdrop, (16, 9));
     drop(rt);
-    client.connect_with_token("account")?.delete("room-1")?;
+    client.connect_with_token("account")?.leave("room-1")?;
     server
         .join()
         .map_err(|_| "fixture thread panicked")?
@@ -365,9 +365,10 @@ fn interactive_room_shortcuts() -> TestResult {
     assert!(!state.handle_key(&Key::Text("y".into())));
     state.handle_key(&Key::Text("l".into()));
     wait(&mut state, |s| s.room.room_id.is_empty())?;
+    // The room ended with the last one in it.
     state.join_room(&id);
-    wait(&mut state, |s| !s.room.room_id.is_empty())?;
-    assert_eq!(state.room.room_id, id);
+    wait(&mut state, |s| s.status.contains("room has ended"))?;
+    assert!(state.room.room_id.is_empty());
     Ok(())
 }
 
@@ -421,7 +422,7 @@ fn continue_watching_shows_posters_and_opens_details() -> TestResult {
     session.timeline("101", "paused", 25200, 120000)?;
     let catalog = session.catalog()?;
     prefetch_artwork(&session, &catalog);
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server
         .join()
         .map_err(|_| "fixture thread")?
@@ -553,7 +554,7 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     session.scrobble("101")?;
     assert!(session.continue_watching()?.is_none());
     session.unscrobble("101")?;
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server
         .join()
         .map_err(|_| "fixture thread")?
@@ -829,7 +830,7 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     rt.frame(0.);
     assert!(rt.find("play-download-0").is_none());
     drop(rt);
-    client.connect_with_token("account")?.delete("room-1")?;
+    client.connect_with_token("account")?.leave("room-1")?;
     server
         .join()
         .map_err(|_| "fixture thread")?
@@ -931,7 +932,7 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
     wait(&mut rt, |s| s.status.contains("a problem right now"))?;
     assert!(rt.find("nav-pin-12").is_none());
     drop(rt);
-    session.delete("room-1")?;
+    session.leave("room-1")?;
     server
         .join()
         .map_err(|_| "fixture thread panicked")?

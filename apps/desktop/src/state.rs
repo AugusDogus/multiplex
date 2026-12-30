@@ -339,6 +339,8 @@ pub struct DesktopState {
     /// The player was closed while its Watch Together room stays open. The library shows again,
     /// with the room beside it and the transport docked below.
     docked: bool,
+    /// Whether the worker was last told that the player of a room is on screen.
+    told_watching: bool,
     pub volume: u8,
     pub muted: bool,
     pub shelves: Vec<LibraryShelf>,
@@ -438,6 +440,7 @@ impl DesktopState {
             selection: (0, 0),
             player: None,
             docked: false,
+            told_watching: false,
             volume: video.volume,
             muted: video.muted,
             shelves,

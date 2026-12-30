@@ -15,7 +15,7 @@ use crate::{
     state::media_item_title,
     syncplay_ws::Syncplay,
 };
-use mpx_core_rs::SyncplayAction;
+use mpx_core_rs::{SyncplayAction, succession::Why};
 use mpx_protocol::MediaItem;
 use rune::Waker;
 use std::{
@@ -32,6 +32,7 @@ mod account;
 mod browse;
 mod chase;
 mod flow;
+mod going_on;
 mod live_tv;
 mod messages;
 mod plan;
@@ -44,6 +45,8 @@ use account::{Reached, reach};
 use browse::or_empty;
 use chase::Chase;
 pub(crate) use flow::Flow;
+use going_on::GoingOn;
+pub(crate) use going_on::{Card, NextEpisode};
 pub(crate) use messages::{
     Command, Installed, LibraryCommand, ListSource, Opening, QueueEnd, SectionContent, Update,
 };
@@ -290,6 +293,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         {
             send(Update::Status(error.to_string()));
         }
+        if worker.room.is_some() {
+            worker.follow_room();
+        }
         if changed || last.elapsed() >= tick {
             last = Instant::now();
             if let Some(room) = &worker.room {
@@ -355,6 +361,8 @@ struct Worker {
     /// reporting that would erase the viewer's own resume point.
     played: bool,
     room: Option<Syncplay>,
+    /// The room's way to its next episode.
+    going: GoingOn,
     last_reconnect: Option<Instant>,
     playing: String,
     playing_key: String,
@@ -395,6 +403,7 @@ impl Worker {
             catalog,
             player: None,
             room: None,
+            going: GoingOn::default(),
             last_reconnect: None,
             playing: String::new(),
             playing_key: String::new(),
@@ -477,10 +486,11 @@ impl Worker {
                     && self.details.countdown(&tel) == Some(0)))
         {
             self.play_next()?;
-        } else if tel.state == TransportState::Idle {
-            self.queue.clear();
-            self.stop();
-            self.refresh_recent()?;
+        } else if tel.state == TransportState::Idle
+            && (self.room.is_none() || self.details.next.is_none())
+        {
+            // Nothing follows for a room either.
+            self.leave_room()?;
         } else {
             let started = !self.played && tel.state == TransportState::Playing;
             self.played |= started;
@@ -490,10 +500,13 @@ impl Worker {
                 && tel.position_ms > 0
                 && tel.position_ms >= BEGINS_MS.min(tel.duration_ms / 2);
             let caption = self.player.as_ref().and_then(|p| p.caption());
+            let state = tel.state;
             (self.send)(Update::Player(self.playing.clone(), tel, caption));
             if started
                 || begins
-                || (self.reported.elapsed() >= Duration::from_secs(10) && self.reports.are_sent())
+                || (state != TransportState::Idle
+                    && self.reported.elapsed() >= Duration::from_secs(10)
+                    && self.reports.are_sent())
             {
                 self.report(false);
             }
@@ -601,6 +614,7 @@ impl Worker {
                 | Command::AutoPlay(_)
                 | Command::Hold(_)
                 | Command::Ready(_)
+                | Command::Watching(_)
                 | Command::Section(..)
                 | Command::ServerLibraries(..)
                 | Command::Watchlist(_)
@@ -672,7 +686,10 @@ impl Worker {
                 })
             }
             Command::Previous => self.play_previous()?,
+            Command::Next if self.room.is_some() => self.go_on(Why::Asked)?,
             Command::Next => self.play_next()?,
+            Command::Watching(watching) => self.watching(watching),
+            Command::Dismiss if self.room.is_some() => self.dismiss_next(),
             Command::Dismiss => {
                 self.queue.clear();
                 self.details.next = None;
@@ -888,12 +905,15 @@ impl Worker {
                 self.refresh_recent()?;
             }
             Command::Switch(index) => self.install(self.session.switched(index)?, false, None)?,
-            // Only Leave Room ends a room. The UI docks the player instead of closing it.
+            // Only Leave Room gives up the seat. The UI docks the player instead of closing it.
             Command::Close if self.room.is_some() => {}
-            Command::Close | Command::Leave => {
-                self.queue.clear();
-                self.stop();
-                self.refresh_recent()?;
+            Command::Close | Command::Leave => self.leave_room()?,
+            Command::LeaveListed(id) => {
+                (self.send)(Update::Status(match self.session.leave(&id) {
+                    Ok(()) => "You left the room.".into(),
+                    Err(error) => format!("The room was not removed. {error}"),
+                }));
+                (self.send)(Update::RoomsChanged);
             }
             Command::Play(item) => {
                 if self.room.is_some() {
@@ -916,7 +936,7 @@ impl Worker {
                     .create(&media_item_title(&item), item.key(), &users)?;
                 let id = room.id.clone();
                 if let Err(error) = self.enter(room) {
-                    if let Err(cleanup) = self.session.delete(&id) {
+                    if let Err(cleanup) = self.session.leave(&id) {
                         (self.send)(Update::Status(format!(
                             "Could not close the new room. {cleanup}"
                         )));
@@ -926,11 +946,9 @@ impl Worker {
             }
             Command::Join(id) => {
                 if self.room.is_none() {
+                    // One that does not open now stays in the list, to be tried again.
                     let room = self.session.join(&id)?;
-                    if let Err(error) = self.enter(room) {
-                        self.session.leave(&id)?;
-                        return Err(error);
-                    }
+                    self.enter(room)?;
                 }
             }
             Command::Ready(value) => self.room_mut()?.ready(value)?,
@@ -1146,7 +1164,7 @@ mod tests {
             updates,
         };
         let result = test(&mut worker, &fixture);
-        worker.session.delete("room-1")?;
+        worker.session.leave("room-1")?;
         server
             .join()
             .map_err(|_| "fixture thread")?
@@ -1192,7 +1210,7 @@ mod tests {
         assert!(poster.is_none());
         commands.send(Command::Stop)?;
         worker.join().map_err(|_| "worker")??;
-        client.connect_with_token("account")?.delete("room-1")?;
+        client.connect_with_token("account")?.leave("room-1")?;
         server
             .join()
             .map_err(|_| "fixture thread")?

@@ -1,5 +1,5 @@
 //! What the app asks of the worker, and what the worker tells it.
-use super::Flow;
+use super::{Flow, NextEpisode};
 use crate::{
     artwork::{ArtRequest, ArtworkCache},
     catalog::{
@@ -78,6 +78,8 @@ pub(crate) enum Command {
     Previous,
     Next,
     Dismiss,
+    /// Whether the player of a room is on screen, or was closed to the library or the lobby.
+    Watching(bool),
     Profiles,
     Profile(String, Option<String>),
     /// Open Plex's sign-in page as soon as there is one.
@@ -156,6 +158,8 @@ pub(crate) enum Command {
     Pause(bool),
     Join(String),
     Leave,
+    /// Leaves a room of the list that is not open.
+    LeaveListed(String),
     Toggle,
     /// Asks for the stream again after it was lost, or while it does not come.
     Reopen,
@@ -222,6 +226,10 @@ pub(crate) enum Update {
     Friends(Vec<crate::net::User>),
     Faces(Vec<crate::net::User>),
     Dismissed,
+    /// How the room goes on to its next episode.
+    NextEpisode(NextEpisode),
+    /// The list of rooms may have changed.
+    RoomsChanged,
     Library(Box<Installed>),
     /// A server verified after the library was already on screen.
     Server(Server),

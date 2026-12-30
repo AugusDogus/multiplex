@@ -1235,7 +1235,7 @@ mod tests {
         }
         worker.stop();
         assert!(worker.transcode.is_none());
-        worker.session.delete("room-1")?;
+        worker.session.leave("room-1")?;
         server
             .join()
             .map_err(|_| "fixture thread")?

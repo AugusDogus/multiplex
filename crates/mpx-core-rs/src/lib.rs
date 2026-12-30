@@ -11,6 +11,8 @@ pub mod guide;
 pub mod library;
 pub mod lobby;
 pub mod rotation;
+pub mod seat_name;
+pub mod succession;
 pub mod syncplay;
 pub mod up_next;
 
@@ -22,6 +24,8 @@ pub use rotation::{
     AtomicRoomSwap, LeaderCandidate, LeaderClaim, RotationError, RotationMachine, RotationPhase,
     elect_leader_order, evaluate_leader_claim, failover_delay_ms,
 };
+pub use seat_name::SeatName;
+pub use succession::RoomListing;
 pub use syncplay::{
     Authority, RejectReason, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
 };

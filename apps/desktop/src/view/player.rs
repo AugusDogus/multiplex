@@ -2,7 +2,7 @@
 //! leads back to a player left open behind the library.
 use std::f32::consts::PI;
 
-use mpx_protocol::MediaKind;
+use mpx_protocol::{MediaItem, MediaKind};
 use mpx_tokens::{TypeRole, focus, primitive};
 use rune::{El, Icon, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 
@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     artwork::ArtSlot,
-    live::{Command, Flow},
+    live::{Card, Command, Flow},
     metadata::{Kind, Metadata},
     playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState, VideoSurface},
     prefs::CaptionSize,
@@ -722,7 +722,10 @@ fn controls(s: &DesktopState, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
             row()
                 .w_full()
                 .items_center()
-                .child(side().children(s.in_room().then(|| room_status(s))))
+                // Once the title has ended there is nothing left to keep in step.
+                .child(side().children(
+                    (s.in_room() && tel.state != TransportState::Idle).then(|| room_status(s)),
+                ))
                 .child(transport(s))
                 .child(end),
         )
@@ -758,6 +761,23 @@ fn caption_box(caption: &str, size: CaptionSize, lift: f32) -> El {
         )
 }
 
+/// The title the card offers, and in how many seconds it plays by itself. A room offers it whether
+/// or not Auto Play is on: with it off, the viewer can still go after the others.
+fn up_next<'a>(
+    s: &'a DesktopState,
+    tel: &PlaybackTelemetry,
+) -> Option<(&'a MediaItem, Option<u64>)> {
+    let details = &s.cinema.details;
+    if s.in_room() {
+        let counts = s.prefs.auto_play.then(|| details.room_countdown(tel));
+        return Some((s.cinema.offered_to_room(tel)?, counts.flatten()));
+    }
+    // The next song simply follows, as it does on a record.
+    let next = s.cinema.next(s.prefs.auto_play);
+    let next = next.filter(|_| tel.media_kind != MediaKind::Music)?;
+    Some((next, Some(details.countdown(tel)?)))
+}
+
 /// Skip buttons while an intro or the credits play, and the title that plays next.
 fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
     let details = &s.cinema.details;
@@ -768,10 +788,7 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
         ("commercial", "skip-commercial", "Skip Commercial"),
     ] {
         // The card that leads to the next title takes the place of the way past the credits.
-        let is_led_on = kind == "credits" && !s.in_room() && {
-            let next = s.cinema.next(s.prefs.auto_play);
-            next.is_some() && details.countdown(tel).is_some()
-        };
+        let is_led_on = kind == "credits" && up_next(s, tel).is_some();
         if let Some(end) = details
             .marker_end(kind, tel.position_ms)
             .filter(|_| !is_led_on)
@@ -789,12 +806,15 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
             );
         }
     }
-    let next = s.cinema.next(s.prefs.auto_play).filter(|_| !s.in_room());
-    // The next song simply follows, as it does on a record.
-    if let Some(next) = next
-        && tel.media_kind != MediaKind::Music
-        && let Some(remaining) = details.countdown(tel)
-    {
+    if let Some((next, remaining)) = up_next(s, tel) {
+        let is_opening = s.in_room() && s.cinema.next_episode.card == Card::Opening;
+        let play = button("next-play", "Play Now", None, Tone::Primary, |s| {
+            s.send(Command::Next)
+        });
+        let play = if is_opening { busy(play) } else { play };
+        let dismiss = button("next-dismiss", "Cancel", None, Tone::Secondary, |s| {
+            s.send(Command::Dismiss)
+        });
         let line = up_next_line(&Metadata::from(next));
         let card = floating(
             col()
@@ -827,32 +847,20 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
                                 .truncate(),
                         ),
                 )
-                .child(
+                .children(remaining.filter(|_| !is_opening).map(|remaining| {
                     text(remaining.to_string())
                         .key("up-next-countdown")
                         .label(format!("{remaining} seconds"))
                         .font(font(TypeRole::Body, 300.0))
-                        .color(c(p().text_primary)),
-                ),
+                        .color(c(p().text_primary))
+                })),
         )
         .child(
             row()
                 .w_full()
                 .gap(space::SM)
-                .child(
-                    button("next-dismiss", "Cancel", None, Tone::Secondary, |s| {
-                        s.send(Command::Dismiss)
-                    })
-                    .grow(1.0)
-                    .flex_basis(0.0),
-                )
-                .child(
-                    button("next-play", "Play Now", None, Tone::Primary, |s| {
-                        s.send(Command::Next)
-                    })
-                    .grow(1.0)
-                    .flex_basis(0.0),
-                ),
+                .children((!is_opening).then(|| dismiss.grow(1.0).flex_basis(0.0)))
+                .child(play.grow(1.0).flex_basis(0.0)),
         );
         prompts.push(
             row()
@@ -913,6 +921,8 @@ pub(super) fn dock(s: &DesktopState) -> El {
     };
     let detail = if s.in_lobby() {
         "Watch Together lobby".to_owned()
+    } else if s.others_went_on_to().is_some() {
+        "Watch Together · The others have gone on".to_owned()
     } else if s.in_room() {
         format!("Watch Together · {}", s.room.sync_status())
     } else if s.is_offline() {
