@@ -209,19 +209,19 @@ private struct TVLibraryGrid: View {
 
     var body: some View {
         let slots = model.slots
-        let shape = slots.item(at: 0).map(MultiplexTile.Shape.hub(for:)) ?? .poster
+        let shape = slots.places.first.flatMap(slots.item(at:)).map(MultiplexTile.Shape.hub(for:)) ?? .poster
         ScrollViewReader { scroller in
             TVGridPage(isLoading: slots.total == nil && slots.failure == nil, notice: notice) {
                 TVLibraryControls(model: model)
             } trailing: {
                 if model.letters.count > 1 {
                     TVLetterStrip(letters: model.letters, current: LibraryLetter.at(lastIndex, in: model.letters)) { letter in
-                        scroller.scrollTo(LibraryLetter.offset(of: letter, in: model.letters), anchor: .top)
+                        scroller.scrollTo(slots.shown(from: LibraryLetter.offset(of: letter, in: model.letters)), anchor: .top)
                     }
                 }
             } content: {
                 if slots.total == nil, notice == nil { TVSkeletonCells() }
-                ForEach(0..<(slots.total ?? 0), id: \.self) { index in
+                ForEach(slots.places, id: \.self) { index in
                     TVItemTile(item: slots.item(at: index), shape: shape, width: Self.tileWidth, captioned: true)
                         .focused($focused, equals: index)
                         .onChange(of: focused == index) { _, now in

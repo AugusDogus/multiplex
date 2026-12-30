@@ -3,6 +3,18 @@ import Foundation
 public struct RoomUser: Codable, Sendable, Equatable, Identifiable {
     public let id: Int
     public let title: String
+
+    public init(id: Int, title: String) {
+        self.id = id
+        self.title = title
+    }
+
+    /// Whoever has no name that can be shown is in the room all the same, which others then have not left.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Someone"
+    }
 }
 
 /// A `together.plex.tv` Watch Together room.
@@ -70,7 +82,7 @@ public enum Together {
         let users: [Int]
     }
 
-    private struct RoomList: Decodable { let rooms: [Room] }
+    private struct RoomList: Decodable { let rooms: Listing<Room> }
 
     private struct InviteBody: Encodable { let users: [Int] }
 
@@ -99,7 +111,7 @@ public enum Together {
 
     public static func list(_ ctx: PlexContext, session: PlexSession) async throws(PlexError) -> [Room] {
         let op = "List Watch Together rooms"
-        return try await ctx.json(op, url: url(ctx, "/rooms", op), as: RoomList.self, token: session.token).rooms
+        return try await ctx.json(op, url: url(ctx, "/rooms", op), as: RoomList.self, token: session.token).rooms.elements
             .filter { !$0.isAbandoned(for: session.user.id) }
     }
 

@@ -87,7 +87,7 @@ extension MediaItem {
     /// `87%`: the audience score, else the critics'.
     public var ratingPercent: String? {
         guard let score = audienceRating ?? rating, score > 0 else { return nil }
-        return "\(Int((score <= 10 ? score * 10 : score).rounded()))%"
+        return "\((score <= 10 ? score * 10 : score).rounded().whole)%"
     }
 
     /// `45m left` while there is a resume point.
@@ -278,7 +278,7 @@ extension MediaFormat {
     /// `8.0 Mbps`, `640 kbps`.
     public static func bitrate(kbps: Double?) -> String? {
         guard let kbps, kbps > 0 else { return nil }
-        return kbps >= 1000 ? "\(oneDecimal(kbps / 1000)) Mbps" : "\(Int(kbps.rounded())) kbps"
+        return kbps >= 1000 ? "\(oneDecimal(kbps / 1000)) Mbps" : "\(kbps.rounded().whole) kbps"
     }
 
     /// `3.9 GB`, `812 MB`, in binary units like Plex.
@@ -290,7 +290,7 @@ extension MediaFormat {
             value /= 1024
             unit += 1
         }
-        return "\(unit == 0 || value >= 100 ? String(Int(value.rounded())) : oneDecimal(value)) \(units[unit])"
+        return "\(unit == 0 || value >= 100 ? String(value.rounded().whole) : oneDecimal(value)) \(units[unit])"
     }
 
     /// Plex's `1080`, `4k` and `sd` as people write them: 1080p, 4K, SD.
@@ -309,7 +309,7 @@ extension MediaFormat {
 
     /// `24` or `23.976`, without trailing zeros.
     static func trimmed(_ value: Double) -> String {
-        value.rounded() == value ? String(Int(value)) : String((value * 1000).rounded() / 1000)
+        value.rounded() == value ? String(value.whole) : String((value * 1000).rounded() / 1000)
     }
 
     private static func oneDecimal(_ value: Double) -> String {

@@ -10,7 +10,9 @@ final class LibrarySlots {
     /// `nil` until the first page answers.
     private(set) var total: Int?
     private(set) var failure: Problem?
-    private var pages: [Int: [MediaItem]] = [:]
+    /// The places to show, in order: every one but those whose title could not be read.
+    private(set) var places: [Int] = []
+    private var pages: [Int: [MediaItem?]] = [:]
     @ObservationIgnored private var inFlight: Set<Int> = []
     @ObservationIgnored private var generation = 0
 
@@ -21,11 +23,15 @@ final class LibrarySlots {
         return page.indices.contains(offset) ? page[offset] : nil
     }
 
+    /// The place shown at `index`, or the first after it.
+    func shown(from index: Int) -> Int { places.first { $0 >= index } ?? index }
+
     func reset() {
         generation += 1
         total = nil
         failure = nil
         pages = [:]
+        places = []
         inFlight = []
     }
 
@@ -47,8 +53,10 @@ final class LibrarySlots {
         inFlight.remove(page)
         switch result {
         case let .success(loaded):
-            pages[page] = loaded.items
+            pages[page] = loaded.rows
             total = loaded.totalSize
+            let gaps = Set(pages.flatMap { page, rows in rows.indices.filter { rows[$0] == nil }.map { page * LibraryModel.pageSize + $0 } })
+            places = (0..<loaded.totalSize).filter { !gaps.contains($0) }
             failure = nil
         case .failure(.cancelled):
             break

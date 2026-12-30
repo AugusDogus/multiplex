@@ -64,8 +64,19 @@ public struct HomeUser: Codable, Sendable, Equatable, Hashable, Identifiable {
 
 /// Client-direct Plex Home profile listing and switching (`plex.tv/api/v2/home/users`).
 public enum PlexHomeClient {
+    /// plex.tv answers with `{"users":[...]}` or the bare list, depending on the version of its API.
     private struct UsersResponse: Decodable {
-        let users: [HomeUser]
+        let users: Listing<HomeUser>
+
+        enum CodingKeys: CodingKey { case users }
+
+        init(from decoder: Decoder) throws {
+            users = if let answer = try? decoder.container(keyedBy: CodingKeys.self) {
+                try answer.decode(Listing<HomeUser>.self, forKey: .users)
+            } else {
+                try Listing(from: decoder)
+            }
+        }
     }
 
     private struct SwitchResponse: Decodable {
@@ -81,16 +92,7 @@ public enum PlexHomeClient {
     public static func users(_ ctx: PlexContext, token: String) async throws(PlexError) -> [HomeUser] {
         let op = "List Plex Home users"
         let url = try PlexURL.make(ctx.endpoints.plexTV, path: "/api/v2/home/users", operation: op)
-        let response = try await ctx.send(op, .get, url: url, token: token)
-        let decoder = JSONDecoder()
-        if let wrapped = try? decoder.decode(UsersResponse.self, from: response.body) {
-            return wrapped.users
-        }
-        do {
-            return try decoder.decode([HomeUser].self, from: response.body)
-        } catch {
-            throw .decoding(operation: op, url: url.absoluteString, reason: String(describing: error))
-        }
+        return try await ctx.json(op, url: url, as: UsersResponse.self, token: token).users.elements
     }
 
     /// `POST https://plex.tv/api/v2/home/users/{uuid}/switch` (with optional PIN). A supplied PIN

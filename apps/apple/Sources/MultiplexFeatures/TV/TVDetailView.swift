@@ -189,7 +189,7 @@ struct TVTrackList: View {
                         if app.player.current?.ratingKey == track.ratingKey {
                             Image(systemName: "speaker.wave.2.fill").accessibilityLabel("Playing")
                         } else if let length = track.duration, length > 0 {
-                            Text(PlaybackClock.text(UInt64(length))).font(theme.font(.overline).monospacedDigit()).opacity(0.7)
+                            Text(PlaybackClock.text(UInt64(max(0, length).whole))).font(theme.font(.overline).monospacedDigit()).opacity(0.7)
                         }
                     }
                     .lineLimit(1)

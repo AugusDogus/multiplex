@@ -60,7 +60,7 @@ struct TrackList: View {
             .lineLimit(1)
             Spacer(minLength: theme.gap / 2)
             if let length = track.duration, length > 0 {
-                Text(PlaybackClock.text(UInt64(length)))
+                Text(PlaybackClock.text(UInt64(max(0, length).whole)))
                     .font(theme.fineFont.monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
             }

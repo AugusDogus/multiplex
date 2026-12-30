@@ -130,7 +130,7 @@ struct ContinueWatchingAndHubTests {
         #expect(try await LibraryClient.sectionHubs(liveContext(empty), Fixtures.server, sectionKey: "2").isEmpty)
         #expect(query(try #require(await empty.requests.first).url)["count"] == "12")
 
-        let malformed = FakeHTTP(["\(pms)/hubs/sections/2": FakeHTTP.json(#"{"MediaContainer":{"Hub":[{"type":"show"}]}}"#)])
+        let malformed = FakeHTTP(["\(pms)/hubs/sections/2": FakeHTTP.json(#"{"MediaContainer":{"Hub":{"type":"show"}}}"#)])
         await expectDecoding { () async throws(PlexError) in
             _ = try await LibraryClient.sectionHubs(liveContext(malformed), Fixtures.server, sectionKey: "2")
         }
@@ -177,7 +177,7 @@ struct CollectionTests {
         let empty = FakeHTTP(["\(pms)/library/sections/4/collections": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#)])
         #expect(try await LibraryClient.collections(liveContext(empty), Fixtures.server, sectionKey: "4").isEmpty)
 
-        let malformed = FakeHTTP(["\(pms)/library/sections/4/collections": FakeHTTP.json(#"{"MediaContainer":{"Metadata":[{"ratingKey":"901"}]}}"#)])
+        let malformed = FakeHTTP(["\(pms)/library/sections/4/collections": FakeHTTP.json(#"{"MediaContainer":{"Metadata":{"ratingKey":"901"}}}"#)])
         await expectDecoding { () async throws(PlexError) in
             _ = try await LibraryClient.collections(liveContext(malformed), Fixtures.server, sectionKey: "4")
         }
@@ -344,8 +344,10 @@ struct PlaylistTests {
         let unknownKind = FakeHTTP(["\(pms)/playlists": FakeHTTP.json(#"""
         {"MediaContainer":{"Metadata":[{"ratingKey":"801","key":"/playlists/801/items","title":"Odd","playlistType":"hologram"}]}}
         """#)])
+        #expect(try await PlaylistClient.list(liveContext(unknownKind), Fixtures.server).isEmpty, "a playlist of no known kind cannot be opened")
+        let noList = FakeHTTP(["\(pms)/playlists": FakeHTTP.json(#"{"MediaContainer":{"Metadata":"none"}}"#)])
         await expectDecoding { () async throws(PlexError) in
-            _ = try await PlaylistClient.list(liveContext(unknownKind), Fixtures.server)
+            _ = try await PlaylistClient.list(liveContext(noList), Fixtures.server)
         }
 
         let noCreated = FakeHTTP(["\(pms)/playlists": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#)])
@@ -467,7 +469,7 @@ struct WatchlistTests {
         let empty = FakeHTTP(["discover.provider.plex.tv/library/sections/watchlist/all": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#)])
         #expect(try await WatchlistClient.list(liveContext(empty), token: "t").isEmpty)
 
-        let malformed = FakeHTTP(["discover.provider.plex.tv/library/sections/watchlist/all": FakeHTTP.json(#"{"MediaContainer":{"Metadata":[{"title":"No key"}]}}"#)])
+        let malformed = FakeHTTP(["discover.provider.plex.tv/library/sections/watchlist/all": FakeHTTP.json(#"{"MediaContainer":{"Metadata":{"title":"No key"}}}"#)])
         await expectDecoding { () async throws(PlexError) in
             _ = try await WatchlistClient.list(liveContext(malformed), token: "t")
         }

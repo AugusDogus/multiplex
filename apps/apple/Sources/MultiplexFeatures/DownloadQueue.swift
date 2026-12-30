@@ -268,7 +268,7 @@ extension DownloadsManager {
             }
             // A server that gives no length is held to its library, unless the file has come twice like this.
             if promised == nil, entry.copy == nil, !startedOver.contains(id),
-               let listed = entry.item.firstPart?.part.size, Int64(listed) != size?.int64Value {
+               let listed = entry.item.firstPart?.part.size, Int64(listed.whole) != size?.int64Value {
                 Self.removeFileIfPresent(file)
                 return again(entry, .replaced)
             }

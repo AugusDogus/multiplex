@@ -55,7 +55,11 @@ public enum FriendsClient {
         let op = "List Plex friends"
         let url = try PlexURL.make(ctx.endpoints.plexTV, path: "/api/users", operation: op)
         let response = try await ctx.send(op, .get, url: url, token: token, accept: "application/xml, text/xml")
-        return parseUsers(String(decoding: response.body, as: UTF8.self))
+        let xml = String(decoding: response.body, as: UTF8.self)
+        guard xml.contains("<MediaContainer") else {
+            throw .decoding(operation: op, url: url.absoluteString, reason: "the answer is no list of users")
+        }
+        return parseUsers(xml)
     }
 
     /// Plex Community friends (`allFriendsV2`). Entries without a numeric `idRaw` cannot be
@@ -70,7 +74,7 @@ public enum FriendsClient {
         }
         let url = ctx.endpoints.community
         let response = try await ctx.json(op, .post, url: url, as: CommunityResponse.self, token: token, body: body)
-        guard let entries = response.data?.allFriendsV2 else {
+        guard let entries = response.data?.allFriendsV2?.elements else {
             let reason = response.errors?.compactMap(\.message).first ?? "no allFriendsV2 data"
             throw .decoding(operation: op, url: url.absoluteString, reason: reason)
         }
@@ -152,7 +156,7 @@ public enum FriendsClient {
     }
 
     private struct CommunityResponse: Decodable {
-        struct Payload: Decodable { let allFriendsV2: [Entry]? }
+        struct Payload: Decodable { let allFriendsV2: Listing<Entry>? }
         struct Entry: Decodable {
             let user: User?
             let createdAt: String?

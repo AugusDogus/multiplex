@@ -38,7 +38,7 @@ public struct WatchlistItem: Codable, Sendable, Hashable, Identifiable {
 public enum WatchlistClient {
     private struct Page: Decodable {
         struct Container: Decodable {
-            let Metadata: [WatchlistItem]?
+            let Metadata: Listing<WatchlistItem>?
             let totalSize: Int?
         }
         let MediaContainer: Container
@@ -72,12 +72,12 @@ public enum WatchlistClient {
         var start = 0
         for _ in 0..<maxPages {
             let page = try await fetchPage(ctx, token: token, start: start, size: pageSize)
-            let metadata = page.Metadata ?? []
-            for item in metadata where seen.insert(item.ratingKey).inserted {
+            let rows = page.Metadata?.rows ?? []
+            for item in rows.compactMap({ $0 }) where seen.insert(item.ratingKey).inserted {
                 items.append(item)
             }
-            start += metadata.count
-            guard !metadata.isEmpty, let total = page.totalSize, start < total else { break }
+            start += rows.count
+            guard !rows.isEmpty, let total = page.totalSize, start < total else { break }
         }
         return items
     }
@@ -89,7 +89,7 @@ public enum WatchlistClient {
         start: Int = 0,
         size: Int = 50
     ) async throws(PlexError) -> [WatchlistItem] {
-        try await fetchPage(ctx, token: token, start: start, size: size).Metadata ?? []
+        try await fetchPage(ctx, token: token, start: start, size: size).Metadata?.elements ?? []
     }
 
     private static func fetchPage(

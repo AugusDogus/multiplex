@@ -171,7 +171,7 @@ public struct PlexContext: Sendable {
     ) async throws(PlexError) -> T {
         let response = try await send(operation, method, url: url, token: token, body: body, timeout: timeout, headers: headers)
         do {
-            return try JSONDecoder().decode(T.self, from: response.body)
+            return try Lenient.decode(T.self, from: response.body)
         } catch {
             throw .decoding(operation: operation, url: url.absoluteString, reason: String(describing: error))
         }

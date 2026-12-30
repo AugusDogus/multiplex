@@ -32,7 +32,7 @@ import Testing
 
     @Test func aTrackPlexHasNotNumberedYetNeverCostsTheItem() throws {
         let json = #"{"key":"/p","Stream":[{"streamType":3,"codec":"eia_608","embeddedInVideo":"1"},{"id":7,"streamType":2,"codec":"aac"}]}"#
-        #expect(try JSONDecoder().decode(MediaPart.self, from: Data(json.utf8)).streams?.map(\.id) == [7])
+        #expect(try Lenient.decode(MediaPart.self, from: Data(json.utf8)).streams?.map(\.id) == [7])
     }
 
     @Test func heartbeatsAreAnsweredWithWhereThePlayerIsUnlessItIsFarOff() {

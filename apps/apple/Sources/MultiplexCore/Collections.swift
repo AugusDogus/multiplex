@@ -58,12 +58,12 @@ public struct PlexCollection: Codable, Sendable, Hashable, Identifiable {
 
 extension LibraryClient {
     private struct CollectionList: Decodable {
-        struct Container: Decodable { let Metadata: [PlexCollection]? }
+        struct Container: Decodable { let Metadata: Listing<PlexCollection>? }
         let MediaContainer: Container
     }
 
     private struct CollectionChildren: Decodable {
-        struct Container: Decodable { let Metadata: [MediaItem]? }
+        struct Container: Decodable { let Metadata: Listing<MediaItem>? }
         let MediaContainer: Container
     }
 
@@ -80,7 +80,7 @@ extension LibraryClient {
             operation: op
         )
         return try await ctx.json(op, url: url, as: CollectionList.self, token: server.accessToken)
-            .MediaContainer.Metadata ?? []
+            .MediaContainer.Metadata?.elements ?? []
     }
 
     /// Items in one collection (`GET /library/collections/{ratingKey}/children`).
@@ -96,6 +96,6 @@ extension LibraryClient {
             operation: op
         )
         return try await ctx.json(op, url: url, as: CollectionChildren.self, token: server.accessToken)
-            .MediaContainer.Metadata ?? []
+            .MediaContainer.Metadata?.elements ?? []
     }
 }

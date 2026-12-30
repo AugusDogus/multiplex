@@ -291,7 +291,7 @@ struct LibraryBrowseTests {
     }
 
     @Test func titleArtAndChaptersComeFromAnItemsOwnMetadata() throws {
-        let item = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
+        let item = try Lenient.decode(MediaItem.self, from: Data(#"""
         {"ratingKey":"1","key":"/library/metadata/1","type":"movie","title":"X",
          "Image":[{"type":"coverPoster","url":"/poster"},{"type":"clearLogo","url":"/logo"},{"type":"broken"}],
          "Chapter":[{"index":1,"tag":"Opening","startTimeOffset":0,"thumb":"/c1"},{"index":2,"startTimeOffset":60000}]}

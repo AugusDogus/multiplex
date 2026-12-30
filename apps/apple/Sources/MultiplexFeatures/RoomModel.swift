@@ -497,7 +497,7 @@ public final class RoomModel {
 
     /// Loads the room's video from where the room is, so that the server prepares no other part of it.
     private func open(_ item: MediaItem, in player: PlayerModel, at machine: SyncplayMachine, presenting: Bool) {
-        let start = follower.reopening(machine, durationMs: item.duration.map { UInt64(max(0, $0)) }, nowMs: SyncPlaySession.wallClockMs())
+        let start = follower.reopening(machine, durationMs: item.duration.map { UInt64(max(0, $0).whole) }, nowMs: SyncPlaySession.wallClockMs())
         player.prepareForRoom(item, atMs: start.positionMs, presenting: presenting)
     }
 

@@ -33,6 +33,18 @@ public struct ServerConnection: Codable, Sendable, Equatable {
         self.ipv6 = ipv6
     }
 
+    /// Only the address itself is needed to try it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        scheme = try c.decodeIfPresent(String.self, forKey: .scheme) ?? ""
+        address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
+        uri = try c.decode(String.self, forKey: .uri)
+        local = try c.decodeIfPresent(Bool.self, forKey: .local) ?? false
+        relay = try c.decodeIfPresent(Bool.self, forKey: .relay) ?? false
+        ipv6 = try c.decodeIfPresent(Bool.self, forKey: .ipv6)
+    }
+
     /// The scheme the URI really parses to; the advertised `protocol` field is not trusted.
     var parsedScheme: String? {
         guard let components = URLComponents(string: uri), components.host != nil else { return nil }
@@ -83,6 +95,18 @@ public struct ServerResource: Codable, Sendable, Equatable {
         self.httpsRequired = httpsRequired
         self.owned = owned
         self.connections = connections
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        product = try c.decodeIfPresent(String.self, forKey: .product) ?? ""
+        provides = try c.decode(String.self, forKey: .provides)
+        clientIdentifier = try c.decode(String.self, forKey: .clientIdentifier)
+        accessToken = try c.decodeIfPresent(String.self, forKey: .accessToken)
+        httpsRequired = try c.decodeIfPresent(Bool.self, forKey: .httpsRequired)
+        owned = try c.decodeIfPresent(Bool.self, forKey: .owned)
+        connections = try c.decodeIfPresent([ServerConnection].self, forKey: .connections) ?? []
     }
 
     public var isMediaServer: Bool { provides.split(separator: ",").contains("server") }
@@ -190,7 +214,7 @@ public enum Discovery {
             query: ["includeHttps": "1", "includeRelay": "1"],
             operation: op
         )
-        return try await ctx.json(op, url: url, as: [ServerResource].self, token: token).filter(\.isMediaServer)
+        return try await ctx.json(op, url: url, as: Listing<ServerResource>.self, token: token).elements.filter(\.isMediaServer)
     }
 
     private struct Identity: Decodable {

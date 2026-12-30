@@ -500,7 +500,7 @@ public enum PlaybackPlanner {
     }
 
     static func seconds(_ value: Double) -> String {
-        value.rounded() == value ? String(Int(value)) : String(value)
+        value.rounded() == value ? String(value.whole) : String(value)
     }
 }
 
