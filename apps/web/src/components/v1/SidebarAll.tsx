@@ -42,6 +42,13 @@ export const libraryHref = ({ source }: LibraryRow) =>
     server: source.machineIdentifier,
   });
 
+/** A server's Live TV, which its address names for the same reason. */
+export const liveTvHref = (server: string) =>
+  Route.format({ kind: "Library", media: "liveTv", server });
+
+export const isLiveTvOpen = (group: ServerGroup, current: Route) =>
+  group.active && current.kind === "Library" && current.media === "liveTv";
+
 /** One library on any server, with its hover `...` Pin/Unpin menu. */
 export function SidebarLibraryItem({
   row,
@@ -111,7 +118,7 @@ function SidebarSourceMenu({
 
 export interface SidebarAllProps extends LibraryRowActions {
   readonly groups: readonly ServerGroup[];
-  readonly onOpenLiveTv: () => void;
+  readonly onOpenLiveTv: (machineIdentifier: string) => void;
   readonly onRetryServer: (machineIdentifier: string) => void;
 }
 
@@ -129,11 +136,12 @@ export function SidebarAll({ groups, onOpenLiveTv, onRetryServer, ...actions }: 
 }
 
 function ServerLibraryGroup({
-  group: { server, content },
+  group,
   onOpenLiveTv,
   onRetryServer,
   ...actions
 }: Omit<SidebarAllProps, "groups"> & { readonly group: ServerGroup }) {
+  const { server, content } = group;
   if (content.kind === "Loading")
     return (
       <SidebarGroup aria-busy="true">
@@ -184,11 +192,13 @@ function ServerLibraryGroup({
           {content.liveTv ? (
             <SidebarMenuItem>
               <SidebarMenuButton
-                isActive={actions.current.kind === "Library" && actions.current.media === "liveTv"}
+                isActive={isLiveTvOpen(group, actions.current)}
                 render={
                   <a
-                    href={Route.format({ kind: "Library", media: "liveTv" })}
-                    onClick={(event) => InAppLink.follow(event, onOpenLiveTv)}
+                    href={liveTvHref(server.machineIdentifier)}
+                    onClick={(event) =>
+                      InAppLink.follow(event, () => onOpenLiveTv(server.machineIdentifier))
+                    }
                   />
                 }
               >

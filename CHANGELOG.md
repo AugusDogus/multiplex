@@ -47,6 +47,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **On iPhone, iPad and Apple TV** a converted film, episode or song also goes on about two seconds sooner, and so do a change of its quality, audio or subtitles, and joining a room that is already playing.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The web player answers at once**: the picture follows the seek bar while you drag it, a tap on a phone brings the controls without a delay, a skip shows how far it went, and the settings show that a new audio track, subtitle or quality is on its way. Quality says what the file is, and recorded TV has Skip Commercial.
+- **Home in the web app stays on its server** when you open a library, a search result or a link on another one, and is there as you left it when you go back. Which server Home shows is chosen in Settings, or under You on a phone.
 - **Libraries in the web app**: Back undoes a filter or a sort, the Library button on a phone returns to the tab and filters you left, a library shows only the tabs that your server offers for it, and tabs and collections are links that open in a new tab.
 - **The desktop app** opens sooner, because it no longer loads every title first.
 - **The desktop app on Linux** goes on with a converted film or episode about two seconds sooner, and so do a change of its quality, audio or subtitles, and joining a room that is already playing.

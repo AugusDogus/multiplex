@@ -73,7 +73,15 @@ const groupsOf = (
     ["cabin", cabinLoaded],
     ["attic", atticFailed],
   ],
-) => ServerGroups.of({ session, servers, catalog: data, sections: new Map(sections) });
+) =>
+  ServerGroups.of({
+    session,
+    servers,
+    catalogOf: (id) => (id === data.server.machineIdentifier ? data : undefined),
+    here: data.server.machineIdentifier,
+    pinned: data.pinned,
+    sections: new Map(sections),
+  });
 
 const actions = {
   current: { kind: "Section", sectionKey: "1" },

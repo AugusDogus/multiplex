@@ -1,6 +1,6 @@
 /** Everything after the sign-in: puts the parts together, and draws the page they agree on. */
 import { Result } from "effect";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
 import type { MediaItem } from "../client/library";
@@ -18,7 +18,7 @@ import { SettingsView } from "../components/v1/SettingsView";
 import type { Account } from "./account";
 import { useAddress } from "./address";
 import { breadcrumbs } from "./breadcrumbs";
-import type { Ready } from "./catalogCache";
+import { Ready, titleOn } from "./catalogCache";
 import { Details, isListed } from "./Details";
 import { Dock } from "./Dock";
 import { useHomeRefresh } from "./homeRefresh";
@@ -31,7 +31,7 @@ import { navigation } from "./navigation";
 import { home, idle, type Page, routeOf, type View } from "./page";
 import { usePageActions } from "./pageActions";
 import { hasEpisodes, nextEpisode, resumeEpisode } from "./nextEpisode";
-import { makePageCache } from "./pageCache";
+import { makePageCaches } from "./pageCache";
 import { PagedGrid } from "./PagedGrid";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
@@ -73,25 +73,30 @@ export function SignedIn(props: {
   readonly page: Page;
   readonly notices: Notices;
 }) {
-  const { ready, account, page, notices } = props;
+  const { ready: atHome, account, page, notices } = props;
+  /** As the page on screen sees it: that can be on another server than Home. */
+  const ready = useMemo(() => Ready.at(atHome, page.server), [atHome, page.server]);
   const { client, session, catalog, servers } = ready;
+  const homeServer = atHome.catalog.server;
   const { view, stage, modal } = page;
 
   const watchlist = useWatchlist(ready, account, notices);
   const pins = usePins(ready, account, notices);
-  // Another account, profile or server starts with nothing: this is gone with the one it was for.
-  const { machineIdentifier } = catalog.server;
-  const cache = useMemo(() => makePageCache(), [session.token, machineIdentifier]);
-  const progress = useProgress(ready, account, page, cache, notices);
+  // Another account or profile starts with nothing: this is gone with the one it was for.
+  const caches = useMemo(() => makePageCaches(), [session.token]);
+  const here = catalog.server.machineIdentifier;
+  const cache = caches.of(here);
+  const progress = useProgress(ready, account, cache, notices);
   const seats = useRoomSeats(ready, notices);
   const nav = navigation(ready, page, seats, notices);
   const items = itemPages(ready, cache, page, nav, notices);
   const player = playing(ready, page, nav, items);
   const rooms = roomPages(ready, account, page, nav, seats, notices);
-  const elsewhere = serverPages(ready, account, page, nav, items, notices);
+  const elsewhere = serverPages(atHome, account, page, nav, items, caches, notices);
   const music = useMusic(ready, notices);
   useAddress(
     ready,
+    homeServer.machineIdentifier,
     props.freshness,
     page,
     { nav, items, music, player, rooms, servers: elsewhere },
@@ -102,7 +107,9 @@ export function SignedIn(props: {
   const serverLibraries = useServerLibraries(client, session.token, servers);
   const homeUsers = useHomeUsers(client, session);
   /** The open item in full, which names its library and parents for the breadcrumbs. */
-  const [detailed, setDetailed] = useState<MediaItem>();
+  const [loaded, setLoaded] = useState<{ readonly on: string; readonly item: MediaItem }>();
+  const setDetailed = useCallback((item: MediaItem) => setLoaded({ on: here, item }), [here]);
+  const detailed = loaded?.on === here ? loaded.item : undefined;
 
   useHomeRefresh(
     props.freshness === "Live" && view.kind === "Home" && stage.kind === "None",
@@ -127,23 +134,29 @@ export function SignedIn(props: {
   // The player's address is the one of the song it has.
   const song = music.playing?.song.ratingKey;
   const listening = stage.kind === "Listening" ? stage.ratingKey : undefined;
+  const listen = (mode: "push" | "replace") => {
+    if (music.playing === undefined) return;
+    const { song: heard, server } = music.playing;
+    const { ratingKey } = heard;
+    nav.go(view, { kind: "Listening", ratingKey, server: server.machineIdentifier }, mode);
+  };
   const follow = useRef<(ratingKey: string | undefined) => void>(() => {});
   follow.current = (ratingKey) => {
     if (ratingKey === undefined) nav.back();
-    else nav.go(view, { kind: "Listening", ratingKey }, "replace");
+    else listen("replace");
   };
   useEffect(() => {
     if (listening !== undefined && song !== listening) follow.current(song);
   }, [listening, song]);
 
-  // The phone's Library button returns to the library last open on this server, as it was.
-  const here = catalog.server.machineIdentifier;
+  // The phone's Library button returns to the library last open, as it was.
   useEffect(() => {
     if (view.kind === "Section") Storage.saveLibrary(here, view);
   }, [here, view]);
-  const saved = view.kind === "Section" ? view : Storage.library(here);
+  const saved = view.kind === "Section" ? { ...view, server: here } : Storage.library();
+  const savedOn = saved && Ready.catalogOf(atHome, saved.server);
   const lastLibrary =
-    saved !== undefined && LibraryTabs.has(catalog, saved.sectionKey) ? saved : undefined;
+    saved && savedOn && LibraryTabs.has(savedOn, saved.sectionKey) ? saved : undefined;
 
   /**
    * What is watched of `item`: itself, or the episode that a show or season goes on with. Without
@@ -213,28 +226,36 @@ export function SignedIn(props: {
   const groups = ServerGroups.of({
     session,
     servers,
-    catalog,
+    catalogOf: (id) => Ready.catalogOf(atHome, id),
+    here,
+    pinned: catalog.pinned,
     sections: serverLibraries.sections,
   });
   const libraryPicker = {
     groups,
     pins: ServerGroups.pins(groups, catalog.pinned),
     pinning: pins.saving,
-    onOpenServerSection: elsewhere.openSection,
-    onOpenLiveTv: () => nav.open({ kind: "Library", media: "liveTv" }),
+    onOpenServerSection: (server: string, sectionKey: string) =>
+      elsewhere.openLibrary(server, { kind: "Section", sectionKey }),
+    onOpenLiveTv: (server: string) =>
+      elsewhere.openLibrary(server, { kind: "Library", media: "liveTv", server }),
     onTogglePin: (source: PinnedSource, isPinned: boolean) =>
       void pins.toggle(source, isPinned ? "unpin" : "pin"),
     onRetryServer: serverLibraries.retry,
   };
   /** The library a list is in: the one it was opened from, else the one its titles name. */
   const [shelves, setShelves] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const shelfOf = (list: string) => shelves.get(titleOn(here, list));
   const shelve = (list: string, sectionKey: string) =>
-    setShelves((now) => (now.get(list) === sectionKey ? now : new Map(now).set(list, sectionKey)));
+    setShelves((now) => {
+      const key = titleOn(here, list);
+      return now.get(key) === sectionKey ? now : new Map(now).set(key, sectionKey);
+    });
   /** The library page on screen, or the one that a collection or playlist on screen belongs to. */
   const libraryRoute = ((): LibraryRoute | undefined => {
     if (view.kind === "Library" || view.kind === "Section") return view;
     if (view.kind !== "Collection" && view.kind !== "Playlist") return undefined;
-    const sectionKey = shelves.get(view.ratingKey);
+    const sectionKey = shelfOf(view.ratingKey);
     const pivot = view.kind === "Collection" ? "collections" : "playlists";
     return sectionKey !== undefined && LibraryTabs.has(catalog, sectionKey)
       ? { kind: "Section", sectionKey, pivot }
@@ -266,9 +287,7 @@ export function SignedIn(props: {
   const isCovered =
     stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo";
   const scrollPlace = useScrollPlace(
-    isCovered
-      ? undefined
-      : Route.format(Route.on(routeOf(view, stage), catalog.server.machineIdentifier)),
+    isCovered ? undefined : Route.format(Route.on(routeOf(view, stage), here)),
   );
   const crumbs = breadcrumbs(page, detailed, activeLibraryTitle, catalog, nav, items);
 
@@ -322,7 +341,7 @@ export function SignedIn(props: {
                 <SidebarProvider className="h-full min-h-0 overflow-hidden" inert={isCovered}>
                   <AppSidebar
                     session={session}
-                    server={catalog.server}
+                    server={homeServer}
                     current={current}
                     {...libraryPicker}
                     onNavigate={navigate}
@@ -368,7 +387,7 @@ export function SignedIn(props: {
                     {account.reaching === null ? null : (
                       <ReachBanner
                         state={account.reaching}
-                        waiting={{ server: catalog.server.name }}
+                        waiting={{ server: homeServer.name }}
                         {...account.reachActions(client, session.token)}
                       />
                     )}
@@ -399,7 +418,7 @@ export function SignedIn(props: {
                       <DetailsSkelly />
                     ) : opened !== undefined ? (
                       <Details
-                        key={opened.ratingKey}
+                        key={titleOn(here, opened.ratingKey)}
                         client={client}
                         catalog={catalog}
                         item={opened}
@@ -419,10 +438,10 @@ export function SignedIn(props: {
                         page={view.page}
                         onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
                         session={session}
-                        server={catalog.server}
+                        server={homeServer}
                         servers={servers}
                         homeUsers={homeUsers}
-                        onSwitchServer={(id) => void elsewhere.switchTo(id)}
+                        onSwitchServer={(id) => void elsewhere.moveHome(id)}
                         onSwitchProfile={switchToProfile}
                       />
                     ) : view.kind === "Library" || view.kind === "Section" ? (
@@ -465,7 +484,7 @@ export function SignedIn(props: {
                     ) : view.kind === "Collection" ? (
                       <GridPage startsWith="Words">
                         <ListView
-                          key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
+                          key={titleOn(here, view.ratingKey)}
                           client={client}
                           server={catalog.server}
                           list={{ kind: "Collection", collection: { ...view, ...view.about } }}
@@ -484,7 +503,7 @@ export function SignedIn(props: {
                     ) : view.kind === "Playlist" ? (
                       <GridPage startsWith="Words">
                         <PlaylistPage
-                          key={`${catalog.server.machineIdentifier}:${view.ratingKey}`}
+                          key={titleOn(here, view.ratingKey)}
                           client={client}
                           server={catalog.server}
                           ratingKey={view.ratingKey}
@@ -500,7 +519,7 @@ export function SignedIn(props: {
                             // One can hold titles of several libraries: it stays in the one it was
                             // opened from.
                             const section = sectionOf(titles);
-                            if (section !== undefined && !shelves.has(view.ratingKey))
+                            if (section !== undefined && shelfOf(view.ratingKey) === undefined)
                               shelve(view.ratingKey, String(section));
                           }}
                           onSelect={items.open}
@@ -510,7 +529,7 @@ export function SignedIn(props: {
                       </GridPage>
                     ) : view.kind === "Person" ? (
                       <PersonPage
-                        key={`${catalog.server.machineIdentifier}:${view.id}`}
+                        key={titleOn(here, view.id)}
                         client={client}
                         catalog={catalog}
                         person={view}
@@ -536,33 +555,39 @@ export function SignedIn(props: {
                         onRemove={seats.remove}
                       />
                     ) : (
-                      <HomeWithRooms
-                        client={client}
-                        session={session}
-                        revision={seats.revision}
-                        catalog={catalog}
-                        watchlist={watchlist.state}
-                        servers={servers}
-                        onOpenRoom={pageActions.onOpenRoom}
-                        onRemoveRoom={pageActions.onRemoveRoom}
-                        onSelect={pageActions.onSelect}
-                        onSelectWatchlist={pageActions.onSelectWatchlist}
-                        onPlay={pageActions.onPlay}
-                        onRestart={pageActions.onRestart}
-                        onWatchTogether={pageActions.onWatchTogether}
-                        onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
-                        onOpenHub={pageActions.onOpenHub}
-                        onOpenWatchlist={pageActions.onOpenWatchlist}
-                      />
+                      // It stays on its own server under a player or photo from another one.
+                      <ServerImages client={client} server={homeServer}>
+                        <Browsing
+                          client={client}
+                          server={homeServer}
+                          cache={caches.of(homeServer.machineIdentifier)}
+                        >
+                          <HomeWithRooms
+                            client={client}
+                            session={session}
+                            revision={seats.revision}
+                            catalog={atHome.catalog}
+                            watchlist={watchlist.state}
+                            servers={servers}
+                            onOpenRoom={pageActions.onOpenRoom}
+                            onRemoveRoom={pageActions.onRemoveRoom}
+                            onSelect={pageActions.onSelect}
+                            onSelectWatchlist={pageActions.onSelectWatchlist}
+                            onPlay={pageActions.onPlay}
+                            onRestart={pageActions.onRestart}
+                            onWatchTogether={pageActions.onWatchTogether}
+                            onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
+                            onOpenHub={pageActions.onOpenHub}
+                            onOpenWatchlist={pageActions.onOpenWatchlist}
+                          />
+                        </Browsing>
+                      </ServerImages>
                     )}
                     <Dock notices={notices}>
                       <MusicPlayer
                         music={music}
                         isOpen={stage.kind === "Listening"}
-                        onOpen={() => {
-                          if (song !== undefined)
-                            nav.go(view, { kind: "Listening", ratingKey: song });
-                        }}
+                        onOpen={() => listen("push")}
                         onMinimize={() => nav.back()}
                         onProgressSaved={() => void progress.refresh("Quiet")}
                       />
@@ -571,25 +596,25 @@ export function SignedIn(props: {
 
                   <MobileNav
                     session={session}
-                    server={catalog.server}
+                    server={homeServer}
                     servers={servers}
                     current={current}
                     {...libraryPicker}
                     lastLibrary={lastLibrary}
-                    onOpenLibrary={(route) => nav.open(route)}
+                    onOpenLibrary={(library) => elsewhere.openLibrary(library.server, library)}
                     homeUsers={homeUsers}
                     onSwitchProfile={switchToProfile}
                     onNavigate={navigate}
                     onSearch={() => page.setModal({ kind: "Palette" })}
                     onSettings={() => nav.open({ kind: "Settings", page: "appearance" })}
-                    onSwitchServer={(id) => void elsewhere.switchTo(id)}
+                    onSwitchServer={(id) => void elsewhere.moveHome(id)}
                     onSignOut={account.signOut}
                   />
                 </SidebarProvider>
 
                 {stage.kind === "Playing" ? (
                   <SoloPlayer
-                    key={stage.item.ratingKey}
+                    key={titleOn(here, stage.item.ratingKey)}
                     client={client}
                     server={catalog.server}
                     playing={stage}

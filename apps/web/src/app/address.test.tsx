@@ -27,6 +27,7 @@ const readyWith = (
   client: fromPartial({ details }),
   session: fromPartial({}),
   servers: [],
+  visited: new Map(),
   catalog: {
     server: fromPartial({ machineIdentifier: "haus", name: "Haus" }),
     libraries: [],
@@ -55,7 +56,7 @@ async function opened(ready: Ready) {
     const page = usePage();
     const nav = navigation(ready, page, seats, notices);
     const items = itemPages(ready, cache, page, nav, notices);
-    useAddress(ready, "Live", page, fromPartial({ nav, items }), notices);
+    useAddress(ready, "haus", "Live", page, fromPartial({ nav, items }), notices);
     if (drawn.at(-1) !== page.stage.kind) drawn.push(page.stage.kind);
     return null;
   }

@@ -54,6 +54,7 @@ const settingsIcons: Readonly<Record<SettingsPage, LucideIcon>> = {
 
 export interface AppSidebarProps extends SidebarAllProps {
   readonly session: Session;
+  /** Home's. */
   readonly server: VerifiedServer;
   /** Pinned libraries on any server, in Plex order. */
   readonly pins: readonly LibraryRow[];
@@ -226,9 +227,9 @@ export function AppSidebar({
 
             <SidebarAll
               groups={groups}
-              onOpenLiveTv={() => {
+              onOpenLiveTv={(machineIdentifier) => {
                 closeMobile();
-                onOpenLiveTv();
+                onOpenLiveTv(machineIdentifier);
               }}
               onRetryServer={onRetryServer}
               {...rowActions}

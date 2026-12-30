@@ -14,6 +14,7 @@ import { unknownPage } from "./linkProblems";
 import { usePage } from "./page";
 import { Linking } from "./Linking";
 import { LoadingShell } from "./LoadingShell";
+import { KeptImages } from "./serverImages";
 import { SignedIn } from "./SignedIn";
 
 export function App() {
@@ -68,13 +69,15 @@ export function App() {
     );
 
   return (
-    <SignedIn
-      ready={screen.ready}
-      freshness={screen.freshness}
-      account={account}
-      page={page}
-      notices={notices}
-    />
+    <KeptImages client={screen.ready.client}>
+      <SignedIn
+        ready={screen.ready}
+        freshness={screen.freshness}
+        account={account}
+        page={page}
+        notices={notices}
+      />
+    </KeptImages>
   );
 }
 

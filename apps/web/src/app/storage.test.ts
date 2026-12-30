@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
-import { CatalogCache, type Ready } from "./catalogCache";
+import { CatalogCache, type Ready, titleOn } from "./catalogCache";
 import { type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
 
 /** In-memory `localStorage`, so the real read/write paths run under bun:test. */
@@ -77,17 +77,16 @@ const live = { mode: "Live" } as const;
 const token = "secret-token";
 const account = SessionFingerprint.of(token);
 
-test("the library last open comes back with its tab, filters and sort, on its own server only", () => {
+test("the library last open comes back with its tab, filters and sort, and names its server", () => {
   const route = {
     kind: "Section",
     sectionKey: "4",
     pivot: "library",
     query: { sort: { key: "addedAt", direction: "desc" }, filters: { genre: "3" } },
   } as const;
-  expect(Storage.library("pms-1")).toBeUndefined();
+  expect(Storage.library()).toBeUndefined();
   Storage.saveLibrary("pms-1", route);
-  expect(Storage.library("pms-1")).toEqual({ ...route, server: "pms-1" });
-  expect(Storage.library("pms-2")).toBeUndefined();
+  expect(Storage.library()).toEqual({ ...route, server: "pms-1" });
 });
 
 describe("catalog snapshot", () => {
@@ -182,6 +181,7 @@ describe("CatalogCache", () => {
     client: fromPartial<WebClient>({ ctx: { endpoints: { kind: "Live" } } }),
     session: { user: { ...snapshot.user, authToken: sessionToken }, token: sessionToken },
     servers: [{ ...server, accessToken }],
+    visited: new Map(),
     catalog: {
       server: { ...server, accessToken },
       libraries: snapshot.libraries,
@@ -206,11 +206,12 @@ describe("CatalogCache", () => {
         watchlistChanged: false,
         removed: none,
       }),
-    ).toEqual(loaded);
+      // Plex did not say what is on the watchlist, so that stays as it is shown.
+    ).toEqual({ ...loaded, watchlist: [] });
     const merged = CatalogCache.refreshed(shown, loaded, {
       pinsChanged: true,
       watchlistChanged: true,
-      removed: new Set([first.ratingKey]),
+      removed: new Set([titleOn(server.machineIdentifier, first.ratingKey)]),
     });
     expect(merged.pinned).toEqual([]);
     expect(merged.watchlist).toEqual([]);

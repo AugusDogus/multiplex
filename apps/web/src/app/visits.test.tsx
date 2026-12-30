@@ -1,0 +1,215 @@
+/** The whole app over an account with two servers that number their titles alike. */
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import type { Root } from "react-dom/client";
+import { Endpoints } from "../client/config";
+import { type Account, useAccount } from "./account";
+import { type Page, usePage } from "./page";
+import { KeptImages } from "./serverImages";
+import { SignedIn } from "./SignedIn";
+import { Storage } from "./storage";
+import { testPage } from "./testPage";
+import { testServers } from "./testServers";
+import { useNotice } from "./useNotice";
+
+const browser = testPage();
+const more = {
+  localStorage: browser.localStorage,
+  sessionStorage: browser.sessionStorage,
+  ResizeObserver: browser.ResizeObserver,
+  MutationObserver: browser.MutationObserver,
+  getComputedStyle: browser.getComputedStyle.bind(browser),
+  Node: browser.Node,
+};
+beforeAll(() => {
+  for (const [name, value] of Object.entries(more))
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+});
+afterAll(() => {
+  for (const name of Object.keys(more)) Reflect.deleteProperty(globalThis, name);
+});
+
+const home = "multiplex-local-pms";
+let servers: Awaited<ReturnType<typeof testServers>>;
+let root: Root;
+const app: { account?: Account; page?: Page } = {};
+
+function App() {
+  const page = usePage();
+  const notices = useNotice();
+  const account = useAccount(page, notices);
+  Object.assign(app, { account, page });
+  const { screen } = account;
+  return screen.kind === "Ready" ? (
+    <KeptImages client={screen.ready.client}>
+      <SignedIn
+        ready={screen.ready}
+        freshness={screen.freshness}
+        account={account}
+        page={page}
+        notices={notices}
+      />
+    </KeptImages>
+  ) : null;
+}
+
+const { act } = await import("react");
+const pause = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
+async function until(holds: () => boolean, what: string) {
+  for (let tries = 0; !holds(); tries++) {
+    if (tries > 300) throw new Error(`${what}\n${document.body.textContent?.slice(0, 600)}`);
+    await pause(10);
+  }
+}
+
+beforeEach(async () => {
+  browser.localStorage.clear();
+  servers = await testServers();
+  const { createRoot } = await import("react-dom/client");
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  await servers.stop();
+  // Whatever was still being asked fails now, and not in the next test.
+  await pause(50);
+  document.body.replaceChildren();
+});
+
+const text = () => document.body.textContent ?? "";
+const shows = (words: string) => until(() => text().includes(words), `"${words}" does not show`);
+const address = () => `${window.location.pathname}${window.location.search}`;
+const page = () => {
+  const main = document.querySelector("main")?.textContent;
+  if (main === undefined || main === null) throw new Error("There is no page.");
+  return main;
+};
+async function click(selector: string, among = 0) {
+  const element = document.querySelectorAll(selector)[among];
+  if (!(element instanceof HTMLElement)) throw new Error(`There is no ${selector}`);
+  await act(async () => element.click());
+}
+const named = (name: string) =>
+  [...document.querySelectorAll("button")].find(
+    (button) => (button.getAttribute("aria-label") ?? button.textContent) === name,
+  );
+const hasButton = (name: string) => named(name) !== undefined;
+async function press(name: string) {
+  const button = named(name);
+  if (button === undefined) throw new Error(`There is no ${name} button.`);
+  await act(async () => button.click());
+}
+const go = (step: "back" | "forward") => act(async () => window.history[step]());
+
+/** Home on Haus, as it opens for this account. */
+async function openHome() {
+  browser.happyDOM.setURL("http://127.0.0.1/");
+  await act(async () => root.render(<App />));
+  await act(async () => app.account?.openProfile(servers.client, servers.token));
+  await shows("Continue Watching");
+  await until(() => app.account?.current()?.servers.length === 2, "Cabin did not join");
+}
+const openCabinLibrary = async () => {
+  await press("More");
+  const link = 'a[href="/library?section=1&server=cabin"]';
+  await until(() => document.querySelector(link) !== null, "Cabin's libraries are not listed");
+  await click(link);
+  await until(() => address().includes("server=cabin"), "Cabin did not open");
+};
+
+test("Home stays on its server while a library of another one is open", async () => {
+  await openHome();
+  expect(page()).toContain("Afterglow");
+  await openCabinLibrary();
+  await until(() => page().includes("Low Tide"), "Cabin's library is empty");
+  expect(page()).not.toContain("Afterglow");
+  // The next start opens Home on Haus.
+  expect(Storage.server()).toBe(home);
+  servers.haus.mode = "Hangs";
+  await go("back");
+  expect(address()).toBe("/");
+  expect(page()).toContain("Afterglow");
+  expect(page()).not.toContain("Low Tide");
+});
+
+test("the same number on two servers never shows, marks or reopens the other one's title", async () => {
+  await openHome();
+  await click('main a[href="/item/102?server=multiplex-local-pms"]');
+  await until(() => document.title.includes("Afterglow"), "Afterglow did not open");
+  await openCabinLibrary();
+  await until(
+    () => document.querySelector('main a[href="/item/102?server=cabin"]') !== null,
+    "Low Tide is not there",
+  );
+  await click('main a[href="/item/102?server=cabin"]');
+  await until(() => document.title.includes("Low Tide"), "Low Tide did not open");
+  await pause(50);
+  expect(page()).not.toContain("Afterglow");
+  servers.haus.asked.length = 0;
+  servers.cabin.asked.length = 0;
+  await press("Mark Watched");
+  await until(() => servers.cabin.asked.some((asked) => asked.includes("scrobble")), "no mark");
+  expect(servers.haus.asked.filter((asked) => asked.includes("scrobble"))).toEqual([]);
+
+  // Each address goes back to its own title.
+  await go("back");
+  await go("back");
+  expect(address()).toBe("/item/102?server=multiplex-local-pms");
+  expect(document.title).toContain("Afterglow");
+  expect(page()).not.toContain("Low Tide");
+  await go("back");
+  expect(page()).toContain("Continue Watching");
+});
+
+test("what the account keeps is the same on Home after it changed on another server", async () => {
+  await openHome();
+  await openCabinLibrary();
+  await until(() => page().includes("Low Tide"), "Cabin's library is empty");
+  const cabin = app.account?.current()?.visited.get("cabin");
+  expect(cabin?.watchlist?.map(({ title }) => title)).toEqual(["Afterglow"]);
+  expect(cabin?.pinned).toHaveLength(2);
+  // As adding a title to the watchlist does, and pinning a library.
+  await act(async () =>
+    app.account?.changeAccount(servers.token, (now) => ({ ...now, watchlist: [], pinned: [] })),
+  );
+  expect(page()).toContain("Low Tide");
+  await go("back");
+  expect(address()).toBe("/");
+  expect(app.account?.current()?.catalog).toMatchObject({ watchlist: [], pinned: [] });
+  expect(page()).not.toContain("Watchlist");
+});
+
+test("choosing a server in Settings moves Home, now and for the next start", async () => {
+  await openHome();
+  await act(async () => app.page?.setModal({ kind: "None" }));
+  browser.history.pushState({ mpxDepth: 1 }, "", "/settings/appearance");
+  await act(async () => window.dispatchEvent(new Event("popstate")));
+  await until(() => hasButton("Cabin"), "there are no servers to choose from");
+  await press("Cabin");
+  await until(() => address() === "/", "Home did not open");
+  expect(page()).toContain("Low Tide");
+  expect(Storage.server()).toBe("cabin");
+  // Where Home was before is a server like any other now.
+  expect([...(app.account?.current()?.visited.keys() ?? [])]).toEqual([home]);
+});
+
+test("a link to another server opens there, and Home is still the one used last", async () => {
+  Storage.saveServer(home);
+  browser.happyDOM.setURL("http://127.0.0.1/item/102?server=cabin");
+  await act(async () => root.render(<App />));
+  void app.account?.signIn(Endpoints.emulator(servers.plex.url.origin));
+  await until(() => app.account?.screen.kind === "Linking", "there is no PIN");
+  const { screen } = app.account ?? {};
+  if (screen?.kind !== "Linking") throw new Error("There is no PIN.");
+  await servers.approve(screen.pin.id);
+  await until(() => document.title.includes("Low Tide"), "the link did not open");
+  expect(address()).toBe("/item/102?server=cabin");
+  await until(
+    () => app.account?.current()?.catalog.server.machineIdentifier === home,
+    "Home did not come back",
+  );
+  expect(document.title).toContain("Low Tide");
+  await click('a[href="/"]');
+  expect(page()).toContain("Continue Watching");
+  expect(page()).toContain("Afterglow");
+  expect(Storage.server()).toBe(home);
+});

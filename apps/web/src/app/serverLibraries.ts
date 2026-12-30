@@ -90,7 +90,7 @@ export type LibraryRow = {
   readonly title: string;
   readonly serverName: string;
   readonly pinned: boolean;
-  /** Whether the row's server is the one being browsed. */
+  /** Whether the row's server is the one that the page on screen is on. */
   readonly active: boolean;
 };
 
@@ -106,18 +106,24 @@ export type ServerGroup = {
 type GroupInput = {
   readonly session: Session;
   readonly servers: readonly VerifiedServer[];
-  readonly catalog: Catalog;
+  /** What was opened of a server so far. */
+  readonly catalogOf: (machineIdentifier: string) => Catalog | undefined;
+  /** The server that the page on screen is on. */
+  readonly here: string;
+  readonly pinned: readonly PinnedSource[];
   readonly sections: SectionsByServer;
 };
 
 export const ServerGroups = {
   /**
-   * Every server with its libraries, in discovery order. The server being browsed uses its loaded
+   * Every server with its libraries, in discovery order. A server that was opened uses its loaded
    * catalog, so it never waits on (or fails with) the background list.
    */
-  of: ({ session, servers, catalog, sections }: GroupInput): readonly ServerGroup[] =>
-    servers.map((server): ServerGroup => {
-      const active = server.machineIdentifier === catalog.server.machineIdentifier;
+  of: (input: GroupInput): readonly ServerGroup[] =>
+    input.servers.map((server): ServerGroup => {
+      const { session, pinned, sections } = input;
+      const active = server.machineIdentifier === input.here;
+      const catalog = input.catalogOf(server.machineIdentifier);
       const rowsOf = (listed: readonly LibrarySection[]) =>
         listed.map(({ kind, section }): LibraryRow => {
           const source = SidebarPins.forSection(
@@ -130,11 +136,11 @@ export const ServerGroups = {
             kind,
             title: section.title || MediaKind.label(kind),
             serverName: server.name,
-            pinned: catalog.pinned.some((pin) => SidebarPins.same(pin, source)),
+            pinned: pinned.some((pin) => SidebarPins.same(pin, source)),
             active,
           };
         });
-      if (active) {
+      if (catalog !== undefined) {
         const shown = catalog.libraries.filter((library) => library.items.length > 0);
         return {
           server,

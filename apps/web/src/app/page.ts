@@ -7,7 +7,7 @@ import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import { currentRoute } from "./addressBar";
 import type { Follows } from "./goingOn";
-import type { Route } from "./router";
+import { Route } from "./router";
 import type { Planned, PositionProbe } from "./Watch";
 
 export type Joined = {
@@ -52,7 +52,12 @@ export type Stage =
     }
   | PlayerStage
   /** The whole window for the music that plays; it goes on when this closes. */
-  | { readonly kind: "Listening"; readonly ratingKey: string }
+  | {
+      readonly kind: "Listening";
+      readonly ratingKey: string;
+      /** Where the song is, which stays the same when the viewer looks at another server. */
+      readonly server: string;
+    }
   | { readonly kind: "Together"; readonly joined: Joined };
 
 /** Panels without an address: they open over whatever page is showing. */
@@ -104,18 +109,29 @@ export function routeOf(view: View, stage: Stage): Route {
   }
 }
 
+/**
+ * The server that a page is on, given the one it was opened from; none for a page of Home's server.
+ * Home, the watchlist, rooms and settings stay on that one, whichever server was visited before.
+ */
+function serverOf(view: View, stage: Stage, from: string): string | undefined {
+  if (stage.kind !== "None") return from;
+  return view.kind === "Library" ? view.server : Route.server(Route.on(view, from));
+}
+
 /** Something the viewer asked for. It is over once they ask for anything else. */
 export type Turn = { readonly isOver: () => boolean };
 
 export function usePage() {
   const [view, setView] = useState<View>(() => viewOf(currentRoute()));
   const [stage, setStage] = useState<Stage>(() => openingOf(currentRoute()));
+  const [server, setServer] = useState(() => Route.server(currentRoute()));
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
   const latestStage = useRef(stage);
   latestStage.current = stage;
+  const latestServer = useRef(server);
+  latestServer.current = server;
   const turns = useRef(0);
-  const [seen] = useState(() => new Map<string, MediaItem>());
 
   function begin(): Turn {
     const turn = ++turns.current;
@@ -131,27 +147,40 @@ export function usePage() {
   return {
     view,
     stage,
+    /** The server this page is on; none while it is Home's. */
+    server,
     modal,
     /** What is under way, for the spinner in the header. */
     status,
     /** The stage right now, for an answer that arrives after the page may have changed. */
     latestStage: () => latestStage.current,
-    /** Items seen in this tab by rating key, so Back and Forward reopen them without a fetch. */
-    seen,
+    /** The server right now, for the same. */
+    latestServer: () => latestServer.current,
     setView,
     setModal,
     closeModal: () => setModal(closed),
     setStatus,
     /** The viewer asks for something new: whatever they asked for before is over. */
     begin,
-    /** Shows a view and a stage together. Nothing is under way any more. */
-    place: (to: View, over: Stage) => {
+    /**
+     * Shows a view and a stage together, on the server they are on: a number means nothing on
+     * another one. Nothing is under way any more.
+     */
+    place: (to: View, over: Stage, from: string) => {
+      const on = serverOf(to, over, from);
+      latestServer.current = on;
       cover(over);
       setView(to);
+      setServer(on);
       setStatus(null);
     },
-    /** Closes everything over the view. */
-    uncover: () => cover(idle),
+    /** Shows Home, on its own server, with nothing over it unless that is given. */
+    toHome: (over: Stage = idle) => {
+      latestServer.current = undefined;
+      cover(over);
+      setView(home);
+      setServer(undefined);
+    },
     /** Whatever was still opening must not land any more. */
     abandon: () => {
       begin();

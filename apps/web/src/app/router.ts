@@ -22,8 +22,9 @@ import { type Collection, MediaKind } from "../client/library";
  * - `/watch/:ratingKey` solo playback
  *
  * Section, row, collection, playlist, person, item and playback addresses name their server with `&server=`, its
- * machine identifier, because every server numbers its own things from 1. Without it they mean the
- * server being browsed. The format is shared with the other apps: see `spec/links.md`.
+ * machine identifier, because every server numbers its own things from 1. Without it they mean
+ * Home's server, as do the pages that name none. A library by its kind names one when it is on
+ * another. The format is shared with the other apps: see `spec/links.md`.
  *
  * - `/room/:roomId` a Watch Together room; `/r/:roomId` and `?roomId=` parse to the same route
  */
@@ -31,7 +32,12 @@ type CollectionAbout = Pick<Collection, "thumb" | "art" | "summary">;
 
 export type Route =
   | { readonly kind: "Home" }
-  | { readonly kind: "Library"; readonly media: MediaKind | null }
+  | {
+      readonly kind: "Library";
+      readonly media: MediaKind | null;
+      /** Home's server when absent. */
+      readonly server?: string;
+    }
   | {
       readonly kind: "Section";
       readonly sectionKey: string;
@@ -216,6 +222,7 @@ type OnServer = Extract<Route, { readonly server?: string }>;
 
 const isOnServer = (route: Route): route is OnServer => {
   switch (route.kind) {
+    case "Library":
     case "Section":
     case "Hub":
     case "Collection":
@@ -256,8 +263,9 @@ export const Route = {
     return isKey(server) ? { ...route, server } : undefined;
   },
 
-  /** `route` on this server; a page that is on none, such as Home, stays as it is. */
-  on: (route: Route, server: string): Route => (isOnServer(route) ? { ...route, server } : route),
+  /** `route` on this server; a page that need not name one, such as Home, stays as it is. */
+  on: (route: Route, server: string): Route =>
+    isOnServer(route) && route.kind !== "Library" ? { ...route, server } : route,
 
   /** The server an address names, if it names one. */
   server: (route: Route | undefined): string | undefined =>
@@ -268,7 +276,7 @@ export const Route = {
       case "Home":
         return "/";
       case "Library":
-        return route.media === null ? "/library" : `/library/${kindSlugs[route.media]}`;
+        return `${route.media === null ? "/library" : `/library/${kindSlugs[route.media]}`}${serverQuery(route)}`;
       case "Section":
         return `/library?${new URLSearchParams({
           section: route.sectionKey,

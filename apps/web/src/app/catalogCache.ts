@@ -2,7 +2,7 @@ import type { Session } from "../client/auth";
 import type { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
-import type { Catalog } from "./Home";
+import type { Catalog, ServerCatalog } from "./Home";
 import {
   type CatalogScope,
   type CatalogSnapshot,
@@ -11,14 +11,80 @@ import {
   Storage,
 } from "./storage";
 
-/** A signed-in browser with a verified server to browse. */
+/** A signed-in browser, and what is known of the servers it has opened. */
 export type Ready = {
   readonly client: WebClient;
   readonly session: Session;
-  /** Every verified server, owned first; `catalog.server` is the one being browsed. */
+  /** Every verified server, owned first. */
   readonly servers: readonly VerifiedServer[];
+  /** Home's server. For a page, after `Ready.at`, the server that page is on. */
   readonly catalog: Catalog;
+  /** The other servers that were opened in this tab, by their machine identifiers. */
+  readonly visited: ReadonlyMap<string, Catalog>;
 };
+
+/** One title of one server. Another server uses the same number for something else. */
+export const titleOn = (machineIdentifier: string, ratingKey: string) =>
+  `${machineIdentifier}/${ratingKey}`;
+
+const idOf = ({ server }: Catalog) => server.machineIdentifier;
+
+export const Ready = {
+  /** What is known of a server, if it was opened. */
+  catalogOf: (ready: Ready, machineIdentifier: string): Catalog | undefined =>
+    idOf(ready.catalog) === machineIdentifier
+      ? ready.catalog
+      : ready.visited.get(machineIdentifier),
+
+  /** As a page on that server sees it. A page that names none is on Home's. */
+  at: (ready: Ready, machineIdentifier: string | undefined): Ready => {
+    const catalog =
+      machineIdentifier === undefined ? undefined : Ready.catalogOf(ready, machineIdentifier);
+    return catalog === undefined || catalog === ready.catalog ? ready : { ...ready, catalog };
+  },
+
+  /** Changes what is known of one server, whether it is Home's or was only visited. */
+  change: (
+    ready: Ready,
+    machineIdentifier: string,
+    change: (catalog: Catalog) => Catalog,
+  ): Ready => {
+    const now = Ready.catalogOf(ready, machineIdentifier);
+    if (now === undefined) return ready;
+    return now === ready.catalog
+      ? { ...ready, catalog: change(now) }
+      : { ...ready, visited: new Map(ready.visited).set(machineIdentifier, change(now)) };
+  },
+
+  /** Changes what belongs to the account rather than to a server, such as its pins. */
+  changeAll: (ready: Ready, change: (catalog: Catalog) => Catalog): Ready => ({
+    ...ready,
+    catalog: change(ready.catalog),
+    visited: new Map([...ready.visited].map(([id, catalog]) => [id, change(catalog)])),
+  }),
+
+  /** Adds what was just read of a server. Home stays on its own. */
+  visit: (ready: Ready, read: ServerCatalog): Ready => {
+    const catalog = ofAccount(ready, read);
+    return idOf(catalog) === idOf(ready.catalog)
+      ? { ...ready, catalog }
+      : { ...ready, visited: new Map(ready.visited).set(idOf(catalog), catalog) };
+  },
+
+  /** Moves Home to the server that was just read. The one it leaves counts as visited. */
+  moveHome: (ready: Ready, read: ServerCatalog): Ready => {
+    const visited = new Map(ready.visited).set(idOf(ready.catalog), ready.catalog);
+    visited.delete(read.server.machineIdentifier);
+    return { ...ready, catalog: ofAccount(ready, read), visited };
+  },
+} as const;
+
+/** What a server says of itself, with what the account keeps on plex.tv for all of them. */
+const ofAccount = ({ catalog }: Ready, read: ServerCatalog): Catalog => ({
+  ...read,
+  pinned: catalog.pinned,
+  ...(catalog.watchlist === undefined ? {} : { watchlist: catalog.watchlist }),
+});
 
 /**
  * Stale-while-revalidate for the Home screen: the last verified catalog is painted on the first
@@ -87,9 +153,12 @@ export const CatalogCache = {
     },
   ): Catalog => ({
     ...live,
-    ...(since.watchlistChanged ? { watchlist: shown.watchlist } : {}),
+    // Plex can be slow to say what is on the watchlist. The row does not go away meanwhile.
+    watchlist: since.watchlistChanged ? shown.watchlist : (live.watchlist ?? shown.watchlist),
     pinned: since.pinsChanged ? shown.pinned : live.pinned,
-    continueWatching: live.continueWatching.filter((i) => !since.removed.has(i.ratingKey)),
+    continueWatching: live.continueWatching.filter(
+      (item) => !since.removed.has(titleOn(idOf(live), item.ratingKey)),
+    ),
   }),
 
   /** The Ready a snapshot describes, signed with the saved session's token. */
@@ -99,6 +168,7 @@ export const CatalogCache = {
       client,
       session: { user: snapshot.user, token: saved.token },
       servers: [server],
+      visited: new Map(),
       catalog: {
         server,
         libraries: snapshot.libraries,

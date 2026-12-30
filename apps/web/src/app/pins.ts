@@ -15,10 +15,7 @@ export function usePins({ client, session, catalog }: Ready, account: Account, n
   /** Pins are account-wide, so they apply whichever server is shown. */
   function show(pinned: readonly PinnedSource[]) {
     account.edits.pins += 1;
-    account.changeCatalog(
-      (ready) => ready.session.token === session.token,
-      (now) => ({ ...now, pinned }),
-    );
+    account.changeAccount(session.token, (now) => ({ ...now, pinned }));
   }
 
   /**

@@ -1,114 +1,22 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { startEmulator } from "@multiplex/emulate";
-import { Effect, Schema as S } from "effect";
-import { ClientIdentity, Endpoints } from "../client/config";
-import { createWebClient, type WebClient } from "../client/index";
+import { Effect } from "effect";
+import type { WebClient } from "../client/index";
 import { openAccount } from "./openAccount";
 import { Route } from "./router";
+import { testServers } from "./testServers";
 
-/** How a server behaves: as it should, or answering each request with this status, or not at all. */
-type Mode = "Up" | "Hangs" | number;
-type Relay = {
-  mode: Mode;
-  delayMs: number;
-  /** Refuses each request with an access token this one does not know; it says who it is to anybody. */
-  knows: (accessToken: string | null) => boolean;
-  stop: () => void;
-  readonly url: URL;
-};
-
-let emulator: ReturnType<typeof startEmulator>;
-let plex: Relay;
-let haus: Relay;
-let cabin: Relay;
+let servers: Awaited<ReturnType<typeof testServers>>;
+let plex: typeof servers.plex;
+let haus: typeof servers.haus;
+let cabin: typeof servers.cabin;
 let client: WebClient;
 let token: string;
-/** The access token of each server that plex.tv hands out, given how often it was asked before. */
-let accessToken: (asked: number) => string;
-
-/** Stands in front of the emulator as one of several machines, each with a will of its own. */
-function relay(edit: (path: string, body: string) => string): Relay {
-  const state: Pick<Relay, "mode" | "delayMs" | "knows"> = {
-    mode: "Up",
-    delayMs: 0,
-    knows: () => true,
-  };
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(req): Promise<Response> {
-      if (state.mode === "Hangs") await Bun.sleep(2_000);
-      if (state.delayMs > 0) await Bun.sleep(state.delayMs);
-      if (typeof state.mode === "number") return new Response("no", { status: state.mode });
-      const url = new URL(req.url);
-      const headers = new Headers(req.headers);
-      if (url.pathname !== "/identity" && !state.knows(headers.get("X-Plex-Token")))
-        return new Response("no", { status: 401 });
-      // The emulator itself only knows the account's token.
-      if (token !== "" && headers.has("X-Plex-Token")) headers.set("X-Plex-Token", token);
-      headers.delete("host");
-      headers.set("accept-encoding", "identity");
-      const answer = await fetch(new URL(url.pathname + url.search, emulator.url), {
-        method: req.method,
-        headers,
-      });
-      return new Response(edit(url.pathname, await answer.text()), {
-        status: answer.status,
-        headers: { "Content-Type": answer.headers.get("Content-Type") ?? "text/plain" },
-      });
-    },
-  });
-  return Object.assign(state, { stop: () => void server.stop(true), url: server.url });
-}
-
-const Resources = S.fromJsonString(S.Array(S.Record(S.String, S.Json)));
 
 beforeEach(async () => {
-  emulator = startEmulator(0);
-  token = "";
-  accessToken = () => "access";
-  let asked = 0;
-  haus = relay((_, body) => body);
-  // Another machine with other titles under the same numbers.
-  cabin = relay((_, body) =>
-    body.replaceAll("multiplex-local-pms", "cabin").replaceAll("Afterglow", "Low Tide"),
-  );
-  plex = relay((path, body) => {
-    if (path !== "/api/v2/resources") return body;
-    const [mine] = S.decodeUnknownSync(Resources)(body);
-    const access = accessToken(asked++);
-    const at = (name: string, id: string, { port, origin }: URL, owned: boolean) => ({
-      ...mine,
-      accessToken: access,
-      name,
-      clientIdentifier: id,
-      owned,
-      connections: [
-        {
-          protocol: "http",
-          address: "127.0.0.1",
-          port: Number(port),
-          uri: origin,
-          local: true,
-          relay: false,
-        },
-      ],
-    });
-    return JSON.stringify([
-      at("Haus", "multiplex-local-pms", haus.url, true),
-      at("Cabin", "cabin", cabin.url, false),
-    ]);
-  });
-  const endpoints = Endpoints.emulator(plex.url.origin);
-  client = createWebClient({ endpoints, identity: ClientIdentity.make("reach-test") });
-  const pin = await Effect.runPromise(client.createPin());
-  await fetch(new URL(`/emulate/pins/${pin.id}/approve`, emulator.url), { method: "POST" });
-  token = await Effect.runPromise(client.waitForToken(pin.id, { intervalMs: 10, timeoutMs: 2000 }));
+  servers = await testServers();
+  ({ plex, haus, cabin, client, token } = servers);
 });
-afterEach(async () => {
-  for (const server of [plex, haus, cabin]) server.stop();
-  await emulator.stop();
-});
+afterEach(() => servers.stop());
 
 const both = { preferred: "multiplex-local-pms" };
 const haveServers = (hausUp: boolean, cabinUp: boolean) => [
@@ -181,7 +89,7 @@ test("only a 401 from plex.tv gives the sign-in up", async () => {
 });
 
 test("a server that refuses its access token opens with the new one that plex.tv has", async () => {
-  accessToken = (asked) => (asked === 0 ? "old" : "new");
+  servers.account.accessToken = (asked) => (asked === 0 ? "old" : "new");
   haus.knows = (access) => access === "new";
   expect(await openAccount(client, token, both)).toMatchObject({
     kind: "Opened",
