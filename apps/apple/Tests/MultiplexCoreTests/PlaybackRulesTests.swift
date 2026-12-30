@@ -119,4 +119,52 @@ struct PlaybackRulesTests {
         // Once is enough: a server that cannot burn it in is not asked again and again.
         #expect(evaluate() == .none)
     }
+
+    @Test func aSubtitleTheServerDrawsInNamesOnlyWhatItCosts() throws {
+        func note(
+            _ codec: String = "dca", channels: Int? = 6, curve: String? = "smpte2084",
+            playsHDR: Bool = true, platform: String = "iOS"
+        ) throws -> String? {
+            var video: [String: Any] = ["id": 1, "streamType": 1, "codec": "hevc"]
+            if let curve { video["colorTrc"] = curve }
+            var audio: [String: Any] = ["id": 2, "streamType": 2, "codec": codec]
+            if let channels { audio["channels"] = channels }
+            let streams = try #require(try Fixtures.makeTestItem(streams: [video, audio]).firstPart?.part.streams)
+            return SubtitleLoss.note(video: streams.first, audio: streams.last, playsHDR: playsHDR, platform: platform)
+        }
+        func lose(_ what: String) -> String { "Your server draws these into the picture, so you lose \(what)." }
+        #expect(try note() == lose("HDR and surround sound"))
+        #expect(try note(channels: 2, curve: "arib-std-b67") == lose("HDR"))
+        #expect(try note(curve: "bt709") == lose("surround sound"))
+        #expect(try note(playsHDR: false) == lose("surround sound"))
+        #expect(try note(channels: 2, curve: nil) == nil)
+        #expect(try note(channels: nil, curve: nil) == nil)
+        // Plex passes AAC on with all its channels, and makes surround sound for an Apple TV.
+        #expect(try note("aac", curve: nil) == nil)
+        #expect(try note(platform: "tvOS") == lose("HDR"))
+        #expect(try note(curve: nil, platform: "tvOS") == nil)
+    }
+
+    @Test func aSubtitleCostsNothingWhereTheVideoIsEncodedAnyway() throws {
+        func costs(
+            container: String = "mkv", video: String = "hevc", curve: String = "smpte2084",
+            playsHDR: Bool = true, quality: PlaybackQuality = .original, isBurning: Bool = true, remuxesAudio: Bool = false
+        ) throws -> Bool {
+            let item = try Fixtures.makeTestItem(container: container, videoCodec: video, audioCodec: "eac3", streams: [
+                ["id": 1, "streamType": 1, "codec": video, "colorTrc": curve], ["id": 2, "streamType": 2, "codec": "eac3", "channels": 6],
+            ])
+            return PlaybackPlanner.encodesForSubtitle(
+                item, decoder: .avFoundation(playsHDR: playsHDR), quality: quality, isBurning: isBurning, selectedAudio: nil, forceHLSAudioRemux: remuxesAudio
+            )
+        }
+        #expect(try costs())
+        #expect(try costs(container: "mp4"))
+        #expect(try costs(container: "mp4", video: "av1"), "a file that plays as it is")
+        #expect(try !costs(isBurning: false))
+        #expect(try !costs(quality: .p1080))
+        #expect(try !costs(video: "mpeg2video"))
+        #expect(try !costs(container: "mp4", video: "av1", remuxesAudio: true), "HLS cannot carry it")
+        #expect(try !costs(playsHDR: false), "AVPlayer refuses HDR on this display, so the server converts it anyway")
+        #expect(try costs(curve: "bt709", playsHDR: false))
+    }
 }

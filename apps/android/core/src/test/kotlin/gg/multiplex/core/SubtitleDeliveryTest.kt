@@ -12,9 +12,11 @@ import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.DecoderSupport
+import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
+import gg.multiplex.core.playback.SubtitleLoss
 import gg.multiplex.core.playback.Viewport
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -24,6 +26,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -188,5 +191,53 @@ class SubtitleDeliveryTest {
             assertNull(on.url.queryParameter("audioStreamID"))
             assertEquals("22", on.url.queryParameter("subtitleStreamID"))
         }
+    }
+
+    private fun film(subtitle: Long?, videoCodec: String = "hevc", audioCodec: String = "truehd", colorTrc: String? = "smpte2084", channels: Int? = 8): MediaItem {
+        val streams = listOf(
+            Stream(id = 1, streamType = 1, codec = videoCodec, colorTrc = colorTrc),
+            Stream(id = 11, streamType = 2, codec = audioCodec, channels = channels),
+            Stream(id = 12, streamType = 2, codec = audioCodec, channels = 2),
+            embeddedPgs,
+            externalSrt,
+            externalSup,
+        )
+        return movie().copy(media = listOf(MediaInfo(container = "mkv", videoCodec = videoCodec, parts = listOf(Part("/library/parts/77/file.mkv", "mkv", id = 77, streams = streams)))))
+            .withSelection(StreamSelection(11, subtitle))
+    }
+
+    private fun loss(item: MediaItem, quality: PlaybackQuality = PlaybackQuality.Original, decoders: DecoderSupport = canDirectPlay, burn: Boolean = false, hdrScreen: Boolean = true) =
+        SubtitleLoss.of(plan(item, quality, decoders, burn), item, hdrScreen)
+
+    @Test
+    fun `a subtitle the server draws in costs HDR and surround sound, and only what was there is named`() {
+        fun lose(what: String) = "Your server draws these into the picture, so you lose $what."
+        // No device decodes TrueHD, so the server makes the stream and the subtitle with it.
+        assertEquals(lose("HDR and surround sound"), loss(film(embeddedPgs.id)))
+        assertEquals(lose("HDR"), loss(film(embeddedPgs.id, colorTrc = "arib-std-b67", channels = 2)))
+        assertEquals(lose("surround sound"), loss(film(embeddedPgs.id, colorTrc = "bt709")))
+        assertEquals("the screen shows no HDR anyway", lose("surround sound"), loss(film(embeddedPgs.id), hdrScreen = false))
+        assertNull(loss(film(embeddedPgs.id, colorTrc = "bt709", channels = 2)))
+        assertNull("Plex does not say", loss(film(embeddedPgs.id, colorTrc = null, channels = null)))
+        val stereo = film(embeddedPgs.id, colorTrc = null).withSelection(StreamSelection(12, embeddedPgs.id))
+        assertNull("another track plays", loss(stereo))
+    }
+
+    @Test
+    fun `a subtitle that is not the reason for the conversion costs nothing`() {
+        // The player draws image subtitles inside a file that it plays itself, but not those beside it.
+        assertNull(loss(film(embeddedPgs.id, audioCodec = "eac3")))
+        assertNotNull(loss(film(externalSup.id, audioCodec = "eac3")))
+        assertNotNull("this device cannot draw it", loss(film(embeddedPgs.id, audioCodec = "eac3"), burn = true))
+        assertNull("off", loss(film(null)))
+        assertNull("a file the player shows", loss(film(externalSrt.id)))
+        assertNull("a lower quality was picked", loss(film(embeddedPgs.id), PlaybackQuality.P1080))
+        val noVideo = object : DecoderSupport {
+            override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo) = false
+            override fun supportsVideo(media: MediaInfo) = false
+        }
+        assertNull("this device cannot decode the video", loss(film(embeddedPgs.id), decoders = noVideo))
+        assertNull("HLS cannot carry it, so it is encoded either way", loss(film(embeddedPgs.id, videoCodec = "av1")))
+        assertNotNull("but the file plays as it is", loss(film(externalSup.id, videoCodec = "av1", audioCodec = "eac3")))
     }
 }

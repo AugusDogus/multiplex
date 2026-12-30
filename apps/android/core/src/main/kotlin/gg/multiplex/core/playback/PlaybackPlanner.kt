@@ -57,6 +57,8 @@ sealed interface PlaybackIntent {
         val burnedSubtitleStreamId: Long? = null,
         /** Whether the server was told to send the video as it is, which this device then has to decode. */
         val copiesVideo: Boolean = false,
+        /** Whether this device would have got the video as it is, if no subtitle had to be drawn into it. */
+        val encodedForSubtitle: Boolean = false,
     ) : PlaybackIntent
 
     data class Image(val url: String) : PlaybackIntent
@@ -212,7 +214,8 @@ object PlaybackPlanner {
         val audioSupported = audioCodec?.let(decoders::supportsAudio) ?: (audioId == null)
         val needsAudio = Conversion.Audio in convert || !audioSupported
         val needsVideo = track == MediaTrack.Video && (Conversion.Video in convert || !decoders.supportsVideo(media))
-        if (cap == null && !burnAtOriginal && convert.isEmpty() && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
+        val playsDirectly = cap == null && convert.isEmpty() && !needsAudio && !needsVideo && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))
+        if (playsDirectly && !burnAtOriginal) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, BAD_ADDRESS)
@@ -222,8 +225,8 @@ object PlaybackPlanner {
         val path = if (track == MediaTrack.Video) "/video/:/transcode/universal/start.m3u8" else "/music/:/transcode/universal/start.m3u8"
         // A fresh id per plan, so replacing a session (quality change, next item) can stop the old one.
         val transcodeSession = newSession()
-        val copies = track == MediaTrack.Video && cap == null && burned == null && !needsVideo
-        val copyProfile = if (copies) copyProfile(media, audioCodec.takeUnless { needsAudio }) else null
+        val copyable = if (track == MediaTrack.Video && cap == null && !needsVideo) copyProfile(media, audioCodec.takeUnless { needsAudio }) else null
+        val copyProfile = copyable.takeIf { burned == null }
         val url = session(identity, server, path) { builder ->
             // No X-Plex-Session-Identifier: progress reports carry none, and PMS would not see that both are one viewing.
             builder.setQueryParameter("session", transcodeSession)
@@ -266,6 +269,7 @@ object PlaybackPlanner {
                 transcodeSession = transcodeSession,
                 burnedSubtitleStreamId = burned?.id,
                 copiesVideo = copyProfile != null,
+                encodedForSubtitle = burned != null && (playsDirectly || copyable != null),
             ),
         )
     }

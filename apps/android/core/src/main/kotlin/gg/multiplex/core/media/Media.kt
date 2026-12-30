@@ -68,6 +68,8 @@ data class Stream(
     val width: Int? = null,
     val height: Int? = null,
     val bitDepth: Int? = null,
+    /** Transfer curve: `smpte2084` (HDR10, Dolby Vision) or `arib-std-b67` (HLG) for HDR. */
+    val colorTrc: String? = null,
     /** Dolby Vision profile; null when the video is not Dolby Vision. */
     @SerialName("DOVIProfile") val dolbyVisionProfile: Int? = null,
     val frameRate: Double? = null,
@@ -78,6 +80,8 @@ data class Stream(
     val audioChannelLayout: String? = null,
 ) {
     val kind: StreamKind? get() = StreamKind.fromWire(streamType)
+
+    val isHdr: Boolean get() = colorTrc == "smpte2084" || colorTrc == "arib-std-b67"
 
     /** A subtitle file next to the media rather than a track inside it. */
     val isExternal: Boolean get() = key != null

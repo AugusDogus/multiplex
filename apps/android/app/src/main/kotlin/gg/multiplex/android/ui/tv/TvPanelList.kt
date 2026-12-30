@@ -57,6 +57,8 @@ internal data class PanelEntry(
     val enabled: Boolean = true,
     val busy: Boolean = false,
     val warn: Boolean = false,
+    /** A line under the row, which takes no focus. */
+    val note: String? = null,
     /** Starts a group under this heading. */
     val heading: String? = null,
     val onClick: () -> Unit,
@@ -140,6 +142,9 @@ private fun Entries(entries: List<PanelEntry>) {
                             else -> null
                         },
                     )
+                    entry.note?.let {
+                        Text(it, Modifier.padding(start = Tv.gap - Tv.quarter, end = Tv.gap - Tv.quarter, bottom = Tv.half), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                    }
                 }
             }
         }

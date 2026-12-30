@@ -565,6 +565,7 @@ private struct PlayerSettingsMenu: View {
                     tracks(audio)
                 case .subtitles:
                     back
+                    subtitleNote
                     tracks(subtitles)
                 }
             }
@@ -587,6 +588,18 @@ private struct PlayerSettingsMenu: View {
         }
         link(.audio, value: audio.first(where: \.isSelected)?.title ?? "Default", isEnabled: audio.count > 1)
         link(.subtitles, value: subtitles.first(where: \.isSelected)?.title ?? "None", isEnabled: subtitles.count > 1)
+        subtitleNote
+    }
+
+    @ViewBuilder private var subtitleNote: some View {
+        if let loss = app.player.subtitleLoss {
+            Text(loss)
+                .font(theme.fineFont)
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, theme.gap / 2)
+                .padding(.bottom, theme.gap / 4)
+        }
     }
 
     private func link(_ target: Pane, value: String, isEnabled: Bool = true) -> some View {

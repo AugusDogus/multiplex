@@ -28,6 +28,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 ### Better
 
 - Web: the player's settings say when a subtitle costs you HDR or surround sound, because the server has to draw it into the picture.
+- Android phones and TV, iPhone, iPad and Apple TV: the player's settings say so too, and name only what is lost on that device.
 - **The web app plays shows and seasons from their poster**, from the episode you are at. The rows of a library's Recommended tab open in full from their title, and if the app ever crashes, a page says so and offers Try Again.
 - **Subtitles in the web player** move up while the controls show, so pausing to read a line no longer covers it. They come in four sizes, and the player remembers which you like.
 - **Watch Together** is a button beside Play on the page of a movie, show or episode, instead of an entry in the menu, in the web, desktop, Android, iPhone and iPad apps.

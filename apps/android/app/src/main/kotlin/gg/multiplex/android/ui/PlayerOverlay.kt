@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -110,6 +111,7 @@ import gg.multiplex.core.playback.AutoPlay
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.Skip
+import gg.multiplex.core.playback.SubtitleLoss
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CancellationException
@@ -208,7 +210,8 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     val autoPlay by viewModel.autoPlay.collectAsStateWithLifecycle()
     var upNextDismissed by remember(status.nowPlaying) { mutableStateOf(false) }
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
-    val transport = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }?.transport
+    val loaded = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
+    val transport = loaded?.transport
     val tracks = remember(rawTracks, playing?.item, transport) { TrackMenu.of(playing?.item?.firstPart, rawTracks, transport) }
     val videoAspectRatio by viewModel.engine.videoAspectRatio.collectAsStateWithLifecycle()
     val live = status.nowPlaying.live
@@ -450,6 +453,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                     speed = status.rate.toDouble().takeIf { !synced && !live },
                     tracks = tracks,
                     autoPlay = autoPlayEnabled.takeIf { !live && (!synced || playing?.item?.type == "episode") },
+                    subtitleLoss = loaded?.let { SubtitleLoss.of(it.entry.intent, it.item, LocalConfiguration.current.isScreenHdr) },
                 ),
                 onQuality = viewModel::setQuality,
                 onSpeed = viewModel::setSpeed,
