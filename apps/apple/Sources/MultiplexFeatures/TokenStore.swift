@@ -65,6 +65,23 @@ struct TokenStore: Sendable {
     }
 }
 
+/// The account as it was last open, in the Keychain because it holds the servers' tokens.
+struct KeptAccountStore: Sendable {
+    private let item: KeychainItem
+
+    init(scope: String) { item = KeychainItem(service: "gg.multiplex.plex", account: "last-account:\(scope)") }
+
+    func load() -> KeptAccount? { item.load().flatMap { try? JSONDecoder().decode(KeptAccount.self, from: $0) } }
+
+    /// Losing it costs the next start its head start, nothing else.
+    func save(_ account: KeptAccount) {
+        guard let data = try? JSONEncoder().encode(account) else { return }
+        _ = item.save(data)
+    }
+
+    func clear() { item.clear() }
+}
+
 /// Where a download that broke off goes on. The system's record of that holds the request it was
 /// made with, and so the server's token: it belongs in the Keychain, not in a file.
 struct DownloadPlace: Codable, Sendable {

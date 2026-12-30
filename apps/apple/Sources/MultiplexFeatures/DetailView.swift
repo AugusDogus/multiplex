@@ -333,22 +333,29 @@ struct DetailView: View {
 
     private func load() async {
         defer { isLoading = false }
-        async let metadata = app.metadata(for: item.ratingKey)
+        for source in AppModel.Source.order(isEmpty: full == nil) { await load(from: source) }
+    }
+
+    private func load(from source: AppModel.Source) async {
+        async let metadata = app.metadata(for: item.ratingKey, from: source)
         if item.playable == nil {
-            switch await app.children(of: item) {
+            switch await app.children(of: item, from: source) {
             case let .loaded(all): (children, missing) = (all, nil)
-            case let .failed(problem): missing = problem
+            case let .failed(problem): missing = children.isEmpty ? problem : nil
             case .loading: break
             }
         }
-        if item.type == "artist" { songs = await app.songs(by: item) }
+        if item.type == "artist" {
+            let all = await app.songs(by: item, from: source)
+            if !all.isEmpty { songs = all }
+        }
         if let loaded = await metadata { full = loaded }
         guard !Task.isCancelled, !isMusic, item.type != "photoalbum" else { return }
         switch item.type {
         case "season":
             target = NextEpisode.pick(from: children).map { NextEpisode.Target(episode: $0, season: children) }
         case "show":
-            target = await app.playTarget(for: item)
+            if let next = await app.playTarget(for: item, from: source) { target = next }
         default:
             target = shown.playable == nil ? nil : NextEpisode.Target(episode: shown, season: [])
         }

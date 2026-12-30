@@ -143,8 +143,10 @@ private struct SectionView: View {
             }
         }
         .task {
-            let current = model ?? LibraryModel(section: section, app: app)
-            model = current
+            guard model == nil else { return }
+            let opened = app.openLibrary(of: section)
+            model = opened
+            await opened.reopened()
         }
         .task(id: model?.tab) {
             if let model { await model.load(model.tab) }

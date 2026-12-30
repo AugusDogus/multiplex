@@ -10,6 +10,8 @@ final class LibrarySlots {
     /// `nil` until the first page answers.
     private(set) var total: Int?
     private(set) var failure: Problem?
+    /// Whether the server itself said what is here, and not only what was kept of it.
+    private(set) var isAnswered = false
     /// The places to show, in order: every one but those whose title could not be read.
     private(set) var places: [Int] = []
     private var pages: [Int: [MediaItem?]] = [:]
@@ -30,26 +32,32 @@ final class LibrarySlots {
         generation += 1
         total = nil
         failure = nil
+        isAnswered = false
         pages = [:]
         places = []
         inFlight = []
     }
 
-    func load(holding index: Int, _ fetch: (_ start: Int) async -> Result<LibraryPage, PlexError>) async {
+    func load(holding index: Int, isLastTime: Bool = false, _ fetch: (_ start: Int) async -> Result<LibraryPage, PlexError>) async {
         let page = index / LibraryModel.pageSize
         guard pages[page] == nil, inFlight.insert(page).inserted else { return }
-        await fill(page, fetch)
+        let isFirst = pages.isEmpty
+        if await fill(page, fetch), isFirst, !isLastTime { isAnswered = true }
     }
 
     /// Reloads the pages already here, keeping what they show until the new ones arrive.
     func refresh(_ fetch: (_ start: Int) async -> Result<LibraryPage, PlexError>) async {
-        for page in pages.keys.sorted() { await fill(page, fetch) }
+        var all = !pages.isEmpty
+        for page in pages.keys.sorted() where await !fill(page, fetch) { all = false }
+        if all { isAnswered = true }
     }
 
-    private func fill(_ page: Int, _ fetch: (_ start: Int) async -> Result<LibraryPage, PlexError>) async {
+    /// Returns whether the page came.
+    @discardableResult
+    private func fill(_ page: Int, _ fetch: (_ start: Int) async -> Result<LibraryPage, PlexError>) async -> Bool {
         let current = generation
         let result = await fetch(page * LibraryModel.pageSize)
-        guard current == generation else { return }
+        guard current == generation else { return false }
         inFlight.remove(page)
         switch result {
         case let .success(loaded):
@@ -58,11 +66,13 @@ final class LibrarySlots {
             let gaps = Set(pages.flatMap { page, rows in rows.indices.filter { rows[$0] == nil }.map { page * LibraryModel.pageSize + $0 } })
             places = (0..<loaded.totalSize).filter { !gaps.contains($0) }
             failure = nil
+            return true
         case .failure(.cancelled):
             break
         case let .failure(error):
             failure = Problem(error)
         }
+        return false
     }
 }
 #endif

@@ -111,16 +111,18 @@ struct HubPage: View {
             PagedGrid(pages: pages, emptyMessage: "Nothing here yet.", loadMore: load)
                 .padding(.vertical, theme.gap / 2)
         }
-        .task(id: app.serverReturns) { if pages.items.isEmpty || pages.failure != nil { await load() } }
+        .task(id: app.serverReturns) { if !pages.isAnswered || pages.failure != nil { await load() } }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private func load() async {
-        await pages.loadNext { start in
-            await app.fetch { ctx, server throws(PlexError) in
-                try await LibraryClient.hubPage(ctx, server, key: key, start: start)
-            }
+        await pages.fill(lastTime: { await page($0, from: .lastTime) }, server: { await page($0, from: .server) })
+    }
+
+    private func page(_ start: Int, from source: AppModel.Source) async -> Result<LibraryPage, PlexError> {
+        await app.fetch(from: source) { ctx, server throws(PlexError) in
+            try await LibraryClient.hubPage(ctx, server, key: key, start: start)
         }
     }
 }

@@ -109,6 +109,14 @@ This adds [MPVKit](https://github.com/mpvkit/MPVKit) and compiles `MPVPlaybackEn
 the mpv decoder profile (MKV, HEVC, TrueHD, ASS and more play directly instead of transcoding).
 Without it, AVPlayer plays Apple-native files directly and everything else through PMS HLS.
 
+## What stays on the device
+
+`PageKeeper` keeps the servers' answers that pages are made of in `Caches/Multiplex/Pages`, for each profile and server
+apart and up to 40 MB, and a cold start draws from them before anybody answers. `PictureStore` keeps up to 150 MB of
+pictures beside them. What was not used for the longest time goes first, and signing out removes both. No token is
+written to either: the last account with its servers' tokens is in the Keychain. The system's own web cache is off,
+because it stores addresses with their tokens.
+
 ## Known gaps
 
 - EPG grid filters (`beginsAt<`, `endsAt>`) follow Plex's filter syntax but are only exercised

@@ -97,16 +97,18 @@ struct TVCuratedPage: View {
 
     private func load() async {
         let list = list
-        let next = Loadable(await app.fetch { ctx, server throws(PlexError) in
-            switch list {
-            case let .collection(collection):
-                try await LibraryClient.collectionItems(ctx, server, collection: collection.ratingKey)
-            case let .playlist(playlist):
-                try await PlaylistClient.items(ctx, server, playlist: playlist.ratingKey)
-            }
-        })
-        // A failed reload keeps what is already shown.
-        if items.value == nil || next.value != nil { items = next }
+        for source in AppModel.Source.order(isEmpty: items.value == nil) {
+            let next = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
+                switch list {
+                case let .collection(collection):
+                    try await LibraryClient.collectionItems(ctx, server, collection: collection.ratingKey)
+                case let .playlist(playlist):
+                    try await PlaylistClient.items(ctx, server, playlist: playlist.ratingKey)
+                }
+            })
+            // A failed reload keeps what is already shown.
+            if items.value == nil || next.value != nil { items = next }
+        }
     }
 }
 #endif

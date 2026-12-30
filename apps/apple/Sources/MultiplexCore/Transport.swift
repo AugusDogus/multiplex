@@ -66,7 +66,12 @@ public struct URLSessionHTTPTransport: HTTPTransport {
     private let session: URLSession
 
     /// Shared session whose delegate enforces `AuthenticatedRedirectPolicy`.
-    public static let guarded = URLSession(configuration: .default, delegate: AuthenticatedRedirectPolicy(), delegateQueue: nil)
+    public static let guarded: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        // The system's own store would write every request to disk, with its token.
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration, delegate: AuthenticatedRedirectPolicy(), delegateQueue: nil)
+    }()
 
     public init(session: URLSession = URLSessionHTTPTransport.guarded) {
         self.session = session
