@@ -58,6 +58,7 @@ bool mpx_nav_has_options(const MpxCatalogItem *item) {
   case MPX_ITEM_TRACK:
   case MPX_ITEM_COLLECTION:
   case MPX_ITEM_PLAYLIST:
+  case MPX_ITEM_ROOM:
     return true;
   default:
     return false;

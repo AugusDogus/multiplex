@@ -1285,6 +1285,131 @@ static void test_watch(void) {
   printf("PASS: transcode teardown activeTranscodes=0\n");
 }
 
+/* ---- On to the next episode ----------------------------------------------- */
+
+static const char *g_episode;
+
+static bool watches(const Client *c, const char *key) {
+  return c->s->app.screen == MPX_SCREEN_PLAYER && c->s->app.in_room &&
+         strcmp(c->s->playing_key, key) == 0 &&
+         c->player->state == MPX_PLAYER_PLAYING && !c->s->app.sync.paused;
+}
+static bool both_watch(void) {
+  return watches(&g_a, g_episode) && watches(&g_b, g_episode);
+}
+static bool a_watches(void) { return watches(&g_a, g_episode); }
+static bool both_waiting(void) {
+  return in_lobby(&g_a) && in_lobby(&g_b) && g_a.s->ws_last_ready_sent &&
+         g_b.s->ws_last_ready_sent &&
+         g_a.s->app.next.load == MPX_LOAD_READY &&
+         g_b.s->app.next.load == MPX_LOAD_READY;
+}
+static bool near_end(void) {
+  return both_watch() && pos(&g_a) >= 110000u && gap(pos(&g_a), pos(&g_b)) < 1000u;
+}
+static bool b_offered_follow(void) {
+  return g_b.s->app.screen == MPX_SCREEN_ROOM && g_b.s->app.next.gone;
+}
+static bool b_asked(void) { return mpx_app_is_offered_next(&g_b.s->app); }
+
+static void open_episode(Client *c, const char *key) {
+  MpxCatalogItem item;
+  CHECK(mpx_plex_load_detail(&c->s->plex, key, &item, NULL, NULL, NULL) ==
+            MPX_OK,
+        "%s finds episode %s", c->name, key);
+  mpx_app_open_item(&c->s->app, &item);
+  settle();
+}
+
+/* A's room for an episode, with B in it, shortly before its end. */
+static void watch_to_the_end(const char *key, char *room) {
+  char join[128];
+  open_episode(&g_a, key);
+  open_lobby(&g_a);
+  CHECK(pump_until_ms(8000u, a_joined_paused), "A in the lobby of %s", key);
+  snprintf(room, MPX_APP_ROOM_CODE_MAX, "%s", g_a.s->app.room_code);
+  snprintf(join, sizeof(join), "/rooms/%s/join", room);
+  (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
+  open_episode(&g_b, key);
+  open_lobby(&g_b);
+  CHECK(pump_until_ms(8000u, both_waiting) &&
+            strcmp(g_b.s->app.room_code, room) == 0,
+        "B in the same lobby");
+  press(&g_b, MPX_BTN_ACCEPT);
+  g_episode = key;
+  CHECK(pump_until_ms(8000u, both_watch), "the guest starts it for both");
+  for (int i = 0; i < 3; ++i) {
+    press(&g_a, MPX_BTN_R1);
+  }
+  press(&g_a, MPX_BTN_RIGHT);
+  press(&g_a, MPX_BTN_RIGHT);
+  CHECK(pump_until_ms(12000u, near_end),
+        "both near the end (a=%" PRIu64 " b=%" PRIu64 ")", pos(&g_a), pos(&g_b));
+}
+
+static void check_moved(const char *before, const char *key) {
+  g_episode = key;
+  CHECK(pump_until_ms(30000u, both_watch),
+        "both go on to %s (a=%s %s screen %d, b=%s %s screen %d)", key,
+        g_a.s->app.room_code, g_a.s->playing_key, (int)g_a.s->app.screen,
+        g_b.s->app.room_code, g_b.s->playing_key, (int)g_b.s->app.screen);
+  CHECK(strcmp(g_a.s->app.room_code, g_b.s->app.room_code) == 0 &&
+            strcmp(g_a.s->app.room_code, before) != 0,
+        "in one new room (a=%s b=%s)", g_a.s->app.room_code,
+        g_b.s->app.room_code);
+  CHECK(converge(b_tracks_a), "in step (a=%" PRIu64 " b=%" PRIu64 ")",
+        pos(&g_a), pos(&g_b));
+  char id[MPX_APP_ROOM_CODE_MAX + 8];
+  snprintf(id, sizeof(id), "\"id\":\"%s\"", before);
+  const Client *both[] = {&g_a, &g_b};
+  for (size_t i = 0u; i < 2u; ++i)
+    CHECK(strstr(harness_request("GET", "/rooms",
+                                 both[i]->s->plex.account_token, NULL),
+                 id) == NULL,
+          "%s has left %s", both[i]->name, before);
+  printf("PASS: both went on from %s to %s in %s\n", before, key,
+         g_a.s->app.room_code);
+}
+
+static void test_next(void) {
+  char room[MPX_APP_ROOM_CODE_MAX];
+  watch_to_the_end("203", room);
+  const uint64_t made = g_a.s->ws_states_sent;
+  check_moved(room, "204");
+  CHECK(g_a.s->ws_states_sent - made <= 1u, "A started it once");
+
+  /* Leaving takes out only who leaves. */
+  leave_room(&g_a);
+  pump_for_ms(1500u);
+  g_episode = "204";
+  CHECK(watches(&g_b, "204") && g_b.s->plex.ws_connected,
+        "B keeps the room that A made and left");
+  leave_room(&g_b);
+
+  /* Play Now takes along whoever is offered the same. */
+  watch_to_the_end("203", room);
+  CHECK(pump_until_ms(8000u, b_asked), "B is offered the next episode");
+  press(&g_b, MPX_BTN_ACCEPT);
+  CHECK(g_b.s->app.next.opening, "B goes on early");
+  check_moved(room, "204");
+  leave_room(&g_a);
+  leave_room(&g_b);
+
+  /* Whoever closed the player stays, and can follow. The season ends here, and
+   * the next one begins. */
+  watch_to_the_end("204", room);
+  leave_player(&g_b);
+  g_episode = "206";
+  CHECK(pump_until_ms(30000u, a_watches), "A goes on alone");
+  CHECK(pump_until_ms(8000u, b_offered_follow) &&
+            strcmp(g_b.s->app.room_code, room) == 0,
+        "B stays, and hears of it (gone=%d)", (int)g_b.s->app.next.gone);
+  press(&g_b, MPX_BTN_ACCEPT);
+  check_moved(room, "206");
+  leave_room(&g_a);
+  leave_room(&g_b);
+}
+
 /* ---- Room after room ------------------------------------------------------ */
 
 static void enter_fresh_lobby(const char *previous) {
@@ -1674,17 +1799,18 @@ int main(int argc, char **argv) {
     void (*run)(void);
     bool two;
   } groups[] = {{"watch", test_watch, true},
+                {"next", test_next, true},
                 {"rooms", test_rooms, false},
                 {"recovery", test_recovery, false},
                 {"library", test_library, false}};
   size_t group = 0u;
-  while (argc == 6 && group < 4u && strcmp(argv[5], groups[group].name) != 0) {
+  while (argc == 6 && group < 5u && strcmp(argv[5], groups[group].name) != 0) {
     ++group;
   }
-  if (argc != 6 || group == 4u) {
+  if (argc != 6 || group == 5u) {
     fprintf(stderr,
             "usage: %s <emulator_port> <ca.pem> <server.pem> <server.key> "
-            "<watch|rooms|recovery|library>\n",
+            "<watch|next|rooms|recovery|library>\n",
             argv[0]);
     return 2;
   }

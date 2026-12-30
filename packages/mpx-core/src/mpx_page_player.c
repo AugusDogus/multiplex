@@ -30,6 +30,8 @@ static const MpxMarker *active_marker(const MpxApp *app) {
 
 /* The episode after this one, once its season has loaded. */
 const MpxCatalogItem *mpx_player_next(const MpxApp *app) {
+  if (app->in_room)
+    return app->next.load == MPX_LOAD_READY ? &app->next.item : NULL;
   const MpxShelf *shelf = &app->episodes;
   for (uint32_t i = 0u; i < shelf->list.total; ++i) {
     const MpxCatalogItem *item = mpx_list_at(&shelf->list, shelf->items, i);
@@ -46,7 +48,7 @@ const MpxCatalogItem *mpx_player_next(const MpxApp *app) {
 /* Credits of an episode offer the next one instead of the end. */
 static const MpxCatalogItem *up_next(const MpxApp *app) {
   const MpxMarker *marker = active_marker(app);
-  return marker != NULL && marker->type == MPX_MARKER_CREDITS && !app->in_room
+  return marker != NULL && marker->type == MPX_MARKER_CREDITS
              ? mpx_player_next(app)
              : NULL;
 }
@@ -54,7 +56,7 @@ static const MpxCatalogItem *up_next(const MpxApp *app) {
 /* Seconds until the next episode starts by itself, or 0 when none is about to. */
 static uint32_t up_next_in(const MpxApp *app) {
   enum { COUNT_MS = 5000 };
-  if (app->settings.play_one || app->stay || app->in_room || app->scrubbing ||
+  if (app->settings.play_one || app->stay || app->next.opening || app->scrubbing ||
       app->player_failed != MPX_FAILURE_NONE ||
       app->player_kind == MPX_MEDIA_LIVE_TV ||
       app->player_pos_ms < COUNT_MS || app->player_pos_ms >= app->player_dur_ms ||
@@ -62,6 +64,35 @@ static uint32_t up_next_in(const MpxApp *app) {
       mpx_player_next(app) == NULL)
     return 0u;
   return (uint32_t)((app->player_dur_ms - app->player_pos_ms + 999u) / 1000u);
+}
+
+bool mpx_app_is_offered_next(const MpxApp *app) {
+  return app->in_room && app->screen == MPX_SCREEN_PLAYER &&
+         !app->settings.play_one && !app->stay &&
+         (app->next.ended || up_next(app) != NULL || up_next_in(app) > 0u);
+}
+
+/* A room's clock runs on while a player waits for data. One that never got to
+ * the end is taken along a while after it. */
+void mpx_player_follow_room(MpxApp *app) {
+  enum { STUCK_MS = 3000 };
+  if (!app->in_room || app->sync.paused || app->next.opening ||
+      app->next.ended || app->settings.play_one || app->stay ||
+      app->player_dur_ms == 0u || mpx_player_next(app) == NULL ||
+      mpx_sync_projected_position_ms(&app->sync, app->now_ms) <=
+          app->player_dur_ms + STUCK_MS)
+    return;
+  app->next.ended = true;
+  mpx_app_go_on(app, false);
+}
+
+/* On to the next episode, with the others when there are any. */
+static void play_next(MpxApp *app, const MpxCatalogItem *next) {
+  const MpxCatalogItem item = *next;
+  if (app->in_room)
+    mpx_app_go_on(app, true);
+  else
+    mpx_app_play_on(app, &item);
 }
 
 /* Down leads to the chapters, or without any to the season. */
@@ -168,8 +199,7 @@ static bool tick_up_next(MpxApp *app, uint32_t pressed) {
       app->stay = true;
       return true;
     }
-    const MpxCatalogItem item = *mpx_player_next(app);
-    mpx_app_play_on(app, &item);
+    play_next(app, mpx_player_next(app));
   } else {
     return false;
   }
@@ -325,6 +355,12 @@ static void touch_hud(MpxUi *ui, MpxRect r, MpxHud hud, int col,
 }
 
 void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
+  if (app->next.ended) {
+    /* Nothing plays while the next room opens. Back stays in this one. */
+    if ((pressed & MPX_BTN_BACK) != 0u)
+      mpx_app_stop_player(app);
+    return;
+  }
   if (app->player_failed != MPX_FAILURE_NONE) {
     tick_failed(app, pressed);
     return;
@@ -384,7 +420,9 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
   }
   if ((pressed & MPX_BTN_ACCEPT) != 0u && skips) {
     const MpxCatalogItem *next = up_next(app);
-    if (next != NULL) {
+    if (next != NULL && app->in_room) {
+      mpx_app_go_on(app, true);
+    } else if (next != NULL) {
       const MpxCatalogItem item = *next;
       mpx_app_play(app, &item, UINT32_MAX);
     } else {
@@ -472,7 +510,10 @@ static int16_t render_chip(MpxUi *ui) {
   const MpxPresence room = mpx_room_presence(app);
   const bool synced = room.present > 0u && room.waiting == 0u && app->sync_ok;
   char text[96];
-  if (!app->room_linked)
+  const bool arriving = app->next.arriving && app->sync.paused;
+  if (arriving)
+    mpx_copy_text(text, sizeof(text), "Starts when the others are here");
+  else if (!app->room_linked)
     mpx_copy_text(text, sizeof(text), "Reconnecting");
   else if (room.waiting == 1u && room.slow != NULL)
     snprintf(text, sizeof(text), "Waiting for %s", room.slow->display_name);
@@ -485,7 +526,7 @@ static int16_t render_chip(MpxUi *ui) {
   const int16_t dot = (int16_t)((h / 4) & ~1);
   int16_t w = (int16_t)(mpx_ui_width(ui, text, ui->font.caption) + 2 * pad +
                         dot + pad / 2);
-  if (w > ui->safe.w / 2)
+  if (w > ui->safe.w / 2 && !arriving)
     w = (int16_t)(ui->safe.w / 2);
   MpxRect r = {(int16_t)(ui->safe.x + ui->safe.w - w), ui->top, w, h};
   mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xE0u),
@@ -518,11 +559,15 @@ static int16_t prompt_button(MpxUi *ui, int16_t x, int16_t y, const char *icon,
   return (int16_t)(x + w + mpx_ui_px(ui, 16));
 }
 
-/* The next episode and how soon it starts, bottom right. */
+/* The next episode and how soon it starts, bottom right. A room's takes a
+ * moment to open, and shows that instead. */
 static void render_up_next(MpxUi *ui, uint32_t seconds, int16_t bottom) {
   const MpxCatalogItem *next = mpx_player_next(ui->app);
   char when[32], name[MPX_APP_TITLE_MAX + 24] = "", code[24] = "";
-  snprintf(when, sizeof(when), "Up Next in %u s", (unsigned)seconds);
+  if (seconds > 0u)
+    snprintf(when, sizeof(when), "Up Next in %u s", (unsigned)seconds);
+  else
+    mpx_copy_text(when, sizeof(when), "Up Next");
   if (next->season > 0u && next->episode > 0u)
     (void)mpx_format_episode_code(next->season, next->episode, code,
                                   sizeof(code));
@@ -546,6 +591,14 @@ static void render_up_next(MpxUi *ui, uint32_t seconds, int16_t bottom) {
   mpx_ui_paragraph(ui, (MpxRect){x, y, inner, 0}, name,
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 2);
   y = (int16_t)((y + names + gap) & ~1);
+  if (ui->app->next.opening) {
+    const int16_t size = (int16_t)(ui->font.body & ~1);
+    mpx_ui_spinner(ui,
+                   (MpxRect){x, (int16_t)((y + (ui->action - size) / 2) & ~1),
+                             size, size},
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8);
+    return;
+  }
   const bool focused = ui->app->hud <= MPX_HUD_BAR;
   const int16_t after =
       prompt_button(ui, x, y, MPX_ICON_PLAY, "Play Now", 0u, focused);
@@ -628,7 +681,7 @@ static void render_failed(MpxUi *ui) {
 
 static void render_skip(MpxUi *ui, int16_t bottom, bool focused) {
   const uint32_t seconds = up_next_in(ui->app);
-  if (seconds > 0u) {
+  if (seconds > 0u || ui->app->next.opening) {
     render_up_next(ui, seconds, bottom);
     return;
   }
@@ -666,6 +719,11 @@ void mpx_page_player_render(MpxUi *ui) {
   ui->layer = 1u;
   if (app->player_failed != MPX_FAILURE_NONE) {
     render_failed(ui);
+    return;
+  }
+  if (app->next.ended) {
+    render_skip(ui, (int16_t)(ui->vp.h - ui->safe.x), false);
+    mpx_ui_hints(ui, hints + 3, 1u);
     return;
   }
   const int16_t line = mpx_ui_line(ui->font.body);

@@ -2,6 +2,7 @@
 #define MPX_APP_H
 
 #include "mpx_core.h"
+#include "mpx_succession.h"
 #include "mpx_hal.h"
 #include "mpx_hls.h"
 
@@ -383,7 +384,8 @@ typedef struct MpxPlexRoom {
   char syncplay_url[256];
   MpxPlexRoomUser users[MPX_APP_ROOM_USERS];
   size_t user_count;
-  uint64_t created_by; /* 0 when the server does not say. */
+  uint64_t created_by; /* 0 when the server does not say, */
+  uint64_t starts_at;  /* and so is this, in seconds. */
 } MpxPlexRoom;
 
 typedef struct MpxRoomSeat {
@@ -391,6 +393,26 @@ typedef struct MpxRoomSeat {
   char display_name[MPX_APP_NAME_MAX];
   bool ready;
 } MpxRoomSeat;
+
+/* How a room goes on to its next episode, in a room of its own. */
+typedef struct MpxGoingOn {
+  MpxLoad load; /* Of item: what follows the episode of the room. */
+  MpxCatalogItem item;
+  bool asked, opening; /* The room for it is being found or made. */
+  bool begun;          /* The loader has worked out whose turn it is. */
+  bool ended;          /* This episode has played out, and is closed. */
+  bool look;  /* Somebody left, maybe to go on. */
+  bool gone;  /* They did, and this viewer was not in the player. */
+  bool arriving; /* Everybody comes from the episode before, */
+  bool linked;   /* and this console has reached the new room. */
+  MpxNextOpening open;
+  MpxNextArrival arrival;
+  MpxPlexRoom room; /* Found or made so far, if it has a code. */
+  char twins[4][MPX_APP_ROOM_CODE_MAX]; /* Made twice, to be left. */
+  uint8_t twin_count;
+  char left_out[96]; /* Whom Plex did not let this viewer invite. */
+  char behind[MPX_APP_ROOM_CODE_MAX]; /* The room before, to be left. */
+} MpxGoingOn;
 
 /* A row of a picker filled from the account: profile, server or friend. */
 typedef struct MpxPerson {
@@ -459,6 +481,7 @@ typedef enum MpxRequestKind {
   MPX_REQUEST_OPEN_WATCHLISTED,
   MPX_REQUEST_ROOM,      /* Find or make the room for an item. */
   MPX_REQUEST_ROOM_ITEM, /* Load the item of a listed room. */
+  MPX_REQUEST_LEAVE_ROOM, /* One of the list, by its code in key. */
   MPX_REQUEST_STREAM,    /* Save an audio or subtitle choice. */
   MPX_REQUEST_PLAYLISTS, /* Those a title can go in, into people. */
   MPX_REQUEST_PLAYLIST_ADD,    /* To people[index]. */
@@ -808,6 +831,7 @@ typedef struct MpxApp {
   bool sync_ok, room_linked;
   MpxRoomSeat seats[MPX_APP_ROOM_USERS];
   size_t seat_count, local_seat_index;
+  MpxGoingOn next;
 
   MpxPerfFrame perf;
 } MpxApp;
@@ -897,6 +921,17 @@ bool mpx_app_playing(const MpxApp *app);
 void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
                        const MpxPlexRoom *known);
 void mpx_app_leave_room(MpxApp *app);
+/* Takes this viewer, and whoever is offered the same, to the next episode of
+ * the room. asked: they pressed it, and need not wait for their turn. */
+void mpx_app_go_on(MpxApp *app, bool asked);
+/* The room for it is there. Its player opens, and the old room is left. */
+void mpx_app_enter_next(MpxApp *app, const MpxPlexRoom *room);
+/* It could not be opened. The old room still works. */
+void mpx_app_stay(MpxApp *app);
+/* Whether whoever goes on now takes this viewer along. */
+bool mpx_app_is_offered_next(const MpxApp *app);
+/* Whether the room has played this title to its end. */
+bool mpx_app_room_is_over(const MpxApp *app);
 /* Finds the room again after its link was lost. */
 void mpx_app_rejoin_room(MpxApp *app);
 /* A finished title goes back to the page or lobby it was started from. */

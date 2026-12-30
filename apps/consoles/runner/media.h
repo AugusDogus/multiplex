@@ -10,7 +10,11 @@
  * so it plays at once when anyone starts. */
 static inline const char *mpx_console_wanted_media(const MpxApp *app) {
   if (app->is_demo_mode || app->playing.rating_key[0] == '\0' ||
-      app->player_failed != MPX_FAILURE_NONE) {
+      app->player_failed != MPX_FAILURE_NONE || app->next.ended) {
+    return NULL;
+  }
+  /* The others wait for this seat, so it comes before its picture does. */
+  if (app->in_room && app->next.arriving && !app->next.linked) {
     return NULL;
   }
   bool lobby = app->screen == MPX_SCREEN_ROOM && app->room_linked;

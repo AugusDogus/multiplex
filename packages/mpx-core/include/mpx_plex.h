@@ -1,6 +1,7 @@
 #ifndef MPX_PLEX_H
 #define MPX_PLEX_H
 #include "mpx_app.h"
+#include "mpx_succession.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -8,7 +9,8 @@ extern "C" {
 enum { MPX_PLEX_WS_NAME_MAX = 256, MPX_PLEX_MAX_WS_LINKS = 16 };
 
 typedef struct MpxPlexWsLink {
-  uint64_t name, person; /* Hashes, or the person's Plex account. */
+  char name[MPX_PLEX_WS_NAME_MAX];
+  uint64_t person; /* Their Plex account, or a hash of a plain name. */
   bool ready;
 } MpxPlexWsLink;
 
@@ -285,12 +287,47 @@ MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *client,
                                         char *out_url, size_t out_cap);
 /* Plex account of the room's host, or 0. */
 uint64_t mpx_plex_room_host(const MpxPlexRoom *room);
+/* The Plex account in a seat's name, or 0 for a plain name. */
+uint64_t mpx_plex_seat_account(const char *name);
+/* Everybody connected to the open room. The names stay the client's. */
+void mpx_plex_ws_seats(const MpxPlexClient *client, const MpxPlexRoom *room,
+                       MpxNextSeats *out);
+/* A room this account is in. */
+MpxStatus mpx_plex_load_room(MpxPlexClient *client, const char *together_url,
+                             const char *room_code, MpxPlexRoom *room);
+
+enum { MPX_PLEX_MAX_TWINS = 4 /* As in MpxGoingOn. */, MPX_PLEX_MAX_INVITED = 32 };
+/* The room in which the people of the current one go on, among those listed, and
+ * those made twice, which everybody leaves. */
+typedef struct MpxPlexNextRoom {
+  bool found, known; /* known: somebody made it whom this seat has met. */
+  MpxPlexRoom room;
+  char twins[MPX_PLEX_MAX_TWINS][MPX_APP_ROOM_CODE_MAX];
+  size_t twin_count;
+} MpxPlexNextRoom;
+void mpx_plex_consider_room(MpxPlexNextRoom *next, const MpxPlexRoom *room,
+                            const MpxPlexRoom *current, const char *source_uri,
+                            uint64_t account_id);
+MpxStatus mpx_plex_find_next_room(MpxPlexClient *client,
+                                  const char *together_url,
+                                  const MpxPlexRoom *current,
+                                  const char *source_uri,
+                                  MpxPlexNextRoom *next);
+/* Everybody in a room, however many. */
+MpxStatus mpx_plex_room_members(MpxPlexClient *client, const char *together_url,
+                                const char *room_code, uint64_t *ids,
+                                size_t capacity, size_t *count);
+MpxStatus mpx_plex_create_room_with(MpxPlexClient *client,
+                                    const char *together_url, const char *title,
+                                    const char *source_uri,
+                                    const uint64_t *users, size_t user_count,
+                                    MpxPlexRoom *room);
 /* Seats the room's people. The one with account_id is this console. */
 void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
                                const char *local_device_id,
                                uint64_t account_id);
-/* Calls DELETE /rooms/{id} on live together.plex.tv or POST /rooms/{id}/leave
- * on local emulator hosts. */
+/* Takes this account out of a room for good, whoever made it. The others keep
+ * the room, which ends with the last of them. Being out already is no failure. */
 MpxStatus mpx_plex_leave_room(MpxPlexClient *client, const char *together_url,
                               const char *room_code);
 /* Connect sends SyncPlay Hello, optional Set.file (when source_uri is set),

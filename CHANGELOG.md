@@ -40,6 +40,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Closing the player in a room**, in the web app, goes back to the room's lobby. You keep your seat while the others watch on, and Join takes you to where they are. Back, Escape and a swipe do the same as Close.
 - **A Watch Together room goes on to the next episode** in the web app. Up Next counts down as when you watch alone, and everybody in the web app starts the next episode together, without a new invitation. Friends in Plex's own apps are invited to it as to any room. Whoever dismisses the card, has Auto Play off or closed the player stays, and the room's lobby says when the others have gone on, with Follow to go after them.
 - **The desktop app goes on with the room** to the next episode too, together with everybody in the web app. Cancel, or closing the player, stays behind, and Follow goes after the others later. A room in the list can be left from there.
+- **Consoles go on with the room** to the next episode as well. Whoever closed the player can follow from the lobby, and the options of a room in the list have Leave Room.
 - **The room, from the player**: the Android phone and TV players have a Room button now, as the other apps do. It shows who is watching along and who is still buffering, with Invite Friends and Leave Room.
 - **The web player remembers** how loud it was and how fast it played, and stays in full screen from one episode to the next. A click beside an open menu only closes it, the mouse pointer hides with the controls, and more keys work: the arrows up and down for volume, Shift with an arrow for 30 seconds, and 0 to 9 for a place in the film.
 - **Jumping in a film or an episode** in the web app takes under a second when the server converts it, instead of three to six. Going back to where you were after a long jump no longer leaves the picture standing still.
@@ -75,6 +76,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Consoles: a room you leave stays there for the others, also when it was yours, and closing the app keeps your place in it.
 - Desktop: quitting the app or losing the connection keeps your place in a Watch Together room. Only Leave gives it up, and then the others keep the room, also when it was yours.
 - Consoles: anyone in a Watch Together room can start it, not only its host, as in Plex's own apps. The lobby says who has not joined yet.
 - Web: anyone in a Watch Together room can start it, and it no longer waits until everybody has loaded, as in Plex's own apps. A friend in Plex's app used to block Start, and did not see who had joined from here.

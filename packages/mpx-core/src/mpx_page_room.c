@@ -7,14 +7,28 @@
  * Plex's own apps anyone may start and nobody is waited for. Starting takes
  * everyone in it to the player. */
 
-typedef enum LobbyAction { LOBBY_START, LOBBY_INVITE, LOBBY_LEAVE } LobbyAction;
+typedef enum LobbyAction {
+  LOBBY_START,
+  LOBBY_INVITE,
+  LOBBY_LEAVE,
+  LOBBY_NEXT /* The next episode, after the others or before them. */
+} LobbyAction;
+
+/* What the lobby offers to go on with, once this episode is behind somebody. */
+static const MpxCatalogItem *offered(const MpxApp *app) {
+  return app->next.gone || mpx_app_room_is_over(app) ? mpx_player_next(app)
+                                                     : NULL;
+}
 
 static size_t lobby_actions(const MpxApp *app, LobbyAction out[3]) {
   size_t n = 0u;
+  const bool leads = app->room_linked && offered(app) != NULL;
+  if (leads)
+    out[n++] = LOBBY_NEXT;
   if (app->playing.rating_key[0] != '\0' && app->room_linked)
     out[n++] = LOBBY_START;
   /* Plex lets only the host add people. */
-  if (app->room_host && app->room_linked)
+  if (app->room_host && app->room_linked && !leads)
     out[n++] = LOBBY_INVITE;
   out[n++] = LOBBY_LEAVE;
   return n;
@@ -67,7 +81,9 @@ void mpx_page_room_tick(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & (MPX_BTN_ACCEPT | MPX_BTN_PLAY_PAUSE)) != 0u) {
     LobbyAction action =
         (pressed & MPX_BTN_PLAY_PAUSE) != 0u ? actions[0] : actions[app->col];
-    if (action == LOBBY_START)
+    if (action == LOBBY_NEXT)
+      mpx_app_go_on(app, true);
+    else if (action == LOBBY_START)
       start(app);
     else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u)
       return;
@@ -84,6 +100,17 @@ static void first_name(const char *name, char *out, size_t cap) {
   char *sep = strstr(out, " \xC2\xB7 ");
   if (sep != NULL)
     *sep = '\0';
+}
+
+static void gone_on(const MpxApp *app, char *out, size_t cap) {
+  const MpxCatalogItem *next = &app->next.item;
+  char code[24] = "";
+  if (next->season > 0u && next->episode > 0u)
+    (void)mpx_format_episode_code(next->season, next->episode, code,
+                                  sizeof(code));
+  snprintf(out, cap, "%s have gone on to %s.",
+           mpx_room_presence(app).present > 1u ? "Others" : "The others",
+           code[0] != '\0' ? code : next->title);
 }
 
 /* Who has not come yet. */
@@ -129,6 +156,12 @@ void mpx_page_room_render(MpxUi *ui) {
   char status[2 * MPX_APP_NAME_MAX + 64];
   if (!app->room_linked)
     mpx_copy_text(status, sizeof(status), "Opening the room");
+  else if (app->next.opening)
+    mpx_copy_text(status, sizeof(status), "Opening the next episode");
+  else if (app->next.gone && mpx_player_next(app) != NULL)
+    gone_on(app, status, sizeof(status));
+  else if (mpx_app_room_is_over(app))
+    mpx_copy_text(status, sizeof(status), "This one has played to its end.");
   else if (!app->sync.paused)
     mpx_copy_text(status, sizeof(status), "Playing now");
   else
@@ -154,7 +187,7 @@ void mpx_page_room_render(MpxUi *ui) {
     status_y = (int16_t)(status_y + more);
   }
   int16_t text_x = ui->x;
-  if (!app->room_linked) {
+  if (!app->room_linked || app->next.opening) {
     mpx_ui_spinner(ui,
                    (MpxRect){ui->x, (int16_t)((status_y + 2) & ~1),
                              ui->font.body, (int16_t)(ui->font.body & ~1)},
@@ -167,7 +200,7 @@ void mpx_page_room_render(MpxUi *ui) {
       status, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 2);
 
   static const char *const icons[] = {MPX_ICON_PLAY, MPX_ICON_INVITE,
-                                      MPX_ICON_LEAVE};
+                                      MPX_ICON_LEAVE, MPX_ICON_PLAY};
   LobbyAction actions[3];
   size_t n = lobby_actions(app, actions);
   int16_t x = ui->x;
@@ -176,6 +209,8 @@ void mpx_page_room_render(MpxUi *ui) {
                             ? (app->sync.paused && app->sync.position_ms == 0u
                                    ? "Start"
                                    : "Resume")
+                        : actions[i] == LOBBY_NEXT
+                            ? (app->next.gone ? "Follow" : "Next Episode")
                         : actions[i] == LOBBY_INVITE ? "Invite Friends"
                                                      : "Leave Room";
     const int16_t w =

@@ -339,6 +339,8 @@ void mpx_page_room_render(MpxUi *ui);
 void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms);
 /* The episode after the one playing, once its season has loaded. */
 const MpxCatalogItem *mpx_player_next(const MpxApp *app);
+/* Goes on with a room whose clock has left this player behind. */
+void mpx_player_follow_room(MpxApp *app);
 void mpx_page_player_render(MpxUi *ui);
 /* For touch: a tab so many places away, an item of the grid, and a point on
  * the player's track. */

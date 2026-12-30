@@ -2073,6 +2073,125 @@ static void test_room_follows_start(void) {
          "a room whose clock ran past the end has nothing to open");
 }
 
+/* The room plays an episode, with one after it. */
+static void watch_episode(MpxTier tier) {
+  open_lobby(tier);
+  link_room(true);
+  app.playing.type = MPX_ITEM_EPISODE;
+  app.next.load = MPX_LOAD_READY;
+  app.next.item = app.playing;
+  app.next.item.season = 2u;
+  app.next.item.episode = 5u;
+  strcpy(app.next.item.rating_key, "43");
+  strcpy(app.next.item.title, "The Long Way Round");
+  press(MPX_BTN_ACCEPT);
+  app.player_waiting = false;
+  app.hud = MPX_HUD_HIDDEN;
+  app.player_pos_ms = app.player_dur_ms - 4000u;
+}
+
+static void test_next_together(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    watch_episode(tiers[t]);
+    render("up next in a room");
+    EXPECT(says("Up Next in 4 s") && says("Play Now") && says("Cancel") &&
+               mpx_app_is_offered_next(&app),
+           "a room counts down to its next episode");
+    press(MPX_BTN_ACCEPT);
+    render("next room opening");
+    EXPECT(app.next.opening && app.next.asked && says("Up Next") &&
+               !says("Play Now") && app.screen == MPX_SCREEN_PLAYER,
+           "Play Now opens it while this one plays on");
+    mpx_app_finish_player(&app);
+    render("next room opening after the end");
+    EXPECT(app.next.ended && app.next.opening && says("Up Next"),
+           "and the end does not close the player");
+    mpx_app_stay(&app);
+    render("lobby after a failure");
+    EXPECT(app.screen == MPX_SCREEN_ROOM && app.in_room && !app.next.opening,
+           "a failure leads back to the room, which still works");
+
+    app.next.gone = true;
+    app.seats[1].participant.is_present = false;
+    render("lobby the others left");
+    EXPECT(says("Follow") && says("The others have gone on to S2 \xC2\xB7 E5.") &&
+               says("Leave Room"),
+           "the lobby offers to follow");
+    press(MPX_BTN_ACCEPT);
+    render("lobby following");
+    EXPECT(app.next.opening && says("Opening the next episode"),
+           "Follow opens the next room");
+
+    const MpxPlexRoom next = {.code = "new"};
+    strcpy(app.room.code, "old");
+    app.quality = 0u;
+    mpx_app_enter_next(&app, &next);
+    app.player_waiting = false;
+    render("arriving in the next room");
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && app.in_room && app.player_paused &&
+               !strcmp(app.playing.rating_key, "43") &&
+               !strcmp(app.room_code, "new") && !strcmp(app.next.behind, "old") &&
+               app.next.load == MPX_LOAD_WANTED &&
+               says("Starts when the others are here"),
+           "it opens in the player, and waits for the others");
+  }
+}
+
+static void test_next_stays(void) {
+  watch_episode(MPX_TIER_2);
+  press(MPX_BTN_BACK);
+  render("room without the card");
+  EXPECT(app.stay && !says("Play Now") && !mpx_app_is_offered_next(&app),
+         "Cancel stays behind");
+  mpx_app_finish_player(&app);
+  EXPECT(app.screen == MPX_SCREEN_ROOM && !app.next.opening && app.next.look,
+         "at the end the lobby shows, and looks after the others");
+  app.sync.position_ms = app.player_dur_ms;
+  render("lobby at the end");
+  EXPECT(says("Next Episode"), "from where it can still go on");
+
+  watch_episode(MPX_TIER_2);
+  app.settings.play_one = true;
+  render("Auto Play off");
+  EXPECT(!says("Play Now"), "with Auto Play off nothing counts down");
+  mpx_app_finish_player(&app);
+  EXPECT(app.screen == MPX_SCREEN_ROOM && !app.next.opening,
+         "nor goes on by itself");
+  app.settings.play_one = false;
+
+  watch_episode(MPX_TIER_2);
+  app.player_pos_ms = 1000u; /* It never got there, and the room did. */
+  app.sync.position_ms = app.player_dur_ms + 4000u;
+  wait_ms(20u);
+  EXPECT(app.next.opening && !app.next.asked && app.next.ended,
+         "a player that is stuck is taken along");
+  press(MPX_BTN_BACK);
+  EXPECT(app.screen == MPX_SCREEN_ROOM && !app.next.opening && app.in_room,
+         "Back calls it off");
+
+  watch_episode(MPX_TIER_2);
+  app.next.load = MPX_LOAD_IDLE;
+  mpx_app_finish_player(&app);
+  EXPECT(app.screen == MPX_SCREEN_ROOM && !app.next.opening,
+         "the last episode ends in the lobby, as before");
+}
+
+static void test_leave_listed_room(void) {
+  start(MPX_TIER_2);
+  app.is_demo_mode = false;
+  app.room_total = 1u;
+  strcpy(app.rooms[0].code, "room-9");
+  MpxCatalogItem item = {.type = MPX_ITEM_ROOM, .title = "Orbital"};
+  mpx_panel_options(&app, &item, false);
+  render("a room's options");
+  EXPECT(says("Join") && says("Leave Room"), "a listed room can be left");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(app.request.kind == MPX_REQUEST_LEAVE_ROOM &&
+             !strcmp(app.request.key, "room-9") && !app.in_room,
+         "without joining it");
+}
+
 static void test_past_the_end(void) {
   start(MPX_TIER_4);
   app.screen = MPX_SCREEN_PLAYER;
@@ -5445,6 +5564,9 @@ int main(void) {
   test_player_settings();
   test_lobby();
   test_room_follows_start();
+  test_next_together();
+  test_next_stays();
+  test_leave_listed_room();
   test_past_the_end();
   test_watched_options();
   test_live_pages();

@@ -114,12 +114,14 @@ static inline void mpx_console_rollback_disconnect(MpxConsoleAppState *s) {
   s->app.room_linked = false;
 }
 
-static inline void mpx_console_close_room(MpxConsoleAppState *s) {
+/* Hangs up, and gives the seat up for good if the viewer left. Closing the
+ * console is not leaving: the room stays in their list. */
+static inline void mpx_console_close_room(MpxConsoleAppState *s, bool leaves) {
   mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
   if (s->plex.ws_connected) {
     printf("MPX_SYNC close=%d\n", (int)mpx_plex_ws_close(&s->plex));
   }
-  if (s->room_sync_code[0] != '\0' && s->plex.token[0] != '\0') {
+  if (leaves && s->room_sync_code[0] != '\0' && s->plex.token[0] != '\0') {
     MpxStatus st =
         mpx_plex_leave_room(&s->plex, s->together_url, s->room_sync_code);
     printf("MPX_SYNC leave=%d room=%s\n", (int)st, s->room_sync_code);
@@ -136,14 +138,40 @@ static inline void mpx_console_close_room(MpxConsoleAppState *s) {
   }
 }
 
+/* Everybody comes from the episode before, and one of them starts the room. */
+static inline void mpx_console_arrive(MpxConsoleAppState *s) {
+  MpxApp *app = &s->app;
+  if (!app->next.arriving) {
+    return;
+  }
+  MpxNextSeats seats;
+  mpx_plex_ws_seats(&s->plex, &app->room, &seats);
+  const bool started = !app->sync.paused || app->sync.command_id > 0u;
+  if (mpx_next_starts(&app->next.arrival, &seats, started, s->now_ms)) {
+    const MpxSyncEvent evt = {.kind = MPX_SYNC_EVT_LOCAL_PLAY,
+                              .now_ms = s->now_ms};
+    (void)mpx_sync_apply(&app->sync, &evt);
+    app->player_pos_ms = 0u;
+    app->player_paused = app->screen != MPX_SCREEN_PLAYER;
+    printf("MPX_SYNC starts seats=%zu\n", seats.count);
+  }
+  app->next.arriving = app->sync.paused && app->sync.command_id == 0u;
+}
+
 static inline void mpx_console_update_room(MpxConsoleAppState *s,
                                            MpxMediaHal *media) {
   MpxApp *app = &s->app;
   if (!app->in_room) {
     if (s->plex.ws_connected || s->room_sync_code[0] != '\0') {
-      mpx_console_close_room(s);
+      mpx_console_close_room(s, true);
     }
     return;
+  }
+  if (s->plex.ws_connected && app->room_code[0] != '\0' &&
+      strcmp(app->room_code, s->room_sync_code) != 0) {
+    /* On to the room of the next episode. The loader leaves this one. */
+    printf("MPX_SYNC moves=%d\n", (int)mpx_plex_ws_close(&s->plex));
+    s->ws_ready_announced = false;
   }
   if (!s->plex.ws_connected) {
     app->room_linked = false;
@@ -194,6 +222,9 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     s->ws_last_ready_sent = ready;
     s->ws_ready_announced = true;
   }
+  if (app->room_linked) {
+    mpx_console_arrive(s);
+  }
   if (app->player_seek) {
     s->ws_seek_command = app->sync.command_id;
   }
@@ -231,7 +262,7 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     MpxStatus st = mpx_plex_ws_poll_room(&s->plex, app, s->now_ms, &evt);
     if (st == MPX_OK) {
       /* Start counts from where the room is, so there is none before it said. */
-      app->room_linked = true;
+      app->room_linked = app->next.linked = true;
       st = mpx_console_apply_remote(s, media, &evt);
       if (st != MPX_OK) {
         mpx_console_media_failed(s, media, st);

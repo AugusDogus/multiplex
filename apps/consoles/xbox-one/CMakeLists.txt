@@ -28,6 +28,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_stretch.c"
   "${MPX_CORE}/src/mpx_jpeg.c"
   "${MPX_CORE}/src/mpx_plex.c"
+  "${MPX_CORE}/src/mpx_succession.c"
   "${MPX_CORE}/src/mpx_plex_items.c"
   "${MPX_CORE}/src/mpx_plex_live.c"
   "${MPX_CORE}/src/mpx_plex_account.c"

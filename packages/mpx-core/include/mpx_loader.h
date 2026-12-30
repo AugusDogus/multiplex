@@ -39,6 +39,7 @@ typedef struct MpxLoader {
   MpxPlayList walk; /* Of a list too long to be loaded whole, */
   uint32_t walk_turn; /* for this turn of app->play_list. */
   MpxCatalogItem rows[MPX_APP_GRID_PAGE];
+  MpxPlexNextRoom seen; /* Among the rooms, for the next episode of one. */
 } MpxLoader;
 
 /* Starts over: libraries, Home and the current page. */
