@@ -25,7 +25,7 @@ const byAge = (a: Room, b: Room) => (a.startsAt ?? 0) - (b.startsAt ?? 0) || (a.
 export const Succession = {
   /** The other seats that go on by themselves. Other apps stay, and come through their invitation. */
   others: (names: Iterable<string>, own: string): readonly string[] =>
-    [...names].filter((name) => name !== own && SeatName.sameApp(name, own)),
+    [...names].filter((name) => name !== own && SeatName.goesOn(name)),
 
   /**
    * When it is this seat's turn to act for all: 0 is first, and whoever comes later only steps in
@@ -68,7 +68,7 @@ export const Succession = {
   /** Whether everybody who was `awaited` sits here, and all who go on by themselves can play. */
   isComplete: (seats: Iterable<Seat>, own: string, awaited: readonly string[]): boolean => {
     const here = [...seats].filter(
-      (seat) => seat.username !== own && SeatName.sameApp(seat.username, own),
+      (seat) => seat.username !== own && SeatName.goesOn(seat.username),
     );
     return (
       here.every((seat) => seat.isReady === true) &&

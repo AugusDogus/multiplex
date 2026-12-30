@@ -4,7 +4,7 @@ import { join } from "node:path";
 /** Rules in `spec/conformance/README.md` and the cases that prove them must match by name. */
 
 const SPEC = join(process.cwd(), "spec/conformance");
-const FILES = ["syncplay.vectors.json", "room.vectors.json"] as const;
+const FILES = ["syncplay.vectors.json", "room.vectors.json", "succession.vectors.json"] as const;
 
 const readme = readFileSync(join(SPEC, "README.md"), "utf8");
 const problems: string[] = [];
@@ -42,10 +42,12 @@ if (cores.length !== 5) problems.push(`README.md: ${cores.length} cores in the t
 const NAMES = {
   "syncplay.vectors.json": ["syncplay.vectors.json", '"multiplex.vectors"'],
   "room.vectors.json": ["room.vectors.json", '"multiplex.roomVectors"'],
+  "succession.vectors.json": ["succession.vectors.json", '"multiplex.successionVectors"'],
 } as const;
 for (const [, ...tests] of cores)
   for (const [index, file] of FILES.entries()) {
     const test = tests[index] ?? "";
+    if (test === "not yet") continue;
     const source = readFileSync(join(process.cwd(), test), "utf8");
     if (!NAMES[file].some((name) => source.includes(name)))
       problems.push(`${test}: does not read ${file}`);
@@ -56,4 +58,4 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`  - ${problem}`);
   process.exit(1);
 }
-console.log(`Conformance: ${rules.size} rules, each with a case that ${cores.length} cores run.`);
+console.log(`Conformance: ${rules.size} rules, each with a case.`);

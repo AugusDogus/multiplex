@@ -1,0 +1,1533 @@
+{
+  "version": "1.0.0",
+  "times": {
+    "lookMs": 1500,
+    "turnMs": 2500,
+    "settleMs": 1000,
+    "comeMs": 2500,
+    "graceMs": 5000,
+    "startMs": 2000
+  },
+  "seatVectors": [
+    {
+      "id": "seat-01-web",
+      "rule": "going-seat",
+      "description": "The web app",
+      "seat": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "goesOn": true,
+      "account": 5
+    },
+    {
+      "id": "seat-02-desktop",
+      "rule": "going-seat",
+      "description": "Every app of ours, whichever it is",
+      "seat": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "goesOn": true,
+      "account": 2
+    },
+    {
+      "id": "seat-03-console",
+      "rule": "going-seat",
+      "description": "Consoles say only Multiplex",
+      "seat": "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+      "goesOn": true,
+      "account": 9
+    },
+    {
+      "id": "seat-04-second-device",
+      "rule": "going-seat",
+      "description": "SyncPlay appends underscores to a name that is taken",
+      "seat": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}_",
+      "goesOn": true,
+      "account": 5
+    },
+    {
+      "id": "seat-05-plex",
+      "rule": "going-seat",
+      "description": "Plex's own apps give the name of the device",
+      "seat": "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+      "goesOn": false,
+      "account": 3
+    },
+    {
+      "id": "seat-06-a-name-that-only-begins-alike",
+      "rule": "going-seat",
+      "description": "The word has to end there",
+      "seat": "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Multiplexer\"}",
+      "goesOn": false,
+      "account": 3
+    },
+    {
+      "id": "seat-07-numeric-account",
+      "rule": "going-seat",
+      "description": "The account can be a number, and the parts can be more or in another order",
+      "seat": "{\"userID\":36,\"deviceIdentifier\":\"x\",\"deviceName\":\"Multiplex iOS\"}",
+      "goesOn": true,
+      "account": 36
+    },
+    {
+      "id": "seat-08-other-order",
+      "rule": "going-seat",
+      "description": "As Apple's apps write it",
+      "seat": "{\"deviceIdentifier\":\"phone-1\",\"deviceName\":\"Multiplex tvOS\",\"userID\":\"37\"}",
+      "goesOn": true,
+      "account": 37
+    },
+    {
+      "id": "seat-09-plain-name",
+      "rule": "going-seat",
+      "description": "Older apps of ours, which stay",
+      "seat": "viewer36",
+      "goesOn": false,
+      "account": null
+    },
+    {
+      "id": "seat-10-no-device-name",
+      "rule": "going-seat",
+      "description": "Nothing says which app this is",
+      "seat": "{\"userID\":\"36\",\"deviceIdentifier\":\"x\"}",
+      "goesOn": false,
+      "account": 36
+    },
+    {
+      "id": "seat-11-not-json",
+      "rule": "going-seat",
+      "description": "A name that only looks like one",
+      "seat": "{",
+      "goesOn": false,
+      "account": null
+    }
+  ],
+  "turnVectors": [
+    {
+      "id": "turn-01-host-first",
+      "rule": "turn-order",
+      "description": "The host, then by name. Plex's own app has no turn. The names differ first in the account: 2 is before 5",
+      "seats": [
+        "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+        "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 9,
+      "order": [
+        "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"
+      ]
+    },
+    {
+      "id": "turn-02-mixed-apps",
+      "rule": "turn-order",
+      "description": "A room with the web app and the desktop app has one order, not two",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 2,
+      "order": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"
+      ]
+    },
+    {
+      "id": "turn-03-no-host",
+      "rule": "turn-order",
+      "description": "The host is not here",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 9,
+      "order": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"
+      ]
+    },
+    {
+      "id": "turn-04-host-in-plex",
+      "rule": "turn-order",
+      "description": "The host uses Plex's own app",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 3,
+      "order": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"
+      ]
+    },
+    {
+      "id": "turn-05-host-twice",
+      "rule": "turn-order",
+      "description": "Both devices of the host come first, the shorter name before the longer",
+      "seats": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}_",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"
+      ],
+      "hostId": 5,
+      "order": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}_",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ]
+    },
+    {
+      "id": "turn-06-by-text-not-number",
+      "rule": "turn-order",
+      "description": "Names are compared as text, so 10 is before 9",
+      "seats": [
+        "{\"userID\":\"10\",\"deviceIdentifier\":\"x\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"9\",\"deviceIdentifier\":\"x\",\"deviceName\":\"Multiplex Web\"}"
+      ],
+      "hostId": null,
+      "order": [
+        "{\"userID\":\"10\",\"deviceIdentifier\":\"x\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"9\",\"deviceIdentifier\":\"x\",\"deviceName\":\"Multiplex Web\"}"
+      ]
+    },
+    {
+      "id": "turn-07-by-whole-text",
+      "rule": "turn-order",
+      "description": "The text as it came, not the account in it",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceName\":\"Multiplex iOS\"}",
+        "{\"deviceName\":\"Multiplex tvOS\",\"userID\":\"9\"}"
+      ],
+      "hostId": null,
+      "order": [
+        "{\"deviceName\":\"Multiplex tvOS\",\"userID\":\"9\"}",
+        "{\"userID\":\"5\",\"deviceName\":\"Multiplex iOS\"}"
+      ]
+    },
+    {
+      "id": "turn-08-alone",
+      "rule": "turn-order",
+      "description": "Nobody else goes on by themselves",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+        "viewer36"
+      ],
+      "hostId": 5,
+      "order": ["{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"]
+    }
+  ],
+  "nextRoomVectors": [
+    {
+      "id": "next-01-found",
+      "rule": "next-room",
+      "description": "It plays the next episode",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "now",
+          "createdBy": 5,
+          "startsAt": 900,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+          "users": [5, 2]
+        },
+        {
+          "id": "next",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "next",
+      "twins": []
+    },
+    {
+      "id": "next-02-other-episode",
+      "rule": "next-room",
+      "description": "Another episode",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "other",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/205",
+          "users": [5, 2]
+        }
+      ],
+      "first": null,
+      "twins": []
+    },
+    {
+      "id": "next-03-other-server",
+      "rule": "next-room",
+      "description": "The same number on another server is another title",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "other",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://attic/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": null,
+      "twins": []
+    },
+    {
+      "id": "next-04-short-uri",
+      "rule": "next-room",
+      "description": "The library part of the address can be missing",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "next",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "next",
+      "twins": []
+    },
+    {
+      "id": "next-05-longer-number",
+      "rule": "next-room",
+      "description": "204 is not 2041",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "other",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/2041",
+          "users": [5, 2]
+        }
+      ],
+      "first": null,
+      "twins": []
+    },
+    {
+      "id": "next-06-same-room",
+      "rule": "next-room",
+      "description": "Never the room they are in",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "now",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": null,
+      "twins": []
+    },
+    {
+      "id": "next-07-older",
+      "rule": "next-room",
+      "description": "Left over from another evening",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "old",
+          "createdBy": 5,
+          "startsAt": 899,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": null,
+      "twins": []
+    },
+    {
+      "id": "next-08-same-second",
+      "rule": "next-room",
+      "description": "Times are whole seconds",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "next",
+          "createdBy": 5,
+          "startsAt": 900,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "next",
+      "twins": []
+    },
+    {
+      "id": "next-09-no-time",
+      "rule": "next-room",
+      "description": "A room without a time counts as new enough",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "next",
+          "createdBy": 5,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "next",
+      "twins": []
+    },
+    {
+      "id": "next-10-made-by-a-stranger",
+      "rule": "next-room",
+      "description": "Somebody invited after this seat opened the room can have made it",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "a",
+          "createdBy": 77,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "a",
+      "twins": []
+    },
+    {
+      "id": "next-11-known-before-stranger",
+      "rule": "next-room-twins",
+      "description": "Rooms of people this seat knows come first, and a stranger's is not this party's to leave",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "a",
+          "createdBy": 77,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        },
+        {
+          "id": "b",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "b",
+      "twins": []
+    },
+    {
+      "id": "next-12-older-twin",
+      "rule": "next-room-twins",
+      "description": "Everybody takes the older one and leaves the other",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "b",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        },
+        {
+          "id": "a",
+          "createdBy": 5,
+          "startsAt": 1001,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "b",
+      "twins": ["a"]
+    },
+    {
+      "id": "next-13-twin-of-one-second",
+      "rule": "next-room-twins",
+      "description": "Made within one second, the lower id wins",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "b",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        },
+        {
+          "id": "a",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "a",
+      "twins": ["b"]
+    },
+    {
+      "id": "next-14-twins-in-any-order",
+      "rule": "next-room-twins",
+      "description": "Whatever the order of the list, and this seat's own can lose",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "a",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        },
+        {
+          "id": "b",
+          "createdBy": 5,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        },
+        {
+          "id": "c",
+          "createdBy": 2,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "a",
+      "twins": ["b", "c"]
+    },
+    {
+      "id": "next-15-host-by-first-user",
+      "rule": "next-room-twins",
+      "description": "Without createdBy the first of its users made it",
+      "ownId": 2,
+      "current": {
+        "id": "now",
+        "createdBy": 5,
+        "startsAt": 900,
+        "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/203",
+        "users": [5, 2]
+      },
+      "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+      "rooms": [
+        {
+          "id": "b",
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        },
+        {
+          "id": "a",
+          "createdBy": 77,
+          "startsAt": 1000,
+          "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+          "users": [5, 2]
+        }
+      ],
+      "first": "b",
+      "twins": []
+    }
+  ],
+  "completeVectors": [
+    {
+      "id": "complete-01-nobody-came",
+      "rule": "room-complete",
+      "description": "Awaited, and not here",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "isComplete": false
+    },
+    {
+      "id": "complete-02-came-and-loads",
+      "rule": "room-complete",
+      "description": "Nothing heard of its player yet",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+          "isReady": null
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "isComplete": false
+    },
+    {
+      "id": "complete-03-came",
+      "rule": "room-complete",
+      "description": "Here, and can play",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+          "isReady": true
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "isComplete": true
+    },
+    {
+      "id": "complete-04-came-under-another-name",
+      "rule": "room-complete",
+      "description": "The connection to the old room can still have the name without underscores",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}_",
+          "isReady": true
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "isComplete": true
+    },
+    {
+      "id": "complete-05-awaited-with-underscore",
+      "rule": "room-complete",
+      "description": "And the other way round",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+          "isReady": true
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}_"
+      ],
+      "isComplete": true
+    },
+    {
+      "id": "complete-06-plex-is-not-waited-for",
+      "rule": "room-complete",
+      "description": "Plex's lobby is never ready before the room plays",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+          "isReady": false
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "isComplete": true
+    },
+    {
+      "id": "complete-07-not-awaited-but-loads",
+      "rule": "room-complete",
+      "description": "Whoever came is waited for",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+          "isReady": true
+        },
+        {
+          "name": "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+          "isReady": false
+        }
+      ],
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "isComplete": false
+    },
+    {
+      "id": "complete-08-alone",
+      "rule": "room-complete",
+      "description": "Nobody to wait for",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": true
+        }
+      ],
+      "awaited": [],
+      "isComplete": true
+    },
+    {
+      "id": "complete-09-own-is-not-asked",
+      "rule": "room-complete",
+      "description": "This seat's own player is waited for before this is asked",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        {
+          "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+          "isReady": false
+        }
+      ],
+      "awaited": [],
+      "isComplete": true
+    }
+  ],
+  "openVectors": [
+    {
+      "id": "open-01-first-makes-it",
+      "rule": "next-room-made",
+      "description": "First in turn: one look, then it is made, and one more look a second later for one made at the same moment",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [],
+      "expect": {
+        "looksAtMs": [0, 1000],
+        "makes": [
+          {
+            "atMs": 0,
+            "users": [2]
+          }
+        ],
+        "takes": "mine",
+        "leaves": [],
+        "doneAtMs": 1000
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-02-alone",
+      "rule": "next-room-made",
+      "description": "Nobody else could make one, so nothing is looked for again. Plex's viewer is invited all the same",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [],
+      "members": [5, 3],
+      "expect": {
+        "looksAtMs": [0],
+        "makes": [
+          {
+            "atMs": 0,
+            "users": [3]
+          }
+        ],
+        "takes": "mine",
+        "leaves": [],
+        "doneAtMs": 0
+      },
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-03-second-finds-it",
+      "rule": "next-room-made",
+      "description": "Looks at once and every 1.5 s, and with two seats takes what it finds",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [
+        {
+          "atMs": 1200,
+          "room": {
+            "id": "next",
+            "createdBy": 5,
+            "startsAt": 1000,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        }
+      ],
+      "expect": {
+        "looksAtMs": [0, 1500],
+        "makes": [],
+        "takes": "next",
+        "leaves": [],
+        "doneAtMs": 1500
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-04-second-steps-in",
+      "rule": "next-room-made",
+      "description": "The first did not make it within 2.5 s. The last look comes right before",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [],
+      "expect": {
+        "looksAtMs": [0, 1500, 2500, 3500],
+        "makes": [
+          {
+            "atMs": 2500,
+            "users": [5]
+          }
+        ],
+        "takes": "mine",
+        "leaves": [],
+        "doneAtMs": 3500
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-05-second-finds-it-late",
+      "rule": "next-room-made",
+      "description": "The last look saves the second room",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [
+        {
+          "atMs": 2400,
+          "room": {
+            "id": "next",
+            "createdBy": 5,
+            "startsAt": 1000,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        }
+      ],
+      "expect": {
+        "looksAtMs": [0, 1500, 2500],
+        "makes": [],
+        "takes": "next",
+        "leaves": [],
+        "doneAtMs": 2500
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-06-third-waits-twice",
+      "rule": "next-room-made",
+      "description": "Two seats come before it: 5 s",
+      "own": "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [],
+      "members": [5, 2, 9],
+      "expect": {
+        "looksAtMs": [0, 1500, 3000, 4500, 5000, 6000],
+        "makes": [
+          {
+            "atMs": 5000,
+            "users": [5, 2]
+          }
+        ],
+        "takes": "mine",
+        "leaves": [],
+        "doneAtMs": 6000
+      },
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-07-third-looks-again",
+      "rule": "next-room-made",
+      "description": "With three or more seats, a room found can have a twin, so there is one more look a second later",
+      "own": "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+        "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [
+        {
+          "atMs": 100,
+          "room": {
+            "id": "b",
+            "createdBy": 5,
+            "startsAt": 1000,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        },
+        {
+          "atMs": 1800,
+          "room": {
+            "id": "a",
+            "createdBy": 5,
+            "startsAt": 1000,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        }
+      ],
+      "members": [5, 2, 9],
+      "expect": {
+        "looksAtMs": [0, 1500, 2500],
+        "makes": [],
+        "takes": "a",
+        "leaves": ["b"],
+        "doneAtMs": 2500
+      },
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-08-asked",
+      "rule": "next-room-made",
+      "description": "Play Now does not wait for its turn",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Asked",
+      "listed": [],
+      "expect": {
+        "looksAtMs": [0, 1000],
+        "makes": [
+          {
+            "atMs": 0,
+            "users": [5]
+          }
+        ],
+        "takes": "mine",
+        "leaves": [],
+        "doneAtMs": 1000
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-09-asked-and-there",
+      "rule": "next-room-made",
+      "description": "Nor makes a second one",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Asked",
+      "listed": [
+        {
+          "atMs": 0,
+          "room": {
+            "id": "next",
+            "createdBy": 5,
+            "startsAt": 1000,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        }
+      ],
+      "expect": {
+        "looksAtMs": [0],
+        "makes": [],
+        "takes": "next",
+        "leaves": [],
+        "doneAtMs": 0
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-10-both-asked",
+      "rule": "next-room-made",
+      "description": "Two were made at the same moment: the room of the other is older, and this seat's own is left",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Asked",
+      "listed": [
+        {
+          "atMs": 300,
+          "room": {
+            "id": "next",
+            "createdBy": 5,
+            "startsAt": 999,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        }
+      ],
+      "expect": {
+        "looksAtMs": [0, 1000],
+        "makes": [
+          {
+            "atMs": 0,
+            "users": [5]
+          }
+        ],
+        "takes": "next",
+        "leaves": ["mine"],
+        "doneAtMs": 1000
+      },
+      "members": [5, 2],
+      "friends": [],
+      "refusesOthers": false
+    },
+    {
+      "id": "open-11-refused",
+      "rule": "next-room-refused",
+      "description": "Plex refuses the guests: another seat may be allowed to, for 2.5 s, and then it is made for friends only",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [],
+      "members": [5, 2, 8],
+      "friends": [2],
+      "refusesOthers": true,
+      "expect": {
+        "looksAtMs": [0, 0, 1500, 3500],
+        "makes": [
+          {
+            "atMs": 0,
+            "users": [2, 8]
+          },
+          {
+            "atMs": 2500,
+            "users": [2]
+          }
+        ],
+        "takes": "mine",
+        "leaves": [],
+        "doneAtMs": 3500
+      }
+    },
+    {
+      "id": "open-12-refused-and-made-elsewhere",
+      "rule": "next-room-refused",
+      "description": "The other seat may, and does",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "seats": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "hostId": 5,
+      "why": "Due",
+      "listed": [
+        {
+          "atMs": 1000,
+          "room": {
+            "id": "next",
+            "createdBy": 2,
+            "startsAt": 1000,
+            "sourceUri": "server://pms/com.plexapp.plugins.library/library/metadata/204",
+            "users": [5, 2]
+          }
+        }
+      ],
+      "members": [5, 2, 8],
+      "friends": [2],
+      "refusesOthers": true,
+      "expect": {
+        "looksAtMs": [0, 0, 1500],
+        "makes": [
+          {
+            "atMs": 0,
+            "users": [2, 8]
+          }
+        ],
+        "takes": "next",
+        "leaves": [],
+        "doneAtMs": 1500
+      }
+    }
+  ],
+  "startVectors": [
+    {
+      "id": "start-01-all-ready",
+      "rule": "next-room-start",
+      "description": "Everybody is here and can play",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "hostId": 5,
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 0
+    },
+    {
+      "id": "start-02-own-player-first",
+      "rule": "next-room-start",
+      "description": "No time counts before this player can play",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "hostId": 5,
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": false
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        },
+        {
+          "atMs": 9000,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 9000
+    },
+    {
+      "id": "start-03-does-not-come",
+      "rule": "next-room-start",
+      "description": "Whoever does not come is waited for 2.5 s",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "hostId": 5,
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 2500
+    },
+    {
+      "id": "start-04-comes-in-time",
+      "rule": "next-room-start",
+      "description": "Whoever came is waited for longer",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "hostId": 5,
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            }
+          ]
+        },
+        {
+          "atMs": 2000,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": null
+            }
+          ]
+        },
+        {
+          "atMs": 4000,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 4000
+    },
+    {
+      "id": "start-05-came-and-loads",
+      "rule": "next-room-start",
+      "description": "5 s more, and no longer",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "hostId": 5,
+      "awaited": [
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": false
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 7500
+    },
+    {
+      "id": "start-06-second-leaves-it-to-the-first",
+      "rule": "next-room-start",
+      "description": "The host starts it",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "hostId": 5,
+      "awaited": ["{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        },
+        {
+          "atMs": 300,
+          "hasStarted": true
+        }
+      ],
+      "startsAtMs": null
+    },
+    {
+      "id": "start-07-second-steps-in",
+      "rule": "next-room-start",
+      "description": "The host did not within 2 s",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "hostId": 5,
+      "awaited": ["{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 2000
+    },
+    {
+      "id": "start-08-third",
+      "rule": "next-room-start",
+      "description": "4 s for the third",
+      "own": "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+      "hostId": 5,
+      "awaited": [
+        "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+        "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}"
+      ],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"9\",\"deviceIdentifier\":\"c\",\"deviceName\":\"Multiplex\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 4000
+    },
+    {
+      "id": "start-09-turn-counts-who-is-here",
+      "rule": "next-room-start",
+      "description": "The host did not come, so the turn is this seat's",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "hostId": 5,
+      "awaited": ["{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": true
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 2500
+    },
+    {
+      "id": "start-10-already-playing",
+      "rule": "next-room-start",
+      "description": "Nothing to start",
+      "own": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+      "hostId": 5,
+      "awaited": ["{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}"],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"2\",\"deviceIdentifier\":\"b\",\"deviceName\":\"Multiplex Desktop\"}",
+              "isReady": false
+            }
+          ],
+          "hasStarted": true
+        }
+      ],
+      "startsAtMs": null
+    },
+    {
+      "id": "start-11-plex-holds-nobody-up",
+      "rule": "next-room-start",
+      "description": "Plex's viewer sits in the lobby and is not ready",
+      "own": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+      "hostId": 5,
+      "awaited": [],
+      "events": [
+        {
+          "atMs": 0,
+          "seats": [
+            {
+              "name": "{\"userID\":\"5\",\"deviceIdentifier\":\"a\",\"deviceName\":\"Multiplex Web\"}",
+              "isReady": true
+            },
+            {
+              "name": "{\"userID\":\"3\",\"deviceIdentifier\":\"p\",\"deviceName\":\"Pixel 9\"}",
+              "isReady": false
+            }
+          ]
+        }
+      ],
+      "startsAtMs": 0
+    }
+  ]
+}

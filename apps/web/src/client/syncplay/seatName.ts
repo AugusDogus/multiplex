@@ -9,8 +9,8 @@ const decode = S.decodeUnknownResult(S.fromJsonString(PlexSeat));
 
 /**
  * The name a seat joined with: `{"userID":"81","deviceIdentifier":...}`, as in Plex's own apps,
- * which show nobody who joined under another kind of name. Multiplex on phones and Apple TV still
- * joins with the account's username.
+ * which show nobody who joined under another kind of name. Older apps of ours joined with the
+ * account's username.
  */
 /** What such a name says. SyncPlay appends underscores to a name already taken. */
 const read = (username: string) =>
@@ -31,11 +31,11 @@ export const SeatName = {
     return Number.isSafeInteger(id) && id > 0 ? id : undefined;
   },
 
-  /** Whether two names say that they joined with the same app. */
-  sameApp: (a: string, b: string): boolean => {
-    const app = read(a)?.deviceName;
-    return app !== undefined && app === read(b)?.deviceName;
-  },
+  /**
+   * Whether the seat goes on to the next episode by itself, as every app of ours does. They join as
+   * "Multiplex Web", "Multiplex Android" and so on, and consoles as "Multiplex".
+   */
+  goesOn: (username: string): boolean => /^Multiplex( |$)/.test(read(username)?.deviceName ?? ""),
 
   /** Whether two names are one person's: a second device gets the first one's name and underscores. */
   same: (a: string, b: string): boolean => a.replace(/_+$/, "") === b.replace(/_+$/, ""),
