@@ -72,6 +72,7 @@ import gg.multiplex.core.reach.Attempt
 import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.Reconnect
 import gg.multiplex.core.reach.ServerChoice
+import gg.multiplex.core.reach.ServerLoss
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncPlayOptions
@@ -477,7 +478,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         exo.connect()
-        viewModelScope.launch { graph.transcodes.errors.collect { notify("Your server was not told that the last video ended, so it may go on preparing it for a few minutes.", it) } }
+        viewModelScope.launch { graph.transcodes.errors.collect { if (ServerLoss.of(it) == null) notify("Your server was not told that the last video ended, so it may go on preparing it for a few minutes.", it) } }
         viewModelScope.launch {
             val loaded = graph.progress.load()
             if (loaded is PlexResult.Err) notify("Watch progress saved on this device could not be read.", loaded.error)
@@ -1449,7 +1450,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
                 is PlexResult.Ok -> loaded.value
                 is PlexResult.Err -> {
-                    notify("${item.title} plays without Skip Intro and a choice of subtitles.", loaded.error)
+                    // Without its server it does not play at all, and the player says so.
+                    if (ServerLoss.of(loaded.error) == null) notify("${item.title} plays without Skip Intro and a choice of subtitles.", loaded.error)
                     item
                 }
             }
@@ -1499,7 +1501,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return when (val saved = graph.library.selectStreams(h.server, part, wanted)) {
             is PlexResult.Ok -> Starting(chosen, entry)
             is PlexResult.Err -> {
-                notify("${item.title} plays with the audio and subtitles Plex chose, not the ones in your settings.", saved.error)
+                if (ServerLoss.of(saved.error) == null) notify("${item.title} plays with the audio and subtitles Plex chose, not the ones in your settings.", saved.error)
                 Starting(item)
             }
         }
