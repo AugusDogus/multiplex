@@ -1,0 +1,134 @@
+/** What the app does while a server is stopped, and once it is back. */
+import { expect, test } from "bun:test";
+import { testApp } from "./testApp";
+
+const {
+  act,
+  app,
+  servers,
+  openHome,
+  reload,
+  cabinMovies,
+  listCabin,
+  pause,
+  until,
+  page,
+  click,
+  hasButton,
+  press,
+  go,
+} = testApp();
+
+const movies = 'a[href="/library?section=1&server=multiplex-local-pms"]';
+const banner = () => document.querySelector("[data-reach]")?.textContent;
+const isGone = (name: string) => () => banner()?.includes(`Cannot reach ${name}`) === true;
+/** The notice of a page itself that something of it did not load. */
+const says = () => [...document.querySelectorAll("[role=alert]")].map((alert) => alert.textContent);
+
+test("a library that cannot be read says once that the server is gone, and fills in when it is back", async () => {
+  await openHome();
+  servers.haus.mode = 503;
+  await click(movies);
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  expect(banner()).toContain("It may still be starting.");
+  expect(banner()).toContain("What is missing here comes as soon as it answers.");
+  // The page is a skeleton, and says nothing of its own.
+  expect(says()).toEqual(["Cannot reach Haus"]);
+  expect(page()).not.toContain("Could not load");
+
+  servers.haus.mode = "Up";
+  await press("Try Again");
+  await until(() => banner() === undefined, "the banner does not go");
+  await until(() => page().includes("Afterglow"), "the library is not read again");
+});
+
+test("what was read before stays under the banner, and is read again by itself", async () => {
+  await openHome();
+  await click(movies);
+  await until(() => page().includes("Afterglow"), "the library is empty");
+  servers.haus.mode = 503;
+  await act(async () => app.account?.watch.doubt("multiplex-local-pms"));
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  expect(banner()).toContain("You are seeing what was here last time.");
+  expect(page()).toContain("Afterglow");
+  // It is Home's server, so Home says it too.
+  await go("back");
+  expect(banner()).toContain("Cannot reach Haus");
+
+  servers.haus.rewrite = (_, body) => body.replaceAll("Afterglow", "New Name");
+  servers.haus.mode = "Up";
+  // The first try after 3 s, without anybody doing anything.
+  await pause(3_200);
+  await until(() => banner() === undefined, "the banner does not go");
+  await until(() => page().includes("New Name"), "Home is not read again");
+}, 10_000);
+
+test("one lost request says nothing and is made up for", async () => {
+  await openHome();
+  Object.assign(servers.haus, { failsOn: "/hubs/sections/1", failures: 1 });
+  await click(movies);
+  const said: (string | null)[] = [];
+  await until(() => {
+    said.push(...says());
+    return page().includes("Afterglow");
+  }, "the library was not read again");
+  expect(said).toEqual([]);
+});
+
+test("one thing that always fails is the page's to say, and is not asked for over and over", async () => {
+  await openHome();
+  servers.haus.failsOn = "/hubs/sections/1";
+  await click(movies);
+  await until(() => hasButton("Try Again"), "nothing says why");
+  expect(page()).toContain("Could not load Movies recommendations.");
+  expect(banner()).toBeUndefined();
+  await pause(300);
+  expect(servers.haus.asked.filter((a) => a.includes("/hubs/sections/1"))).toHaveLength(2);
+});
+
+test("a server that was only visited is missed on its own pages, and Home is not touched", async () => {
+  await openHome();
+  await listCabin();
+  servers.cabin.mode = 503;
+  await click(cabinMovies);
+  await until(isGone("Cabin"), "nothing says that Cabin is gone");
+  expect(hasButton("Choose Server")).toBe(false);
+  await go("back");
+  expect(page()).toContain("Afterglow");
+  expect(banner()).toBeUndefined();
+  const asked = servers.cabin.asked.length;
+  await pause(300);
+  expect(servers.cabin.asked).toHaveLength(asked);
+  servers.cabin.mode = "Up";
+  await go("forward");
+  await until(() => page().includes("Low Tide"), "Cabin's library is empty");
+  expect(banner()).toBeUndefined();
+});
+
+test("a server that answers is not asked anything while nobody does anything", async () => {
+  await openHome();
+  await click(movies);
+  await until(() => page().includes("Afterglow"), "the library is empty");
+  await pause(300);
+  const asked = [servers.haus, servers.cabin, servers.plex].map((server) => server.asked.length);
+  await pause(1_500);
+  expect([servers.haus, servers.cabin, servers.plex].map((s) => s.asked.length)).toEqual(asked);
+});
+
+test("the page of a title waits for its server after a reload, and opens when it is back", async () => {
+  // The viewer's own server, which takes the token of the account.
+  servers.account.accessToken = () => servers.token;
+  await openHome();
+  servers.haus.mode = 503;
+  await reload("/item/301?server=multiplex-local-pms");
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  await pause(100);
+  expect(window.location.pathname).toBe("/item/301");
+  expect(says()).toEqual(["Cannot reach Haus"]);
+  expect(banner()).toContain("What is missing here comes as soon as it answers.");
+  servers.haus.mode = "Up";
+  await press("Try Again");
+  await until(() => document.querySelector("main h1") !== null, "the title did not open");
+  await until(() => banner() === undefined, "the banner does not go");
+  expect(window.location.pathname).toBe("/item/301");
+});

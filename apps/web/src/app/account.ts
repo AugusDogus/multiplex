@@ -21,7 +21,15 @@ import {
 } from "./firstScreen";
 import type { Catalog } from "./Home";
 import { linkUnreachable } from "./linkProblems";
-import { loadServer, openAccount, type Opened, type Read, type Unreached } from "./openAccount";
+import {
+  loadServer,
+  openAccount,
+  type Opened,
+  type Read,
+  reopenServer,
+  serverAnswers,
+  type Unreached,
+} from "./openAccount";
 import { type Owner, owns } from "./owner";
 import type { Page } from "./page";
 import { PendingAuth } from "./pendingAuth";
@@ -30,6 +38,7 @@ import type { ReachActions } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { Route } from "./router";
 import { runCancellable, runResult } from "./run";
+import { makeServerWatch } from "./serverWatch";
 import { Storage } from "./storage";
 import type { Notices } from "./useNotice";
 
@@ -51,8 +60,6 @@ const comeBackMs = 2_000;
 
 export function useAccount(page: Page, notices: Notices) {
   const [screen, setScreen] = useState<Screen>(boot);
-  /** How the tries to reach the server go, while what was here last time shows. */
-  const [reaching, setReaching] = useState<Reaching<Unreached> | null>(null);
   /** What the server or Plex left out of the pages, apart from anything the viewer did. */
   const [missing, setMissing] = useState<Problem | null>(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -65,6 +72,41 @@ export function useAccount(page: Page, notices: Notices) {
   const latest = useRef<Ready | undefined>(undefined);
   latest.current = screen.kind === "Ready" ? screen.ready : undefined;
   const [edits] = useState<Edits>(() => ({ pins: 0, watchlist: 0, removed: new Set() }));
+
+  /** A server that was opened, as it is known now. */
+  const openedServer = (machineIdentifier: string) => {
+    const ready = latest.current;
+    const server = ready && Ready.catalogOf(ready, machineIdentifier)?.server;
+    return ready && server && { ready, server };
+  };
+  const [watch] = useState(() =>
+    makeServerWatch<{ readonly token: string; readonly read: Read }>({
+      isWatched: (id) => {
+        const home = latest.current?.catalog.server.machineIdentifier;
+        return id === home || (home !== undefined && id === page.latestServer());
+      },
+      answers: async (id) => {
+        const opened = openedServer(id);
+        return opened === undefined || serverAnswers(opened.ready.client, opened.server);
+      },
+      reopen: async (id, tries, signal) => {
+        const opened = openedServer(id);
+        if (opened === undefined)
+          return { kind: "Failed", failure: { why: "Server", servers: [] } };
+        const { client, session } = opened.ready;
+        const { token } = session;
+        const outcome = await reopenServer(client, token, opened.server, { tries, signal });
+        return outcome.kind === "Opened"
+          ? { kind: "Opened", value: { token, read: outcome.value } }
+          : outcome;
+      },
+      onOpened: (id, { token, read }) => {
+        if (id === latest.current?.catalog.server.machineIdentifier) setMissing(read.notice);
+        change(token, (ready) => Ready.reopen(ready, read.catalog, edits.removed));
+      },
+      onRejected: () => reject(),
+    }),
+  );
 
   /** Browse now on one server; the account's others join the list when they have answered. */
   function addServers(token: string, servers: Promise<readonly VerifiedServer[]>) {
@@ -88,8 +130,8 @@ export function useAccount(page: Page, notices: Notices) {
 
   function reject() {
     leave();
+    watch.stop();
     Storage.forget();
-    setReaching(null);
     setScreen({ kind: "Connect", error: rejectedSignIn });
   }
 
@@ -158,9 +200,13 @@ export function useAccount(page: Page, notices: Notices) {
    * Opens the account, trying again until it does. `Cached` keeps what was here last time on
    * screen meanwhile and swaps the live catalog in silently; `Fresh` has nothing to show yet.
    */
-  function connect(client: WebClient, token: string, over: "Fresh" | "Cached") {
+  function connect(client: WebClient, token: string, from: "Fresh" | "Cached") {
     reach.current?.stop();
-    setReaching(null);
+    watch.stop();
+    let over: "Fresh" | "Cached" | "Opened" = from;
+    /** The server whose pages show already. */
+    const cached = from === "Cached" ? latest.current?.catalog.server.machineIdentifier : undefined;
+    if (cached !== undefined) watch.starting(cached, () => reach.current ?? undefined);
     if (over === "Fresh") {
       // Kept before anything answers: the sign-in is good, whatever the server does.
       save(client.ctx.endpoints, token);
@@ -177,18 +223,28 @@ export function useAccount(page: Page, notices: Notices) {
         return openAccount(client, token, { preferred, otherwise: last, tries, signal });
       },
       onChange: (state) => {
-        if (over === "Cached") setReaching(state);
+        if (over === "Opened") {
+          // It is open, and only read again for a viewer who is back. The watch knows how to ask
+          // whether the server is gone: this may be plex.tv, which no page needs.
+          if (state.failure === undefined) return;
+          reach.current?.stop();
+          const home = latest.current?.catalog.server.machineIdentifier;
+          if (home !== undefined) watch.doubt(home);
+        } else if (over === "Cached" && cached !== undefined) watch.show(cached, state);
         else setScreen((now) => (now.kind === "Reaching" ? { ...now, state } : now));
       },
       onRejected: reject,
       onOpened: (opened) => {
-        setReaching(null);
+        const before = over;
+        over = "Opened";
         const shown = latest.current;
         const { ready } = opened;
-        if (
-          over === "Fresh" ||
-          shown?.catalog.server.machineIdentifier !== ready.catalog.server.machineIdentifier
-        ) {
+        const isOther =
+          shown?.catalog.server.machineIdentifier !== ready.catalog.server.machineIdentifier;
+        // Another tab has moved Home. This one stays where its viewer is.
+        if (before === "Opened" && isOther) return;
+        if (before === "Fresh" || isOther) {
+          watch.stop();
           const linked = Route.server(currentRoute());
           show(token, opened);
           // `show` leaves what was open on the server that is gone, so say why.
@@ -205,8 +261,15 @@ export function useAccount(page: Page, notices: Notices) {
             watchlistChanged: edits.watchlist !== since.watchlist,
             removed: edits.removed,
           });
-          return { kind: "Ready", ready: { ...ready, catalog }, freshness: "Live" };
+          const { visited } = current.ready;
+          const servers = before === "Opened" ? current.ready.servers : ready.servers;
+          return {
+            kind: "Ready",
+            ready: { ...ready, catalog, visited, servers },
+            freshness: "Live",
+          };
         });
+        if (cached !== undefined) watch.started(cached);
         if (ready.catalog.watchlist === undefined) void readWatchlist(ready);
         addServers(token, opened.everyServer);
       },
@@ -267,9 +330,16 @@ export function useAccount(page: Page, notices: Notices) {
 
   // A network that is back, or a viewer who is, need not sit out the wait.
   useEffect(() => {
-    const online = () => reach.current?.again({ restart: true });
+    // A server that is gone has tries of its own. The start's are over then, or are those.
+    const again = (options?: { readonly restart: true }) => {
+      const home = latest.current?.catalog.server.machineIdentifier;
+      const isGone = home !== undefined && watch.standing(home).kind !== "Answers";
+      watch.again(options);
+      if (!isGone) reach.current?.again(options);
+    };
+    const online = () => again({ restart: true });
     const visible = () => {
-      if (document.visibilityState === "visible") reach.current?.again();
+      if (document.visibilityState === "visible") again();
     };
     window.addEventListener("online", online);
     document.addEventListener("visibilitychange", visible);
@@ -314,9 +384,16 @@ export function useAccount(page: Page, notices: Notices) {
     void comeBack(pending);
   }, []);
 
+  /** The tries to get to Home's server, whoever makes them. */
+  const tries = () => {
+    const home = latest.current?.catalog.server.machineIdentifier;
+    return (home === undefined ? undefined : watch.triesFor(home)) ?? reach.current;
+  };
+
   return {
     screen,
-    reaching,
+    /** Whether the servers of the pages on screen are there. */
+    watch,
     missing,
     dismissMissing: () => setMissing(null),
     /** Whether a PIN is on its way. */
@@ -337,7 +414,7 @@ export function useAccount(page: Page, notices: Notices) {
     signOut: () => {
       leave();
       reach.current?.stop();
-      setReaching(null);
+      watch.stop();
       Storage.forget();
       write(Route.home, "replace");
       notices.clear();
@@ -383,11 +460,11 @@ export function useAccount(page: Page, notices: Notices) {
 
     /** What the viewer can do while a server does not answer. */
     reachActions: (client: WebClient, token: string): ReachActions => ({
-      onTryAgain: () => reach.current?.again(),
+      onTryAgain: () => tries()?.again(),
       onChoosing: (choosing) => {
         // Whoever closes the list no longer waits for the server they picked from it.
         if (!choosing) page.begin();
-        reach.current?.hold(choosing);
+        tries()?.hold(choosing);
       },
       onOpenServer: async ({ machineIdentifier }) => {
         const turn = page.begin();
@@ -399,7 +476,7 @@ export function useAccount(page: Page, notices: Notices) {
         if (turn.isOver() || Storage.session()?.token !== token) return true;
         if (outcome.kind === "Failed") return false;
         reach.current?.stop();
-        setReaching(null);
+        watch.stop();
         if (outcome.kind === "Rejected") reject();
         else show(token, outcome.value);
         return true;

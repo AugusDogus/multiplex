@@ -19,7 +19,7 @@ export type Clock = {
   readonly after: (ms: number, fn: () => void) => () => void;
 };
 
-const systemClock: Clock = {
+export const systemClock: Clock = {
   now: () => Date.now(),
   after: (ms, fn) => {
     const timer = setTimeout(fn, ms);

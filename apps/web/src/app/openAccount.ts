@@ -13,7 +13,8 @@ import { Problem } from "../client/problem";
 import type { Ready } from "./catalogCache";
 import type { Catalog, ServerCatalog } from "./Home";
 import { type Outcome, Reaching } from "./reconnect";
-import { runCancellable } from "./run";
+import { runCancellable, runResult } from "./run";
+import { isUnanswered } from "./serverWatch";
 
 /** Why the account could not be opened, though its sign-in is still good. */
 export type Unreached = {
@@ -59,6 +60,31 @@ function plexFailure(error: { readonly message: string }): Failure {
   if (rejected(error)) return { kind: "Rejected" };
   return unreached({ why: error instanceof NetworkError ? "Plex" : "PlexError", servers: [] });
 }
+
+/** Why no server opened. */
+function notOpened(error: Effect.Error<ReturnType<WebClient["openServer"]>>): Failure {
+  if (error instanceof NoServerFound) return unreached({ why: "NoServers", servers: [] });
+  if (!(error instanceof ServerUnreachable)) return plexFailure(error);
+  return unreached({
+    why: error.answered === true ? "ServerError" : "Server",
+    server: { machineIdentifier: error.machineIdentifier, name: error.name },
+    servers: error.servers ?? [],
+  });
+}
+
+/** Why a server that said who it is could not be read, with all that the account has. */
+const notRead = (
+  error: unknown,
+  { machineIdentifier, name }: VerifiedServer,
+  servers: readonly ServerChoice[],
+): Failure =>
+  unreached({
+    why: rejected(error) ? "Refused" : error instanceof NetworkError ? "Server" : "ServerError",
+    server: { machineIdentifier, name },
+    servers: servers.map((choice) =>
+      choice.machineIdentifier === machineIdentifier ? { ...choice, reachable: false } : choice,
+    ),
+  });
 
 /** What the account keeps on plex.tv, whichever server it browses: its pins and watchlist. */
 const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
@@ -158,40 +184,13 @@ function load(
   const account = client.signIn(token).pipe(Effect.mapError(plexFailure));
   const library = Effect.gen(function* () {
     const saved = yield* Effect.forkChild(loadAccount(client, { token }));
-    const { server, servers, choices } = yield* client.openServer({ token }, options).pipe(
-      Effect.mapError((error) => {
-        if (error instanceof NoServerFound) return unreached({ why: "NoServers", servers: [] });
-        if (!(error instanceof ServerUnreachable)) return plexFailure(error);
-        return unreached({
-          why: error.answered === true ? "ServerError" : "Server",
-          server: { machineIdentifier: error.machineIdentifier, name: error.name },
-          servers: error.servers ?? [],
-        });
-      }),
-    );
+    const { server, servers, choices } = yield* client
+      .openServer({ token }, options)
+      .pipe(Effect.mapError(notOpened));
     const everyServer = Effect.runPromise(servers);
     const { catalog, notice } = yield* loadCatalog(client, server, Fiber.join(saved)).pipe(
       Effect.catch((error) =>
-        choices.pipe(
-          Effect.flatMap((all) =>
-            Effect.fail(
-              unreached({
-                why: rejected(error)
-                  ? "Refused"
-                  : error instanceof NetworkError
-                    ? "Server"
-                    : "ServerError",
-                server: { machineIdentifier: server.machineIdentifier, name: server.name },
-                // It said who it is, but it cannot be opened.
-                servers: all.map((choice) =>
-                  choice.machineIdentifier === server.machineIdentifier
-                    ? { ...choice, reachable: false }
-                    : choice,
-                ),
-              }),
-            ),
-          ),
-        ),
+        choices.pipe(Effect.flatMap((all) => Effect.fail(notRead(error, server, all)))),
       ),
     );
     // Usually all have answered by now; an offline one is not worth waiting for.
@@ -237,6 +236,83 @@ export async function openAccount(
   );
   // Nobody listens to a try that was given up on.
   if (result === undefined) return { kind: "Failed", failure: { why: "Plex", servers: [] } };
+  if (Result.isSuccess(result)) return { kind: "Opened", value: result.success };
+  return result.failure.kind === "Rejected"
+    ? result.failure
+    : { kind: "Failed", failure: result.failure.failure };
+}
+
+/** One light request, which says whether a server is there. That it refuses means that it is. */
+const look = (client: WebClient, server: VerifiedServer, timeoutMs: number) =>
+  client.sections(server).pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          new NetworkError({
+            operation: "Look whether the server answers",
+            url: server.uri,
+            message: "The Plex server did not answer.",
+            detail: `No answer from ${server.uri} within ${timeoutMs} ms.`,
+          }),
+        ),
+    }),
+  );
+
+export const serverAnswers = async (client: WebClient, server: VerifiedServer) => {
+  const answer = await runResult(look(client, server, Reaching.identityTimeoutMs(0)));
+  return Result.isSuccess(answer) || !isUnanswered(answer.failure);
+};
+
+/**
+ * Gets back to a server that had gone, where it was or wherever plex.tv says it is now. Its own
+ * address is enough: plex.tv may be what does not answer.
+ */
+export async function reopenServer(
+  client: WebClient,
+  token: string,
+  server: VerifiedServer,
+  options: { readonly tries: number; readonly signal: AbortSignal },
+): Promise<Outcome<Read, Unreached>> {
+  const { machineIdentifier, name } = server;
+  const timeoutMs = Reaching.identityTimeoutMs(options.tries);
+  const attempt = Effect.gen(function* () {
+    const elsewhere = yield* Effect.forkChild(
+      client
+        .openServer({ token }, { preferred: machineIdentifier, identityTimeoutMs: timeoutMs })
+        .pipe(Effect.result),
+    );
+    const there = yield* Effect.result(look(client, server, timeoutMs));
+    if (Result.isSuccess(there) || !isUnanswered(there.failure)) {
+      yield* Fiber.interrupt(elsewhere);
+      return yield* loadServer(client, server).pipe(
+        Effect.mapError((error) => notRead(error, server, [])),
+      );
+    }
+    const gone: Unreached = {
+      why: there.failure instanceof NetworkError ? "Server" : "ServerError",
+      server: { machineIdentifier, name },
+      servers: [],
+    };
+    const opened = yield* Fiber.join(elsewhere);
+    if (Result.isFailure(opened)) {
+      const failure = notOpened(opened.failure);
+      // Whatever plex.tv has to say, it is the server that the page is missing.
+      const known = failure.kind === "Unreached" && failure.failure.server !== undefined;
+      return yield* Effect.fail(known || failure.kind === "Rejected" ? failure : unreached(gone));
+    }
+    const { server: found, choices } = opened.success;
+    if (found.machineIdentifier !== machineIdentifier)
+      return yield* Effect.fail(unreached({ ...gone, servers: yield* choices }));
+    return yield* loadServer(client, found).pipe(
+      Effect.catch((error) =>
+        choices.pipe(Effect.flatMap((all) => Effect.fail(notRead(error, found, all)))),
+      ),
+    );
+  });
+  const result = await runCancellable(attempt, options.signal);
+  // Nobody listens to a try that was given up on.
+  if (result === undefined) return { kind: "Failed", failure: { why: "Server", servers: [] } };
   if (Result.isSuccess(result)) return { kind: "Opened", value: result.success };
   return result.failure.kind === "Rejected"
     ? result.failure

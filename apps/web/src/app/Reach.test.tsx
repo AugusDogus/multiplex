@@ -86,8 +86,10 @@ describe("the page of a server that does not answer", () => {
   });
 });
 
-const banner = (state: Reaching<Unreached>) =>
-  renderToStaticMarkup(<ReachBanner state={state} waiting={waiting} {...actions} />);
+const banner = (state: Reaching<Unreached>, lacks = false, kind: "Home" | "Page" = "Home") =>
+  renderToStaticMarkup(
+    <ReachBanner state={state} waiting={waiting} lacks={lacks} actions={{ kind, ...actions }} />,
+  );
 
 test("over what was here last time a banner says the same, once there is something to say", () => {
   expect(banner({ slow: false, next: { kind: "Trying" } })).toBe("");
@@ -96,4 +98,13 @@ test("over what was here last time a banner says the same, once there is somethi
   expect(shown).toContain("You are seeing what was here last time.");
   expect(shown).toContain("Open Cabin");
   expect(shown).not.toContain("Sign Out");
+  // Said once: a page that has nothing does not say it again.
+  expect(banner(failed("Server"), true)).toContain(
+    "What is missing here comes as soon as it answers.",
+  );
+  // A page of a server that was only visited does not move Home.
+  const visited = banner(failed("ServerError"), false, "Page");
+  expect(visited).toContain("It may still be starting.");
+  expect(visited).toContain("Try Again");
+  expect(visited).not.toMatch(/Choose Server|Open Cabin/);
 });

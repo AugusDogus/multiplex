@@ -8,6 +8,7 @@ import { ProgressMarks } from "../client/progressMarks";
 import { linesUnder } from "./itemWords";
 import { keep, makeClock, mapped } from "./kept";
 import { reinsert } from "./owner";
+import { alwaysThere, type Reachability } from "./serverWatch";
 
 /** The rows of a long list from one place on, a page of them. */
 export type ListPage = {
@@ -69,9 +70,9 @@ export const titlesIn = (rows: readonly ListRow[]): readonly MediaItem[] =>
 const one = () => 1;
 const asIs = <A>(value: A) => value;
 
-export function makePageCache(now?: () => number) {
+export function makePageCache(now?: () => number, reach: Reachability = alwaysThere) {
   const clock = makeClock();
-  const shared = { clock, ...(now === undefined ? {} : { now }) };
+  const shared = { clock, reach, ...(now === undefined ? {} : { now }) };
   const learnAll = (items: readonly MediaItem[]) => learn(items);
 
   /** Titles that were opened or played, by their rating key, so that Back reopens them at once. */
@@ -230,6 +231,7 @@ export function makePageCache(now?: () => number) {
 
   return {
     ...cache,
+    reach,
     seen,
     learn,
     expire,
@@ -306,13 +308,15 @@ export function makePageCache(now?: () => number) {
 export type PageCache = ReturnType<typeof makePageCache>;
 
 /** What the pages of one account have read, apart for each server: all of them number from 1. */
-export function makePageCaches() {
+export function makePageCaches(
+  reachOf: (machineIdentifier: string) => Reachability = () => alwaysThere,
+) {
   const caches = new Map<string, PageCache>();
   return {
     of: (machineIdentifier: string): PageCache => {
       const known = caches.get(machineIdentifier);
       if (known !== undefined) return known;
-      const cache = makePageCache();
+      const cache = makePageCache(undefined, reachOf(machineIdentifier));
       caches.set(machineIdentifier, cache);
       return cache;
     },

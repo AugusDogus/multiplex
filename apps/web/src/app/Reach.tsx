@@ -56,6 +56,11 @@ export const ReachWords = {
     waiting.user === undefined
       ? "You are still signed in."
       : `You are still signed in as ${waiting.user}.`,
+  /** What there is to see of a page meanwhile. */
+  shown: (lacks: boolean) =>
+    lacks
+      ? "What is missing here comes as soon as it answers."
+      : "You are seeing what was here last time.",
   next: (secondsLeft: number) => `Trying again in ${secondsLeft} s`,
 } as const;
 
@@ -100,6 +105,11 @@ type Choosing =
   | { readonly kind: "Closed" }
   | { readonly kind: "Open"; readonly failed?: string | undefined }
   | { readonly kind: "Opening"; readonly server: ServerChoice };
+
+/** What a banner offers: a page of a server that was only visited does not choose Home's. */
+type BannerActions =
+  | ({ readonly kind: "Home" } & ReachActions)
+  | ({ readonly kind: "Page" } & Pick<ReachActions, "onTryAgain">);
 
 /** Choose Server and the offer of one that answers, shared by the page and the banner. */
 function useServerChoice(state: Reaching<Unreached>, actions: ReachActions) {
@@ -170,6 +180,15 @@ function useServerChoice(state: Reaching<Unreached>, actions: ReachActions) {
   return { dialog, open, choose: () => show({ kind: "Open" }) };
 }
 
+function TryAgain(props: { readonly state: Reaching<Unreached>; readonly onTryAgain: () => void }) {
+  return (
+    <Button type="button" disabled={props.state.next.kind === "Trying"} onClick={props.onTryAgain}>
+      <RotateCw aria-hidden="true" className="size-4" />
+      Try Again
+    </Button>
+  );
+}
+
 /** What the viewer can do, in the same order on every platform. */
 function Ways(props: {
   readonly state: Reaching<Unreached>;
@@ -182,14 +201,7 @@ function Ways(props: {
   const { offer } = props;
   return (
     <>
-      <Button
-        type="button"
-        disabled={props.state.next.kind === "Trying"}
-        onClick={props.onTryAgain}
-      >
-        <RotateCw aria-hidden="true" className="size-4" />
-        Try Again
-      </Button>
+      <TryAgain state={props.state} onTryAgain={props.onTryAgain} />
       {offer === undefined ? null : (
         <Button type="button" variant="outline" onClick={() => props.onOpen(offer)}>
           <Server aria-hidden="true" className="size-4" />
@@ -264,12 +276,15 @@ export function ReachPage(
   );
 }
 
-/** Over what was here last time, when that is what shows. Signing out is in the account menu. */
-export function ReachBanner(
-  props: ReachActions & { readonly state: Reaching<Unreached>; readonly waiting: Waiting },
-) {
-  const { state, waiting } = props;
-  const { dialog, open, choose } = useServerChoice(state, props);
+/** Over whatever page is open. Signing out is in the account menu. */
+export function ReachBanner(props: {
+  readonly state: Reaching<Unreached>;
+  readonly waiting: Waiting;
+  /** Whether something of the page is missing, rather than all of it from last time. */
+  readonly lacks: boolean;
+  readonly actions: BannerActions;
+}) {
+  const { state, waiting, actions } = props;
   if (state.failure === undefined && !state.slow) return null;
   return (
     <div
@@ -284,22 +299,39 @@ export function ReachBanner(
           {ReachWords.title(state, waiting)}
         </span>
         <span className="text-muted-foreground text-pretty">
-          {ReachWords.reason(state)} You are seeing what was here last time.
+          {ReachWords.reason(state)} {ReachWords.shown(props.lacks)}
         </span>
         <span className="text-muted-foreground">
           <NextTry state={state} />
         </span>
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
-        <Ways
-          state={state}
-          offer={otherServer(state)}
-          onOpen={(server) => void open(server)}
-          onChoose={choose}
-          onTryAgain={props.onTryAgain}
-        />
+        {actions.kind === "Home" ? (
+          <BannerWays state={state} actions={actions} />
+        ) : (
+          <TryAgain state={state} onTryAgain={actions.onTryAgain} />
+        )}
       </div>
-      {dialog}
     </div>
+  );
+}
+
+function BannerWays(props: {
+  readonly state: Reaching<Unreached>;
+  readonly actions: ReachActions;
+}) {
+  const { state, actions } = props;
+  const { dialog, open, choose } = useServerChoice(state, actions);
+  return (
+    <>
+      <Ways
+        state={state}
+        offer={otherServer(state)}
+        onOpen={(server) => void open(server)}
+        onChoose={choose}
+        onTryAgain={actions.onTryAgain}
+      />
+      {dialog}
+    </>
   );
 }
