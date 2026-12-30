@@ -164,6 +164,11 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> LocalResult<()>
     Ok(())
 }
 
+/// Where the unsent places are of everybody who signed in at `origin`.
+pub(crate) fn places_of(origin: &str) -> LocalResult<PathBuf> {
+    Ok(data("places")?.join(identifier(&[origin])))
+}
+
 /// What is remembered of a login. Files from before the names were kept have none.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -206,7 +211,7 @@ impl Scope {
     }
     /// Where the places are that this profile's server has not heard of.
     pub(crate) fn places_dir(&self) -> LocalResult<PathBuf> {
-        Ok(self.path(&data("places")?))
+        Ok(self.path(&places_of(&self.origin)?))
     }
     fn login_path(origin: &str, token: &str) -> LocalResult<PathBuf> {
         Ok(directory()?.join(format!("login-{}.json", identifier(&[origin, token]))))

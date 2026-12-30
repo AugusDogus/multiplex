@@ -750,6 +750,7 @@ impl Pulse {
 pub struct Session {
     pub servers: Vec<VerifiedServerCandidate>,
     pulse: Arc<Pulse>,
+    places: Arc<crate::places::Places>,
     client: Client,
     pub user: Account,
     pub endpoint: VerifiedEndpoint,
@@ -1071,17 +1072,19 @@ impl Client {
             }
             .into());
         };
-        let session = Session {
+        let mut session = Session {
             client: self
                 .clone()
                 .with_identity_limit(crate::reach::identity_limit(0)),
             user,
             pulse: Arc::default(),
+            places: Arc::default(),
             endpoint: open.endpoint,
             server_token: open.token,
             account_token: token.to_owned(),
             servers,
         };
+        session.places = session.open_places();
         Ok((session, late))
     }
 
@@ -1170,6 +1173,16 @@ impl Client {
         Ok(())
     }
 
+    /// Forgets the sign-in, and what its servers were still to hear.
+    pub(crate) fn forget(&self) -> Result<()> {
+        if let Some(store) = &self.credentials {
+            let dir = crate::downloads::places_of(self.origin())?;
+            self.places.forget(Some(&dir))?;
+            store.update(None)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn origin(&self) -> &str {
         self.emulator.as_deref().unwrap_or("plex.tv")
     }
@@ -1229,7 +1242,10 @@ impl Session {
     }
 
     /// Where this viewer was in titles, as far as the server does not know it yet.
-    pub(crate) fn places(&self) -> Arc<crate::places::Places> {
+    pub(crate) fn places(&self) -> &Arc<crate::places::Places> {
+        &self.places
+    }
+    fn open_places(&self) -> Arc<crate::places::Places> {
         let scope = crate::downloads::Scope::new(self);
         let is_kept = self.client.credentials.is_some();
         self.client.places.of(&scope, is_kept)
@@ -1248,10 +1264,7 @@ impl Session {
         self.client.persist(&self.account_token)
     }
     pub(crate) fn sign_out(&self) -> Result<()> {
-        if let Some(store) = &self.client.credentials {
-            store.update(None)?;
-        }
-        Ok(())
+        self.client.forget()
     }
     pub(crate) fn library_source(&self, key: String, kind: &str, title: String) -> PinnedSource {
         let source_type = PinnedSource::library_type(kind);
@@ -1544,16 +1557,16 @@ impl Session {
     pub fn switched(&self, index: usize) -> Result<Self> {
         let choice = self.servers.get(index).ok_or(Error::Discovery)?;
         let is_same = choice.endpoint.machine_identifier == self.endpoint.machine_identifier;
-        Ok(Self {
-            pulse: if is_same {
-                self.pulse.clone()
-            } else {
-                Arc::default()
-            },
+        let mut session = Self {
             endpoint: choice.endpoint.clone(),
             server_token: choice.token.clone(),
             ..self.clone()
-        })
+        };
+        if !is_same {
+            session.pulse = Arc::default();
+            session.places = session.open_places();
+        }
+        Ok(session)
     }
     pub(crate) fn select_streams(
         &self,
@@ -2343,6 +2356,7 @@ mod tests {
             client: Client::new(Some(&haus))?,
             user: serde_json::from_value(json!({"id":1}))?,
             pulse: Arc::default(),
+            places: Arc::default(),
             endpoint: servers[0].endpoint.clone(),
             server_token: servers[0].token.clone(),
             account_token: "account".into(),

@@ -9,7 +9,10 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// How much two reports of one place can differ, and how much the clocks of two machines. The web app
@@ -127,10 +130,13 @@ impl Place {
 }
 
 /// The unsent places of one profile on one server.
+#[derive(Default)]
 pub(crate) struct Places {
     /// Nothing is written without it, as in tests and snapshots.
     dir: Option<PathBuf>,
     held: Mutex<HashMap<String, Place>>,
+    /// Whether their sign-in is over. What a player that closes then has to say is not kept.
+    is_over: AtomicBool,
 }
 
 impl Places {
@@ -148,6 +154,7 @@ impl Places {
         Self {
             dir,
             held: Mutex::new(held),
+            is_over: AtomicBool::new(false),
         }
     }
 
@@ -170,6 +177,9 @@ impl Places {
     /// Keeps `place` in place of an older one of its title, also over an exit of the app.
     pub(crate) fn keep(&self, place: Place) -> downloads::LocalResult<()> {
         let mut held = self.held();
+        if self.is_over.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let written = self.dir.as_ref().map_or(Ok(()), |dir| {
             downloads::private_dir(dir)?;
             downloads::write_json(&place.file(dir), &place)
@@ -195,6 +205,13 @@ impl Places {
         }
     }
 
+    /// Lets go of all of them, and keeps none from now on.
+    fn end(&self) {
+        let mut held = self.held();
+        self.is_over.store(true, Ordering::Release);
+        held.clear();
+    }
+
     pub(crate) fn onto(&self, item: &mut Metadata) {
         if let Some(place) = self.held().get(&item.rating_key) {
             place.onto(item);
@@ -218,6 +235,18 @@ impl Shelf {
         let places = Arc::new(Places::open(dir));
         shelf.push((scope.clone(), places.clone()));
         places
+    }
+
+    /// Removes the places of every profile, also from `dir`, which holds those of their sign-in.
+    pub(crate) fn forget(&self, dir: Option<&Path>) -> downloads::LocalResult<()> {
+        let mut shelf = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, places) in shelf.drain(..) {
+            places.end();
+        }
+        match dir.map(fs::remove_dir_all) {
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -274,6 +303,31 @@ mod tests {
         assert_eq!(end.verdict(&there(30_000, 0, Some(1))), Verdict::Send);
         // One viewing is one view.
         assert_eq!(end.verdict(&there(0, 1, Some(1_000_000))), Verdict::Arrived);
+    }
+
+    #[test]
+    fn signing_out_removes_them_for_good() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("anna");
+        let places = Arc::new(Places::open(Some(dir.clone())));
+        places.keep(place(50_000, 1))?;
+        let shelf = Shelf::default();
+        let scope = serde_json::from_value(serde_json::json!({
+            "profile": "anna", "server": "den", "origin": "plex.tv"
+        }))?;
+        shelf
+            .0
+            .lock()
+            .map_err(|_| "shelf")?
+            .push((scope, places.clone()));
+        shelf.forget(Some(root.path()))?;
+        assert!(places.is_empty() && !root.path().exists());
+        // The player closes after that.
+        places.keep(place(60_000, 2))?;
+        assert!(places.is_empty() && !dir.exists());
+        // Nothing to remove is no failure.
+        shelf.forget(Some(root.path()))?;
+        Ok(())
     }
 
     #[test]
