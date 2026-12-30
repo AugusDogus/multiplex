@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
 import type { SettingsGroup } from "./PlayerSettings";
 import { StreamStart } from "./playerStream";
-import { Captions, ScrollLock } from "./Transport";
+import { ScrollLock, SubtitleKey } from "./Transport";
 import {
   DriftStatus,
   People,
@@ -301,7 +301,7 @@ describe("Player settings, skips and up next", () => {
     expect(refused.currentTime).toBe(0);
   });
 
-  test("client-rendered subtitles attach to the video as a default native track", () => {
+  test("client-rendered subtitles are read by the video, and offer their size", () => {
     const html = renderToStaticMarkup(
       <Transport
         {...solo}
@@ -313,9 +313,11 @@ describe("Player settings, skips and up next", () => {
         }}
       />,
     );
-    expect(html).toMatch(
-      /<video[^>]*><track kind="subtitles" src="blob:http:\/\/app\/1" label="Chinese \(SRT\) · Simplified" srcLang="zh" default=""\/><\/video>/,
-    );
+    const track =
+      '<track kind="subtitles" src="blob:http://app/1" label="Chinese (SRT) · Simplified" srcLang="zh"/>';
+    // Neither shows by itself: Multiplex draws the lines of one, and sorts those of the other.
+    expect(html).toContain(`>${track}${track}</video>`);
+    expect(html).toContain('aria-label="Settings"');
     expect(renderToStaticMarkup(<Transport {...solo} intent={vod} />)).not.toContain("<track");
   });
 });
@@ -553,15 +555,15 @@ describe("settings popover polish", () => {
   };
 
   test("C turns subtitles off, then back on to the same track", () => {
-    expect(Captions.toggle(subtitles, undefined)).toBe("off");
+    expect(SubtitleKey.toggle(subtitles, undefined)).toBe("off");
     const off = { ...subtitles, selected: "off" };
-    expect(Captions.toggle(off, "5")).toBe("5");
-    expect(Captions.toggle(off, undefined)).toBe("4");
-    expect(Captions.toggle(off, "gone")).toBe("4");
+    expect(SubtitleKey.toggle(off, "5")).toBe("5");
+    expect(SubtitleKey.toggle(off, undefined)).toBe("4");
+    expect(SubtitleKey.toggle(off, "gone")).toBe("4");
     expect(
-      Captions.toggle({ ...off, choices: [{ id: "off", label: "Off" }] }, "4"),
+      SubtitleKey.toggle({ ...off, choices: [{ id: "off", label: "Off" }] }, "4"),
     ).toBeUndefined();
-    expect(Captions.toggle(undefined, "4")).toBeUndefined();
+    expect(SubtitleKey.toggle(undefined, "4")).toBeUndefined();
   });
 });
 

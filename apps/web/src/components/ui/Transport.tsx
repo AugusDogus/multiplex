@@ -6,6 +6,8 @@ import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
 import type { ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness } from "../../client/syncplay/readiness";
+import { CaptionLines, CaptionTracks, type TextTrackSource, useCaptions } from "./captions";
+import { CaptionSize } from "./captionSize";
 import { useFullscreen } from "./fullscreen";
 import { LiveBar, type LiveProgress } from "./LiveBar";
 import { isLive, type PlaybackSample, type Skipped, usePlayback } from "./playback";
@@ -56,13 +58,6 @@ export type SkipPrompt = {
   readonly label: string;
   readonly startMs: number;
   readonly endMs: number;
-};
-
-/** A client-rendered WebVTT subtitle (zero transcode), shown as the video's native `<track>`. */
-export type TextTrackSource = {
-  readonly url: string;
-  readonly label: string;
-  readonly language?: string;
 };
 
 /**
@@ -170,7 +165,7 @@ const Player = {
  * next press brings the same one back; with nothing remembered the first track is used.
  * Returns the choice to select, or `undefined` when there are no subtitles to toggle.
  */
-export const Captions = {
+export const SubtitleKey = {
   toggle: (group: SettingsGroup | undefined, remembered: string | undefined) => {
     if (group === undefined) return undefined;
     if (group.selected !== "off") return "off";
@@ -276,13 +271,7 @@ export function Transport(props: TransportProps) {
   // The player is full-bleed: the page behind it must not show (or scroll) its own scrollbar.
   useEffect(() => ScrollLock.hold(document.body.style), []);
 
-  const trackElement = useRef<HTMLTrackElement>(null);
-  const textTrackUrl = props.textTrack?.url;
-  useEffect(() => {
-    // `default` only applies when the track is first added; a later pick must be switched on.
-    const track = trackElement.current?.track;
-    if (track && textTrackUrl !== undefined) track.mode = "showing";
-  }, [textTrackUrl, intent]);
+  const [captionSize, setCaptionSize] = useState(Storage.captionSize);
 
   const tracks = props.settings ?? [];
   const settingsGroups: readonly SettingsGroup[] = [
@@ -306,6 +295,23 @@ export function Transport(props: TransportProps) {
         ]
       : []),
     ...tracks.filter((g) => g.id !== "quality"),
+    // The server draws the others into the picture, at a size of its own.
+    ...(props.textTrack === undefined
+      ? []
+      : [
+          {
+            id: "subtitleSize",
+            label: "Subtitle Size",
+            choices: CaptionSize.choices,
+            selected: captionSize,
+            onSelect: (id: string) => {
+              const size = CaptionSize.parse(id);
+              if (size === undefined) return;
+              setCaptionSize(size);
+              Storage.saveCaptionSize(size);
+            },
+          },
+        ]),
   ];
   const toggles = props.toggles ?? [];
   const hasSettings = toggles.length > 0 || settingsGroups.some((g) => g.choices.length > 1);
@@ -323,7 +329,7 @@ export function Transport(props: TransportProps) {
       : props.skips?.find((s) => s.startMs <= positionMs && positionMs < s.endMs);
   function toggleCaptions() {
     const subtitles = settingsGroups.find((g) => g.id === "subtitles");
-    const next = Captions.toggle(subtitles, lastSubtitle.current);
+    const next = SubtitleKey.toggle(subtitles, lastSubtitle.current);
     if (subtitles === undefined || next === undefined) return false;
     if (subtitles.selected !== "off") lastSubtitle.current = subtitles.selected;
     void subtitles.onSelect(next);
@@ -363,6 +369,7 @@ export function Transport(props: TransportProps) {
 
   const layout = usePhoneLayout();
   const { phone } = layout;
+  const captions = useCaptions(props.textTrack, chromeShown);
   const sideways = layout.sideways && props.hidden !== true;
   const surface = usePlayerSurface({
     frame: root,
@@ -471,27 +478,25 @@ export function Transport(props: TransportProps) {
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
         <video
           ref={media}
-          className="size-full touch-none object-contain [-webkit-touch-callout:none]"
+          className={cn(
+            "size-full touch-none object-contain [-webkit-touch-callout:none]",
+            CaptionSize.cue(captionSize),
+          )}
           playsInline
           // Buffer ahead even while paused: a Watch Together lobby waits on it.
           preload="auto"
           {...surface.handlers}
           {...playback.events}
         >
-          {props.textTrack ? (
-            <track
-              key={props.textTrack.url}
-              ref={trackElement}
-              kind="subtitles"
-              src={props.textTrack.url}
-              label={props.textTrack.label}
-              {...(props.textTrack.language ? { srcLang: props.textTrack.language } : {})}
-              default
-            />
-          ) : null}
+          <CaptionTracks source={props.textTrack} captions={captions} />
         </video>
         {props.children}
       </div>
+      <CaptionLines
+        lines={captions.lines}
+        size={captionSize}
+        place={chromeShown ? (phone ? "AbovePhoneControls" : "AboveControls") : "Bottom"}
+      />
       <span
         className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full border-2 border-white/25 border-t-white data-[visible=false]:hidden"
         data-visible={playback.waiting && failure === null && !blocked}
