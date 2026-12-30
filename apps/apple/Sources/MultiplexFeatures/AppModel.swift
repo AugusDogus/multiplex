@@ -1,6 +1,7 @@
 #if os(iOS) || os(tvOS)
 import Foundation
 import MultiplexCore
+import MultiplexDesign
 import MultiplexDesignTokens
 import MultiplexMedia
 import Observation
@@ -225,6 +226,7 @@ public final class AppModel {
         watch.onAway = { [weak self] in
             self?.isServerNoticeFolded = nil
             self?.player.withdrawReports()
+            PictureStore.shared.setAway(self?.server?.uri)
             guard let self, let unsaid = self.unsaid else { return }
             self.unsaid = nil
             self.present(unsaid.error, after: unsaid.context)
@@ -362,6 +364,7 @@ public final class AppModel {
     private func join(_ late: VerifiedServer) {
         guard !servers.contains(where: { $0.machineIdentifier == late.machineIdentifier }) else { return }
         servers.append(late)
+        usePictures()
         room.servers = servers
         serverLibraries.append(ServerLibraries(server: late))
         reloadLibraries(on: late)
@@ -464,6 +467,7 @@ public final class AppModel {
             UserDefaults.standard.removeObject(forKey: key)
         }
         leaveAccount()
+        Task { await PictureStore.shared.wipe() }
     }
 
     private func leaveAccount() {
@@ -625,6 +629,7 @@ public final class AppModel {
             UserDefaults.standard.set(session.user.title, forKey: userNameDefaultsKey)
         }
         remember(selected)
+        usePictures()
         player.server = selected
         room.session = session
         room.server = selected
@@ -659,6 +664,7 @@ public final class AppModel {
         pickTask?.cancel()
         serverPick = nil
         watch.follow(nil)
+        PictureStore.shared.setAway(nil)
     }
 
     /// Tries now, for a viewer who asks for it or is back in front.
@@ -759,7 +765,17 @@ public final class AppModel {
 
     // MARK: A server that went away
 
+    private func usePictures() {
+        PictureStore.shared.use(servers) { [weak self] url in
+            Task { @MainActor in
+                guard let self, let server = self.server, url.host == server.uri.host, url.port == server.uri.port else { return }
+                self.watch.doubt()
+            }
+        }
+    }
+
     private func serverAnswered(wasAway: Bool) {
+        PictureStore.shared.setAway(nil)
         if let unsaid, let problem = unsaid.error.notice(after: unsaid.context), !wasAway { presentNotice(problem) }
         unsaid = nil
         player.askServerAgain()

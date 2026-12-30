@@ -179,6 +179,7 @@ private struct TVAmbient: View {
     let url: URL?
     let isTintOnly: Bool
     @State private var shown: Loaded?
+    @Environment(\.pictureRound) private var round
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -213,11 +214,14 @@ private struct TVAmbient: View {
         .clipped()
         .accessibilityHidden(true)
         .allowsHitTesting(false)
-        .task(id: url) {
+        .task(id: PictureRequest(url: url, round: round)) {
             if shown != nil { try? await Task.sleep(for: Self.settle) }
             guard !Task.isCancelled else { return }
             var next: Loaded?
-            if let url, let image = await TVImage.load(url) { next = Loaded(url: url, image: image, color: TVImage.color(of: image)) }
+            if let url {
+                if shown?.url == url { return }
+                if let image = await TVImage.load(url) { next = Loaded(url: url, image: image, color: TVImage.color(of: image)) }
+            }
             guard !Task.isCancelled, next != shown else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { shown = next }
         }
@@ -256,11 +260,17 @@ enum TVImage {
     }
 
     static func load(_ url: URL) async -> UIImage? {
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
-        guard let image = UIImage(data: data) else { return nil }
-        // Decoding ahead only saves a hitch, and it refuses some formats that still draw.
-        return await image.byPreparingForDisplay() ?? image
+        switch await PictureStore.shared.picture(url, pixels: url.pictureSize ?? CGSize(width: TVFrame.screenWidth, height: TVFrame.screenHeight)) {
+        case let .picture(image), let .stand(image): image
+        case .missing, .failed: nil
+        }
     }
+}
+
+/// A picture to load, again each time the server is back.
+private struct PictureRequest: Equatable {
+    let url: URL?
+    let round: Int
 }
 
 /// Title art or title, one facts line, and up to three lines of summary.
@@ -312,6 +322,7 @@ private struct TVTitleArt: View {
     let url: URL?
     @State private var art: UIImage?
     @State private var failed = false
+    @Environment(\.pictureRound) private var round
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
@@ -333,10 +344,12 @@ private struct TVTitleArt: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isHeader)
-        .task(id: url) {
+        .onChange(of: url) {
             art = nil
             failed = false
-            guard let url else { return }
+        }
+        .task(id: PictureRequest(url: url, round: round)) {
+            guard let url, art == nil else { return }
             let loaded = await TVImage.load(url)
             guard !Task.isCancelled else { return }
             art = loaded

@@ -254,7 +254,7 @@ public struct MultiplexRoom: View {
     private func seatRow(_ seat: Seat) -> some View {
         let avatar = theme.vh(MultiplexTokens.Primitive.roomAvatarVh)
         return HStack(spacing: theme.gap * 0.6) {
-            AsyncImage(url: seat.photo) { image in
+            Picture(url: seat.photo) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Text(seat.name.prefix(1).uppercased())

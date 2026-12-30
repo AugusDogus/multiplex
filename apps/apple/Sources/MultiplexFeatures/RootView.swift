@@ -46,6 +46,7 @@ public struct MultiplexRootView<Ready: View>: View {
                     #endif
             }
         }
+        .environment(\.pictureRound, app.serverReturns)
         .task { await app.start() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             app.downloads.follow(phase)

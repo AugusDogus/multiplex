@@ -20,7 +20,7 @@ struct PageBackdrop: View {
         Color.clear
             .frame(height: height)
             .overlay {
-                AsyncImage(url: app.artwork(
+                Picture(url: app.artwork(
                     path,
                     pixelWidth: Int(max(CGFloat(theme.viewportWidth), height * 16 / 9) * displayScale),
                     pixelHeight: Int(height * displayScale)
@@ -63,7 +63,7 @@ struct PagePoster: View {
         theme.palette.surface3.color
             .frame(width: width, height: width / CGFloat(shape.aspect.ratio))
             .overlay {
-                AsyncImage(url: app.artwork(path, width: width * displayScale, aspect: shape.aspect)) { image in
+                Picture(url: app.artwork(path, width: width * displayScale, aspect: shape.aspect)) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Image(systemName: symbol)

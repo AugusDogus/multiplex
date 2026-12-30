@@ -81,7 +81,7 @@ struct LobbyView: View {
         return theme.palette.surface3.color
             .frame(width: width, height: width / CGFloat(aspect.ratio))
             .overlay {
-                AsyncImage(url: app.artwork(item?.posterPath, width: width * displayScale, aspect: aspect)) { image in
+                Picture(url: app.artwork(item?.posterPath, width: width * displayScale, aspect: aspect)) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Color.clear
@@ -95,7 +95,7 @@ struct LobbyView: View {
         let canvas = theme.palette.canvas.color
         return Color.clear
             .overlay {
-                AsyncImage(url: app.artwork(item?.backdropPath, pixelWidth: 1280, pixelHeight: 720)) { image in
+                Picture(url: app.artwork(item?.backdropPath, pixelWidth: 1280, pixelHeight: 720)) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     theme.palette.surface1.color

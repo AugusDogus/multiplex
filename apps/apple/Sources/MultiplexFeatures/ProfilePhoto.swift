@@ -12,9 +12,8 @@ enum ProfilePhoto {
     /// icons at their own size and tint them, so the photo is cropped and marked original up front.
     @MainActor
     static func tabIcon(_ url: URL?) async -> UIImage? {
-        guard let url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let photo = UIImage(data: data), photo.size.width > 0, photo.size.height > 0
+        guard let url, case let .picture(photo) = await PictureStore.shared.picture(url, pixels: CGSize(width: tabIconSize * 3, height: tabIconSize * 3)),
+              photo.size.width > 0, photo.size.height > 0
         else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: tabIconSize, height: tabIconSize)
         let scale = max(bounds.width / photo.size.width, bounds.height / photo.size.height)
@@ -52,10 +51,11 @@ struct PersonAvatar: View {
     let name: String
     let url: URL?
     let size: CGFloat
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        AsyncImage(url: url) { image in
+        Picture(url: url, side: size * displayScale) { image in
             image.resizable().scaledToFill()
         } placeholder: {
             Text(MediaFormat.initials(name))

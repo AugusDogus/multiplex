@@ -422,7 +422,7 @@ private struct ContinueWatchingDrawer: View {
             theme.palette.surface3.color
                 .frame(width: width, height: width / CGFloat(aspect.ratio))
                 .overlay {
-                    AsyncImage(url: app.artwork(item.posterPath, width: width * displayScale, aspect: aspect)) { image in
+                    Picture(url: app.artwork(item.posterPath, width: width * displayScale, aspect: aspect)) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Color.clear

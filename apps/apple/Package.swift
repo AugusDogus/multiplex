@@ -36,7 +36,7 @@ let package = Package(
         // and its `Glass` gate collides with SwiftUI's `Glass`, so callers must qualify it.
         .target(name: "MultiplexDesignTokens"),
         .target(name: "MultiplexCore"),
-        .target(name: "MultiplexDesign", dependencies: ["MultiplexDesignTokens"]),
+        .target(name: "MultiplexDesign", dependencies: ["MultiplexCore", "MultiplexDesignTokens"]),
         .target(name: "MultiplexMedia", dependencies: mediaDependencies),
         .target(
             name: "MultiplexFeatures",

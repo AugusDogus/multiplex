@@ -564,7 +564,7 @@ private struct EpisodeRow: View {
             theme.palette.surface3.color
                 .frame(width: width, height: width / CGFloat(aspect.ratio))
                 .overlay {
-                    AsyncImage(url: app.artwork(episode.thumb, width: width * displayScale, aspect: aspect)) { image in
+                    Picture(url: app.artwork(episode.thumb, width: width * displayScale, aspect: aspect)) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Color.clear
