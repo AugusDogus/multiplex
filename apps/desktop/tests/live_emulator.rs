@@ -671,6 +671,18 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
 /// How long a test waits for something that is sure to happen, before it calls it a hang.
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// The film that the fixture has on Home. The rooms, which arrive when they like, take the first row,
+/// so where the film's own row is depends on how fast the computer is.
+fn film_on_home(
+    state: &mpx_desktop::state::DesktopState,
+) -> Option<mpx_desktop::metadata::Metadata> {
+    let mut titles = state
+        .home_rows()
+        .into_iter()
+        .flat_map(|row| state.row_items(row));
+    titles.find(|title| title.title == "First Light")
+}
+
 #[test]
 fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     use mpx_desktop::{build_app_spec, state::DesktopState};
@@ -761,9 +773,9 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     };
     let mut rt = launch()?;
     // Item actions live on the title's own page, not on Home.
-    wait(&mut rt, |rt| rt.find("tile-0-0").is_some())?;
+    wait(&mut rt, |rt| film_on_home(&rt.state).is_some())?;
     assert!(rt.find("details-more").is_none());
-    let movie = rt.state.row_items(rt.state.home_rows()[0])[0].clone();
+    let movie = film_on_home(&rt.state).ok_or("no film")?;
     rt.update(|state, _| state.open_metadata(&movie));
     wait(&mut rt, |rt| {
         let view = rt.state.open_item();
@@ -778,7 +790,9 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     let mut rt = launch()?;
     // plex.tv fails this time. What was open last shows all the same, and says so.
     wait(&mut rt, |rt| rt.find("server-gone").is_some())?;
-    assert!(rt.find("tile-0-0").is_some());
+    assert!(film_on_home(&rt.state).is_some());
+    let home = rt.accessibility_json().to_string();
+    assert!(home.contains("First Light"), "Home does not show its film");
     rt.click("sidebar-downloads");
     rt.frame(0.);
     assert!(rt.find("play-download-0").is_some());
