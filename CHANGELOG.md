@@ -88,6 +88,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android TV: moving down the offline downloads no longer scrolls the ones above out of sight.
 - Android phones and TV: when your server is off or still starting, messages say so and name it, instead of asking you to check your connection.
 - Android phones and TV: a film you close while your server is off keeps its place, also if you close the app right after. The place never replaces a newer one from another device.
 - Android phones and TV: starting a film while your server is off no longer says that it plays without Skip Intro. It says that the server cannot be reached.

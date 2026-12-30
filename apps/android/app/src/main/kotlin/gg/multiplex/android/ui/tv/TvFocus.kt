@@ -295,6 +295,15 @@ internal fun RevealRows(rows: List<String>, state: LazyListState) {
     }
 }
 
+/** Scrolls no further than shows the focused element, with [margin] around it. */
+internal class LeastScroll(private val margin: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = when {
+        offset < margin -> offset - margin
+        offset + size + margin > containerSize -> offset + size + margin - containerSize
+        else -> 0f
+    }
+}
+
 /** Scrolls so the focused element always rests [start] from the leading edge: the row stays put and its content moves. */
 internal class PinnedScroll(private val start: Float) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - start

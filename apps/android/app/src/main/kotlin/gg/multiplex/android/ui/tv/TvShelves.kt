@@ -74,6 +74,18 @@ internal fun TvColumn(rows: List<String>, modifier: Modifier = Modifier, state: 
     }
 }
 
+/** A list that scrolls only as far as it has to, so what fits on the screen stays where it is. */
+@Composable
+internal fun TvList(rows: List<String>, gap: Dp, content: LazyListScope.() -> Unit) {
+    val state = rememberLazyListState()
+    val edge = gridRest
+    val margin = with(LocalDensity.current) { edge.toPx() }
+    RevealRows(rows, state)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(margin) { LeastScroll(margin) }) {
+        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(top = edge, bottom = Tv.safeY + edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
+    }
+}
+
 /** One row that scrolls sideways under a fixed focus: the focused card stays at the content edge. */
 @Composable
 internal fun <T> TvRow(row: String, items: List<T>, key: (T) -> String, modifier: Modifier = Modifier, inset: Dp = Tv.inset, gap: Dp = Tv.gap, card: @Composable (T) -> Unit) {
