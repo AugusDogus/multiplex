@@ -105,7 +105,7 @@ data class Reaching(
 
     /** [reason] over a page that is open, and what there is to see of it: all from last time, or it [lacks] something. */
     fun notice(homeBlocked: Boolean, lacks: Boolean): String =
-        "${why(homeBlocked)} ${if (lacks) "What is missing here comes as soon as it answers." else "You are seeing what was here last time."}"
+        "${why(homeBlocked)} ${if (lacks) "What is missing here comes as soon as it is back." else "You are seeing what was here last time."}"
 
     /** With [homeBlocked] Android keeps the app from the home network, which can be all that is wrong. */
     fun reason(homeBlocked: Boolean): String =
