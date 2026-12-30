@@ -33,8 +33,8 @@ data class Room(
     val createdBy: Long? = null,
 ) {
     /**
-     * A closed room, for the account [userId]: when its host leaves, Plex takes only the host off it and
-     * keeps listing it to everyone invited until it expires. With nobody else left there is nothing to join.
+     * A room that everybody but the account [userId] has left. Plex keeps listing it to them until they leave
+     * too, or it expires. In one that somebody else made there is nothing to join any more.
      */
     fun isAbandoned(userId: Long): Boolean = createdBy != null && createdBy != userId && users.all { it.id == userId }
 }
@@ -105,13 +105,15 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
             }
         }
 
+    /**
+     * Takes this account out of a room for good, whoever made it: `DELETE /rooms/{id}`. The others keep the
+     * room, which ends with the last of them. Whoever is out already is told 403 or 404, and has what they wanted.
+     */
     suspend fun leave(session: Session, id: String): PlexResult<Unit> =
-        if (context.endpoints !is Endpoints.Emulator) {
-            PlexResult.ok(Unit)
-        } else {
-            resolveUrl("Leave Watch Together room", context.endpoints.together, "${roomPath(id)}/leave").flatMap {
-                http.empty("Leave Watch Together room", it, token = session.token)
-            }
+        resolveUrl("Leave Watch Together room", context.endpoints.together, roomPath(id)).flatMap {
+            val left = http.empty("Leave Watch Together room", it, token = session.token, method = HttpMethod.DELETE)
+            val error = (left as? PlexResult.Err)?.error
+            if (error is PlexError.Http && error.status in 403..404) PlexResult.ok(Unit) else left
         }
 
     /**
@@ -162,11 +164,5 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
                 method = HttpMethod.POST,
                 body = PlexJson.encodeToString(InviteInput.serializer(), InviteInput(users)),
             )
-        }
-
-    /** Ends a room for everyone: `DELETE /rooms/{id}`. Only the host should call this. */
-    suspend fun remove(session: Session, id: String): PlexResult<Unit> =
-        resolveUrl("Delete Watch Together room", context.endpoints.together, roomPath(id)).flatMap {
-            http.empty("Delete Watch Together room", it, token = session.token, method = HttpMethod.DELETE)
         }
 }

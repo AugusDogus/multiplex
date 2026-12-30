@@ -508,7 +508,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        leaveRoom()
+        closeRoom()
         if ((engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.track == MediaTrack.Video) stopPlayback()
         exo.release()
     }
@@ -581,7 +581,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun signInWithToken(token: String) {
         browserSignIn?.stop()
         if (graph.credentials.token != token) {
-            leaveRoom()
+            closeRoom()
             stopPlayback()
             clearSearch()
             resetAccountLists()
@@ -592,7 +592,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
-        leaveRoom()
+        closeRoom()
         stopPlayback()
         clearSearch()
         resetAccountLists()
@@ -1039,7 +1039,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is PlexResult.Ok -> {
                     if (home?.scope != h.scope) return@launch
-                    leaveRoom()
+                    closeRoom()
                     stopPlayback()
                     clearSearch()
                     resetAccountLists()
@@ -1152,7 +1152,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun switchServer(server: VerifiedServer) {
         val h = home ?: return
         if (server.machineIdentifier == h.server.machineIdentifier) return
-        leaveRoom()
+        closeRoom()
         stopPlayback()
         clearSearch()
         graph.credentials.preferredServer = server.machineIdentifier
@@ -1985,12 +1985,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         joinRoomById(room.id)
     }
 
-    /** Ends [room] for everyone. Plex only lets its host do that, and says so to anyone else. */
+    /** Takes you out of [room] for good, whoever made it. The others keep it. */
     fun removeRoom(room: Room) {
         val h = home ?: return
         viewModelScope.launch {
-            when (val removed = graph.together.remove(h.session, room.id)) {
-                is PlexResult.Err -> notify("${room.title} was not removed. Only the person who made a room can remove it.", removed.error)
+            when (val removed = graph.together.leave(h.session, room.id)) {
+                is PlexResult.Err -> notify("${room.title} was not removed.", removed.error)
                 is PlexResult.Ok -> refreshRooms()
             }
         }
@@ -2005,7 +2005,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun joinRoomById(roomId: String): Boolean {
         val h = home ?: return false
         if ((_together.value as? TogetherState.InRoom)?.room?.id == roomId) {
-            // Rejoining would leave first, and a host leaving ends the room for everyone.
+            // Rejoining would give up the seat first, for nothing.
             notify("You are already in this Watch Together room. Open it from Home.")
             return true
         }
@@ -2058,7 +2058,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val item = media?.item
         if (home?.scope != h.scope) return
         roomsJob?.cancel()
-        leaveRoom()
+        closeRoom()
         videoQueue.value = emptyList()
         val url = when (val resolved = graph.together.syncplayUrl(room)) {
             is PlexResult.Err -> return run { notify(resolved.error) }
@@ -2187,26 +2187,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Leaves the room. A host leaving live Plex ends the room for everyone (`DELETE /rooms/{id}`);
-     * the emulator only tracks membership. Runs on the app scope so leaving on exit still reaches Plex.
+     * Leave Room: gives up the seat and takes this account out of the room for good, host or guest. The
+     * others keep it. Runs on the app scope, so that Plex still hears it when the app closes right after.
      */
     fun leaveRoom() {
-        val current = _together.value as? TogetherState.InRoom ?: return
+        val left = closeRoom() ?: return
+        val h = home ?: return
+        graph.appScope.launch(Dispatchers.Main.immediate) {
+            val told = graph.together.leave(h.session, left.id)
+            if (home?.scope == h.scope) {
+                if (told is PlexResult.Err) notify("You left the room, but Plex was not told.", told.error)
+                refreshRooms()
+            }
+        }
+    }
+
+    /** Gives up the seat only. The room stays among this account's rooms, to come back to. */
+    private fun closeRoom(): Room? {
+        val current = _together.value as? TogetherState.InRoom ?: return null
         roomScope?.cancel()
         follower?.end()
         follower = null
         current.session.close()
         if (isPlayingRoomMedia(current)) stopPlayback() else if (isOpeningRoomMedia(current)) playbackRequests.cancel()
         _together.value = TogetherState.Lobby(emptyList())
-        val h = home ?: return
-        val live = graph.plex.endpoints !is Endpoints.Emulator
-        graph.appScope.launch(Dispatchers.Main.immediate) {
-            val left = if (live && current.hosting) graph.together.remove(h.session, current.room.id) else graph.together.leave(h.session, current.room.id)
-            if (home?.scope == h.scope) {
-                if (left is PlexResult.Err) notify("You left the room, but Plex was not told.", left.error)
-                refreshRooms()
-            }
-        }
+        return current.room
     }
 
     private companion object {
