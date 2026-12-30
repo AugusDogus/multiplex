@@ -674,9 +674,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 #[test]
 fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     use mpx_desktop::{build_app_spec, state::DesktopState};
-    // Isolate the real credential and download stores without changing HOME
-    // for other GStreamer and Rune tests running in parallel. Preserve the
-    // parent XDG cache directory so GStreamer reuses its warm plugin registry.
+    // Isolate the real credential, download and page stores without changing HOME
+    // for other GStreamer and Rune tests running in parallel. GStreamer still reuses
+    // its warm plugin registry from the parent's cache directory.
     if std::env::var_os("MPX_ISOLATED_DOWNLOAD_TEST").is_none() {
         let home = tempfile::tempdir()?;
         let cache_home = std::env::var_os("XDG_CACHE_HOME")
@@ -695,9 +695,11 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
             ])
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path())
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
             .env("MPX_ISOLATED_DOWNLOAD_TEST", "1");
         if let Some(cache_home) = cache_home {
-            command.env("XDG_CACHE_HOME", cache_home);
+            let registry = format!("gstreamer-1.0/registry.{}.bin", std::env::consts::ARCH);
+            command.env("GST_REGISTRY", cache_home.join(registry));
         }
         let status = command.status()?;
         assert!(status.success());
@@ -774,10 +776,10 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     wait(&mut rt, |rt| rt.find("play-download-0").is_some())?;
     drop(rt);
     let mut rt = launch()?;
-    wait(&mut rt, |rt| {
-        rt.state.reaching().is_some_and(|r| r.has_card())
-    })?;
-    rt.click("downloads");
+    // plex.tv fails this time. What was open last shows all the same, and says so.
+    wait(&mut rt, |rt| rt.find("server-gone").is_some())?;
+    assert!(rt.find("tile-0-0").is_some());
+    rt.click("sidebar-downloads");
     rt.frame(0.);
     assert!(rt.find("play-download-0").is_some());
     rt.click("play-download-0");
