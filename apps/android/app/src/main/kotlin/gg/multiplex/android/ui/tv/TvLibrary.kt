@@ -105,8 +105,9 @@ internal fun TvLibraryPage(page: TvPage.Library, viewModel: AppViewModel, nav: T
                 nav,
                 viewModel,
                 tabs,
-                empty = (loaded as? Remote.Failed)?.error?.message ?: "Nothing to recommend in ${source.title} yet.",
+                empty = "Nothing to recommend in ${source.title} yet.",
                 onRetry = browser::reload.takeIf { loaded is Remote.Failed },
+                error = (loaded as? Remote.Failed)?.error,
             )
         }
         LibraryTab.Library -> Browse(page, browser, viewModel, nav, focus, active, tabs)
@@ -177,7 +178,7 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
                     if (state.loading) item(key = "loading") { GridSkeletonLine(grid.columns, CardShape.of(state.items.first().type), stripWidth) }
                 }
                 state.loading -> GridSkeleton("Loading ${browser.section.title}", stripWidth)
-                else -> TvMessage(state.error?.message ?: "Nothing in ${browser.section.title} matches.", if (state.error != null) paged::retry else null)
+                else -> state.error?.let { TvProblem(it, paged::retry) } ?: TvMessage("Nothing in ${browser.section.title} matches.", null)
             }
             if (strip.isNotEmpty()) LetterStrip(letters, at, paged, focus, grid.columns, Modifier.align(Alignment.TopEnd))
         }
@@ -261,7 +262,7 @@ private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNaviga
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
             when {
                 grid.lines.isNotEmpty() -> TvGridColumn(grid.lines.map { it.key }, lines)
-                remote is Remote.Failed -> TvMessage(remote.error.message, onRetry)
+                remote is Remote.Failed -> TvProblem(remote.error, onRetry)
                 else -> GridSkeleton("Loading", Tv.safeX)
             }
         }
@@ -281,7 +282,7 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedSe
     TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (remote is Remote.Failed) MessageRows else SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
-            if (remote is Remote.Failed) return@Box TvMessage(remote.error.message, browser::reload)
+            if (remote is Remote.Failed) return@Box TvProblem(remote.error, browser::reload)
             if (rows.isEmpty()) return@Box GridSkeleton("Loading categories", Tv.safeX, CardShape.Still)
             TvGridColumn(rows.map { it.key }) {
                 categories.forEachIndexed { index, line ->

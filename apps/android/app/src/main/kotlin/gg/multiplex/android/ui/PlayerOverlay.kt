@@ -2,6 +2,7 @@ package gg.multiplex.android.ui
 
 import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -76,12 +77,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.GoingOn
 import gg.multiplex.android.MainActivity
+import gg.multiplex.android.Opening
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.TrackMenu
+import gg.multiplex.android.playback.GOES_ON
 import gg.multiplex.android.playback.waitMessage
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexBadge
@@ -151,6 +154,26 @@ internal fun MiniPlayerSlot(viewModel: AppViewModel, onOpenMusic: () -> Unit, mo
         }
     }
     MultiplexMiniPlayer(active, playPause, viewModel.engine::skipNext, onOpenVideo, modifier, onClose = viewModel::stopPlayback)
+}
+
+/**
+ * A film that was asked for while its server is only remembered from last time. There is no stream to
+ * open yet, so the player shows that it waits, instead of coming up out of nowhere later.
+ */
+@Composable
+internal fun WaitingPlayer(viewModel: AppViewModel, onClose: () -> Unit) {
+    val opening by viewModel.opening.collectAsStateWithLifecycle()
+    val status by viewModel.engine.status.collectAsStateWithLifecycle()
+    val gone by viewModel.gone.collectAsStateWithLifecycle()
+    val why = gone.values.firstOrNull { it.failure != null }
+    if (opening !is Opening.Title || why == null || (status as? PlaybackStatus.Active)?.nowPlaying?.track == MediaTrack.Video) return
+    BackHandler(onBack = onClose)
+    MultiplexDarkTheme {
+        Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas).pointerInput(Unit) { detectTapGestures {} }) {
+            PlaybackErrorBanner("${why.title}. ${why.why} $GOES_ON", null, canLowerQuality = false, onRetry = viewModel::tryAgain, onLowerQuality = {}, Modifier.align(Alignment.Center).safeDrawingPadding(), waits = true)
+            Box(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding((Multiplex.spacing.gutter - IconMargin).coerceAtLeast(0.dp))) { PlayerIcon(Icons.Default.Close, "Close player", onClose) }
+        }
+    }
 }
 
 @Composable

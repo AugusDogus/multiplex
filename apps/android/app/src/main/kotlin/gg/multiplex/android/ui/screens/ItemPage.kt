@@ -31,8 +31,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedIconToggleButton
 import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.OutlinedIconToggleButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,11 +61,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
-import gg.multiplex.android.TitleLink
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
+import gg.multiplex.android.TitleLink
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.Crumb
@@ -80,11 +80,12 @@ import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.MultiplexBadge
+import gg.multiplex.android.ui.primitives.ServerPicture
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
-import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
@@ -160,7 +161,7 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
         details.error?.let { error ->
             item(key = "error") {
                 val scope = rememberCoroutineScope()
-                Gutters { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }) }
+                Gutters { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }, lacks = details.children == null) }
             }
         }
         // Wide screens have room for the summary beside the poster.
@@ -228,7 +229,7 @@ private fun Backdrop(item: MediaItem, modifier: Modifier) {
     val url = with(LocalDensity.current) { LocalImages.current.url(path, viewport.width.toPx(), (viewport.width / if (viewport.isExpanded) MultiplexTokens.Primitive.HeroBackdrop.ratio else 1f).toPx()) }
     Box(modifier) {
         // Short of the bottom, where rounding would let a line of the picture show under the fade.
-        AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.matchParentSize().padding(bottom = 1.dp))
+        ServerPicture(url, contentDescription = null, Modifier.matchParentSize().padding(bottom = 1.dp), alignment = Alignment.TopCenter)
         Box(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(0f to canvas.copy(alpha = 0.55f), 0.3f to canvas.copy(alpha = 0.45f), 0.7f to canvas.copy(alpha = 0.85f), 1f to canvas),

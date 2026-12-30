@@ -94,7 +94,7 @@ internal sealed interface TvPanel {
 }
 
 /** What owns focus. Only the topmost layer on screen does. */
-internal enum class TvLayer { Page, Menu, Music, Player, Panel, Photos }
+internal enum class TvLayer { Page, Notice, Menu, Music, Player, Panel, Photos }
 
 /** What the Back button does next. */
 internal enum class BackStep { PopPanel, CloseMenu, PopPage, ScrollToTop, OpenMenu, Exit }
@@ -124,6 +124,10 @@ internal class TvNavigator(private val viewModel: AppViewModel) : RoomNavigation
         private set
     override var playerOpen by mutableStateOf(false)
     var musicOpen by mutableStateOf(false)
+
+    /** Whether a server that is gone has its notice up, and whether the viewer went there. */
+    var hasNotice by mutableStateOf(false)
+    var onNotice by mutableStateOf(false)
     override var enteredRoom by mutableStateOf<String?>(null)
     override val inLobby: Boolean get() = page == TvPage.Lobby
 

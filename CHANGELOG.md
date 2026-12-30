@@ -27,6 +27,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Better
 
+- **When your server is off**, the Android phone and TV apps open at once on what was here last time, with its pictures, and one notice says that the server cannot be reached and when it is tried again. Pages, search and posters that are missing fill in by themselves once it is back, and your downloads are one press away. Signing out removes all of it from the device.
 - Web: the player has Watch Together. Invite friends while a film or an episode plays, and it goes on in the room from where it is.
 - Desktop: the player has Watch Together too. The film goes on in the room from where it is.
 - Android phones and TV: the player has Watch Together too. On iPhone, iPad and Apple TV, where it had it, the film now goes on in the room from where it is, instead of starting over in the lobby.

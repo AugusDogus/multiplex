@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -45,10 +46,15 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.EnterRoom
 import gg.multiplex.android.ui.FollowRoom
 import gg.multiplex.android.ui.HoldReaching
+import gg.multiplex.android.ui.LocalPageReach
 import gg.multiplex.android.ui.OFFLINE
+import gg.multiplex.android.ui.PictureScope
+import gg.multiplex.android.ui.WhileInFront
 import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.android.ui.primitives.NoticeTimeout
+import gg.multiplex.android.ui.rememberPageReach
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
+import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.tokens.MultiplexTokens
@@ -62,7 +68,7 @@ internal fun TvApp(viewModel: AppViewModel) {
     var askWho by rememberSaveable { mutableStateOf(false) }
     var askedAs by rememberSaveable { mutableStateOf<String?>(null) }
     CompositionLocalProvider(LocalPhotoOrigin provides viewModel.photoOrigin) {
-        Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
+        PictureScope(viewModel) { Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
             when (val p = phase) {
                 Phase.Starting -> TvConnecting("Starting Multiplex")
                 is Phase.SignIn -> {
@@ -82,7 +88,7 @@ internal fun TvApp(viewModel: AppViewModel) {
                 }
             }
             TvNotices(viewModel, Modifier.align(Alignment.BottomStart))
-        }
+        } }
     }
 }
 
@@ -123,12 +129,14 @@ private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
 /** What the app has to say, where it covers nothing that is focused. It leaves on its own: there is no button to reach. */
 @Composable
 private fun TvNotices(viewModel: AppViewModel, modifier: Modifier) {
+    val gone by viewModel.gone.collectAsStateWithLifecycle()
+    val phase by viewModel.phase.collectAsStateWithLifecycle()
     val message by viewModel.notice.collectAsStateWithLifecycle()
     val online by viewModel.online.collectAsStateWithLifecycle()
     val notice = remember(message) { message?.let { Notice(it.message, onDismiss = viewModel::dismissNotice) } }
     if (notice != null) NoticeTimeout(notice)
     Column(modifier.padding(start = Tv.safeX, bottom = Tv.safeY), Arrangement.spacedBy(Tv.half)) {
-        listOfNotNull(OFFLINE.takeIf { !online }, message?.message).forEach { text ->
+        listOfNotNull(OFFLINE.takeIf { !online && gone.isEmpty() && phase !is Phase.Reaching }, message?.message).forEach { text ->
             AnimatedVisibility(true, enter = fadeIn(Multiplex.fadeSpec()), exit = fadeOut(Multiplex.fadeSpec())) {
                 Text(
                     text,
@@ -195,12 +203,36 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
     val choosing = askWho && (profiles is Remote.Loading || profiles is Remote.Idle || (people != null && people.size > 1))
     LaunchedEffect(choosing) { if (askWho && !choosing) onAnswered() }
 
+    WhileInFront(viewModel)
+    val shown = nav.page
+    val source = when (shown) {
+        is TvPage.Library -> shown.source.server
+        is TvPage.LiveTv -> shown.server
+        is TvPage.Item -> shown.server
+        is TvPage.Grid -> shown.server
+        is TvPage.Person -> shown.server
+        else -> null
+    }
+    val reach = rememberPageReach(viewModel, source?.machineIdentifier, home.server.machineIdentifier, shown.key)
+    val waiting = reach.reaching
+    var choosingServer by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(choosingServer) { viewModel.holdReaching(choosingServer) }
+    SideEffect {
+        nav.hasNotice = waiting != null
+        if (waiting == null) {
+            nav.onNotice = false
+            choosingServer = false
+        }
+    }
+    val hasCopies = downloadedItems(home, viewModel).isNotEmpty()
+
     val layer = when {
         lightbox != null -> TvLayer.Photos
         top != null -> TvLayer.Panel
         nav.playerOpen -> TvLayer.Player
         nav.musicOpen -> TvLayer.Music
         nav.menuOpen -> TvLayer.Menu
+        nav.onNotice && waiting != null -> TvLayer.Notice
         else -> TvLayer.Page
     }
     val step = nav.back()
@@ -244,12 +276,28 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
                 drawerState = rememberDrawerState(DrawerValue.Closed),
                 scrimBrush = SolidColor(Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity)),
             ) {
-                CompositionLocalProvider(LocalStage provides { stage = it }) { CurrentPage(viewModel, home, nav, layer == TvLayer.Page) }
+                CompositionLocalProvider(LocalStage provides { stage = it }, LocalPageReach provides reach) {
+                    CurrentPage(viewModel, home, nav, layer == TvLayer.Page)
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                        TvReachNotice(
+                            viewModel,
+                            active = layer == TvLayer.Notice && !choosingServer,
+                            hasDownloads = hasCopies && shown != TvPage.Downloads,
+                            onChoose = { choosingServer = true },
+                            onDownloads = {
+                                nav.onNotice = false
+                                nav.select(TvPage.Downloads)
+                            },
+                            onLeave = { nav.onNotice = false },
+                        )
+                    }
+                }
             }
             if (nav.musicOpen) TvMusicPlayer(viewModel, nav, layer == TvLayer.Music)
             if (nav.playerOpen) TvPlayer(viewModel, nav, together, layer == TvLayer.Player)
         }
     }
+    if (choosingServer && waiting != null) Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) { TvServerChoices(viewModel, waiting) { choosingServer = false } }
     if (top != null) {
         // Above the player's own Back, which would otherwise leave the video from inside its settings.
         BackHandler(enabled = layer == TvLayer.Panel, onBack = nav::popPanel)

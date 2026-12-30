@@ -37,6 +37,7 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
+import gg.multiplex.android.ui.LocalKnownServers
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.TileProgress
@@ -78,8 +79,9 @@ internal enum class CardShape(val aspect: MultiplexAspect) {
 @Composable
 internal fun serverImage(server: VerifiedServer?, path: String?, width: Dp, height: Dp): String? {
     val density = LocalDensity.current
-    return remember(server, path, width, height, density) {
-        if (server == null || path == null) null else with(density) { LibraryClient.imageUrl(server, path, width.toPx(), height.toPx()) }
+    val reached = server?.let { LocalKnownServers.current[it.machineIdentifier] ?: it }
+    return remember(reached, path, width, height, density) {
+        if (reached == null || path == null) null else with(density) { LibraryClient.imageUrl(reached, path, width.toPx(), height.toPx()) }
     }
 }
 

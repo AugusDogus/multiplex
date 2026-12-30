@@ -102,6 +102,15 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 - **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS, and so is a video that fails to play as it is: once per item, converting only what failed.
 - **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client.
 
+## When the server is away
+
+`Servers` in the core knows how each server is reached right now, and every library request goes through it: a page keeps the server it was opened with, also when that has another address since. `ServerWatch` notices that one is gone. A request that fails or takes over five seconds has the server looked at once, and only when that fails too does the notice come (`ReachNotice`, `TvReachNotice`). It is tried again at most half a minute apart while the app is on screen, and a server that answers is never polled. On television, Up from the top of a page leads to the notice.
+
+- **What was opened** is kept in `cacheDir/library`, by profile, server and request (`KeptAnswers`): 48 MB, longest unused first, and gone after signing out. No token is written. A cold start opens on it (`LastVisits`), and `LibraryClient.kept()` answers from it.
+- **Pictures** are kept by server, path and size (`PictureAddress`), never by an address with a token. A size that is missing is drawn from another one.
+- **An error that the notice already says** is not repeated on the page: show it with `InlineMessage` or `TvProblem`, which ask `isSaid`.
+- **A film** plays what it has loaded, then waits ten minutes for the server (`StreamRecovery`, `PatientLoads`).
+
 ## Emulator notes
 
 If the Android Emulator itself exits while the app scrolls (the Android TV 36 image did, twice, with `-gpu host`), check its renderer with `adb shell dumpsys SurfaceFlinger | grep GLES`. The legacy "Google SwiftShader" GLES backend crashed repeatedly on an API 36 image; starting the AVD with `-gpu swangle -no-snapshot-load` did not.

@@ -12,6 +12,9 @@ class MultiplexApplication : Application(), SingletonImageLoader.Factory {
     /** Coil 3 shares the Plex OkHttp client; hardware bitmaps stay enabled for poster grids. */
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(callFactory = { graph.okHttp })) }
+            .components {
+                add(Pictures(graph.servers, getSharedPreferences("pictures", MODE_PRIVATE)) { SingletonImageLoader.get(context) })
+                add(OkHttpNetworkFetcherFactory(callFactory = { graph.okHttp }))
+            }
             .build()
 }
