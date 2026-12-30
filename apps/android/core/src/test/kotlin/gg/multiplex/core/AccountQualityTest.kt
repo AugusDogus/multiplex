@@ -114,7 +114,7 @@ class AccountQualityTest {
             return query.queryParameter("X-Plex-Client-Profile-Name") to query.queryParameter("X-Plex-Client-Profile-Extra")
         }
         fun target(video: String, audio: String) =
-            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=$video&audioCodec=$audio&replace=true)"
+            "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=$video&audioCodec=$audio&replace=true)"
         val noContainer = DecoderSupport { _, _, _ -> false }
 
         assertEquals("Generic" to target("h264,hevc", "aac"), profile("hevc", "truehd", canDirectPlay))

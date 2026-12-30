@@ -282,8 +282,9 @@ object PlaybackPlanner {
             "hevc" -> "h264,hevc"
             else -> return null
         }
+        // Never in MPEG-TS: PMS damages HEVC when it packs it that way, and phones show plain green.
         val audio = listOfNotNull("aac", playableAudio?.lowercase()?.takeIf { it == "ac3" || it == "eac3" })
-        return "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts" +
+        return "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4" +
             "&videoCodec=$video&audioCodec=${audio.joinToString(",")}&replace=true)"
     }
 

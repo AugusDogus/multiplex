@@ -82,6 +82,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android phones and TV: 4K and HEVC films that need only their sound converted no longer turn plain green in places.
 - Web on iPhone: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. Films also start and jump sooner there.
 - Android phones and TV: a jump to a place that is not loaded goes on sooner in a video that the server converts. Going forward again to where you were before a jump back no longer leaves the picture standing still.
 - Android phones and TV: a film, an episode or a spoken book that the server converts starts sooner when it goes on in the middle. So it does after a change of quality or audio, and when you join a room that is far along.
