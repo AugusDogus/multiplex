@@ -220,6 +220,7 @@ MpxStatus mpx_plex_set_endpoints(MpxPlexClient *c, const char *auth,
   if (strcmp(c->server_base_url, s)) {
     c->machine_id[0] = c->server_version[0] = 0;
     c->server_local = private_address(s);
+    c->server_away = false;
     forget_token(c);
   }
   if (strcmp(c->auth_base_url, a)) {
@@ -337,6 +338,17 @@ const char *mpx_px_account_token(const MpxPlexClient *c) {
   return c->account_token[0] ? c->account_token : c->token;
 }
 
+/* One picture or list that fails is not a server that is away. */
+static void notice_server(MpxPlexClient *c, PlexRoute route, MpxStatus st,
+                          uint16_t status) {
+  if (route != PMS && route != PMS_ONCE && route != ARTWORK)
+    return;
+  if (st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT)
+    c->server_away = true;
+  else if (st != MPX_ERR_CANCELLED && (status < 500u || route != ARTWORK))
+    c->server_away = status >= 500u;
+}
+
 static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
                               const char *base, const char *method,
                               const char *path, const char *json, uint8_t *buf,
@@ -381,6 +393,7 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
     c->date_unix_s = resp.date_unix_s;
   c->last_status = resp.status_code;
   c->last_plex = account || route == PIN;
+  notice_server(c, route, st, resp.status_code);
   if (resp.status_code == 401) {
     if (route == PMS || route == PMS_ONCE)
       mpx_px_unauthorized(c);
@@ -556,6 +569,9 @@ MpxStatus mpx_plex_confirm_server(MpxPlexClient *c) {
     return st;
   st = mpx_plex_check_identity(&probe);
   c->last_status = probe.last_status;
+  c->last_plex = false;
+  if (st != MPX_ERR_CANCELLED)
+    c->server_away = st != MPX_OK;
   /* It was not told who asks, so a 401 is about something else: a router that
    * has taken over the address, say. */
   if (st == MPX_ERR_UNAUTHORIZED ||

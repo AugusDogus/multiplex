@@ -14,6 +14,7 @@ enum { MPX_CONSOLE_IO_BYTES = 256 * 1024 };
 #include "mpx_app.h"
 #include "mpx_console_io.h"
 #include "mpx_loader.h"
+#include "mpx_places.h"
 #include "mpx_player.h"
 #include "mpx_plex.h"
 #include "mpx_settings.h"
@@ -105,6 +106,12 @@ enum {
   MPX_CONSOLE_REACH_MAX_MS = 60000,
   MPX_CONSOLE_REACH_TIMEOUT_MS = 10000,
   MPX_CONSOLE_REACH_TIMEOUT_MAX_MS = 20000,
+  /* One that went away while in use: how often to ask whether it is back, and for
+   * how long. */
+  MPX_CONSOLE_LOOK_MS = 5000,
+  MPX_CONSOLE_LOOK_TIMEOUT_MS = 5000,
+  /* It answers, but not when it is told where a title stopped. */
+  MPX_CONSOLE_PLACE_RETRY_MS = 60000,
   /* How long the network may take to come up before the card says so. */
   MPX_CONSOLE_NETWORK_MS = 15000,
   /* A segment later than this gets the spinner. */
@@ -197,6 +204,13 @@ typedef struct MpxConsoleAppState {
   char auth_url[256], together_url[256], syncplay_url[256];
   MpxConsoleSaved saved;
   unsigned reach_tries;
+  /* Where titles stopped that the server has yet to be told of. */
+  MpxPlaces places;
+  bool places_changed;
+  uint64_t next_place_ms;
+  /* plex.server_away, and it did not answer when asked for it either. */
+  bool server_gone;
+  uint64_t next_look_ms;
   /* What is open: a rating key, or a tuned live session. */
   char playing_key[96];
   bool playing_music;

@@ -4,7 +4,7 @@
 /* Playing: opening, stopping, seeking, segments ahead, and what the server is told. Part of
  * ../console_app.h. */
 
-#include "connect.h"
+#include "places.h"
 
 /* What should be open now: the title in the player, or in the lobby of a room
  * so it plays at once when anyone starts. */
@@ -58,10 +58,23 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
    * remember. */
   bool watched = s->playing_dur_ms != 0u && s->playing_key[0] != '/';
   const bool music = s->playing_music;
+  const bool finished = watched && mpx_app_finished(
+      music ? MPX_MEDIA_MUSIC : MPX_MEDIA_MOVIE, pos, s->playing_dur_ms);
+  /* Of music, only a long track keeps its place. */
+  const bool placed =
+      watched && (!music || s->playing_dur_ms >= MPX_APP_LONG_TRACK_MS);
   MpxStatus tl = MPX_OK;
   if (watched && s->plex.token[0] != '\0') {
-    tl = mpx_plex_report_timeline(&s->plex, s->playing_key, "stopped", pos,
-                                  s->playing_dur_ms);
+    /* One that is away would only keep the viewer waiting. */
+    tl = s->plex.server_away
+             ? MPX_ERR_IO
+             : mpx_plex_report_timeline(&s->plex, s->playing_key, "stopped", pos,
+                                        s->playing_dur_ms);
+  }
+  if (placed && (s->plex.token[0] == '\0' || mpx_console_untold(s, tl))) {
+    mpx_console_keep_place(s, pos, finished);
+  } else if (placed) {
+    mpx_console_forget_place(s, s->playing_key);
   }
   MpxStatus closed = media->close(media->ctx);
   if (s->playing_key[0] == '/' && s->plex.token[0] != '\0') {
@@ -81,19 +94,8 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
   }
   /* The server counts it and keeps the place, from the report above. The
    * interface shows the same without asking. */
-  const bool finished = watched && mpx_app_finished(
-      music ? MPX_MEDIA_MUSIC : MPX_MEDIA_MOVIE, pos, s->playing_dur_ms);
-  if (watched && !music) {
-    if (finished)
-      mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_WATCHED);
-    else
-      mpx_app_apply_progress(&s->app, s->playing_key, pos);
-  } else if (watched && s->playing_dur_ms >= MPX_APP_LONG_TRACK_MS) {
-    /* Nothing marks a track as played. A long one keeps its place. */
-    if (finished)
-      mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_UNWATCHED);
-    else
-      mpx_app_apply_progress(&s->app, s->playing_key, pos);
+  if (placed) {
+    mpx_console_show_place(s, s->playing_key, pos, finished, music);
   }
   s->playing_key[0] = '\0';
   s->next_stop_retry_ms = s->now_ms + MPX_CONSOLE_STOP_RETRY_MS;
@@ -102,7 +104,8 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
 
 static inline void mpx_console_retry_stop(MpxConsoleAppState *s, bool force) {
   if (!mpx_console_stop_pending(s->player) ||
-      (!force && s->now_ms < s->next_stop_retry_ms)) {
+      (!force &&
+       (s->now_ms < s->next_stop_retry_ms || s->plex.server_away))) {
     return;
   }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_FINISH);
@@ -396,6 +399,8 @@ static inline MpxStatus mpx_console_report(MpxConsoleAppState *s, bool live) {
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
   if (st != MPX_OK) {
     printf("MPX_PLEX timeline=%d\n", (int)st);
+  } else if (!live) {
+    mpx_console_forget_place(s, s->playing_key);
   }
   s->next_timeline_ms = s->now_ms + MPX_CONSOLE_TIMELINE_MS;
   /* A refused token ends playback like the player's own 401. */

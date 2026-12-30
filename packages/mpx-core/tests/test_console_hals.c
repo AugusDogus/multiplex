@@ -1241,6 +1241,11 @@ static struct {
   unsigned playlists, stops, rooms, scrobbles;
   unsigned ends; /* Reports of where something stopped, and the last place. */
   uint64_t ended_ms;
+  bool away;       /* Nothing answers at its address. */
+  uint32_t date_s; /* The server's clock, if it says. */
+  bool knows;      /* It lists the title, left as in view. */
+  MpxPlexView view;
+  unsigned asked; /* Requests of any kind, answered or not. */
 } plays;
 
 static MpxStatus plays_http(void *ctx, const char *method, const char *url,
@@ -1253,8 +1258,24 @@ static MpxStatus plays_http(void *ctx, const char *method, const char *url,
   (void)body;
   (void)len;
   size_t n = 0u;
-  *resp = (MpxHttpResponse){.status_code = 200u};
-  if (strstr(url, "/stop?") != NULL) {
+  ++plays.asked;
+  if (plays.away) {
+    *resp = (MpxHttpResponse){0};
+    return MPX_ERR_IO;
+  }
+  *resp = (MpxHttpResponse){.status_code = 200u, .date_unix_s = plays.date_s};
+  if (strstr(url, "/identity") != NULL) {
+    n = (size_t)snprintf((char *)buf, cap,
+                         "{\"machineIdentifier\":\"pms\",\"version\":\"1\"}");
+  } else if (plays.knows && strstr(url, "/library/metadata/") != NULL) {
+    n = (size_t)snprintf(
+        (char *)buf, cap,
+        "{\"MediaContainer\":{\"size\":1,\"Metadata\":[{\"ratingKey\":\"%.1s\","
+        "\"type\":\"movie\",\"title\":\"One\",\"duration\":60000,"
+        "\"lastViewedAt\":%u,\"viewOffset\":%u,\"viewCount\":%u}]}}",
+        strstr(url, "/metadata/") + 10, (unsigned)plays.view.viewed_s,
+        (unsigned)plays.view.at_ms, (unsigned)plays.view.count);
+  } else if (strstr(url, "/stop?") != NULL) {
     ++plays.stops;
   } else if (strstr(url, "/:/scrobble?") != NULL) {
     ++plays.scrobbles;
@@ -1440,6 +1461,115 @@ static void verify_the_server_counts(void) {
         "one left at 91 is watched, at once and without a request");
 }
 
+/* Frames as the console makes them, 50 ms each. */
+static void frames_for(MpxPlatformHal *hal, uint32_t ms) {
+  MpxConsoleAppState *s = &mpx_console_state;
+  const MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 0u, MPX_PAD_XBOX, false};
+  for (uint32_t at = 0u; at < ms; at += 50u) {
+    mpx_console_app_frame(s, hal, &cfg, (MpxInputState){0},
+                          s->last_frame_us + 50000u);
+  }
+}
+
+/* Signed in to a server whose clock says date_s, with storage in memory. */
+static void start_signed_in(MpxPlatformHal *hal, MpxMediaPlayer *player,
+                            MpxKeyValueStorage *kv, uint32_t date_s) {
+  MpxConsoleAppState *s = &mpx_console_state;
+  start_runner(hal, player);
+  memset(&plays, 0, sizeof(plays));
+  plays.segments = 30u;
+  plays.date_s = date_s;
+  if (kv != NULL) {
+    CHECK(mpx_kv_storage_init_ram(kv, &hal->storage) == MPX_OK, "storage");
+  }
+  s->plex.storage = hal->storage;
+  strcpy(s->plex.machine_id, "pms");
+  mpx_loader_reset(&s->loader, &s->app, "http://together.test");
+  strcpy(s->app.profile_name, "Ana");
+  s->app.libraries_load = s->app.home_load = MPX_LOAD_READY;
+  s->app.home_refresh_ms = UINT64_MAX;
+  s->hooks.now_us = NULL;
+}
+
+static size_t stored_places(const MpxPlatformHal *hal, char text[MPX_KV_VALUE_MAX]) {
+  size_t len = 0u;
+  return hal->storage.read_blob(hal->storage.ctx, MPX_KV_PLACES_KEY,
+                                (uint8_t *)text, MPX_KV_VALUE_MAX, &len) == MPX_OK
+             ? len
+             : 0u;
+}
+
+/* A film closed while the server was away. */
+static void verify_a_place_is_told_later(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  char text[MPX_KV_VALUE_MAX];
+  start_signed_in(&hal, &player, &kv, 5000u);
+  mpx_app_play(&s->app, &film, 20000u);
+  frames_for(&hal, 3000u);
+  CHECK(player.state == MPX_PLAYER_PLAYING && plays.ends == 0u, "the film plays");
+  plays.away = true;
+  mpx_app_stop_player(&s->app);
+  frames_for(&hal, 200u);
+  CHECK(s->places.count == 1u && s->places.list[0].at_ms >= 20000u &&
+            s->places.list[0].left_s >= 5000u && stored_places(&hal, text) > 0u,
+        "its place is kept, also for when the console is switched off");
+  const uint32_t at = s->places.list[0].at_ms;
+  frames_for(&hal, 12000u);
+  CHECK(s->places.count == 1u && s->server_gone && plays.asked < 60u,
+        "until then the server is only asked now and then whether it is back");
+
+  MpxPlaces kept = {0};
+  mpx_places_read(&kept, text);
+  CHECK(kept.count == 1u && kept.list[0].at_ms == at, "what is stored is that");
+  plays.away = false;
+  plays.knows = true;
+  plays.view = (MpxPlexView){.viewed_s = 5001u, .at_ms = 20000u};
+  frames_for(&hal, 6000u);
+  CHECK(plays.ends == 1u && plays.ended_ms == at && s->places.count == 0u &&
+            stored_places(&hal, text) == 0u,
+        "then it is told, once, and nothing is kept any more");
+
+  /* The next boot, and somebody watched on elsewhere in the meantime. */
+  s->places = kept;
+  plays.view = (MpxPlexView){.viewed_s = 9000u, .at_ms = 45000u};
+  frames_for(&hal, 200u);
+  CHECK(plays.ends == 1u && s->places.count == 0u,
+        "a later place on the server stays as it is");
+
+  s->places = kept;
+  strcpy(s->app.profile_name, "Ben");
+  plays.view = (MpxPlexView){.viewed_s = 5001u, .at_ms = 20000u};
+  frames_for(&hal, 200u);
+  CHECK(plays.ends == 1u && s->places.count == 1u,
+        "another profile neither tells it nor loses it");
+
+  strcpy(s->app.profile_name, "Ana");
+  s->places.list[0].finished = true;
+  frames_for(&hal, 200u);
+  CHECK(plays.ends == 1u && plays.scrobbles == 1u && s->places.count == 0u,
+        "a film seen to its end counts one view");
+}
+
+/* It plays on after all: the server hears of it from the film itself. */
+static void verify_a_film_that_goes_on_forgets_its_place(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_signed_in(&hal, &player, &kv, 5000u);
+  const MpxPlace old = {.owner = mpx_console_owner(s), .key = "1",
+                        .at_ms = 20000u, .of_ms = 60000u, .left_s = 4000u};
+  mpx_places_keep(&s->places, &old);
+  mpx_app_play(&s->app, &film, 20000u);
+  frames_for(&hal, 1000u);
+  CHECK(player.state == MPX_PLAYER_PLAYING && plays.ends == 0u &&
+            s->places.count == 0u,
+        "the old place is not told while the film plays, nor after");
+}
+
 /* The episode row asks the server while the episode plays. */
 static void verify_refused_browsing_ends_playback(void) {
   static MpxMediaPlayer player;
@@ -1528,6 +1658,8 @@ int main(void) {
   verify_playback_waits_for_the_server();
   verify_rejoin_is_paced();
   verify_the_server_counts();
+  verify_a_place_is_told_later();
+  verify_a_film_that_goes_on_forgets_its_place();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "

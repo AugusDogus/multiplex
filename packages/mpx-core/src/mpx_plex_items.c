@@ -942,6 +942,25 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   return MPX_OK;
 }
 
+MpxStatus mpx_plex_load_view(MpxPlexClient *c, const char *key,
+                             MpxPlexView *out) {
+  if (!c || !mpx_px_path_id(key) || !out)
+    return MPX_ERR_INVALID_ARG;
+  char path[320];
+  snprintf(path, sizeof(path), "/library/metadata/%.32s?" MPX_PX_TRIM, key,
+           mpx_px_no_logos(c));
+  CatalogCollection arr;
+  MpxStrSlice obj;
+  MpxStatus st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
+  if (st == MPX_OK)
+    st = mpx_px_catalog_title(&arr, key, &obj);
+  if (st == MPX_OK)
+    *out = (MpxPlexView){.viewed_s = number(arr.xml, obj, "lastViewedAt"),
+                         .at_ms = number(arr.xml, obj, "viewOffset"),
+                         .count = number(arr.xml, obj, "viewCount")};
+  return st;
+}
+
 /* The server makes every stream here, so it has to know the tracks. */
 static MpxStatus choose_tracks(MpxPlexClient *c, MpxApp *app) {
   const MpxDetail *d = &app->detail;
