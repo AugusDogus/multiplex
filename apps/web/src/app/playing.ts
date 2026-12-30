@@ -35,7 +35,7 @@ export function playing(
     items.remember(item);
     const turn = page.begin();
     page.setStatus(`Starting ${item.title}`);
-    const result = await runResult(prepare(client, server, item, quality));
+    const result = await runResult(prepare(client, server, item, { quality }));
     if (turn.isOver()) return undefined;
     page.setStatus(null);
     if (Result.isFailure(result))

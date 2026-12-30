@@ -32,6 +32,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Up Next on Android phones** is a card that says when the next episode starts, with Play Now and Dismiss, as in the web, iPhone and iPad apps.
 - **The room, from the player**: the Android phone and TV players have a Room button now, as the other apps do. It shows who is watching along and who is still buffering, with Invite Friends and Leave Room.
 - **The web player remembers** how loud it was and how fast it played, and stays in full screen from one episode to the next. A click beside an open menu only closes it, the mouse pointer hides with the controls, and more keys work: the arrows up and down for volume, Shift with an arrow for 30 seconds, and 0 to 9 for a place in the film.
+- **Going on with a film or an episode** in the web app starts about two seconds sooner, and so does changing its quality, audio or subtitles, or joining a room that is already playing.
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The desktop app** opens sooner, because it no longer loads every title first.
 - **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.

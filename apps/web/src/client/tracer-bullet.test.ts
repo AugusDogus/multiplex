@@ -98,7 +98,7 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
   expect(new URL(moviePlan.url).searchParams.get("waitForSegments")).toBe("1");
   const manifest = await (await fetch(moviePlan.url)).text();
   expect(manifest).toContain("#EXT-X-ENDLIST");
-  expect(manifest).toContain("TIME-OFFSET=1.5");
+  expect(manifest).toContain("TIME-OFFSET=5.5");
   const plans = await Promise.all(
     [episodes[0] ?? show, find(items, "channel"), song ?? show].map((item) =>
       run(alice.plan(server, item, browser, { offsetSeconds: 0, viewport })),
