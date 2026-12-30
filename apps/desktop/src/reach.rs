@@ -120,7 +120,7 @@ impl Reaching {
         }
     }
 
-    fn server_name(&self) -> &str {
+    pub(crate) fn server_name(&self) -> &str {
         let failed = self.failure.as_ref().and_then(|f| f.server.as_ref());
         failed
             .map(|(_, name)| name.as_str())
@@ -154,8 +154,17 @@ impl Reaching {
         }
     }
 
+    /// Why there is no server, for a card that stands alone.
     pub fn reason(&self) -> String {
-        let why = match self.failure.as_ref().map(|failure| failure.why) {
+        let why = self.why();
+        self.user.as_ref().map_or_else(
+            || format!("{why} You are still signed in."),
+            |user| format!("{why} You are still signed in as {user}."),
+        )
+    }
+
+    pub fn why(&self) -> &'static str {
+        match self.failure.as_ref().map(|failure| failure.why) {
             None => "It is taking a long time to answer.",
             Some(Why::Plex) => {
                 "It says where your servers are, and it does not answer. Check this computer's network connection."
@@ -175,11 +184,7 @@ impl Reaching {
             Some(Why::NoServers) => {
                 "This Plex account has no server yet. Add or share one at plex.tv."
             }
-        };
-        self.user.as_ref().map_or_else(
-            || format!("{why} You are still signed in."),
-            |user| format!("{why} You are still signed in as {user}."),
-        )
+        }
     }
 
     pub fn status(&self) -> String {

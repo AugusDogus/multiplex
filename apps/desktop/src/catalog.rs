@@ -448,6 +448,8 @@ impl Hub {
 
 /// Every title in a hub, category or person, in pages the server caps.
 pub struct Page {
+    /// Where it starts. One from the beginning takes the place of whatever was listed.
+    pub start: usize,
     pub items: Vec<Metadata>,
     /// How many the server sent, with those that cannot be shown. The next page starts after them.
     pub sent: usize,
@@ -1374,6 +1376,7 @@ impl Session {
         // A server that ignores paging sends everything at once.
         if start > 0 && data.offset != Some(start) {
             return Ok(Page {
+                start,
                 items: vec![],
                 sent: 0,
                 total: start,
@@ -1382,6 +1385,7 @@ impl Session {
         let grouped: usize = data.hub.iter().map(|hub| hub.metadata.len()).sum();
         let sent = data.metadata.len() + grouped;
         Ok(Page {
+            start,
             total: data.total_size.unwrap_or(start + sent),
             sent,
             items: data.items(),

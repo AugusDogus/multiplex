@@ -20,6 +20,25 @@ pub(super) fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
     }
 }
 
+/// How long it takes to tell a lost request from a server that is gone.
+const VERDICT: Duration = Duration::from_millis(1_500);
+
+/// Reads once more what one lost request was to bring, if the server turns out to be there.
+pub(super) fn patiently<T>(session: &Session, read: impl Fn(&Session) -> Result<T>) -> Result<T> {
+    let was_gone = session.pulse().is_gone();
+    match read(session) {
+        Err(error) if error.is_lost() && !was_gone => {
+            thread::sleep(VERDICT);
+            if session.pulse().is_lost() {
+                Err(error)
+            } else {
+                read(session)
+            }
+        }
+        answer => answer,
+    }
+}
+
 /// How long typing must pause before a search is sent.
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
@@ -40,28 +59,48 @@ impl Worker {
         });
     }
 
-    /// Reads a list page by page until it ends, fails, or nobody is looking at it.
+    /// Reads a list page by page until it ends, fails, or nobody is looking at it. The `held` titles
+    /// that show already stay until there are as many to take their place.
     fn page_through(
         send: &Notify,
         request: &Weak<()>,
+        held: usize,
         wrap: fn(Weak<()>, Result<Page>) -> Update,
         read: impl Fn(usize) -> Result<Page>,
     ) {
         let mut start = 0;
+        let mut gathered: Option<Page> = None;
         while request.strong_count() > 0 {
-            let page = read(start);
-            let more = page.as_ref().is_ok_and(|page| {
-                start += page.sent;
-                page.sent > 0 && start < page.total
-            });
-            send(wrap(request.clone(), page));
+            let page = match read(start) {
+                Ok(page) => page,
+                Err(error) => {
+                    send(wrap(request.clone(), Err(error)));
+                    break;
+                }
+            };
+            start += page.sent;
+            let more = page.sent > 0 && start < page.total;
+            let page = match gathered.take() {
+                Some(mut all) => {
+                    all.items.extend(page.items);
+                    all.sent += page.sent;
+                    all.total = page.total;
+                    all
+                }
+                None => page,
+            };
+            if start >= held || !more {
+                send(wrap(request.clone(), Ok(page)));
+            } else {
+                gathered = Some(page);
+            }
             if !more {
                 break;
             }
         }
     }
 
-    pub(super) fn list(&self, request: Weak<()>, source: ListSource) {
+    pub(super) fn list(&self, request: Weak<()>, source: ListSource, held: usize) {
         let session = self.session.clone();
         let send = self.send.clone();
         thread::spawn(move || {
@@ -70,8 +109,8 @@ impl Worker {
                 ListSource::Collection(key) => format!("/library/collections/{key}/children"),
                 ListSource::Playlist(key) => format!("/playlists/{key}/items"),
             };
-            Self::page_through(&send, &request, Update::List, |start| {
-                session.list(&path, start)
+            Self::page_through(&send, &request, held, Update::List, |start| {
+                patiently(&session, |session| session.list(&path, start))
             });
         });
     }
@@ -81,6 +120,7 @@ impl Worker {
         request: Weak<()>,
         source: Arc<PinnedSource>,
         query: Option<LibraryQuery>,
+        held: usize,
     ) {
         let session = self.session.clone();
         let send = self.send.clone();
@@ -90,7 +130,12 @@ impl Worker {
                 Some(query) => query,
                 None => {
                     // A server without `Meta` still lists its titles by name.
-                    let meta = session.library_meta(section).unwrap_or_default();
+                    let meta = match patiently(&session, |s| s.library_meta(section)) {
+                        Err(error) if error.is_lost() => {
+                            return send(Update::Grid(request, Err(error)));
+                        }
+                        meta => meta.unwrap_or_default(),
+                    };
                     let query = meta.default_query().unwrap_or_else(|| {
                         let number = crate::catalog::item_type(&source).unwrap_or(1);
                         LibraryQuery::new(number, None)
@@ -99,8 +144,8 @@ impl Worker {
                     query
                 }
             };
-            Self::page_through(&send, &request, Update::Grid, |start| {
-                session.library_page(section, &query, start)
+            Self::page_through(&send, &request, held, Update::Grid, |start| {
+                patiently(&session, |s| s.library_page(section, &query, start))
             });
         });
     }

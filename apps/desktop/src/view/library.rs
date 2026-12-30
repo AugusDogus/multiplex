@@ -79,6 +79,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     if let Some(why) = s.library.failure(s.library_pivot) {
         let why = format!("{} could not be shown. {why}", shelf.title);
         return scroller(el().w_full().px(INSET).child(failure(
+            s,
             &why,
             "retry-library",
             DesktopState::retry_library,
@@ -484,6 +485,7 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
                 )
             })),
         Load::Ready => note("This playlist is empty. Add a title from its More menu."),
+        Load::Failed(_) if s.notice().is_some() => el(),
         Load::Failed(error) => note(error.clone()),
     };
     scroller(

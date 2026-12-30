@@ -131,6 +131,33 @@ impl DesktopState {
         }
     }
 
+    /// The server that does not answer, whether or not its library is open.
+    pub(crate) fn unreached(&self) -> Option<&Reaching> {
+        self.reaching().or(self.gone.as_deref())
+    }
+
+    /// What there is to say over the page that is open. A server that was there a moment ago is only
+    /// looked for at first.
+    pub(crate) fn notice(&self) -> Option<&Reaching> {
+        let gone = self.gone.as_deref();
+        gone.filter(|gone| self.sign_in.is_none() && gone.has_card())
+    }
+
+    /// Says why something the viewer asked for did not work. That the server does not answer is said
+    /// over the page already.
+    pub(super) fn complain(&mut self, error: &crate::net::Error) {
+        self.joining = None;
+        self.creating_room = false;
+        self.opening = None;
+        self.tuning = None;
+        self.status = match self.notice() {
+            Some(gone) if error.is_lost() => {
+                format!("That has to wait until {} answers.", gone.server_name())
+            }
+            _ => error.to_string(),
+        };
+    }
+
     /// Has the state looked at again after this frame.
     pub(crate) fn wake_soon(&self) {
         if let Some(wake) = &self.wake {
@@ -161,7 +188,7 @@ impl DesktopState {
         }
         let (down, focused) = (self.is_network_down(), self.window_focused.get());
         let was = std::mem::replace(&mut self.seen_around, (down, focused));
-        if self.reaching().is_none() {
+        if self.unreached().is_none() {
             return;
         }
         if was.0 && !down {

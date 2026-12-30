@@ -167,11 +167,12 @@ fn a_playlist_that_fails_to_reload_keeps_its_rows() -> TestResult {
     rt.state.open_playlist(playlist);
     let request = || {
         commands.try_iter().find_map(|cmd| match cmd {
-            Command::List(request, _) => Some(request),
+            Command::List(request, ..) => Some(request),
             _ => None,
         })
     };
     let page = |title: &str| crate::catalog::Page {
+        start: 0,
         items: vec![Metadata::named(crate::metadata::Kind::Movie, title, title)],
         sent: 1,
         total: 1,

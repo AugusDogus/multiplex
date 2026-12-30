@@ -22,6 +22,7 @@ mod icons;
 mod library;
 mod lobby;
 mod menus;
+mod notice;
 mod person;
 mod photo;
 mod player;
@@ -214,6 +215,7 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
                 .h(space::LINE)
                 .fill(a(p().text_primary, veil::SOFT)),
         )
+        .children(notice::card(s, width))
         .child(page(s, width));
     if player::has_dock(s) {
         inset = inset.child(
@@ -293,7 +295,9 @@ fn overlaid(s: &DesktopState, root: El) -> El {
 fn toast(s: &DesktopState) -> Option<El> {
     // The player's own card says more once the picture stands still.
     let stands = s.player_open() && s.is_unsaved_notice() && s.cinema.flow != Flow::Playing;
-    let shown = s.is_live() && !s.status.is_empty() && s.sign_in.is_none() && !stands;
+    // So does the notice over the page.
+    let said = !s.player_open() && s.is_unsaved_notice() && s.notice().is_some();
+    let shown = s.is_live() && !s.status.is_empty() && s.sign_in.is_none() && !stands && !said;
     shown.then(|| {
         let message = controls::floating(
             row()
@@ -334,7 +338,8 @@ fn toast(s: &DesktopState) -> Option<El> {
 
 /// Left out where the card says why the server does not answer.
 fn offline_banner(s: &DesktopState) -> Option<El> {
-    let on_card = s.reaching().is_some() && !matches!(s.panel, Panel::Downloads);
+    let on_card =
+        s.notice().is_some() || (s.reaching().is_some() && !matches!(s.panel, Panel::Downloads));
     (s.is_network_down() && !on_card).then(|| {
         let label = "Offline, waiting to reconnect";
         row()
@@ -645,8 +650,17 @@ fn note(message: impl Into<String>) -> El {
         .color(c(p().text_secondary))
 }
 
-/// Why something could not be shown, with a button to try again.
-fn failure(message: &str, key: &'static str, retry: impl Fn(&mut DesktopState) + 'static) -> El {
+/// Why something could not be shown, with a button to try again. Nothing while the notice over the page
+/// says that the server is gone: what is missing comes once it is back.
+fn failure(
+    s: &DesktopState,
+    message: &str,
+    key: &'static str,
+    retry: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    if s.notice().is_some() {
+        return el();
+    }
     row()
         .role("alert")
         .label(message.to_owned())

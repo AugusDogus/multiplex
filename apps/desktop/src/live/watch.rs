@@ -1,9 +1,12 @@
 //! Whether the connected server answers. One that does is never polled: it is asked only after a
 //! request of the app got no answer, or takes long to get one, and then until it answers again.
-use super::{Update, Worker};
+use super::{
+    Command, Update, Worker,
+    account::{Opened, Reached, Reacher},
+};
 use crate::{
     net::Session,
-    reach::{Why, delay, identity_limit},
+    reach::{Why, identity_limit},
 };
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -13,24 +16,23 @@ use std::{
 
 /// How long a server has to stay away before that is more than one lost request.
 const DOUBT: Duration = Duration::from_secs(1);
-/// How often it is asked while a title stands still for it.
+/// How often it is asked while a title stands still although it answers.
 const HURRIED: Duration = Duration::from_secs(4);
 
-struct Gone {
-    tries: u32,
-    due: Instant,
-}
-
-/// The server answers, and whether it was gone before that.
-pub(super) struct Answered {
-    pub(super) was_gone: bool,
+/// The server answers.
+pub(super) enum Answered {
+    /// It was never away.
+    Fine,
+    Back,
+    /// It is somewhere else by now, or the viewer chose another one.
+    Moved(Box<Opened>),
 }
 
 #[derive(Default)]
 pub(super) struct Watch {
     probe: Option<Receiver<Result<(), Why>>>,
     asked: Option<Instant>,
-    gone: Option<Gone>,
+    gone: Option<Box<Reacher>>,
 }
 
 impl Watch {
@@ -46,6 +48,17 @@ impl Watch {
         is_hurried: bool,
         now: Instant,
     ) -> Option<Answered> {
+        if let Some(reacher) = &mut self.gone {
+            return match reacher.poll(false, is_hurried, now)? {
+                Reached::Same => Some(self.back(session)),
+                Reached::Open(opened) => {
+                    self.gone = None;
+                    Some(Answered::Moved(opened))
+                }
+                // Only a server that never opened says any of these.
+                Reached::Refused | Reached::SignedOut | Reached::Closed => None,
+            };
+        }
         if let Some(probe) = &self.probe {
             let answer = match probe.try_recv() {
                 Err(TryRecvError::Empty) => return None,
@@ -53,89 +66,98 @@ impl Watch {
                 Ok(answer) => answer,
             };
             self.probe = None;
-            return self.heard(session, answer, now);
+            session.pulse().found(answer.is_ok());
+            return match answer {
+                Ok(()) => Some(Answered::Fine),
+                Err(why) => {
+                    self.gone = Some(Box::new(Reacher::lost(session, why)));
+                    None
+                }
+            };
         }
-        let is_due = match &self.gone {
-            Some(gone) => now >= gone.due,
-            None => session.pulse().is_in_doubt(now),
-        };
         let is_overdue = |at: Instant| now.saturating_duration_since(at) >= HURRIED;
-        if is_due || (is_hurried && self.asked.is_none_or(is_overdue)) {
+        if session.pulse().is_in_doubt(now) || (is_hurried && self.asked.is_none_or(is_overdue)) {
             self.asked = Some(now);
-            self.probe = Some(self.ask(session.clone()));
+            self.probe = Some(ask(session.clone()));
         }
         None
     }
 
-    fn heard(
-        &mut self,
-        session: &Session,
-        answer: Result<(), Why>,
-        now: Instant,
-    ) -> Option<Answered> {
-        session.pulse().found(answer.is_ok());
-        if answer.is_ok() {
-            let was_gone = self.gone.take().is_some();
-            return Some(Answered { was_gone });
-        }
-        let tries = self.gone.as_ref().map_or(0, |gone| gone.tries + 1);
-        let due = now + delay(tries);
-        self.gone = Some(Gone { tries, due });
-        None
+    fn back(&mut self, session: &Session) -> Answered {
+        session.pulse().found(true);
+        self.gone = None;
+        Answered::Back
     }
 
     /// Looks for a server that is gone while the viewer waits for it. It may be back already.
     fn look_now(&mut self, session: &Session) -> Option<Answered> {
-        self.is_gone().then_some(())?;
-        self.probe = None;
-        self.heard(session, session.answers(identity_limit(0)), Instant::now())
-    }
-
-    fn ask(&self, session: Session) -> Receiver<Result<(), Why>> {
-        let (tx, answer) = mpsc::channel();
-        let patience = if self.is_gone() {
-            Duration::ZERO
-        } else {
-            DOUBT
-        };
-        let limit = identity_limit(self.gone.as_ref().map_or(0, |gone| gone.tries));
-        thread::spawn(move || {
-            let began = Instant::now();
-            let mut answer = session.answers(limit);
-            while answer.is_err() && began.elapsed() < patience {
-                thread::sleep(DOUBT / 4);
-                answer = session.answers(limit);
-            }
-            let _ = tx.send(answer);
-        });
-        answer
+        let reacher = self.gone.as_mut()?;
+        if session.answers(identity_limit(0)).is_ok() {
+            return Some(self.back(session));
+        }
+        reacher.try_again(false);
+        None
     }
 }
 
+fn ask(session: Session) -> Receiver<Result<(), Why>> {
+    let (tx, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let began = Instant::now();
+        let mut answer = session.answers(identity_limit(0));
+        while answer.is_err() && began.elapsed() < DOUBT {
+            thread::sleep(DOUBT / 4);
+            answer = session.answers(identity_limit(0));
+        }
+        let _ = tx.send(answer);
+    });
+    answer
+}
+
 impl Worker {
-    /// Does what waited for the server once it answers again.
+    /// Does what waited for the server once it answers again, and says how it stands until then.
     pub(super) fn follow_server(&mut self) {
         let stands = self.goes_on();
         let now = Instant::now();
         if let Some(answered) = self.watch.poll(&self.session, stands, now) {
-            if stands {
-                self.go_on_by_itself(answered.was_gone);
-            }
-            self.catch_up(&answered);
+            self.answered(answered, stands);
+        }
+        if let Some(state) = self.watch.gone.as_mut().and_then(|gone| gone.news()) {
+            (self.send)(Update::Gone(Some(state)));
         }
     }
 
     /// Looks for a server that is gone because the viewer asks something of it.
     pub(super) fn look_now(&mut self) {
         if let Some(answered) = self.watch.look_now(&self.session) {
-            self.catch_up(&answered);
+            self.answered(answered, false);
         }
     }
 
-    fn catch_up(&mut self, answered: &Answered) {
-        if answered.was_gone {
+    fn answered(&mut self, answered: Answered, stands: bool) {
+        let was_gone = !matches!(answered, Answered::Fine);
+        if let Answered::Moved(opened) = answered {
+            self.move_to(*opened);
+        }
+        if stands && self.has_stopped() {
+            self.go_on_by_itself(was_gone);
+        }
+        if was_gone {
+            (self.send)(Update::Gone(None));
             (self.send)(Update::RetrySync);
             self.send_places();
+        }
+    }
+
+    /// What the viewer does about a server that does not answer.
+    pub(super) fn reach_out(&mut self, command: Command) {
+        let Some(reacher) = &mut self.watch.gone else {
+            return;
+        };
+        match command {
+            Command::TryAgain { restart } => reacher.try_again(restart),
+            Command::OpenServer(id) => reacher.pick(id),
+            _ => {}
         }
     }
 }
@@ -198,14 +220,14 @@ mod tests {
         assert!(session.home_hubs().is_err());
         status.store(0, Ordering::Release);
         let answered = wait(&mut watch, &session, Watch::is_gone)?.ok_or("gone")?;
-        assert!(!answered.was_gone && !watch.is_gone());
+        assert!(matches!(answered, Answered::Fine) && !watch.is_gone());
 
         status.store(503, Ordering::Release);
         assert!(session.home_hubs().is_err());
         assert!(wait(&mut watch, &session, Watch::is_gone)?.is_none());
         status.store(0, Ordering::Release);
         let answered = wait(&mut watch, &session, |_| false)?.ok_or("gone")?;
-        assert!(answered.was_gone && !watch.is_gone());
+        assert!(matches!(answered, Answered::Back) && !watch.is_gone());
 
         // Nothing is asked of one that is gone, until the viewer does.
         status.store(503, Ordering::Release);
@@ -222,6 +244,22 @@ mod tests {
         assert!(session.item_page("7").is_err());
         assert!(watch.poll(&session, false, Instant::now()).is_none());
         assert!(watch.probe.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_at_another_address_is_found_through_plex_tv() -> TestResult {
+        let origin = plex(|_, _| None)?;
+        let mut session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        session.endpoint.connection.uri = format!("http://{address}");
+        assert!(session.home_hubs().is_err());
+        let mut watch = Watch::default();
+        let answered = wait(&mut watch, &session, |_| false)?.ok_or("gone")?;
+        let Answered::Moved(opened) = answered else {
+            return Err("it is not there".into());
+        };
+        assert_eq!(opened.0.endpoint.connection.uri, origin);
         Ok(())
     }
 

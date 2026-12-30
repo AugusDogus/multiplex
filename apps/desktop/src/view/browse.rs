@@ -829,6 +829,7 @@ pub(super) fn listing(
         _ if !list.items.is_empty() => poster_grid(s, what, list.items.len(), kind, width, build),
         Load::Loading => grid_skeleton(what, kind, width),
         Load::Ready => note(format!("Nothing in {what} yet.")).px(INSET),
+        Load::Failed(_) if s.notice().is_some() => el(),
         Load::Failed(error) => note(error.clone()).px(INSET),
     }
 }

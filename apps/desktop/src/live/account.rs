@@ -8,16 +8,18 @@ use crate::{
     state::SignIn,
 };
 use std::{
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
 };
 
-type Opened = (Session, Catalog, LateServers);
+pub(super) type Opened = (Session, Catalog, LateServers);
 
 /// What waiting for the account's server came to.
 pub(super) enum Reached {
     Open(Box<Opened>),
+    /// The server that was open answers again, where it was.
+    Same,
     /// A 401 from plex.tv. Nothing else gives the sign-in up, not even one from the server.
     Refused,
     SignedOut,
@@ -67,8 +69,224 @@ fn try_account(client: &Client, token: &str, wanted: Option<&str>) -> Result<Ope
     Ok((session, catalog, late))
 }
 
-/// Tries to open the account until it does, further apart each time. Every try runs on a thread of
+/// How often plex.tv is asked where a server that was open is by now.
+const ASKS_PLEX_EVERY: Duration = Duration::from_secs(30);
+/// How often a server is looked for while a title stands still for it.
+const HURRIED: Duration = Duration::from_secs(4);
+
+/// The tries to reach the account's server, further apart each time. Each of them runs on a thread of
 /// its own, so the viewer can sign out, choose a server or close the app at any moment.
+pub(super) struct Reacher {
+    client: Client,
+    token: String,
+    wanted: Option<String>,
+    /// The server as it was open, which is looked for where it was before plex.tv is asked.
+    known: Option<Session>,
+    tx: Sender<(u32, Result<Reached>)>,
+    answers: Receiver<(u32, Result<Reached>)>,
+    last_id: u32,
+    began: Instant,
+    tries: u32,
+    current: Option<u32>,
+    /// The server picked from the list, tried beside the wanted one.
+    picked: Option<u32>,
+    due: Instant,
+    asked: Instant,
+    asked_plex: Option<Instant>,
+    ready: Option<Reached>,
+    state: Reaching,
+    shown: Option<Reaching>,
+}
+
+impl Reacher {
+    /// Opens the account of `login`, or whichever server answers first without one.
+    pub(super) fn start(client: &Client, token: &str, login: Option<Login>) -> Self {
+        let (names, wanted) = login.map_or((None, None), |login| {
+            let names = (login.server_name, login.user_name);
+            (Some(names), Some(login.scope.server))
+        });
+        let (server, user) = names.unwrap_or_default();
+        Self::new(client, token, wanted, None, Reaching::first(server, user))
+    }
+
+    /// Looks for a server that was open and does not answer any more.
+    pub(super) fn lost(session: &Session, why: Why) -> Self {
+        let user = session.user.name().to_owned();
+        let name = session.endpoint.server_name.clone();
+        let state = Reaching {
+            failure: Some(session.unreached(why)),
+            ..Reaching::first(Some(name), Some(user))
+        };
+        let wanted = session.endpoint.machine_identifier.clone();
+        let (client, token) = session.sign_in();
+        Self::new(client, token, Some(wanted), Some(session.clone()), state)
+    }
+
+    fn new(
+        client: &Client,
+        token: &str,
+        wanted: Option<String>,
+        known: Option<Session>,
+        state: Reaching,
+    ) -> Self {
+        let (tx, answers) = mpsc::channel();
+        let now = Instant::now();
+        let mut reacher = Self {
+            client: client.clone(),
+            token: token.to_owned(),
+            wanted,
+            known,
+            tx,
+            answers,
+            last_id: 0,
+            began: now,
+            tries: 0,
+            current: None,
+            picked: None,
+            due: now,
+            asked: now,
+            asked_plex: None,
+            ready: None,
+            state,
+            shown: None,
+        };
+        reacher.ask(now);
+        reacher
+    }
+
+    fn ask(&mut self, now: Instant) {
+        self.asked = now;
+        let asks_plex = self
+            .asked_plex
+            .is_none_or(|at| now.saturating_duration_since(at) >= ASKS_PLEX_EVERY);
+        if asks_plex {
+            self.asked_plex = Some(now);
+        }
+        let known = self
+            .known
+            .clone()
+            .map(|session| (session, self.state.failure.clone(), asks_plex));
+        self.current = Some(self.spawn(self.tries, self.wanted.clone(), known));
+    }
+
+    fn spawn(
+        &mut self,
+        tries: u32,
+        wanted: Option<String>,
+        known: Option<(Session, Option<Unreached>, bool)>,
+    ) -> u32 {
+        self.last_id += 1;
+        let (id, tx, token) = (self.last_id, self.tx.clone(), self.token.clone());
+        let limit = identity_limit(tries);
+        let client = self.client.clone().with_identity_limit(limit);
+        thread::spawn(move || {
+            let opened = || open_account(&client, &token, wanted.as_deref());
+            let opened = || opened().map(|opened| Reached::Open(Box::new(opened)));
+            let answer = match known {
+                None => opened(),
+                Some((session, before, asks_plex)) => match session.answers(limit) {
+                    Ok(()) => Ok(Reached::Same),
+                    Err(why) => match asks_plex.then(opened) {
+                        Some(Ok(moved)) => Ok(moved),
+                        // plex.tv lists it, and which others answer.
+                        Some(Err(Error::Unreached(u))) if u.server.is_some() => {
+                            Err(Error::Unreached(u))
+                        }
+                        // It is this server that is missed, whatever became of plex.tv.
+                        _ => Err(Unreached {
+                            why,
+                            ..before.unwrap_or_else(|| session.unreached(why))
+                        }
+                        .into()),
+                    },
+                },
+            };
+            let _ = tx.send((id, answer));
+        });
+        id
+    }
+
+    /// Asks again now. `restart` also gives up on a try under way.
+    pub(super) fn try_again(&mut self, restart: bool) {
+        if restart {
+            self.current = None;
+        }
+        self.due = Instant::now();
+    }
+
+    pub(super) fn pick(&mut self, id: String) {
+        self.picked = Some(self.spawn(1, Some(id.clone()), None));
+        self.state.picked = Some(Picked::Opening(id));
+    }
+
+    fn drop_pick(&mut self) {
+        self.picked = None;
+        self.state.picked = None;
+    }
+
+    /// Goes on, and says what came of it once there is something. While `held`, only a server that was
+    /// picked opens. With `hurried`, somebody looks at a picture that stands still.
+    pub(super) fn poll(&mut self, held: bool, hurried: bool, now: Instant) -> Option<Reached> {
+        while let Ok((id, answer)) = self.answers.try_recv() {
+            let is_pick = Some(id) == self.picked;
+            if !is_pick && Some(id) != self.current {
+                continue;
+            }
+            match answer {
+                Ok(reached) if is_pick || !held => return Some(reached),
+                Ok(reached) => {
+                    self.current = None;
+                    self.ready = Some(reached);
+                }
+                Err(Error::Status(_, 401)) => return Some(Reached::Refused),
+                Err(_) if is_pick => {
+                    self.picked = None;
+                    if let Some(Picked::Opening(id)) = self.state.picked.take() {
+                        self.state.picked = Some(Picked::Failed(id));
+                    }
+                }
+                Err(e) => {
+                    self.current = None;
+                    self.due = now + delay(self.tries);
+                    self.tries = self.tries.saturating_add(1);
+                    self.state.failure = Some(match e {
+                        Error::Unreached(unreached) => *unreached,
+                        _ => Unreached::plex(Why::PlexError),
+                    });
+                }
+            }
+        }
+        if hurried {
+            self.due = self.due.min(self.asked + HURRIED);
+        }
+        if !held {
+            if self.ready.is_some() {
+                return self.ready.take();
+            }
+            if self.current.is_none() && now >= self.due {
+                self.ask(now);
+            }
+        }
+        self.state.slow |= self.state.failure.is_none() && self.began.elapsed() >= PATIENCE;
+        let left = self.due.saturating_duration_since(now);
+        self.state.next = if self.current.is_some() || self.ready.is_some() {
+            Next::Trying
+        } else {
+            Next::Waiting(left.as_millis().div_ceil(1000) as u64)
+        };
+        None
+    }
+
+    /// How it stands, if that is not what was said last.
+    pub(super) fn news(&mut self) -> Option<Box<Reaching>> {
+        (self.shown.as_ref() != Some(&self.state)).then(|| {
+            self.shown = Some(self.state.clone());
+            Box::new(self.state.clone())
+        })
+    }
+}
+
+/// Tries to open the account until it does.
 pub(super) fn reach(
     client: &Client,
     token: &str,
@@ -76,102 +294,29 @@ pub(super) fn reach(
     rx: &Receiver<Command>,
     send: &dyn Fn(Update),
 ) -> Reached {
-    let (names, wanted) = login.map_or((None, None), |login| {
-        let names = (login.server_name, login.user_name);
-        (Some(names), Some(login.scope.server))
-    });
-    let (server, user) = names.unwrap_or_default();
-    let mut state = Reaching::first(server, user);
-    let mut shown = None;
-    let (tx, answers) = mpsc::channel();
-    let mut last_id = 0_u32;
-    let mut start = |tries: u32, wanted: Option<String>| {
-        last_id += 1;
-        let (id, tx, token) = (last_id, tx.clone(), token.to_owned());
-        let client = client.clone().with_identity_limit(identity_limit(tries));
-        thread::spawn(move || {
-            let _ = tx.send((id, open_account(&client, &token, wanted.as_deref())));
-        });
-        id
-    };
-    let began = Instant::now();
-    let mut tries = 0;
-    let mut current = Some(start(tries, wanted.clone()));
-    // The server picked from the list, tried beside the wanted one.
-    let mut picked = None;
-    let mut due = Instant::now();
-    let (mut held, mut ready) = (false, None);
+    let mut reacher = Reacher::start(client, token, login);
+    let mut held = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Reached::Closed,
             Ok(Command::SignOut) => return Reached::SignedOut,
-            Ok(Command::TryAgain { restart }) if !held => {
-                if restart {
-                    current = None;
-                }
-                due = Instant::now();
-            }
+            Ok(Command::TryAgain { restart }) if !held => reacher.try_again(restart),
             Ok(Command::HoldReaching(on)) => {
                 held = on;
-                picked = None;
-                state.picked = None;
+                reacher.drop_pick();
             }
-            Ok(Command::OpenServer(id)) => {
-                picked = Some(start(1, Some(id.clone())));
-                state.picked = Some(Picked::Opening(id));
-            }
+            Ok(Command::OpenServer(id)) => reacher.pick(id),
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
         }
-        while let Ok((id, answer)) = answers.try_recv() {
-            let is_pick = Some(id) == picked;
-            if !is_pick && Some(id) != current {
-                continue;
-            }
-            match answer {
-                Ok(opened) if is_pick || !held => return Reached::Open(Box::new(opened)),
-                Ok(opened) => {
-                    current = None;
-                    ready = Some(opened);
-                }
-                Err(Error::Status(_, 401)) => return Reached::Refused,
-                Err(_) if is_pick => {
-                    picked = None;
-                    if let Some(Picked::Opening(id)) = state.picked.take() {
-                        state.picked = Some(Picked::Failed(id));
-                    }
-                }
-                Err(e) => {
-                    current = None;
-                    due = Instant::now() + delay(tries);
-                    tries = tries.saturating_add(1);
-                    state.failure = Some(match e {
-                        Error::Unreached(unreached) => *unreached,
-                        _ => Unreached::plex(Why::PlexError),
-                    });
-                }
-            }
+        if let Some(reached) = reacher.poll(held, false, Instant::now()) {
+            return reached;
         }
-        if !held {
-            if let Some(opened) = ready.take() {
-                return Reached::Open(Box::new(opened));
-            }
-            if current.is_none() && Instant::now() >= due {
-                current = Some(start(tries, wanted.clone()));
-            }
-        }
-        state.slow |= state.failure.is_none() && began.elapsed() >= PATIENCE;
-        let left = due.saturating_duration_since(Instant::now());
-        state.next = if current.is_some() || ready.is_some() {
-            Next::Trying
-        } else {
-            Next::Waiting(left.as_millis().div_ceil(1000) as u64)
-        };
-        if shown.as_ref() != Some(&state) {
-            send(Update::SignIn(SignIn::Reaching(Box::new(state.clone()))));
-            shown = Some(state.clone());
+        if let Some(state) = reacher.news() {
+            send(Update::SignIn(SignIn::Reaching(state)));
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

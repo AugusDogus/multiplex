@@ -679,6 +679,11 @@ impl ArtworkCache {
         found
     }
 
+    /// Has every image that could not be loaded asked for again when it is drawn next.
+    pub(crate) fn ask_again(&self) {
+        self.asked.borrow_mut().retain(|_, failed| failed.is_none());
+    }
+
     /// Whether an image could not be loaded, and waits to be asked for again.
     pub(crate) fn has_failed(&self, key: &str, slot: ArtSlot) -> bool {
         let asked = self.asked.borrow();

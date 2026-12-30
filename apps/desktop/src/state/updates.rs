@@ -7,14 +7,20 @@ use super::{
 use crate::{
     catalog::Catalog,
     live::{Command, Flow, Installed, Update},
+    net::{Account, Error},
     playback::PlaybackBackend,
-    servers::Libraries,
+    servers::{Libraries, Server},
 };
 use mpx_protocol::MediaKind;
 use std::sync::Arc;
 
 /// Until Plex answers again, or the viewer dismisses it.
 const UNSAVED: &str = "The server does not hear where you are right now. Multiplex keeps your place and sends it later.";
+
+/// Whether a message only says that there was no answer.
+fn is_lost_message(message: &str) -> bool {
+    message == Error::Transport(String::new()).to_string()
+}
 
 impl DesktopState {
     pub fn poll_live(&mut self) -> bool {
@@ -47,16 +53,26 @@ impl DesktopState {
                         self.creating_room = false;
                         self.opening = None;
                         self.tuning = None;
-                        // Whatever this dialog was waiting for is not coming.
-                        if matches!(
-                            self.panel,
-                            Panel::Friends { users: None, .. }
-                                | Panel::AddToPlaylist { lists: None, .. }
-                        ) {
-                            self.panel = Panel::Closed;
-                        }
+                        self.stop_waiting();
                     }
                     self.status = message;
+                }
+                Update::Failed(error) => {
+                    self.complain(&error);
+                    self.stop_waiting();
+                }
+                Update::Gone(state) => {
+                    let is_back = self.gone.is_some() && state.is_none();
+                    if self.gone.is_none() && state.is_some() && is_lost_message(&self.status) {
+                        self.status.clear();
+                    }
+                    self.gone = state;
+                    if is_back {
+                        if matches!(self.panel, Panel::Servers) && self.reaching().is_none() {
+                            self.panel = Panel::Closed;
+                        }
+                        self.server_is_back();
+                    }
                 }
                 Update::SignInPage(address) => {
                     // One that arrives after Cancel is not opened.
@@ -177,7 +193,12 @@ impl DesktopState {
                         active,
                         account,
                         open,
+                        renews,
                     } = *installed;
+                    if renews {
+                        self.renew(servers, active, account, catalog);
+                        continue;
+                    }
                     let downloads = self.screen == Screen::Library(LibraryTab::Downloads)
                         || matches!(self.panel, Panel::Downloads);
                     let page = self.sidebar_page;
@@ -295,6 +316,7 @@ impl DesktopState {
                     let prefetch = !client.is_emulator();
                     self.mode = Mode::SignedOut(client);
                     self.sign_in = Some(SignIn::Welcome);
+                    self.gone = None;
                     self.status.clear();
                     self.screen = Screen::Home;
                     self.docked = false;
@@ -423,9 +445,11 @@ impl DesktopState {
                 }
                 Update::Left(key, place) => self.set_offset(&key, place),
                 Update::Flow(flow) => {
-                    // The player's own card says it, unless the player is a bar under the library.
+                    // The player's own card says it, unless the player is a bar under the library and
+                    // nothing else does.
                     if let Flow::Stopped(why) = &flow
                         && !self.player_open()
+                        && self.notice().is_none()
                     {
                         self.status = why.clone();
                     }
@@ -458,6 +482,16 @@ impl DesktopState {
         }
         self.tell_watching();
         self.update_chrome() || changed
+    }
+
+    /// Closes a dialog whose answer is not coming.
+    fn stop_waiting(&mut self) {
+        if matches!(
+            self.panel,
+            Panel::Friends { users: None, .. } | Panel::AddToPlaylist { lists: None, .. }
+        ) {
+            self.panel = Panel::Closed;
+        }
     }
 
     /// Whether the message on screen is only that the viewer's place is not being saved.
@@ -493,15 +527,36 @@ impl DesktopState {
         }
     }
 
-    pub(super) fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
-        self.comes_back |= self.is_in_browser();
-        self.sign_in = None;
-        self.panel = Panel::Closed;
-        self.sidebar_page = SidebarPage::Main;
-        self.invitations = None;
-        self.rooms_request = Arc::new(());
-        self.joining = None;
-        self.library_pivot = LibraryPivot::default();
+    /// Takes in the library that is open, read again. What the viewer looks at stays, and is read again
+    /// too.
+    fn renew(
+        &mut self,
+        servers: Vec<Server>,
+        active: Option<usize>,
+        account: Account,
+        catalog: Catalog,
+    ) {
+        let shelf = |state: &Self, index: usize| Some(state.shelves.get(index)?.shelf_id.clone());
+        let selected = shelf(self, self.selection.0);
+        let browsed = self.library.index.and_then(|index| shelf(self, index));
+        self.keep_libraries(servers, active, account, catalog);
+        let find = |id: Option<String>| {
+            let id = id?;
+            self.shelves.iter().position(|shelf| shelf.shelf_id == id)
+        };
+        let (selected, browsed) = (find(selected), find(browsed));
+        self.library.index = browsed;
+        self.load_missing_libraries();
+        if let Some(selected) = selected {
+            self.selection.0 = selected;
+        } else {
+            self.open_home();
+        }
+        self.server_is_back();
+    }
+
+    /// The library itself: what is on Home and in the sidebar.
+    pub(super) fn take_catalog(&mut self, catalog: Catalog) {
         self.machine_id = Some(catalog.machine_identifier);
         self.shows.clear();
         for show in catalog.shows {
@@ -512,23 +567,15 @@ impl DesktopState {
         }
         self.catalog_id = catalog.id;
         self.sections = catalog.sections;
-        self.forget_pages();
         self.hubs = catalog.hubs;
-        self.watchlist.clear();
-        self.watchlist_titles.clear();
         self.pinned_sources = catalog.pinned_sources.unwrap_or_default();
         self.pins_edited = false;
-        self.pending_pin = None;
-        self.opening = None;
         self.watched = catalog.watched;
-        self.art = art;
-        self.art.wake_with(self.wake.clone());
         self.server_name = catalog.server_name;
         self.user_name = catalog.user_name;
         self.shelves = catalog.shelves;
         self.guide = catalog.guide;
         self.library_shelf_count = catalog.totals.len();
-        self.screen = Screen::Home;
         self.live_unread = catalog.live_error.is_some();
         self.recent_unread = catalog.recent_error.is_some();
         let live = catalog
@@ -540,6 +587,26 @@ impl DesktopState {
         let hubs = catalog.hubs_error.map(|e| hubs_unread(&e));
         let failures: Vec<_> = live.into_iter().chain(recent).chain(hubs).collect();
         self.status = failures.join(" ");
+    }
+
+    pub(super) fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
+        self.comes_back |= self.is_in_browser();
+        self.sign_in = None;
+        self.panel = Panel::Closed;
+        self.sidebar_page = SidebarPage::Main;
+        self.invitations = None;
+        self.rooms_request = Arc::new(());
+        self.joining = None;
+        self.library_pivot = LibraryPivot::default();
+        self.forget_pages();
+        self.watchlist.clear();
+        self.watchlist_titles.clear();
+        self.pending_pin = None;
+        self.opening = None;
+        self.art = art;
+        self.art.wake_with(self.wake.clone());
+        self.screen = Screen::Home;
+        self.take_catalog(catalog);
         let first = self
             .shelves
             .iter()

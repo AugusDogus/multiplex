@@ -65,6 +65,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     let mut sections = vec![inset(hero(s, view, column))];
     if let Load::Failed(error) = &view.load {
         sections.push(inset(failure(
+            s,
             error,
             "retry-item",
             DesktopState::retry_item,

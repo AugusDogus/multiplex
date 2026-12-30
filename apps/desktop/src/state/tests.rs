@@ -114,6 +114,110 @@ fn a_library_that_cannot_be_read_says_so_instead_of_being_empty() -> TestResult 
     Ok(())
 }
 
+/// The server that does not answer, as the worker tells it.
+fn gone() -> Box<crate::reach::Reaching> {
+    use crate::reach::{Next, Reaching, Unreached, Why};
+    Box::new(Reaching {
+        failure: Some(Unreached {
+            why: Why::Server,
+            server: Some(("haus".into(), "Haus".into())),
+            servers: vec![],
+        }),
+        next: Next::Waiting(3),
+        ..Reaching::first(Some("Haus".into()), Some("Augie".into()))
+    })
+}
+
+#[test]
+fn a_server_that_is_gone_is_said_once_and_its_page_fills_in_when_it_is_back() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    rt.state.open_library(Some(0));
+    rt.state.library_pivot = LibraryPivot::Library;
+    let lost = || crate::net::Error::Transport("/library".into());
+    let request = Arc::downgrade(&rt.state.library.grid.request);
+    deliver(&mut rt, &updates, Update::Grid(request, Err(lost())))?;
+    let reads = |rt: &rune::Runtime<DesktopState>, words: &str| {
+        rt.accessibility_json().to_string().contains(words)
+    };
+    assert!(reads(&rt, "Plex did not answer"));
+
+    deliver(&mut rt, &updates, Update::Gone(Some(gone())))?;
+    for words in [
+        "Cannot reach Haus",
+        "It does not answer.",
+        "What is missing here comes as soon as it answers.",
+        "Trying again in 3 s",
+        "Choose Server",
+    ] {
+        assert!(reads(&rt, words), "missing {words}");
+    }
+    // The page does not say it again.
+    assert!(!reads(&rt, "Plex did not answer"));
+    assert!(rt.find("retry-library").is_none());
+    // A press that needs the server says what it waits for.
+    deliver(&mut rt, &updates, Update::Failed(lost()))?;
+    assert_eq!(rt.state.status, "That has to wait until Haus answers.");
+    rt.click("gone-again");
+    let asked = |cmd| matches!(cmd, Command::TryAgain { restart: false });
+    assert!(commands.try_iter().any(asked));
+
+    deliver(&mut rt, &updates, Update::Gone(None))?;
+    assert!(!reads(&rt, "Cannot reach Haus"));
+    let sent: Vec<_> = commands.try_iter().collect();
+    let request = sent.iter().find_map(|cmd| match cmd {
+        Command::Grid(request, ..) => Some(request.clone()),
+        _ => None,
+    });
+    assert!(sent.iter().any(|cmd| matches!(cmd, Command::Section(..))));
+    let film = Metadata::named(crate::metadata::Kind::Movie, "7", "Heat");
+    let page = crate::catalog::Page {
+        start: 0,
+        items: vec![film],
+        sent: 1,
+        total: 1,
+    };
+    let request = request.ok_or("the grid was not read again")?;
+    deliver(&mut rt, &updates, Update::Grid(request, Ok(page)))?;
+    assert_eq!(rt.state.library.grid.items.len(), 1);
+
+    // Gone again, what there is stays, and says that it is from last time.
+    commands.try_iter().for_each(drop);
+    deliver(&mut rt, &updates, Update::Gone(Some(gone())))?;
+    assert!(reads(&rt, "You are seeing what was here last time."));
+    assert_eq!(rt.state.library.grid.items.len(), 1);
+    deliver(&mut rt, &updates, Update::Gone(None))?;
+    let held = commands.try_iter().find_map(|cmd| match cmd {
+        Command::Grid(.., held) => Some(held),
+        _ => None,
+    });
+    assert_eq!(held, Some(1));
+    assert_eq!(rt.state.library.grid.items.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_library_read_again_keeps_the_viewer_where_they_are() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    rt.state.open_library(Some(1));
+    let film = Metadata::named(crate::metadata::Kind::Movie, "7", "Heat");
+    rt.state.open_metadata(&film);
+    commands.try_iter().for_each(drop);
+    let Update::Library(mut again) = installed(0, 1, None) else {
+        return Err("no library".into());
+    };
+    again.renews = true;
+    // A library that is new on the server moves the others.
+    again.catalog.shelves.swap(0, 1);
+    deliver(&mut rt, &updates, Update::Library(again))?;
+    assert!(matches!(rt.state.page(), Some(Page::Item(key)) if key == "7"));
+    assert_eq!(rt.state.selection.0, 0);
+    let read = |cmd| matches!(cmd, Command::Item(_, key) if key == "7");
+    assert!(commands.try_iter().any(read));
+    Ok(())
+}
+
 #[test]
 fn an_episode_leads_back_to_the_library_it_is_in() {
     let mut state = DesktopState::demo();
@@ -250,7 +354,7 @@ fn a_found_person_opens_their_page_on_the_server_that_knows_them() -> TestResult
     assert!(
         commands
             .try_iter()
-            .any(|cmd| matches!(cmd, Command::List(_, ListSource::Path(path)) if path == list))
+            .any(|cmd| matches!(cmd, Command::List(_, ListSource::Path(path), _) if path == list))
     );
     Ok(())
 }
@@ -295,7 +399,7 @@ fn a_found_collection_opens_its_titles_on_the_server_that_has_it() -> TestResult
         ));
         assert!(commands.try_iter().any(|cmd| matches!(
             cmd,
-            Command::List(_, ListSource::Collection(key)) if key == "901"
+            Command::List(_, ListSource::Collection(key), _) if key == "901"
         )));
     }
     Ok(())
@@ -316,7 +420,7 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
         let collection = Metadata::named(Kind::Collection, "901", "Heists");
         rt.state.open_metadata(&collection);
         let request = commands.try_iter().find_map(|cmd| match cmd {
-            Command::List(request, _) => Some(request),
+            Command::List(request, ..) => Some(request),
             _ => None,
         });
         let request = request.ok_or("list request")?;
@@ -337,6 +441,7 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
     open(
         &mut rt,
         vec![Titles {
+            start: 0,
             items: films,
             sent: 2,
             total: 2,
@@ -352,14 +457,15 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
     });
     assert_eq!(played.as_deref(), Some("heat"));
 
-    let page = |key: &str| -> serde_json::Result<Titles> {
+    let page = |key: &str, start| -> serde_json::Result<Titles> {
         Ok(Titles {
+            start,
             items: vec![title(key, "track")?],
             sent: 1,
             total: 2,
         })
     };
-    open(&mut rt, vec![page("one")?, page("two")?])?;
+    open(&mut rt, vec![page("one", 0)?, page("two", 1)?])?;
     let queued = |command: &str, rt: &mut rune::Runtime<DesktopState>| {
         rt.click(command);
         commands.try_iter().find_map(|cmd| match cmd {
@@ -380,6 +486,7 @@ fn a_collection_plays_its_first_title_and_songs_go_on_through_the_list() -> Test
     open(
         &mut rt,
         vec![Titles {
+            start: 0,
             items: vec![show],
             sent: 1,
             total: 1,
@@ -397,7 +504,7 @@ fn a_playlist_has_the_same_header_and_keeps_its_rows() -> TestResult {
     ))?;
     rt.state.open_playlist(playlist);
     let request = commands.try_iter().find_map(|cmd| match cmd {
-        Command::List(request, _) => Some(request),
+        Command::List(request, ..) => Some(request),
         _ => None,
     });
     let film = serde_json::from_value(serde_json::json!({
@@ -405,6 +512,7 @@ fn a_playlist_has_the_same_header_and_keeps_its_rows() -> TestResult {
         "Media": [{"Part": [{"key": "/file.mp4"}]}]
     }))?;
     let page = crate::catalog::Page {
+        start: 0,
         items: vec![film],
         sent: 1,
         total: 1,
@@ -789,6 +897,7 @@ pub(super) fn installed(active: usize, account: u64, open: Option<&str>) -> Upda
         active: Some(active),
         account: signed_in(account),
         open: open.map(|key| Opening::Library(key.into())),
+        renews: false,
     }))
 }
 

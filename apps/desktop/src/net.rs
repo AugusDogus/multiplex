@@ -1648,6 +1648,28 @@ impl Session {
             .follow(|| self.client.request(method, uri, path, token, None))
     }
 
+    /// This server as one that does not answer. Whether the others do is not known.
+    pub(crate) fn unreached(&self, why: Why) -> Unreached {
+        let choice = |server: &VerifiedServerCandidate| Choice {
+            machine_id: server.endpoint.machine_identifier.clone(),
+            name: server.endpoint.server_name.clone(),
+            reachable: false,
+        };
+        Unreached {
+            why,
+            server: Some((
+                self.endpoint.machine_identifier.clone(),
+                self.endpoint.server_name.clone(),
+            )),
+            servers: self.servers.iter().map(choice).collect(),
+        }
+    }
+
+    /// What opens the account anew.
+    pub(crate) fn sign_in(&self) -> (&Client, &str) {
+        (&self.client, &self.account_token)
+    }
+
     pub(crate) fn pulse(&self) -> &Pulse {
         &self.pulse
     }
