@@ -231,7 +231,9 @@ impl Worker {
     pub(super) fn send_places(&mut self) {
         let is_busy = self.sending.as_ref().is_some_and(|t| !t.is_finished());
         let places = self.session.places();
-        if self.player.is_some() || is_busy || places.is_empty() {
+        // A report on its way may bring one of them there, and both would count two views.
+        let is_told = self.reports.are_sent();
+        if self.player.is_some() || is_busy || !is_told || places.is_empty() {
             return;
         }
         let (session, send) = (self.session.clone(), self.send.clone());
@@ -366,6 +368,7 @@ mod tests {
             worker.session.endpoint.connection.uri = nowhere()?;
             worker.player.as_mut().ok_or("player")?.seek_ms(60_000)?;
             worker.stop();
+            worker.reports.finish();
             let left = |update| matches!(update, Update::Left(key, 60_000) if key == "101");
             assert!(fixture.updates.try_iter().any(left));
             // Nobody answers yet, so it is kept for later.
