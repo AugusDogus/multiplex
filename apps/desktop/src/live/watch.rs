@@ -147,10 +147,10 @@ impl Worker {
             self.answered(answered, stands);
         }
         // Once there is something to say, or the server is there.
-        if !self.watch.is_quiet()
-            && let Some(pressed) = self.pressed.take()
-        {
-            self.obey(pressed);
+        if !self.watch.is_quiet() {
+            for pressed in std::mem::take(&mut self.pressed) {
+                self.obey(pressed);
+            }
         }
         if let Some(state) = self.watch.gone.as_mut().and_then(|gone| gone.news()) {
             (self.send)(Update::Gone(Some(state)));
