@@ -271,7 +271,7 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
         }
         worker.follow_server();
         if worker.watch.is_refused() {
-            worker.cancel_download();
+            worker.pause_download();
             worker.stop();
             return Ended::Refused;
         }
