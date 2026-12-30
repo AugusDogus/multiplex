@@ -42,10 +42,12 @@ mod queue;
 mod room;
 mod timeline;
 mod tracks;
+mod watch;
 use account::{Reached, reach};
 use browse::or_empty;
 use chase::Chase;
 pub(crate) use flow::Flow;
+use flow::Lost;
 use going_on::GoingOn;
 pub(crate) use going_on::{Card, NextEpisode};
 pub(crate) use messages::{
@@ -53,6 +55,7 @@ pub(crate) use messages::{
 };
 use plan::{ServerTrack, ServerTracks, plex_selection};
 use timeline::{BEGINS_MS, Finish, Reports};
+use watch::Watch;
 
 pub(crate) struct Controller {
     pub commands: Sender<Command>,
@@ -204,8 +207,10 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         }
         if retry.elapsed() >= Duration::from_secs(20) {
             retry = Instant::now();
-            send(Update::RetrySync);
-            worker.send_places();
+            if !worker.watch.is_gone() {
+                send(Update::RetrySync);
+                worker.send_places();
+            }
         }
         let tick = Duration::from_millis(match &worker.player {
             // A loading player starts on the tick that finds it ready.
@@ -222,6 +227,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         while let Ok((_, server)) = worker.late.try_recv() {
             worker.add_server(server);
         }
+        worker.follow_server();
         worker.follow_reports();
         let mut changed = false;
         match rx.recv_timeout(delay) {
@@ -369,6 +375,9 @@ struct Worker {
     flow: Flow,
     /// The frame and position last seen, and since when.
     moved: Option<((u64, u64), Instant)>,
+    lost: Option<Lost>,
+    /// Whether the server answers.
+    watch: Watch,
     /// Where the title stood when its stream was lost.
     place_ms: u64,
     /// Whether this title has played at all. A Watch Together lobby holds it paused at 0:00, and
@@ -428,6 +437,8 @@ impl Worker {
             reports: Reports::new(send.clone()),
             flow: Flow::default(),
             moved: None,
+            lost: None,
+            watch: Watch::default(),
             place_ms: 0,
             played: false,
             send,
@@ -482,6 +493,7 @@ impl Worker {
 
     fn tick(&mut self) -> Result<()> {
         if self.has_stopped() {
+            self.tell_stopped();
             if let Some(tel) = self.standing() {
                 (self.send)(Update::Player(self.playing.clone(), tel, None));
             }
@@ -548,6 +560,7 @@ impl Worker {
             open,
         ))));
         self.session = session;
+        self.watch = Watch::default();
         self.catalog = catalog;
         Ok(())
     }
@@ -558,10 +571,11 @@ impl Worker {
             let sent = self.sending.take().map(thread::JoinHandle::join);
             self.recent_due |= matches!(sent, Some(Ok(true)));
         }
-        if self.recent_due && self.reports.are_sent() {
-            self.recent_due = false;
-            // What was there before stays, also when it cannot be read now.
-            if let Err(error) = self.refresh_recent()
+        if self.recent_due && self.reports.are_sent() && !self.session.pulse().is_lost() {
+            let recent = self.refresh_recent();
+            // What was there before stays until the server is back.
+            self.recent_due = recent.as_ref().is_err_and(Error::is_lost);
+            if let Err(error) = recent
                 && !error.is_lost()
             {
                 (self.send)(Update::Status(error.to_string()));
@@ -655,6 +669,9 @@ impl Worker {
                 | Command::Watchlist(_)
         ) {
             (self.send)(Update::Status(String::new()));
+        }
+        if cmd.is_press_for_server() {
+            self.look_now();
         }
         match cmd {
             Command::SetPinned(source, pinned, account) => {
@@ -1035,7 +1052,15 @@ impl Worker {
                 }
                 if let Some(tel) = self.standing().filter(|_| self.has_stopped()) {
                     match cmd {
-                        Command::Pause(true) => return Ok(()),
+                        Command::Pause(true) => {
+                            self.plays_later(false);
+                            return Ok(());
+                        }
+                        // It would go on by itself, so this is a pause.
+                        Command::Toggle if self.room.is_none() && self.plays_again() => {
+                            self.plays_later(false);
+                            return Ok(());
+                        }
                         Command::Seek(target) if self.room.is_none() => {
                             self.place_ms = target.resolve(&tel).unwrap_or(self.place_ms);
                             return Ok(());

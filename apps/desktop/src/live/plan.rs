@@ -150,13 +150,18 @@ impl Worker {
         let mut tel = player.telemetry();
         if matches!(self.flow, Flow::Stopped(_)) {
             tel.position_ms = self.place_ms;
-            tel.state = TransportState::Playing;
+            tel.state = match &self.lost {
+                Some(lost) if !lost.plays() => TransportState::Paused,
+                _ => TransportState::Playing,
+            };
             if let Some(room) = &self.room {
                 let clock = &room.state.syncplay;
                 tel.position_ms = clock.projected_position_ms(crate::net::now_ms());
-                if clock.snapshot().paused {
-                    tel.state = TransportState::Paused;
-                }
+                tel.state = if clock.snapshot().paused {
+                    TransportState::Paused
+                } else {
+                    TransportState::Playing
+                };
             }
         } else if let Some(ms) = player.sample()? {
             tel.position_ms = ms;

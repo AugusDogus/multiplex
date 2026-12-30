@@ -202,9 +202,11 @@ impl Places {
     }
 }
 
+type Opened = (Scope, Arc<Places>);
+
 /// Every [`Places`] that was opened, so all copies of a session share them.
 #[derive(Clone, Default)]
-pub(crate) struct Shelf(Arc<Mutex<Vec<(Scope, Arc<Places>)>>>);
+pub(crate) struct Shelf(Arc<Mutex<Vec<Opened>>>);
 
 impl Shelf {
     pub(crate) fn of(&self, scope: &Scope, is_kept: bool) -> Arc<Places> {
