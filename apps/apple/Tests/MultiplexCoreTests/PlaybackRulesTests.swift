@@ -23,13 +23,70 @@ struct PlaybackRulesTests {
 
     @Test func aStreamLostTwiceStaysClosedButTheNextTitlesIsReopened() {
         let start = ContinuousClock.now
-        var reopening = StreamReopening()
-        func lost(_ title: String, after seconds: Int) -> Bool { reopening.reopens(title, at: start + .seconds(seconds)) }
-        #expect(lost("1", after: 0))
-        #expect(!lost("1", after: 10))
-        #expect(lost("2", after: 12))
-        #expect(!lost("2", after: 20))
-        #expect(lost("2", after: 60))
+        var recovery = StreamRecovery()
+        func next(_ title: String, after seconds: Int, _ kind: StreamLoss.Kind = .brokeOff) -> StreamRecovery.Step {
+            recovery.lost(title, at: start + .seconds(seconds))
+            return recovery.next(kind, answers: true, at: start + .seconds(seconds))
+        }
+        #expect(next("1", after: 0) == .reopen(after: .zero))
+        #expect(next("1", after: 10) == .giveUp)
+        #expect(next("2", after: 12) == .reopen(after: .zero))
+        #expect(next("2", after: 20) == .giveUp)
+        #expect(next("2", after: 60) == .reopen(after: .zero))
+        // A file this device cannot play is said to be one at once, and a slow server is left alone.
+        #expect(next("3", after: 60, .neverOpened) == .giveUp)
+        #expect(next("4", after: 60, .silent) == .carryOn)
+    }
+
+    @Test func aServerThatIsAwayIsWaitedForTenMinutes() {
+        let start = ContinuousClock.now
+        var recovery = StreamRecovery()
+        recovery.lost("1", at: start)
+        for seconds in [0, 3, 300, 599] {
+            #expect(recovery.next(.brokeOff, answers: false, at: start + .seconds(seconds)) == .wait(.seconds(3)))
+        }
+        #expect(recovery.next(.brokeOff, answers: false, at: start + .seconds(600)) == .giveUp)
+        // Somebody who is back after that still sees it go on.
+        #expect(recovery.next(.brokeOff, answers: true, at: start + .seconds(900)) == .reopen(after: .zero))
+    }
+
+    @Test func aServerThatIsBackGetsAFewTriesToMakeAStream() {
+        let start = ContinuousClock.now
+        var recovery = StreamRecovery()
+        recovery.lost("1", at: start)
+        #expect(recovery.next(.silent, answers: false, at: start) == .wait(.seconds(3)))
+        #expect(recovery.next(.silent, answers: true, at: start + .seconds(3)) == .reopen(after: .zero))
+        for (seconds, pause) in [(5, 3), (10, 6), (20, 9)] {
+            recovery.lost("1", at: start + .seconds(seconds))
+            #expect(recovery.next(.neverOpened, answers: true, at: start + .seconds(seconds)) == .reopen(after: .seconds(pause)))
+        }
+        recovery.lost("1", at: start + .seconds(30))
+        #expect(recovery.next(.neverOpened, answers: true, at: start + .seconds(30)) == .giveUp)
+    }
+
+    @Test func aStreamThatEndsWellBeforeTheTitleBrokeOff() {
+        #expect(WatchRule.endsEarly(positionMs: 94_000, durationMs: 100_000))
+        #expect(!WatchRule.endsEarly(positionMs: 96_000, durationMs: 100_000))
+        #expect(WatchRule.reached(positionMs: 94_000, durationMs: 100_000, ended: true) == 94_000)
+        #expect(WatchRule.reached(positionMs: 96_000, durationMs: 100_000, ended: true) == 100_000)
+    }
+
+    @Test func aServerThatIsStartingDoesNotCountAsBack() async {
+        func check(identity: Int, libraries: Int) async -> ReachWhy? {
+            let host = Fixtures.server.uri.host ?? ""
+            let http = FakeHTTP([
+                "\(host)/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"\#(Fixtures.server.machineIdentifier)"}}"#, status: identity),
+                "\(host)/library/sections": FakeHTTP.json("{}", status: libraries),
+            ])
+            return await Discovery.check(PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http), Fixtures.server)
+        }
+        #expect(await check(identity: 200, libraries: 200) == nil)
+        #expect(await check(identity: 503, libraries: 503) == .serverError)
+        #expect(await check(identity: 200, libraries: 503) == .serverError)
+        // It refuses this viewer, and is there.
+        #expect(await check(identity: 200, libraries: 401) == nil)
+        let nobody = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([:]))
+        #expect(await Discovery.check(nobody, Fixtures.server) == .server)
     }
 
     @Test func aSilentServerIsToldApartFromASlowOne() {

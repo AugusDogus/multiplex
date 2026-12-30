@@ -15,9 +15,9 @@ import os
 public final class AVPlayerPlaybackEngine: PlaybackController {
     public let backend = PlaybackBackend.avFoundation
     public private(set) var state = PlaybackState()
-    @ObservationIgnored public var onEnded: (@MainActor () -> Void)?
+    @ObservationIgnored public var onEnded: (@MainActor () -> Bool)?
     @ObservationIgnored public var onTracksLoaded: (@MainActor () -> Void)?
-    @ObservationIgnored public var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)?
+    @ObservationIgnored public var onStreamLost: (@MainActor (StreamLoss) -> Bool)?
     @ObservationIgnored public let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
@@ -218,7 +218,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             MainActor.assumeIsolated {
                 guard let self, self.loadGeneration == generation else { return }
                 self.state.status = .ended
-                self.onEnded?()
+                if self.onEnded?() == false { self.state.status = .loading }
             }
         }
         // PMS drops a transcode that sat paused for a few minutes, and answers its segments with 404.
@@ -234,7 +234,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                     guard let self, self.loadGeneration == generation,
                           self.player.currentItem?.errorLog()?.events.last?.errorStatusCode == Self.notFoundStatus
                     else { return }
-                    _ = self.onStreamLost?(self.lostSnapshot(autoplay: self.player.timeControlStatus != .paused || self.state.isHeld || self.pendingAutoplay))
+                    let isUnderWay = self.player.timeControlStatus != .paused || self.state.isHeld || self.pendingAutoplay
+                    _ = self.onStreamLost?(StreamLoss(.brokeOff, at: self.lostSnapshot(autoplay: isUnderWay)))
                 }
             })
         }
@@ -248,21 +249,22 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             MainActor.assumeIsolated {
                 guard let self, self.loadGeneration == generation else { return }
                 Self.log.error("Stream lost: \(failure.details ?? "", privacy: .public)")
-                let snapshot = self.lostSnapshot(autoplay: true)
-                if self.onStreamLost?(snapshot) == true { return }
-                self.state.positionMs = snapshot.positionMs
-                self.state.status = .failed(failure)
+                self.lose(.brokeOff, failure)
             }
         })
         starvationTask = Task { [weak self] in
-            var starvation = Starvation(), cut = Starvation(patience: Starvation.cutFile)
+            var starvation = Starvation(), cut = Starvation(patience: Starvation.cutFile), doubt = Starvation(patience: Starvation.doubt)
+            var isDoubted = false
             while true {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.loadGeneration == generation else { return }
                 let isWaiting = self.state.isUnderWay && self.state.isBuffering && !self.isAwaitingDecision
                 let bufferedMs = self.reading.bufferedMs.last?.upperBound
                 // Only once some of it is here: a server may have to wake its disk first.
-                if cut.isStarved(isWaiting: isWaiting && isFile && bufferedMs != nil, bufferedMs: bufferedMs), self.onStreamLost?(self.lostSnapshot(autoplay: true)) == true { return }
+                if cut.isStarved(isWaiting: isWaiting && isFile && bufferedMs != nil, bufferedMs: bufferedMs), self.onStreamLost?(StreamLoss(.brokeOff, at: self.lostSnapshot(autoplay: true))) == true { return }
+                let isInDoubt = doubt.isStarved(isWaiting: isWaiting, bufferedMs: bufferedMs)
+                if isInDoubt, !isDoubted { _ = self.onStreamLost?(StreamLoss(.silent, at: self.lostSnapshot(autoplay: self.state.wantsToPlay))) }
+                isDoubted = isInDoubt
                 let isStarved = starvation.isStarved(isWaiting: isWaiting, bufferedMs: bufferedMs)
                 if self.state.isStarved != isStarved { self.state.isStarved = isStarved }
             }
@@ -273,10 +275,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
                 self.isAwaitingDecision = false
                 if let failure {
-                    self.pendingAutoplay = false
-                    if self.isLive, self.onStreamLost?(self.lostSnapshot(autoplay: true)) == true { return }
-                    self.state.status = .failed(failure)
-                    return
+                    return self.lose(self.isLive ? .brokeOff : .neverOpened, failure)
                 }
                 self.player.replaceCurrentItem(with: item)
                 if !source.isLive { self.detectHDR(source.url, generation: generation) }
@@ -291,6 +290,42 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     private func lostSnapshot(autoplay: Bool) -> LivePlaybackSnapshot {
         LivePlaybackSnapshot(positionMs: seekTargetMs ?? state.positionMs, autoplay: autoplay)
+    }
+
+    /// Hands a lost stream over, or shows that it failed when nobody takes it.
+    private func lose(_ kind: StreamLoss.Kind, _ failure: Problem) {
+        // It may have failed on its way to where the viewer was. That stays the place while somebody looks after it.
+        let place = LivePlaybackSnapshot(positionMs: resumeTargetMs ?? lostSnapshot(autoplay: true).positionMs, autoplay: state.wantsToPlay)
+        state.positionMs = place.positionMs
+        guard onStreamLost?(StreamLoss(kind, at: place, failure: failure)) != true else { return }
+        settle(.failed(failure))
+    }
+
+    public func awaitServer(at place: LivePlaybackSnapshot) {
+        settle(.loading)
+        state.isAwaitingServer = true
+        state.isBuffering = true
+        state.positionMs = place.positionMs
+        state.wantsToPlay = place.autoplay
+    }
+
+    public func settle(_ status: PlaybackStatus) {
+        // Nothing more is heard of the old stream. Its item stays, for its picture.
+        loadGeneration &+= 1
+        removeObservers()
+        player.pause()
+        pendingResumeSeekMs = nil
+        resumeTargetMs = nil
+        seekTargetMs = nil
+        pendingAutoplay = false
+        isAwaitingDecision = false
+        state.isAwaitingServer = false
+        state.isStarved = false
+        state.isSeeking = false
+        state.isHeld = false
+        state.isBuffering = false
+        state.isReadyToPlay = false
+        state.status = status
     }
 
     private func detectHDR(_ url: URL, generation: UInt64) {
@@ -325,15 +360,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 playIfPending()
             }
         case .failed:
-            state.isReadyToPlay = false
-            // It may have failed on its way to where the viewer was.
-            state.positionMs = resumeTargetMs ?? lostSnapshot(autoplay: true).positionMs
-            pendingResumeSeekMs = nil
-            resumeTargetMs = nil
-            pendingAutoplay = false
             // A channel that did not open the first time often does the second, once the tuner is ready.
-            if isLive, onStreamLost?(lostSnapshot(autoplay: true)) == true { return }
-            state.status = .failed(.stopped(by: player.currentItem?.error))
+            let kind: StreamLoss.Kind = isLive || state.isReadyToPlay ? .brokeOff : .neverOpened
+            state.isReadyToPlay = false
+            lose(kind, .stopped(by: player.currentItem?.error))
         case .unknown:
             state.isReadyToPlay = false
         @unknown default:
@@ -366,6 +396,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public func play() {
         state.wantsToPlay = true
         state.isHeld = false
+        if state.isAwaitingServer { return }
         if resumeTargetMs != nil || isAwaitingDecision {
             pendingAutoplay = true
             return
@@ -381,6 +412,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     }
 
     public func seek(toMs positionMs: UInt64) {
+        if state.isAwaitingServer {
+            state.positionMs = positionMs
+            return
+        }
         if !state.isReadyToPlay {
             pendingResumeSeekMs = positionMs
             resumeTargetMs = positionMs
@@ -434,7 +469,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// AVPlayer has no speed at which it stands still and still counts as playing, so it pauses here
     /// and `state` says what is meant.
     public func hold(_ held: Bool) {
-        guard held != state.isHeld else { return }
+        guard held != state.isHeld, !state.isAwaitingServer else { return }
         state.isHeld = held
         // On the way to a place it goes on once it is there.
         if held { player.pause() } else if resumeTargetMs != nil { pendingAutoplay = true } else { player.play() }
@@ -709,9 +744,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
         // A channel's failure arrives through its status, which may open it again.
         if !isLive, let error = player.currentItem?.error {
-            state.positionMs = resumeTargetMs ?? lostSnapshot(autoplay: true).positionMs
-            state.status = .failed(.stopped(by: error))
-            return
+            return lose(state.isReadyToPlay ? .brokeOff : .neverOpened, .stopped(by: error))
         }
         if resumeTargetMs != nil {
             state.status = pendingAutoplay ? .loading : .paused

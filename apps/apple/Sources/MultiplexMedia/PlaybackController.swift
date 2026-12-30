@@ -71,6 +71,8 @@ public struct PlaybackState: Sendable, Equatable {
     public var isBuffering = false
     /// Waiting for a server that has sent nothing for a while. The player keeps trying.
     public var isStarved = false
+    /// The stream is lost, and its server is asked until it is back. The last picture stays.
+    public var isAwaitingServer = false
     /// On its way to another place. `positionMs` is that place already.
     public var isSeeking = false
     /// The picture stands still although the player plays: see `PlaybackController.hold`.
@@ -149,14 +151,19 @@ public enum PlaybackBackend: String, Sendable, CaseIterable {
 public protocol PlaybackController: AnyObject, Sendable {
     var backend: PlaybackBackend { get }
     var state: PlaybackState { get }
-    /// Called once when the current item plays to its end (music queue advance, rotation).
-    var onEnded: (@MainActor () -> Void)? { get set }
+    /// Called once when the current item plays to its end (music queue advance, rotation). Returns whether
+    /// that was the end, and not a stream that broke off.
+    var onEnded: (@MainActor () -> Bool)? { get set }
     /// Called when the loaded asset finishes discovering its native audio and subtitle tracks.
     var onTracksLoaded: (@MainActor () -> Void)? { get set }
-    /// Called with where the viewer was, or was seeking to, when the server stops serving the open
-    /// stream. Returns whether it is being reopened.
-    var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)? { get set }
+    /// Called when the open stream is lost. Returns whether something is done about it; else it failed.
+    var onStreamLost: (@MainActor (StreamLoss) -> Bool)? { get set }
 
+    /// Stands still at `place` with its last picture until another `load`. Playing, pausing and seeking
+    /// only change what that has to do.
+    func awaitServer(at place: LivePlaybackSnapshot)
+    /// Leaves a lost stream at `status`, because it is not opened again.
+    func settle(_ status: PlaybackStatus)
     /// Leaves what played and shows that the next item is on its way.
     func awaitItem()
     func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool)

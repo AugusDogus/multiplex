@@ -59,9 +59,13 @@ struct PlaybackErrorCard: View {
 
     var body: some View {
         VStack(spacing: theme.gap) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(theme.font(.display))
-                .foregroundStyle(theme.palette.warning.color)
+            if app.player.isWaitingForServer {
+                ProgressView().controlSize(.large).accessibilityHidden(true)
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(theme.font(.display))
+                    .foregroundStyle(theme.palette.warning.color)
+            }
             Text([problem.message, resumption].compactMap(\.self).joined(separator: " "))
                 .font(theme.font(.body))
                 .foregroundStyle(theme.palette.textPrimary.color)
@@ -93,6 +97,8 @@ struct PlaybackErrorCard: View {
 
     /// Where the video goes on once it is opened again.
     private var resumption: String? {
+        // It says so already.
+        if app.player.isWaitingForServer { return nil }
         if app.room.isActive, app.room.link == .connected { return "Trying again goes on from where the room is." }
         guard app.player.current?.playable != .live, app.player.controller.state.positionMs > 0 else { return nil }
         return "Your place is kept."
@@ -101,7 +107,7 @@ struct PlaybackErrorCard: View {
     @ViewBuilder private var recovery: some View {
         Button(ReachCopy.tryAgain, systemImage: "arrow.clockwise") { app.player.retryCurrent() }
             .multiplexButton(prominent: true)
-        if app.player.hasMatchingPlaybackServer, app.player.current?.playable != .live, let lower = app.player.quality.lower {
+        if !app.player.isWaitingForServer, app.player.hasMatchingPlaybackServer, app.player.current?.playable != .live, let lower = app.player.quality.lower {
             Button("Lower Quality", systemImage: "slider.horizontal.3") { app.player.setQuality(lower) }
                 .multiplexButton()
         }

@@ -197,6 +197,17 @@ struct ReachingTests {
         #expect(state.reason == "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now. You are still signed in as Augie.")
     }
 
+    @Test func aPlayerSaysTheSameAndHowItGoesOn() {
+        func words(_ why: ReachWhy?, _ goingOn: PlayerWait.GoingOn) -> String { PlayerWait(server: "Haus", why: why, what: "the video", goingOn: goingOn).words }
+        #expect(words(.server, .byItself) == "Cannot reach Haus. It does not answer. It may be off, or on a network this device cannot get to. "
+            + "Once it is back, the video goes on by itself from the same place.")
+        #expect(words(.serverError, .paused) == "Cannot reach Haus. It answers, but only with an error. It may still be starting. "
+            + "Once it is back, the video can go on from the same place. It stays paused until then.")
+        #expect(words(.server, .whereTheRoomIs).hasSuffix("Once it is back, the video goes on from where the room is."))
+        // The server is there, and only slow.
+        #expect(words(nil, .byItself) == "Waiting for Haus. It is taking a long time to answer. Once it comes, the video goes on by itself from the same place.")
+    }
+
     @Test func onlyAnotherServerThatAnswersIsOffered() {
         #expect(Unreached(.server, server: haus, servers: [haus, cabin]).other == cabin)
         #expect(Unreached(.server, server: cabin, servers: [haus, cabin]).other == nil)

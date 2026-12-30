@@ -113,6 +113,8 @@ public struct Starvation: Sendable {
     /// A Plex server ends every file it is sending to an account when something the account played has
     /// stopped. The player asks for the rest only once its own half minute is over.
     public static let cutFile = Duration.seconds(5)
+    /// How long until somebody looks whether the server is still there.
+    public static let doubt = Duration.seconds(8)
 
     private let patience: Duration
     private var last: (bufferedMs: UInt64?, at: ContinuousClock.Instant)?
@@ -131,19 +133,79 @@ public struct Starvation: Sendable {
     }
 }
 
-/// Decides whether to reopen a stream the server dropped.
-public struct StreamReopening: Sendable {
-    /// One lost again within this long of being reopened is not coming back.
-    private static let interval = Duration.seconds(30)
-    private var last: (title: String, at: ContinuousClock.Instant)?
+/// A stream that no longer plays, and where the viewer was in it.
+public struct StreamLoss: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        /// It played, and broke off.
+        case brokeOff
+        /// It did not open. A server that answers and sends such a stream has nothing better to send.
+        case neverOpened
+        /// Nothing has come for a while. The server may only be slow.
+        case silent
+        /// It ended well before the title does.
+        case endedEarly
+    }
+
+    public let kind: Kind
+    public let snapshot: LivePlaybackSnapshot
+    /// What to say when it is not coming back.
+    public let failure: Problem
+
+    public init(_ kind: Kind, at snapshot: LivePlaybackSnapshot, failure: Problem = .stopped(by: nil)) {
+        self.kind = kind
+        self.snapshot = snapshot
+        self.failure = failure
+    }
+}
+
+/// Decides what becomes of a stream that broke off. A server that is away is waited for, and one that
+/// answers but sends nothing that plays is not asked forever.
+public struct StreamRecovery: Sendable {
+    public enum Step: Sendable, Equatable {
+        case reopen(after: Duration)
+        /// Ask the server again after this long.
+        case wait(Duration)
+        /// The server is only slow, and its stream still comes.
+        case carryOn
+        case giveUp
+    }
+
+    /// After this long nobody may be there any more, and the title would start in an empty room.
+    static let patience = Duration.seconds(600)
+    static let pause = Duration.seconds(3)
+    /// A stream that plays this long after it was opened again is a new one.
+    static let settled = Duration.seconds(30)
+
+    private var title: String?
+    private var lostAt = ContinuousClock.now
+    private var reopenedAt: ContinuousClock.Instant?
+    private var reopenings = 0
+    private var wasAway = false
 
     public init() {}
 
-    /// Whether to reopen the stream of `title`, lost at `now`.
-    public mutating func reopens(_ title: String, at now: ContinuousClock.Instant = .now) -> Bool {
-        if let last, last.title == title, now - last.at < Self.interval { return false }
-        last = (title, now)
-        return true
+    /// The stream of `title` was lost at `now`.
+    public mutating func lost(_ title: String, at now: ContinuousClock.Instant = .now) {
+        if title == self.title, let reopenedAt, now - reopenedAt < Self.settled { return }
+        self = StreamRecovery()
+        self.title = title
+        lostAt = now
+    }
+
+    /// What to do now that the server was asked whether it is there.
+    public mutating func next(_ kind: StreamLoss.Kind, answers: Bool, at now: ContinuousClock.Instant = .now) -> Step {
+        guard answers else {
+            wasAway = true
+            return now - lostAt < Self.patience ? .wait(Self.pause) : .giveUp
+        }
+        if !wasAway, kind == .silent { return .carryOn }
+        // One that was away may need a few tries until it can make a stream again.
+        guard reopenings < (wasAway ? 4 : kind == .neverOpened ? 0 : 1) else { return .giveUp }
+        defer {
+            reopenings += 1
+            reopenedAt = now
+        }
+        return .reopen(after: Self.pause * reopenings)
     }
 }
 
