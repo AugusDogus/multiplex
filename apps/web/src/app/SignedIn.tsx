@@ -5,6 +5,7 @@ import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
 import type { MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
+import type { Playlist } from "../client/playlists";
 import { PlayQueue } from "../client/playQueue";
 import { Problem } from "../client/problem";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
@@ -35,6 +36,7 @@ import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
 import { Panels } from "./Panels";
 import { PeoplePictures } from "./pictures";
 import { PersonPage } from "./PersonPage";
+import { PlaylistPage } from "./PlaylistPage";
 import { PhotoViewer } from "./PhotoViewer";
 import { usePins } from "./pins";
 import { playing } from "./playing";
@@ -211,18 +213,21 @@ export function SignedIn(props: {
       void pins.toggle(source, isPinned ? "unpin" : "pin"),
     onRetryServer: serverLibraries.retry,
   };
-  /** The library a collection is in: the one it was opened from, else the one its titles name. */
+  /** Playlists seen in this tab, by server and number, so that Back opens one at once. */
+  const [playlists] = useState(() => new Map<string, Playlist>());
+  const playlistId = (ratingKey: string) => `${here}:${ratingKey}`;
+  /** The library a list is in: the one it was opened from, else the one its titles name. */
   const [shelves, setShelves] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const shelve = (collection: string, sectionKey: string) =>
-    setShelves((now) =>
-      now.get(collection) === sectionKey ? now : new Map(now).set(collection, sectionKey),
-    );
-  /** The library page on screen, or the one that a collection on screen belongs to. */
+  const shelve = (list: string, sectionKey: string) =>
+    setShelves((now) => (now.get(list) === sectionKey ? now : new Map(now).set(list, sectionKey)));
+  /** The library page on screen, or the one that a collection or playlist on screen belongs to. */
   const libraryRoute = ((): LibraryRoute | undefined => {
     if (view.kind === "Library" || view.kind === "Section") return view;
-    const sectionKey = view.kind === "Collection" ? shelves.get(view.ratingKey) : undefined;
+    if (view.kind !== "Collection" && view.kind !== "Playlist") return undefined;
+    const sectionKey = shelves.get(view.ratingKey);
+    const pivot = view.kind === "Collection" ? "collections" : "playlists";
     return sectionKey !== undefined && LibraryTabs.has(catalog, sectionKey)
-      ? { kind: "Section", sectionKey, pivot: "collections" }
+      ? { kind: "Section", sectionKey, pivot }
       : undefined;
   })();
   /** The page of an item, which stays as it was behind a photo opened from it. */
@@ -410,6 +415,12 @@ export function SignedIn(props: {
                         nav.open({ kind: "Collection", ratingKey, title, about: collection });
                       }}
                       onTune={player.tune}
+                      onOpenPlaylist={(playlist, sectionKey) => {
+                        const { ratingKey, title } = playlist;
+                        shelve(ratingKey, sectionKey);
+                        playlists.set(playlistId(ratingKey), playlist);
+                        nav.open({ kind: "Playlist", ratingKey, title });
+                      }}
                     />
                   ) : view.kind === "Hub" ? (
                     <GridPage startsWith="Posters">
@@ -436,11 +447,35 @@ export function SignedIn(props: {
                         shape="poster"
                         onBack={() => nav.back(home)}
                         onLoaded={(titles) => {
-                          const section = titles.find(
-                            (item) => item.librarySectionID !== undefined,
-                          );
-                          if (section?.librarySectionID !== undefined)
-                            shelve(view.ratingKey, String(section.librarySectionID));
+                          const section = sectionOf(titles);
+                          if (section !== undefined) shelve(view.ratingKey, String(section));
+                        }}
+                        onSelect={items.open}
+                        onPlay={play}
+                        onWatchTogether={watchTogether}
+                      />
+                    </GridPage>
+                  ) : view.kind === "Playlist" ? (
+                    <GridPage startsWith="Words">
+                      <PlaylistPage
+                        key={playlistId(view.ratingKey)}
+                        client={client}
+                        server={catalog.server}
+                        ratingKey={view.ratingKey}
+                        title={view.title}
+                        known={playlists.get(playlistId(view.ratingKey))}
+                        onKnown={(playlist) => playlists.set(playlistId(view.ratingKey), playlist)}
+                        onBack={() => nav.back(libraryRoute ?? home)}
+                        onDeleted={() => {
+                          playlists.delete(playlistId(view.ratingKey));
+                          nav.back(libraryRoute ?? home);
+                        }}
+                        onLoaded={(titles) => {
+                          // One can hold titles of several libraries: it stays in the one it was
+                          // opened from.
+                          const section = sectionOf(titles);
+                          if (section !== undefined && !shelves.has(view.ratingKey))
+                            shelve(view.ratingKey, String(section));
                         }}
                         onSelect={items.open}
                         onPlay={play}
@@ -554,6 +589,10 @@ export function SignedIn(props: {
     </ServerImages>
   );
 }
+
+/** The library that the titles of a list name. */
+const sectionOf = (titles: readonly MediaItem[]) =>
+  titles.find((item) => item.librarySectionID !== undefined)?.librarySectionID;
 
 function GridPage(props: {
   /** Whether the page starts with words, which stand lower in their line than a poster would. */

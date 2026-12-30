@@ -100,6 +100,7 @@ export function createWebClient(ctx: PlexContext) {
     collectionOf: (server: VerifiedServer, ratingKey: string, items: readonly MediaItem[]) =>
       Library.collectionOf(ctx, server, ratingKey, items),
     playlists: (server: VerifiedServer) => Playlists.list(ctx, server),
+    playlist: (server: VerifiedServer, ratingKey: string) => Playlists.get(ctx, server, ratingKey),
     playlistItems: (server: VerifiedServer, ratingKey: string) =>
       Playlists.items(ctx, server, ratingKey),
     createPlaylist: (server: VerifiedServer, title: string, item: MediaItem) =>

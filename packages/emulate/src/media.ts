@@ -706,6 +706,13 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         },
       });
     }
+    const plOne = /^\/playlists\/(\d+)$/.exec(path)?.[1];
+    if (plOne) {
+      const pl = playlists.find((entry) => entry.ratingKey === plOne);
+      return pl
+        ? metadata([serializePlaylist(pl)])
+        : Response.json({ error: "Unknown playlist." }, { status: 404 });
+    }
     const plItems = /^\/playlists\/(\d+)\/items$/.exec(path)?.[1];
     if (plItems) {
       const pl = playlists.find((entry) => entry.ratingKey === plItems);
@@ -713,7 +720,11 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       return page(
         req,
         q,
-        pl.itemKeys.flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
+        pl.itemKeys.flatMap((key) =>
+          items
+            .filter((i) => i.ratingKey === key)
+            .map((i) => ({ ...decorate(i), ...sectionOf(key) })),
+        ),
       );
     }
     if (path === "/hubs/search") {

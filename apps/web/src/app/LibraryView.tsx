@@ -19,7 +19,7 @@ import {
   type SectionHub,
 } from "../client/library";
 import { SidebarPins } from "../client/pinnedSources";
-import { type Playlist, Playlists } from "../client/playlists";
+import { type Playlist, Playlists, type PlaylistType } from "../client/playlists";
 import { Button } from "../components/ui/button";
 import { LibraryControls } from "../components/v1/LibraryControls";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
@@ -51,6 +51,13 @@ const gridShape: Record<MediaKind, GridShape> = {
   music: "square",
   liveTv: "poster",
   photos: "photo",
+};
+
+/** The shape of what a playlist holds. */
+export const playlistShape: Record<PlaylistType, GridShape> = {
+  video: "poster",
+  audio: "square",
+  photo: "photo",
 };
 
 const drawable = (library: Library) =>
@@ -139,7 +146,7 @@ export const LibraryTabs = {
     tab.kind === "LiveTv" ? MediaKind.label("liveTv") : sectionTitle(tab.library),
 } as const;
 
-type ItemActions = {
+export type ItemActions = {
   /** Opens an item; a photo turns to the others in `list`. */
   readonly onSelect: (item: MediaItem, list?: readonly MediaItem[]) => void;
   /** Plays an item, and after a song the ones that follow it in `list`. */
@@ -160,6 +167,8 @@ export function LibraryView(
     /** Opens the page of a collection in the library `sectionKey`. */
     readonly onOpenCollection: (collection: Collection, sectionKey: string) => void;
     readonly onTune: (channel: Channel) => void;
+    /** Opens the page of a playlist, from the library `sectionKey`. */
+    readonly onOpenPlaylist: (playlist: Playlist, sectionKey: string) => void;
   },
 ) {
   const { client, catalog, route } = props;
@@ -201,6 +210,7 @@ export function LibraryView(
           onOpenCollection={(collection) =>
             props.onOpenCollection(collection, current.library.section.key)
           }
+          onOpenPlaylist={(playlist) => props.onOpenPlaylist(playlist, current.library.section.key)}
           onSelect={props.onSelect}
           onPlay={props.onPlay}
           onWatchTogether={props.onWatchTogether}
@@ -223,6 +233,7 @@ function Section(
     readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
     readonly onOpenHub: (hub: HubPage) => void;
     readonly onOpenCollection: (collection: Collection) => void;
+    readonly onOpenPlaylist: (playlist: Playlist) => void;
   },
 ) {
   const { client, server, library, onRoute } = props;
@@ -255,7 +266,7 @@ function Section(
     case "collections":
       return <Collections {...shared} onOpen={props.onOpenCollection} />;
     case "playlists":
-      return <LibraryPlaylists {...shared} />;
+      return <LibraryPlaylists {...shared} onOpen={props.onOpenPlaylist} />;
     case "categories":
       return (
         <Categories
@@ -300,7 +311,7 @@ function useLoaded<A>(
       cancelled = true;
     };
   }, [...dependencies, attempt, revision]);
-  return { state, setState, retry: () => setAttempt((a) => a + 1) };
+  return { state, retry: () => setAttempt((a) => a + 1) };
 }
 
 /** Pictures start as far below the header as the words that head a row do. */
@@ -458,38 +469,18 @@ function Collections(props: SectionProps & { readonly onOpen: (collection: Colle
   );
 }
 
-function LibraryPlaylists(props: SectionProps) {
+function LibraryPlaylists(props: SectionProps & { readonly onOpen: (playlist: Playlist) => void }) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
   const playlistType = Playlists.forKind(library.kind);
-  const [open, setOpen] = useState<Playlist | null>(null);
-  const { state, setState, retry } = useLoaded(
+  const hrefOf = useServerHref();
+  const { state, retry } = useLoaded(
     () =>
       client
         .playlists(server)
         .pipe(Effect.map((all) => all.filter((p) => p.playlistType === playlistType))),
     [client, server, playlistType],
   );
-  if (open !== null)
-    return (
-      <ListView
-        {...props}
-        list={{ kind: "Playlist", playlist: open }}
-        shape={gridShape[library.kind]}
-        onBack={() => setOpen(null)}
-        onDeleted={(playlist) => {
-          setState((now) =>
-            now.kind === "Loaded"
-              ? {
-                  kind: "Loaded",
-                  value: now.value.filter((p) => p.ratingKey !== playlist.ratingKey),
-                }
-              : now,
-          );
-          setOpen(null);
-        }}
-      />
-    );
   if (state.kind === "Loading")
     return (
       <div className={topOfGrid}>
@@ -514,7 +505,12 @@ function LibraryPlaylists(props: SectionProps) {
             }
             thumb={playlist.composite}
             shape={playlist.playlistType === "audio" ? "square" : "poster"}
-            onOpen={() => setOpen(playlist)}
+            href={hrefOf({
+              kind: "Playlist",
+              ratingKey: playlist.ratingKey,
+              title: playlist.title,
+            })}
+            onOpen={() => props.onOpen(playlist)}
           />
         </li>
       ))}
