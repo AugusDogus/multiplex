@@ -1781,6 +1781,218 @@ static void test_dropped_transcode(void) {
   OK(media.close(&player));
 }
 
+/* A film whose video the server copies. It can only cut where the film allows,
+ * but lists even pieces of ten seconds, as a real PMS does. */
+typedef struct CopyServer {
+  unsigned starts, first; /* The piece it began with, */
+  uint64_t from_ms;       /* and where that really starts. */
+  uint64_t zero_ms;       /* What the stamps count from. */
+  bool cut;               /* The next piece breaks off. */
+} CopyServer;
+enum { COPY_MS = 10000, COPY_PIECES = 40 };
+
+/* Where a picture may start a piece: uneven, 2.3 to 9.1 s from the next. */
+static uint64_t copy_key(uint64_t at, bool after) {
+  static const unsigned steps[] = {5650, 2300, 9100, 6200, 3350, 7400};
+  uint64_t key = 0, next = 0;
+  for (size_t i = 0; next <= at; ++i) {
+    key = next;
+    next += steps[i % 6];
+  }
+  return after && key < at ? next : key;
+}
+/* Each piece after the first ends at the first such picture from its time on. */
+static uint64_t copy_starts(const CopyServer *s, unsigned piece) {
+  return piece <= s->first ? s->from_ms
+                           : copy_key((uint64_t)piece * COPY_MS, true);
+}
+static size_t ts_table(uint8_t *out, uint16_t pid, const uint8_t *section,
+                       size_t len) {
+  memset(out, 0xff, 188);
+  out[0] = 0x47;
+  out[1] = (uint8_t)(0x40 | pid >> 8);
+  out[2] = (uint8_t)pid;
+  out[3] = 0x10;
+  out[4] = 0;
+  memcpy(out + 5, section, len);
+  return 188;
+}
+static size_t ts_pes(uint8_t *out, uint16_t pid, uint64_t ms) {
+  const uint64_t t = ms * 90;
+  const uint8_t head[] = {0x47, (uint8_t)(0x40 | pid >> 8), (uint8_t)pid, 0x10,
+                          0, 0, 1, pid == 256 ? 0xe0 : 0xc0, 0, 178, 0x80, 0x80,
+                          5, (uint8_t)(0x21 | (t >> 29 & 14)),
+                          (uint8_t)(t >> 22), (uint8_t)(1 | (t >> 14 & 254)),
+                          (uint8_t)(t >> 7), (uint8_t)(1 | t << 1)};
+  memset(out, 0xff, 188);
+  memcpy(out, head, sizeof(head));
+  return 188;
+}
+/* A picture and some sound every 50 ms. The sound is a little ahead. */
+static size_t copy_piece(const CopyServer *s, unsigned piece, uint8_t *out,
+                         size_t cap) {
+  static const uint8_t pat[] = {0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1,
+                                0xf0, 0, 0, 0, 0, 0};
+  static const uint8_t pmt[] = {2,    0xb0, 23,   0,    1,    0xc1, 0,    0, 0xe1,
+                                0,    0xf0, 0,    0x1b, 0xe1, 0,    0xf0, 0, 0x0f,
+                                0xe1, 1,    0xf0, 0,    0,    0,    0,    0};
+  size_t n = ts_table(out, 0, pat, sizeof(pat));
+  n += ts_table(out + n, 4096, pmt, sizeof(pmt));
+  const uint64_t end = copy_starts(s, piece + 1);
+  for (uint64_t at = copy_starts(s, piece); at < end; at += 50) {
+    assert(n + 376 <= cap);
+    n += ts_pes(out + n, 256, at + s->zero_ms);
+    n += ts_pes(out + n, 257, at + s->zero_ms - (at ? 30 : 0));
+  }
+  return n;
+}
+static MpxStatus copy_request(void *ctx, const char *method, const char *url,
+                              const char *headers, const uint8_t *body,
+                              size_t len, uint8_t *buf, size_t cap,
+                              MpxHttpResponse *resp) {
+  (void)method, (void)headers, (void)body, (void)len;
+  CopyServer *s = ctx;
+  size_t n = 0;
+  *resp = (MpxHttpResponse){.status_code = 200};
+  if (strstr(url, "/start.m3u8?")) {
+    const char *offset = strstr(url, "&offset=");
+    const uint64_t at = offset ? (uint64_t)(atof(offset + 8) * 1000.0 + .5) : 0;
+    ++s->starts;
+    s->first = (unsigned)(at / COPY_MS);
+    s->from_ms = copy_key((uint64_t)s->first * COPY_MS, false);
+    n = (size_t)snprintf((char *)buf, cap,
+                         "#EXTM3U\n#EXT-X-START:TIME-OFFSET=%.3f\n",
+                         (double)at / 1000.0);
+    for (unsigned i = 0; i < COPY_PIECES; ++i)
+      n += (size_t)snprintf((char *)buf + n, cap - n,
+                            "#EXTINF:10.000,\n/%05u.ts\n", i);
+    n += (size_t)snprintf((char *)buf + n, cap - n, "#EXT-X-ENDLIST\n");
+  } else if (strstr(url, ".ts")) {
+    unsigned i;
+    assert(sscanf(strstr(url, ".ts") - 5, "%5u", &i) == 1 && i >= s->first);
+    n = copy_piece(s, i, buf, cap);
+  }
+  assert(n <= cap); /* A stop has no answer. */
+  resp->body_len = n;
+  return MPX_OK;
+}
+static MpxStatus copy_stream(void *ctx, const char *method, const char *url,
+                             const char *headers, const uint8_t *body,
+                             size_t len, MpxHttpBodySink on_chunk,
+                             void *chunk_ctx,
+                             MpxHttpResponse *resp) {
+  static uint8_t piece[262144];
+  CopyServer *s = ctx;
+  MpxStatus st = copy_request(ctx, method, url, headers, body, len, piece,
+                              sizeof(piece), resp);
+  if (st == MPX_OK && s->cut) {
+    s->cut = false;
+    st = on_chunk(chunk_ctx, piece, 188u * 20u);
+    return st == MPX_OK ? MPX_ERR_TIMEOUT : st;
+  }
+  return st == MPX_OK ? on_chunk(chunk_ctx, piece, resp->body_len) : st;
+}
+/* What arrived for the title since the last jump, by the stamps. */
+typedef struct Arrived {
+  uint64_t zero_ms, from, to;
+  bool any;
+} Arrived;
+static void arrived(void *ctx, uint16_t pid, bool video, uint64_t pts,
+                    const uint8_t *data, size_t n) {
+  (void)pid, (void)data, (void)n;
+  Arrived *a = ctx;
+  if (!video)
+    return;
+  if (!a->any)
+    a->from = pts - a->zero_ms;
+  a->to = pts - a->zero_ms;
+  a->any = true;
+}
+static void forget(void *ctx, uint64_t target) {
+  (void)target;
+  ((Arrived *)ctx)->any = false;
+}
+/* Where the player is has arrived, and the piece it names is the one there. The
+ * next one is fetched up to 100 ms early, so that the sound does not run dry. */
+static void copy_is_right(const MpxMediaPlayer *p, const Arrived *a,
+                          uint64_t at) {
+  if (p->position_ms != at || a->from > at || a->to + 50 < at ||
+      p->segment_start_ms > at + 100 || p->segment_end_ms <= at ||
+      p->segment_end_ms > a->to + 50 || p->segment_end_ms + 100 < a->to)
+    printf("  at %llu, wanted %llu: piece %llu to %llu, arrived %llu to %llu\n",
+           (unsigned long long)p->position_ms, (unsigned long long)at,
+           (unsigned long long)p->segment_start_ms,
+           (unsigned long long)p->segment_end_ms, (unsigned long long)a->from,
+           (unsigned long long)a->to);
+  fflush(stdout);
+  assert(p->position_ms == at && a->from <= at && a->to + 50 >= at);
+  assert(p->segment_start_ms <= at + 100 && p->segment_end_ms > at);
+  assert(p->segment_end_ms <= a->to + 50 && p->segment_end_ms + 100 >= a->to);
+}
+
+static void test_copied_video(void) {
+  static MpxMediaPlayer player;
+  static MpxPlayerBuffer work;
+  CopyServer server = {.zero_ms = 10000};
+  Arrived seen = {.zero_ms = 10000};
+  MpxNetHal net = {
+      .ctx = &server, .http_request = copy_request, .http_stream = copy_stream};
+  MpxMediaHal media;
+  OK(mpx_player_init(&player, net, NULL, work.net_buf, sizeof(work.net_buf),
+                     &media));
+  player.ts.on_pes = arrived;
+  player.ts.ctx = player.on_seek_ctx = &seen;
+  player.on_seek = forget;
+  const char *url = "https://pms/video/:/transcode/universal/start.m3u8?"
+                    "waitForSegments=1&session=s&X-Plex-Token=t";
+  char there[256];
+  for (uint64_t at = 0; at < 200000; at += 3700) {
+    snprintf(there, sizeof(there), "%s&offset=%.3f", url, (double)at / 1000.0);
+    seen.any = false;
+    OK(media.open_stream(&player, MPX_MEDIA_MOVIE, at ? there : url, at));
+    copy_is_right(&player, &seen, at);
+  }
+
+  /* It plays through pieces of any length without losing count. */
+  snprintf(there, sizeof(there), "%s&offset=67.000", url);
+  seen.any = false;
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, there, 67000));
+  OK(media.play(&player));
+  for (uint64_t at = 67500; at < 130000; at += 500) {
+    OK(mpx_player_step(&player, 500));
+    copy_is_right(&player, &seen, at);
+  }
+
+  /* Jumps within the list and out of it, back and forth. */
+  const unsigned to[] = {131000, 141000, 139500, 150200, 128000, 99000,
+                         103000, 133000, 380000, 20000,  31000,  0};
+  for (size_t i = 0; i < sizeof(to) / sizeof(*to); ++i) {
+    OK(media.seek_ms(&player, to[i]));
+    copy_is_right(&player, &seen, to[i]);
+    OK(mpx_player_step(&player, 100));
+    copy_is_right(&player, &seen, to[i] + 100u);
+  }
+
+  /* A piece that breaks off leaves the clock as it was. */
+  const uint64_t end = player.segment_end_ms;
+  server.cut = true;
+  assert(mpx_player_step(&player, (uint32_t)(end - player.position_ms) + 50) ==
+         MPX_ERR_TIMEOUT);
+  assert(player.position_ms == end && player.segment_end_ms == end);
+  OK(mpx_player_step(&player, 100));
+  copy_is_right(&player, &seen, end + 100);
+  OK(media.close(&player));
+
+  /* Another kind of server counts from elsewhere: there the list is right. */
+  server = (CopyServer){.zero_ms = 1400};
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
+  assert(player.segment_start_ms == 0 && player.segment_end_ms == COPY_MS);
+  OK(media.seek_ms(&player, 15000));
+  assert(player.segment_start_ms == COPY_MS &&
+         player.segment_end_ms == 2 * COPY_MS);
+  OK(media.close(&player));
+}
+
 static void test_segment_retry(MpxNetHal net, MpxSockNetContext *ctx,
                                const char *base) {
   static MpxMediaPlayer player;
@@ -3287,6 +3499,7 @@ int main(int argc, char **argv) {
   test_two_pending_stops();
   test_real_resume();
   test_dropped_transcode();
+  test_copied_video();
   test_live_reserve();
   test_live_window();
   test_live_sync();

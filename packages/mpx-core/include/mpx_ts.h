@@ -28,6 +28,9 @@ typedef struct MpxTsDemuxer {
       video_bytes, audio_bytes;
   MpxPesCallback on_pes;
   void *ctx;
+  /* May be NULL. Called with the first time stamp, before on_pes gets its data. */
+  void (*on_first_pts)(void *ctx, uint64_t pts_ms);
+  void *first_pts_ctx;
   uint8_t packet[MPX_TS_PACKET_SIZE];
   size_t used;
   MpxTsSection pat, pmt;

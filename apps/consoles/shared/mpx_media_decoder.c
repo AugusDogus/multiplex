@@ -187,7 +187,10 @@ static void on_pes(void *ctx, uint16_t pid, bool video, uint64_t pts_ms,
   /* While a segment downloads, segment_end_ms is still its start time. */
   int64_t start = (int64_t)p->segment_end_ms;
   int64_t drift = (int64_t)pts_ms + m->base_ms - start;
-  if (!m->have_base || (m->segment_ms != p->segment_end_ms &&
+  if (p->by_stamps) {
+    m->have_base = true;
+    m->base_ms = -(int64_t)MPX_PLAYER_STAMPS_FROM_MS;
+  } else if (!m->have_base || (m->segment_ms != p->segment_end_ms &&
                         (drift > REBASE_MS || drift < -REBASE_MS))) {
     m->have_base = true;
     m->base_ms = start - (int64_t)pts_ms;

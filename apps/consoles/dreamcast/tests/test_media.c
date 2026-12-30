@@ -385,6 +385,22 @@ static void silence_then_tone(void) {
   assert(heard > frames / 2);
 }
 
+/* A film whose segments say themselves when they are: the picture comes first,
+ * sound that is a little earlier after it, and neither may move the other. */
+static void at_the_films_own_time(void) {
+  static const uint8_t bytes[8];
+  open_at(0);
+  player.on_seek(&media, 40000);
+  player.by_stamps = true;
+  player.segment_end_ms = 34375;
+  player.ts.video_pes_count++;
+  player.ts.on_pes(&media, 0x100, true, 44375, bytes, sizeof(bytes));
+  player.ts.audio_pes_count++;
+  player.ts.on_pes(&media, 0x101, false, 44304, bytes, sizeof(bytes));
+  assert(media.video_fifo.units[0].time_ms == 34375 &&
+         media.audio_fifo.units[0].time_ms == 34304);
+}
+
 /* What the main loop does between two pictures of one turn. */
 static uint64_t played_us;
 static void play_meanwhile(void *ctx) {
@@ -557,6 +573,7 @@ int main(int argc, char **argv) {
   on_a_slow_console(12u, 14u, 22.5);
   in_reserve();
   silence_then_tone();
+  at_the_films_own_time();
   ahead_of_a_slow_server();
 
   char url[256];

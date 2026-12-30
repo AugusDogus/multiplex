@@ -130,6 +130,8 @@ static void pes(MpxTsDemuxer *ts, bool video, bool start, const uint8_t *p,
       if (!ts->has_first_pts) {
         ts->first_pts_ms = *pts;
         ts->has_first_pts = true;
+        if (ts->on_first_pts)
+          ts->on_first_pts(ts->first_pts_ctx, *pts);
       }
     }
     if (video)
