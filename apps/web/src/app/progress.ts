@@ -64,6 +64,21 @@ export function useProgress(
     );
   }
 
+  /** Asks for Continue Watching alone, and reads the rest again only if something was watched. */
+  async function look() {
+    const owner = ownerOf(ready);
+    const { removed } = account.edits;
+    const before = { refreshes: refreshes.current.started, removed: removed.size };
+    const result = await runResult(client.continueWatching(server));
+    const now = account.current();
+    // Nobody asked for this, so nobody is told that it failed: what is on screen stays.
+    if (Result.isFailure(result) || now === undefined || !owns(now, owner)) return;
+    // The viewer has changed something meanwhile, which this answer may not know of.
+    if (refreshes.current.started !== before.refreshes || removed.size !== before.removed) return;
+    if (JSON.stringify(result.success) !== JSON.stringify(now.catalog.continueWatching))
+      void refresh("Quiet");
+  }
+
   async function setWatched(item: MediaItem, watched: boolean) {
     const result = await runResult(
       watched ? client.scrobble(server, item.ratingKey) : client.unscrobble(server, item.ratingKey),
@@ -135,5 +150,5 @@ export function useProgress(
     return false;
   }
 
-  return { refresh, setWatched, marked, removeFromContinueWatching };
+  return { refresh, look, setWatched, marked, removeFromContinueWatching };
 }

@@ -21,6 +21,7 @@ import { breadcrumbs } from "./breadcrumbs";
 import type { Ready } from "./catalogCache";
 import { Details, isListed } from "./Details";
 import { Dock } from "./Dock";
+import { useHomeRefresh } from "./homeRefresh";
 import { itemPages } from "./items";
 import { type LibraryRoute, LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { Spinner } from "./Loading";
@@ -102,6 +103,11 @@ export function SignedIn(props: {
   const homeUsers = useHomeUsers(client, session);
   /** The open item in full, which names its library and parents for the breadcrumbs. */
   const [detailed, setDetailed] = useState<MediaItem>();
+
+  useHomeRefresh(
+    props.freshness === "Live" && view.kind === "Home" && stage.kind === "None",
+    () => void progress.look(),
+  );
 
   /** Plays `item`, or the episode it goes on with, and after a song what follows it in `list`. */
   async function start(item: MediaItem, list?: readonly MediaItem[]) {
