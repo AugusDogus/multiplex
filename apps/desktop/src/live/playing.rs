@@ -7,6 +7,7 @@ use crate::{
     playback::{MpvIpcBackend, PlaybackTelemetry},
     quality::Quality,
     state::{media_item_duration_ms, media_item_title},
+    syncplay_ws::Syncplay,
 };
 use mpx_protocol::MediaItem;
 use std::time::{Duration, Instant};
@@ -16,6 +17,9 @@ const HOLD_RATE: f64 = 2.0;
 
 /// A stream lost again within this long of being reopened is not coming back.
 const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long a title waits to hear where its room is. Loading it from the wrong place costs seconds.
+const ROOM_PATIENCE: Duration = Duration::from_millis(300);
 
 /// How long the next title waits for the server to hear that the last one stopped.
 const FAREWELL: Duration = Duration::from_millis(1_500);
@@ -121,8 +125,9 @@ impl Worker {
         }
     }
 
-    pub(super) fn load(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
-        let result = self.open(item, paused);
+    /// Plays `item` from where the viewer left it, or for a room, waits where the room is.
+    pub(super) fn load(&mut self, item: &MediaItem, room: Option<&mut Syncplay>) -> Result<()> {
+        let result = self.open(item, room);
         // A failure before the old player stopped leaves it, and its tuner, as they were.
         if result.is_err() && self.player.is_none() {
             self.release_tuner();
@@ -130,7 +135,7 @@ impl Worker {
         result
     }
 
-    fn open(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
+    fn open(&mut self, item: &MediaItem, room: Option<&mut Syncplay>) -> Result<()> {
         // The channel playing is tuned again under the name its session already has.
         let playing = self
             .tuned
@@ -177,6 +182,29 @@ impl Worker {
         }
         self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
+        let duration = media_item_duration_ms(item);
+        let paused = room.is_some();
+        let starts_at = match room {
+            Some(room) => {
+                let asked = Instant::now();
+                while asked.elapsed() < ROOM_PATIENCE {
+                    match room.poll_newest(|| None) {
+                        Ok(None) => {}
+                        Ok(Some(outcome)) => {
+                            self.chase.heard(&outcome);
+                            break;
+                        }
+                        // The worker's next poll meets it again, and connects anew.
+                        Err(_) => break,
+                    }
+                }
+                let clock = &room.state.syncplay;
+                clock.projected_position_ms(crate::net::now_ms())
+            }
+            None => resume_ms(item),
+        };
+        let starts_at = if starts_at < duration { starts_at } else { 0 };
+        let at_ms = player.prepared_from(starts_at);
         let url = if video {
             let local = self.session.endpoint.connection.local;
             let quality = self
@@ -184,12 +212,12 @@ impl Worker {
                 .unwrap_or_else(|| self.defaults.quality(local));
             let changed = self.select_starting_tracks();
             let wanted = self.details.clone();
-            match self.plan(&wanted, quality, false) {
+            match self.plan(&wanted, quality, false, at_ms) {
                 Err(_) if changed || quality != Quality::Original => {
                     // The server cannot make it that way, so it plays as Plex has it.
                     self.details = details;
                     let plex = self.details.clone();
-                    self.plan(&plex, Quality::Original, false)?
+                    self.plan(&plex, Quality::Original, false, at_ms)?
                 }
                 planned => planned?,
             }
@@ -202,19 +230,19 @@ impl Worker {
         };
         let details = self.details.clone();
         let quality = self.quality;
-        let duration = media_item_duration_ms(item);
         let mut start = || -> Result<()> {
             if let Err(error) = player.load(url.as_str(), item.media_kind(), duration) {
                 if !self.fallback {
                     return Err(error.into());
                 }
-                let hls = self.plan(&details, quality, true)?;
+                let hls = self.plan(&details, quality, true, at_ms)?;
                 player.load(hls.as_str(), item.media_kind(), duration)?;
             }
             if paused {
                 player.pause()?;
-            } else if self.room.is_none() && resume_ms(item) > 0 && resume_ms(item) < duration {
-                player.seek_ms(resume_ms(item))?;
+            }
+            if starts_at > 0 {
+                player.seek_ms(starts_at)?;
             }
             Ok(())
         };
@@ -277,6 +305,79 @@ mod tests {
         })
     }
 
+    /// Where the server was told to begin the stream that plays, and where the player is.
+    fn begins(worker: &Worker) -> std::result::Result<(u64, u64), &'static str> {
+        let tel = worker.player.as_ref().ok_or("missing player")?.telemetry();
+        let begins = crate::quality::begins_ms(&tel.media_key);
+        Ok((begins, tel.position_ms))
+    }
+
+    #[test]
+    fn every_new_stream_begins_where_the_player_is() -> TestResult {
+        with_fixture(|worker, fx| {
+            let preroll = async_transcode(worker, fx)?;
+            let seek = |worker: &mut Worker, ms| -> TestResult {
+                Ok(worker.player.as_mut().ok_or("player")?.seek_ms(ms)?)
+            };
+            seek(worker, 61_250)?;
+            worker.change_quality(Quality::P480, false)?;
+            assert_eq!(begins(worker)?, (61_250, 61_250));
+            preroll.set(Preroll::Ready);
+
+            seek(worker, 70_000)?;
+            worker.switch_track(Setting::Audio(2))?;
+            assert_eq!(begins(worker)?, (70_000, 70_000));
+            preroll.set(Preroll::Ready);
+            worker.tick()?;
+
+            seek(worker, 80_000)?;
+            preroll.set(Preroll::Fails);
+            worker.tick()?;
+            assert_eq!(begins(worker)?, (80_000, 80_000));
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_title_begins_where_it_was_left_and_a_room_where_the_room_is() -> TestResult {
+        with_fixture(|worker, fx| {
+            let [mut film, _] = films(worker)?;
+            let MediaItem::Movie(movie) = &mut film else {
+                return Err("the first title is no film".into());
+            };
+            movie.view_offset_ms = 40_000;
+            let begins_at = |worker: &Worker| -> TestResult<(u64, u64)> {
+                let player = worker.player.as_ref().ok_or("player")?;
+                let position = player.telemetry().position_ms;
+                loop {
+                    let asked = fx.requests.recv_timeout(Duration::from_secs(10))?;
+                    if asked.contains("/start.m3u8?") {
+                        let address = format!("http://plex{asked}");
+                        return Ok((crate::quality::begins_ms(&address), position));
+                    }
+                }
+            };
+            worker.picked_quality = Some(Quality::P720);
+            worker.load(&film, None)?;
+            assert_eq!(begins_at(worker)?, (40_000, 40_000));
+
+            let room = worker.session.room("room-1")?;
+            let mut room = Syncplay::connect(&worker.session, room)?;
+            room.state.syncplay = mpx_core_rs::SyncplayMachine::new(
+                "me",
+                1,
+                true,
+                25_000,
+                crate::net::now_ms(),
+                mpx_protocol::DriftConfig::default(),
+            );
+            worker.load(&film, Some(&mut room))?;
+            assert_eq!(begins_at(worker)?, (25_000, 25_000));
+            Ok(())
+        })
+    }
+
     #[test]
     fn the_next_title_keeps_the_volume() -> TestResult {
         with_fixture(|worker, _| {
@@ -287,13 +388,13 @@ mod tests {
             };
             let (volume, muted) = (30, true);
             worker.handle(Command::Audio { volume, muted })?;
-            worker.load(&film, false)?;
+            worker.load(&film, None)?;
             assert_eq!(level(worker), Some((30, true)));
             // The slider also moves while nothing plays here, as with a download.
             worker.stop();
             let (volume, muted) = (55, false);
             worker.handle(Command::Audio { volume, muted })?;
-            worker.load(&film, false)?;
+            worker.load(&film, None)?;
             assert_eq!(level(worker), Some((55, false)));
             Ok(())
         })

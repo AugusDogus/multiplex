@@ -1077,6 +1077,9 @@ mod tests {
         fn sample(&mut self) -> std::result::Result<Option<u64>, PlaybackError> {
             Ok(Some(self.telemetry().position_ms))
         }
+        fn prepared_from(&self, ms: u64) -> u64 {
+            ms
+        }
         fn volume(&mut self, _: u8, _: bool) -> std::result::Result<(), PlaybackError> {
             Ok(())
         }
@@ -1133,7 +1136,7 @@ mod tests {
         ]))?;
         worker.server_tracks = ServerTracks::from_details(&worker.details);
         let details = worker.details.clone();
-        let direct = worker.plan(&details, Quality::Original, false)?;
+        let direct = worker.plan(&details, Quality::Original, false, 0)?;
         let mut player = MockVideoSurface::new(16, 16)?;
         player.load(direct.as_str(), MediaKind::Movie, 120000)?;
         worker.player = Some(Box::new(player));
@@ -1386,6 +1389,9 @@ mod tests {
     impl LivePlayer for AsyncPlayer {
         fn sample(&mut self) -> std::result::Result<Option<u64>, PlaybackError> {
             LivePlayer::sample(&mut self.surface)
+        }
+        fn prepared_from(&self, ms: u64) -> u64 {
+            ms
         }
         fn volume(&mut self, _: u8, _: bool) -> std::result::Result<(), PlaybackError> {
             Ok(())

@@ -1171,7 +1171,7 @@ mod tests {
         ]))?;
         let details = worker.details.clone();
         assert_eq!(
-            worker.plan(&details, Quality::Original, false)?.path(),
+            worker.plan(&details, Quality::Original, false, 0)?.path(),
             "/library/parts/42/video.mp4"
         );
         worker.details.streams[2].selected = false;
@@ -1181,6 +1181,7 @@ mod tests {
             Quality::P720,
             uuid::Uuid::new_v4(),
             Subtitles::for_details(&worker.details),
+            0,
         )?;
         assert!(
             external

@@ -45,6 +45,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The web player answers at once**: the picture follows the seek bar while you drag it, a tap on a phone brings the controls without a delay, a skip shows how far it went, and the settings show that a new audio track, subtitle or quality is on its way. Quality says what the file is, and recorded TV has Skip Commercial.
 - **Libraries in the web app**: Back undoes a filter or a sort, the Library button on a phone returns to the tab and filters you left, a library shows only the tabs that your server offers for it, and tabs and collections are links that open in a new tab.
 - **The desktop app** opens sooner, because it no longer loads every title first.
+- **The desktop app on Linux** goes on with a converted film or episode about two seconds sooner, and so do a change of its quality, audio or subtitles, and joining a room that is already playing.
 - **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 - **The TV guide in the web app** offers to have your server fetch the guide again when it is empty. Pointing at a channel shows its full name, and the description of a long program follows the pointer.

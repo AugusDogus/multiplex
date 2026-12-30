@@ -63,6 +63,11 @@ impl Chase {
         self.opened = Some(now_ms);
     }
 
+    /// The player opens where the room is, so this command is already carried out.
+    pub(super) fn heard(&mut self, outcome: &SyncplayOutcome) {
+        self.command = Some(outcome.command_id);
+    }
+
     /// The viewer sent the player somewhere, and the room plays on from there.
     pub(super) fn sent(&mut self, now_ms: u64) {
         self.jump = Some(now_ms);

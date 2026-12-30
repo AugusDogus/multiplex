@@ -130,11 +130,11 @@ impl Worker {
         if !matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_)) {
             return Err(Error::Media);
         }
-        let room = Syncplay::connect(&self.session, room)?;
+        let mut room = Syncplay::connect(&self.session, room)?;
         self.picked_quality = None;
         self.chase = Chase::default();
         self.chase.opens(crate::net::now_ms());
-        self.load(&item, true)?;
+        self.load(&item, Some(&mut room))?;
         self.room = Some(room);
         Ok(())
     }

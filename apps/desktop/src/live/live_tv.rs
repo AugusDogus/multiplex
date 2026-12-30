@@ -41,7 +41,7 @@ impl Worker {
         self.retuned = Some(Instant::now());
         let mut items = self.catalog.shelves.iter().flat_map(|shelf| &shelf.items);
         let channel = items.find(|item| item.key() == self.playing_key).cloned();
-        channel.is_some_and(|channel| self.load(&channel, false).is_ok())
+        channel.is_some_and(|channel| self.load(&channel, None).is_ok())
     }
 
     pub(super) fn release_tuner(&mut self) {

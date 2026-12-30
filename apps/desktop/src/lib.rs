@@ -6,6 +6,9 @@ pub mod artwork;
 pub mod catalog;
 mod credentials;
 pub mod downloads;
+// Only the HTTP source reads playlists, and that is not used elsewhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod head_start;
 pub mod headless;
 #[cfg(target_os = "linux")]
 mod http_source;

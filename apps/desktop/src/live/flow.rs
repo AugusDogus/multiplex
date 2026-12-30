@@ -129,7 +129,7 @@ impl Worker {
         let mut items = self.catalog.shelves.iter().flat_map(|shelf| &shelf.items);
         let known = items.find(|item| item.key() == self.playing_key).cloned();
         let item = known.map_or_else(|| self.session.library_item(&self.playing_key), Ok)?;
-        self.load(&item, false)?;
+        self.load(&item, None)?;
         if self.tuned.is_none()
             && let Some(player) = &mut self.player
         {
@@ -221,6 +221,7 @@ mod tests {
             assert_eq!(preroll.get(), Preroll::Loading);
             let tel = worker.player.as_ref().ok_or("player")?.telemetry();
             assert!((40_000..50_000).contains(&tel.position_ms), "{tel:?}");
+            assert_eq!(crate::quality::begins_ms(&tel.media_key), tel.position_ms);
             assert_eq!(tel.state, TransportState::Playing);
             Ok(())
         })

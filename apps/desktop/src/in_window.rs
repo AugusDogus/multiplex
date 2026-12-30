@@ -1,5 +1,6 @@
 //! The GStreamer sink releases frames on the audio clock. Rune's one-frame mailbox
 //! wakes the compositor directly, independent of the lower-frequency Plex worker.
+use crate::head_start::HeadStart;
 use crate::playback::{
     PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState, ZeroCopyInteropHandle,
 };
@@ -237,6 +238,7 @@ pub struct InWindowPlayer {
     hls: bool,
     /// Whether the pipeline is paused although the viewer has not paused it.
     held: bool,
+    start: HeadStart,
 }
 
 impl InWindowPlayer {
@@ -289,6 +291,18 @@ impl InWindowPlayer {
             )
             .build()
             .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
+        let start = HeadStart::default();
+        #[cfg(target_os = "linux")]
+        pipeline.connect("deep-element-added", false, {
+            let start = start.clone();
+            move |values| {
+                let source = values.get(2)?.get::<crate::http_source::HttpSource>();
+                if let Ok(source) = source {
+                    source.follow(start.clone());
+                }
+                None
+            }
+        });
         let embedded = Embedded::default();
         embedded.collect(&pipeline);
         Ok(Self {
@@ -302,6 +316,7 @@ impl InWindowPlayer {
             buffering: false,
             hls: false,
             held: false,
+            start,
             info: PlaybackTelemetry {
                 backend_name: "GStreamer",
                 state: TransportState::Idle,
@@ -411,6 +426,8 @@ impl InWindowPlayer {
         }
     }
     fn send_seek(&mut self, ms: u64, rate: f64) -> Result<()> {
+        // From here on the demuxer has to get the pieces it asks for.
+        self.start.set(false);
         self.pipeline
             .seek(
                 rate,
@@ -449,6 +466,7 @@ impl InWindowPlayer {
         if self.preroll || self.seeking.is_some() {
             let at = Instant::now();
             self.pending_seek = Some(Wish { ms, at });
+            self.start.set(self.preroll);
         } else {
             self.send_seek(ms, rate)?;
         }
@@ -479,6 +497,7 @@ impl PlaybackBackend for InWindowPlayer {
         self.held = false;
         self.hls = url::Url::parse(key).is_ok_and(|url| url.path().ends_with(".m3u8"));
         self.pending_seek = None;
+        self.start.set(false);
         self.info.presented_frames = 0;
         #[cfg(target_os = "linux")]
         let key = &crate::recording_source::address(key, kind);
@@ -640,6 +659,11 @@ pub(crate) trait LivePlayer: PlaybackBackend {
     fn measured(&mut self) -> Result<Option<u64>> {
         self.sample()
     }
+    /// Where the server is to begin preparing a stream that will play from `ms`. A player that asks
+    /// for the first piece anyway starts sooner when the server begins there too.
+    fn prepared_from(&self, _ms: u64) -> u64 {
+        0
+    }
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()>;
     fn configure(&mut self, setting: Setting) -> Result<()>;
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()>;
@@ -666,6 +690,10 @@ impl LivePlayer for InWindowPlayer {
         // Before the first preroll a seek only replaces the wish that waits for it.
         let landed = self.preroll || self.seeking.is_none();
         Ok(self.position().filter(|_| landed))
+    }
+    // `HeadStart` needs the app's own HTTP source.
+    fn prepared_from(&self, ms: u64) -> u64 {
+        if cfg!(target_os = "linux") { ms } else { 0 }
     }
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()> {
         self.audio(volume, muted);
@@ -1027,6 +1055,103 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Serves a whole HLS stream the way PMS does when asked to begin at `starts_at`, and says which
+    /// pieces are asked for.
+    #[cfg(target_os = "linux")]
+    fn stream_from(
+        dir: std::path::PathBuf,
+        starts_at: f64,
+    ) -> std::io::Result<(String, std::sync::mpsc::Receiver<String>)> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = format!(
+            "http://{}/start.m3u8?offset={starts_at}",
+            listener.local_addr()?
+        );
+        let (tx, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || -> std::io::Result<()> {
+            for socket in listener.incoming() {
+                let mut socket = socket?;
+                let (dir, tx) = (dir.clone(), tx.clone());
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    let mut lines = BufReader::new(socket.try_clone()?).lines();
+                    while let Some(request) = lines.next() {
+                        let request = request?;
+                        for line in lines.by_ref() {
+                            if line?.is_empty() {
+                                break;
+                            }
+                        }
+                        let path = request.split(' ').nth(1).unwrap_or_default();
+                        let name = path.split('?').next().unwrap_or_default();
+                        let name = name.trim_start_matches('/');
+                        let mut body = std::fs::read(dir.join(name))?;
+                        if name == "start.m3u8" {
+                            let start = format!("#EXTM3U\n#EXT-X-START:TIME-OFFSET={starts_at}");
+                            let text = String::from_utf8_lossy(&body);
+                            body = text.replacen("#EXTM3U", &start, 1).into_bytes();
+                        } else {
+                            let _ = tx.send(name.to_owned());
+                        }
+                        let size = body.len();
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n")?;
+                        socket.write_all(&body)?;
+                    }
+                    Ok(())
+                });
+            }
+            Ok(())
+        });
+        Ok((address, asked))
+    }
+
+    /// A Plex server starts over for a piece from before the place it was told to begin at.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_stream_opens_where_it_resumes_and_still_goes_back() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=24"])
+                .args(["-c:v", "libx264", "-g", "48", "-sc_threshold", "0"])
+                .args(["-t", "60", "-hls_time", "2", "-hls_playlist_type", "vod"])
+                .args(["-hls_segment_filename"])
+                .arg(dir.path().join("%05d.ts"))
+                .arg(dir.path().join("start.m3u8"))
+                .status()?
+                .success()
+        );
+        let (url, asked) = stream_from(dir.path().to_owned(), 40.5)?;
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        let settle = |player: &mut InWindowPlayer, at: u64| -> TestResult {
+            let start = Instant::now();
+            while !player.playback_ready() {
+                assert!(start.elapsed().as_secs() < 20, "never reached {at} ms");
+                assert!((at..at + 1000).contains(&player.telemetry().position_ms));
+                run_for(player, Duration::from_millis(5))?;
+            }
+            let landed = player.telemetry().position_ms;
+            assert!((at..at + 1000).contains(&landed), "{at} landed at {landed}");
+            Ok(())
+        };
+        player.load(&url, MediaKind::Movie, 60_000)?;
+        player.pause()?;
+        player.seek_ms(40_500)?;
+        settle(&mut player, 40_500)?;
+        assert_eq!(player.telemetry().duration_ms, 60_000);
+        let pieces: Vec<_> = asked.try_iter().collect();
+        assert!(!pieces.is_empty());
+        assert!(
+            pieces.iter().all(|name| **name >= *"00020.ts"),
+            "{pieces:?}"
+        );
+        player.seek_ms(1_000)?;
+        settle(&mut player, 1_000)?;
+        assert!(asked.try_iter().any(|name| name == "00000.ts"));
         Ok(())
     }
 

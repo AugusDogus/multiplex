@@ -18,7 +18,7 @@ impl Worker {
         if self.queue.is_empty() {
             let next = self.details.next.clone().ok_or(Error::Media)?;
             self.before.clear();
-            self.load(&next, false)
+            self.load(&next, None)
         } else {
             self.load_queued(0)
         }
@@ -67,7 +67,7 @@ impl Worker {
     /// Loads a title with `queue` behind it.
     pub(super) fn load_from(&mut self, item: &MediaItem, queue: VecDeque<MediaItem>) -> Result<()> {
         let before = std::mem::replace(&mut self.queue, queue);
-        let result = self.load(item, false);
+        let result = self.load(item, None);
         if result.is_err() {
             self.queue = before;
         }
