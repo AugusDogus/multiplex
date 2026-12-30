@@ -96,6 +96,7 @@ export function useStream(
                   fLoader: jumpingLoader(Hls.DefaultConfig.loader, {
                     url: intent.url,
                     startSeconds: intent.startSeconds,
+                    wantedSeconds: () => el.currentTime,
                   }),
                 }),
           });

@@ -82,6 +82,8 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Web: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. That happened when the server sent the picture as it is, and jumping about in such a film now asks for the right piece at once.
+- Web: 4K and HEVC films stay as they are if the browser can show them. "Original" had the server make them anew, with sound in two channels, when only the sound or the kind of file did not fit.
 - Android phones and TV: one title, server or library with a detail that makes no sense no longer keeps the app, a page or a list from opening. Only that detail is missing, or that one entry.
 - iPhone, iPad and Apple TV: one title, server or library with a detail that makes no sense no longer keeps the app, a page or a list from opening. Only that detail is missing, or that one entry.
 - Consoles: a room you leave stays there for the others, also when it was yours, and closing the app keeps your place in it.
