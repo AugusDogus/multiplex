@@ -249,6 +249,8 @@ pub(crate) enum Update {
     Friends(Vec<crate::net::User>),
     Faces(Vec<crate::net::User>),
     Dismissed,
+    /// The title that was to play does, or an error said why it does not.
+    PlayAnswered,
     /// How the room goes on to its next episode.
     NextEpisode(NextEpisode),
     /// The list of rooms may have changed.

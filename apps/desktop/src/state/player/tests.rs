@@ -361,6 +361,34 @@ fn a_wheel_turns_the_volume_and_a_channel_skips_only_where_it_can() -> TestResul
 }
 
 #[test]
+fn play_shows_that_it_waits_for_the_server_and_asks_once() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    let item: Metadata = serde_json::from_value(serde_json::json!({
+        "ratingKey": "7", "type": "movie", "title": "Heat", "duration": 120_000,
+        "Media": [{"Part": [{"key": "/library/parts/7/file.mp4"}]}]
+    }))?;
+    rt.state.open_metadata(&item);
+    rt.frame(0.);
+    commands.try_iter().for_each(drop);
+    rt.click("details-play");
+    rt.state.play_selected();
+    let plays = commands.try_iter();
+    let plays = plays.filter(|cmd| matches!(cmd, Command::Play(_)));
+    assert_eq!(plays.count(), 1);
+    assert!(rt.state.is_starting("7"));
+    deliver(&mut rt, &updates, Update::Status("No answer.".into()))?;
+    deliver(&mut rt, &updates, Update::PlayAnswered)?;
+    assert!(!rt.state.is_starting("7"));
+    rt.click("details-play");
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Play(_)))
+    );
+    Ok(())
+}
+
+#[test]
 fn a_lost_stream_offers_to_try_again_on_the_player() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     let tel = rt.state.video.telemetry();
