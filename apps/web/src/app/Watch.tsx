@@ -120,16 +120,20 @@ function planFor(
   server: VerifiedServer,
   item: MediaItem,
   prefs: Prefs,
+  /**
+   * Where playback will start. The stream still covers the whole item; the server only prepares it
+   * from here, instead of from 0 and then again from where the player seeks to.
+   */
+  atSeconds: number,
   tunedId?: string,
   beforeStream: ReturnType<WebClient["selectStreams"]> | Effect.Effect<void> = Effect.void,
 ) {
-  // Timelines start at zero; Transport seeks to the resume point so room positions stay absolute.
   return client.plan(
     server,
     item,
     browserMediaEnvironment(),
     {
-      offsetSeconds: 0,
+      offsetSeconds: atSeconds,
       viewport: viewport(),
       quality: prefs.quality,
       tracks: prefs.tracks,
@@ -149,6 +153,7 @@ function planPreferred(
   server: VerifiedServer,
   loaded: MediaItem,
   picked: Quality | undefined,
+  atSeconds: number,
 ) {
   const settings = Storage.playback();
   const quality = picked ?? Preferences.quality(settings, server);
@@ -163,7 +168,7 @@ function planPreferred(
   };
   const asPlexHasIt = Effect.suspend(() => {
     const plain = initialPrefs(loaded);
-    return planFor(client, server, loaded, plain).pipe(
+    return planFor(client, server, loaded, plain, atSeconds).pipe(
       Effect.map((intent): Planned => ({ item: loaded, intent, prefs: plain })),
     );
   });
@@ -172,7 +177,7 @@ function planPreferred(
     item === loaded || partId === undefined
       ? Effect.void
       : client.selectStreams(server, partId, StreamPair.of(item));
-  return planFor(client, server, item, prefs, undefined, save).pipe(
+  return planFor(client, server, item, prefs, atSeconds, undefined, save).pipe(
     Effect.map((intent): Planned => ({
       item,
       intent,
@@ -191,8 +196,12 @@ export function prepare(
   client: WebClient,
   server: VerifiedServer,
   item: MediaItem,
-  /** Picked in the player for the episode this one follows by itself. */
-  quality?: Quality,
+  options: {
+    /** Picked in the player for the episode this one follows by itself. */
+    readonly quality?: Quality | undefined;
+    /** Where a room is, which counts there instead of the viewer's own place. */
+    readonly atSeconds?: () => number;
+  } = {},
 ) {
   const full = Library.tracksProgress(item)
     ? client.details(server, item.ratingKey)
@@ -201,10 +210,11 @@ export function prepare(
   return Effect.sync(() => preloadEngine(item.type)).pipe(
     Effect.andThen(full),
     Effect.flatMap((loaded) => {
+      const atSeconds = options.atSeconds?.() ?? Library.resumeMs(loaded) / 1000;
       if (loaded.type === "movie" || loaded.type === "episode")
-        return planPreferred(client, server, loaded, quality);
+        return planPreferred(client, server, loaded, options.quality, atSeconds);
       const prefs = initialPrefs(loaded);
-      return planFor(client, server, loaded, prefs).pipe(
+      return planFor(client, server, loaded, prefs, atSeconds).pipe(
         Effect.map((intent): Planned => ({ item: loaded, intent, prefs })),
       );
     }),
@@ -221,7 +231,7 @@ export function prepareLive(
   const { item, tuned } = stream;
   const prefs = initialPrefs(item);
   return Effect.sync(() => preloadEngine(item.type)).pipe(
-    Effect.andThen(planFor(client, server, item, prefs, tuned?.id)),
+    Effect.andThen(planFor(client, server, item, prefs, 0, tuned?.id)),
     Effect.map((intent): Planned => ({
       item,
       intent,
@@ -610,6 +620,10 @@ export function useTrackSettings(args: {
     commit: () => void,
   ): Promise<Problem | undefined> {
     const replan: Replan = reason === "Track" ? "IfChanged" : "Always";
+    const goesOnAt = (): Resume =>
+      reason === "Retry"
+        ? { atSeconds: args.retryAt?.() ?? resumeFrom(handle).atSeconds, autoplay: true }
+        : resumeFrom(handle);
     // The server holds `to` once the switcher saved it, and planning reads the part's flags.
     const nextItem = Streams.withSelection(item, {
       audioId: to.audioId,
@@ -626,7 +640,7 @@ export function useTrackSettings(args: {
           : {
               persist: (streams) => runResult(client.selectStreams(server, partId, streams)),
             }),
-        plan: () => runResult(planFor(client, server, nextItem, next)),
+        plan: () => runResult(planFor(client, server, nextItem, next, goesOnAt().atSeconds)),
         discard,
       })
       .then((outcome) => {
@@ -638,12 +652,7 @@ export function useTrackSettings(args: {
           case "Replanned":
             // The player kept going (or stayed paused) while the new stream was planned: resume
             // from where it is now, in the same play state.
-            args.onReplanned(
-              { item: nextItem, intent: outcome.planned, prefs: next },
-              reason === "Retry"
-                ? { atSeconds: args.retryAt?.() ?? resumeFrom(handle).atSeconds, autoplay: true }
-                : resumeFrom(handle),
-            );
+            args.onReplanned({ item: nextItem, intent: outcome.planned, prefs: next }, goesOnAt());
             args.notices.settle("Stream");
             commit();
             return undefined;
@@ -989,7 +998,8 @@ export function TogetherSession(props: {
   useEffect(() => {
     if (planned) return;
     let cancelled = false;
-    runResult(prepare(client, server, props.item)).then((result) => {
+    const atSeconds = () => Arbiter.positionAt(sync.state(), Date.now()) / 1000;
+    runResult(prepare(client, server, props.item, { atSeconds })).then((result) => {
       if (cancelled) return;
       if (Result.isSuccess(result)) setPlanned(result.success);
       else
@@ -998,7 +1008,7 @@ export function TogetherSession(props: {
     return () => {
       cancelled = true;
     };
-  }, [planned, client, server, props.item, say]);
+  }, [planned, client, server, sync, props.item, say]);
 
   const ready = useReadyPublisher(sync, view.connected, notices);
   const rejoin = useReconnect(sync, notices);

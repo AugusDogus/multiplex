@@ -484,11 +484,11 @@ test("real segment bytes, precise offsets, tuner, live window, music and photos"
   const manifest = await (
     await request("/video/:/transcode/universal/start.m3u8?waitForSegments=1&offset=5.5")
   ).text();
-  expect(manifest).toContain("#EXT-X-MEDIA-SEQUENCE:2");
-  expect(manifest).toContain("TIME-OFFSET=1.5");
+  expect(manifest).toContain("#EXT-X-MEDIA-SEQUENCE:0");
+  expect(manifest).toContain("TIME-OFFSET=5.5");
   expect(manifest).toContain("#EXT-X-ENDLIST");
   const segment = manifest.split("\n").find((line) => line.endsWith(".ts"));
-  expect(segment).toBe("/video/segments/2.ts");
+  expect(segment).toBe("/video/segments/0.ts");
   const bytes = await (await request(segment ?? "")).bytes();
   expect(bytes[0]).toBe(0x47);
   expect(bytes.length % 188).toBe(0);

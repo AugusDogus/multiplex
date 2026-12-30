@@ -918,7 +918,8 @@ async function playlist(
   // Register before waiting for segments so a concurrent stop or reset wins.
   const session = q.get("session");
   if (session) transcodes?.add(session);
-  const first = live ? Math.floor(Date.now() / 2000) - liveSegments + 1 : Math.floor(offset / 2);
+  // As PMS does, a film's playlist is whole whatever the offset, which only says where to start.
+  const first = live ? Math.floor(Date.now() / 2000) - liveSegments + 1 : 0;
   const lines = [
     "#EXTM3U",
     "#EXT-X-VERSION:6",
@@ -926,7 +927,7 @@ async function playlist(
     `#EXT-X-MEDIA-SEQUENCE:${first}`,
   ];
   if (live) lines.push(`#EXT-X-DISCONTINUITY-SEQUENCE:${Math.floor(first / 4)}`);
-  else if (offset % 2) lines.push(`#EXT-X-START:TIME-OFFSET=${offset % 2},PRECISE=YES`);
+  else if (offset > 0) lines.push(`#EXT-X-START:TIME-OFFSET=${offset}`);
   // The four pre-encoded segments share one continuous eight-second timeline.
   if (q.get("waitForSegments") === "1")
     await Promise.all([0, 1, 2, 3].map((i) => clip(i).arrayBuffer()));

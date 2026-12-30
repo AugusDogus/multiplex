@@ -9,6 +9,8 @@ export function testPage() {
     window: page,
     document: page.document,
     history: page.history,
+    navigator: page.navigator,
+    devicePixelRatio: 1,
     HTMLElement: page.HTMLElement,
     HTMLIFrameElement: page.HTMLIFrameElement,
     Element: page.Element,
