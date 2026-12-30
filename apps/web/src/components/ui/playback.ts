@@ -10,8 +10,42 @@ import { unplayable } from "./playerTrouble";
 import { SeekRange } from "./seekRange";
 import { Volume } from "./volume";
 
-/** How long the "+ 10" of a skip stays; skips within it add up. */
-const skipShownMs = 700;
+/** How long the "+ 10" of a skip stays, and how soon another one adds to it. */
+const skipShownMs = 2_200;
+const skipAddsMs = 1_400;
+
+/** Near the end a drag stops short of it, since the end starts what comes next. */
+const beforeEndSeconds = 0.5;
+
+/** A skip just made. `turn` is another number for every one. */
+export type Skipped = { readonly seconds: number; readonly atMs: number; readonly turn: number };
+
+export const Skipped = {
+  next: (last: Skipped | null, seconds: number, atMs: number): Skipped => ({
+    seconds:
+      last !== null &&
+      atMs - last.atMs <= skipAddsMs &&
+      Math.sign(last.seconds) === Math.sign(seconds)
+        ? last.seconds + seconds
+        : seconds,
+    atMs,
+    turn: (last?.turn ?? 0) + 1,
+  }),
+} as const;
+
+/**
+ * Whether the picture may follow a drag to `seconds`. A file is read from any place. A stream that
+ * the server makes would have to start again there, so it moves only through what is here already.
+ */
+export const canFollow = (
+  kind: PlaybackIntent["kind"] | undefined,
+  buffered: Pick<TimeRanges, "length" | "start" | "end">,
+  seconds: number,
+) =>
+  kind === "Direct" ||
+  Array.from({ length: buffered.length }).some(
+    (_, i) => buffered.start(i) <= seconds && seconds < buffered.end(i),
+  );
 
 /** What the media element reports, for progress tracking. Times are milliseconds. */
 export type PlaybackSample = {
@@ -60,6 +94,8 @@ export function usePlayback(
     readonly speedAllowed: boolean;
     /** The speed it starts at, where the viewer may choose one. */
     readonly startRate?: () => number;
+    /** Whether the picture may follow the seek bar while it is dragged. Never in a room. */
+    readonly followsDrag?: boolean;
     readonly onSeek: (positionMs: number) => void;
     readonly onPlayPause: (paused: boolean, positionMs: number) => void;
     readonly onSample: ((sample: PlaybackSample) => void) | undefined;
@@ -74,6 +110,8 @@ export function usePlayback(
   const [skips, setSkips] = useState(SeekRange.skips(undefined, 0));
   /** Where the seek bar is being dragged to. */
   const [scrub, setScrub] = useState<number | null>(null);
+  /** The same, for the events of the media element, where the picture follows it. */
+  const dragged = useRef<number | null>(null);
   const [volume, setVolume] = useState<Volume>(Storage.sound);
   const [waiting, setWaiting] = useState(true);
   const [seeking, setSeeking] = useState(false);
@@ -83,7 +121,7 @@ export function usePlayback(
   const [ended, setEnded] = useState(false);
   const [rate, setRate] = useState(options.startRate ?? 1);
   /** The skip just made, shown over the picture for a moment. */
-  const [skipped, setSkipped] = useState<number | null>(null);
+  const [skipped, setSkipped] = useState<Skipped | null>(null);
 
   // As loud as the player before it, before anything sounds.
   useEffect(() => {
@@ -139,6 +177,8 @@ export function usePlayback(
 
   const sample = (kind: PlaybackSample["kind"]) => {
     const el = media.current;
+    // The server hears of the place a drag ends at, not of every one it passes.
+    if (dragged.current !== null) return;
     // Before a new stream has loaded, the element still tells of the one it had.
     if (el && el.readyState >= HTMLMediaElement.HAVE_METADATA)
       options.onSample?.({
@@ -187,7 +227,24 @@ export function usePlayback(
     options.onPlayPause(paused, el.currentTime * 1000);
   }
 
+  /** Moves the picture to where the bar is dragged, one step at a time. */
+  function follow() {
+    const el = media.current;
+    const to = dragged.current;
+    if (!el || to === null || !options.followsDrag || el.seeking) return;
+    const target = Math.min(to, el.duration - beforeEndSeconds);
+    if (!(target >= 0) || Math.abs(target - el.currentTime) < 0.1) return;
+    if (canFollow(intent?.kind, el.buffered, target)) el.currentTime = target;
+  }
+
+  function dragTo(seconds: number) {
+    setScrub(seconds);
+    if (options.followsDrag) dragged.current = seconds;
+    follow();
+  }
+
   function seekTo(seconds: number) {
+    dragged.current = null;
     setScrub(null);
     const el = media.current;
     const reach = el ? range(el) : undefined;
@@ -208,9 +265,8 @@ export function usePlayback(
     // A recording always skips, if only to its start or end.
     if (live && !(seconds > 0 ? ways.forward : ways.back)) return;
     seekTo(el.currentTime + seconds);
-    setSkipped((now) =>
-      now !== null && Math.sign(now) === Math.sign(seconds) ? now + seconds : seconds,
-    );
+    const atMs = Date.now();
+    setSkipped((last) => Skipped.next(last, seconds, atMs));
     clearTimeout(skipTimer.current);
     skipTimer.current = setTimeout(() => setSkipped(null), skipShownMs);
   };
@@ -299,6 +355,7 @@ export function usePlayback(
       setWaiting(false);
       follower.loaded();
       sample("Seeked");
+      follow();
       readiness({ seeking: false });
     },
     onPlaying: () => {
@@ -342,6 +399,7 @@ export function usePlayback(
     skipped,
     scrub,
     setScrub,
+    dragTo,
     volume,
     waiting,
     ended,

@@ -22,6 +22,28 @@ const present = (values: readonly (string | undefined)[]) =>
 
 /** What an item's page says about it, worded as v1 did. */
 export const Facts = {
+  /** What a video is when nothing is taken away: `Original (10.2 Mbps, 1080p HD)`. */
+  originalQuality: (item: MediaItem): string => {
+    const media = item.Media?.[0];
+    const { bitrate, height, videoResolution } = media ?? {};
+    // A wide film has fewer lines than the kind of picture it is.
+    const resolution = videoResolution ?? (height === undefined ? "" : String(height));
+    const lines = Number(resolution);
+    const details = [
+      bitrate === undefined || bitrate <= 0
+        ? undefined
+        : bitrate >= 1000
+          ? `${(bitrate / 1000).toFixed(1)} Mbps`
+          : `${bitrate} kbps`,
+      resolution === ""
+        ? undefined
+        : Number.isNaN(lines)
+          ? resolution.toUpperCase()
+          : `${lines}p${lines >= 720 ? " HD" : ""}`,
+    ].filter((detail) => detail !== undefined);
+    return details.length === 0 ? "Original" : `Original (${details.join(", ")})`;
+  },
+
   typeLabel: (type: string) => typeLabels[type] ?? type,
 
   /** Episodes and seasons are headed by their show, with their own title under it. */

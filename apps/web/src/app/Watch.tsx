@@ -263,9 +263,15 @@ function heading(item: MediaItem) {
   };
 }
 
+const skipLabels = {
+  intro: "Skip Intro",
+  credits: "Skip Credits",
+  commercial: "Skip Commercial",
+} as const;
+
 function skips(item: MediaItem): readonly SkipPrompt[] {
   return Markers.of(item).map((m) => ({
-    label: m.kind === "intro" ? "Skip Intro" : "Skip Credits",
+    label: skipLabels[m.kind],
     startMs: m.startMs,
     endMs: m.endMs,
   }));
@@ -664,17 +670,18 @@ export function useTrackSettings(args: {
         }
       });
   }
+  /** Resolves once the server has answered. */
   const switchTo = (...how: Parameters<typeof attempt>) =>
-    void attempt(...how).then((problem) => {
+    attempt(...how).then((problem) => {
       if (problem !== undefined) args.notices.say("Stream", problem);
     });
 
   // The restored page re-plans through the switcher like a quality change, so the server holds
   // what plays (a dropped write may have left another pair) before the new transcode starts.
-  const restore = () => switchTo(playing, prefs, "PageRestore", () => {});
+  const restore = () => void switchTo(playing, prefs, "PageRestore", () => {});
   const reopen = () => {
     if (!recovery.reopens()) return false;
-    switchTo(playing, prefs, "StreamLost", () => {});
+    void switchTo(playing, prefs, "StreamLost", () => {});
     return true;
   };
   const retry = () => attempt(playing, prefs, "Retry", () => {});
@@ -690,7 +697,7 @@ export function useTrackSettings(args: {
       onSelect: (id) => {
         const subtitle = Subtitles.plan(subtitleStream(subtitleSelected)?.stream);
         const tracks = Subtitles.delivery(subtitle, true);
-        switchTo(
+        return switchTo(
           { ...playing, delivery: tracks, audioId: id },
           { ...prefs, tracks },
           "Track",
@@ -716,7 +723,7 @@ export function useTrackSettings(args: {
         const tracks = Subtitles.delivery(plan, chosen.audio !== undefined);
         // Client-rendered and Off keep the current stream when no transcode is involved; a new
         // burned-in subtitle always re-plans onto a fresh session.
-        switchTo(
+        return switchTo(
           { ...playing, delivery: tracks, subtitleId: id },
           { ...prefs, tracks },
           "Track",
@@ -735,12 +742,15 @@ export function useTrackSettings(args: {
   groups.push({
     id: "quality",
     label: "Quality",
-    choices: Quality.presets.map((q) => ({ id: Quality.id(q), label: Quality.label(q) })),
+    choices: Quality.presets.map((q) => ({
+      id: Quality.id(q),
+      label: q.kind === "Original" ? Facts.originalQuality(item) : Quality.label(q),
+    })),
     selected: Quality.id(prefs.quality),
     onSelect: (id) => {
       const quality = Quality.presets.find((q) => Quality.id(q) === id);
       if (quality)
-        switchTo(playing, { ...prefs, quality, qualityPicked: true }, "Quality", () => {});
+        return switchTo(playing, { ...prefs, quality, qualityPicked: true }, "Quality", () => {});
     },
   });
   return { groups, textTrack, restore, reopen, retry };

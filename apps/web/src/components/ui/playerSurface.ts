@@ -92,7 +92,7 @@ export function usePlayerSurface(options: SurfaceOptions) {
   const tap = useRef<{ readonly at: number; readonly side: "Back" | "Forward" } | undefined>(
     undefined,
   );
-  const tapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** The browser clicks after every press; a hold, a drag or a tap has already been handled. */
   const swallowClick = useRef(false);
   const lastTouch = useRef(false);
@@ -101,7 +101,7 @@ export function usePlayerSurface(options: SurfaceOptions) {
   useEffect(
     () => () => {
       clearTimeout(holdTimer.current);
-      clearTimeout(tapTimer.current);
+      clearTimeout(leaveTimer.current);
     },
     [],
   );
@@ -113,18 +113,30 @@ export function usePlayerSurface(options: SurfaceOptions) {
     frame.style.transform = downPx === 0 ? "" : `translate3d(0, ${downPx}px, 0)`;
   }
 
+  /** Lets the player slide out where the finger was taking it, and closes it then. */
+  function leave() {
+    const frame = latest.current.frame.current;
+    if (frame === null || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return latest.current.onDismiss();
+    move(frame.offsetHeight, true);
+    frame.style.transition += `, opacity ${Gesture.settleMs}ms ease-out`;
+    frame.style.opacity = "0";
+    frame.style.pointerEvents = "none";
+    leaveTimer.current = setTimeout(() => latest.current.onDismiss(), Gesture.settleMs);
+  }
+
   function hold(next: boolean) {
     setHolding(next);
     latest.current.onHold(next);
   }
 
   function tapped(side: "Back" | "Forward", at: number) {
-    clearTimeout(tapTimer.current);
     const last = tap.current;
     tap.current = { at, side };
     if (last?.side === side && at - last.at <= Gesture.doubleTapMs)
       return latest.current.onDoubleTap(side);
-    tapTimer.current = setTimeout(() => latest.current.onTap(), Gesture.doubleTapMs);
+    // At once. A second tap takes back what the first one did.
+    latest.current.onTap();
   }
 
   function end(event: PointerEvent<HTMLElement>, cancelled: boolean) {
@@ -134,10 +146,10 @@ export function usePlayerSurface(options: SurfaceOptions) {
     clearTimeout(holdTimer.current);
     if (now.phase !== "Pressed" || now.touch) swallowClick.current = true;
     if (now.phase === "Held") return hold(false);
-    const { sideways, onDismiss } = latest.current;
+    const { sideways } = latest.current;
     if (now.phase === "Dragging") {
       const down = Swipe.down(event.clientX - now.x, event.clientY - now.y, sideways);
-      if (!cancelled && Swipe.closes(down, event.timeStamp - now.at)) return onDismiss();
+      if (!cancelled && Swipe.closes(down, event.timeStamp - now.at)) return leave();
       return move(0, true);
     }
     if (!now.touch || cancelled || now.phase === "Ignored") return;

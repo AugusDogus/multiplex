@@ -113,6 +113,10 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --animate-skeleton: skeleton 2s -1s infinite linear;
+  --animate-skip-label: skip-label 280ms var(--ease-out);
+  --animate-skip-back: skip-back 280ms var(--ease-out);
+  --animate-skip-forward: skip-forward 280ms var(--ease-out);
+  --animate-skip-ripple: ping 1s var(--ease-out) forwards;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-success-foreground: var(--success-foreground);
@@ -123,6 +127,31 @@
   @keyframes skeleton {
     to {
       background-position: -200% 0;
+    }
+  }
+  @keyframes skip-label {
+    from {
+      transform: scale(0.55);
+      opacity: 0.5;
+    }
+  }
+  @keyframes skip-back {
+    from {
+      transform: translateX(1.25rem);
+      opacity: 0.35;
+    }
+  }
+  @keyframes skip-forward {
+    from {
+      transform: translateX(-1.25rem);
+      opacity: 0.35;
+    }
+  }
+  @keyframes ping {
+    75%,
+    100% {
+      transform: scale(2);
+      opacity: 0;
     }
   }
 }
