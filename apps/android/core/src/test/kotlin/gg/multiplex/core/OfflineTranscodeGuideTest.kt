@@ -500,6 +500,40 @@ class OfflineTranscodeGuideTest {
         }
     }
 
+    private fun heat(rest: String) = MockResponse.Builder().code(200)
+        .body("""{"MediaContainer":{"Metadata":[{"ratingKey":"42","key":"/library/metadata/42","type":"movie","title":"Heat","duration":100000,$rest}]}}""").build()
+
+    @Test
+    fun `a place saved while the server was gone never replaces that of a later viewing on another device`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val client = LibraryClient(PlexHttp(OkHttpClient(), identity))
+            val entry = PendingProgress(kid.key("42"), 20_000, 100_000, finished = false, atEnd = false, savedAtMs = 1_700_000_000_000)
+            suspend fun flush(entry: PendingProgress) = OfflineSync.flush(client, ProgressQueue(listOf(entry)), "kid-uuid", listOf(pms.verified()))
+            fun asked() = pms.takeRequest().url.let { it.encodedPath to it.queryParameter("time") }
+
+            pms.enqueue(heat(""""viewOffset":60000,"lastViewedAt":1700000500"""))
+            assertEquals(listOf(entry), flush(entry).synced)
+            assertEquals("/library/metadata/42" to null, asked())
+            assertEquals("only looked at", 1, pms.requestCount)
+
+            pms.enqueue(heat(""""viewOffset":5000,"lastViewedAt":1699999000"""))
+            pms.enqueue(MockResponse.Builder().code(200).build())
+            assertEquals(listOf(entry), flush(entry).synced)
+            asked()
+            assertEquals("the later one is here", "/:/timeline" to "20000", asked())
+
+            // Seen to the end here, and begun again elsewhere since.
+            pms.enqueue(heat(""""viewOffset":60000,"lastViewedAt":1700000500"""))
+            repeat(2) { pms.enqueue(MockResponse.Builder().code(200).build()) }
+            val finished = entry.copy(positionMs = 95_000, finished = true, atEnd = true)
+            assertEquals(listOf(finished), flush(finished).synced)
+            asked()
+            assertEquals("/:/scrobble" to null, asked())
+            assertEquals("/:/timeline" to "60000", asked())
+        }
+    }
+
     @Test
     fun `a failed sync keeps the entry queued and reports why`() = runTest {
         MockWebServer().use { pms ->
