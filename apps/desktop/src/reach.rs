@@ -7,9 +7,9 @@ use crate::net::Error;
 /// How long the first try may take before the viewer is told.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(6);
 
-/// The wait after `tries` failed: 3 s, then twice as long each time, up to a minute.
+/// The wait after `tries` failed: 3 s, then twice as long each time, up to 30 s as in the web app.
 pub(crate) fn delay(tries: u32) -> Duration {
-    Duration::from_secs((3 << tries.min(10)).min(60))
+    Duration::from_secs((3 << tries.min(10)).min(30))
 }
 
 /// How long a server may take to say who it is: longer each time, for one that is only slow.
@@ -221,10 +221,10 @@ mod tests {
     }
 
     #[test]
-    fn tries_are_further_apart_each_time_up_to_a_minute() {
+    fn tries_are_further_apart_each_time_up_to_half_a_minute() {
         let waits: Vec<_> = (0..7).map(|tries| delay(tries).as_secs()).collect();
-        assert_eq!(waits, [3, 6, 12, 24, 48, 60, 60]);
-        assert_eq!(delay(u32::MAX).as_secs(), 60);
+        assert_eq!(waits, [3, 6, 12, 24, 30, 30, 30]);
+        assert_eq!(delay(u32::MAX).as_secs(), 30);
         assert_eq!(identity_limit(0).as_secs(), 3);
         assert_eq!(identity_limit(9).as_secs(), 20);
     }
