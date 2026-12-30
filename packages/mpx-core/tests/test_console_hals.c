@@ -1242,6 +1242,7 @@ static struct {
   unsigned ends; /* Reports of where something stopped, and the last place. */
   uint64_t ended_ms;
   bool away;       /* Nothing answers at its address. */
+  bool silent;     /* Something does, and then says nothing. */
   uint32_t date_s; /* The server's clock, if it says. */
   bool knows;      /* It lists the title, left as in view. */
   MpxPlexView view;
@@ -1553,6 +1554,83 @@ static void verify_a_place_is_told_later(void) {
         "a film seen to its end counts one view");
 }
 
+/* A clock that a request can hold up for as long as it waits. */
+static uint64_t held_us;
+static uint64_t held_now(void *ctx) {
+  (void)ctx;
+  return mpx_console_state.last_frame_us + held_us;
+}
+static uint32_t held_timeout_ms;
+static void held_set_timeout(void *ctx, uint32_t ms) {
+  (void)ctx;
+  held_timeout_ms = ms != 0u ? ms : 15000u;
+}
+static MpxStatus silent_http(void *ctx, const char *method, const char *url,
+                             const char *headers, const uint8_t *body, size_t len,
+                             uint8_t *buf, size_t cap, MpxHttpResponse *resp) {
+  if (!plays.silent) {
+    return plays_http(ctx, method, url, headers, body, len, buf, cap, resp);
+  }
+  ++plays.asked;
+  held_us += (uint64_t)held_timeout_ms * 1000u;
+  *resp = (MpxHttpResponse){0};
+  return MPX_ERR_TIMEOUT;
+}
+
+/* One frame, and how long it took. */
+static uint32_t held_frame(MpxPlatformHal *hal) {
+  const MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 0u, MPX_PAD_XBOX, false};
+  MpxConsoleAppState *s = &mpx_console_state;
+  const uint64_t now = s->last_frame_us + held_us + 50000u;
+  held_us = 0u;
+  mpx_console_app_frame(s, hal, &cfg, (MpxInputState){0}, now);
+  return (uint32_t)(held_us / 1000u);
+}
+
+static void verify_a_silent_server_is_found_out_soon(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = silent_http,
+                                .set_timeout = held_set_timeout}};
+  start_signed_in(&hal, &player, &kv, 5000u);
+  s->hooks.now_us = held_now;
+  plays.silent = true;
+  mpx_app_play(&s->app, &film, 20000u);
+  mpx_console_update_media(s, &hal.media, 16u);
+  CHECK(plays.asked == 1u && held_us == 20000000u &&
+            s->app.player_failed == MPX_FAILURE_LINK,
+        "the first request without an answer ends it");
+
+  /* The markers were answered, and then nothing was. */
+  s->app.player_failed = MPX_FAILURE_NONE;
+  held_us = 0u;
+  held_set_timeout(NULL, 20000u);
+  const MpxPlexStream stream = {.path = "/library/metadata/1", .kbps = 4000u,
+                                .w = 1280u, .h = 720u};
+  plays.asked = 0u;
+  CHECK(mpx_plex_open_stream(&s->plex, &hal.media, &stream) == MPX_ERR_TIMEOUT &&
+            plays.asked == 1u && player.pending_stops[0].url[0] != '\0',
+        "and the transcode is stopped later, not after another 20 seconds");
+
+  start_signed_in(&hal, &player, &kv, 5000u);
+  s->hooks.now_us = held_now;
+  held_us = 0u;
+  mpx_app_play(&s->app, &film, 20000u);
+  while (player.position_ms < 23000u) {
+    (void)held_frame(&hal);
+  }
+  plays.silent = true;
+  uint32_t still_ms = 0u;
+  for (int i = 0; i < 2000 && s->app.player_failed == MPX_FAILURE_NONE; ++i) {
+    still_ms += held_frame(&hal) + (s->app.player_waiting ? 50u : 0u);
+  }
+  CHECK(s->app.player_failed == MPX_FAILURE_LINK && still_ms <= 56000u &&
+            s->places.count == 1u,
+        "a film that loses it stops after the patience there is");
+  printf("  [INFO] a silent server ends a film after %u ms\n", (unsigned)still_ms);
+}
+
 /* It plays on after all: the server hears of it from the film itself. */
 static void verify_a_film_that_goes_on_forgets_its_place(void) {
   static MpxMediaPlayer player;
@@ -1660,6 +1738,7 @@ int main(void) {
   verify_the_server_counts();
   verify_a_place_is_told_later();
   verify_a_film_that_goes_on_forgets_its_place();
+  verify_a_silent_server_is_found_out_soon();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "

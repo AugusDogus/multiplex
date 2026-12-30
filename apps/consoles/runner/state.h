@@ -276,4 +276,9 @@ static inline uint64_t mpx_console_now_us(void) {
 #endif
 }
 
+static inline uint64_t mpx_console_time_us(const MpxConsoleAppState *s) {
+  return s->hooks.now_us != NULL ? s->hooks.now_us(s->hooks.ctx)
+                                 : mpx_console_now_us();
+}
+
 #endif
