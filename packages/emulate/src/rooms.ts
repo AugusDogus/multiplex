@@ -75,6 +75,8 @@ type Member = {
 function createRoom(id: string, host: number, url: URL, input: typeof RoomFields.Type) {
   const users = new Set([host, ...(input.users ?? [])]);
   const peers = new Map<Socket, Member>();
+  /** Plex gives whole seconds, and a room three hours. */
+  const startsAt = Math.floor(Date.now() / 1000);
   let commandId = 0;
   let changed = performance.now();
   let playback: { position: number; paused: boolean; setBy: string | null } = {
@@ -89,6 +91,10 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
       type: input.type ?? "movie",
       sourceUri: input.sourceUri ?? "server://multiplex-local-pms/library/metadata/101",
       syncplayHost: url.hostname,
+      createdBy: host,
+      startsAt,
+      updatedAt: startsAt,
+      endsAt: startsAt + 10_800,
       syncplayPort: Number(url.port) || (url.protocol === "https:" ? 443 : 80),
       users: Array.from(users, (userId) => ({ id: userId, title: `Viewer ${userId}` })),
     };

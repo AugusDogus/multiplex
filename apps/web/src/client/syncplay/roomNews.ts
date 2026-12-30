@@ -33,10 +33,13 @@ export const RoomNews = {
     readonly sync: Pick<SyncPlaySession, "state" | "seats" | "hasAuthoritativeState">;
     readonly person: (username: string | null) => RoomPerson;
     readonly isWatching: () => boolean;
+    /** Whether everybody is going on to another room now: coming and going is no news then. */
+    readonly isMoving?: () => boolean;
     readonly now?: () => number;
   }) => {
     const { sync, person, isWatching } = options;
     const now = options.now ?? Date.now;
+    const isMoving = options.isMoving ?? (() => false);
     let before: ArbiterState = sync.state();
     let hadStarted = sync.hasAuthoritativeState();
     let connectedAt = now();
@@ -69,7 +72,7 @@ export const RoomNews = {
         const known = next.get(who.key) ??
           present.get(who.key) ?? {
             hasWatched: false,
-            isFirst: !isWatching() || now() - connectedAt < alreadyHereMs,
+            isFirst: !isWatching() || isMoving() || now() - connectedAt < alreadyHereMs,
           };
         next.set(who.key, {
           who,
@@ -82,7 +85,7 @@ export const RoomNews = {
           hasWatched && !isFirst && present.get(who.key)?.hasWatched !== true,
       );
       const left = Array.from(present.values()).filter(
-        ({ who, hasWatched }) => hasWatched && !next.has(who.key),
+        ({ who, hasWatched }) => hasWatched && !isMoving() && !next.has(who.key),
       );
       present = next;
       return [

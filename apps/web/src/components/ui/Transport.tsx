@@ -414,8 +414,9 @@ export function Transport(props: TransportProps) {
   ) : props.seats && props.seats.length > 0 ? (
     <SeatDots seats={props.seats} />
   ) : null;
+  // The room's clock runs on past the end, where there is nothing to be in sync with.
   const driftPill =
-    props.drift.kind !== "Solo" ? (
+    props.drift.kind !== "Solo" && !playback.ended ? (
       <span
         className={cn(
           "rounded-full px-2.5 whitespace-nowrap py-0.5 text-[11px] font-semibold tabular-nums",

@@ -17,12 +17,11 @@ export function useRoomSeats({ client, session }: Ready, notices: Notices) {
   useEffect(() => links.drop, [links]);
 
   /** Plex or SyncPlay answered a room change: say so if it failed, and read the rooms again. */
-  function changed(result: Result.Result<void, Described>) {
-    if (Result.isFailure(result))
-      notices.say(
-        "Room",
-        Problem.of(result.failure, { before: "The room did not hear that you left." }),
-      );
+  function changed(
+    result: Result.Result<void, Described>,
+    before = "The room did not hear that you left.",
+  ) {
+    if (Result.isFailure(result)) notices.say("Room", Problem.of(result.failure, { before }));
     setRevision((n) => n + 1);
   }
 
@@ -34,8 +33,9 @@ export function useRoomSeats({ client, session }: Ready, notices: Notices) {
     if (previous.kind === "Together" && !isRoom(next, previous.joined.room.id)) {
       const { room, sync } = previous.joined;
       if (links.exit(previous.joined) === "Left")
-        void runResult(client.rooms.leave(session, room.id)).then(changed);
-      else if (sync.isOpen()) void runResult(sync.setReady(false)).then(changed);
+        void runResult(client.rooms.leave(session, room.id)).then((result) => changed(result));
+      else if (sync.isOpen())
+        void runResult(sync.setReady(false)).then((result) => changed(result));
       else setRevision((n) => n + 1);
     }
     // One room at a time: opening another closes the kept link, but its room stays on Home.
@@ -66,6 +66,11 @@ export function useRoomSeats({ client, session }: Ready, notices: Notices) {
     moveOn,
     /** Leave Room was chosen: the page that closes next gives the seat up. */
     leave: links.leave,
+    /** This seat has gone on to the room of the next episode, and gives up the one before. */
+    goneOn: (roomId: string) =>
+      void runResult(client.rooms.leave(session, roomId)).then((result) =>
+        changed(result, "The room of the last episode is still in your list."),
+      ),
     /** Takes back a seat that was kept, if its link is still open. */
     resume: links.resume,
   };

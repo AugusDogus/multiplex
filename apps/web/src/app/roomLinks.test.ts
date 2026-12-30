@@ -134,7 +134,9 @@ test("leaving a room takes out only whoever leaves, host or guest, and once is e
   const second = await start();
   await leave(host, second.id);
   expect(await listed(host)).toEqual([]);
-  expect(await listed(guest)).toEqual([{ id: second.id, people: 1 }]);
+  // Plex keeps it for the guest. With nobody to watch with, their list leaves it out.
+  expect((await run(guest.client.rooms.get(guest.session, second.id))).users).toHaveLength(1);
+  expect(await listed(guest)).toEqual([]);
 });
 
 test("a pasted room link opens its room, whichever way it was copied, and nothing else does", () => {

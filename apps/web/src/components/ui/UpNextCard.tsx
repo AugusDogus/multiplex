@@ -1,4 +1,5 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { Spinner } from "./spinner";
 
 /** The next item card, shown in the last stretch of playback or once credits begin. */
 export type UpNextPrompt = {
@@ -6,12 +7,16 @@ export type UpNextPrompt = {
   readonly detail?: string;
   /** Offer it from here (for example the credits marker) instead of only near the end. */
   readonly fromMs?: number;
-  /**
-   * Solo playback only: count down over this many seconds before the end, then play. Dismiss
-   * cancels; Watch Together never autoplays.
-   */
+  /** Count down over this many seconds before the end, then play. Dismiss cancels. */
   readonly autoplaySeconds?: number;
-  readonly onPlay: () => void;
+  /** A room has played out, which a player that is still loading has not. */
+  readonly isOver?: boolean;
+  /** It is on its way, which can take a moment in a room. */
+  readonly isOpening?: boolean;
+  /** `Asked` by a press, or `Due` because this one ended. */
+  readonly onPlay: (why: "Asked" | "Due") => void;
+  /** Hears whether the card is up, so that the viewer may be taken along. */
+  readonly onOffered?: (isOffered: boolean) => void;
 };
 
 export const UpNext = {
@@ -50,8 +55,9 @@ const meter = (fraction: number): MeterVars => ({ "--left": fraction });
 export function useUpNext(
   prompt: UpNextPrompt | undefined,
   time: { readonly current: number; readonly duration: number; readonly paused: boolean },
-  ended: boolean,
+  hasEnded: boolean,
 ) {
+  const ended = hasEnded || prompt?.isOver === true;
   const [dismissed, setDismissed] = useState(false);
   const shown =
     prompt !== undefined &&
@@ -62,9 +68,12 @@ export function useUpNext(
   const playNext = useRef(prompt?.onPlay);
   playNext.current = prompt?.onPlay;
   useEffect(() => {
-    if (isDue) playNext.current?.();
+    if (isDue) playNext.current?.("Due");
   }, [isDue]);
-  const countdown = shown && !ended ? UpNext.countdown(prompt, time) : null;
+  const offered = useRef(prompt?.onOffered);
+  offered.current = prompt?.onOffered;
+  useEffect(() => offered.current?.(shown), [shown]);
+  const countdown = shown && !ended && !prompt.isOpening ? UpNext.countdown(prompt, time) : null;
 
   return { shown: shown ? prompt : undefined, countdown, dismiss: () => setDismissed(true) };
 }
@@ -108,20 +117,27 @@ export function UpNextCard(props: {
       <div className="flex items-center gap-2 pt-1">
         <button
           type="button"
-          className="flex-1 cursor-pointer rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black transition-colors hover:bg-white/90"
+          className="flex flex-1 cursor-pointer items-center justify-center rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black transition-colors hover:bg-white/90 disabled:cursor-default"
           data-variant="primary"
-          onClick={prompt.onPlay}
+          disabled={prompt.isOpening === true}
+          onClick={() => prompt.onPlay("Asked")}
         >
-          Play Now
+          {prompt.isOpening ? (
+            <Spinner className="size-4" aria-label="Opening the next episode" />
+          ) : (
+            "Play Now"
+          )}
         </button>
-        <button
-          type="button"
-          className="cursor-pointer rounded-lg px-3 py-2 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-          data-variant="ghost"
-          onClick={props.onDismiss}
-        >
-          Dismiss
-        </button>
+        {prompt.isOpening ? null : (
+          <button
+            type="button"
+            className="cursor-pointer rounded-lg px-3 py-2 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+            data-variant="ghost"
+            onClick={props.onDismiss}
+          >
+            Dismiss
+          </button>
+        )}
       </div>
     </section>
   );
