@@ -33,8 +33,10 @@ struct TVPersonPage: View {
             }
         }
         .task(id: app.readings) {
-            let next = await app.appearances(of: person)
-            if found.value == nil || next.value != nil { found = next }
+            for source in AppModel.Source.order(isEmpty: found.value == nil) {
+                let next = await app.appearances(of: person, from: source)
+                if found.value == nil || next.value != nil { found = next }
+            }
         }
     }
 }

@@ -95,6 +95,12 @@ public final class AppModel {
     /// What went wrong while nobody knew yet whether the server is still there.
     @ObservationIgnored private var unsaid: (error: PlexError, context: String?)?
     @ObservationIgnored private let store: TokenStore
+    @ObservationIgnored private let accountStore: KeptAccountStore
+    /// What the pages showed last time, on this device.
+    @ObservationIgnored private let keeper: PageKeeper
+    @ObservationIgnored private let lastTime: PlexContext
+    /// The libraries opened on the current server, each as it was left.
+    @ObservationIgnored private var openLibraries: [String: LibraryModel] = [:]
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     #if os(iOS)
     @ObservationIgnored private let signInSheet = SignInSheet()
@@ -106,6 +112,8 @@ public final class AppModel {
     )
     #endif
     @ObservationIgnored private var reconnect: Reconnect<OpenedAccount<HomeLoad>>?
+    /// Looks the account up behind pages that show what was here last time.
+    @ObservationIgnored private var lookup: Reconnect<OpenedAccount<Void>>?
     /// The sign-in `reconnect` opens, and whether it is the saved one.
     @ObservationIgnored private var reachingAccount: (token: String, persist: Bool)?
     @ObservationIgnored private var pickTask: Task<Void, Never>?
@@ -190,9 +198,16 @@ public final class AppModel {
         debugToken = (rawDebugToken?.isEmpty == false) ? rawDebugToken : nil
         #endif
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
-        context = PlexContext(endpoints: endpoints, identity: identity, transport: ServerPulse())
+        // The system's own store writes every address to disk, with its token.
+        URLCache.shared.removeAllCachedResponses()
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        keeper = PageKeeper(folder: caches.appendingPathComponent("Multiplex/Pages", isDirectory: true))
+        context = PlexContext(endpoints: endpoints, identity: identity, transport: ServerPulse(keeper: keeper))
+        lastTime = context.lastTime(keeper)
         watch = ServerWatch(context)
         store = TokenStore(scope: endpoints.credentialScope)
+        accountStore = KeptAccountStore(scope: endpoints.credentialScope)
         downloads = DownloadsManager(context: context)
         #if DEBUG
         let hasStoredCredential = store.load() != nil || debugToken != nil
@@ -364,6 +379,7 @@ public final class AppModel {
     private func join(_ late: VerifiedServer) {
         guard !servers.contains(where: { $0.machineIdentifier == late.machineIdentifier }) else { return }
         servers.append(late)
+        if let session { keeper.use(profile: session.user.uuid, servers: servers, token: session.token) }
         usePictures()
         room.servers = servers
         serverLibraries.append(ServerLibraries(server: late))
@@ -391,7 +407,130 @@ public final class AppModel {
             askForSignIn()
             return
         }
+        if await openLastTime(token: token) { return }
         connect(token: token, persist: true)
+    }
+
+    // MARK: What was here last time
+
+    /// Opens Home as it was, without waiting for plex.tv or the server, and has both read again behind it.
+    /// Returns whether there was anything to open.
+    private func openLastTime(token: String) async -> Bool {
+        guard phase == .restoring, let kept = accountStore.load(), let last = kept.server,
+              kept.user.uuid == UserDefaults.standard.string(forKey: activeProfileDefaultsKey)
+        else { return false }
+        keeper.use(profile: kept.user.uuid, servers: kept.servers, token: token)
+        let home: HomeLoad
+        do throws(PlexError) {
+            home = try await Self.loadHome(lastTime, last, token: token, keeping: [])
+            await home.settle()
+        } catch {
+            return false
+        }
+        // Without them Home would say that the server has nothing.
+        guard case .success = await home.parts.hubs.value else { return false }
+        guard phase == .restoring else { return true }
+        session = PlexSession(user: kept.user, token: token)
+        servers = kept.servers
+        server = last
+        sidebarPins = kept.pins
+        downloads.setScope(profileUUID: kept.user.uuid, serverMachineIdentifier: last.machineIdentifier)
+        // Only now: another profile's servers are dropped with the scope.
+        downloads.servers = kept.servers
+        player.server = last
+        room.session = session
+        room.server = last
+        room.servers = kept.servers
+        usePictures()
+        guard let scope = serverScope else { return false }
+        homeLoads += 1
+        await apply(home, load: homeLoads, scope: scope, from: .lastTime)
+        if case let .success(items) = await Self.loadWatchlist(lastTime, token: token) {
+            await findWatchlistTitles(for: items, from: .lastTime)
+            watchlist = items
+        }
+        serverLibraries = servers.map { ServerLibraries(server: $0) }
+        for server in servers {
+            guard let catalog = try? await LibraryClient.catalog(lastTime, server) else { continue }
+            setLibraries(.loaded(sections: catalog.sections, hasLiveTV: catalog.hasLiveTV), on: server)
+        }
+        phase = .ready
+        watchServer()
+        lookUpAccount(token: token)
+        for server in servers { reloadLibraries(on: server) }
+        Task {
+            await refresh()
+            await refreshAccountExtras()
+        }
+        if opensDownloads { showDownloads() }
+        Task { await consumePendingDeepLink() }
+        return true
+    }
+
+    /// Asks plex.tv who is signed in and where the servers are now, until it says so.
+    private func lookUpAccount(token: String) {
+        let link = Reconnect<OpenedAccount<Void>>(
+            Reaching(),
+            attempt: { [weak self] tries in
+                guard let self else { return .refused }
+                return await AccountOpener.open(self.context, token: token, preferred: self.server?.machineIdentifier, tries: tries) { _, _, _ in }
+            },
+            onChange: { _ in },
+            onOpened: { [weak self] in self?.lookedUp($0) },
+            onRefused: { [weak self] in self?.signInRefused(persist: true) }
+        )
+        lookup = link
+        link.start()
+    }
+
+    private func lookedUp(_ opened: OpenedAccount<Void>) {
+        lookup = nil
+        guard let current = session?.user.uuid, current == opened.session.user.uuid else { return }
+        session = opened.session
+        servers = opened.servers
+        room.session = session
+        room.servers = servers
+        keeper.use(profile: current, servers: servers, token: opened.session.token)
+        usePictures()
+        let known = serverLibraries
+        serverLibraries = servers.map { server in known.first { $0.id == server.machineIdentifier } ?? ServerLibraries(server: server) }
+        for server in servers where !known.contains(where: { $0.id == server.machineIdentifier }) { reloadLibraries(on: server) }
+        guard opened.server != server else { return keepAccount() }
+        if opened.server.machineIdentifier == server?.machineIdentifier {
+            // It is somewhere else now, or wants another token.
+            server = opened.server
+            player.server = server
+            room.server = server
+            watchServer()
+            serverAnswered(wasAway: true)
+            keepAccount()
+        } else {
+            // The account no longer has the one that was open.
+            Task { await switchServer(opened.server) }
+        }
+    }
+
+    /// Remembers who is signed in and where, for the next start.
+    private func keepAccount() {
+        guard let session, let server, reachingAccount?.persist != false, store.load() == session.token else { return }
+        accountStore.save(KeptAccount(user: session.user, servers: servers, current: server.machineIdentifier, pins: sidebarPins))
+    }
+
+    private func usePictures() {
+        PictureStore.shared.use(servers) { [weak self] url in
+            Task { @MainActor in
+                guard let self, let server = self.server, url.host == server.uri.host, url.port == server.uri.port else { return }
+                self.watch.doubt()
+            }
+        }
+    }
+
+    /// The library `section` of the current server, as it was left.
+    func openLibrary(of section: LibrarySection) -> LibraryModel {
+        if let open = openLibraries[section.key] { return open }
+        let model = LibraryModel(section: section, app: self)
+        openLibraries[section.key] = model
+        return model
     }
 
     private func askForSignIn() {
@@ -466,12 +605,17 @@ public final class AppModel {
         for key in [activeProfileDefaultsKey, serverNameDefaultsKey, userNameDefaultsKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        accountStore.clear()
         leaveAccount()
-        Task { await PictureStore.shared.wipe() }
+        Task { [keeper] in
+            await keeper.wipe()
+            await PictureStore.shared.wipe()
+        }
     }
 
     private func leaveAccount() {
         notice = nil
+        keeper.use(profile: nil, servers: [], token: nil)
         stopReaching()
         downloads.stopForSignOut()
         downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
@@ -513,6 +657,7 @@ public final class AppModel {
         guide = []
         hasHomeAnswered = false
         isLineupKnown = false
+        openLibraries = [:]
     }
 
     /// Switches the active Plex Home profile, surfacing any failure as a notice.
@@ -603,6 +748,7 @@ public final class AppModel {
             },
             load: { session, server, servers async throws(PlexError) in
                 await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: servers)
+                keeper.use(profile: session.user.uuid, servers: servers, token: session.token)
                 let isShown = self.session?.token == token && self.server?.machineIdentifier == server.machineIdentifier
                 let home = try await Self.loadHome(context, server, token: session.token, keeping: isShown ? libraries : [])
                 // Home opens complete, and a server that goes quiet here still counts as slow.
@@ -629,6 +775,7 @@ public final class AppModel {
             UserDefaults.standard.set(session.user.title, forKey: userNameDefaultsKey)
         }
         remember(selected)
+        keeper.use(profile: session.user.uuid, servers: opened.servers, token: session.token)
         usePictures()
         player.server = selected
         room.session = session
@@ -643,6 +790,7 @@ public final class AppModel {
             guard accountScope == scope.account, reconnect == nil else { return }
             phase = .ready
             watchServer()
+            keepAccount()
             if opensDownloads { showDownloads() }
             loadServerLibraries()
             refreshWatchlistInBackground()
@@ -663,6 +811,8 @@ public final class AppModel {
         reachingAccount = nil
         pickTask?.cancel()
         serverPick = nil
+        lookup?.stop()
+        lookup = nil
         watch.follow(nil)
         PictureStore.shared.setAway(nil)
     }
@@ -760,22 +910,15 @@ public final class AppModel {
         router.clearPages()
         remember(next)
         watchServer()
+        keepAccount()
         return true
     }
 
     // MARK: A server that went away
 
-    private func usePictures() {
-        PictureStore.shared.use(servers) { [weak self] url in
-            Task { @MainActor in
-                guard let self, let server = self.server, url.host == server.uri.host, url.port == server.uri.port else { return }
-                self.watch.doubt()
-            }
-        }
-    }
-
     private func serverAnswered(wasAway: Bool) {
         PictureStore.shared.setAway(nil)
+        lookup?.again()
         if let unsaid, let problem = unsaid.error.notice(after: unsaid.context), !wasAway { presentNotice(problem) }
         unsaid = nil
         player.askServerAgain()
@@ -1029,13 +1172,17 @@ public final class AppModel {
         guard let server, let session, let scope = serverScope else { return }
         homeLoads += 1
         let load = homeLoads
+        if libraries.isEmpty, let home = try? await Self.loadHome(lastTime, server, token: session.token, keeping: []) {
+            await home.settle()
+            await apply(home, load: load, scope: scope, from: .lastTime)
+        }
         let home = try await Self.loadHome(context, server, token: session.token, keeping: libraries)
         await apply(home, load: load, scope: scope)
         await refreshGuide()
     }
 
     /// Shows `home` part by part. `load` is its number among `homeLoads`.
-    private func apply(_ home: HomeLoad, load: Int, scope: ServerScope) async {
+    private func apply(_ home: HomeLoad, load: Int, scope: ServerScope, from source: Source = .server) async {
         guard let server, serverScope == scope else { return }
         libraries = home.libraries
         Task { await findWatchlistTitles(for: watchlist) }
@@ -1053,8 +1200,8 @@ public final class AppModel {
         }
         // Not before Continue Watching is in, or Home could say that there is nothing while it is on its way.
         switch hubs {
-        case .success, .failure(.httpStatus(_, _, 404)): hasHomeAnswered = true
-        case .failure: break
+        case .success where source == .server, .failure(.httpStatus(_, _, 404)): hasHomeAnswered = true
+        case .success, .failure: break
         }
         var liveTV = await home.parts.liveTV.value
         if homeLoads != load { liveTV = await Self.loadLiveTV(context, server) }
@@ -1244,7 +1391,9 @@ public final class AppModel {
         guard accountScope == scope, pinChangeInFlight == nil else { return }
         switch result {
         case let .success(pins):
+            guard pins != sidebarPins else { return }
             sidebarPins = pins
+            keepAccount()
         case let .failure(error):
             Self.log.error("Pinned libraries unavailable: \(error.description, privacy: .public)")
         }
@@ -1274,10 +1423,10 @@ public final class AppModel {
 
     /// Finds which Watchlist titles the current server has, so their cards open them. A failure
     /// keeps the titles already found.
-    private func findWatchlistTitles(for entries: [WatchlistItem]) async {
+    private func findWatchlistTitles(for entries: [WatchlistItem], from source: Source = .server) async {
         let guids = Set(entries.compactMap(\.guid))
         guard let server, let scope = serverScope, !guids.isEmpty else { return }
-        let found = await LibraryClient.withTitles(context, server, libraries, guids: guids)
+        let found = await LibraryClient.withTitles(source == .server ? context : lastTime, server, libraries, guids: guids)
         guard serverScope == scope else { return }
         libraries = libraries.map { library in found.libraries.first { $0.id == library.id } ?? library }
         for failure in found.failures {
@@ -1360,15 +1509,26 @@ public final class AppModel {
 
     // MARK: Library requests and playlists
 
-    /// Runs one library request against the current server for a page that shows its own failure.
+    /// Where a page reads from. What was here last time draws at once, and the server's answer replaces it.
+    enum Source {
+        case lastTime, server
+
+        /// For a page that `isEmpty`, or shows something already.
+        static func order(isEmpty: Bool) -> [Source] { isEmpty ? [.lastTime, .server] : [.server] }
+    }
+
+    /// Runs one library request against the current server for a page that shows its own failure. One that is
+    /// away still has what it said last time. `lastTime` fails as if nobody had asked when there is nothing.
     func fetch<T: Sendable>(
+        from source: Source = .server,
         _ work: (PlexContext, VerifiedServer) async throws(PlexError) -> T
     ) async -> Result<T, PlexError> {
         guard let server else { return .failure(.noServerFound) }
         do throws(PlexError) {
-            return .success(try await work(context, server))
+            return .success(try await work(source == .server ? context : lastTime, server))
         } catch {
-            return .failure(error)
+            guard source == .server, error.isSilence(of: server), watch.isDoubted, let kept = try? await work(lastTime, server) else { return .failure(error) }
+            return .success(kept)
         }
     }
 
@@ -1458,31 +1618,33 @@ public final class AppModel {
     }
 
     /// What Play starts for `item`: itself, or the next episode of a show or season.
-    func playTarget(for item: MediaItem) async -> NextEpisode.Target? {
-        guard let server else { return nil }
+    func playTarget(for item: MediaItem, from source: Source = .server) async -> NextEpisode.Target? {
         if item.playable != nil { return NextEpisode.Target(episode: item, season: []) }
-        do throws(PlexError) {
+        let result: Result<NextEpisode.Target?, PlexError> = await fetch(from: source) { ctx, server throws(PlexError) in
             switch item.type {
             case "season":
-                let episodes = try await LibraryClient.children(context, server, of: item.ratingKey)
+                let episodes = try await LibraryClient.children(ctx, server, of: item.ratingKey)
                 return NextEpisode.pick(from: episodes).map { NextEpisode.Target(episode: $0, season: episodes) }
             case "show":
-                let seasons = try await LibraryClient.children(context, server, of: item.ratingKey, includeMarkers: false)
-                return try await NextEpisode.target(inShowSeasons: seasons) { [context] season throws(PlexError) in
-                    try await LibraryClient.children(context, server, of: season.ratingKey)
+                let seasons = try await LibraryClient.children(ctx, server, of: item.ratingKey, includeMarkers: false)
+                return try await NextEpisode.target(inShowSeasons: seasons) { season throws(PlexError) in
+                    try await LibraryClient.children(ctx, server, of: season.ratingKey)
                 }
             default:
                 return nil
             }
-        } catch {
+        }
+        switch result {
+        case let .success(target): return target
+        case let .failure(error):
             present(error, after: "Could not find an episode of \"\(item.title)\" to play.")
             return nil
         }
     }
 
     /// What is in `item`: a show's seasons, an album's songs.
-    func children(of item: MediaItem) async -> Loadable<[MediaItem]> {
-        Loadable(await fetch { ctx, server throws(PlexError) in try await LibraryClient.children(ctx, server, of: item.ratingKey) })
+    func children(of item: MediaItem, from source: Source = .server) async -> Loadable<[MediaItem]> {
+        Loadable(await fetch(from: source) { ctx, server throws(PlexError) in try await LibraryClient.children(ctx, server, of: item.ratingKey) })
     }
 
     /// Watches a program on now by tuning its channel.
@@ -1543,11 +1705,13 @@ public final class AppModel {
         return true
     }
 
-    public func metadata(for ratingKey: String) async -> MediaItem? {
-        guard let server else { return nil }
-        do throws(PlexError) {
-            return try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
-        } catch {
+    func metadata(for ratingKey: String, from source: Source = .server) async -> MediaItem? {
+        let result = await fetch(from: source) { ctx, server throws(PlexError) in
+            try await PlexLibrary.metadata(ctx, server, ratingKey: ratingKey, includeMarkers: true)
+        }
+        switch result {
+        case let .success(item): return item
+        case let .failure(error):
             present(error)
             return nil
         }
@@ -1673,13 +1837,13 @@ public final class AppModel {
     }
 
     /// What the current server has with `person` in it.
-    func appearances(of person: Person) async -> Loadable<Appearances> {
-        Loadable(await fetch { ctx, server throws(PlexError) in try await Appearances.load(ctx, server, person: person.id) })
+    func appearances(of person: Person, from source: Source = .server) async -> Loadable<Appearances> {
+        Loadable(await fetch(from: source) { ctx, server throws(PlexError) in try await Appearances.load(ctx, server, person: person.id) })
     }
 
     /// Every song of an artist.
-    func songs(by artist: MediaItem) async -> [MediaItem] {
-        Loadable(await fetch { ctx, server throws(PlexError) in
+    func songs(by artist: MediaItem, from source: Source = .server) async -> [MediaItem] {
+        Loadable(await fetch(from: source) { ctx, server throws(PlexError) in
             try await LibraryClient.songs(ctx, server, by: artist.ratingKey)
         }).value ?? []
     }

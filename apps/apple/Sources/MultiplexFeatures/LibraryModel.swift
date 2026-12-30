@@ -57,6 +57,9 @@ final class LibraryModel {
     private(set) var playlists = Loadable<[PlexPlaylist]>.loading
     private(set) var categories = Loadable<[LibraryCategory]>.loading
     @ObservationIgnored private let app: AppModel
+    /// The tabs whose content the server itself sent, and not only what was kept of it.
+    @ObservationIgnored private var answered: Set<LibraryTab> = []
+    @ObservationIgnored private var hasTypesFromServer = false
 
     init(section: LibrarySection, app: AppModel) {
         self.section = section
@@ -84,24 +87,24 @@ final class LibraryModel {
         setQuery(LibraryQuery(category: category, sectionType: section.type))
     }
 
-    /// Loads what `tab` shows, unless it already has it.
+    /// Loads what `tab` shows, unless the server has sent it already.
     func load(_ tab: LibraryTab) async {
         switch tab {
         case .recommended:
-            if hubs.value == nil { await loadHubs() }
+            if !answered.contains(tab) { await loadHubs() }
         case .library:
-            if types.isEmpty { await loadTypes() }
+            if !hasTypesFromServer { await loadTypes() }
             #if os(tvOS)
-            if slots.total == nil { await loadPage() }
+            if !slots.isAnswered { await loadPage() }
             #else
-            if pages.items.isEmpty { await loadPage() }
+            if !pages.isAnswered { await loadPage() }
             #endif
         case .collections:
-            if collections.value == nil { await loadCollections() }
+            if !answered.contains(tab) { await loadCollections() }
         case .playlists:
-            if playlists.value == nil { await loadPlaylists() }
+            if !answered.contains(tab) { await loadPlaylists() }
         case .categories:
-            if categories.value == nil { await loadCategories() }
+            if !answered.contains(tab) { await loadCategories() }
         }
     }
 
@@ -119,9 +122,9 @@ final class LibraryModel {
         switch tab {
         case .recommended: await loadHubs()
         case .library:
-            if types.isEmpty { await loadTypes() }
+            if !hasTypesFromServer { await loadTypes() }
             #if os(tvOS)
-            if slots.total == nil { await loadPage() }
+            if slots.total == nil { return await loadPage() }
             await slots.refresh { start in await page(start) }
             #else
             await pages.refresh { start in await page(start) }
@@ -134,10 +137,19 @@ final class LibraryModel {
 
     func loadPage() async {
         #if os(tvOS)
+        if slots.total == nil {
+            await slots.load(holding: 0, isLastTime: true) { start in await page(start, from: .lastTime) }
+        }
+        if slots.total != nil { return await slots.refresh { start in await page(start) } }
         await loadPage(holding: 0)
         #else
-        await pages.loadNext { start in await page(start) }
+        await pages.fill(lastTime: { await page($0, from: .lastTime) }, server: { await page($0) })
         #endif
+    }
+
+    /// Reads again what is on screen when the library is opened another time.
+    func reopened() async {
+        if hubs.value != nil || !types.isEmpty { await refresh() }
     }
 
     #if os(tvOS)
@@ -147,9 +159,9 @@ final class LibraryModel {
     }
     #endif
 
-    private func page(_ start: Int) async -> Result<LibraryPage, PlexError> {
+    private func page(_ start: Int, from source: AppModel.Source = .server) async -> Result<LibraryPage, PlexError> {
         let key = section.key, query = query
-        return await app.fetch { ctx, server throws(PlexError) in
+        return await app.fetch(from: source) { ctx, server throws(PlexError) in
             try await LibraryClient.browse(ctx, server, sectionKey: key, query: query, start: start, size: Self.pageSize)
         }
     }
@@ -158,20 +170,27 @@ final class LibraryModel {
     func loadLetters() async {
         guard query.sortKey == LibraryQuery.titleSort else { return letters = [] }
         let key = section.key, query = query
-        let loaded = Loadable(await app.fetch { ctx, server throws(PlexError) in
-            try await LibraryClient.letters(ctx, server, sectionKey: key, query: query)
-        }).value ?? []
-        guard query == self.query else { return }
-        letters = query.descending ? loaded.reversed() : loaded
+        for source in AppModel.Source.order(isEmpty: letters.isEmpty) {
+            let loaded = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
+                try await LibraryClient.letters(ctx, server, sectionKey: key, query: query)
+            }).value
+            guard query == self.query else { return }
+            if let loaded { letters = query.descending ? loaded.reversed() : loaded }
+        }
     }
 
     /// Filters and sorts are extras: without them the grid still lists everything by title.
     private func loadTypes() async {
         let key = section.key
-        let result = await app.fetch { ctx, server throws(PlexError) in
-            try await LibraryClient.types(ctx, server, sectionKey: key)
+        for source in AppModel.Source.order(isEmpty: types.isEmpty) {
+            let loaded = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
+                try await LibraryClient.types(ctx, server, sectionKey: key)
+            }).value
+            if let loaded {
+                types = loaded
+                if source == .server { hasTypesFromServer = true }
+            }
         }
-        types = Loadable(result).value ?? []
         // Fetched now, so opening a filter's submenu never waits.
         await loadValues()
     }
@@ -187,30 +206,44 @@ final class LibraryModel {
 
     private func loadHubs() async {
         let key = section.key
-        apply(await app.fetch { ctx, server throws(PlexError) in
+        await read(.recommended, into: \.hubs) { ctx, server throws(PlexError) in
             try await LibraryClient.sectionHubs(ctx, server, sectionKey: key)
-        }, to: \.hubs)
+        }
     }
 
     private func loadCollections() async {
         let key = section.key
-        apply(await app.fetch { ctx, server throws(PlexError) in
+        await read(.collections, into: \.collections) { ctx, server throws(PlexError) in
             try await LibraryClient.collections(ctx, server, sectionKey: key)
-        }, to: \.collections)
+        }
     }
 
     private func loadPlaylists() async {
         let key = section.key
-        apply(await app.fetch { ctx, server throws(PlexError) in
+        await read(.playlists, into: \.playlists) { ctx, server throws(PlexError) in
             try await PlaylistClient.list(ctx, server, sectionID: key)
-        }, to: \.playlists)
+        }
     }
 
     private func loadCategories() async {
         let key = section.key
-        apply(await app.fetch { ctx, server throws(PlexError) in
+        await read(.categories, into: \.categories) { ctx, server throws(PlexError) in
             try await LibraryClient.categories(ctx, server, sectionKey: key)
-        }, to: \.categories)
+        }
+    }
+
+    /// What was here last time, unless something shows already, and then what the server says.
+    private func read<Value>(
+        _ tab: LibraryTab,
+        into path: ReferenceWritableKeyPath<LibraryModel, Loadable<Value>>,
+        _ work: (PlexContext, VerifiedServer) async throws(PlexError) -> Value
+    ) async {
+        for source in AppModel.Source.order(isEmpty: self[keyPath: path].value == nil) {
+            let result = await app.fetch(from: source, work)
+            apply(result, to: path)
+            // An answer that was only kept is read again when the page shows another time.
+            if source == .server, case .success = result, !app.watch.isDoubted { answered.insert(tab) }
+        }
     }
 
     /// A failed reload keeps what is already shown.

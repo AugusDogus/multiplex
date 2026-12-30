@@ -9,6 +9,8 @@ public final class PagedItems {
     public private(set) var total: Int?
     public private(set) var failure: Problem?
     public private(set) var isLoading = false
+    /// Whether the server itself said what is here, and not only what was kept of it.
+    public private(set) var isAnswered = false
     /// Where the next page starts, which counts titles that could not be read.
     private var next = 0
     @ObservationIgnored private var generation = 0
@@ -26,6 +28,19 @@ public final class PagedItems {
         total = nil
         failure = nil
         isLoading = false
+        isAnswered = false
+    }
+
+    /// Shows what was here `lastTime` until the server answers, or else loads the next page.
+    public func fill(
+        lastTime: (Int) async -> Result<LibraryPage, PlexError>, server: (Int) async -> Result<LibraryPage, PlexError>
+    ) async {
+        guard !isAnswered else { return await loadNext(server) }
+        if items.isEmpty { await loadNext(lastTime) }
+        if !items.isEmpty, await refresh(server) { return }
+        let shown = items.count
+        await loadNext(server)
+        if shown == 0, total != nil, failure == nil { isAnswered = true }
     }
 
     /// Loads the next page, and those after it while there is nothing in them to scroll to.
@@ -54,8 +69,10 @@ public final class PagedItems {
         isLoading = false
     }
 
-    /// Reloads every page already here, keeping what they show until the new ones arrive.
-    public func refresh(_ page: (Int) async -> Result<LibraryPage, PlexError>) async {
+    /// Reloads every page already here, keeping what they show until the new ones arrive. Returns whether
+    /// they did.
+    @discardableResult
+    public func refresh(_ page: (Int) async -> Result<LibraryPage, PlexError>) async -> Bool {
         let current = generation
         refreshes += 1
         let newest = refreshes
@@ -63,7 +80,7 @@ public final class PagedItems {
         var freshNext = 0
         var freshTotal = Int.max
         repeat {
-            guard case let .success(loaded) = await page(freshNext), current == generation, newest == refreshes else { return }
+            guard case let .success(loaded) = await page(freshNext), current == generation, newest == refreshes else { return false }
             freshTotal = Self.append(loaded, to: &fresh)
             freshNext = loaded.next
         } while freshNext < min(next, freshTotal)
@@ -71,6 +88,8 @@ public final class PagedItems {
         next = freshNext
         total = freshTotal
         failure = nil
+        isAnswered = true
+        return true
     }
 
     /// Adds what is new in `page` to `items` and returns how many there are in all. A server that

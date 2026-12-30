@@ -8,11 +8,12 @@ import SwiftUI
 struct TVLibraryView: View {
     let ref: LibraryRef
     @State private var model: LibraryModel
+    @State private var hasOpened = false
     @Environment(AppModel.self) private var app
 
     init(ref: LibraryRef, section: LibrarySection, app: AppModel) {
         self.ref = ref
-        _model = State(initialValue: LibraryModel(section: section, app: app))
+        _model = State(initialValue: app.openLibrary(of: section))
     }
 
     var body: some View {
@@ -23,6 +24,10 @@ struct TVLibraryView: View {
         }
         .task {
             let current = model
+            if !hasOpened {
+                hasOpened = true
+                await current.reopened()
+            }
             // Every tab loads now: switching never waits, and empty tabs are known and left out.
             await withTaskGroup { group in
                 for tab in LibraryTab.allCases { group.addTask { await current.load(tab) } }
@@ -445,14 +450,16 @@ struct TVHubPage: View {
 
     var body: some View {
         TVItemGrid(title: title, items: pages.items, isLoading: pages.total == nil, failure: pages.failure, loadMore: load)
-            .task(id: app.serverReturns) { if pages.items.isEmpty || pages.failure != nil { await load() } }
+            .task(id: app.serverReturns) { if !pages.isAnswered || pages.failure != nil { await load() } }
     }
 
     private func load() async {
-        await pages.loadNext { start in
-            await app.fetch { ctx, server throws(PlexError) in
-                try await LibraryClient.hubPage(ctx, server, key: key, start: start)
-            }
+        await pages.fill(lastTime: { await page($0, from: .lastTime) }, server: { await page($0, from: .server) })
+    }
+
+    private func page(_ start: Int, from source: AppModel.Source) async -> Result<LibraryPage, PlexError> {
+        await app.fetch(from: source) { ctx, server throws(PlexError) in
+            try await LibraryClient.hubPage(ctx, server, key: key, start: start)
         }
     }
 }

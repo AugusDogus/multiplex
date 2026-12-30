@@ -35,6 +35,28 @@ struct PagedItemsTests {
         #expect(pages.total == 200)
     }
 
+    @Test func whatWasHereLastTimeIsNoAnswer() async throws {
+        let kept = try Shelf(70), server = try Shelf(80)
+        let gone: (Int) async -> Result<LibraryPage, PlexError> = { _ in .failure(.transport(operation: "Browse", url: "https://haus", reason: "gone")) }
+        let left: (Int) async -> Result<LibraryPage, PlexError> = { _ in .failure(.cancelled(operation: "Browse")) }
+        let pages = PagedItems()
+        // The page goes away before the server answers, which happens as a tab opens.
+        await pages.fill(lastTime: kept.page, server: left)
+        #expect(pages.items.count == 60 && pages.total == 70 && !pages.isAnswered)
+        await pages.fill(lastTime: kept.page, server: gone)
+        #expect(pages.items.count == 60 && !pages.isAnswered)
+        await pages.fill(lastTime: kept.page, server: server.page)
+        #expect(pages.items.count == 60 && pages.total == 80 && pages.isAnswered && pages.failure == nil)
+        await pages.fill(lastTime: kept.page, server: server.page)
+        #expect(pages.items.count == 80 && server.starts == [0, 60])
+        // Nothing was kept.
+        let bare = PagedItems()
+        await bare.fill(lastTime: left, server: gone)
+        #expect(bare.items.isEmpty && bare.failure != nil && !bare.isAnswered)
+        await bare.fill(lastTime: left, server: server.page)
+        #expect(bare.items.count == 60 && bare.isAnswered)
+    }
+
     @Test func aPageThatArrivesAfterARefreshLeavesNoGap() async throws {
         let shelf = try Shelf(200)
         let pages = PagedItems()
@@ -43,7 +65,7 @@ struct PagedItemsTests {
         // A title left the library, which is why it refreshes.
         shelf.titles.remove(at: 5)
         shelf.held = [0]
-        let refreshing = Task { await pages.refresh(shelf.page) }
+        let refreshing = Task { _ = await pages.refresh(shelf.page) }
         while shelf.starts.count < 3 { await Task.yield() }
         shelf.held = [0, 120]
         let scrolling = Task { await pages.loadNext(shelf.page) }

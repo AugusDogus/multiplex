@@ -113,7 +113,7 @@ public struct ServerResource: Codable, Sendable, Equatable {
 }
 
 /// A Plex Media Server whose `/identity` answered with the machine ID plex.tv advertised.
-public struct VerifiedServer: Sendable, Equatable, Identifiable {
+public struct VerifiedServer: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let machineIdentifier: String
     public let uri: URL

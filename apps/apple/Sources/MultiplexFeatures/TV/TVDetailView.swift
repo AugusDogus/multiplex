@@ -126,37 +126,45 @@ struct TVDetailView: View {
 
     private func load() async {
         defer { isLoading = false }
-        async let metadata = app.metadata(for: item.ratingKey)
+        for source in AppModel.Source.order(isEmpty: full == nil) { await load(from: source) }
+    }
+
+    private func load(from source: AppModel.Source) async {
+        async let metadata = app.metadata(for: item.ratingKey, from: source)
         if item.playable == .video { target = NextEpisode.Target(episode: shown, season: target?.season ?? []) }
         if item.playable == nil {
-            switch await app.children(of: item) {
+            switch await app.children(of: item, from: source) {
             case let .loaded(all): (children, missing) = (all, nil)
-            case let .failed(problem): missing = problem
+            case let .failed(problem): missing = children.isEmpty ? problem : nil
             case .loading: break
             }
         }
-        if item.type == "artist" { songs = await app.songs(by: item) }
+        if item.type == "artist" {
+            let all = await app.songs(by: item, from: source)
+            if !all.isEmpty { songs = all }
+        }
         if let loaded = await metadata { full = loaded }
         guard !Task.isCancelled else { return }
         switch item.type {
-        case "show": target = await app.playTarget(for: item)
+        case "show":
+            if let next = await app.playTarget(for: item, from: source) { target = next }
         case "artist", "album", "photoalbum": break
         default:
-            let season = item.type == "episode" ? await siblings() : []
+            let season = item.type == "episode" ? await siblings(from: source) : []
             if shown.playable != nil { target = NextEpisode.Target(episode: shown, season: season) }
         }
         guard related.isEmpty, item.type == "movie" || item.type == "show" else { return }
         // An extra: the page is complete without it.
         let key = item.ratingKey
-        related = Loadable(await app.fetch { ctx, server throws(PlexError) in
+        related = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
             try await LibraryClient.related(ctx, server, to: key)
         }).value ?? []
     }
 
     /// The episode's season, so playback carries on through it.
-    private func siblings() async -> [MediaItem] {
+    private func siblings(from source: AppModel.Source) async -> [MediaItem] {
         guard let season = item.parentRatingKey else { return [] }
-        return Loadable(await app.fetch { ctx, server throws(PlexError) in
+        return Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
             try await LibraryClient.children(ctx, server, of: season)
         }).value ?? []
     }
@@ -305,10 +313,12 @@ struct TVSeasonView: View {
         }
         .task(id: app.serverReturns) {
             guard let show = season.parentRatingKey else { return }
-            let all = Loadable(await app.fetch { ctx, server throws(PlexError) in
-                try await LibraryClient.children(ctx, server, of: show, includeMarkers: false)
-            }).value ?? []
-            if !all.isEmpty { seasons = all.filter { $0.type == "season" } }
+            for source in AppModel.Source.order(isEmpty: seasons.isEmpty) {
+                let all = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
+                    try await LibraryClient.children(ctx, server, of: show, includeMarkers: false)
+                }).value ?? []
+                if !all.isEmpty { seasons = all.filter { $0.type == "season" } }
+            }
         }
         .task(id: LoadKey(season: selected, revision: app.readings)) { await load(selected) }
     }
@@ -354,7 +364,11 @@ struct TVSeasonView: View {
     }
 
     private func load(_ key: String) async {
-        let result = Loadable(await app.fetch { ctx, server throws(PlexError) in
+        for source in AppModel.Source.order(isEmpty: episodes[key] == nil) { await load(key, from: source) }
+    }
+
+    private func load(_ key: String, from source: AppModel.Source) async {
+        let result = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
             try await LibraryClient.children(ctx, server, of: key)
         })
         guard !Task.isCancelled else { return }
@@ -365,7 +379,7 @@ struct TVSeasonView: View {
             // Keeps the episode after a refresh; a newly shown season starts at the next one to watch.
             current = loaded.first { $0.ratingKey == current?.ratingKey } ?? NextEpisode.pick(from: loaded) ?? loaded.first
         case let .failed(problem):
-            missing[key] = problem.after("This season's episodes did not load.")
+            if episodes[key] == nil { missing[key] = problem.after("This season's episodes did not load.") }
         case .loading:
             break
         }
