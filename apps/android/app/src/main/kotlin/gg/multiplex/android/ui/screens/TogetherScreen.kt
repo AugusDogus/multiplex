@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.FriendPick
 import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.RoomRequest
@@ -319,9 +320,10 @@ private fun FriendRow(friend: Friend, picked: Boolean, enabled: Boolean, onPick:
     }
 }
 
-/** Watch Together's first step: pick who to invite, or nobody, then the room is made and its lobby opens. */
+/** Watch Together's first step: pick who to invite, or nobody. Then the room is made, and its lobby opens unless the video plays here already. */
 @Composable
-internal fun StartRoomSheet(media: RoomMedia, viewModel: AppViewModel) {
+internal fun StartRoomSheet(pick: FriendPick, viewModel: AppViewModel) {
+    val media = pick.media
     val request by viewModel.roomRequest.collectAsStateWithLifecycle()
     val busy = request != null
     FriendPicker(
@@ -333,7 +335,7 @@ internal fun StartRoomSheet(media: RoomMedia, viewModel: AppViewModel) {
         busy,
         onDismiss = viewModel::closeFriendPicker,
     ) { picked ->
-        Button(onClick = { viewModel.startWatchTogether(media, picked) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { viewModel.startWatchTogether(pick, picked) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             ButtonLabel(createRoomLabel(picked.size), Icons.Default.Groups, busy = request == RoomRequest.Starting(media.item.ratingKey))
         }
     }

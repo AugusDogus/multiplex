@@ -705,6 +705,8 @@ private struct AddToPlaylistSheet: View {
 struct InviteSheet: View {
     enum Purpose {
         case newRoom(MediaItem)
+        /// A room for what the player shows, which goes on meanwhile.
+        case playing(MediaItem)
         case activeRoom
     }
 
@@ -751,7 +753,7 @@ struct InviteSheet: View {
 
     private var detail: String {
         let title = switch purpose {
-        case let .newRoom(item): item.title
+        case let .newRoom(item), let .playing(item): item.title
         case .activeRoom: app.room.room?.title ?? "this room"
         }
         return "Choose who can join the synchronized session for \(title)."
@@ -842,13 +844,14 @@ struct InviteSheet: View {
         return false
     }
 
-    /// The lobby replaces the sheet once the room is open. A failure shows on the page behind.
+    /// The lobby, or the player that goes on, replaces the sheet once the room is open. A failure shows behind it.
     private func send() {
         isSending = true
         let invited = selected.sorted()
         Task {
             switch purpose {
             case let .newRoom(item): await app.room.start(watching: item, invite: invited)
+            case .playing: await app.room.goOnTogether(inviting: invited)
             case .activeRoom: _ = await app.room.invite(invited)
             }
             dismiss()
