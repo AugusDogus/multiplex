@@ -344,15 +344,21 @@ impl Saved {
         if !self.pending || self.duration == 0 || self.scope != Scope::new(session) {
             return Err(crate::net::Error::Media);
         }
-        let place = Place {
+        self.place().settle(session)
+    }
+    fn place(&self) -> Place {
+        Place {
             key: self.key.clone(),
             offset_ms: self.offset,
             duration_ms: self.duration,
             watched: self.watched,
             at_ms: self.at_ms.unwrap_or(u64::MAX),
             known: self.known,
-        };
-        place.settle(session)
+        }
+    }
+    /// Notes what the server has of the title, while more of it is still to be told.
+    pub(crate) fn heard(&mut self, known: Option<Known>) {
+        self.known = known.or(self.known);
     }
     pub(crate) fn synced(&mut self, known: Option<Known>) -> LocalResult<()> {
         let mut saved = self.clone();
@@ -701,6 +707,23 @@ mod tests {
         );
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
         peer.join().map_err(|_| "peer")??;
+        Ok(())
+    }
+
+    #[test]
+    fn a_download_played_on_while_its_place_arrives_still_counts_as_watched()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut there = crate::metadata::Metadata::named(crate::metadata::Kind::Movie, "101", "");
+        there.view_offset = Some(40_000);
+        there.last_viewed_at = Some(1_000_000);
+        // The server took the place at 0:40 while the viewer went on, and to the end soon after.
+        let mut saved = Saved::for_tests("101", "Heat")?;
+        (saved.offset, saved.watched, saved.pending) = (120_000, true, true);
+        saved.at_ms = Some(1_000_020_000);
+        // Without that knowledge it looks as if somebody had watched it elsewhere.
+        assert!(!saved.place().is_news_to(&there));
+        saved.heard(Some(Known::from(&there)));
+        assert!(saved.place().is_news_to(&there));
         Ok(())
     }
 
