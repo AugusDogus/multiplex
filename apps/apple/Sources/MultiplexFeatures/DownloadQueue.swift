@@ -133,7 +133,8 @@ extension DownloadsManager {
                     continue
                 }
                 running[name] = (transfer.number, .now)
-                update(name) { $0.status = .downloading(progress: transfer.progress) }
+                // The system counts from nothing until the server answers.
+                update(name) { $0.status = .downloading(progress: max(transfer.progress, $0.status.progress ?? 0)) }
             }
             for entry in allEntries where running[entry.id] == nil {
                 guard case let .downloading(progress) = entry.status else { continue }
@@ -223,6 +224,8 @@ extension DownloadsManager {
             // A hundred steps are enough for a bar, and every one draws the page again.
             if case let .downloading(shown) = entry.status, Int(shown * 100) == Int(progress * 100) { return }
             update(id) { $0.status = .downloading(progress: progress) }
+            // The page says how much is here after a restart too, also while it waits.
+            if Int(progress * 20) != Int((entry.status.progress ?? 0) * 20) { saveManifest() }
         case let .answered(answer):
             // The first answer may have come while the app was away. Then the end tells.
             guard answer.isWhole || entry.version != nil else { return }
