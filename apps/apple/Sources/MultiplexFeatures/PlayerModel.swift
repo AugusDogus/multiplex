@@ -128,7 +128,13 @@ public final class PlayerModel {
     @ObservationIgnored var onRetune: (() -> Bool)?
     /// Opens the video again where the Watch Together room is. Returns whether there is a room to go by.
     @ObservationIgnored var onRejoin: (() -> Bool)?
-    @ObservationIgnored private var streamReopening = StreamReopening()
+    /// The server that has what plays did not answer.
+    @ObservationIgnored var onServerSilent: (() -> Void)?
+    /// Why the server of a lost stream is not there.
+    private var silence: ReachWhy?
+    @ObservationIgnored private var streamRecovery = StreamRecovery()
+    /// Asks the server of a lost stream until it is there to open the stream again.
+    @ObservationIgnored private var recovery: (task: Task<Void, Never>, loss: StreamLoss)?
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
     private static let log = Logger(subsystem: "gg.multiplex", category: "PlayerModel")
@@ -146,9 +152,9 @@ public final class PlayerModel {
         self.identity = identity
         self.tier = tier
         controller = PlaybackEngines.make(backend)
-        controller.onEnded = { [weak self] in self?.itemEnded() }
+        controller.onEnded = { [weak self] in self?.itemEnded() ?? true }
         controller.onTracksLoaded = { [weak self] in self?.handleTracksLoaded() }
-        controller.onStreamLost = { [weak self] snapshot in self?.reopenLostStream(at: snapshot) ?? false }
+        controller.onStreamLost = { [weak self] loss in self?.recover(loss) ?? false }
         // The app may be closed from here without another word.
         NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
@@ -175,10 +181,18 @@ public final class PlayerModel {
     var failure: Problem? {
         if case let .failed(problem) = controller.state.status { return problem }
         if let error { return Problem(error) }
-        return controller.state.isStarved
-            ? "Your Plex server is not answering. The video goes on by itself once it does. Check your connection, or try again."
-            : nil
+        guard isWaitingForServer else { return nil }
+        let what = switch current?.playable {
+        case .audio: "the music"
+        case .live: "the channel"
+        default: "the video"
+        }
+        let goingOn: PlayerWait.GoingOn = isRoomActive ? .whereTheRoomIs : controller.state.wantsToPlay ? .byItself : .paused
+        return Problem(PlayerWait(server: targetServerForPlayback?.name, why: silence, what: what, goingOn: goingOn).words)
     }
+
+    /// Whether what plays stands still because its server does not answer.
+    var isWaitingForServer: Bool { controller.state.isAwaitingServer || controller.state.isStarved }
 
     public var current: MediaItem? {
         switch presentation {
@@ -522,6 +536,7 @@ public final class PlayerModel {
         preserveTrackSelection: Bool = false
     ) {
         preparation?.cancel()
+        stopRecovery()
         func begin(_ item: MediaItem, _ presentation: Presentation, onServer: StreamChoice? = nil) {
             load(
                 item, presentation: presentation, resumeAtMs: resumeAtMs, autoplay: autoplay,
@@ -1059,25 +1074,88 @@ public final class PlayerModel {
     /// Retries loading the active item at the current position (e.g. after switching quality),
     /// serialized strictly behind any in-flight `PUT /library/parts/{id}` stream switch.
     public func retryCurrent() {
-        if current?.playable == .live, onRetune?() == true { return }
-        if onRejoin?() == true { return }
-        retryCurrent(at: nil)
+        if controller.state.isAwaitingServer { return askServerAgain() }
+        streamRecovery = StreamRecovery()
+        reopenStream(at: nil)
+    }
+
+    @discardableResult
+    private func reopenStream(at snapshot: LivePlaybackSnapshot?) -> Task<TrackSwitchBarrierOutcome, Never>? {
+        if current?.playable == .live, onRetune?() == true { return nil }
+        if onRejoin?() == true { return nil }
+        return retryCurrent(at: snapshot)
     }
 
     /// Shows `failure` over the player, which stays open.
     func fail(_ failure: PlexError) { error = failure }
 
-    /// Reopens a stream the server dropped, such as after a long pause. One that is lost again
-    /// straight away is not coming back, so its error shows instead.
-    private func reopenLostStream(at snapshot: LivePlaybackSnapshot) -> Bool {
-        guard let current else { return false }
+    /// Opens a lost stream again where it was, such as one the server dropped in a long pause, as soon as
+    /// the server is there for it. Returns `false` when what plays needs no server.
+    private func recover(_ loss: StreamLoss) -> Bool {
+        guard let current, !isPlayingLocalFile, let server = targetServerForPlayback else { return false }
+        guard recovery == nil else { return true }
         // Every tune names its session anew, so one name stands for all of Live TV.
-        let isLive = current.playable == .live
-        guard streamReopening.reopens(isLive ? "live" : current.ratingKey) else { return false }
-        if isLive, onRetune?() == true { return true }
-        if onRejoin?() == true { return true }
-        retryCurrent(at: snapshot)
+        streamRecovery.lost(current.playable == .live ? "live" : current.ratingKey)
+        recover(loss, from: server)
         return true
+    }
+
+    /// Asks at once instead of after the pause: the server may be back.
+    func askServerAgain() {
+        guard controller.state.isAwaitingServer, let recovery, let server = targetServerForPlayback else { return }
+        recovery.task.cancel()
+        recover(recovery.loss, from: server)
+    }
+
+    private func recover(_ loss: StreamLoss, from server: VerifiedServer) {
+        let context = self.context
+        let task = Task { [weak self] in
+            while true {
+                let silence = await Discovery.check(context, server)
+                guard !Task.isCancelled, let self else { return }
+                if self.silence != silence { self.silence = silence }
+                switch self.streamRecovery.next(loss.kind, answers: silence == nil) {
+                case let .wait(pause):
+                    if !self.controller.state.isAwaitingServer {
+                        self.controller.awaitServer(at: loss.snapshot)
+                        self.onServerSilent?()
+                    }
+                    do { try await Task.sleep(for: pause) } catch { return }
+                case let .reopen(pause):
+                    do { try await Task.sleep(for: pause) } catch { return }
+                    return await self.reopen(loss)
+                case .carryOn:
+                    self.recovery = nil
+                    return
+                case .giveUp:
+                    self.recovery = nil
+                    // It ends there each time, so the title is shorter than its server says.
+                    if loss.kind == .endedEarly {
+                        self.controller.settle(.ended)
+                        self.finishItem()
+                    } else {
+                        self.controller.settle(.failed(loss.failure))
+                    }
+                    return
+                }
+            }
+        }
+        recovery = (task, loss)
+    }
+
+    private func reopen(_ loss: StreamLoss) async {
+        // What the viewer did meanwhile counts.
+        let state = controller.state
+        let place = state.isAwaitingServer ? LivePlaybackSnapshot(positionMs: state.positionMs, autoplay: state.wantsToPlay) : loss.snapshot
+        // Loading ends a recovery, which this one has to survive.
+        recovery = nil
+        guard case .reconciliationFailed? = await reopenStream(at: place)?.value, current != nil else { return }
+        _ = recover(StreamLoss(.brokeOff, at: place, failure: loss.failure))
+    }
+
+    private func stopRecovery() {
+        recovery?.task.cancel()
+        recovery = nil
     }
 
     /// Opens the current video again at `snapshot`, and returns once it is loading.
@@ -1641,6 +1719,7 @@ public final class PlayerModel {
     }
 
     public func stop() {
+        stopRecovery()
         if let outgoing = snapshotCurrentTimeline() {
             flushStopped(outgoing)
         }
@@ -1680,7 +1759,18 @@ public final class PlayerModel {
         nowPlaying.update(title: track.title, artist: track.grandparentTitle, state: controller.state)
     }
 
-    private func itemEnded() {
+    /// Returns whether it was the end, and not a server that went away.
+    private func itemEnded() -> Bool {
+        if let current, current.playable != .live, let listed = current.duration, listed > 0,
+           WatchRule.endsEarly(positionMs: controller.state.positionMs, durationMs: UInt64(listed.whole)),
+           recover(StreamLoss(.endedEarly, at: LivePlaybackSnapshot(positionMs: controller.state.positionMs, autoplay: true))) {
+            return false
+        }
+        finishItem()
+        return true
+    }
+
+    private func finishItem() {
         stopActiveTranscodeSession()
         if case .music = presentation {
             next()

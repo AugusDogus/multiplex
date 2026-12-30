@@ -9,6 +9,52 @@ public enum ReachWhy: CaseIterable, Sendable {
     /// The server refuses the access token that plex.tv gives for it.
     case refused
     case noServers
+
+    var words: String {
+        switch self {
+        case .plex: "It says where your servers are, and it does not answer. Check this device's network connection."
+        case .plexError: "It says where your servers are, and it answers only with an error. It may work again soon."
+        case .server: "It does not answer. It may be off, or on a network this device cannot get to."
+        case .serverError: "It answers, but only with an error. It may still be starting."
+        case .refused: "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
+        case .noServers: "This Plex account has no server yet. Add or share one at plex.tv."
+        }
+    }
+}
+
+/// What a player says while what it plays stands still for its server.
+public struct PlayerWait: Sendable, Equatable {
+    public enum GoingOn: Sendable, Equatable {
+        case byItself, paused
+        /// A Watch Together room plays on meanwhile.
+        case whereTheRoomIs
+    }
+
+    /// The server's name, once it is known.
+    public let server: String?
+    /// `nil` when the server answers, and only its stream does not come.
+    public let why: ReachWhy?
+    /// "the video", "the music" or "the channel".
+    public let what: String
+    public let goingOn: GoingOn
+
+    public init(server: String?, why: ReachWhy?, what: String, goingOn: GoingOn) {
+        self.server = server
+        self.why = why
+        self.what = what
+        self.goingOn = goingOn
+    }
+
+    public var words: String {
+        var state = Reaching(server: server)
+        state.failure = why.map { Unreached($0) }
+        let next = switch goingOn {
+        case .byItself: "goes on by itself from the same place."
+        case .paused: "can go on from the same place. It stays paused until then."
+        case .whereTheRoomIs: "goes on from where the room is."
+        }
+        return "\(state.title). \(state.why) \(why == nil ? "Once it comes" : "Once it is back"), \(what) \(next)"
+    }
 }
 
 /// One of the account's servers, and whether it answered just now.
@@ -136,18 +182,12 @@ public struct Reaching: Sendable, Equatable {
         }
     }
 
+    /// Why, and that the sign-in is still fine.
     public var reason: String {
-        let why = switch failure?.why {
-        case nil: "It is taking a long time to answer."
-        case .plex: "It says where your servers are, and it does not answer. Check this device's network connection."
-        case .plexError: "It says where your servers are, and it answers only with an error. It may work again soon."
-        case .server: "It does not answer. It may be off, or on a network this device cannot get to."
-        case .serverError: "It answers, but only with an error. It may still be starting."
-        case .refused: "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
-        case .noServers: "This Plex account has no server yet. Add or share one at plex.tv."
-        }
-        return "\(why) \(user.map { "You are still signed in as \($0)." } ?? "You are still signed in.")"
+        "\(why) \(user.map { "You are still signed in as \($0)." } ?? "You are still signed in.")"
     }
+
+    public var why: String { failure?.why.words ?? "It is taking a long time to answer." }
 
     public func status(at now: Date) -> String {
         switch next {

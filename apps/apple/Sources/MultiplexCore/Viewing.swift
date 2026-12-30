@@ -14,7 +14,12 @@ public enum WatchRule {
 
     /// Where playback got to: the very end once the stream has `ended`.
     public static func reached(positionMs: UInt64, durationMs: UInt64, ended: Bool) -> UInt64 {
-        ended && Double(positionMs) >= Double(durationMs) * endFraction ? durationMs : min(positionMs, durationMs)
+        ended && !endsEarly(positionMs: positionMs, durationMs: durationMs) ? durationMs : min(positionMs, durationMs)
+    }
+
+    /// Whether a stream that ends here broke off: players take a server that is gone for the end.
+    public static func endsEarly(positionMs: UInt64, durationMs: UInt64) -> Bool {
+        Double(positionMs) < Double(durationMs) * endFraction
     }
 }
 

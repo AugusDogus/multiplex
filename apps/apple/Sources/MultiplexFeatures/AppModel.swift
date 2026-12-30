@@ -225,6 +225,7 @@ public final class AppModel {
                 self.reconnect?.again(restart: true)
                 return
             }
+            self.player.askServerAgain()
             Task { await self.refresh() }
         }
     }

@@ -111,9 +111,9 @@ final class MPVCore: Sendable {
 public final class MPVPlaybackEngine: PlaybackController {
     public let backend = PlaybackBackend.mpv
     public private(set) var state = PlaybackState()
-    @ObservationIgnored public var onEnded: (@MainActor () -> Void)?
+    @ObservationIgnored public var onEnded: (@MainActor () -> Bool)?
     @ObservationIgnored public var onTracksLoaded: (@MainActor () -> Void)?
-    @ObservationIgnored public var onStreamLost: (@MainActor (LivePlaybackSnapshot) -> Bool)?
+    @ObservationIgnored public var onStreamLost: (@MainActor (StreamLoss) -> Bool)?
     /// Render target; host it with `MPVSurface`.
     @ObservationIgnored public let layer: CAMetalLayer
     @ObservationIgnored private let core: MPVCore
@@ -159,6 +159,7 @@ public final class MPVPlaybackEngine: PlaybackController {
         poll?.cancel()
         state = PlaybackState()
         state.status = .loading
+        state.wantsToPlay = autoplay
         endReported = false
         core.setProperty("start", source.startMs > 0 ? String(Double(source.startMs) / 1000) : "none")
         core.setProperty("pause", autoplay ? "no" : "yes")
@@ -171,7 +172,8 @@ public final class MPVPlaybackEngine: PlaybackController {
             let failure = await TranscodeDecision.request(decision)
             guard !Task.isCancelled, let self else { return }
             if let failure {
-                state.status = .failed(failure)
+                let place = LivePlaybackSnapshot(positionMs: resumeAtMs, autoplay: autoplay)
+                if onStreamLost?(StreamLoss(.neverOpened, at: place, failure: failure)) != true { state.status = .failed(failure) }
             } else {
                 open(source.url)
             }
@@ -183,17 +185,36 @@ public final class MPVPlaybackEngine: PlaybackController {
         startPolling()
     }
 
+    public func awaitServer(at place: LivePlaybackSnapshot) {
+        settle(.loading)
+        core.setProperty("pause", "yes")
+        state.isAwaitingServer = true
+        state.positionMs = place.positionMs
+        state.wantsToPlay = place.autoplay
+    }
+
+    public func settle(_ status: PlaybackStatus) {
+        opening?.cancel()
+        poll?.cancel()
+        state.isAwaitingServer = false
+        state.status = status
+    }
+
     public func play() {
         state.isHeld = false
+        state.wantsToPlay = true
+        if state.isAwaitingServer { return }
         core.setProperty("pause", "no")
     }
 
     public func pause() {
         state.isHeld = false
+        state.wantsToPlay = false
         core.setProperty("pause", "yes")
     }
 
     public func hold(_ held: Bool) {
+        if state.isAwaitingServer { return }
         state.isHeld = held
         core.setProperty("pause", held ? "yes" : "no")
     }
@@ -209,6 +230,10 @@ public final class MPVPlaybackEngine: PlaybackController {
     }
 
     public func seek(toMs positionMs: UInt64) {
+        if state.isAwaitingServer {
+            state.positionMs = positionMs
+            return
+        }
         core.command(["seek", String(Double(positionMs) / 1000), "absolute+exact"])
         state.positionMs = positionMs
         state.sampledAtMs = PlaybackState.clockMs()
@@ -262,7 +287,7 @@ public final class MPVPlaybackEngine: PlaybackController {
             state.status = .ended
             if !endReported {
                 endReported = true
-                onEnded?()
+                if onEnded?() == false { state.status = .loading }
             }
         } else if state.isReadyToPlay {
             state.status = snapshot.paused && !state.isHeld ? .paused : .playing

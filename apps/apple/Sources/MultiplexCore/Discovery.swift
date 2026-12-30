@@ -337,6 +337,22 @@ public enum Discovery {
         throw .serverUnreachable(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts)
     }
 
+    /// Why `server` cannot be used now; `nil` when it answers. One that is starting can say who it is
+    /// before it can do anything else, so it is asked for its libraries too.
+    public static func check(_ ctx: PlexContext, _ server: VerifiedServer, timeout: Duration = .seconds(4)) async -> ReachWhy? {
+        let op = "Look for \(server.name)"
+        do throws(PlexError) {
+            let identity = try await ctx.json(op, url: PlexURL.make(server.uri, path: "/identity", operation: op), as: Identity.self, timeout: timeout)
+            guard identity.MediaContainer.machineIdentifier == server.machineIdentifier else { return .server }
+            _ = try await ctx.send(op, url: PlexURL.make(server.uri, path: "/library/sections", operation: op), token: server.accessToken, timeout: timeout)
+            return nil
+        } catch .transport, .cancelled {
+            return .server
+        } catch let error {
+            return error.isTransient ? .serverError : nil
+        }
+    }
+
     /// Asks every media server of the account who it is, owned servers first.
     public static func survey(_ ctx: PlexContext, token: String, timeout: Duration = .seconds(4)) async throws(PlexError) -> ServerSurvey {
         let servers = try await resources(ctx, token: token)
