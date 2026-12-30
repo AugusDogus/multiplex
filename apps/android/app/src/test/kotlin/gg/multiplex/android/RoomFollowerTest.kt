@@ -242,6 +242,18 @@ class RoomFollowerTest {
     }
 
     @Test
+    fun `the first jump that loads allows for as long as the video took to open`() = runTest {
+        val seat = Seat(this, 3_000).start()
+        seat.engine.pause()
+        seat.follower.end()
+        seat.engine.opens(at = seat.follower.startMs(seat.room))
+        seat.follower.rejoin(seat.room)
+        seat.pass(5_000)
+        assertEquals(listOf(603_000L), seat.goTo(600_000))
+        near(0, seat.offMs)
+    }
+
+    @Test
     fun `a moment told from before a jump is no landing`() = runTest {
         val seat = Seat(this, 3_000).start()
         val before = seat.engine.status.value as PlaybackStatus.Active

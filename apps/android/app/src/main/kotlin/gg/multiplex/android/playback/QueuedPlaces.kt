@@ -14,4 +14,7 @@ class QueuedPlaces {
         val isFirst = entered.add(id)
         return placeMs.takeIf { isFirst && !loaded && it > 0 }
     }
+
+    /** Where [id] will play from when the queue gets to it. */
+    fun ahead(id: String, placeMs: Long): Long = if (id in entered) 0 else placeMs
 }

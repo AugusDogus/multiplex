@@ -179,6 +179,32 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
+    fun `a stream the server makes is prepared from where it will play, and a file or a channel is left as it is`() {
+        val stream = ok(PlaybackPlanner.plan(identity, server, movie(), cannotDirectPlay, 0, Viewport(1f, 1f), newSession = { "s-1" })).hls().url
+        val prepared = PlaybackPlanner.preparedFrom(stream, 314_900).toHttpUrl()
+        assertEquals(listOf("314"), prepared.queryParameterValues("offset"))
+        assertEquals("s-1", prepared.queryParameter("session"))
+        assertEquals(listOf("20"), PlaybackPlanner.preparedFrom(prepared.toString(), 20_000).toHttpUrl().queryParameterValues("offset"))
+        val song = "https://pms.example/music/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F2&session=s-2"
+        assertEquals("90", PlaybackPlanner.preparedFrom(song, 90_000).toHttpUrl().queryParameter("offset"))
+        listOf(
+            "https://pms.example/library/parts/9/file.mp4",
+            "https://pms.example/video/:/transcode/universal/session/s-1/base/index.m3u8",
+            "https://pms.example/video/:/transcode/universal/start.m3u8?path=%2Flivetv%2Fsessions%2F5d57&session=s-9",
+            "content://media/1",
+        ).forEach { assertEquals(it, PlaybackPlanner.preparedFrom(it, 90_000)) }
+    }
+
+    @Test
+    fun `the pieces of every video the server makes tell their place in the film, not those of a song or a channel`() {
+        val query = "start.m3u8?path=%2Flibrary%2Fmetadata%2F1&session=s-1"
+        assertTrue(PlaybackPlanner.tellsFilmTime("https://pms.example/video/:/transcode/universal/$query"))
+        assertFalse(PlaybackPlanner.tellsFilmTime("https://pms.example/music/:/transcode/universal/$query"))
+        assertFalse(PlaybackPlanner.tellsFilmTime("https://pms.example/video/:/transcode/universal/start.m3u8?path=%2Flivetv%2Fsessions%2F5d57&session=s-9"))
+        assertFalse(PlaybackPlanner.tellsFilmTime("https://pms.example/library/parts/9/file.mp4"))
+    }
+
+    @Test
     fun `a selected embedded subtitle is burned in when transcoding, side-loaded files and off are not`() {
         val pgs = Stream(id = 3, streamType = 3, codec = "pgs", language = "English", selected = true)
         val vobsub = Stream(id = 4, streamType = 3, codec = "vobsub", language = "English", selected = true)

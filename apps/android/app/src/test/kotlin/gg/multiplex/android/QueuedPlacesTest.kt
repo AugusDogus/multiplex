@@ -24,4 +24,11 @@ class QueuedPlacesTest {
         places.enter("9", 0, loaded = true)
         assertEquals(60_000L, places.enter("2", 60_000, loaded = false))
     }
+
+    @Test
+    fun `a chapter that is loaded ahead is prepared from its place, and one that was played from its beginning`() {
+        places.enter("1", 90_000, loaded = true)
+        assertEquals(60_000L, places.ahead("2", 60_000))
+        assertEquals(0L, places.ahead("1", 90_000))
+    }
 }
