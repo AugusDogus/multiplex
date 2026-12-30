@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.Home
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.Remote
@@ -46,10 +47,10 @@ import gg.multiplex.core.offline.DownloadTicket
 private const val LIBRARIES_ACROSS = 4
 
 /** The focus rows of every server's libraries, and the way to try one that did not answer again. */
-internal fun libraryRows(shelves: List<ServerShelf>): List<FocusRow> = shelves.flatMap { shelf ->
+internal fun libraryRows(shelves: List<ServerShelf>, homeBlocked: Boolean): List<FocusRow> = shelves.flatMap { shelf ->
     when (val libraries = shelf.libraries) {
         is Remote.Loaded -> libraries.value.map { it.ref.saved }.chunked(LIBRARIES_ACROSS).mapIndexed { index, line -> FocusRow("${shelf.id}:$index", line, line = true) }
-        is Remote.Failed -> listOf(FocusRow("${shelf.id}:retry", listOf("retry"), line = true))
+        is Remote.Failed -> listOf(FocusRow("${shelf.id}:retry", listOfNotNull("retry", "allow".takeIf { homeBlocked }), line = true))
         else -> emptyList()
     }
 }
@@ -59,7 +60,8 @@ internal fun libraryRows(shelves: List<ServerShelf>): List<FocusRow> = shelves.f
 internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
-    val rows = libraryRows(shelves)
+    val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
+    val rows = libraryRows(shelves, homeBlocked)
     OnStage(null)
     TvFocusScope(nav.focus(TvPage.AllLibraries), rows.ifEmpty { SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle("All Libraries")
@@ -76,7 +78,8 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
                                 ServerName(shelf.name)
                                 Row(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.gap), Alignment.CenterVertically) {
                                     TvButton(FocusSpot("${shelf.id}:retry", "retry"), "Try Again", { viewModel.retryShelf(shelf.id) })
-                                    Text("${shelf.name} does not answer. It may be off, or on a network this device cannot get to.", style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
+                                    if (homeBlocked) TvButton(FocusSpot("${shelf.id}:retry", "allow"), LocalNetwork.ALLOW, viewModel::allowHome)
+                                    Text(LocalNetwork.silence(shelf.name, homeBlocked), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
                                 }
                             }
                         }

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.em
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.DETAILS
@@ -127,8 +128,8 @@ internal fun TvFailed(error: PlexError, onRetry: () -> Unit) {
 }
 
 /** What the buttons under a server that does not answer are, in order. */
-internal fun reachWays(state: Reaching, hasDownloads: Boolean): List<String> =
-    listOfNotNull("again", "other".takeIf { state.failure?.other != null }, "servers", "offline".takeIf { hasDownloads }, "sign-out")
+internal fun reachWays(state: Reaching, hasDownloads: Boolean, homeBlocked: Boolean): List<String> =
+    listOfNotNull("again", "allow".takeIf { homeBlocked && state.mayBeAtHome }, "other".takeIf { state.failure?.other != null }, "servers", "offline".takeIf { hasDownloads }, "sign-out")
 
 /** Signed in, but the server has not answered: what it waits for, then why and what can be done. */
 @Composable
@@ -140,11 +141,13 @@ internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean
     val palette = Multiplex.palette
     val now by rememberClock()
     val other = state.failure?.other
-    TvFocusScope(focus, listOf(FocusRow("choices", reachWays(state, onOffline != null))), active = true, Modifier.fillMaxSize()) {
+    val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
+    val ways = reachWays(state, onOffline != null, homeBlocked)
+    TvFocusScope(focus, listOf(FocusRow("choices", ways)), active = true, Modifier.fillMaxSize()) {
         Centered {
             Text(state.title, Modifier.semantics { heading() }, style = type.headlineMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
             Text(
-                listOfNotNull(state.reason, other?.let { "${it.name} answers." }).joinToString(" "),
+                listOfNotNull(state.reason(homeBlocked), other?.let { "${it.name} answers." }).joinToString(" "),
                 Modifier.widthIn(max = Tv.copyWidth),
                 style = type.bodyLarge,
                 color = palette.textPrimary,
@@ -157,6 +160,7 @@ internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean
             Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
                 // It keeps its focus while a try is under way, and does nothing then.
                 TvButton(FocusSpot("choices", "again"), "Try Again", viewModel::tryAgain)
+                if ("allow" in ways) TvButton(FocusSpot("choices", "allow"), LocalNetwork.ALLOW, viewModel::allowHome)
                 if (other != null) TvButton(FocusSpot("choices", "other"), "Open ${other.name}", { onChoosing(true); viewModel.pickServer(other) })
                 TvButton(FocusSpot("choices", "servers"), "Choose Server", { onChoosing(true) })
                 if (onOffline != null) TvButton(FocusSpot("choices", "offline"), "Open Offline Downloads", onOffline)

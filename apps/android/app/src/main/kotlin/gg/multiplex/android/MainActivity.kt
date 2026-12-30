@@ -8,8 +8,11 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -42,8 +45,15 @@ class MainActivity : ComponentActivity() {
     /** Downloads run whatever the answer is. */
     private val noticePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { viewModel.askedForNotices() }
 
-    private val localNetworkRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) viewModel.localNetworkGranted()
+    private val localNetworkRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> viewModel.setHomeBlocked(!granted) }
+
+    /** What Android said about a reason to ask, before the viewer's own request. */
+    private var couldExplain = false
+
+    /** The same request, made by the viewer. */
+    private val homeRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        viewModel.setHomeBlocked(!granted)
+        if (LocalNetwork.needsSettings(granted, couldExplain, shouldShowRequestPermissionRationale(LOCAL_NETWORK))) openAppSettings()
     }
 
     internal var inPictureInPicture by mutableStateOf(false)
@@ -146,13 +156,30 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.phase.collect { phase ->
-                    val granted = checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+                    val granted = checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+                    viewModel.setHomeBlocked(!granted)
                     if (LocalNetwork.shouldAsk(Build.VERSION.SDK_INT, granted, viewModel.localNetworkAsked, phase)) {
                         viewModel.localNetworkAsked = true
-                        localNetworkRequest.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                        localNetworkRequest.launch(LOCAL_NETWORK)
                     }
                 }
             }
+        }
+        lifecycleScope.launch {
+            viewModel.homeRequests.collect {
+                couldExplain = shouldShowRequestPermissionRationale(LOCAL_NETWORK)
+                homeRequest.launch(LOCAL_NETWORK)
+            }
+        }
+    }
+
+    private fun openAppSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            // Android files it under a name that says nothing of a network.
+            Toast.makeText(this, "Open Permissions and allow Nearby devices", Toast.LENGTH_LONG).show()
+        } catch (_: ActivityNotFoundException) {
+            viewModel.notify("Android does not ask again. Open Multiplex under Apps in this device's settings, and allow Nearby devices under Permissions.")
         }
     }
 
@@ -197,6 +224,7 @@ class MainActivity : ComponentActivity() {
 
     internal companion object {
         private const val DEBUG_TOKEN_EXTRA = "mpx_debug_token"
+        private const val LOCAL_NETWORK = Manifest.permission.ACCESS_LOCAL_NETWORK
         private const val OPEN_DOWNLOADS = "gg.multiplex.android.OPEN_DOWNLOADS"
 
         /** Android's own line between phones and tablets. */
