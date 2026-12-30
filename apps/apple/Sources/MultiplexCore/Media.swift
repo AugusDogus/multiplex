@@ -1521,6 +1521,19 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         case rawChapters = "Chapter"
     }
 
+    /// Only what names this and says where it belongs. Its files and all else are the server's to tell again.
+    public func outlined() -> MediaItem {
+        let kept: Set<CodingKeys> = [
+            .ratingKey, .key, .type, .title, .thumb, .art, .year, .index, .parentIndex, .duration, .viewOffset, .parentTitle,
+            .grandparentTitle, .parentRatingKey, .grandparentRatingKey, .parentThumb, .grandparentThumb, .grandparentArt, .librarySectionID,
+        ]
+        guard let data = try? JSONEncoder().encode(self), let all = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+              let few = try? JSONEncoder().encode(all.filter { CodingKeys(stringValue: $0.key).map(kept.contains) ?? false }),
+              let item = try? JSONDecoder().decode(MediaItem.self, from: few)
+        else { return self }
+        return item
+    }
+
     /// The title drawn as artwork, on a transparent ground. Movies and shows only.
     public var titleArtPath: String? { images?.first { $0.type == "clearLogo" }?.url }
     /// Chapters in order; only on an item's own metadata, and only when its file has them.

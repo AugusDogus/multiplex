@@ -38,7 +38,7 @@ extension DownloadsManager {
         let id = key.storageID
         patience[id] = nil
         update(id) {
-            guard case .failed = $0.status else { return }
+            guard $0.status.isFailed else { return }
             $0.status = .queued(progress: 0)
             // The server was told to drop the last one.
             $0.copy = nil
@@ -89,6 +89,7 @@ extension DownloadsManager {
     func follow(_ phase: ScenePhase) {
         isLeaving = phase != .active
         if phase == .active {
+            noticeRemovedFiles()
             // Nothing was heard while the app was suspended, which says nothing about the server.
             for id in running.keys {
                 running[id]?.movedAt = .now
@@ -157,11 +158,13 @@ extension DownloadsManager {
         for entry in entries.sorted(by: { $0.addedAt < $1.addedAt }) {
             guard let server = server(of: entry) else { continue }
             switch entry.status {
-            case .completed, .failed:
+            case .completed, .failed, .removed:
                 if let copy = entry.copy { drop(copy, of: entry.id, on: server) }
             case .preparing:
                 prepare(entry, on: server)
             case .queued where renewing.contains(entry.id): break
+            // Only its name was left, so the server has to say again what its file is.
+            case .queued where entry.item.firstPart == nil: renew(entry.id)
             case .queued where entry.copy == nil && OfflineConversion.isNeeded(for: entry.item):
                 update(entry.id) { $0.status = .preparing(progress: 0) }
                 prepare(entry, on: server)
@@ -316,16 +319,21 @@ extension DownloadsManager {
         Task {
             defer {
                 renewing.remove(id)
-                pump()
+                // Without a file to ask for it waits until the server is back.
+                if allEntries.first(where: { $0.id == id })?.item.firstPart != nil { pump() }
             }
             do throws(PlexError) {
                 let item = try await PlexLibrary.metadata(context, server, ratingKey: entry.key.ratingKey)
-                guard let part = item.firstPart?.part else { return }
+                guard let part = item.firstPart?.part else {
+                    if entry.item.firstPart == nil { fail(id, "\(server.name) no longer has a file for it.") }
+                    return
+                }
                 if part.key != entry.item.firstPart?.part.key { DownloadPlace.clear(id) }
                 update(id) { $0.item = item }
                 saveManifest()
             } catch {
                 Self.log.error("Could not look a download up again: \(error.userFacingMessage, privacy: .public)")
+                if entry.item.firstPart == nil, !error.isTransient { fail(id, error.userFacingMessage) }
             }
         }
     }

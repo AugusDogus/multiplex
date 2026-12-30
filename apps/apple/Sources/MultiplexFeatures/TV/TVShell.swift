@@ -237,13 +237,13 @@ private struct TVDownloadsView: View {
                     caption: TVCaption(title: entry.item.detailTitle, detail: status(entry)),
                     spotlight: app.spotlight(for: entry.item)
                 ) {
-                    if case .completed = entry.status { app.playDownloaded(entry) }
+                    if case .completed = entry.status { app.playDownloaded(entry) } else if entry.status.isFailed { app.downloads.retryDownload(key: entry.key) }
                 }
                 .contextMenu {
                     if case .completed = entry.status {
                         Button("Delete Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
-                    } else if case .failed = entry.status {
-                        Button("Resume Download", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
+                    } else if entry.status.isFailed {
+                        Button(entry.status == .removed ? "Download Again" : "Resume Download", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
                         Button("Delete Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
                     } else {
                         Button("Cancel Download", systemImage: "stop.circle") { app.downloads.deleteDownload(key: entry.key) }
@@ -256,6 +256,8 @@ private struct TVDownloadsView: View {
     private static let empty = "Nothing downloaded. Hold a movie or episode, then choose Download, to watch it here without a connection."
 
     private func status(_ entry: DownloadEntry) -> String {
+        // One line is all there is room for.
+        if entry.status == .removed { return "Removed · Download again" }
         guard case .completed = entry.status else { return app.standing(of: entry) }
         return entry.item.episodeCode ?? entry.item.year.map(String.init) ?? "Ready"
     }

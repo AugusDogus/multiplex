@@ -96,7 +96,7 @@ public struct DownloadsView: View {
                 .labelStyle(.iconOnly)
                 .multiplexButton(prominent: true, shape: .circle)
                 deleteButton(for: entry)
-            case .failed:
+            case .failed, .removed:
                 Button { app.downloads.retryDownload(key: entry.key) } label: {
                     Image(systemName: "arrow.clockwise").modifier(FingerSized())
                 }
@@ -149,8 +149,8 @@ public struct DownloadsView: View {
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.syncActive.color)
             }
-        case let .failed(message):
-            Text(message)
+        case .failed, .removed:
+            Text(app.standing(of: entry))
                 .font(theme.font(.caption))
                 .foregroundStyle(theme.palette.warning.color)
         }
