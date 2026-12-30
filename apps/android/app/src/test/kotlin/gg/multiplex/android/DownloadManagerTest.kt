@@ -63,6 +63,9 @@ class DownloadManagerTest {
     private var ranges = true
     private var refusal: Int? = null
 
+    /** What the server says of the conversion the next time it is asked, if not that it is ready. */
+    private var queueItem: Pair<String, Int>? = null
+
     private val owner = OfflineScope("owner", "server-a")
     private val key = owner.key("42")
     private fun item(id: String, container: String = "mkv") = MediaItem(
@@ -86,6 +89,7 @@ class DownloadManagerTest {
                 return when {
                     path == "/downloadQueue" -> answer.body("""{"MediaContainer":{"DownloadQueue":[{"id":2}]}}""").build()
                     path == "/downloadQueue/2/add" -> answer.body("""{"MediaContainer":{"AddedQueueItems":[{"id":20}]}}""").build()
+                    path == "/downloadQueue/2/items/20" && queueItem != null && request.method == "GET" -> queueItem?.also { queueItem = null }.let { answer.code(it?.second ?: 200).body(it?.first.orEmpty()).build() }
                     path == "/downloadQueue/2/items/20" -> answer.body("""{"MediaContainer":{"DownloadQueueItem":[{"status":"available"}]}}""").build()
                     else -> refusal?.let { answer.code(it).build() } ?: file(request)
                 }
@@ -315,19 +319,59 @@ class DownloadManagerTest {
     }
 
     @Test
-    fun `a converted file that breaks off cannot go on, says so, and its copy leaves the server`() = check {
+    fun `a converted file that breaks off is made anew by itself, and its first copy leaves the server`() = check {
         plays = false
         ranges = false
         breaks = 1
         val app = app()
         app.start(key, "Den", item("42"))
-        val failed = app.until<DownloadState.Failed>(key)
-        assertTrue(failed.error.message, "start over" in failed.error.message)
-        assertEquals(0, failed.keptBytes)
-        while (asked.none { it.method == "DELETE" && it.url.encodedPath == "/downloadQueue/2/items/20" }) delay(10)
-        app.start(key, "Den", item("42"))
         assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
         assertEquals("converted anew", 2, asked.count { it.url.encodedPath == "/downloadQueue/2/add" })
+        while (asked.count { it.method == "DELETE" && it.url.encodedPath == "/downloadQueue/2/items/20" } < 2) delay(10)
+        assertEquals("nothing of the first is left", 2, files().size)
+    }
+
+    @Test
+    fun `a converted file that always breaks off is not made anew forever`() = check {
+        plays = false
+        ranges = false
+        breaks = 1_000
+        val app = app()
+        app.start(key, "Den", item("42"))
+        val failed = app.until<DownloadState.Failed>(key)
+        assertTrue(failed.error.message, "Try again to start over" in failed.error.message)
+        assertEquals(0, failed.keptBytes)
+        assertEquals(4, asked.count { it.url.encodedPath == "/downloadQueue/2/add" })
+        breaks = 0
+        app.start(key, "Den", item("42"))
+        assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+    }
+
+    @Test
+    fun `a server that restarted and forgot the copy is asked for another`() = check {
+        plays = false
+        for (forgets in listOf("""{"MediaContainer":{"DownloadQueueItem":[]}}""" to 200, "" to 404)) {
+            queueItem = forgets
+            asked.clear()
+            val app = app()
+            app.start(key, "Den", item("42"))
+            assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+            assertEquals(2, asked.count { it.url.encodedPath == "/downloadQueue/2/add" })
+            app.delete(key)
+        }
+    }
+
+    @Test
+    fun `a video that had to be encoded is encoded again, not copied as if it had been fine`() = check {
+        plays = false
+        ranges = false
+        breaks = 1
+        val app = app()
+        val film = item("42").let { it.copy(media = it.media.map { media -> media.copy(videoCodec = "vc1") }) }
+        app.start(key, "Den", film)
+        app.until<DownloadState.Done>(key)
+        val adds = asked.filter { it.url.encodedPath == "/downloadQueue/2/add" }
+        assertEquals(listOf("0", "0"), adds.map { it.url.queryParameter("directStream") })
     }
 
     @Test
