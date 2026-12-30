@@ -2419,7 +2419,7 @@ static void test_rooms(void) {
                             "https://syncplay.plex.tv"));
   strcpy(c.token, "pms-token");
   strcpy(c.account_token, "account");
-  MpxPlexRoom rooms[2], room;
+  MpxPlexRoom rooms[3], room;
   size_t count = 0;
   OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
   assert(count == 2 && !strcmp(rooms[0].code, "MPX-1") &&
@@ -2472,11 +2472,13 @@ static void test_rooms(void) {
       "{\"id\":\"123456789012345678901234\",\"title\":\"Movie 102\","
       "\"sourceUri\":\"server://id/library/metadata/102\","
       "\"syncplayHost\":\"sp2.plex.tv\",\"syncplayPort\":8443}]}";
-  OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
-  assert(count == 2 && !strcmp(rooms[0].code, "wrong") &&
-         !strcmp(rooms[1].code, "123456789012345678901234"));
+  OK(mpx_plex_list_rooms(&c, base, rooms, 3, &count));
+  assert(count == 3 && !strcmp(rooms[0].code, "wrong") &&
+         !strcmp(rooms[1].code, "bad-port") &&
+         !strcmp(rooms[1].syncplay_url, "https://sp2.plex.tv") &&
+         !strcmp(rooms[2].code, "123456789012345678901234"));
   OK(mpx_plex_discover_room_for_media(&c, base, uri, &room));
-  assert(!strcmp(room.code, rooms[1].code) &&
+  assert(!strcmp(room.code, rooms[2].code) &&
          !strcmp(room.title, "Movie 102") &&
          !strcmp(room.source_uri, short_uri) &&
          !strcmp(room.syncplay_url, "https://sp2.plex.tv:8443"));
@@ -2493,7 +2495,8 @@ static void test_rooms(void) {
   c.net.ctx = "{\"rooms\":[{\"id\":3},{\"code\":\"\"},{\"id\":\"bad\","
               "\"sourceUri\":5}]}";
   OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
-  assert(!count);
+  assert(count == 1 && !strcmp(rooms[0].code, "bad") &&
+         !rooms[0].source_uri[0]);
   /* Plex keeps listing a closed room to everyone who was invited. */
   c.account_id = 7;
   c.net.ctx = "{\"rooms\":["

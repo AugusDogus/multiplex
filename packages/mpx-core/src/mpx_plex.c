@@ -511,7 +511,9 @@ static MpxStatus identity(MpxPlexClient *c, char id[129], char version[64]) {
     st = mpx_xml_find_attr(mc, "machineIdentifier", id, 129);
     if (st != MPX_OK)
       return st;
-    return mpx_xml_find_attr(mc, "version", version, 64);
+    if (mpx_xml_find_attr(mc, "version", version, 64) != MPX_OK)
+      version[0] = '\0';
+    return MPX_OK;
   }
   mc = body;
   if (mpx_json_find_value(mc, "MediaContainer", &body) == MPX_OK)
@@ -519,7 +521,10 @@ static MpxStatus identity(MpxPlexClient *c, char id[129], char version[64]) {
   st = mpx_px_read_id(mc, "machineIdentifier", id, 129);
   if (st != MPX_OK)
     return st;
-  return mpx_json_find_str(mc, "version", version, 64);
+  /* Who it is matters. How it calls its version does not. */
+  if (mpx_json_find_str(mc, "version", version, 64) != MPX_OK)
+    version[0] = '\0';
+  return MPX_OK;
 }
 
 MpxStatus mpx_plex_check_identity(MpxPlexClient *c) {
@@ -565,15 +570,15 @@ MpxStatus mpx_px_try_server(MpxPlexClient *c, MpxStrSlice resource) {
   char id[128], token[256] = {0};
   MpxStrSlice connections;
   if (mpx_px_read_id(resource, "clientIdentifier", id, sizeof(id)) != MPX_OK ||
-      mpx_json_find_value(resource, "connections", &connections) != MPX_OK)
+      mpx_json_find_list(resource, "connections", &connections) != MPX_OK)
     return MPX_ERR_NOT_FOUND;
+  /* A server that says something odd must not keep the others from opening. One
+   * without a token of its own takes the account's. */
   MpxStatus st = mpx_px_read_id(resource, "accessToken", token, sizeof(token));
-  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
-    return st;
+  if (st == MPX_ERR_BUFFER_TOO_SMALL)
+    return MPX_ERR_NOT_FOUND;
   bool required = false;
-  st = mpx_json_find_bool(resource, "httpsRequired", &required);
-  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
-    return st;
+  (void)mpx_json_find_bool(resource, "httpsRequired", &required);
   /* Never downgrade a secure discovery endpoint to cleartext PMS. */
   required = required || !strncmp(c->auth_base_url, "https://", 8);
   bool first = true;
@@ -626,8 +631,6 @@ MpxStatus mpx_plex_discover_server(MpxPlexClient *c) {
     st = mpx_json_find_str(resource, "provides", provides, sizeof(provides));
     if (st == MPX_OK && !provides_has_token(provides, "server"))
       continue;
-    if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
-      return st;
     char id[sizeof(c->wanted_machine)];
     if (c->wanted_machine[0] &&
         (mpx_px_read_id(resource, "clientIdentifier", id, sizeof(id)) !=
@@ -636,8 +639,10 @@ MpxStatus mpx_plex_discover_server(MpxPlexClient *c) {
       continue;
     st = mpx_px_try_server(c, resource);
     if (st == MPX_OK) {
-      (void)mpx_json_find_str(resource, "name", c->server_name,
-                              sizeof(c->server_name));
+      if (mpx_json_find_str(resource, "name", c->server_name,
+                            sizeof(c->server_name)) != MPX_OK ||
+          !c->server_name[0])
+        mpx_copy_text(c->server_name, sizeof(c->server_name), c->machine_id);
       mpx_copy_text(c->server_name, sizeof(c->server_name), c->server_name);
     }
     if (st != MPX_ERR_NOT_FOUND)
@@ -688,6 +693,28 @@ MpxStatus mpx_px_catalog_next(CatalogCollection *arr, const char *tag,
   if (arr->xml)
     return mpx_xml_next_tag(&arr->cursor, tag, obj);
   return mpx_json_array_next(&arr->cursor, &arr->first, obj);
+}
+
+MpxStatus mpx_px_catalog_title(const CatalogCollection *arr, const char *key,
+                               MpxStrSlice *obj) {
+  CatalogCollection rows = *arr;
+  MpxStrSlice row;
+  MpxStatus found = MPX_ERR_NOT_FOUND, st;
+  if (rows.xml)
+    return mpx_px_catalog_next(&rows, NULL, obj);
+  while ((st = mpx_px_catalog_next(&rows, NULL, &row)) == MPX_OK) {
+    char id[MPX_APP_KEY_MAX * 2];
+    const bool named =
+        mpx_px_catalog_id(false, row, "ratingKey", id, sizeof(id)) == MPX_OK &&
+        !strcmp(id, key);
+    if (row.ptr[0] != '{' || (found == MPX_OK && !named))
+      continue;
+    *obj = row;
+    found = MPX_OK;
+    if (named)
+      break;
+  }
+  return found;
 }
 
 MpxStatus mpx_px_catalog_id(bool xml, MpxStrSlice obj, const char *key,
@@ -744,8 +771,8 @@ MpxStatus mpx_px_media_container(MpxPlexClient *c, const char *path,
     return MPX_ERR_PARSE;
   if (total) {
     uint64_t n;
-    if ((mpx_json_find_u64(mc, "totalSize", &n) != MPX_OK &&
-         mpx_json_find_u64(mc, "size", &n) != MPX_OK) ||
+    if ((mpx_json_find_u64_or_string(mc, "totalSize", &n) != MPX_OK &&
+         mpx_json_find_u64_or_string(mc, "size", &n) != MPX_OK) ||
         n > UINT32_MAX)
       return MPX_ERR_PARSE;
     *total = (uint32_t)n;
@@ -761,7 +788,7 @@ MpxStatus mpx_px_collection(MpxPlexClient *c, const char *path,
   if (st != MPX_OK || arr->xml)
     return st;
   MpxStrSlice mc = arr->cursor;
-  st = mpx_json_find_value(mc, name, &arr->cursor);
+  st = mpx_json_find_list(mc, name, &arr->cursor);
   if (st == MPX_ERR_NOT_FOUND) {
     uint64_t size;
     if (mpx_json_find_u64(mc, "size", &size) != MPX_OK || size)
@@ -940,12 +967,13 @@ static MpxStatus room_value(MpxStrSlice obj, const char *key,
   return st;
 }
 
-/* Never match or trust a truncated source URI, URL or hostname. */
+/* Never match or trust a truncated source URI, URL or hostname. What is no text
+ * is as good as missing. */
 static MpxStatus room_string(MpxStrSlice obj, const char *key, char *out,
                              size_t cap) {
   MpxStrSlice val;
   MpxStatus st = room_value(obj, key, &val);
-  if (st == MPX_ERR_NOT_FOUND)
+  if (st == MPX_ERR_NOT_FOUND || (st == MPX_OK && val.ptr[0] != '"'))
     return MPX_OK;
   if (st != MPX_OK || memchr(val.ptr, 0, val.len))
     return MPX_ERR_PARSE;
@@ -973,13 +1001,10 @@ static MpxStatus room_endpoint(MpxStrSlice obj, MpxPlexRoom *room) {
           host,
           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")])
     return MPX_ERR_PARSE;
-  uint64_t port = 443;
-  MpxStrSlice val;
-  st = room_value(obj, "syncplayPort", &val);
-  if (st == MPX_OK)
-    st = mpx_json_find_u64(obj, "syncplayPort", &port);
-  if ((st != MPX_OK && st != MPX_ERR_NOT_FOUND) || !port || port > UINT16_MAX)
-    return MPX_ERR_PARSE;
+  uint64_t port;
+  if (mpx_json_find_u64_or_string(obj, "syncplayPort", &port) != MPX_OK ||
+      !port || port > UINT16_MAX)
+    port = 443;
   int n = port == 443 ? snprintf(url, cap, "https://%s", host)
                       : snprintf(url, cap, "https://%s:%" PRIu64, host, port);
   if (n < 0 || (size_t)n >= cap)
@@ -994,12 +1019,7 @@ static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
     st = mpx_px_read_id(obj, "id", room.code, sizeof(room.code));
   if (st != MPX_OK)
     return st == MPX_ERR_NOT_FOUND ? MPX_ERR_PARSE : st;
-  MpxStrSlice val;
-  st = room_value(obj, "title", &val);
-  if (st == MPX_OK)
-    st = mpx_json_find_str(obj, "title", room.title, sizeof(room.title));
-  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
-    return st;
+  (void)mpx_json_find_str(obj, "title", room.title, sizeof(room.title));
   st = room_string(obj, "sourceUri", room.source_uri, sizeof(room.source_uri));
   if (st == MPX_OK)
     st = room_endpoint(obj, &room);
@@ -1013,7 +1033,7 @@ static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
     while (room.user_count < MPX_APP_ROOM_USERS &&
            mpx_json_array_next(&users_arr, &ufirst, &uobj) == MPX_OK) {
       MpxPlexRoomUser u = {0};
-      (void)mpx_json_find_u64(uobj, "id", &u.plex_user_id);
+      (void)mpx_json_find_u64_or_string(uobj, "id", &u.plex_user_id);
       (void)mpx_json_find_str(uobj, "username", u.username, sizeof(u.username));
       if (mpx_json_find_str(uobj, "title", u.display_name,
                             sizeof(u.display_name)) != MPX_OK ||
@@ -1024,14 +1044,17 @@ static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
           mpx_copy_text(u.display_name, sizeof(u.display_name), u.username);
         }
       }
+      /* Whoever has no name that can be shown is in the room all the same. */
+      if (!u.display_name[0] && u.plex_user_id)
+        mpx_copy_text(u.display_name, sizeof(u.display_name), "Someone");
       if (!u.username[0])
         mpx_copy_text(u.username, sizeof(u.username), u.display_name);
-      if (u.plex_user_id || u.username[0] || u.display_name[0])
+      if (u.display_name[0])
         room.users[room.user_count++] = u;
     }
   }
-  (void)mpx_json_find_u64(obj, "createdBy", &room.created_by);
-  (void)mpx_json_find_u64(obj, "startsAt", &room.starts_at);
+  (void)mpx_json_find_u64_or_string(obj, "createdBy", &room.created_by);
+  (void)mpx_json_find_u64_or_string(obj, "startsAt", &room.starts_at);
   *out = room;
   return MPX_OK;
 }
@@ -1154,11 +1177,12 @@ MpxStatus mpx_plex_room_members(MpxPlexClient *c, const char *together,
   *count = 0u;
   MpxStatus st = request_room(c, together, room_code, &body);
   if (st == MPX_OK)
-    st = mpx_json_find_value(body, "users", &users);
+    st = mpx_json_find_list(body, "users", &users);
   bool first = true;
   while (st == MPX_OK && *count < capacity &&
          mpx_json_array_next(&users, &first, &user) == MPX_OK)
-    if (mpx_json_find_u64(user, "id", &ids[*count]) == MPX_OK && ids[*count])
+    if (mpx_json_find_u64_or_string(user, "id", &ids[*count]) == MPX_OK &&
+        ids[*count])
       ++*count;
   return st;
 }
@@ -1172,7 +1196,7 @@ static MpxStatus list_rooms(MpxPlexClient *c, const char *together,
   MpxStatus st = request_rooms(c, together, "GET", NULL, &body);
   if (st != MPX_OK)
     return st;
-  if (mpx_json_find_value(body, "rooms", &arr) != MPX_OK)
+  if (mpx_json_find_list(body, "rooms", &arr) != MPX_OK)
     return MPX_ERR_PARSE;
   bool first = true;
   size_t count = 0;
@@ -1266,7 +1290,7 @@ MpxStatus mpx_plex_find_next_room(MpxPlexClient *c, const char *together,
   MpxStatus st = request_rooms(c, together, "GET", NULL, &body);
   if (st != MPX_OK)
     return st;
-  if (mpx_json_find_value(body, "rooms", &rooms) != MPX_OK)
+  if (mpx_json_find_list(body, "rooms", &rooms) != MPX_OK)
     return MPX_ERR_PARSE;
   bool first = true;
   while ((st = mpx_json_array_next(&rooms, &first, &obj)) == MPX_OK) {

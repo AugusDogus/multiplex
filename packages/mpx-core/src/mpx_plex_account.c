@@ -275,7 +275,7 @@ MpxStatus mpx_plex_load_profiles(MpxPlexClient *c, MpxPerson *people,
     return MPX_OK;
   if (st != MPX_OK)
     return st;
-  if (mpx_json_find_value(body, "users", &users) != MPX_OK)
+  if (mpx_json_find_list(body, "users", &users) != MPX_OK)
     return MPX_ERR_PARSE;
   bool first = true;
   while (*out_count < cap &&
@@ -333,7 +333,8 @@ MpxStatus mpx_plex_load_servers(MpxPlexClient *c, MpxPerson *people, size_t cap,
   if (st != MPX_OK)
     return st;
   bool first = true;
-  while (*out_count < cap && mpx_json_array_next(&arr, &first, &obj) == MPX_OK) {
+  while (*out_count < cap &&
+         (st = mpx_json_array_next(&arr, &first, &obj)) == MPX_OK) {
     char provides[64];
     MpxPerson server = {0};
     read_text(obj, "provides", provides, sizeof(provides));
@@ -347,7 +348,7 @@ MpxStatus mpx_plex_load_servers(MpxPlexClient *c, MpxPerson *people, size_t cap,
     server.chosen = !strcmp(server.key, c->machine_id);
     people[(*out_count)++] = server;
   }
-  return MPX_OK;
+  return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
 }
 
 MpxStatus mpx_plex_load_friends(MpxPlexClient *c, MpxPerson *people, size_t cap,
@@ -360,6 +361,8 @@ MpxStatus mpx_plex_load_friends(MpxPlexClient *c, MpxPerson *people, size_t cap,
                                    "/api/users", NULL, &cursor);
   if (st != MPX_OK)
     return st;
+  if (mpx_xml_next_tag(&cursor, "MediaContainer", &tag) != MPX_OK)
+    return MPX_ERR_PARSE;
   while (*out_count < cap &&
          mpx_xml_next_tag(&cursor, "User", &tag) == MPX_OK) {
     MpxPerson person = {0};

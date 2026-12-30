@@ -103,6 +103,15 @@ MpxStatus mpx_json_find_u64_or_string(MpxStrSlice obj, const char *key,
 
 MpxStatus mpx_json_find_bool(MpxStrSlice obj, const char *key, bool *out);
 
+/* The list under key. MPX_ERR_PARSE when what is there is no list, which must
+ * never look like an empty one. */
+MpxStatus mpx_json_find_list(MpxStrSlice obj, const char *key,
+                             MpxStrSlice *out_list);
+
+/* The first object in the list under key, past anything else in it. */
+MpxStatus mpx_json_find_first(MpxStrSlice obj, const char *key,
+                              MpxStrSlice *out_object);
+
 MpxStatus mpx_json_array_next(MpxStrSlice *arr_cursor, bool *is_first,
                               MpxStrSlice *out_item);
 

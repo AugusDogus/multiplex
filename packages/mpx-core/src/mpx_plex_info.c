@@ -196,7 +196,7 @@ MpxStatus mpx_plex_load_info(MpxPlexClient *c, const char *key,
   MpxStrSlice item, medias, media;
   MpxStatus st = mpx_px_collection(c, path, "Metadata", &arr, NULL);
   if (st == MPX_OK)
-    st = mpx_px_catalog_next(&arr, NULL, &item);
+    st = mpx_px_catalog_title(&arr, key, &item);
   if (st != MPX_OK || arr.xml)
     return st != MPX_OK ? st : MPX_ERR_UNSUPPORTED;
   if (mpx_json_find_value(item, "Media", &medias) != MPX_OK)
@@ -206,10 +206,12 @@ MpxStatus mpx_plex_load_info(MpxPlexClient *c, const char *key,
   MpxStrSlice counted = medias;
   for (bool first = true;
        mpx_json_array_next(&counted, &first, &media) == MPX_OK;)
-    ++versions;
+    versions += media.ptr[0] == '{';
   unsigned at = 0;
   for (bool first = true;
        mpx_json_array_next(&medias, &first, &media) == MPX_OK;) {
+    if (media.ptr[0] != '{')
+      continue;
     char label[24] = "Media";
     if (versions > 1)
       snprintf(label, sizeof(label), "Version %u", ++at);
