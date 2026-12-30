@@ -584,6 +584,8 @@ pub struct Client {
     self_approving: bool,
     pub(crate) device: String,
     pub(crate) credentials: Option<crate::credentials::Store>,
+    /// What servers are still to hear.
+    places: crate::places::Shelf,
     /// How long a server may take to say who it is.
     identity_limit: Duration,
 }
@@ -722,6 +724,7 @@ impl Client {
             self_approving: emulator.is_some(),
             emulator,
             credentials: None,
+            places: Default::default(),
             device: Uuid::new_v4().to_string(),
             identity_limit: crate::reach::identity_limit(0),
         })
@@ -1156,6 +1159,12 @@ impl Session {
             .ok_or(Error::Media)
     }
 
+    /// Where this viewer was in titles, as far as the server does not know it yet.
+    pub(crate) fn places(&self) -> Arc<crate::places::Places> {
+        let scope = crate::downloads::Scope::new(self);
+        let is_kept = self.client.credentials.is_some();
+        self.client.places.of(&scope, is_kept)
+    }
     pub(crate) fn remember_downloads(&self) -> Result<()> {
         if self.client.credentials.is_some() {
             crate::downloads::Scope::new(self).remember(

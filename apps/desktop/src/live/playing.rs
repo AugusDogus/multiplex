@@ -1,10 +1,15 @@
 //! Starting a title, following its player, and stopping it.
-use super::{Finish, Flow, ServerTracks, Update, Worker};
+use super::{
+    Finish, Flow, ServerTracks, Update, Worker,
+    timeline::{About, BEGINS_MS},
+};
 use crate::{
     catalog::{PlaybackDetails, resume_ms},
     in_window::{InWindowPlayer, LivePlayer, Setting},
+    metadata::keeps_place,
     net::{Error, Result, Tuned},
-    playback::{MpvIpcBackend, PlaybackError, PlaybackTelemetry},
+    places::Known,
+    playback::{MpvIpcBackend, PlaybackError, PlaybackTelemetry, counts_as_watched},
     quality::Quality,
     state::{media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
@@ -21,8 +26,8 @@ const REOPEN_INTERVAL: Duration = Duration::from_secs(30);
 /// How long a title waits to hear where its room is. Loading it from the wrong place costs seconds.
 const ROOM_PATIENCE: Duration = Duration::from_millis(300);
 
-/// How long the next title waits for the server to hear that the last one stopped.
-const FAREWELL: Duration = Duration::from_millis(1_500);
+/// How long to wait for the server to hear that a title stopped.
+pub(super) const FAREWELL: Duration = Duration::from_millis(1_500);
 
 impl Worker {
     pub(super) fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
@@ -95,16 +100,10 @@ impl Worker {
         Ok(player.set_rate(rate)?)
     }
 
+    /// Stops what plays. A Plex server breaks off every file it is sending to the account when it hears
+    /// of a stop, so another title is opened after its answer. One that takes long to answer does not
+    /// hold it up for good: a file that breaks off goes on from there.
     pub(super) fn stop(&mut self) {
-        self.close();
-        self.reports.finish();
-        self.release_tuner();
-    }
-
-    /// Stops what plays, for another title to follow. A Plex server breaks off every file it is sending
-    /// to the account when it hears of a stop, so the next one is opened after its answer. One that
-    /// takes long to answer does not hold it up for good: a file that breaks off goes on from there.
-    fn stop_for_next(&mut self) {
         self.close();
         self.reports.finish_within(FAREWELL);
         self.release_tuner();
@@ -122,7 +121,9 @@ impl Worker {
                 "The room did not hear that you left. {error}"
             )));
         }
-        self.refresh_recent()
+        // It shows the new place only once the server has heard of it.
+        self.recent_due = true;
+        Ok(())
     }
 
     /// Closes the player and leaves its report on its way. A room stays in the viewer's list, to come
@@ -137,8 +138,18 @@ impl Worker {
         if self.player.take().is_some() {
             (self.send)(Update::Stopped);
         }
-        self.stop_transcode();
+        if let Some(id) = self.transcode.take() {
+            let session = self.session.clone();
+            self.reports.release(move || session.stop_transcode(id));
+        }
         if let Some(report) = report {
+            if let About::Title(key, kind, _) = &report.about
+                && report.position_ms >= BEGINS_MS
+                && keeps_place(*kind, report.duration_ms)
+                && !counts_as_watched(*kind, report.position_ms, report.duration_ms)
+            {
+                (self.send)(Update::Left(key.clone(), report.position_ms));
+            }
             self.reports.push(report);
         }
     }
@@ -178,7 +189,7 @@ impl Worker {
         if key(&self.tuned) == key(&tuned) {
             self.tuned = None;
         }
-        self.stop_for_next();
+        self.stop();
         self.tuned = tuned;
         self.held_rate = None;
         let surface = rune::NativeSurface::new();
@@ -199,6 +210,7 @@ impl Worker {
             // The player names the artist and the album, and shows the cover.
             self.details.item = Some(Box::new(item.into()));
         }
+        self.known = details.item.as_deref().map(Known::from);
         self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
         let duration = media_item_duration_ms(item);
@@ -220,7 +232,12 @@ impl Worker {
                 let clock = &room.state.syncplay;
                 clock.projected_position_ms(crate::net::now_ms())
             }
-            None => resume_ms(item),
+            // The app may have been left before the server heard where.
+            None => match self.session.places().get(item.key()) {
+                Some(place) if place.watched => 0,
+                Some(place) if keeps_place(item.media_kind(), duration) => place.offset_ms,
+                _ => resume_ms(item),
+            },
         };
         let starts_at = if starts_at < duration { starts_at } else { 0 };
         let at_ms = player.prepared_from(starts_at);

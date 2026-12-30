@@ -10,6 +10,7 @@ use crate::{
     in_window::Setting,
     metadata::Metadata,
     net::{Account, Client, PinnedSource, Result, Room, Session},
+    places::Known,
     playback::{PlaybackTelemetry, SeekTarget},
     playback_defaults::{Pick, Picks, PlaybackDefaults},
     servers::{Server, ServerLibrary},
@@ -212,7 +213,8 @@ pub(crate) enum Update {
     Downloads(Scope, Vec<Saved>),
     Progress(Scope, String, u8, Arc<std::sync::atomic::AtomicBool>),
     Downloaded(Scope, Result<Saved>),
-    Synced(Saved),
+    /// A download whose place is settled, and what the server has of the title since.
+    Synced(Saved, Option<Known>),
     RetrySync,
     SignIn(SignIn),
     /// The address to sign in on, for the press that asked for it.
@@ -273,6 +275,8 @@ pub(crate) enum Update {
     Player(String, PlaybackTelemetry, Option<String>),
     /// Whether the picture moves.
     Flow(Flow),
+    /// The player closed, with the title this far.
+    Left(String, u64),
     /// Whether Plex cannot be told how far the title has played.
     Unsaved(bool),
     Stopped,

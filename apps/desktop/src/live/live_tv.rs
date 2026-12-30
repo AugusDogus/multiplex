@@ -1,6 +1,7 @@
 //! The channel playing: its reports, and the tuner Plex holds for it.
 use super::{
-    Update, Worker,
+    Worker,
+    playing::FAREWELL,
     timeline::{About, Report},
 };
 use crate::{net::Tuned, playback::TransportState};
@@ -45,10 +46,10 @@ impl Worker {
     }
 
     pub(super) fn release_tuner(&mut self) {
-        if let Some(tuned) = self.tuned.take()
-            && let Err(error) = self.session.release(&tuned)
-        {
-            (self.send)(Update::Status(error.to_string()));
+        if let Some(tuned) = self.tuned.take() {
+            let session = self.session.clone();
+            self.reports.release(move || session.release(&tuned));
+            self.reports.finish_within(FAREWELL);
         }
     }
 }

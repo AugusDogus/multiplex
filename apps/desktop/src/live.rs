@@ -8,6 +8,7 @@ use crate::{
     net::{
         Client, Error, LateServers, PinnedSource, Result, Session, Tuned, VerifiedServerCandidate,
     },
+    places::Known,
     playback::TransportState,
     playback_defaults::{Picks, PlaybackDefaults},
     quality::Quality,
@@ -103,7 +104,7 @@ impl Drop for Controller {
     }
 }
 
-type Notify = std::sync::Arc<dyn Fn(Update) + Send + Sync>;
+type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
 fn downloads(session: &Session, send: &Notify) {
     let scope = Scope::new(session);
@@ -184,6 +185,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     ))));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
     worker.late = late;
+    worker.send_places();
     let mut retry = Instant::now();
     let mut last = Instant::now();
     // The room list on screen, while someone still wants it.
@@ -203,6 +205,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         if retry.elapsed() >= Duration::from_secs(20) {
             retry = Instant::now();
             send(Update::RetrySync);
+            worker.send_places();
         }
         let tick = Duration::from_millis(match &worker.player {
             // A loading player starts on the tick that finds it ready.
@@ -219,6 +222,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         while let Ok((_, server)) = worker.late.try_recv() {
             worker.add_server(server);
         }
+        worker.follow_reports();
         let mut changed = false;
         match rx.recv_timeout(delay) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -350,6 +354,12 @@ struct Worker {
     underway: bool,
     persist_profile: bool,
     syncing: Option<thread::JoinHandle<()>>,
+    /// Tells the server the places it has not heard of, and answers whether any of them is settled.
+    sending: Option<thread::JoinHandle<bool>>,
+    /// Whether Continue Watching is to be read again once the server has heard the last report.
+    recent_due: bool,
+    /// What the server had of the title playing when it was opened.
+    known: Option<Known>,
     download: Option<Arc<std::sync::atomic::AtomicBool>>,
     session: Session,
     catalog: Catalog,
@@ -441,6 +451,9 @@ impl Worker {
             underway: false,
             download: None,
             syncing: None,
+            sending: None,
+            recent_due: false,
+            known: None,
             queue: VecDeque::new(),
             before: vec![],
             now: None,
@@ -539,6 +552,22 @@ impl Worker {
         Ok(())
     }
 
+    /// Reads Continue Watching again once the server has heard the last that it is to hear.
+    fn follow_reports(&mut self) {
+        if self.sending.as_ref().is_some_and(|t| t.is_finished()) {
+            let sent = self.sending.take().map(thread::JoinHandle::join);
+            self.recent_due |= matches!(sent, Some(Ok(true)));
+        }
+        if self.recent_due && self.reports.are_sent() {
+            self.recent_due = false;
+            // What was there before stays, also when it cannot be read now.
+            if let Err(error) = self.refresh_recent()
+                && !error.is_lost()
+            {
+                (self.send)(Update::Status(error.to_string()));
+            }
+        }
+    }
     fn refresh_recent(&mut self) -> Result<()> {
         let shelf = self.session.continue_watching()?;
         let tabs = self.catalog.totals.len();
@@ -797,18 +826,24 @@ impl Worker {
                 (self.send)(Update::Status("Invitations sent.".into()));
             }
             Command::Sync(rows) => {
-                if self.syncing.as_ref().is_some_and(|t| !t.is_finished()) {
+                let is_busy = self.syncing.as_ref().is_some_and(|t| !t.is_finished());
+                // Hearing of a stop, the server would break off what plays.
+                if is_busy || self.player.is_some() {
                     return Ok(());
                 }
                 let session = self.session.clone();
                 let send = self.send.clone();
                 self.syncing = Some(thread::spawn(move || {
                     for saved in rows {
-                        if let Err(e) = saved.sync(&session) {
-                            send(Update::Status(format!("Progress saved locally. {e}")));
-                            break;
+                        match saved.sync(&session) {
+                            Ok(known) => send(Update::Synced(saved, known)),
+                            // It is saved here, and sent again later.
+                            Err(e) if e.is_lost() => break,
+                            Err(e) => {
+                                send(Update::Status(format!("Progress saved locally. {e}")));
+                                break;
+                            }
                         }
-                        send(Update::Synced(saved));
                     }
                 }));
             }

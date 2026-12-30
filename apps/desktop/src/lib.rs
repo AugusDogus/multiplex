@@ -22,6 +22,7 @@ mod network;
 #[cfg(test)]
 mod odd_answers;
 mod overlays;
+mod places;
 mod play_list;
 pub mod playback;
 pub mod playback_defaults;
