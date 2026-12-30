@@ -1738,6 +1738,41 @@ static void verify_a_stopped_film_goes_on(void) {
         "a film that never opens is tried a few times and no more");
 }
 
+/* Home is complete, so nothing on it would ask the server for more. */
+static void verify_home_says_that_the_server_is_gone(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  start_signed_in(&hal, &player, &kv, 5000u);
+  plays.asked = 0u;
+  frames_for(&hal, 60000u);
+  CHECK(plays.asked == 0u, "a server that is well is not asked on Home");
+  for (unsigned error = 0u; error <= 503u; error += 503u) {
+    plays.away = error == 0u;
+    plays.error = (uint16_t)error;
+    s->app.art[3].hash = 7u;
+    s->app.home_stale = true;
+    s->app.home_refresh_ms = 0u;
+    frames_for(&hal, 1000u);
+    CHECK(s->app.now_ms < s->app.message_ms &&
+              strstr(s->app.message, "Multiplex keeps trying") != NULL,
+          "once a request finds it gone, Home says so");
+    plays.asked = 0u;
+    s->app.home_refresh_ms = UINT64_MAX;
+    frames_for(&hal, 60000u);
+    CHECK(s->app.now_ms < s->app.message_ms && plays.asked <= 13u,
+          "for as long as it is, asking every five seconds");
+    plays.away = false;
+    plays.error = 0u;
+    frames_for(&hal, 6000u);
+    CHECK(!s->server_gone && s->app.art[3].hash == 0u,
+          "then it asks for the pictures that failed once more");
+    frames_for(&hal, 6000u);
+    CHECK(s->app.now_ms >= s->app.message_ms, "and says nothing any more");
+  }
+}
+
 /* It plays on after all: the server hears of it from the film itself. */
 static void verify_a_film_that_goes_on_forgets_its_place(void) {
   static MpxMediaPlayer player;
@@ -1848,6 +1883,7 @@ int main(void) {
   verify_a_silent_server_is_found_out_soon();
   verify_a_starting_server_is_waited_for();
   verify_a_stopped_film_goes_on();
+  verify_home_says_that_the_server_is_gone();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "

@@ -338,14 +338,15 @@ const char *mpx_px_account_token(const MpxPlexClient *c) {
   return c->account_token[0] ? c->account_token : c->token;
 }
 
-/* One picture or list that fails is not a server that is away. */
+/* A server cannot make every picture, but says 503 only while it starts. */
 static void notice_server(MpxPlexClient *c, PlexRoute route, MpxStatus st,
                           uint16_t status) {
   if (route != PMS && route != PMS_ONCE && route != ARTWORK)
     return;
   if (st == MPX_ERR_IO || st == MPX_ERR_TIMEOUT)
     c->server_away = true;
-  else if (st != MPX_ERR_CANCELLED && (status < 500u || route != ARTWORK))
+  else if (st != MPX_ERR_CANCELLED &&
+           (status < 500u || status == 503u || route != ARTWORK))
     c->server_away = status >= 500u;
 }
 
