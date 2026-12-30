@@ -10,6 +10,8 @@ struct TVDetailView: View {
     let item: MediaItem
     @State private var full: MediaItem?
     @State private var children: [MediaItem] = []
+    /// Why `children` is not all there is.
+    @State private var missing: Problem?
     /// An artist's songs, which the albums on the page only stand for.
     @State private var songs: [MediaItem] = []
     @State private var target: NextEpisode.Target?
@@ -84,9 +86,12 @@ struct TVDetailView: View {
     }
 
     @ViewBuilder private var contents: some View {
+        if let missing {
+            LoadFailure(problem: missing) { Task { await load() } } shapes: { TVSkeletonShelf() }
+        }
         switch item.type {
         case "show":
-            if children.isEmpty, isLoading {
+            if children.isEmpty, isLoading, missing == nil {
                 TVSkeletonShelf()
             } else if !children.isEmpty {
                 TVShelf("Seasons", items: children) { TVItemTile(item: $0, captioned: true, namesItself: true) }
@@ -123,7 +128,13 @@ struct TVDetailView: View {
         defer { isLoading = false }
         async let metadata = app.metadata(for: item.ratingKey)
         if item.playable == .video { target = NextEpisode.Target(episode: shown, season: target?.season ?? []) }
-        if item.playable == nil { children = await app.children(of: item) }
+        if item.playable == nil {
+            switch await app.children(of: item) {
+            case let .loaded(all): (children, missing) = (all, nil)
+            case let .failed(problem): missing = problem
+            case .loading: break
+            }
+        }
         if item.type == "artist" { songs = await app.songs(by: item) }
         if let loaded = await metadata { full = loaded }
         guard !Task.isCancelled else { return }
@@ -246,6 +257,8 @@ struct TVSeasonView: View {
     @State private var seasons: [MediaItem] = []
     @State private var selected: String
     @State private var episodes: [String: [MediaItem]] = [:]
+    /// Why a season's episodes are not here.
+    @State private var missing: [String: Problem] = [:]
     @State private var current: MediaItem?
     @FocusState private var focused: String?
     @Environment(AppModel.self) private var app
@@ -273,6 +286,8 @@ struct TVSeasonView: View {
             VStack(alignment: .leading, spacing: theme.gap * 1.25) {
                 if let shown {
                     row(shown)
+                } else if let problem = missing[selected] {
+                    LoadFailure(problem: problem) { Task { await load(selected) } } shapes: { TVSkeletonShelf() }
                 } else {
                     TVSkeletonShelf()
                 }
@@ -346,10 +361,11 @@ struct TVSeasonView: View {
         switch result {
         case let .loaded(loaded):
             episodes[key] = loaded
+            missing[key] = nil
             // Keeps the episode after a refresh; a newly shown season starts at the next one to watch.
             current = loaded.first { $0.ratingKey == current?.ratingKey } ?? NextEpisode.pick(from: loaded) ?? loaded.first
         case let .failed(problem):
-            app.presentNotice(problem.after("This season's episodes did not load."))
+            missing[key] = problem.after("This season's episodes did not load.")
         case .loading:
             break
         }

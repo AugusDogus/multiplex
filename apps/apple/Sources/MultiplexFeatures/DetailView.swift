@@ -10,6 +10,8 @@ struct DetailView: View {
     let item: MediaItem
     @State private var full: MediaItem?
     @State private var children: [MediaItem] = []
+    /// Why `children` is not all there is.
+    @State private var missing: Problem?
     /// An artist's songs, which the albums on the page only stand for.
     @State private var songs: [MediaItem] = []
     @State private var target: NextEpisode.Target?
@@ -271,6 +273,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder private var childSection: some View {
+        if let missing { LoadFailure(problem: missing) { Task { await load() } } shapes: { SkeletonShelf() } }
         switch item.type {
         case "show" where !children.isEmpty:
             MultiplexShelf("Seasons", items: children) { SeasonCard(season: $0) }
@@ -302,7 +305,7 @@ struct DetailView: View {
                 }
             }
             .padding(.horizontal, theme.edgeInset)
-        case "show" where isLoading, "season" where isLoading:
+        case "show" where isLoading && missing == nil, "season" where isLoading && missing == nil:
             SkeletonShelf()
         default:
             EmptyView()
@@ -332,7 +335,11 @@ struct DetailView: View {
         defer { isLoading = false }
         async let metadata = app.metadata(for: item.ratingKey)
         if item.playable == nil {
-            children = await app.children(of: item)
+            switch await app.children(of: item) {
+            case let .loaded(all): (children, missing) = (all, nil)
+            case let .failed(problem): missing = problem
+            case .loading: break
+            }
         }
         if item.type == "artist" { songs = await app.songs(by: item) }
         if let loaded = await metadata { full = loaded }

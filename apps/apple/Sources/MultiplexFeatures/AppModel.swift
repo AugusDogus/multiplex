@@ -1464,14 +1464,9 @@ public final class AppModel {
         }
     }
 
-    public func children(of item: MediaItem) async -> [MediaItem] {
-        guard let server else { return [] }
-        do throws(PlexError) {
-            return try await LibraryClient.children(context, server, of: item.ratingKey)
-        } catch {
-            present(error)
-            return []
-        }
+    /// What is in `item`: a show's seasons, an album's songs.
+    func children(of item: MediaItem) async -> Loadable<[MediaItem]> {
+        Loadable(await fetch { ctx, server throws(PlexError) in try await LibraryClient.children(ctx, server, of: item.ratingKey) })
     }
 
     /// Watches a program on now by tuning its channel.
@@ -1688,7 +1683,16 @@ public final class AppModel {
 
     /// Adds `item` to the playing queue: an album's tracks, or the episode Play would start for a show or season.
     func enqueue(_ item: MediaItem, next: Bool) async {
-        let items = item.type == "album" ? await children(of: item) : await playTarget(for: item).map { [$0.episode] } ?? []
+        let items: [MediaItem]
+        if item.type == "album" {
+            switch await children(of: item) {
+            case let .loaded(songs): items = songs
+            case let .failed(problem): return presentNotice(problem.after("Nothing was added to the queue."))
+            case .loading: return
+            }
+        } else {
+            items = await playTarget(for: item).map { [$0.episode] } ?? []
+        }
         // What was playing may have ended while the items loaded.
         guard !items.isEmpty, canQueue(item) else { return }
         player.enqueue(items, next: next)

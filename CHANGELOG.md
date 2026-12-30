@@ -179,6 +179,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - iPhone, iPad and Apple TV: the place of a film you close while the server is away shows in the app at once, and is sent by itself when the server is back. It never replaces a later place from another device. Before, it waited until you refreshed Home, and was lost when you closed the app within seconds.
 - iPhone, iPad and Apple TV: a download that waits says how much of it is here after a restart too, not 0%. Playing one without the server no longer warns that your place may be lost, because it is kept.
 - iPhone, iPad and Apple TV: when your server cannot be reached, one notice on whatever page is open says so, why, and when it is tried again, with Try Again, Choose Server and your downloads. What you opened before stays. Once the server is back the notice leaves by itself, and what could not be read appears. Before, some pages said it several times, others not at all, and nothing noticed that the server was back.
+- iPhone, iPad and Apple TV: a show whose seasons could not be read says so, instead of looking like a show without any.
 - iPhone, iPad and Apple TV: a library that opens on a server that is slow to answer no longer says "This was stopped before it finished."
 - Apple TV: the page of offline downloads is no longer see-through, and its buttons can be read.
 - Web: error pages look alike and say what to do. A collection stays in its library, and Play on an artist plays everything by them.
