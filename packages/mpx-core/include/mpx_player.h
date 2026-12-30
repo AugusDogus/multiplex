@@ -33,7 +33,9 @@ typedef MpxStatus (*MpxPcmReader)(void *ctx, uint64_t position_ms,
 enum {
   MPX_PLAYER_MAX_PENDING_STOPS = 4,
   /* Nearer than this to its newest part, a live stream would run dry. */
-  MPX_PLAYER_LIVE_SLACK_MS = 1000
+  MPX_PLAYER_LIVE_SLACK_MS = 1000,
+  /* Where Plex starts the time stamps of every film. */
+  MPX_PLAYER_STAMPS_FROM_MS = 10000
 };
 typedef struct MpxPendingStop {
   char url[MPX_HLS_URI_MAX], headers[288];
@@ -71,6 +73,11 @@ typedef struct MpxMediaPlayer {
   /* origin_ms is where the playlist's zero lies in the title, and
    * transcode_from_ms where the server began making segments. */
   uint64_t segment_start_ms, segment_end_ms, origin_ms, transcode_from_ms;
+  /* A server that keeps the video as it is can only cut it at some pictures, and
+   * still lists even segments. With by_stamps set, segment_start_ms and
+   * segment_end_ms come from the time stamps in the data, which are the title's
+   * own and MPX_PLAYER_STAMPS_FROM_MS. weighs_stamps: the next segment decides. */
+  bool by_stamps, weighs_stamps;
   /* Live: what the server listed last, on the same clock. */
   uint64_t live_oldest_ms, live_newest_ms;
   /* How fast the title plays: the speed a viewer chose, at which its sound is

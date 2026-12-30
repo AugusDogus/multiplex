@@ -65,7 +65,11 @@ static MpxStatus transcode_headers(const char *source, const char *url,
 }
 
 typedef enum BodyKind { PLAYLIST, DIRECT, TRANSPORT_STREAM } BodyKind;
-enum { REOPEN_MS = 30000 };
+enum {
+  REOPEN_MS = 30000,
+  /* The tracks of a segment start and end within this of each other. */
+  SKEW_MS = 500
+};
 typedef struct MediaSink {
   MpxMediaPlayer *player;
   BodyKind kind;
@@ -359,11 +363,45 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
   return MPX_OK;
 }
 
+/* The first time stamp of a segment, before any of it reaches a decoder. Until
+ * it is all there, segment_end_ms is where it starts. */
+static void segment_begins(void *ctx, uint64_t pts_ms) {
+  /* Pictures that can start a segment are never further apart. */
+  enum { FURTHEST_MS = 60000 };
+  MpxMediaPlayer *p = ctx;
+  const uint64_t from = MPX_PLAYER_STAMPS_FROM_MS;
+  const uint64_t at = pts_ms > from ? pts_ms - from : 0;
+  if (p->weighs_stamps) {
+    const uint64_t off =
+        at > p->segment_end_ms ? at - p->segment_end_ms : p->segment_end_ms - at;
+    p->weighs_stamps = false;
+    p->by_stamps = pts_ms + SKEW_MS >= from && off <= FURTHEST_MS;
+  }
+  if (p->by_stamps)
+    p->segment_end_ms = at;
+}
+
+/* Where the segment that began at segment_end_ms ends. */
+static uint64_t segment_ends(const MpxMediaPlayer *p, uint32_t listed_ms) {
+  const uint64_t from = MPX_PLAYER_STAMPS_FROM_MS + p->segment_end_ms;
+  const uint64_t video = p->ts.last_video_pts_ms, audio = p->ts.last_audio_pts_ms;
+  const uint64_t least = video < audio ? video : audio;
+  const uint64_t most = video < audio ? audio : video;
+  if (!p->by_stamps || !p->ts.has_first_pts || most <= from)
+    return p->segment_end_ms + listed_ms;
+  /* The shorter track, or it would run dry before the next segment is due. */
+  return (least > from && most - least <= SKEW_MS ? least : most) -
+         MPX_PLAYER_STAMPS_FROM_MS;
+}
+
 static MpxStatus fetch_media(MpxMediaPlayer *p, const char *url, BodyKind kind,
                              bool discontinuity) {
   /* Streaming delivers PES slices before the HTTP transfer is complete.
    * Keep only the demuxer checkpoint, never a second copy of the segment. */
   MpxTsDemuxer before = p->ts;
+  const uint64_t end_ms = p->segment_end_ms;
+  const bool by_stamps = p->by_stamps, weighs_stamps = p->weighs_stamps;
+  p->ts.has_first_pts = false;
   if (discontinuity) {
     p->ts.used = 0;
     p->ts.video.active = p->ts.audio.active = false;
@@ -373,6 +411,9 @@ static MpxStatus fetch_media(MpxMediaPlayer *p, const char *url, BodyKind kind,
     bool delivered = p->ts.video_bytes != before.video_bytes ||
                      p->ts.audio_bytes != before.audio_bytes;
     p->ts = before;
+    p->segment_end_ms = end_ms;
+    p->by_stamps = by_stamps;
+    p->weighs_stamps = weighs_stamps;
     if (delivered && p->on_cut)
       p->on_cut(p->on_seek_ctx);
     else if (delivered && p->on_seek)
@@ -412,9 +453,34 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
     if (st != MPX_OK)
       return st;
     p->segment_start_ms = p->segment_end_ms;
-    p->segment_end_ms += seg->duration_ms;
+    p->segment_end_ms = segment_ends(p, seg->duration_ms);
     return mpx_hls_ring_pop(&p->hls, NULL);
   }
+}
+
+/* What was queued to play belongs to another place. */
+static void jumped(MpxMediaPlayer *p, uint64_t target) {
+  mpx_stretch_reset(&p->stretch);
+  if (p->on_seek)
+    p->on_seek(p->on_seek_ctx, target);
+}
+
+static bool starts_after(const MpxMediaPlayer *p, uint64_t target) {
+  return p->by_stamps && p->segment_start_ms > target + SKEW_MS;
+}
+
+/* Gets the segment with target in it. The list only says about which one that
+ * is: it can take a later one, or the one that comes may start after target. */
+static MpxStatus find_segment(MpxMediaPlayer *p, uint64_t target) {
+  MpxStatus st = next_segment(p, target);
+  while (st == MPX_OK && p->by_stamps && p->state != MPX_PLAYER_ENDED &&
+         p->segment_end_ms <= target) {
+    if (!p->hls.count && p->hls.endlist && !p->full_window)
+      break; /* The last one. */
+    jumped(p, target);
+    st = next_segment(p, target);
+  }
+  return st;
 }
 
 /* Whether what is left should be more by now. */
@@ -527,6 +593,12 @@ static void remember_stop_url(MpxMediaPlayer *p) {
     if (*q)
       q++;
   }
+}
+
+/* Only Plex's transcoder for films is known to stamp them like that. */
+static bool follows_stamps(const MpxMediaPlayer *p) {
+  return p->stop_url[0] && p->kind != MPX_MEDIA_LIVE_TV &&
+         p->kind != MPX_MEDIA_MUSIC;
 }
 
 static MpxStatus send_stop(MpxMediaPlayer *p, const char *url,
@@ -645,6 +717,9 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   p->since_reopen_ms = REOPEN_MS;
   p->restarting = false;
   mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
+  p->ts.on_first_pts = segment_begins;
+  p->ts.first_pts_ctx = p;
+  p->by_stamps = p->weighs_stamps = false;
   mpx_hls_ring_init(&p->hls);
   p->hls.resume_ms = start;
   p->live_oldest_ms = p->live_newest_ms = 0;
@@ -663,8 +738,11 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
         st = MPX_ERR_INCOMPLETE;
       p->position_ms = from;
     } else if (st == MPX_OK) {
-      st = next_segment(p, start > p->segment_end_ms ? start
+      p->weighs_stamps = follows_stamps(p);
+      st = find_segment(p, start > p->segment_end_ms ? start
                                                      : p->segment_end_ms);
+      if (st == MPX_OK && starts_after(p, start))
+        p->position_ms = p->segment_start_ms;
     }
   } else
     st = direct_media(p);
@@ -692,13 +770,6 @@ static MpxStatus pause_player(void *v) {
     return MPX_ERR_INVALID_ARG;
   p->state = MPX_PLAYER_PAUSED;
   return MPX_OK;
-}
-
-/* What was queued to play belongs to another place. */
-static void jumped(MpxMediaPlayer *p, uint64_t target) {
-  mpx_stretch_reset(&p->stretch);
-  if (p->on_seek)
-    p->on_seek(p->on_seek_ctx, target);
 }
 
 static void drop_partial_packets(MpxMediaPlayer *p) {
@@ -729,8 +800,10 @@ static MpxStatus restart(MpxMediaPlayer *p, uint64_t target) {
   mpx_hls_ring_init(&p->hls);
   p->hls.resume_ms = p->transcode_from_ms = target;
   MpxStatus st = playlist(p, true);
+  p->by_stamps = false;
+  p->weighs_stamps = follows_stamps(p);
   if (st == MPX_OK)
-    st = next_segment(p,
+    st = find_segment(p,
                       target > p->segment_end_ms ? target : p->segment_end_ms);
   p->restarting = st != MPX_OK;
   return st;
@@ -764,7 +837,7 @@ static MpxStatus seek_within(MpxMediaPlayer *p, uint64_t target) {
     if (st != MPX_OK)
       return st;
   }
-  return next_segment(p, target);
+  return find_segment(p, target);
 }
 
 static MpxStatus seek(void *v, uint64_t target) {
@@ -789,9 +862,13 @@ static MpxStatus seek(void *v, uint64_t target) {
     MpxStatus st = live                       ? live_seek(p, &target)
                    : reachable || !transcode ? seek_within(p, target)
                                              : restart(p, target);
-    /* Segments it made earlier may be gone by now. */
-    if (reachable && transcode && st != MPX_OK && st != MPX_ERR_UNAUTHORIZED &&
-        st != MPX_ERR_CANCELLED) {
+    /* Segments it made earlier may be gone by now, and the target may lie before
+     * the one that the list says it is in. A new start includes it. */
+    if (reachable && transcode &&
+        (st == MPX_OK ? starts_after(p, target)
+                      : st != MPX_ERR_UNAUTHORIZED && st != MPX_ERR_CANCELLED)) {
+      if (st == MPX_OK)
+        jumped(p, target);
       drop_partial_packets(p);
       st = restart(p, target);
     }
@@ -801,6 +878,8 @@ static MpxStatus seek(void *v, uint64_t target) {
     }
     if (p->state == MPX_PLAYER_ENDED)
       target = p->segment_end_ms;
+    else if (starts_after(p, target))
+      target = p->segment_start_ms;
   }
   p->position_ms = target;
   p->fraction = 0;
@@ -953,7 +1032,8 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     }
     if (st != MPX_OK || p->state == MPX_PLAYER_ENDED)
       return st;
-    if (p->kind == MPX_MEDIA_LIVE_TV && target < p->segment_start_ms)
+    if (p->kind == MPX_MEDIA_LIVE_TV ? target < p->segment_start_ms
+                                     : starts_after(p, target))
       target = p->position_ms = p->segment_start_ms;
   }
   MpxStatus st = render_audio(p, audio_start, target);

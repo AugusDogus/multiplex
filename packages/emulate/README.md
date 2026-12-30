@@ -132,11 +132,12 @@ The folder is yours to fill and does not belong in the repository. Its `films.js
 - Shows, music, photos and Live TV stay as they are.
 
 Cut a film into segments with FFmpeg. Consoles want H.264 without B-frames, and every client keeps
-time by the sound, so keep an audio track:
+time by the sound, so keep an audio track. The time stamps start at 10 s, as Plex has them:
 
 ```sh
 ffmpeg -i film.mp4 -vf scale=-2:720 -r 24 -c:v libx264 -bf 0 -g 48 -keyint_min 48 -sc_threshold 0 \
-  -pix_fmt yuv420p -c:a aac -ac 2 -f segment -segment_time 2 -segment_format mpegts film/%d.ts
+  -pix_fmt yuv420p -c:a aac -ac 2 -max_delay 5000000 -f segment -segment_time 2 \
+  -segment_format mpegts film/%d.ts
 ```
 
 Use only films whose license allows it, and credit them where the pictures are shown. The Blender
