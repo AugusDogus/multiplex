@@ -241,8 +241,9 @@ public enum PlaybackPlanner {
 
     /// Universal transcode. `waitForSegments=1` makes PMS hold the playlist until the first
     /// segments exist, so the player never stalls on an empty manifest.
-    /// Always emits `offset=0` so clients perform a single deterministic resume seek once
-    /// `.readyToPlay`, preventing double-offset resume bugs, and attaches a fresh `session` UUID.
+    /// `offsetSeconds` is where PMS begins to prepare the stream. The playlist still covers the whole
+    /// title on the same clock, so positions stay absolute and the player seeks there itself.
+    /// Attaches a fresh `session` UUID.
     public static func transcodeURL(
         identity: ClientIdentity,
         server: VerifiedServer,
@@ -259,7 +260,6 @@ public enum PlaybackPlanner {
         session: String = UUID().uuidString,
         tuned: String? = nil
     ) throws(PlexError) -> URL {
-        _ = offsetSeconds
         let effectiveSubtitleMode: SubtitleDeliveryMode? = subtitleMode ?? (burnSubtitles ? .burn : nil)
         let path = media == .video
             ? "/video/:/transcode/universal/start.m3u8"
@@ -288,7 +288,7 @@ public enum PlaybackPlanner {
             ("directPlay", "0"),
             ("directStream", mustTranscode ? "0" : "1"),
             ("directStreamAudio", mustTranscodeAudio ? "0" : "1"),
-            ("offset", "0"),
+            ("offset", offsetSeconds > 0 ? String(offsetSeconds) : "0"),
             ("waitForSegments", "1"),
             ("session", session),
         ]
@@ -405,6 +405,8 @@ public enum PlaybackPlanner {
         case .video, .audio:
             let kind: PlaybackMedia = playable == .audio ? .audio : .video
             let offset = max(0, offsetSeconds)
+            // mpv asks for the first piece wherever it is to start, so the server had better begin there too.
+            let preparedFrom = decoder == .mpv ? 0 : offset
             let canDirect = canDirectPlay(
                 media: media,
                 part: part,
@@ -430,7 +432,7 @@ public enum PlaybackPlanner {
                 || forceTranscode
                 || (kind == .video && (quality.forceTranscode || effectiveSubtitleMode != nil))
             if container == "m3u8", !requiresHLS {
-                var items: [(String, String)] = [("offset", "0"), ("waitForSegments", "1")]
+                var items: [(String, String)] = [("offset", preparedFrom > 0 ? String(preparedFrom) : "0"), ("waitForSegments", "1")]
                 items += sessionParams(identity: identity, server: server)
                 let url = try PlexURL.server(server.uri, key: part.key, items: items, operation: op)
                 return .hls(url: url, media: kind, live: false, startSeconds: offset)
@@ -445,7 +447,7 @@ public enum PlaybackPlanner {
                 item: item,
                 media: kind,
                 decoder: decoder,
-                offsetSeconds: 0,
+                offsetSeconds: preparedFrom,
                 quality: quality,
                 burnSubtitles: burnSubtitles,
                 subtitleMode: effectiveSubtitleMode,

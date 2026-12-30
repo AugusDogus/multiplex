@@ -170,7 +170,7 @@ struct PlaybackTests {
         #expect(url.path == "/video/:/transcode/universal/start.m3u8")
         #expect(query(url)["waitForSegments"] == "1")
         #expect(query(url)["path"] == "/library/metadata/1")
-        #expect(query(url)["offset"] == "0")
+        #expect(query(url)["offset"] == "90.0")
         #expect(query(url)["subtitles"] == "none")
         #expect(query(url)["subtitleSize"] == nil)
         #expect(query(url)["X-Plex-Token"] == "server-token")
@@ -195,7 +195,7 @@ struct PlaybackTests {
         }
         #expect(media == .video && !live && start == 245)
         let q720 = query(url720)
-        #expect(q720["offset"] == "0")
+        #expect(q720["offset"] == "245.0")
         #expect(q720["directStream"] == "0")
         #expect(q720["directPlay"] == "0")
         #expect(q720["maxVideoBitrate"] == "4000")
@@ -238,7 +238,7 @@ struct PlaybackTests {
         }
         #expect(burnStart == 60)
         let qBurn = query(urlBurn)
-        #expect(qBurn["offset"] == "0")
+        #expect(qBurn["offset"] == "60.0")
         #expect(qBurn["maxVideoBitrate"] == "12000")
         #expect(qBurn["videoResolution"] == "1920x1080")
         #expect(qBurn["subtitles"] == "burn")
@@ -280,7 +280,7 @@ struct PlaybackTests {
         #expect(q1["subtitleSize"] == nil)
         #expect(q1["directPlay"] == "0")
         #expect(q1["directStream"] == "0")
-        #expect(q1["offset"] == "0")
+        #expect(q1["offset"] == "42.0")
         let session1 = try #require(first.transcodeSessionID)
         let session2 = try #require(second.transcodeSessionID)
         #expect(UUID(uuidString: session1) != nil)
@@ -314,7 +314,7 @@ struct PlaybackTests {
         #expect(qRemux["directStream"] == "1")
         #expect(qRemux["subtitles"] == "none")
         #expect(qRemux["subtitleSize"] == nil)
-        #expect(qRemux["offset"] == "0")
+        #expect(qRemux["offset"] == "75.0")
 
         // 2. Subtitle burn requires full video transcode (`directPlay=0&directStream=0&subtitles=burn&subtitleSize=100`).
         let burned = try PlaybackPlanner.plan(
@@ -661,6 +661,30 @@ struct PlaybackTests {
         #expect(query(url)["subtitles"] == nil)
         #expect(query(url)["X-Plex-Client-Profile-Extra"]?.contains("type=musicProfile&context=streaming&protocol=hls") == true)
         #expect(media == .audio)
+    }
+
+    /// The server prepares the stream from there, and the player seeks to the same absolute place.
+    @Test func convertedTitlesArePreparedFromWhereTheyStart() throws {
+        for (type, codec) in [("movie", "h264"), ("track", nil)] {
+            let item = try Fixtures.item(type: type, container: "ogg", videoCodec: codec, audioCodec: "vorbis")
+            func offset(at seconds: Double, decoder: DecoderProfile = .avFoundation) throws -> String? {
+                let intent = try PlaybackPlanner.plan(
+                    identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: decoder,
+                    offsetSeconds: seconds, viewport: (1920, 1080), forceTranscode: true
+                )
+                guard case let .hls(url, _, false, start) = intent, let decision = intent.transcodeDecisionURL else {
+                    Issue.record("expected HLS, got \(intent)")
+                    return nil
+                }
+                #expect(start == seconds)
+                #expect(query(decision)["offset"] == query(url)["offset"])
+                return query(url)["offset"]
+            }
+            #expect(try offset(at: 754.321) == "754.321")
+            #expect(try offset(at: 0) == "0")
+            // mpv asks for the first piece whatever the playlist says.
+            #expect(try offset(at: 754.321, decoder: .mpv) == "0")
+        }
     }
 
     @Test func liveChannelPlaysWithoutOffsetOrWait() throws {
@@ -1533,6 +1557,8 @@ struct SyncPlayTests {
         #expect(await socket.connectedURL?.query == nil)
         #expect(await session.machine.commandID == 0)
         #expect(await session.hasAuthoritativeState)
+        // The room's video opens there.
+        #expect(await session.machine.positionMs == 75_000)
         let reply = try #require(await socket.sent.last)
         #expect(reply.contains(#""ignoringOnTheFly":{"client":0,"server":0}"#))
         #expect(reply.contains(#""latencyCalculation":1"#) && reply.contains(#""clientLatencyCalculation":10"#))

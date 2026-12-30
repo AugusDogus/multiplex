@@ -269,10 +269,10 @@ public final class PlayerModel {
         return remaining <= Self.upNextLeadMs || Double(positionMs) / Double(durationMs) >= 0.92
     }
 
-    /// Loads a Watch Together room's item paused at the start of its timeline. The room, not
+    /// Loads a Watch Together room's item paused at `atMs`, where the room is. The room, not
     /// personal resume state or autoplay, decides where playback is; `RoomModel` applies it.
     /// - Parameter presenting: Whether the player opens now, or stays behind the room's lobby.
-    func prepareForRoom(_ item: MediaItem, presenting: Bool) {
+    func prepareForRoom(_ item: MediaItem, atMs: UInt64, presenting: Bool) {
         if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
             flushStopped(previous)
         }
@@ -287,7 +287,7 @@ public final class PlayerModel {
         activeDownloadKey = nil
         sidecarSubtitles = nil
         startAtDefaultQuality(on: server)
-        start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
+        start(item, presentation: .video(item), resumeAtMs: atMs, autoplay: false)
         isFullScreen = presenting
         updateRemoteControls(for: item)
     }

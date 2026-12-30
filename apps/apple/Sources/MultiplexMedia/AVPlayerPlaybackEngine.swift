@@ -177,8 +177,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         state.isPictureInPicturePossible = pipPossible
         state.isPictureInPictureActive = pipActive
 
-        // Wait until `.readyToPlay` before issuing the single resume seek so HLS transcodes
-        // (which always request `offset=0`) never double-offset or drop early seeks.
+        // The single resume seek waits for `.readyToPlay`, as an earlier one is dropped. It is absolute
+        // for HLS transcodes too: PMS prepares them from the resume point but lists the whole title.
         pendingResumeSeekMs = source.startMs > 0 ? source.startMs : nil
         isAwaitingDecision = decision != nil
         pendingAutoplay = source.startMs > 0 || isAwaitingDecision ? autoplay : false

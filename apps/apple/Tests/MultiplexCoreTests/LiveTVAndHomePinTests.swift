@@ -93,7 +93,7 @@ struct LiveTVAndHomePinTests {
         // The session plays through the transcoder; its part's own playlist is a 404 on a real PMS.
         let intent = try PlaybackPlanner.plan(
             identity: Fixtures.identity, server: Fixtures.server, item: tuned, decoder: .avFoundation,
-            offsetSeconds: 0, viewport: (width: 1, height: 1), transcodeSession: "s-9", tuned: session.id
+            offsetSeconds: 90, viewport: (width: 1, height: 1), transcodeSession: "s-9", tuned: session.id
         )
         guard case let .hls(url, .video, true, 0) = intent else {
             Issue.record("expected live HLS, got \(intent)")
@@ -102,6 +102,7 @@ struct LiveTVAndHomePinTests {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         #expect(url.path == "/video/:/transcode/universal/start.m3u8")
         #expect(query.first { $0.name == "path" }?.value == "/livetv/sessions/abc")
+        #expect(query.first { $0.name == "offset" }?.value == "0")
         #expect(intent.transcodeSessionID == "s-9")
         // The stream answers only to the identifier the channel was tuned with.
         #expect(query.first { $0.name == "X-Plex-Session-Identifier" }?.value == session.id)
