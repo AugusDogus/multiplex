@@ -86,6 +86,11 @@ impl Place {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_news_to(&self, now: &Metadata) -> bool {
+        self.verdict(now) == Verdict::Send
+    }
+
     /// Tells the server, unless it has this place already or something newer. Answers what it has of
     /// the title now, if that is still there.
     pub(crate) fn settle(&self, session: &Session) -> Result<Option<Known>> {

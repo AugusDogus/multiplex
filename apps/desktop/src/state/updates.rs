@@ -154,12 +154,12 @@ impl DesktopState {
                     }
                 }
                 Update::Synced(saved, known) => {
-                    if self
-                        .local
-                        .as_ref()
-                        .and_then(|l| l.saved.as_ref())
-                        .is_some_and(|s| s.key == saved.key && s.scope == saved.scope)
+                    // It plays on, so there will be more to tell, but it is known what of it arrived.
+                    if let Some(playing) = self.local.as_mut().and_then(|l| l.saved.as_mut())
+                        && playing.key == saved.key
+                        && playing.scope == saved.scope
                     {
+                        playing.heard(known);
                         continue;
                     }
                     if let Some(row) = self.downloads.rows.iter_mut().find(|s| **s == saved)
