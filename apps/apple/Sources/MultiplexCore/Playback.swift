@@ -404,6 +404,23 @@ public enum PlaybackPlanner {
         return nativeTrackMatched ? nil : .burn
     }
 
+    /// Whether this device would get the video of `item` as it is, if the server did not have to draw a
+    /// subtitle into it.
+    public static func encodesForSubtitle(
+        _ item: MediaItem,
+        decoder: DecoderProfile,
+        quality: PlaybackQuality,
+        isBurning: Bool,
+        selectedAudio: MediaStream?,
+        forceHLSAudioRemux: Bool
+    ) -> Bool {
+        guard isBurning, quality == .original, item.playable == .video, let (media, part) = item.firstPart else { return false }
+        let container = (part.container ?? media.container ?? "").lowercased()
+        let playsDirectly = !forceHLSAudioRemux
+            && canDirectPlay(media: media, part: part, container: container, kind: .video, decoder: decoder, selectedAudio: selectedAudio)
+        return playsDirectly || videoCopyProfile(item: item, decoder: decoder) != nil
+    }
+
     /// Decides direct play vs HLS (native or transcode) vs image for one item.
     public static func plan(
         identity: ClientIdentity,

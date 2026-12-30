@@ -55,6 +55,8 @@ data class PlayerSettings(
     val tracks: TrackMenu,
     /** Null where nothing follows by itself: for live streams, and in a room that plays a film. */
     val autoPlay: Boolean?,
+    /** What the selected subtitle costs, when it is worth knowing. */
+    val subtitleLoss: String? = null,
 ) {
     /** Each row's label and current value, top to bottom. */
     val rows: List<Pair<SettingsPane, String>>
@@ -118,7 +120,10 @@ internal fun PlayerSettingsPanel(
     ) {
         when (val open = pane) {
             null -> {
-                settings.rows.forEach { (row, value) -> ValueRow(row.label, value, opens = settings.opens(row)) { pane = row } }
+                settings.rows.forEach { (row, value) ->
+                    ValueRow(row.label, value, opens = settings.opens(row)) { pane = row }
+                    if (row == SettingsPane.Subtitles) settings.subtitleLoss?.let { Note(it) }
+                }
                 settings.autoPlay?.let { enabled ->
                     HorizontalDivider(color = palette.surface4)
                     Row(
@@ -138,6 +143,7 @@ internal fun PlayerSettingsPanel(
                     SettingsPane.Speed -> PlaybackSpeeds.forEach { Choice(speedLabel(it), it == settings.speed) { onDismiss(); onSpeed(it) } }
                     SettingsPane.Audio -> settings.tracks.audio.forEach { Track(it) { onDismiss(); onTrack(it.request) } }
                     SettingsPane.Subtitles -> {
+                        settings.subtitleLoss?.let { Note(it, Modifier.padding(top = Multiplex.spacing.half)) }
                         Choice(NO_SUBTITLES, settings.tracks.subtitlesOff) { onDismiss(); onSubtitlesOff() }
                         settings.tracks.subtitles.forEach { Track(it) { onDismiss(); onTrack(it.request) } }
                     }
@@ -160,6 +166,12 @@ private fun ValueRow(label: String, value: String, opens: Boolean, onClick: () -
         Text(value, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
         if (opens) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(Glyph), tint = palette.textSecondary)
     }
+}
+
+@Composable
+private fun Note(text: String, modifier: Modifier = Modifier) {
+    val spacing = Multiplex.spacing
+    Text(text, modifier.padding(horizontal = spacing.gutter).padding(bottom = spacing.half), style = MaterialTheme.typography.bodySmall, color = Multiplex.palette.textSecondary)
 }
 
 @Composable

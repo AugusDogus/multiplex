@@ -526,9 +526,9 @@ private struct TVPlayerPanel: View {
     var body: some View {
         switch panel {
         case .subtitles:
-            TVPanel(title: Setting.subtitles.rawValue) { subtitles }
+            TVPanel(title: Setting.subtitles.rawValue, note: app.player.subtitleLoss) { subtitles }
         case .settings:
-            TVPanel(title: setting?.rawValue ?? "Settings") {
+            TVPanel(title: setting?.rawValue ?? "Settings", note: setting == .subtitles ? app.player.subtitleLoss : nil) {
                 switch setting {
                 case nil: settings
                 case .quality: quality
@@ -576,6 +576,9 @@ private struct TVPlayerPanel: View {
         @Bindable var player = app.player
         ForEach(available) { option in
             TVPanelRow(title: option.rawValue, detail: value(of: option)) { setting = option }
+            if option == .subtitles, let loss = app.player.subtitleLoss {
+                TVPanelNote(text: loss).padding(.bottom, theme.gap / 4)
+            }
         }
         if app.player.current?.type == "episode", app.player.current?.playable != .live {
             TVPanelRow(title: "Auto Play", detail: player.autoPlaysNextEpisode ? "On" : "Off") { player.autoPlaysNextEpisode.toggle() }

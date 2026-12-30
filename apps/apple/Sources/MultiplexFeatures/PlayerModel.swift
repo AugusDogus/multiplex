@@ -198,6 +198,18 @@ public final class PlayerModel {
         DownloadKey.targetServer(activeServer: server, downloadKey: downloadKey)
     }
 
+    /// What the selected subtitle costs, when it is worth knowing.
+    var subtitleLoss: String? {
+        guard !isPlayingLocalFile, let item = current else { return nil }
+        let decoder = controller.backend.decoder
+        let audio = item.audioStreams.first { $0.id == selectedPlexAudioID }
+        guard PlaybackPlanner.encodesForSubtitle(
+            item, decoder: decoder, quality: quality, isBurning: isBurningSubtitles, selectedAudio: audio, forceHLSAudioRemux: forceHLSAudioRemux
+        ) else { return nil }
+        let video = item.firstPart?.part.streams?.first { $0.kind == .video }
+        return SubtitleLoss.note(video: video, audio: audio, playsHDR: decoder.playsHDR, platform: identity.platform)
+    }
+
     /// True when the active PMS matches the currently playing item (false offline or for cross-server downloads).
     public var hasMatchingPlaybackServer: Bool {
         targetServerForPlayback != nil

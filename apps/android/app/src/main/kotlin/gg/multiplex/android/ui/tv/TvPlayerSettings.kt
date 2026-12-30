@@ -3,6 +3,7 @@ package gg.multiplex.android.ui.tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.WatchTogether
@@ -18,6 +19,7 @@ import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.PlaybackSetting
+import gg.multiplex.core.playback.SubtitleLoss
 
 /** The player's settings in the order every TV client lists them, under the names they share. */
 internal val TvSettings: List<Pair<SettingsPane, String>> = listOf(
@@ -42,7 +44,8 @@ private fun playerSettings(viewModel: AppViewModel): PlayerSettings? {
     val now = status as? PlaybackStatus.Active ?: return null
     val key = now.nowPlaying.ratingKey
     val item = details?.item?.takeIf { it.ratingKey == key }
-    val transport = video?.takeIf { it.item.ratingKey == key }?.transport
+    val playing = video?.takeIf { it.item.ratingKey == key }
+    val transport = playing?.transport
     val tracks = remember(raw, item, transport) { TrackMenu.of(item?.firstPart, raw, transport) }
     val personal = !now.nowPlaying.live && !WatchTogether.syncs(together, key)
     return PlayerSettings(
@@ -50,6 +53,7 @@ private fun playerSettings(viewModel: AppViewModel): PlayerSettings? {
         speed = now.rate.toDouble().takeIf { personal },
         tracks = tracks,
         autoPlay = autoPlay.takeIf { personal || item?.type == "episode" },
+        subtitleLoss = playing?.let { SubtitleLoss.of(it.entry.intent, it.item, LocalConfiguration.current.isScreenHdr) },
     )
 }
 
@@ -60,7 +64,7 @@ internal fun PlayerSettingsPanel(viewModel: AppViewModel, nav: TvNavigator, focu
     val entries = TvSettings.mapNotNull { (pane, name) ->
         val value = values[pane] ?: return@mapNotNull null
         val opens = settings.opens(pane)
-        PanelEntry(pane.name, name, value = value, opens = opens, enabled = opens) { nav.openPanel(TvPanel.PlayerSetting(pane)) }
+        PanelEntry(pane.name, name, value = value, opens = opens, enabled = opens, note = settings.subtitleLoss.takeIf { pane == SettingsPane.Subtitles }) { nav.openPanel(TvPanel.PlayerSetting(pane)) }
     } + listOfNotNull(settings.autoPlay?.let { on -> PanelEntry("auto-play", AUTO_PLAY, value = if (on) "On" else "Off") { viewModel.setAutoPlay(!on) } })
     TvPanelList(focus, active, "Settings", entries)
 }
@@ -80,7 +84,12 @@ internal fun PlayerSettingPanel(pane: SettingsPane, viewModel: AppViewModel, nav
         SettingsPane.Subtitles -> listOf(choice("off", NO_SUBTITLES, settings.tracks.subtitlesOff, viewModel::disableSubtitles)) +
             settings.tracks.subtitles.mapIndexed { index, track -> choice("subtitle:$index", track.label, track.selected) { viewModel.selectTrack(track.request) } }
     }
-    TvPanelList(focus, active, nameOf(pane), entries, note = "This video has no subtitles.".takeIf { pane == SettingsPane.Subtitles && settings.tracks.subtitles.isEmpty() })
+    val note = when {
+        pane != SettingsPane.Subtitles -> null
+        settings.tracks.subtitles.isEmpty() -> "This video has no subtitles."
+        else -> settings.subtitleLoss
+    }
+    TvPanelList(focus, active, nameOf(pane), entries, note = note)
 }
 
 /** What every video starts with. */

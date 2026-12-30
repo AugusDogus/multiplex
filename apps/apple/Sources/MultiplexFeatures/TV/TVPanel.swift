@@ -8,6 +8,8 @@ import SwiftUI
 struct TVPanel<Content: View>: View {
     let title: String
     var detail: String?
+    /// What is worth knowing before choosing.
+    var note: String?
     @ViewBuilder let content: () -> Content
     @State private var isShown = false
     @State private var stage = TVStage()
@@ -33,6 +35,7 @@ struct TVPanel<Content: View>: View {
                     }
                 }
                 .padding(.horizontal, theme.gap * 0.75)
+                if let note { TVPanelNote(text: note) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: theme.gap / 4) { content() }
                 }
@@ -81,6 +84,20 @@ private struct TVPanelHost<Item: Identifiable, Panel: View>: ViewModifier {
         }
         // The panel slides itself; the cover underneath must not add its own motion.
         .transaction(value: item?.id) { $0.disablesAnimations = true }
+    }
+}
+
+/// A line of text in a panel, which takes no focus.
+struct TVPanelNote: View {
+    let text: String
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Text(text)
+            .font(theme.font(.overline))
+            .foregroundStyle(theme.palette.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, theme.gap * 0.75)
     }
 }
 
