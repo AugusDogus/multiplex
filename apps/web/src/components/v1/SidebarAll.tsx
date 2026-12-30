@@ -28,6 +28,14 @@ export interface LibraryRowActions {
   readonly onTogglePin: (source: PinnedSource, isPinned: boolean) => void;
 }
 
+/** Whether another of `rows` has the same title on another server, so that only that tells them apart. */
+export const hasTwin = (row: LibraryRow, rows: readonly LibraryRow[]) =>
+  rows.some(
+    (other) =>
+      other.source.machineIdentifier !== row.source.machineIdentifier &&
+      other.title.toLowerCase() === row.title.toLowerCase(),
+  );
+
 export const isCurrentRow = (row: LibraryRow, current: Route) =>
   row.active && current.kind === "Section" && current.sectionKey === row.source.directoryID;
 
@@ -52,11 +60,12 @@ export const isLiveTvOpen = (group: ServerGroup, current: Route) =>
 /** One library on any server, with its hover `...` Pin/Unpin menu. */
 export function SidebarLibraryItem({
   row,
+  namesServer = false,
   current,
   pinning,
   onOpenServerSection,
   onTogglePin,
-}: LibraryRowActions & { readonly row: LibraryRow }) {
+}: LibraryRowActions & { readonly row: LibraryRow; readonly namesServer?: boolean }) {
   const { source, title } = row;
   const Icon = libraryIcon(row.kind);
   const open = () => onOpenServerSection(source.machineIdentifier, source.directoryID);
@@ -69,10 +78,15 @@ export function SidebarLibraryItem({
         render={<a href={libraryHref(row)} onClick={(event) => InAppLink.follow(event, open)} />}
       >
         <Icon />
-        <span className="truncate">{title}</span>
+        <span className="truncate">
+          {title}
+          {namesServer ? (
+            <span className="text-sidebar-muted-foreground"> {row.serverName}</span>
+          ) : null}
+        </span>
       </SidebarMenuButton>
       <SidebarSourceMenu
-        title={title}
+        title={namesServer ? `${title} ${row.serverName}` : title}
         isPinned={row.pinned}
         isPending={pinning !== null && SidebarPins.same(pinning, source)}
         disabled={pinning !== null}
