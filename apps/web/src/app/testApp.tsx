@@ -121,6 +121,8 @@ export function testApp() {
     await servers.stop();
     // Whatever was still being asked fails now, and not in the next test.
     await pause(50);
+    // Nor does the app go on looking for a server that this has taken away.
+    app.account?.watch.stop();
     document.body.replaceChildren();
   });
 
