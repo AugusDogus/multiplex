@@ -27,6 +27,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Better
 
+- Web: the player has Watch Together. Invite friends while a film or an episode plays, and it goes on in the room from where it is.
 - Web: the player's settings say when a subtitle costs you HDR or surround sound, because the server has to draw it into the picture.
 - Android phones and TV, iPhone, iPad and Apple TV: the player's settings say so too, and name only what is lost on that device.
 - Desktop: the player's settings say when a subtitle costs you surround sound, because the server has to draw it into the picture.

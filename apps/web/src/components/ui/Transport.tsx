@@ -113,6 +113,8 @@ export type TransportProps = {
   readonly seats?: readonly SeatView[];
   /** Watch Together room management, opened from the Room button beside the seats. */
   readonly roomPanel?: ReactNode;
+  /** Starts a room with what plays, from the same button. `close` puts the panel away. */
+  readonly startRoom?: (close: () => void) => ReactNode;
   readonly onSeek: (positionMs: number) => void;
   readonly onPlayPause: (paused: boolean, positionMs: number) => void;
   readonly onClose: () => void;
@@ -397,19 +399,22 @@ export function Transport(props: TransportProps) {
 
   const centerButtonClass =
     "pointer-events-auto flex cursor-pointer items-center justify-center rounded-full bg-black/50 text-white shadow-lg ring-1 ring-white/20 transition-transform duration-150 active:scale-95 disabled:opacity-50";
-  const roomButton = props.roomPanel ? (
+  const roomPanel = props.roomPanel ?? props.startRoom?.(() => setPopover("None"));
+  const roomButton = roomPanel ? (
     <button
       type="button"
       className={cn(iconButtonClass, "w-auto shrink-0 gap-2 px-2.5 aria-expanded:bg-white/15")}
       aria-expanded={popover === "Room"}
-      aria-label="Room"
+      aria-label={props.roomPanel ? "Room" : "Watch Together"}
       onClick={() => toggle("Room")}
     >
       <PlayerIcon name="users" />
       {/* Phones have no room for the dots; the panel lists every seat. */}
-      <span className="hidden sm:inline-flex">
-        <SeatDots seats={props.seats ?? []} />
-      </span>
+      {props.roomPanel ? (
+        <span className="hidden sm:inline-flex">
+          <SeatDots seats={props.seats ?? []} />
+        </span>
+      ) : null}
     </button>
   ) : props.seats && props.seats.length > 0 ? (
     <SeatDots seats={props.seats} />
@@ -647,7 +652,7 @@ export function Transport(props: TransportProps) {
         {hasSettings && popover === "Settings" ? (
           <PlayerSettings groups={settingsGroups} toggles={toggles} />
         ) : null}
-        {popover === "Room" ? props.roomPanel : null}
+        {popover === "Room" ? roomPanel : null}
         {trouble === null ? null : (
           <Trouble
             problem={trouble}

@@ -246,20 +246,39 @@ export type RoomPanelProps = {
   readonly invite?: (done: () => void) => ReactNode;
 };
 
-/**
- * The room during playback, opened from the transport's Room button: who is here, Invite Friends
- * (host only), Copy Room Link and Leave Room. Always dark, since it floats over the video.
- */
-export function RoomPanel(props: RoomPanelProps) {
-  const [inviting, setInviting] = useState(false);
-  const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
+/** A panel over the video, opened from the button at the start of the bar. Always dark, as the video is. */
+function OverVideo(props: { readonly label: string; readonly children: ReactNode }) {
   return (
     <div
       className="dark text-foreground animate-in fade-in-0 zoom-in-95 absolute bottom-[calc(100%-0.5rem)] left-4 z-20 max-h-[min(26rem,65vh)] w-80 max-w-[calc(100%-2rem)] origin-bottom-left overflow-y-auto rounded-xl border border-white/15 bg-black/85 shadow-2xl backdrop-blur-xl duration-150 md:left-6"
       data-player-panel=""
       role="dialog"
-      aria-label="Room"
+      aria-label={props.label}
     >
+      {props.children}
+    </div>
+  );
+}
+
+/** Picks who to watch with, before there is a room, while the video goes on. */
+export const StartRoomPanel = (props: { readonly children: ReactNode }) => (
+  <OverVideo label="Watch Together">
+    <div className="flex flex-col gap-4 p-4">
+      <h3 className="text-sm font-semibold">Watch Together</h3>
+      {props.children}
+    </div>
+  </OverVideo>
+);
+
+/**
+ * The room during playback, opened from the transport's Room button: who is here, Invite Friends
+ * (host only), Copy Room Link and Leave Room.
+ */
+export function RoomPanel(props: RoomPanelProps) {
+  const [inviting, setInviting] = useState(false);
+  const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
+  return (
+    <OverVideo label="Room">
       {inviting && props.invite ? (
         <div className="p-4">{props.invite(() => setInviting(false))}</div>
       ) : (
@@ -323,7 +342,7 @@ export function RoomPanel(props: RoomPanelProps) {
           </div>
         </>
       )}
-    </div>
+    </OverVideo>
   );
 }
 

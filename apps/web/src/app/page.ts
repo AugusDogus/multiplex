@@ -8,7 +8,7 @@ import type { Room as RoomData } from "../client/together";
 import { currentRoute } from "./addressBar";
 import type { Follows } from "./goingOn";
 import { Route } from "./router";
-import type { Planned, PositionProbe } from "./Watch";
+import type { Planned, PositionProbe, Resume } from "./Watch";
 
 export type Joined = {
   readonly room: RoomData;
@@ -19,7 +19,12 @@ export type Joined = {
   readonly server: VerifiedServer;
   /** Set when this seat came here with the others, from the episode before. */
   readonly follows?: Follows;
+  /** Set when the title played here already, and the room is to go on from there. */
+  readonly goesOn?: GoesOn;
 };
+
+/** The stream a room goes on with, and where. */
+export type GoesOn = { readonly planned: Planned; readonly resume: Resume };
 
 /** The page under any item, player or room. */
 export type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;

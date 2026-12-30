@@ -12,6 +12,7 @@ import type { Follows, OpenNext } from "./goingOn";
 import { closedRoom } from "./linkProblems";
 import type { Navigation } from "./navigation";
 import type { Joined, Page, Turn } from "./page";
+import { type Here, roomHere } from "./roomHere";
 import type { RoomSeats } from "./roomSeats";
 import { runCancellable, runResult } from "./run";
 import type { Notices } from "./useNotice";
@@ -107,6 +108,23 @@ export function roomPages(
           Problem.of(room.failure, { before: "The room was not created." }),
         );
       await enter(room.success, item, server, "push", page.begin());
+    },
+
+    /**
+     * Makes a room of what plays here alone, which goes on in it. Resolves to why it did not, and then
+     * nothing has changed.
+     */
+    startHere: async (here: Here, server: VerifiedServer): Promise<Problem | undefined> => {
+      const stays = () => {
+        const stage = page.latestStage();
+        return stage.kind === "Playing" && stage.item.ratingKey === here.item.ratingKey;
+      };
+      const place = () => (stays() ? here.place() : undefined);
+      const joined = await roomHere(client, session, server, { ...here, place });
+      if (joined === undefined) return undefined;
+      if (Result.isFailure(joined)) return joined.failure;
+      nav.go(page.view, { kind: "Together", joined: joined.success }, "replace");
+      return undefined;
     },
 
     /**

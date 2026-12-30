@@ -238,9 +238,7 @@ export function InviteForm(props: InviteActions & { readonly friends: Load<reado
     <>
       <DialogPanel className="flex flex-col gap-3">
         <FriendPicker friends={friends} picked={picked} onToggle={toggle} onClear={clear} />
-        {friends.kind === "Failed" ? (
-          <p className="text-muted-foreground text-sm">The room can still start with just you.</p>
-        ) : null}
+        {friends.kind === "Failed" ? <StartsAlone /> : null}
       </DialogPanel>
       <DialogFooter>
         <Button type="button" variant="outline" disabled={starting} onClick={props.onCancel}>
@@ -262,6 +260,42 @@ export function InviteForm(props: InviteActions & { readonly friends: Load<reado
     </>
   );
 }
+
+/** The same over the video that plays, which goes on meanwhile. */
+export function InviteHere(
+  props: Omit<InviteActions, "item"> & { readonly client: WebClient; readonly session: Session },
+) {
+  const friends = useFriends(props.client, props.session);
+  const { picked, toggle, clear } = usePicked();
+  const [starting, setStarting] = useState(false);
+  return (
+    <>
+      <FriendPicker friends={friends} picked={picked} onToggle={toggle} onClear={clear} />
+      {friends.kind === "Failed" ? <StartsAlone /> : null}
+      {/* On a phone the panel scrolls, and these stay in reach. */}
+      <div className="sticky bottom-0 -m-4 flex justify-end gap-2 bg-black/85 p-4">
+        <Button type="button" variant="ghost" disabled={starting} onClick={props.onCancel}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          loading={starting}
+          className="min-w-32"
+          onClick={async () => {
+            setStarting(true);
+            await props.onStart([...picked]);
+          }}
+        >
+          Create room
+        </Button>
+      </div>
+    </>
+  );
+}
+
+const StartsAlone = () => (
+  <p className="text-muted-foreground text-sm">The room can still start with just you.</p>
+);
 
 type Inviting =
   | { readonly kind: "Picking" }
