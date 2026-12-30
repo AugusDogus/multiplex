@@ -181,7 +181,7 @@ public final class RoomModel {
 
     public func join(_ id: String) async {
         if isActive, room?.id == id {
-            // Rejoining would leave first, and a host leaving ends the room for everyone.
+            // Rejoining would give up the seat first, for nothing.
             if let onJoined { onJoined() } else { reopenPlayer() }
             return
         }
@@ -229,7 +229,7 @@ public final class RoomModel {
     /// so a room whose title cannot be played is never activated.
     private func run(_ obtain: () async throws(PlexError) -> Room) async {
         guard let session else { return }
-        if room != nil || syncPlay != nil || isConnecting { leave() }
+        if room != nil || syncPlay != nil || isConnecting { close() }
         let attempt = entry.begin()
         isConnecting = true
         defer { if entry.isCurrent(attempt) { isConnecting = false } }
@@ -356,7 +356,7 @@ public final class RoomModel {
     }
 
     /// Waits for the prepared item to load, then applies the latest room snapshot once. A load
-    /// failure leaves the room instead of syncing a player that has nothing to play.
+    /// failure closes the room instead of syncing a player that has nothing to play.
     /// - Parameter isReopening: The viewer is in the room already and can retry, so a failure keeps waiting.
     private func awaitReadiness(of player: PlayerModel, then syncPlay: SyncPlaySession, isReopening: Bool = false) {
         readiness?.cancel()
@@ -375,7 +375,7 @@ public final class RoomModel {
             if case .failed = player.controller.state.status {
                 let title = self.room?.title ?? "this room"
                 self.error = .roomMediaUnavailable(room: title, reason: "its video did not open on this device")
-                self.leave()
+                self.close()
                 return
             }
             let machine = await syncPlay.machine
@@ -435,48 +435,43 @@ public final class RoomModel {
         rejoin(machine)
     }
 
-    /// Leaves the active room, or stops joining one: closes SyncPlay and, as host, deletes the room on
-    /// Plex. The room list reloads only once Plex has settled the departure, so a deleted room never
-    /// reappears.
+    /// Leave Room: gives up the seat and takes this account out of the room for good, host or guest. The
+    /// others keep it.
     public func leave() {
-        let leaving = (syncPlay: syncPlay, room: room, session: session)
-        let departure = WatchTogether.departure(isHost: isHost, isEmulator: context.endpoints.isEmulator)
-        entry.cancel()
-        isConnecting = false
-        if departure == .deleteRoom, let room { rooms.removeAll { $0.id == room.id } }
-        resetLocalState()
-        Task {
-            await leaving.syncPlay?.close()
-            guard let room = leaving.room, let session = leaving.session else { return }
-            do throws(PlexError) {
-                try await Together.depart(context, session: session, room: room, as: departure)
-            } catch {
-                self.error = error
-            }
-            await self.refreshRooms()
-        }
+        let left = room
+        close()
+        if let left { Task { await remove(left) } }
     }
 
-    /// Ends a room this account hosts, from its card on Home.
+    /// Gives up the seat, or stops joining a room. The room stays on Home, to come back to.
+    public func close() {
+        let closing = syncPlay
+        entry.cancel()
+        isConnecting = false
+        resetLocalState()
+        Task { await closing?.close() }
+    }
+
+    /// Takes this account out of `target`, which may be a card on Home. The list reloads only once Plex has
+    /// settled it, so the room never reappears.
     func remove(_ target: Room) async {
         if room?.id == target.id { return leave() }
         guard let session else { return }
+        let listed = rooms
+        rooms.removeAll { $0.id == target.id }
         do throws(PlexError) {
-            try await Together.remove(context, session: session, id: target.id)
-            rooms.removeAll { $0.id == target.id }
+            try await Together.leave(context, session: session, id: target.id)
         } catch {
+            guard self.session == session else { return }
+            rooms = listed
             self.error = error
         }
         await refreshRooms()
     }
 
-    func isHosted(_ room: Room) -> Bool {
-        session.map { WatchTogether.isHost(of: room, userID: $0.user.id) } ?? false
-    }
-
-    /// Leaves any room and forgets the account's room list (sign-out, profile switch).
+    /// Closes any room and forgets the account's room list (sign-out, profile switch).
     func reset() {
-        leave()
+        close()
         session = nil
         mediaTask?.cancel()
         mediaBySource = [:]

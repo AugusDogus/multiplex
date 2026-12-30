@@ -163,10 +163,8 @@ struct RoomCard: View {
         .overlay(alignment: .topTrailing) {
             Menu {
                 Button("Join", systemImage: "play.fill", action: join)
-                if app.room.isHosted(room) {
-                    Button("Remove", systemImage: "trash", role: .destructive) {
-                        Task { await app.room.remove(room) }
-                    }
+                Button("Remove", systemImage: "trash", role: .destructive) {
+                    Task { await app.room.remove(room) }
                 }
             } label: {
                 CardMenuLabel()

@@ -17,8 +17,8 @@ public struct Room: Codable, Sendable, Equatable, Identifiable {
     /// The account that made the room; live Plex only.
     public var createdBy: Int?
 
-    /// A closed room, for the account `userID`: when its host leaves, Plex takes only the host off it and
-    /// keeps listing it to everyone invited until it expires. With nobody else left there is nothing to join.
+    /// A room that everybody but the account `userID` has left. Plex keeps listing it to them until they
+    /// leave too, or it expires. In one that somebody else made there is nothing to join any more.
     public func isAbandoned(for userID: Int) -> Bool {
         guard let createdBy, createdBy != userID else { return false }
         return users.allSatisfy { $0.id == userID }
@@ -111,10 +111,16 @@ public enum Together {
         return try await ctx.json(op, .post, url: url(ctx, roomPath(id) + "/join", op), as: Room.self, token: session.token)
     }
 
+    /// Takes this account out of a room for good, whoever made it: `DELETE /rooms/{id}`. The others keep the
+    /// room, which ends with the last of them. Whoever is out already is told 403 or 404, and has what they wanted.
     public static func leave(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) {
-        guard ctx.endpoints.isEmulator else { return }
         let op = "Leave Watch Together room"
-        _ = try await ctx.send(op, .post, url: url(ctx, roomPath(id) + "/leave", op), token: session.token)
+        do throws(PlexError) {
+            _ = try await ctx.send(op, .delete, url: url(ctx, roomPath(id), op), token: session.token)
+        } catch {
+            if case .httpStatus(_, _, 403...404) = error { return }
+            throw error
+        }
     }
 
     /// SyncPlay endpoint for `room`, honoring its advertised `syncplayHost` / `syncplayPort` only
@@ -161,10 +167,5 @@ public enum Together {
             throw .decoding(operation: op, url: ctx.endpoints.together.absoluteString, reason: "could not encode request: \(error)")
         }
         _ = try await ctx.send(op, .post, url: url(ctx, roomPath(roomId) + "/invite", op), token: session.token, body: body)
-    }
-
-    public static func remove(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) {
-        let op = "Delete Watch Together room"
-        _ = try await ctx.send(op, .delete, url: url(ctx, roomPath(id), op), token: session.token)
     }
 }

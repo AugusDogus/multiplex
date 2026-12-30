@@ -91,10 +91,8 @@ private struct TVRoomTile: View {
         .accessibilityHint("Opens this Watch Together room")
         .contextMenu {
             Button("Join", systemImage: "play.fill", action: join)
-            if app.room.isHosted(room) {
-                Button("Remove", systemImage: "trash", role: .destructive) {
-                    Task { await app.room.remove(room) }
-                }
+            Button("Remove", systemImage: "trash", role: .destructive) {
+                Task { await app.room.remove(room) }
             }
         }
     }

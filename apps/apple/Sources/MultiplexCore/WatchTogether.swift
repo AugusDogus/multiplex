@@ -2,7 +2,7 @@ import Foundation
 
 /// Watch Together room rules shared by the iPhone, iPad and Apple TV shells, matching Web and
 /// Desktop: anyone starts the room and nobody is waited for, as in Plex's own apps. The room's
-/// creator is the host, who alone can invite, and whose leaving deletes the room on Plex.
+/// creator is the host, who alone can invite. Whoever leaves takes out only themselves.
 public enum WatchTogether {
     /// Whether `userID` hosts `room` (live Plex says who made it; otherwise the first user is the host).
     public static func isHost(of room: Room, userID: Int) -> Bool {
@@ -23,21 +23,6 @@ public enum WatchTogether {
         return [active] + loaded
     }
 
-    /// What leaving a room asks of `together.plex.tv`.
-    public enum Departure: Sendable, Equatable {
-        /// Host leaves: `DELETE /rooms/{id}`. Plex keeps the room for its guests, who no longer see it (`Room.isAbandoned`).
-        case deleteRoom
-        /// Guest on the emulator: `POST /rooms/{id}/leave` drops membership.
-        case leaveEmulatorRoom
-        /// Guest on live Plex: closing SyncPlay is leaving; there is no leave endpoint.
-        case closeSocketOnly
-    }
-
-    public static func departure(isHost: Bool, isEmulator: Bool) -> Departure {
-        if isHost { return .deleteRoom }
-        return isEmulator ? .leaveEmulatorRoom : .closeSocketOnly
-    }
-
     /// Finds the server and item key a room plays across every discovered server. Fails with
     /// `roomMediaUnavailable` when the room names no media or a server this account cannot reach.
     public static func resolveSource(of room: Room, in servers: [VerifiedServer]) -> Result<(server: VerifiedServer, source: SourceURI), PlexError> {
@@ -51,17 +36,6 @@ public enum WatchTogether {
             ))
         }
         return .success((server, source))
-    }
-}
-
-extension Together {
-    /// Leaves `room` as `departure` says. Closing the SyncPlay socket is the caller's job.
-    public static func depart(_ ctx: PlexContext, session: PlexSession, room: Room, as departure: WatchTogether.Departure) async throws(PlexError) {
-        switch departure {
-        case .deleteRoom: try await remove(ctx, session: session, id: room.id)
-        case .leaveEmulatorRoom: try await leave(ctx, session: session, id: room.id)
-        case .closeSocketOnly: break
-        }
     }
 }
 

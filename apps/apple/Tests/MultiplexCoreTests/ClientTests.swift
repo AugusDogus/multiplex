@@ -798,7 +798,6 @@ struct MediaTests {
         let session = PlexSession(user: PlexUser(id: 1, uuid: "u", username: "augie", title: "Augie", thumb: nil), token: "tok")
         let room = try await Together.join(ctx, session: session, id: "r1")
         #expect(try Together.syncPlayURL(ctx, room: room).absoluteString == "wss://sp2.plex.tv:8443/ws")
-        try await Together.leave(ctx, session: session, id: "r1")
         let requests = await (ctx.transport as? FakeHTTP)?.requests ?? []
         #expect(requests.map(\.method) == [.get])
     }
