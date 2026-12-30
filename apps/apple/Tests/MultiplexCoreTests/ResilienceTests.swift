@@ -121,7 +121,7 @@ struct ResilienceTests {
         #expect(PlexError.cancelled(operation: "Load item 7").notice() == nil)
         #expect(PlexError.cancelled(operation: "Load item 7").notice(after: "Could not find an episode.") == nil)
         let failure = PlexError.httpStatus(operation: "Load item 7", url: "https://plex.tv/x", status: 500)
-        #expect(failure.notice() == Problem(failure.userFacingMessage, details: failure.description))
+        #expect(failure.notice() == Problem(failure.userFacingMessage, details: failure.description, isPassing: true))
         #expect(failure.notice(after: "Could not find an episode.")?.message == "Could not find an episode. \(failure.userFacingMessage)")
     }
 

@@ -112,6 +112,9 @@ public final class PlayerModel {
     @ObservationIgnored private let reporter = ViewingReporter()
     /// The newest report under way. Plex makes sense of reports only in order, so each waits for the last.
     @ObservationIgnored private var lastReport: Task<Void, Never>?
+    /// Every report under way, by a number of its own.
+    @ObservationIgnored private var reports: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var reportCount = 0
     /// The report that the last title has stopped, until the server answers it.
     @ObservationIgnored private var farewell: Task<Void, Never>?
     /// A server that does not answer must not keep the next title from starting.
@@ -499,6 +502,9 @@ public final class PlayerModel {
             guard intent.transcodeSessionID != nil else { return (full, nil) }
             try await LibraryClient.selectStreams(context, server, partID: part, audioStreamID: wanted.audioID, subtitleStreamID: wanted.subtitleID ?? 0)
             return (chosen, nil)
+        } catch where error.isTransient {
+            // The player says that the server does not answer.
+            return (full, nil)
         } catch {
             reportNonFatal(
                 error,
@@ -958,11 +964,15 @@ public final class PlayerModel {
         // A server that takes long to answer must not cost the place when the app is closed meanwhile.
         if state != .playing { keep(snapshot) }
         let previous = lastReport
+        reportCount += 1
+        let number = reportCount
         let report = Task { [weak self] in
             await previous?.value
             await self?.deliver(state, snapshot, to: targetServer, isTurn: isTurn)
+            self?.reports[number] = nil
         }
         lastReport = report
+        reports[number] = report
         guard state == .stopped else { return }
         farewell = report
         Task { [weak self] in
@@ -970,6 +980,10 @@ public final class PlayerModel {
             if self?.farewell == report { self?.farewell = nil }
         }
     }
+
+    /// Takes back the reports a silent server has not answered. The system would deliver them whenever it is
+    /// back, over what was watched elsewhere since; a place that is kept is sent only after a look at that.
+    func withdrawReports() { reports.values.forEach { $0.cancel() } }
 
     /// Waits until the server has answered that the last title stopped. It ends every file it is sending
     /// to the account when it hears that, also one that was opened a moment too early.
@@ -987,14 +1001,12 @@ public final class PlayerModel {
                 downloads?.acknowledgeProgress(for: key, isWatched: snapshot.isWatched, positionMs: snapshot.positionMs)
             }
         } catch {
-            let isKept = keep(snapshot)
-            // While it plays, a place that is kept is nothing to know about.
-            if state == .stopped || !isKept {
+            // A place that is kept is sent once the server answers, and shows in the app meanwhile.
+            if !keep(snapshot) {
                 reportNonFatal(
                     error,
                     key: "timeline-\(snapshot.item.ratingKey)",
                     userMessage: "\(targetServer.name) was not told where you are in \"\(snapshot.item.title)\"."
-                        + (isKept ? " Your place is kept on this device, and sent once it answers." : "")
                 )
             }
             if error.isTransient { onServerSilent?() }

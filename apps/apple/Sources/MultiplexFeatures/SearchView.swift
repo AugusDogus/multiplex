@@ -49,7 +49,7 @@ struct SearchView: View {
                         .padding(theme.gap * 2)
                         .accessibilityLabel("Searching media")
                 case let .failed(problem):
-                    LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
+                    LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } } shapes: { SkeletonRows() }
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
                     ForEach(results.sectionsAbovePeople) { section(of: $0) }
@@ -57,8 +57,10 @@ struct SearchView: View {
                         group("People") { ForEach(results.people) { PersonRow(person: $0) } }
                     }
                     ForEach(results.sectionsBelowPeople) { section(of: $0) }
-                    if !results.unreachable.isEmpty {
-                        message("\(results.unreachable.formatted(.list(type: .and))) did not answer, so its libraries are missing here.")
+                    let unexplained = results.unreachable.filter { app.watch.away == nil || $0 != app.server?.name }
+                    if unexplained.count < results.unreachable.count { Color.clear.frame(height: 0).gap() }
+                    if !unexplained.isEmpty {
+                        message("\(unexplained.formatted(.list(type: .and))) did not answer, so its libraries are missing here.")
                     }
                 }
             }
@@ -84,6 +86,14 @@ struct SearchView: View {
             try? await Task.sleep(for: Self.settle)
             guard !Task.isCancelled else { return }
             await search()
+        }
+        .onChange(of: app.serverReturns) {
+            let isMissing = switch state {
+            case .failed: true
+            case let .found(results): !results.unreachable.isEmpty
+            case .idle, .searching: false
+            }
+            if isMissing { Task { await search() } }
         }
     }
 

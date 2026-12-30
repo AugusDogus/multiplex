@@ -113,6 +113,8 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     case playlist(MediaItem)
     case playback
     case about
+    /// The account's servers, while the current one does not answer.
+    case servers
     #if os(iOS)
     /// The song that plays, large, and what follows it.
     case queue

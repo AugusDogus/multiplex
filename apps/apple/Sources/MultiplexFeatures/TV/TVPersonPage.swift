@@ -17,9 +17,7 @@ struct TVPersonPage: View {
             case .loading:
                 TVSkeletonShelf()
             case let .failed(problem):
-                LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } }
-                    .frame(maxWidth: TVFrame.copyWidth)
-                    .padding(.leading, TVFrame.inset)
+                LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } } shapes: { TVSkeletonShelf() }
             case let .loaded(found) where found.rows.isEmpty:
                 // Focusable so that focus stays on the page and Back still works from it.
                 Text(person.nothing(on: app.server?.name))
@@ -34,7 +32,7 @@ struct TVPersonPage: View {
                 }
             }
         }
-        .task(id: app.libraryRevision) {
+        .task(id: app.readings) {
             let next = await app.appearances(of: person)
             if found.value == nil || next.value != nil { found = next }
         }

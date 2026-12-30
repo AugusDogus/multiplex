@@ -106,10 +106,10 @@ struct WatchlistCard: View {
         let local = app.libraryItem(for: entry)
         CuratedCard(
             title: entry.title,
-            subtitle: local == nil ? "Not in your libraries" : entry.year.map(String.init),
+            subtitle: (local == nil ? app.watchlistNote(on: entry).short : nil) ?? entry.year.map(String.init),
             artworkPath: local?.thumb ?? entry.thumb
         ) {
-            if let local { app.open(local) }
+            if let local { app.open(local) } else if app.watch.away != nil { app.presentNotice(app.watchlistNote(on: entry).full) }
         }
         .overlay(alignment: .topTrailing) {
             Menu {
@@ -209,8 +209,8 @@ struct SkeletonShelf: View {
         // Its row is wider than a phone, and would push the whole page aside.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
-        .accessibilityElement()
-        .accessibilityLabel("Loading")
+        .modifier(SkeletonLabel())
+        .gap()
     }
 }
 
@@ -227,8 +227,23 @@ struct SkeletonGrid: View {
             }
         }
         .padding(.horizontal, theme.edgeInset)
-        .accessibilityElement()
-        .accessibilityLabel("Loading")
+        .modifier(SkeletonLabel())
+        .gap()
+    }
+}
+
+/// Rows of a list that are still loading.
+struct SkeletonRows: View {
+    var height: CGFloat?
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: theme.gap / 2) {
+            ForEach(0..<6, id: \.self) { _ in SkeletonBlock(height: height ?? theme.gap * 2.4) }
+        }
+        .padding(.horizontal, theme.edgeInset)
+        .modifier(SkeletonLabel())
+        .gap()
     }
 }
 #endif

@@ -16,6 +16,7 @@ struct LiquidGlassLayerTests {
         "PlayerParts.swift": 4, // error card, skip pill (touch and TV), Up Next card
         "PlayerScreen.swift": 4, // seek indicator, 2x badge, play, back and forward
         "RootView.swift": 3, // offline mini player, notice banner
+        "ServerNotice.swift": 1, // notice that the server is away
         "TVPanel.swift": 1, // side panel
         "TVPlayerScreen.swift": 1, // sync chip over the video
         "TVShell.swift": 1, // mini player

@@ -152,6 +152,8 @@ struct TVSheetPanel: View {
             TVPlaybackPanel()
         case .about:
             TVAboutPanel()
+        case .servers:
+            TVServerPanel()
         case .account, .libraries, .continueWatching:
             // Pages of their own on Apple TV.
             EmptyView()

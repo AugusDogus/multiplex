@@ -22,7 +22,7 @@ public struct MultiplexMobileShell: View {
                 PageStack(path: $router.home) { HomeView() }
             }
             Tab("Library", systemImage: "square.grid.2x2.fill", value: AppTab.library) {
-                PageStack(path: $router.library) { LibraryView() }
+                PageStack(path: $router.library, hasOwnHeader: true) { LibraryView() }
             }
             Tab(value: AppTab.you) {
                 Color.clear
@@ -81,12 +81,14 @@ public struct MultiplexMobileShell: View {
 /// them and pushed pages keep them.
 private struct PageStack<Root: View>: View {
     @Binding var path: [AppRoute]
+    /// The root puts the notices under a header of its own.
+    var hasOwnHeader = false
     @ViewBuilder let root: () -> Root
 
     var body: some View {
         NavigationStack(path: $path) {
             root()
-                .modifier(PageChrome())
+                .modifier(PageChrome(hasNotices: !hasOwnHeader))
                 .navigationDestination(for: AppRoute.self) { route in
                     page(for: route).modifier(PageChrome())
                 }
@@ -106,6 +108,7 @@ private struct PageStack<Root: View>: View {
 
 /// What every page carries: canvas, offline and notice banners at the top, what plays at the bottom.
 struct PageChrome: ViewModifier {
+    var hasNotices = true
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @State private var isKeyboardUp = false
@@ -114,10 +117,7 @@ struct PageChrome: ViewModifier {
         content
             .multiplexTabBarEdgeProtection()
             .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    if app.connectivity.isOffline { OfflineBanner() }
-                    NoticeBanner()
-                }
+                if hasNotices { PageNotices() }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
@@ -138,6 +138,19 @@ struct PageChrome: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 isKeyboardUp = false
             }
+    }
+}
+
+/// That the server or the network is away, and what else there is to say, under the page's header.
+struct PageNotices: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if app.watch.away != nil { ServerNotice() } else if app.connectivity.isOffline { OfflineBanner() }
+            NoticeBanner()
+        }
+        .animation(MultiplexMotion.reducedMotionFade(), value: app.watch.away == nil)
     }
 }
 

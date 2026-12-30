@@ -18,7 +18,7 @@ struct LibraryView: View {
             } else if let ref, let server = app.servers.first(where: { $0.machineIdentifier == ref.server }) {
                 if server.machineIdentifier != app.server?.machineIdentifier {
                     // The current server has no libraries, so another one's open instead.
-                    SkeletonGrid().task { app.openLibrary(ref) }
+                    SkeletonGrid().task { app.openLibrary(ref) }.modifier(NoticesOnTop())
                 } else if case .liveTV = ref {
                     LiveTVView(embedded: true)
                         .safeAreaInset(edge: .top, spacing: 0) { LibraryHeader(title: MediaKind.liveTV.label, subtitle: server.name) }
@@ -27,7 +27,7 @@ struct LibraryView: View {
                         .id(ref)
                 }
             } else {
-                noLibraries
+                noLibraries.modifier(NoticesOnTop())
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -36,7 +36,8 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var noLibraries: some View {
-        if app.serverLibraries.contains(where: { $0.load == .loading }) {
+        // Nobody can say what a server has that is away.
+        if app.watch.away != nil || app.serverLibraries.contains(where: { $0.load == .loading }) {
             SkeletonGrid().padding(.top, theme.gap)
         } else if app.isServerInUse, let server = app.server {
             Text("No libraries could be listed on \(server.name). Stop what is playing, or leave the room, to browse your other servers.")
@@ -52,6 +53,13 @@ struct LibraryView: View {
     }
 }
 
+/// For the moments a library page has no header to put them under.
+private struct NoticesOnTop: ViewModifier {
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) { PageNotices() }
+    }
+}
+
 /// The library's name and server, which open the library switcher, and its tabs beside them, or below
 /// where large text needs the whole width.
 private struct LibraryHeader<Tabs: View>: View {
@@ -62,10 +70,17 @@ private struct LibraryHeader<Tabs: View>: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
+        VStack(spacing: 0) {
+            header
+            PageNotices()
+        }
+    }
+
+    private var header: some View {
         let layout = theme.dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.gap / 4))
             : AnyLayout(HStackLayout(spacing: theme.gap * 0.7))
-        layout {
+        return layout {
             Button { app.router.sheet = .libraries } label: {
                 HStack(spacing: theme.gap / 2) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -135,6 +150,7 @@ private struct SectionView: View {
             if let model { await model.load(model.tab) }
         }
         .onChange(of: app.libraryRevision) { Task { await model?.refresh() } }
+        .onChange(of: app.serverReturns) { Task { await model?.serverReturned() } }
     }
 
     @ViewBuilder private func content(_ model: LibraryModel) -> some View {
@@ -195,14 +211,14 @@ private struct SectionView: View {
         _ state: Loadable<Value>,
         isEmpty: (Value) -> Bool,
         tab: LibraryTab,
-        @ViewBuilder skeleton: () -> some View,
+        @ViewBuilder skeleton: @escaping () -> some View,
         @ViewBuilder content: (Value) -> some View
     ) -> some View {
         switch state {
         case .loading:
             skeleton()
         case let .failed(problem):
-            LoadFailure(problem: problem) { Task { await model?.load(tab) } }
+            LoadFailure(problem: problem) { Task { await model?.load(tab) } } shapes: { skeleton() }
         case let .loaded(value) where isEmpty(value):
             Text(tab.emptyMessage)
                 .font(theme.font(.overline))

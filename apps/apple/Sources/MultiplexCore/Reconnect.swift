@@ -25,6 +25,8 @@ public final class Reconnect<Value: Sendable> {
 
     private var state: Reaching
     private var tries = 0
+    /// The try under way was asked for. It makes the next wait no longer: whoever asks is there.
+    private var isAskedFor = false
     private var held = false
     /// What waits for the hold to end.
     private var pending: (() -> Void)?
@@ -67,7 +69,7 @@ public final class Reconnect<Value: Sendable> {
             abandon()
         }
         // An answer that only waits for the viewer is better than another try.
-        if pending == nil || state.next != .trying { whenFree { [weak self] in self?.run() } }
+        if pending == nil || state.next != .trying { whenFree { [weak self] in self?.run(isAskedFor: true) } }
     }
 
     /// While held no new try starts, and a server that answers waits: nothing may move away under a
@@ -102,7 +104,8 @@ public final class Reconnect<Value: Sendable> {
         current += 1
     }
 
-    private func run() {
+    private func run(isAskedFor: Bool = false) {
+        self.isAskedFor = isAskedFor
         cancelWait?()
         current += 1
         let id = current
@@ -126,8 +129,8 @@ public final class Reconnect<Value: Sendable> {
             stop()
             onRefused()
         case let .failed(why):
-            let delay = ReconnectTiming.delay(after: tries)
-            tries += 1
+            let delay = ReconnectTiming.delay(after: isAskedFor && tries > 0 ? tries - 1 : tries)
+            if !isAskedFor || tries == 0 { tries += 1 }
             change {
                 $0.failure = why
                 $0.next = .waiting(until: timer.now().addingTimeInterval(delay))
@@ -155,9 +158,9 @@ enum ReconnectTiming {
     /// How long the first try may take before the viewer is told.
     static let patience: TimeInterval = 6
 
-    /// 3 s after the first try, then twice as long each time, up to a minute.
+    /// 3 s after the first try, then twice as long each time, up to half a minute.
     static func delay(after tries: Int) -> TimeInterval {
-        min(3 * pow(2, Double(min(tries, 10))), 60)
+        min(3 * pow(2, Double(min(tries, 10))), 30)
     }
 
     /// How long a server may take to say who it is: longer each time, for one that is only slow.

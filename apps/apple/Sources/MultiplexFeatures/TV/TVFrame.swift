@@ -40,6 +40,11 @@ enum TVFrame {
     }
 }
 
+extension EnvironmentValues {
+    /// How far down the notice about the server reaches on the right; 0 without one.
+    @Entry var serverNoticeBottom: CGFloat = 0
+}
+
 /// What a page's title block and backdrop describe: the focused item, or the page's own.
 struct TVSpotlight: Equatable {
     var title: String

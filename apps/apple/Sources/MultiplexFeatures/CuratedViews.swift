@@ -27,7 +27,7 @@ struct CuratedListView: View {
                 case .loading:
                     SkeletonGrid()
                 case let .failed(problem):
-                    LoadFailure(problem: problem) { Task { await load() } }
+                    LoadFailure(problem: problem) { Task { await load() } } shapes: { SkeletonGrid() }
                 case let .loaded(items):
                     content(items)
                 }
@@ -45,7 +45,7 @@ struct CuratedListView: View {
                 }
             }
         }
-        .task { await load() }
+        .task(id: app.serverReturns) { await load() }
         .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if case let .playlist(playlist) = list {
                 Button("Delete Playlist", role: .destructive) {
@@ -116,7 +116,7 @@ struct CuratedListView: View {
 
     private func load() async {
         let list = list
-        items = Loadable(await app.fetch { ctx, server throws(PlexError) in
+        let next = Loadable(await app.fetch { ctx, server throws(PlexError) in
             switch list {
             case let .collection(collection):
                 try await LibraryClient.collectionItems(ctx, server, collection: collection.ratingKey)
@@ -124,6 +124,8 @@ struct CuratedListView: View {
                 try await PlaylistClient.items(ctx, server, playlist: playlist.ratingKey)
             }
         })
+        // A failed reload keeps what is already shown.
+        if items.value == nil || next.value != nil { items = next }
     }
 }
 #endif

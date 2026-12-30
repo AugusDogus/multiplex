@@ -105,12 +105,23 @@ final class LibraryModel {
         }
     }
 
+    /// The server is back: reads what is on screen again, and what could not be read meanwhile.
+    func serverReturned() async {
+        await refresh()
+        #if os(tvOS)
+        for tab in LibraryTab.allCases { await load(tab) }
+        await loadLetters()
+        #endif
+    }
+
     /// Reloads what is on screen without clearing it first.
     func refresh() async {
         switch tab {
         case .recommended: await loadHubs()
         case .library:
+            if types.isEmpty { await loadTypes() }
             #if os(tvOS)
+            if slots.total == nil { await loadPage() }
             await slots.refresh { start in await page(start) }
             #else
             await pages.refresh { start in await page(start) }

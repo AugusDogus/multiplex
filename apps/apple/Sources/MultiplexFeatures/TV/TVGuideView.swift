@@ -41,6 +41,8 @@ struct TVGuideView: View {
                 }
                 if !app.channels.isEmpty {
                     guide(start: start, now: now).offset(y: Self.guideTop)
+                } else if isWaiting {
+                    TVSkeletonShelf().offset(y: Self.guideTop)
                 }
             }
             // The guide starts at the top of the hour, so each new hour needs its own listings.
@@ -60,8 +62,11 @@ struct TVGuideView: View {
         }
     }
 
+    /// Nobody can say which channels a server has that is away.
+    private var isWaiting: Bool { app.channels.isEmpty && (!app.isLineupKnown || app.watch.away != nil) }
+
     private var resting: TVSpotlight {
-        app.channels.isEmpty
+        app.channels.isEmpty && !isWaiting
             ? TVSpotlight(
                 title: MediaKind.liveTV.label,
                 summary: "\(app.server?.name ?? "This server") has no Live TV this account can watch. Set up a tuner in Plex, or ask the server's owner to share Live TV with you."
@@ -116,9 +121,11 @@ struct TVGuideView: View {
             ZStack(alignment: .leading) {
                 if cells.isEmpty {
                     // Some channels list nothing; they can still be watched.
+                    let isMissing = app.guide.isEmpty && app.watch.away != nil
                     Button { Task { await app.tune(channel) } } label: {
-                        TVProgramLabel(title: "No listings", detail: "Watch \(channel.displayName)", isTuning: isTuning, now: line)
+                        TVProgramLabel(title: isMissing ? "Not here yet" : "No listings", detail: "Watch \(channel.displayName)", isTuning: isTuning, now: line)
                     }
+                    .gap(isMissing)
                     .buttonStyle(TVProgramStyle(isOn: true, spotlight: TVSpotlight(title: channel.displayName, facts: [channel.vcn].compactMap { $0 })))
                     .focused($focused, equals: Cell(channel: channel.id, airing: nil))
                 }

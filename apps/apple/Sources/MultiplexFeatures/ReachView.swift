@@ -67,15 +67,8 @@ struct ReachView: View {
                 Text(ReachCopy.answers(other))
                     .font(theme.font(.body))
             }
-            HStack(spacing: theme.gap / 2) {
-                if state.next == .trying { ProgressView().accessibilityHidden(true) }
-                TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                    Text(state.status(at: timeline.date))
-                        .monospacedDigit()
-                }
-            }
-            .font(theme.font(.caption))
-            .foregroundStyle(theme.palette.textSecondary.color)
+            NextTry(state: state)
+                .font(theme.font(.caption))
         }
         .foregroundStyle(theme.palette.textPrimary.color)
         .multilineTextAlignment(.center)
@@ -102,6 +95,28 @@ struct ReachView: View {
     }
 }
 
+/// When the server is tried again.
+struct NextTry: View {
+    let state: Reaching
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: theme.gap / 2) {
+            #if os(tvOS)
+            // The system's is taller than the words, and would move what is under them at every try.
+            if state.next == .trying { ButtonSpinner() }
+            #else
+            if state.next == .trying { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            #endif
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                Text(state.status(at: timeline.date))
+                    .monospacedDigit()
+            }
+        }
+        .foregroundStyle(theme.palette.textSecondary.color)
+    }
+}
+
 /// Every server of the account, to open one instead of the one that does not answer.
 private struct ServerChoices: View {
     let servers: [ServerChoice]
@@ -122,10 +137,7 @@ private struct ServerChoices: View {
             }
             .multilineTextAlignment(.center)
             VStack(spacing: theme.gap / 2) {
-                ForEach(servers) { server in
-                    Button { app.pickServer(server) } label: { row(server) }
-                        .multiplexButton()
-                }
+                ForEach(servers) { ServerChoiceButton(server: $0) }
                 Button("Back", action: close)
                     .multiplexButton()
                     .padding(.top, theme.gap / 2)
@@ -135,23 +147,33 @@ private struct ServerChoices: View {
         .onExitCommand(perform: close)
         #endif
     }
+}
 
-    private func row(_ server: ServerChoice) -> some View {
-        HStack(spacing: theme.gap / 2) {
-            Image(systemName: "server.rack")
-                .accessibilityHidden(true)
-            VStack(alignment: .leading) {
-                Text(server.name)
-                    .font(theme.font(.body))
-                Text(server.line(app.serverPick))
-                    .font(theme.font(.caption))
+/// Opens one of the account's servers, and says how that goes.
+struct ServerChoiceButton: View {
+    let server: ServerChoice
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Button { app.pickServer(server) } label: {
+            HStack(spacing: theme.gap / 2) {
+                Image(systemName: "server.rack")
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading) {
+                    Text(server.name)
+                        .font(theme.font(.body))
+                    Text(server.line(app.serverPick))
+                        .font(theme.font(.caption))
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if app.serverPick == .opening(server.id) { ProgressView().accessibilityHidden(true) }
             }
-            .multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
-            if app.serverPick == .opening(server.id) { ProgressView().accessibilityHidden(true) }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
         }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        .multiplexButton()
     }
 }
 

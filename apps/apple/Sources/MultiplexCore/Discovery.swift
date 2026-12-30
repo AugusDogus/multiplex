@@ -340,7 +340,7 @@ public enum Discovery {
     /// Why `server` cannot be used now; `nil` when it answers. One that is starting can say who it is
     /// before it can do anything else, so it is asked for its libraries too.
     public static func check(_ ctx: PlexContext, _ server: VerifiedServer, timeout: Duration = .seconds(4)) async -> ReachWhy? {
-        let op = "Look for \(server.name)"
+        let ctx = ctx.unwatched, op = "Look for \(server.name)"
         do throws(PlexError) {
             let identity = try await ctx.json(op, url: PlexURL.make(server.uri, path: "/identity", operation: op), as: Identity.self, timeout: timeout)
             guard identity.MediaContainer.machineIdentifier == server.machineIdentifier else { return .server }
@@ -357,8 +357,9 @@ public enum Discovery {
     /// first time one lost request does not count.
     public static func check(_ ctx: PlexContext, _ server: VerifiedServer, tries: Int) async -> ReachWhy? {
         let timeout = ReconnectTiming.identityTimeout(tries)
+        let began = ContinuousClock.now
         let why = await check(ctx, server, timeout: timeout)
-        guard why != nil, tries == 0 else { return why }
+        guard why != nil, tries == 0, ContinuousClock.now - began < .seconds(1) else { return why }
         try? await Task.sleep(for: .seconds(1))
         return await check(ctx, server, timeout: timeout)
     }

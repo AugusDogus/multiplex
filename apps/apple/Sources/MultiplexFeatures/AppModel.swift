@@ -75,6 +75,24 @@ public final class AppModel {
     public let downloads: DownloadsManager
     public let router = AppRouter()
     public let connectivity = Connectivity()
+    /// Whether the current server answers.
+    let watch: ServerWatch
+    /// Counts how often the current server came back, for pages that miss something of it.
+    private(set) var serverReturns = 0
+    /// Changes whenever a page should read again what it shows.
+    var readings: Int { libraryRevision + serverReturns }
+    /// What is on screen that waits for the server: a page's own shapes, or parts it goes without.
+    private var gaps: Set<UUID> = []
+    /// Whether the open page misses something.
+    var isLacking: Bool { !gaps.isEmpty }
+    /// Whether the current server itself said what it has for Home, and not only what is kept of it.
+    private(set) var hasHomeAnswered = false
+    /// Whether anybody knows which channels there are.
+    private(set) var isLineupKnown = false
+    /// Whether the viewer made the notice about the server small or large; `nil` until they do.
+    var isServerNoticeFolded: Bool?
+    /// What went wrong while nobody knew yet whether the server is still there.
+    @ObservationIgnored private var unsaid: (error: PlexError, context: String?)?
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     #if os(iOS)
@@ -90,8 +108,6 @@ public final class AppModel {
     /// The sign-in `reconnect` opens, and whether it is the saved one.
     @ObservationIgnored private var reachingAccount: (token: String, persist: Bool)?
     @ObservationIgnored private var pickTask: Task<Void, Never>?
-    /// Asks the current server until it answers again, after it did not.
-    @ObservationIgnored private var watch: Reconnect<Void>?
     @ObservationIgnored private var isSendingPlaces = false
     /// The server picked from the list while the wanted one does not answer.
     private(set) var serverPick: ServerPick?
@@ -173,7 +189,8 @@ public final class AppModel {
         debugToken = (rawDebugToken?.isEmpty == false) ? rawDebugToken : nil
         #endif
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
-        context = PlexContext(endpoints: endpoints, identity: identity)
+        context = PlexContext(endpoints: endpoints, identity: identity, transport: ServerPulse())
+        watch = ServerWatch(context)
         store = TokenStore(scope: endpoints.credentialScope)
         downloads = DownloadsManager(context: context)
         #if DEBUG
@@ -201,7 +218,18 @@ public final class AppModel {
                 await self.refreshContinueWatching()
             }
         }
-        player.onServerSilent = { [weak self] in self?.doubtServer() }
+        player.onServerSilent = { [weak self] in self?.watch.doubt() }
+        downloads.onServerSilent = { [weak self] silent in
+            if silent == self?.server?.machineIdentifier { self?.watch.doubt() }
+        }
+        watch.onAway = { [weak self] in
+            self?.isServerNoticeFolded = nil
+            self?.player.withdrawReports()
+            guard let self, let unsaid = self.unsaid else { return }
+            self.unsaid = nil
+            self.present(unsaid.error, after: unsaid.context)
+        }
+        watch.onAnswer = { [weak self] in self?.serverAnswered(wasAway: $0) }
         player.onWatched = { [weak self] item in
             self?.updateCached(item.ratingKey) { $0.markingWatched(true) }
         }
@@ -232,7 +260,7 @@ public final class AppModel {
                 self.reconnect?.again(restart: true)
                 return
             }
-            self.watch?.again(restart: true)
+            self.watch.again()
             self.player.askServerAgain()
             Task { await self.refresh() }
         }
@@ -278,8 +306,8 @@ public final class AppModel {
         }
     }
 
-    /// Opens the page of downloads, for a press on a download's notice.
-    private func showDownloads() {
+    /// Opens the page of downloads, for a press on a download's notice or because the server is away.
+    func showDownloads() {
         opensDownloads = phase != .ready
         guard phase == .ready else { return }
         uncoverPages()
@@ -479,6 +507,8 @@ public final class AppModel {
         playlists = []
         lineup = nil
         guide = []
+        hasHomeAnswered = false
+        isLineupKnown = false
     }
 
     /// Switches the active Plex Home profile, surfacing any failure as a notice.
@@ -488,7 +518,7 @@ public final class AppModel {
         case .success:
             return true
         case let .failure(error):
-            presentNotice(Problem(error, after: "The profile was not switched."))
+            present(error, after: "The profile was not switched.")
             return false
         }
     }
@@ -607,6 +637,7 @@ public final class AppModel {
             // A newer sign-in or profile switch owns the phase now.
             guard accountScope == scope.account, reconnect == nil else { return }
             phase = .ready
+            watchServer()
             if opensDownloads { showDownloads() }
             loadServerLibraries()
             refreshWatchlistInBackground()
@@ -627,7 +658,7 @@ public final class AppModel {
         reachingAccount = nil
         pickTask?.cancel()
         serverPick = nil
-        stopWatch()
+        watch.follow(nil)
     }
 
     /// Tries now, for a viewer who asks for it or is back in front.
@@ -637,18 +668,20 @@ public final class AppModel {
 
     /// Whether the viewer is choosing a server or using a download, and nothing may move away under them.
     func holdReaching(_ on: Bool) {
-        if !on {
-            pickTask?.cancel()
-            serverPick = nil
-        }
+        if !on { stopPicking() }
         reconnect?.hold(on)
+    }
+
+    func stopPicking() {
+        pickTask?.cancel()
+        serverPick = nil
     }
 
     /// Opens `choice` instead of the server that does not answer.
     func pickServer(_ choice: ServerChoice) {
-        guard let account = reachingAccount else { return }
-        let (token, persist) = account
         pickTask?.cancel()
+        guard let account = reachingAccount else { return move(to: choice) }
+        let (token, persist) = account
         serverPick = .opening(choice.id)
         pickTask = Task {
             let opened = await openAccount(token: token, persist: persist, on: choice.id, tries: 1)
@@ -713,7 +746,6 @@ public final class AppModel {
         player.stop()
         // Joining a room on `next` switches to it on the way in, and must not stop that join.
         if room.isActive { room.close() }
-        stopWatch()
         server = next
         downloads.setScope(profileUUID: session?.user.uuid ?? downloads.activeProfileUUID, serverMachineIdentifier: next.machineIdentifier)
         player.server = next
@@ -721,38 +753,71 @@ public final class AppModel {
         clearServerState()
         router.clearPages()
         remember(next)
+        watchServer()
         return true
     }
 
     // MARK: A server that went away
 
-    /// Looks whether the current server is still there, and asks until it is. One that answers is never asked.
-    private func doubtServer() {
-        guard phase == .ready, watch == nil, let server, let session else { return }
-        let link = Reconnect<Void>(
-            Reaching(server: server.name, user: session.user.title),
-            attempt: { [context] tries in
-                await Discovery.check(context, server, tries: tries).map { .failed(Unreached($0)) } ?? .opened(())
-            },
-            onChange: { _ in },
-            onOpened: { [weak self] in self?.serverIsBack() },
-            onRefused: {}
-        )
-        watch = link
-        link.start()
+    private func serverAnswered(wasAway: Bool) {
+        if let unsaid, let problem = unsaid.error.notice(after: unsaid.context), !wasAway { presentNotice(problem) }
+        unsaid = nil
+        player.askServerAgain()
+        guard wasAway else {
+            // A healthy server is not asked for everything again because one request was lost.
+            Task { if await sendKeptPlaces() { await refreshContinueWatching() } }
+            return
+        }
+        serverReturns += 1
+        downloads.pump()
+        if let server { reloadLibraries(on: server) }
+        Task { await refresh() }
     }
 
-    private func serverIsBack() {
-        watch = nil
-        player.askServerAgain()
-        Task {
-            if await sendKeptPlaces() { await refreshContinueWatching() }
+    func setGap(_ id: UUID, _ isThere: Bool) {
+        if isThere { gaps.insert(id) } else if gaps.contains(id) { gaps.remove(id) }
+    }
+
+    /// Whether the notice on the page says already why something is not here.
+    func isExplained(_ problem: Problem) -> Bool { problem.isPassing && watch.away != nil }
+
+    /// The viewer is back in front, or opened something.
+    func viewerAsks() { watch.viewerAsks() }
+
+    /// Looks after the current server from now on.
+    private func watchServer() {
+        unsaid = nil
+        watch.follow(server, others: servers, user: session?.user.title)
+    }
+
+    /// Every server of the account, and whether it answers now.
+    func lookForServers() async -> [ServerChoice] {
+        let known = servers.map { ServerChoice($0, reachable: $0.machineIdentifier != server?.machineIdentifier || watch.away == nil) }
+        guard let session, let scope = accountScope else { return known }
+        do throws(PlexError) {
+            let found = try await Discovery.survey(context, token: session.token)
+            guard accountScope == scope else { return known }
+            found.verified.forEach(join)
+            return found.verified.map { ServerChoice($0, reachable: true) }
+                + found.unreachable.map { ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: false) }
+        } catch {
+            return known
         }
     }
 
-    private func stopWatch() {
-        watch?.stop()
-        watch = nil
+    /// Goes to `choice` if it answers, and stays otherwise.
+    private func move(to choice: ServerChoice) {
+        serverPick = .opening(choice.id)
+        pickTask = Task {
+            guard let next = servers.first(where: { $0.machineIdentifier == choice.id }), await Discovery.check(context, next) == nil else {
+                if !Task.isCancelled { serverPick = .failed(choice.id) }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            serverPick = nil
+            router.sheet = nil
+            if next.machineIdentifier == server?.machineIdentifier { viewerAsks() } else { await switchServer(next) }
+        }
     }
 
     /// Tells the servers the places they have not heard of. Not while they send something: at a report that a
@@ -780,6 +845,7 @@ public final class AppModel {
     /// Opens `item` in the selected tab: photos in the lightbox, music and channels in the player,
     /// everything else on its page. An item on another server makes that server current first.
     public func open(_ item: MediaItem, on source: VerifiedServer? = nil) {
+        viewerAsks()
         if let source, activate(source) { Task { await refresh() } }
         switch item.playable {
         case .image: router.lightbox = item
@@ -830,6 +896,7 @@ public final class AppModel {
     /// Shows `ref` in the Library tab and remembers it. A library on another server makes that
     /// server current.
     func openLibrary(_ ref: LibraryRef) {
+        viewerAsks()
         if let owner = servers.first(where: { $0.machineIdentifier == ref.server }), activate(owner) {
             Task { await refresh() }
         }
@@ -867,7 +934,9 @@ public final class AppModel {
 
     func reloadLibraries(on server: VerifiedServer) {
         guard let scope = accountScope else { return }
-        setLibraries(.loading, on: server)
+        let known = serverLibraries.first { $0.id == server.machineIdentifier }?.load
+        let isKnown = if case .loaded? = known { true } else { false }
+        if !isKnown { setLibraries(.loading, on: server) }
         Task { [context] in
             let load: ServerLibraries.Load
             do throws(PlexError) {
@@ -877,7 +946,8 @@ public final class AppModel {
                 Self.log.error("Libraries on \(server.name, privacy: .public) unavailable: \(error.description, privacy: .public)")
                 load = .failed
             }
-            if accountScope == scope { setLibraries(load, on: server) }
+            // What was listed before stays when it cannot be listed again.
+            if accountScope == scope, load != .failed || !isKnown { setLibraries(load, on: server) }
         }
     }
 
@@ -955,7 +1025,8 @@ public final class AppModel {
         Task { await findWatchlistTitles(for: watchlist) }
         applyLoadedSidebarPins(await home.parts.pins.value, scope: scope.account)
         applyLoadedPlaylists(await home.parts.playlists.value, scope: scope)
-        applyLoadedHomeHubs(await home.parts.hubs.value, scope: scope)
+        let hubs = await home.parts.hubs.value
+        applyLoadedHomeHubs(hubs, scope: scope)
         // Something newer asked since, perhaps after a watched change this answer may be missing.
         let resuming = await home.parts.continueWatching.value
         guard serverScope == scope else { return }
@@ -964,15 +1035,22 @@ public final class AppModel {
         } else {
             await refreshContinueWatching()
         }
+        // Not before Continue Watching is in, or Home could say that there is nothing while it is on its way.
+        switch hubs {
+        case .success, .failure(.httpStatus(_, _, 404)): hasHomeAnswered = true
+        case .failure: break
+        }
         var liveTV = await home.parts.liveTV.value
         if homeLoads != load { liveTV = await Self.loadLiveTV(context, server) }
         guard serverScope == scope else { return }
         switch liveTV {
         case let .success(loaded):
             lineup = loaded
+            isLineupKnown = true
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
         case .failure(.httpStatus(_, _, 403)), .failure(.httpStatus(_, _, 404)):
             lineup = nil
+            isLineupKnown = true
         case let .failure(error):
             present(error)
         }
@@ -981,6 +1059,7 @@ public final class AppModel {
     /// Pull-to-refresh: flushes pending offline progress and reloads libraries, continue watching,
     /// guide and Watch Together rooms.
     public func refresh() async {
+        viewerAsks()
         let rooms = Task { await self.room.refreshRooms() }
         await sendKeptPlaces()
         refreshWatchlistInBackground()
@@ -1061,7 +1140,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice(Problem(error, after: "\"\(item.title)\" is still in Continue Watching."))
+            present(error, after: "\"\(item.title)\" is still in Continue Watching.")
             return false
         }
     }
@@ -1132,7 +1211,7 @@ public final class AppModel {
             let outcome = pin
                 ? "Could not pin \"\(section.title)\" in Plex, so it is still unpinned."
                 : "Could not unpin \"\(section.title)\" in Plex, so it is still pinned."
-            presentNotice(Problem(error, after: outcome))
+            present(error, after: outcome)
         }
     }
 
@@ -1217,6 +1296,14 @@ public final class AppModel {
         return nil
     }
 
+    /// Why a Watchlist entry without a library item does not open. Nobody can tell what a server has that is away.
+    func watchlistNote(on entry: WatchlistItem) -> (short: String?, full: String) {
+        if watch.away != nil, let server {
+            return (nil, "\"\(entry.title)\" can be opened once \(server.name) is back. It is still on your Watchlist.")
+        }
+        return ("Not in your libraries", "\"\(entry.title)\" is not in your libraries, so there is nothing to play yet. It stays on your Watchlist.")
+    }
+
     /// Adds or removes `item` on the Watchlist. The change shows at once and is rolled back,
     /// with a notice, if Discover does not save it.
     public func toggleWatchlist(_ item: MediaItem) async {
@@ -1251,7 +1338,7 @@ public final class AppModel {
             let outcome = add
                 ? "Could not add \"\(entry.title)\" to your Watchlist."
                 : "Could not remove \"\(entry.title)\" from your Watchlist, so it is still there."
-            presentNotice(Problem(error, after: outcome))
+            present(error, after: outcome)
         }
     }
 
@@ -1291,7 +1378,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice(Problem(error, after: "No playlist was created."))
+            present(error, after: "No playlist was created.")
             return false
         }
     }
@@ -1306,7 +1393,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice(Problem(error, after: "\"\(item.title)\" was not added to \"\(playlist.title)\"."))
+            present(error, after: "\"\(item.title)\" was not added to \"\(playlist.title)\".")
             return false
         }
     }
@@ -1321,7 +1408,7 @@ public final class AppModel {
             return true
         } catch {
             guard serverScope == scope else { return false }
-            presentNotice(Problem(error, after: "\"\(playlist.title)\" was not deleted."))
+            present(error, after: "\"\(playlist.title)\" was not deleted.")
             return false
         }
     }
@@ -1471,7 +1558,7 @@ public final class AppModel {
             guard serverScope == scope else { return false }
             updateCached(item.ratingKey) { _ in item }
             let state = watched ? "watched" : "unwatched"
-            presentNotice(Problem(error, after: "\"\(item.title)\" was not marked \(state)."))
+            present(error, after: "\"\(item.title)\" was not marked \(state).")
             return false
         }
         guard serverScope == scope else { return true }
@@ -1530,9 +1617,17 @@ public final class AppModel {
         presentNotice(Problem(message))
     }
 
-    /// Shows a failed load, but not one that only stopped because the viewer left its page.
+    /// Says that something failed, but not when it only stopped because the viewer left its page. That the
+    /// server is away is said once, in a notice of its own, so then only what it kept from happening is.
     private func present(_ error: PlexError, after context: String? = nil) {
-        if let problem = error.notice(after: context) { presentNotice(problem) }
+        guard let problem = error.notice(after: context) else { return }
+        guard phase == .ready, let server, error.isSilence(of: server) else { return presentNotice(problem) }
+        watch.doubt()
+        if watch.away == nil {
+            unsaid = (error, context)
+        } else if let context {
+            presentNotice(Problem(context, details: error.description))
+        }
     }
 
     public func dismissNotice() {

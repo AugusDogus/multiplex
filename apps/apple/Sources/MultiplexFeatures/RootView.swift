@@ -47,7 +47,10 @@ public struct MultiplexRootView<Ready: View>: View {
             }
         }
         .task { await app.start() }
-        .onChange(of: scenePhase, initial: true) { _, phase in app.downloads.follow(phase) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            app.downloads.follow(phase)
+            if phase == .active { app.viewerAsks() }
+        }
     }
 }
 

@@ -39,7 +39,7 @@ struct TVCuratedPage: View {
             }
             .scrollIndicators(.hidden)
         }
-        .task { await load() }
+        .task(id: app.serverReturns) { await load() }
         .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if case let .playlist(playlist) = list {
                 Button("Delete Playlist", role: .destructive) {
@@ -69,9 +69,7 @@ struct TVCuratedPage: View {
         case .loading:
             TVSkeletonShelf()
         case let .failed(problem):
-            LoadFailure(problem: problem) { Task { await load() } }
-                .frame(maxWidth: TVFrame.copyWidth)
-                .padding(.leading, TVFrame.inset)
+            LoadFailure(problem: problem) { Task { await load() } } shapes: { TVSkeletonShelf() }
         case let .loaded(items) where items.isEmpty:
             // Focusable so that focus stays on the page and Back still works from it.
             Text("\(list.title) is empty.")
@@ -99,7 +97,7 @@ struct TVCuratedPage: View {
 
     private func load() async {
         let list = list
-        items = Loadable(await app.fetch { ctx, server throws(PlexError) in
+        let next = Loadable(await app.fetch { ctx, server throws(PlexError) in
             switch list {
             case let .collection(collection):
                 try await LibraryClient.collectionItems(ctx, server, collection: collection.ratingKey)
@@ -107,6 +105,8 @@ struct TVCuratedPage: View {
                 try await PlaylistClient.items(ctx, server, playlist: playlist.ratingKey)
             }
         })
+        // A failed reload keeps what is already shown.
+        if items.value == nil || next.value != nil { items = next }
     }
 }
 #endif

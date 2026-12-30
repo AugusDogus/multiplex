@@ -367,8 +367,8 @@ struct TVSkeletonShelf: View {
         .frame(width: TVFrame.screenWidth, alignment: .leading)
         .clipped()
         .modifier(HoldsFocus())
-        .accessibilityElement()
-        .accessibilityLabel("Loading")
+        .modifier(SkeletonLabel())
+        .gap()
     }
 }
 #endif

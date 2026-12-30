@@ -61,8 +61,13 @@ struct DetailView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { Breadcrumb(app: app, theme: theme, item: shown) }
         }
-        .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.libraryRevision)) { await load() }
-        .refreshable { await load() }
+        .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.readings)) { await load() }
+        .refreshable {
+            app.viewerAsks()
+            await load()
+        }
+        // It opens with what its tile knew, which is not all of it.
+        .gap(full == nil)
     }
 
     // MARK: Header

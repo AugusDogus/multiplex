@@ -50,6 +50,8 @@ public final class DownloadsManager {
 
     /// The account's servers that answer. Downloads from any other wait.
     @ObservationIgnored var servers: [VerifiedServer] = [] { didSet { pump() } }
+    /// A download has heard nothing from its server, by machine identifier, for a while.
+    @ObservationIgnored var onServerSilent: ((String) -> Void)?
     @ObservationIgnored let context: PlexContext
     @ObservationIgnored let transfers: FileTransfers
     #if os(iOS)
