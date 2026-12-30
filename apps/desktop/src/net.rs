@@ -61,6 +61,9 @@ pub enum Error {
         "This Watch Together room has ended, or you are not invited to it. Ask the host for a new link."
     )]
     RoomGone,
+    /// What plays did not become a room. It plays on alone.
+    #[error("The room was not made. {0}")]
+    RoomNotMade(Box<Error>),
     #[error("The connection to the room failed. Leave and join again.")]
     Socket,
     #[error(
@@ -1731,6 +1734,13 @@ impl Session {
     }
     pub fn device(&self) -> &str {
         &self.client.device
+    }
+    /// The same session, with its rooms on another emulator.
+    #[cfg(test)]
+    pub(crate) fn with_rooms_at(&self, origin: &str) -> Self {
+        let mut session = self.clone();
+        session.client.emulator = Some(origin.into());
+        session
     }
     pub(crate) fn socket(&self, room: &Room) -> Result<(String, Option<&str>)> {
         if let Some(base) = &self.client.emulator {

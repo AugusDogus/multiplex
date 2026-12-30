@@ -319,6 +319,66 @@ fn watch_together_picks_friends_then_creates_a_room() -> TestResult {
 }
 
 #[test]
+fn what_plays_can_become_a_room_without_leaving_the_player() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    rt.state.machine_id = Some("den".into());
+    let film: crate::metadata::Metadata = serde_json::from_value(serde_json::json!({
+        "ratingKey":"101","type":"movie","title":"First Light","duration":600_000,
+        "Media":[{"Part":[{"key":"/library/parts/42/video.mp4"}]}]
+    }))?;
+    let details = crate::catalog::PlaybackDetails {
+        item: Some(Box::new(film)),
+        ..Default::default()
+    };
+    let opened = Update::Details(details, rune::NativeSurface::new());
+    deliver(&mut rt, &updates, opened)?;
+    let mut tel = rt.state.video.telemetry();
+    (tel.media_key, tel.state) = ("101".into(), TransportState::Paused);
+    let plays = |tel: &crate::playback::PlaybackTelemetry| {
+        Update::Player("First Light".into(), tel.clone(), None)
+    };
+    // Neither a channel nor a song has anybody to share it with.
+    for kind in [MediaKind::LiveTv, MediaKind::Music] {
+        let mut other = tel.clone();
+        other.media_kind = kind;
+        deliver(&mut rt, &updates, plays(&other))?;
+        assert!(rt.find("player-together").is_none());
+    }
+    tel.media_kind = MediaKind::Movie;
+    deliver(&mut rt, &updates, plays(&tel))?;
+    commands.try_iter().for_each(drop);
+
+    rt.click("player-together");
+    rt.frame(0.);
+    assert!(matches!(commands.try_recv()?, Command::Friends));
+    // Closing the list changes nothing.
+    rt.state.handle_key(&Key::Escape);
+    assert!(rt.state.player_open() && commands.try_recv().is_err());
+
+    // The key on the keyboard is for what plays too, whatever the page behind shows.
+    rt.state.handle_key(&Key::Text("i".into()));
+    let friends = serde_json::from_value(serde_json::json!([{"id":3,"title":"Kim"}]))?;
+    deliver(&mut rt, &updates, Update::Friends(friends))?;
+    rt.click("friends-confirm");
+    let created = commands.try_iter().find_map(|cmd| match cmd {
+        Command::Create(item, _) => Some(item.key().to_owned()),
+        _ => None,
+    });
+    assert_eq!(created.as_deref(), Some("101"));
+
+    let screen = rt.state.screen;
+    let mut room = WatchTogetherState::demo();
+    room.phase = RoomPhase::Started;
+    deliver(&mut rt, &updates, Update::Room(Box::new(room)))?;
+    assert!(rt.state.player_open(), "the viewer stays in the player");
+    assert_eq!(rt.state.screen, screen);
+    assert!(matches!(rt.state.panel, Panel::Closed));
+    assert!(rt.find("player-together").is_none());
+    assert!(rt.find("transport-toggle-room").is_some(), "in its place");
+    Ok(())
+}
+
+#[test]
 fn a_room_waits_in_its_lobby_then_outlives_its_player() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     let mut lobby = WatchTogetherState::demo();
