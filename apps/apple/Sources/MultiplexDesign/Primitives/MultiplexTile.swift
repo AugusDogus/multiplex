@@ -153,7 +153,7 @@ public struct MultiplexTileArt: View {
             .fill(theme.palette.surface3.color)
             .aspectRatio(CGFloat(shape.aspect.ratio), contentMode: .fit)
             .overlay {
-                AsyncImage(url: artwork) { image in
+                Picture(url: artwork) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Image(systemName: shape.placeholderSymbol)

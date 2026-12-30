@@ -151,7 +151,7 @@ private struct SearchRow: View {
             theme.palette.surface3.color
                 .frame(width: size, height: size)
                 .overlay {
-                    AsyncImage(url: app.artwork(
+                    Picture(url: app.artwork(
                         result.item.posterPath, width: size * displayScale,
                         aspect: MultiplexTokens.Primitive.tileAlbum, from: result.server
                     )) { image in

@@ -17,7 +17,7 @@ struct PhotoLightboxView: View {
             let aspect = proxy.size.width >= proxy.size.height
                 ? MultiplexTokens.Primitive.lightboxWide
                 : MultiplexTokens.Primitive.lightboxStandard
-            AsyncImage(url: app.artwork(photo.firstPart?.part.key ?? photo.thumb, width: proxy.size.width * displayScale, aspect: aspect)) { image in
+            Picture(url: app.artwork(photo.firstPart?.part.key ?? photo.thumb, width: proxy.size.width * displayScale, aspect: aspect)) { image in
                 image.resizable().scaledToFit()
             } placeholder: {
                 ProgressView()

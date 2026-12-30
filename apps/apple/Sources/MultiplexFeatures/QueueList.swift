@@ -63,7 +63,7 @@ private struct QueueRow: View {
         let height = theme.gap * 2.6
         let width = height * CGFloat(aspect.ratio)
         HStack(spacing: theme.gap * 0.7) {
-            AsyncImage(url: app.artwork(ItemTile.artworkPath(for: item, shape: isMusic ? .album : .still), width: width * displayScale, aspect: aspect)) { image in
+            Picture(url: app.artwork(ItemTile.artworkPath(for: item, shape: isMusic ? .album : .still), width: width * displayScale, aspect: aspect)) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 theme.palette.surface3.color

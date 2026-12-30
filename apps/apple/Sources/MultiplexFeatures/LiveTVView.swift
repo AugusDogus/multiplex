@@ -128,7 +128,7 @@ public struct LiveTVView: View {
                         // The number stands beside the logo, so that the name has two lines.
                         HStack(spacing: theme.gap / 4) {
                             if channel.thumb != nil {
-                                AsyncImage(url: app.artwork(channel.thumb, width: grid.rowHeight * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) {
+                                Picture(url: app.artwork(channel.thumb, width: grid.rowHeight * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) {
                                     $0.resizable().scaledToFit()
                                 } placeholder: {
                                     Color.clear

@@ -443,7 +443,7 @@ private struct CategoryTile: View {
             theme.palette.surface3.color
                 .aspectRatio(CGFloat(aspect.ratio), contentMode: .fit)
                 .overlay {
-                    AsyncImage(url: app.artwork(category.thumb ?? category.art, width: theme.posterWidth * 2 * displayScale, aspect: aspect)) { image in
+                    Picture(url: app.artwork(category.thumb ?? category.art, width: theme.posterWidth * 2 * displayScale, aspect: aspect)) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Color.clear

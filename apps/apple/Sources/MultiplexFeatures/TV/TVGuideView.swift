@@ -223,7 +223,7 @@ private struct TVChannelMark: View {
         RoundedRectangle(cornerRadius: theme.tileRadius)
             .fill(theme.palette.surface2.color)
             .overlay {
-                AsyncImage(url: app.artwork(channel.thumb, width: TVFrame.inset * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) { image in
+                Picture(url: app.artwork(channel.thumb, width: TVFrame.inset * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) { image in
                     image.resizable().scaledToFit().padding(theme.gap / 4)
                 } placeholder: {
                     VStack(spacing: 0) {

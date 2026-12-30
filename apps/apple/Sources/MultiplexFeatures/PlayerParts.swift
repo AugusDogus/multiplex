@@ -170,7 +170,7 @@ struct UpNextCard: View {
         let aspect = MultiplexTokens.Primitive.tileStill
         let thumbWidth = theme.posterWidth * 0.9
         HStack(spacing: theme.gap / 2) {
-            AsyncImage(
+            Picture(
                 url: app.artwork(
                     episode.thumb ?? episode.art ?? episode.grandparentArt,
                     width: thumbWidth * displayScale,
@@ -375,7 +375,11 @@ public struct MiniPlayer: View {
         return HStack(spacing: theme.gap * 0.6) {
             // The title needs the room when its text is large.
             if !theme.dynamicTypeSize.isAccessibilitySize {
-                SteadyImage(url: app.artwork(path, width: width * displayScale, aspect: aspect))
+                Picture(url: app.artwork(path, width: width * displayScale, aspect: aspect)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    theme.palette.surface3.color
+                }
                     .frame(width: width, height: art)
                 .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
             }
