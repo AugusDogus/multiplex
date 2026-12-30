@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { Farewells } from "../../client/farewells";
 import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
+import { jumpingLoader } from "./streamJump";
 
 /** Nearer than this to a live stream's end, it would run dry. */
 const liveSlackSeconds = 1;
@@ -88,6 +89,15 @@ export function useStream(
             lowLatencyMode: intent.live,
             // Makes `seekable` start where the server's playlist does, not at 0.
             liveDurationInfinity: true,
+            // Only what the server makes for this player can be opened anew elsewhere.
+            ...(intent.session === undefined || intent.live
+              ? {}
+              : {
+                  fLoader: jumpingLoader(Hls.DefaultConfig.loader, {
+                    url: intent.url,
+                    startSeconds: intent.startSeconds,
+                  }),
+                }),
           });
           let nearest = Number.POSITIVE_INFINITY;
           liveEdge.current = () => {
