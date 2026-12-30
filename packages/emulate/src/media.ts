@@ -319,9 +319,12 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
     title: string;
     playlistType: "video" | "audio" | "photo";
     smart: boolean;
-    itemKeys: string[];
+    /** What it holds, in order. Each has a number of its own there, apart from the title's. */
+    entries: { id: number; key: string }[];
   }
   let nextPlaylistId = 803;
+  let nextEntryId = 7001;
+  const entriesOf = (keys: readonly string[]) => keys.map((key) => ({ id: nextEntryId++, key }));
   const userPlaylists = new Map<number, StoredPlaylist[]>();
   function playlistsFor(userId: number): StoredPlaylist[] {
     let list = userPlaylists.get(userId);
@@ -332,7 +335,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
           title: "Friday Night",
           playlistType: "video",
           smart: false,
-          itemKeys: ["101", "102"],
+          entries: entriesOf(["101", "102"]),
         },
         ...(fixture === "stress"
           ? [
@@ -341,7 +344,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
                 title: "Weekend Binge Watch Queue With A Deliberately Long Playlist Name",
                 playlistType: "video" as const,
                 smart: false,
-                itemKeys: ["103", "104", "108"],
+                entries: entriesOf(["103", "104", "108"]),
               },
             ]
           : []),
@@ -359,7 +362,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
   }
 
   function serializePlaylist(pl: StoredPlaylist) {
-    const entries = pl.itemKeys.flatMap((k) => items.filter((i) => i.ratingKey === k));
+    const entries = pl.entries.flatMap(({ key }) => items.filter((i) => i.ratingKey === key));
     const duration = entries.reduce((sum, e) => sum + ("duration" in e ? e.duration : 0), 0);
     return {
       ratingKey: pl.ratingKey,
@@ -375,6 +378,19 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       thumb: artworkOf("metadata", pl.ratingKey),
       addedAt: 1700000000,
     };
+  }
+
+  /** Puts an entry behind the one numbered `after`, or first without one. */
+  function moveEntry(pl: StoredPlaylist, id: number, after: string | null) {
+    const entry = pl.entries.find((e) => e.id === id);
+    const rest = pl.entries.filter((e) => e !== entry);
+    const place = after === null ? 0 : rest.findIndex((e) => e.id === Number(after)) + 1;
+    if (!entry || (after !== null && place === 0))
+      return Response.json({ error: "Unknown playlist item." }, { status: 404 });
+    if (pl.smart)
+      return Response.json({ error: "A smart playlist orders itself." }, { status: 400 });
+    pl.entries = rest.toSpliced(place, 0, entry);
+    return metadata([serializePlaylist(pl)]);
   }
 
   function selectStreams(partId: number, q: URLSearchParams) {
@@ -414,6 +430,17 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       }
       const partId = unsigned(/^\/library\/parts\/(\d+)$/.exec(path)?.[1] ?? null);
       if (partId !== undefined) return selectStreams(partId, q);
+      const [, plMove, moved] = /^\/playlists\/(\d+)\/items\/(\d+)\/move$/.exec(path) ?? [];
+      const plRename = /^\/playlists\/(\d+)$/.exec(path)?.[1];
+      if (plMove || plRename) {
+        const pl = playlists.find((entry) => entry.ratingKey === (plMove ?? plRename));
+        if (!pl) return Response.json({ error: "Unknown playlist." }, { status: 404 });
+        if (plMove) return moveEntry(pl, Number(moved), q.get("after"));
+        const title = q.get("title")?.trim();
+        if (!title) return Response.json({ error: "Supply a playlist title." }, { status: 400 });
+        pl.title = title;
+        return new Response(null, { status: 200 });
+      }
       const plAdd = /^\/playlists\/(\d+)\/items$/.exec(path)?.[1];
       if (plAdd) {
         const pl = playlists.find((entry) => entry.ratingKey === plAdd);
@@ -421,9 +448,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         const keys = parseUriRatingKeys(q.get("uri"));
         if (keys.length === 0)
           return Response.json({ error: "Supply a valid library metadata uri." }, { status: 400 });
-        for (const k of keys) {
-          if (!pl.itemKeys.includes(k)) pl.itemKeys.push(k);
-        }
+        pl.entries.push(...entriesOf(keys.filter((k) => !pl.entries.some(({ key }) => key === k))));
         return metadata([serializePlaylist(pl)]);
       }
     }
@@ -440,7 +465,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         title,
         playlistType: rawType,
         smart: q.get("smart") === "1",
-        itemKeys: parseUriRatingKeys(q.get("uri")),
+        entries: entriesOf(parseUriRatingKeys(q.get("uri"))),
       };
       playlists.push(created);
       return metadata([serializePlaylist(created)]);
@@ -720,10 +745,10 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       return page(
         req,
         q,
-        pl.itemKeys.flatMap((key) =>
+        pl.entries.flatMap(({ id, key }) =>
           items
             .filter((i) => i.ratingKey === key)
-            .map((i) => ({ ...decorate(i), ...sectionOf(key) })),
+            .map((i) => ({ ...decorate(i), ...sectionOf(key), playlistItemID: id })),
         ),
       );
     }

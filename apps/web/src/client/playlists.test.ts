@@ -179,6 +179,35 @@ describe("playlist requests", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("an item moves one place, behind the one it then follows", async () => {
+    const items = [7001, 7002, 7003].map((playlistItemID) => ({
+      ...item("movie", String(playlistItemID)),
+      playlistItemID,
+    }));
+    const step = (index: number, direction: "Up" | "Down") => {
+      const found = Playlists.step(items, index, direction);
+      return found && [found.id, found.after, found.items.map((i) => i.playlistItemID)];
+    };
+    expect(step(1, "Up")).toEqual([7002, undefined, [7002, 7001, 7003]]);
+    expect(step(2, "Up")).toEqual([7003, 7001, [7001, 7003, 7002]]);
+    expect(step(0, "Down")).toEqual([7001, 7002, [7002, 7001, 7003]]);
+    expect(step(0, "Up")).toBeUndefined();
+    expect(step(2, "Down")).toBeUndefined();
+    // Without its number the server could not be told which one is meant.
+    expect(Playlists.step([item("movie"), item("movie")], 0, "Down")).toBeUndefined();
+
+    const calls = stub(() => new Response(null, { status: 200 }));
+    const list = playlist("801");
+    await run(Playlists.move(ctx, server, list, { id: 7003, after: 7001, items }));
+    await run(Playlists.move(ctx, server, list, { id: 7002, after: undefined, items }));
+    await run(Playlists.rename(ctx, server, list, "Rock & Roll"));
+    expect(calls.map((c) => [c.init?.method, c.url.pathname + c.url.search])).toEqual([
+      ["PUT", "/playlists/801/items/7003/move?after=7001"],
+      ["PUT", "/playlists/801/items/7002/move"],
+      ["PUT", "/playlists/801?title=Rock+%26+Roll"],
+    ]);
+  });
+
   test("add PUTs the item URI; delete DELETEs the playlist", async () => {
     const calls = stub(() => new Response(null, { status: 200 }));
     expect(

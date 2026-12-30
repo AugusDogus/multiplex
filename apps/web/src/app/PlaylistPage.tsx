@@ -25,6 +25,7 @@ export function PlaylistPage(
     readonly onKnown: (playlist: Playlist) => void;
     readonly onBack: () => void;
     readonly onDeleted: () => void;
+    readonly onRenamed: (title: string) => void;
     /** What is in it, once that is known. */
     readonly onLoaded: (items: readonly MediaItem[]) => void;
   },
@@ -60,6 +61,12 @@ export function PlaylistPage(
         shape={playlistShape[playlist.playlistType]}
         onBack={props.onBack}
         onDeleted={props.onDeleted}
+        onRenamed={(title) => {
+          const renamed = { ...playlist, title };
+          setPlaylist(renamed);
+          props.onKnown(renamed);
+          props.onRenamed(title);
+        }}
         onLoaded={props.onLoaded}
         onSelect={props.onSelect}
         onPlay={props.onPlay}

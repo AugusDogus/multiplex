@@ -358,6 +358,17 @@ describe("Library tabs", () => {
     expect(failed).toMatch(/<details[^>]*><summary.*Technical details.*HTTP 500/);
   });
 
+  test("a playlist that can be changed has Edit, which puts its content in place of the titles", () => {
+    expect(body(friday)).not.toContain(">Edit<");
+    const editor = { isOpen: false, onToggle: noop, content: <p>Move them here</p> };
+    const closed = body(friday, { editor });
+    expect(closed).toContain(">Edit<");
+    expect(closed).toContain('aria-label="Friday items"');
+    const open = body(friday, { editor: { ...editor, isOpen: true } });
+    expect(open).toMatch(/>Done<.*Move them here/);
+    expect(open).not.toContain('aria-label="Friday items"');
+  });
+
   test("loading, failed and empty lists say so", () => {
     const loading = body(friday, { items: { kind: "Loading" } });
     expect(loading).toContain('aria-busy="true"');

@@ -21,7 +21,7 @@ import {
   type TranscodeSession,
 } from "./playback";
 import { type PinAction, type PinnedSource, SidebarPins } from "./pinnedSources";
-import { type Playlist, Playlists } from "./playlists";
+import { type Playlist, Playlists, type PlaylistStep } from "./playlists";
 import { type SubtitlePlan, Subtitles } from "./subtitles";
 import { SeatName } from "./syncplay/seatName";
 import { connectSyncPlay } from "./syncplay/session";
@@ -107,6 +107,10 @@ export function createWebClient(ctx: PlexContext) {
       Playlists.create(ctx, server, title, item),
     addToPlaylist: (server: VerifiedServer, playlist: Playlist, item: MediaItem) =>
       Playlists.add(ctx, server, playlist, item),
+    renamePlaylist: (server: VerifiedServer, playlist: Playlist, title: string) =>
+      Playlists.rename(ctx, server, playlist, title),
+    movePlaylistItem: (server: VerifiedServer, playlist: Playlist, step: PlaylistStep) =>
+      Playlists.move(ctx, server, playlist, step),
     deletePlaylist: (server: VerifiedServer, playlist: Playlist) =>
       Playlists.remove(ctx, server, playlist),
     /** The account's Plex Discover watchlist; keys are Discover rating keys. */

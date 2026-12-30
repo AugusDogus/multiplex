@@ -189,6 +189,8 @@ export const MediaItem = S.Struct({
   viewedLeafCount: S.optionalKey(S.Finite),
   /** Collections in search results can carry this as a numeric string. */
   childCount: S.optionalKey(PlexCount),
+  /** Its number in the playlist it was listed from. */
+  playlistItemID: S.optionalKey(PlexCount),
   parentRatingKey: S.optionalKey(S.String),
   parentTitle: S.optionalKey(S.String),
   /** Who a song is by, where the album is by somebody else. */

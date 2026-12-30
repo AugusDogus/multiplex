@@ -39,6 +39,15 @@ const decodePlaylist = S.decodeUnknownResult(Playlist);
 /** `POST /playlists` answers with the playlist it made. */
 const Created = S.Struct({ MediaContainer: S.Struct({ Metadata: S.NonEmptyArray(Playlist) }) });
 
+/** One item of a playlist in another place. */
+export type PlaylistStep = {
+  /** Numbers of the item and of the one it then follows, if any, in this playlist. */
+  readonly id: number;
+  readonly after: number | undefined;
+  /** What the playlist holds afterwards. */
+  readonly items: readonly MediaItem[];
+};
+
 const videoTypes = new Set(["movie", "show", "season", "episode", "clip"]);
 const audioTypes = new Set(["artist", "album", "track"]);
 const photoTypes = new Set(["photoalbum", "photo"]);
@@ -159,6 +168,41 @@ export const Playlists = {
       `/playlists/${encodeURIComponent(playlist.ratingKey)}/items?${query({
         uri: Playlists.itemUri(server, item.ratingKey),
       })}`,
+      "PUT",
+    ),
+
+  rename: (ctx: PlexContext, server: VerifiedServer, playlist: Playlist, title: string) =>
+    pmsVoid(
+      ctx,
+      server,
+      `Rename playlist "${playlist.title}" to "${title}"`,
+      `/playlists/${encodeURIComponent(playlist.ratingKey)}?${query({ title })}`,
+      "PUT",
+    ),
+
+  /** The step that takes the item at `index` a place up or down; none at the ends. */
+  step: (
+    items: readonly MediaItem[],
+    index: number,
+    direction: "Up" | "Down",
+  ): PlaylistStep | undefined => {
+    const item = items[index];
+    const to = direction === "Up" ? index - 1 : index + 1;
+    if (item?.playlistItemID === undefined || to < 0 || to >= items.length) return undefined;
+    const moved = items.toSpliced(index, 1).toSpliced(to, 0, item);
+    const before = moved[to - 1];
+    if (before !== undefined && before.playlistItemID === undefined) return undefined;
+    return { id: item.playlistItemID, after: before?.playlistItemID, items: moved };
+  },
+
+  move: (ctx: PlexContext, server: VerifiedServer, playlist: Playlist, step: PlaylistStep) =>
+    pmsVoid(
+      ctx,
+      server,
+      `Move an item in playlist "${playlist.title}"`,
+      `/playlists/${encodeURIComponent(playlist.ratingKey)}/items/${step.id}/move${
+        step.after === undefined ? "" : `?${query({ after: step.after })}`
+      }`,
       "PUT",
     ),
 
