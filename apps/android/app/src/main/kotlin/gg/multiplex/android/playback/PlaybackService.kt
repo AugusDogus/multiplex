@@ -23,7 +23,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ScrubbingModeParameters
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -89,7 +88,7 @@ class PlaybackService : MediaSessionService() {
         val http = DefaultHttpDataSource.Factory()
         val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec -> spec.also { decide(http, it) } }
         val player = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
+            .setMediaSourceFactory(StreamSources(sources))
             // Without the keyframe before the playhead, a skip to a place before the next one can decode
             // nothing, and the player would throw its buffer away and load it again.
             .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(0, true).build())
