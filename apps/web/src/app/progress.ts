@@ -10,6 +10,7 @@ import { Ready, titleOn } from "./catalogCache";
 import { type Owner, owns, reinsert } from "./owner";
 import type { PageCache, PageCaches } from "./pageCache";
 import { runResult } from "./run";
+import { isGone } from "./serverWatch";
 import type { Notices } from "./useNotice";
 
 /** What can be done about watching, on each server. */
@@ -61,7 +62,7 @@ function progressOn(
     const whole = known();
     if (whole === undefined || whole.partial === true) return;
     const id = ++refreshes.started;
-    const result = await runResult(
+    const asked = runResult(
       Effect.all(
         [
           client.libraries(server),
@@ -71,8 +72,12 @@ function progressOn(
         { concurrency: 3 },
       ),
     );
+    cache.reach.follow(asked);
+    const result = await asked;
     if (known() === undefined || id < refreshes.shown) return;
     if (Result.isFailure(result) && how === "Quiet") return;
+    // That the server is gone is said above the page, which reads all of this again.
+    if (Result.isFailure(result) && (await isGone(cache.reach, result.failure))) return;
     if (Result.isFailure(result))
       return notices.remind(
         "Refresh",
@@ -94,7 +99,9 @@ function progressOn(
   async function look() {
     const { removed } = account.edits;
     const before = { refreshes: refreshes.started, removed: removed.size };
-    const result = await runResult(client.continueWatching(server));
+    const asked = runResult(client.continueWatching(server));
+    cache.reach.follow(asked);
+    const result = await asked;
     const now = known();
     // Nobody asked for this, so nobody is told that it failed: what is on screen stays.
     if (Result.isFailure(result) || now === undefined) return;

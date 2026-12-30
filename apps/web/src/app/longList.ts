@@ -1,15 +1,17 @@
 /** Reading a long list a page at a time, whichever of its pages are looked at. */
 import { Result } from "effect";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Problem } from "../client/problem";
 import type { Flight } from "./flight";
 import type { Range } from "./gridWindow";
-import { freshMs, type Loaded, useStored, useStoredAll } from "./kept";
+import { Failed, freshMs, type Loaded, useReach, useStored, useStoredAll } from "./kept";
 import { type ListAbout, type ListPage, listPageKey, type LoadPage, pageSize } from "./pageCache";
 import { usePageCache } from "./warm";
 
 /** A page scrolled to again is not read again at once. Going back to the list as a whole does that. */
 const scrolledToMs = 10 * freshMs;
+
+/** With how much had changed when it failed. */
+type FailedAt = Failed & { readonly version: number };
 
 const pagesOf = ({ from, to }: Range): readonly number[] => {
   const first = Math.floor(from / pageSize);
@@ -28,7 +30,7 @@ export function useLongList(options: {
   readonly flight: Flight;
 }) {
   const { listKey, near, flight } = options;
-  const { lists, listPages, readList } = usePageCache();
+  const { lists, listPages, readList, reach } = usePageCache();
   const about = useStored(lists, listKey);
   const isFlying = useSyncExternalStore(flight.subscribe, flight.isFlying, flight.isFlying);
   // How long the list is comes with any page of it, and a list of one page needs that whole.
@@ -44,7 +46,7 @@ export function useLongList(options: {
 
   const { clock } = listPages;
   const version = useSyncExternalStore(clock.subscribe, clock.version, clock.version);
-  const [failures, setFailures] = useState<ReadonlyMap<string, Problem>>(new Map());
+  const [failures, setFailures] = useState<ReadonlyMap<string, FailedAt>>(new Map());
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(options.load);
   latest.current = options.load;
@@ -65,7 +67,7 @@ export function useLongList(options: {
           if (Result.isSuccess(result) && !now.has(key)) return now;
           const next = new Map(now);
           if (Result.isSuccess(result)) next.delete(key);
-          else next.set(key, Problem.of(result.failure));
+          else next.set(key, { ...Failed.of(result.failure), version });
           return next;
         });
       });
@@ -81,7 +83,16 @@ export function useLongList(options: {
     const page = held[at];
     if (page !== undefined) pages.set(index, page);
   });
-  const problem = keys.map((key) => failures.get(key)).find((failed) => failed !== undefined);
+  const { standing, missed } = useReach(reach, about === undefined);
+  const said = keys.flatMap((key, index) => {
+    const failed = failures.get(key);
+    // Since something has changed it is being read again.
+    if (failed?.version !== version) return [];
+    // Far down a list nobody sees what is said above the page, so a gap there says it itself.
+    const isGap = about !== undefined && held[index] === undefined && standing === "Gone";
+    return isGap || missed(failed).kind === "Failed" ? [failed.problem] : [];
+  });
+  const [problem] = said;
   const state: Loaded<ListAbout> =
     about !== undefined
       ? { kind: "Loaded", value: about }

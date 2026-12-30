@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { MediaItem } from "../client/library";
 import { Problem } from "../client/problem";
 import { runResult } from "./run";
+import { isUnanswered, type Reachability } from "./serverWatch";
 
 type Failure = { readonly message: string };
 type Load<A> = () => Effect.Effect<A, Failure>;
@@ -41,6 +42,8 @@ export type StoreOptions<A> = {
   /** Hears of everything that is read. */
   readonly onRead?: (value: A) => void;
   readonly clock: Clock;
+  /** Hears how the reads go, and says whether the server is there. */
+  readonly reach: Reachability;
   readonly now?: () => number;
 };
 
@@ -53,7 +56,7 @@ export function mapped<A>(list: readonly A[], change: (entry: A) => A): readonly
 }
 
 export function keep<A>(options: StoreOptions<A>) {
-  const { limit, weigh, map, clock, now = Date.now } = options;
+  const { limit, weigh, map, clock, reach, now = Date.now } = options;
   type Entry = { readonly value: A; readonly readAt: number; readonly version: number };
   /** The longest unused first. */
   const entries = new Map<string, Entry>();
@@ -110,7 +113,9 @@ export function keep<A>(options: StoreOptions<A>) {
     const edit = edits.get(key);
     if (edit !== undefined) await edit.saved;
     const version = clock.version();
-    const result = await runResult(load());
+    const answer = runResult(load());
+    reach.follow(answer);
+    const result = await answer;
     // Read before the latest change, it may not have it yet.
     if (version !== clock.version() || edit !== edits.get(key)) return ask(key, load);
     if (Result.isSuccess(result)) {
@@ -212,6 +217,7 @@ export function keep<A>(options: StoreOptions<A>) {
     },
 
     clock,
+    reach,
   };
 }
 
@@ -223,6 +229,36 @@ export type Loaded<A> =
   | { readonly kind: "Loaded"; readonly value: A };
 
 const nothing = () => {};
+
+/**
+ * What a read that failed leaves to say. While the server is gone that is said once, above the page,
+ * and what is missing comes by itself when it is back: until then it is `Awaited`.
+ */
+type Missed = { readonly kind: "Awaited" } | { readonly kind: "Failed"; readonly problem: Problem };
+
+export type Failed = { readonly problem: Problem; readonly unanswered: boolean };
+
+export const Failed = {
+  of: (failure: Failure): Failed => ({
+    problem: Problem.of(failure),
+    unanswered: isUnanswered(failure),
+  }),
+} as const;
+
+/** How the server stands, for a page that `lacks` something of it. */
+export function useReach(reach: Reachability, lacks: boolean) {
+  const standing = useSyncExternalStore(reach.subscribe, reach.standing, reach.standing);
+  const isLacking = lacks && standing === "Gone";
+  useEffect(() => (isLacking ? reach.lack() : undefined), [reach, isLacking]);
+  return {
+    standing,
+    /** What there is to say of a read that failed. */
+    missed: (failed: Failed): Missed =>
+      failed.unanswered && standing !== "Answers"
+        ? { kind: "Awaited" }
+        : { kind: "Failed", problem: failed.problem },
+  };
+}
 
 /** What is kept under `key`, as it changes. */
 export function useStored<A>(store: Store<A>, key: string | undefined): A | undefined {
@@ -274,13 +310,14 @@ export function useKept<A>(
   load: Load<A>,
 ): {
   readonly state: Loaded<A>;
-  readonly problem: Problem | undefined;
   readonly retry: () => void;
 } {
   const value = useStored(store, key);
-  const { clock } = store;
+  const { clock, reach } = store;
   const version = useSyncExternalStore(clock.subscribe, clock.version, clock.version);
-  const [failed, setFailed] = useState<{ readonly key: string; readonly problem: Problem }>();
+  const [failed, setFailed] = useState<
+    Failed & { readonly key: string; readonly version: number }
+  >();
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(load);
   latest.current = load;
@@ -293,7 +330,7 @@ export function useKept<A>(
       .then((result) => {
         if (cancelled) return;
         setFailed(
-          Result.isFailure(result) ? { key, problem: Problem.of(result.failure) } : undefined,
+          Result.isFailure(result) ? { ...Failed.of(result.failure), key, version } : undefined,
         );
       });
     return () => {
@@ -301,15 +338,17 @@ export function useKept<A>(
     };
   }, [store, key, attempt, version]);
 
-  const problem = failed?.key === key ? failed?.problem : undefined;
+  const { missed } = useReach(reach, key !== undefined && value === undefined);
+  // Since something has changed it is being read again.
+  const now = failed?.key === key && failed?.version === version ? failed : undefined;
+  const said = now === undefined ? undefined : missed(now);
   return {
     state:
       value !== undefined
         ? { kind: "Loaded", value }
-        : problem === undefined
-          ? { kind: "Loading" }
-          : { kind: "Failed", problem },
-    problem,
+        : said?.kind === "Failed"
+          ? { kind: "Failed", problem: said.problem }
+          : { kind: "Loading" },
     retry: () => {
       setFailed(undefined);
       setAttempt((n) => n + 1);

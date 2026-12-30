@@ -10,6 +10,7 @@ import type { Page, Stage } from "./page";
 import type { PageCaches } from "./pageCache";
 import { Route } from "./router";
 import { runResult } from "./run";
+import { isUnanswered } from "./serverWatch";
 import type { Notices } from "./useNotice";
 
 export function itemPages(
@@ -38,7 +39,14 @@ export function itemPages(
   async function resolve(ratingKey: string) {
     const seen = known(ratingKey);
     if (seen) return Result.succeed(seen);
-    return cache.details.read(ratingKey, () => client.details(server, ratingKey));
+    const read = () => cache.details.read(ratingKey, () => client.details(server, ratingKey));
+    const item = await read();
+    // One request that got lost is worth another. A server that is gone is not.
+    return Result.isFailure(item) &&
+      isUnanswered(item.failure) &&
+      (await cache.reach.settled()) === "Answers"
+      ? read()
+      : item;
   }
 
   /** What an item opens as: a page of its own, or for a photo the photo. */
@@ -110,7 +118,17 @@ export function itemPages(
     );
   }
 
-  return { remember, known, resolve, stageOf, open, openByKey, openWatchlisted, closePhoto };
+  return {
+    reach: cache.reach,
+    remember,
+    known,
+    resolve,
+    stageOf,
+    open,
+    openByKey,
+    openWatchlisted,
+    closePhoto,
+  };
 }
 
 export type ItemPages = ReturnType<typeof itemPages>;

@@ -19,6 +19,7 @@ import { type Found, Palette } from "./palette";
 import type { Route } from "./router";
 import { runResult } from "./run";
 import { partialCatalog, type SectionsByServer } from "./serverLibraries";
+import { isGone } from "./serverWatch";
 import type { Notices } from "./useNotice";
 
 /** A server that was read this recently is not read again when a page on it opens. */
@@ -82,20 +83,24 @@ export function useServerPages(
     const last = reads.current.get(id);
     if (last === "Reading" || (last !== undefined && performance.now() - last < freshMs)) return;
     reads.current.set(id, "Reading");
-    const { clock } = caches.of(id).details;
+    const { reach, details } = caches.of(id);
+    const { clock } = details;
     const changes = () => `${clock.version()} ${account.edits.removed.size}`;
     async function read(): Answer<Read> {
       const before = changes();
       const result = await runResult(loadServer(client, server));
       return before === changes() || !isSignedIn() ? result : read();
     }
-    const result = await read();
+    const asked = read();
+    reach.follow(asked);
+    const result = await asked;
     reads.current.delete(id);
     if (!isSignedIn()) return;
     if (Result.isSuccess(result)) {
       reads.current.set(id, performance.now());
       return account.visit(token, result.success);
     }
+    if (await isGone(reach, result.failure)) return;
     // Its pages stay, and say themselves what did not come.
     const shown = account.current()?.visited.get(id);
     if (page.latestServer() === id && shown?.partial === true)

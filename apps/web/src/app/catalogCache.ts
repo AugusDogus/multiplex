@@ -27,6 +27,9 @@ export type Ready = {
 export const titleOn = (machineIdentifier: string, ratingKey: string) =>
   `${machineIdentifier}/${ratingKey}`;
 
+const sameServer = (a: VerifiedServer, b: VerifiedServer) =>
+  a.uri === b.uri && a.accessToken === b.accessToken && a.name === b.name;
+
 const idOf = ({ server }: Catalog) => server.machineIdentifier;
 
 export const Ready = {
@@ -69,6 +72,26 @@ export const Ready = {
     return idOf(catalog) === idOf(ready.catalog)
       ? { ...ready, catalog }
       : { ...ready, visited: new Map(ready.visited).set(idOf(catalog), catalog) };
+  },
+
+  /**
+   * What a server says now that it is back. The viewer may have taken titles out of Continue
+   * Watching just before it went, which stay out. Pages hold on to a server that has not changed.
+   */
+  reopen: (ready: Ready, read: ServerCatalog, removed: ReadonlySet<string>): Ready => {
+    const id = read.server.machineIdentifier;
+    const before = Ready.catalogOf(ready, id)?.server;
+    const server = before !== undefined && sameServer(before, read.server) ? before : read.server;
+    return Ready.visit(
+      { ...ready, servers: ready.servers.map((s) => (s.machineIdentifier === id ? server : s)) },
+      {
+        ...read,
+        server,
+        continueWatching: read.continueWatching.filter(
+          (item) => !removed.has(titleOn(id, item.ratingKey)),
+        ),
+      },
+    );
   },
 
   /** Moves Home to the server that was just read. The one it leaves counts as visited. */

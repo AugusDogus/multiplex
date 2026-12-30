@@ -1,6 +1,6 @@
 /** Drawing what the address bar names: at the start, on Back and Forward, and when it is gone. */
 import { Result } from "effect";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { MediaKind } from "../client/library";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
@@ -10,12 +10,13 @@ import { LibraryTabs } from "./LibraryView";
 import { deadLink, onHome, unknownPage } from "./linkProblems";
 import type { Music } from "./music";
 import type { Navigation } from "./navigation";
-import { idle, type Page, type View, viewOf } from "./page";
+import { idle, type Page, type Turn, type View, viewOf } from "./page";
 import type { Player } from "./playing";
 import type { RoomPages } from "./roomPages";
 import { isRoom } from "./roomSeats";
 import { Route } from "./router";
 import type { ServerPages } from "./serverPages";
+import { isUnanswered } from "./serverWatch";
 import type { Notices } from "./useNotice";
 import { pageDrawn } from "./viewTransition";
 
@@ -41,6 +42,8 @@ export function useAddress(
   const { nav, items, rooms } = to;
   /** Whether the address the app opened on has been drawn. */
   const isDrawn = useRef(false);
+  /** The page that waits for the server to come back, unless the viewer has asked for something else. */
+  const awaited = useRef<Turn>(undefined);
 
   /**
    * Draw what an address names. Back/Forward pass `none` (the browser already moved); the boot
@@ -79,20 +82,36 @@ export function useAddress(
     }
   }
 
-  type Asked = ReturnType<Page["begin"]>;
-
   /** The page itself at once, or a skeleton of it: never the one it was opened over. */
-  async function drawItem(ratingKey: string, view: View, turn: Asked) {
+  async function drawItem(ratingKey: string, view: View, turn: Turn) {
     const known = items.known(ratingKey);
     if (known !== undefined) return nav.settle(view, items.stageOf(known));
     nav.settle(view, { kind: "Opening", ratingKey });
     const item = await items.resolve(ratingKey);
     if (turn.isOver()) return;
-    if (Result.isFailure(item)) return nav.stay(deadLink(item.failure, server.name, onHome), view);
+    if (Result.isFailure(item)) {
+      // Its skeleton stays, under what is said of the server above the page.
+      if (isUnanswered(item.failure) && items.reach.standing() === "Gone") {
+        awaited.current = turn;
+        return;
+      }
+      return nav.stay(deadLink(item.failure, server.name, onHome), view);
+    }
     nav.settle(view, items.stageOf(item.success));
   }
 
-  async function drawPlayer(ratingKey: string, view: View, turn: Asked) {
+  const isThere = useSyncExternalStore(
+    items.reach.subscribe,
+    () => items.reach.standing() === "Answers",
+  );
+  useEffect(() => {
+    const turn = awaited.current;
+    if (!isThere || turn === undefined) return;
+    awaited.current = undefined;
+    if (!turn.isOver()) latest.current(currentRoute(), "replace");
+  }, [isThere]);
+
+  async function drawPlayer(ratingKey: string, view: View, turn: Turn) {
     page.setStatus("Opening");
     const item = await items.resolve(ratingKey);
     if (turn.isOver()) return;

@@ -1,6 +1,14 @@
 /** Everything after the sign-in: puts the parts together, and draws the page they agree on. */
 import { Result } from "effect";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
 import type { VerifiedServer } from "../client/discovery";
@@ -53,7 +61,7 @@ import { type Destination, Route } from "./router";
 import { cn } from "../lib/utils";
 import { runResult } from "./run";
 import { ScrollAreaProvider, useScrollPlace } from "./scrollPlace";
-import { ServerImages } from "./serverImages";
+import { ServerImages, useRenewImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { useServerPages } from "./serverPages";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
@@ -79,11 +87,12 @@ export function SignedIn(props: {
   const { client, session, catalog, servers } = ready;
   const homeServer = atHome.catalog.server;
   const { view, stage, modal } = page;
+  const { watch } = account;
 
   const watchlist = useWatchlist(ready, account, notices);
   const pins = usePins(ready, account, notices);
   // Another account or profile starts with nothing: this is gone with the one it was for.
-  const caches = useMemo(() => makePageCaches(), [session.token]);
+  const caches = useMemo(() => makePageCaches(watch.of), [session.token, watch]);
   const everywhere = useMemo(() => ({ servers, caches }), [servers, caches]);
   const here = catalog.server.machineIdentifier;
   const cache = caches.of(here);
@@ -100,6 +109,22 @@ export function SignedIn(props: {
     servers,
     homeServer.machineIdentifier,
   );
+  // What is on screen of a server that is back is read again, with the pictures that did not come.
+  const renewImages = useRenewImages(client);
+  const { retry: listAgain } = serverLibraries;
+  useEffect(
+    () =>
+      watch.onBack((id) => {
+        caches.of(id).expire();
+        renewImages(id);
+        listAgain(id);
+      }),
+    [watch, caches, renewImages, listAgain],
+  );
+  const homeId = homeServer.machineIdentifier;
+  useEffect(() => watch.leaveUnwatched(), [watch, here, homeId]);
+  const standing = useSyncExternalStore(watch.subscribe, () => watch.standing(here));
+  const lacks = useSyncExternalStore(watch.subscribe, () => watch.isLacking(here));
   const elsewhere = useServerPages(
     atHome,
     account,
@@ -423,13 +448,23 @@ export function SignedIn(props: {
                       onHome={() => navigate("Home")}
                     />
 
-                    {account.reaching === null ? null : (
+                    {standing.kind === "Gone" ? (
                       <ReachBanner
-                        state={account.reaching}
-                        waiting={{ server: homeServer.name }}
-                        {...account.reachActions(client, session.token)}
+                        key={here}
+                        state={standing.reaching}
+                        waiting={{ server: catalog.server.name }}
+                        lacks={lacks || stage.kind === "Opening"}
+                        // Another server is chosen for Home, not for a page that is on its own.
+                        actions={
+                          here === homeId
+                            ? {
+                                kind: "Home",
+                                ...account.reachActions(client, session.token),
+                              }
+                            : { kind: "Page", onTryAgain: () => watch.triesFor(here)?.again() }
+                        }
                       />
-                    )}
+                    ) : null}
 
                     <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
 

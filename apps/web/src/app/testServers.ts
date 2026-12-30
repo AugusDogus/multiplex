@@ -13,6 +13,8 @@ type Relay = {
   knows: (accessToken: string | null) => boolean;
   /** The path that it answers with an error, while it does all else as it should. */
   failsOn: string | undefined;
+  /** How often it still does that. */
+  failures: number;
   /** Changes what it answers on a path. */
   rewrite: (path: string, body: string) => string;
   /** What it was asked: the method, and the path with its query. */
@@ -37,6 +39,7 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
     const state: Omit<Relay, "stop" | "url"> = {
       asked: [],
       failsOn: undefined,
+      failures: Infinity,
       mode: "Up",
       delayMs: 0,
       knows: () => true,
@@ -52,7 +55,8 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
         const url = new URL(req.url);
         if (req.method !== "OPTIONS")
           state.asked.push(`${req.method} ${url.pathname}${url.search}`);
-        if (url.pathname === state.failsOn) return new Response("no", { status: 503 });
+        if (url.pathname === state.failsOn && state.failures-- > 0)
+          return new Response("no", { status: 503 });
         const headers = new Headers(req.headers);
         if (url.pathname !== "/identity" && !state.knows(headers.get("X-Plex-Token")))
           return new Response("no", { status: 401 });

@@ -1,5 +1,14 @@
 import { Result } from "effect";
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library } from "../client/library";
@@ -30,6 +39,10 @@ type ImagePool = {
   readonly client: WebClient;
   /** The pictures of one server, which are the same ones each time it is asked for. */
   readonly of: (server: VerifiedServer) => ImageSource;
+  /** Has the pictures of a server that are on screen but did not come asked for again. */
+  readonly renew: (machineIdentifier: string) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly renewals: () => number;
   /** Lets go of everything: another account takes its place. */
   readonly clear: () => void;
 };
@@ -39,6 +52,8 @@ function imagePool(client: WebClient): ImagePool {
   /** The ones nobody shows, the longest unused first. */
   const unused = new Set<string>();
   const sources = new Map<string, ImageSource>();
+  const listeners = new Set<() => void>();
+  let renewals = 0;
 
   function drop(key: string) {
     const entry = entries.get(key);
@@ -132,6 +147,18 @@ function imagePool(client: WebClient): ImagePool {
       sources.set(connection, made);
       return made;
     },
+    renew: (machineIdentifier) => {
+      // Whoever shows a picture takes it from the new source, where only the missing ones load.
+      for (const [connection, known] of sources)
+        if (connection.startsWith(`${machineIdentifier} `)) sources.set(connection, { ...known });
+      renewals += 1;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    renewals: () => renewals,
     clear: () => {
       const keys = [...entries.keys()];
       for (const key of keys) drop(key);
@@ -153,7 +180,20 @@ export function useImagesOf(client: WebClient): (server: VerifiedServer) => Imag
   const kept = useContext(ImagePoolContext);
   const own = useMemo(() => imagePool(client), [client]);
   useEffect(() => own.clear, [own]);
-  return (kept?.client === client ? kept : own).of;
+  const pool = kept?.client === client ? kept : own;
+  useSyncExternalStore(pool.subscribe, pool.renewals, pool.renewals);
+  return pool.of;
+}
+
+/** Tells the pictures of a server that it is back. */
+export function useRenewImages(client: WebClient) {
+  const kept = useContext(ImagePoolContext);
+  return useCallback(
+    (machineIdentifier: string) => {
+      if (kept?.client === client) kept.renew(machineIdentifier);
+    },
+    [kept, client],
+  );
 }
 
 /** Every `Img` and `useServerImage` below loads from `server` with its token in a header. */
