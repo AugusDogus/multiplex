@@ -22,6 +22,8 @@ import org.junit.Test
 class ServerWatchTest {
     private class Haus(scope: TestScope) {
         var isUp = true
+        var hasHome = true
+        val ends = mutableListOf<Attempt<String>>()
         var isWatched = true
         var looks = 0
         var tries = 0
@@ -33,9 +35,9 @@ class ServerWatchTest {
             { scope.currentTime },
             isWatched = { isWatched },
             look = { looks++; why.takeUnless { isUp } },
-            reopen = { _, _ -> tries++; if (isUp) Attempt.Opened("Haus") else Attempt.Failed(why) },
+            reopen = { _, _ -> tries++; if (!hasHome) Attempt.Over else if (isUp) Attempt.Opened("Haus") else Attempt.Failed(why) },
             first = { _, why -> Reaching("Haus", "Augie", failure = why) },
-            onEnd = { _, end -> if (end is Attempt.Opened) opened += end.value },
+            onEnd = { _, end -> ends += end; if (end is Attempt.Opened) opened += end.value },
             onBack = { back += it },
         )
         val title get() = watch.gone.value["haus"]?.title
@@ -80,6 +82,37 @@ class ServerWatchTest {
         assertNull(haus.title)
         assertEquals(listOf("Haus"), haus.opened)
         assertEquals(listOf("haus"), haus.back)
+        val tries = haus.tries
+        advanceTimeBy(600_000)
+        assertEquals(tries, haus.tries)
+    }
+
+    @Test
+    fun `pages that keep asking do not have a server that is gone tried without a pause`() = runTest {
+        val haus = Haus(this)
+        haus.isUp = false
+        haus.watch.doubt("haus", missed = true)
+        advanceTimeBy(1_500)
+        val before = haus.tries
+        repeat(300) {
+            haus.watch.wanted("haus")
+            advanceTimeBy(100)
+        }
+        assertTrue("${haus.tries - before} tries in half a minute", haus.tries - before in 5..12)
+    }
+
+    @Test
+    fun `a Home that was left ends the watch quietly, and is no refused sign-in`() = runTest {
+        val haus = Haus(this)
+        haus.isUp = false
+        haus.watch.doubt("haus", missed = true)
+        advanceTimeBy(1_500)
+        haus.hasHome = false
+        haus.watch.again("haus")
+        runCurrent()
+        assertEquals(listOf<Attempt<String>>(Attempt.Over), haus.ends)
+        assertNull(haus.title)
+        assertTrue(haus.back.isEmpty())
         val tries = haus.tries
         advanceTimeBy(600_000)
         assertEquals(tries, haus.tries)

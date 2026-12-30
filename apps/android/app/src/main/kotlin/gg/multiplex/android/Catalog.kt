@@ -22,6 +22,7 @@ import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.valueOrNull
+import gg.multiplex.core.reach.ServerLoss
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,13 +36,16 @@ internal fun <T> PlexResult<T>.toRemote(): Remote<T> = when (this) {
     is PlexResult.Err -> Remote.Failed(error)
 }
 
+/** What shows while something is read again: that it loads, unless it waits for a server that is gone and fails at once. */
+private fun <T> Remote<T>.whileAsked(): Remote<T> = if (this is Remote.Loaded || (this is Remote.Failed && ServerLoss.of(error) != null)) this else Remote.Loading
+
 /**
  * Loads into this what [ask] gets from [client]. Until its server answers, what was kept of it shows,
  * and what shows already stays when it cannot be read again. Whether the server answered.
  */
 internal suspend fun <T> MutableStateFlow<Remote<T>>.fill(client: LibraryClient, ask: suspend (LibraryClient) -> PlexResult<T>): Boolean {
     if (value !is Remote.Loaded) {
-        value = Remote.Loading
+        value = value.whileAsked()
         val kept = ask(client.kept())
         if (kept is PlexResult.Ok) value = Remote.Loaded(kept.value)
     }
@@ -244,7 +248,7 @@ class LibraryBrowser(
     private fun <T> load(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>) {
         if (into in busy || (into.value is Remote.Loaded && into !in old)) return
         busy += into
-        if (into.value !is Remote.Loaded) into.value = Remote.Loading
+        into.value = into.value.whileAsked()
         scope.launch {
             if (into.fill(client, ask)) old -= into else old += into
             busy -= into

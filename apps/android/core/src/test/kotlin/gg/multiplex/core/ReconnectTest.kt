@@ -79,6 +79,20 @@ class ReconnectTest {
     }
 
     @Test
+    fun `it stops without a word about the sign-in once nobody needs it`() = runTest {
+        val tries = tries(this)
+        tries.answers.single().complete(Attempt.Over)
+        assertEquals(Attempt.Over, tries.end.await())
+    }
+
+    @Test
+    fun `the notice says what there is to see, and never that a server which answers with an error has yet to answer`() {
+        val starting = Reaching("Haus", "Augie", Unreached(ReachWhy.ServerError))
+        assertEquals("It answers, but only with an error. It may still be starting. What is missing here comes as soon as it is back.", starting.notice(homeBlocked = false, lacks = true))
+        assertTrue(starting.notice(homeBlocked = false, lacks = false).endsWith("You are seeing what was here last time."))
+    }
+
+    @Test
     fun `Try Again skips the wait, and a network that is back also gives up on the try from before it`() = runTest {
         val tries = tries(this)
         tries.link.again()
