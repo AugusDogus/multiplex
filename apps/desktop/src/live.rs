@@ -168,12 +168,13 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         match reach(&client, &login, remembered.take(), rx, send.as_ref()) {
             Reached::Open(opened) => break *opened,
             // The saved sign-in is no good any more. A code replaces it.
-            Reached::Refused if persist_profile => token = None,
+            Reached::Refused if persist_profile => {
+                client.forget()?;
+                token = None;
+            }
             Reached::Refused => return Err(Error::Status("the sign-in".into(), 401)),
             Reached::SignedOut => {
-                if let Some(store) = &client.credentials {
-                    store.update(None)?;
-                }
+                client.forget()?;
                 send(Update::SignedOut(client));
                 return Ok(());
             }

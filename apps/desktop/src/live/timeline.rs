@@ -230,7 +230,7 @@ impl Worker {
     /// breaks off whatever it sends to the viewer.
     pub(super) fn send_places(&mut self) {
         let is_busy = self.sending.as_ref().is_some_and(|t| !t.is_finished());
-        let places = self.session.places();
+        let places = self.session.places().clone();
         // A report on its way may bring one of them there, and both would count two views.
         let is_told = self.reports.are_sent();
         if self.player.is_some() || is_busy || !is_told || places.is_empty() {
