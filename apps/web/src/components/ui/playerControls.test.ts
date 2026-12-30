@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Jump } from "./playerKeys";
 import { SeekRange } from "./seekRange";
 import { Volume } from "./volume";
 
@@ -41,4 +42,27 @@ test("a wheel notch up is a tenth louder, and stops at the ends", () => {
 test("a trackpad turns it a little at a time, and a muted player starts from silence", () => {
   expect(Volume.scrolled({ level: 0.5, muted: false }, wheel(-10))).toBe(0.51);
   expect(Volume.scrolled({ level: 0.8, muted: true }, wheel(-100))).toBe(0.1);
+});
+
+test("a volume key is a step of a tenth, counted from silence while muted", () => {
+  expect(Volume.stepped({ level: 0.5, muted: false }, "Up")).toBe(0.6);
+  expect(Volume.stepped({ level: 0.3, muted: false }, "Down")).toBe(0.2);
+  expect(Volume.stepped({ level: 1, muted: false }, "Up")).toBe(1);
+  expect(Volume.stepped({ level: 0.8, muted: true }, "Up")).toBe(0.1);
+});
+
+const key = (name: string, shiftKey = false) => Jump.ofKey({ key: name, shiftKey });
+
+test("Shift with an arrow is 30 seconds; an arrow alone stays the ordinary skip", () => {
+  expect(key("ArrowRight", true)).toEqual({ kind: "By", seconds: 30 });
+  expect(key("ArrowLeft", true)).toEqual({ kind: "By", seconds: -30 });
+  expect(key("ArrowRight")).toBeUndefined();
+});
+
+test("digits, Home and End go to a part of the film", () => {
+  expect(key("0")).toEqual({ kind: "To", fraction: 0 });
+  expect(key("7")).toEqual({ kind: "To", fraction: 0.7 });
+  expect(key("Home")).toEqual({ kind: "To", fraction: 0 });
+  expect(key("End")).toEqual({ kind: "To", fraction: 1 });
+  expect(key("F5")).toBeUndefined();
 });

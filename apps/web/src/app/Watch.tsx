@@ -885,6 +885,7 @@ export function SoloPlayer(props: {
       drift={{ kind: "Solo" }}
       handle={handle}
       settings={settings.groups}
+      remembersSpeed
       toggles={
         intent.kind === "Hls" && intent.live
           ? []

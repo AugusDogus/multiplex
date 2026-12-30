@@ -1,4 +1,10 @@
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  useState,
+} from "react";
 
 /** Keyboard step sizes for the player sliders. */
 const SliderStep = { seekSeconds: 5, volume: 0.05 } as const;
@@ -48,12 +54,12 @@ function dragHandlers(
     onEnd(fractionAt(track, event));
   };
   return {
+    // A press must not leave the focus here, where the arrow keys would then move this slider.
+    onMouseDown: (event: MouseEvent<HTMLDivElement>) => event.preventDefault(),
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
       if (!enabled || event.button !== 0) return;
-      event.preventDefault();
       const track = event.currentTarget;
       track.setPointerCapture(event.pointerId);
-      track.focus();
       onMove(fractionAt(track, event));
     },
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => {

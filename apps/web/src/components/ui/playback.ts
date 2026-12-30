@@ -1,7 +1,9 @@
 /** What the player's media element is doing, and what can be done to it. */
 import { type RefObject, type SyntheticEvent, useEffect, useRef, useState } from "react";
+import { Storage } from "~/app/storage";
 import type { PlaybackIntent } from "../../client/playback";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
+import type { Jump } from "./playerKeys";
 import { useStream } from "./playerStream";
 import { type SyncCommand, useFollower } from "./playerSync";
 import { unplayable } from "./playerTrouble";
@@ -51,6 +53,8 @@ export function usePlayback(
     readonly command: SyncCommand | undefined;
     /** Whether the viewer may choose a speed. */
     readonly speedAllowed: boolean;
+    /** The speed it starts at, where the viewer may choose one. */
+    readonly startRate?: () => number;
     readonly onSeek: (positionMs: number) => void;
     readonly onPlayPause: (paused: boolean, positionMs: number) => void;
     readonly onSample: ((sample: PlaybackSample) => void) | undefined;
@@ -65,17 +69,25 @@ export function usePlayback(
   const [skips, setSkips] = useState(SeekRange.skips(undefined, 0));
   /** Where the seek bar is being dragged to. */
   const [scrub, setScrub] = useState<number | null>(null);
-  const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
+  const [volume, setVolume] = useState<Volume>(Storage.sound);
   const [waiting, setWaiting] = useState(true);
   const [seeking, setSeeking] = useState(false);
   /** The title of the last stream that opened, so it is one this browser can play. */
   const opened = useRef<string>(undefined);
   const hasOpened = () => opened.current === options.title;
   const [ended, setEnded] = useState(false);
-  const [rate, setRate] = useState(1);
+  const [rate, setRate] = useState(options.startRate ?? 1);
   /** The skip just made, shown over the picture for a moment. */
   const [skipped, setSkipped] = useState<number | null>(null);
 
+  // As loud as the player before it, before anything sounds.
+  useEffect(() => {
+    const el = media.current;
+    if (!el) return;
+    const sound = Storage.sound();
+    el.volume = sound.level;
+    el.muted = sound.muted;
+  }, []);
   useEffect(() => {
     if (media.current) setEnded(false);
   }, [intent, startAtSeconds, autoplay]);
@@ -198,9 +210,20 @@ export function usePlayback(
     skipTimer.current = setTimeout(() => setSkipped(null), skipShownMs);
   };
 
+  /** Goes where a key asks to. */
+  function jump(to: Jump) {
+    const el = media.current;
+    if (to.kind === "By") skip(to.seconds);
+    // A channel has no start and no end to count from.
+    else if (el && !live && el.duration > 0) seekTo(to.fraction * el.duration);
+  }
+
   function toggleMute() {
     const el = media.current;
-    if (el) el.muted = !el.muted;
+    if (!el) return;
+    // Turned all the way down and remembered so, it would stay silent.
+    if (el.muted && el.volume === 0) el.volume = Volume.unmuted;
+    el.muted = !el.muted;
   }
 
   function changeVolume(level: number) {
@@ -238,7 +261,11 @@ export function usePlayback(
       sync();
       sample("Tick");
     },
-    onVolumeChange: syncVolume,
+    onVolumeChange: (event: SyntheticEvent<HTMLMediaElement>) => {
+      syncVolume();
+      const { volume: level, muted } = event.currentTarget;
+      Storage.saveSound({ level, muted });
+    },
     onLoadStart: () => {
       sync();
       setSeeking(false);
@@ -335,8 +362,14 @@ export function usePlayback(
     togglePlay,
     seekTo,
     skip,
+    jump,
     toggleMute,
     changeVolume,
+    /** One press of a volume key. */
+    stepVolume: (way: "Up" | "Down") => {
+      const el = media.current;
+      if (el) changeVolume(Volume.stepped({ level: el.volume, muted: el.muted }, way));
+    },
     /** Turns the volume with the wheel; answers whether there is anything to turn. */
     scrollVolume: (event: WheelEvent) => {
       const el = media.current;

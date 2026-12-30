@@ -299,3 +299,21 @@ describe("coming back from Plex's sign-in page", () => {
     expect(Storage.savePendingAuth({ id: 7, code: "abc" })).toBe(false);
   });
 });
+
+describe("the player's sound and speed", () => {
+  test("come back as they were left", () => {
+    expect(Storage.sound()).toEqual({ level: 1, muted: false });
+    Storage.saveSound({ level: 0.3, muted: true });
+    expect(Storage.sound()).toEqual({ level: 0.3, muted: true });
+    expect(Storage.speed()).toBeUndefined();
+    Storage.saveSpeed(1.5);
+    expect(Storage.speed()).toBe(1.5);
+    Storage.saveSpeed(1);
+    expect(Storage.speed()).toBeUndefined();
+  });
+
+  test("a saved level that no player can have is not used", () => {
+    memory.setItem("mpx.sound", '{"level":7,"muted":false}');
+    expect(Storage.sound()).toEqual({ level: 1, muted: false });
+  });
+});
