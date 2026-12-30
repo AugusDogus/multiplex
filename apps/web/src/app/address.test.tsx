@@ -8,6 +8,7 @@ import type { Ready } from "./catalogCache";
 import { itemPages } from "./items";
 import { navigation } from "./navigation";
 import { type Stage, usePage } from "./page";
+import { makePageCache } from "./pageCache";
 import { testPage } from "./testPage";
 
 const browser = testPage();
@@ -48,11 +49,12 @@ async function opened(ready: Ready) {
     say: (topic: string) => said.push(topic),
     settle: () => {},
   });
+  const cache = makePageCache();
   const seats = fromPartial<Parameters<typeof navigation>[2]>({ moveOn: () => {} });
   function App() {
     const page = usePage();
     const nav = navigation(ready, page, seats, notices);
-    const items = itemPages(ready, page, nav, notices);
+    const items = itemPages(ready, cache, page, nav, notices);
     useAddress(ready, "Live", page, fromPartial({ nav, items }), notices);
     if (drawn.at(-1) !== page.stage.kind) drawn.push(page.stage.kind);
     return null;

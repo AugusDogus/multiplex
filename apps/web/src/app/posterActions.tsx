@@ -11,8 +11,6 @@ export interface PosterActionsContextValue {
   /** Whether an item can join the music that plays. */
   readonly canQueue: (item: MediaItem) => boolean;
   readonly onQueue: (item: MediaItem, end: QueueEnd) => void;
-  /** Bumped when watch progress may have changed, so lists that hold their own items reread them. */
-  readonly revision: number;
 }
 
 const PosterActionsContext = createContext<PosterActionsContextValue | null>(null);
@@ -30,8 +28,6 @@ export function PosterActionsProvider({
 export function usePosterActions(): PosterActionsContextValue | null {
   return useContext(PosterActionsContext);
 }
-
-export const useProgressRevision = (): number => usePosterActions()?.revision ?? 0;
 
 /** The song that plays, for the lists it is in. */
 const PlayingSongContext = createContext<(item: MediaItem) => boolean>(() => false);

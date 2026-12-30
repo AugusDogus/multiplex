@@ -58,6 +58,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **iPhone, iPad and Apple TV**: buttons no longer cut their own word short, posters on iPad start where the page does, and in the TV guide no line runs through the titles and channels go by their name. On Apple TV a list opens on the entry that is chosen.
 - **A film's page in the web app** shows its art as wide as the page, up to the top, instead of in a box.
 - **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at.
+- **Browsing the web app** answers at once: a library, a tab, a film or a show you go back to is there as you left it, with its place and all it had loaded, and is brought up to date behind that. Resting the pointer on a poster or a library in the sidebar gets its page ready.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
 
 ### Fixed

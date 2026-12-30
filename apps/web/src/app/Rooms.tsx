@@ -19,7 +19,8 @@ import {
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
-import { Home, type HomeProps, itemPosterThumb } from "./Home";
+import { Home, type HomeProps } from "./Home";
+import { itemPosterThumb } from "./itemPictures";
 import { ListSkelly } from "./Loading";
 import { HiddenHeading } from "./PageTitle";
 import { Faces } from "./pictures";

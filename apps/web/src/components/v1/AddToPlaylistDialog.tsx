@@ -27,8 +27,8 @@ export interface AddToPlaylistDialogProps {
   readonly item: MediaItem | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** The item is in a playlist; `said` tells which. The dialog has done its work. */
-  readonly onAdded: (said: string) => void;
+  /** The item is in `playlist`, which `said` tells the viewer. The dialog has done its work. */
+  readonly onAdded: (playlist: Playlist, said: string) => void;
 }
 
 export function AddToPlaylistDialog({
@@ -82,7 +82,7 @@ export function AddToPlaylistDialog({
       );
       return;
     }
-    onAdded(`Added to ${playlist.title}`);
+    onAdded(playlist, `Added to ${playlist.title}`);
   }
 
   async function createNew(event: FormEvent) {
@@ -97,7 +97,7 @@ export function AddToPlaylistDialog({
       setError(Problem.of(result.failure, { before: `${title} was not created.` }));
       return;
     }
-    onAdded(`Added to ${result.success.title}`);
+    onAdded(result.success, `Added to ${result.success.title}`);
   }
 
   return (

@@ -1,17 +1,14 @@
 /** The page of one playlist. */
-import { Result } from "effect";
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
-import type { Playlist } from "../client/playlists";
-import { Problem } from "../client/problem";
 import { Button } from "../components/ui/button";
 import { LoadFailed } from "../components/ui/problem";
 import { type ItemActions, ListView, playlistShape } from "./LibraryView";
+import { useKept } from "./kept";
 import { ListHeader } from "./ListHeader";
-import { runResult } from "./run";
+import { usePageCache } from "./warm";
 
 export function PlaylistPage(
   props: ItemActions & {
@@ -20,9 +17,6 @@ export function PlaylistPage(
     readonly ratingKey: string;
     /** What its address calls it. */
     readonly title: string;
-    /** The playlist as this tab last saw it. An address has only its name. */
-    readonly known: Playlist | undefined;
-    readonly onKnown: (playlist: Playlist) => void;
     readonly onBack: () => void;
     readonly onDeleted: () => void;
     readonly onRenamed: (title: string) => void;
@@ -31,25 +25,12 @@ export function PlaylistPage(
   },
 ) {
   const { client, server, ratingKey } = props;
-  const [playlist, setPlaylist] = useState(props.known);
-  const [problem, setProblem] = useState<Problem>();
-  const [attempt, setAttempt] = useState(0);
-  const onKnown = useRef(props.onKnown);
-  onKnown.current = props.onKnown;
-
-  useEffect(() => {
-    let cancelled = false;
-    setProblem(undefined);
-    void runResult(client.playlist(server, ratingKey)).then((result) => {
-      if (cancelled) return;
-      if (Result.isFailure(result)) return setProblem(Problem.of(result.failure));
-      setPlaylist(result.success);
-      onKnown.current(result.success);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, ratingKey, attempt]);
+  const cache = usePageCache();
+  const { state, retry } = useKept(cache.playlist, ratingKey, () =>
+    client.playlist(server, ratingKey),
+  );
+  const playlist = state.kind === "Loaded" ? state.value : undefined;
+  const problem = state.kind === "Failed" ? state.problem : undefined;
 
   if (playlist !== undefined)
     return (
@@ -60,11 +41,12 @@ export function PlaylistPage(
         heading="h1"
         shape={playlistShape[playlist.playlistType]}
         onBack={props.onBack}
-        onDeleted={props.onDeleted}
+        onDeleted={() => {
+          cache.playlistDeleted(ratingKey);
+          props.onDeleted();
+        }}
         onRenamed={(title) => {
-          const renamed = { ...playlist, title };
-          setPlaylist(renamed);
-          props.onKnown(renamed);
+          cache.playlistRenamed(ratingKey, title);
           props.onRenamed(title);
         }}
         onLoaded={props.onLoaded}
@@ -104,11 +86,7 @@ export function PlaylistPage(
           onPlay={props.onPlay}
         />
       ) : (
-        <LoadFailed
-          what={props.title}
-          problem={problem}
-          onRetry={() => setAttempt((tries) => tries + 1)}
-        />
+        <LoadFailed what={props.title} problem={problem} onRetry={retry} />
       )}
     </section>
   );

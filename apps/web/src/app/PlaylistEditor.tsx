@@ -11,7 +11,7 @@ import { Problem } from "../client/problem";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ProblemText } from "../components/ui/problem";
-import { itemPosterThumb } from "./Home";
+import { itemPosterThumb } from "./itemPictures";
 import { runResult } from "./run";
 import { useServerImage } from "./serverImages";
 
@@ -23,10 +23,8 @@ type EditorProps = {
   readonly server: VerifiedServer;
   readonly playlist: Playlist;
   readonly items: readonly MediaItem[];
-  /** Shows them in another order. */
-  readonly onItems: (items: readonly MediaItem[]) => void;
-  /** The server may have another order than what is shown. */
-  readonly onOutOfDate: () => void;
+  /** Shows them in another order, which the server has once `saved` is done, or has refused. */
+  readonly onMoved: (items: readonly MediaItem[], saved: Promise<void>) => void;
   readonly onRenamed: ((title: string) => void) | undefined;
 };
 
@@ -58,7 +56,7 @@ export function PlaylistEditor(props: EditorProps) {
  * Moves show at once and are sent one after the other, since each names the item it goes behind.
  * After a refused one the rest is not sent, and the server's own order is read again.
  */
-function useMoves({ client, server, playlist, items, onItems, onOutOfDate }: EditorProps) {
+function useMoves({ client, server, playlist, items, onMoved }: EditorProps) {
   const [problem, setProblem] = useState<Problem>();
   const [said, setSaid] = useState("");
   const list = useRef<HTMLOListElement>(null);
@@ -84,7 +82,6 @@ function useMoves({ client, server, playlist, items, onItems, onOutOfDate }: Edi
     pressed.current = { id: step.id, direction };
     setProblem(undefined);
     setSaid(`${item.title} is now ${step.items.indexOf(item) + 1} of ${items.length}.`);
-    onItems(step.items);
     const before = refusals.current;
     sent.current = sent.current.then(async () => {
       if (before !== refusals.current) return;
@@ -93,8 +90,8 @@ function useMoves({ client, server, playlist, items, onItems, onOutOfDate }: Edi
       refusals.current += 1;
       setSaid("");
       setProblem(Problem.of(result.failure, { before: `${item.title} was not moved.` }));
-      onOutOfDate();
     });
+    onMoved(step.items, sent.current);
   }
 
   return { move, problem, said, list };

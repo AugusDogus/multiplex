@@ -38,7 +38,7 @@ import {
 } from "../components/ui/dialog";
 import { cn } from "../lib/utils";
 import type { PlayerStage } from "./page";
-import { itemPosterThumb } from "./Home";
+import { itemPosterThumb } from "./itemPictures";
 import {
   type Flow,
   type CopyOutcome,

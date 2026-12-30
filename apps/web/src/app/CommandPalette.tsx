@@ -21,7 +21,7 @@ import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
-import { itemPosterThumb } from "./Home";
+import { itemPosterThumb } from "./itemPictures";
 import { Spinner } from "./Loading";
 import { PersonFace } from "./PersonPage";
 import {
