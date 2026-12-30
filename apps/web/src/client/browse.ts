@@ -1,7 +1,8 @@
-import { Effect, Result, Schema as S } from "effect";
+import { Effect, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { listedRows, listingItems, type ListRow, type MediaItem, PlexCount } from "./library";
+import { Lenient } from "./lenient";
+import { listedRows, listingItems, type ListRow, type MediaItem, PlexTotal } from "./library";
 import { pms, query } from "./pms";
 
 /**
@@ -43,22 +44,23 @@ export type BrowseType = {
 
 const Meta = S.Struct({
   MediaContainer: S.Struct({
-    Meta: S.optionalKey(S.Struct({ Type: S.optionalKey(S.Array(ContentType)) })),
+    Meta: S.optionalKey(S.Struct({ Type: S.optionalKey(S.Array(S.Unknown)) })),
   }),
 });
+const decodeType = Lenient.decoder(ContentType);
 
 const Value = S.Struct({ key: S.String, title: S.String, thumb: S.optionalKey(S.String) });
 /** One value of a filter, such as a genre. */
 export type BrowseValue = typeof Value.Type;
 const Values = S.Struct({
-  MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(Value)) }),
+  MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(S.Unknown)) }),
 });
+const decodeValue = Lenient.decoder(Value);
 
 const PagedListing = S.Struct({
   MediaContainer: S.Struct({
     Metadata: S.optionalKey(S.Array(S.Unknown)),
-    offset: S.optionalKey(PlexCount),
-    totalSize: S.optionalKey(PlexCount),
+    totalSize: PlexTotal,
   }),
 });
 
@@ -71,7 +73,7 @@ export type BrowsePage = {
 const Hubs = S.Struct({
   MediaContainer: S.Struct({ Hub: S.optionalKey(S.Array(S.Unknown)) }),
 });
-const decodeHub = S.decodeUnknownResult(
+const decodeHub = Lenient.decoder(
   S.Struct({
     hubIdentifier: S.optionalKey(S.String),
     key: S.optionalKey(S.String),
@@ -104,18 +106,15 @@ export type LibraryPivots = typeof LibraryPivots.Type;
 /** `/media/providers` says a lot more; only what names the tabs of a library is read. */
 const Providers = S.Struct({
   MediaContainer: S.Struct({
-    MediaProvider: S.optionalKey(
-      S.Array(
-        S.Struct({
-          Feature: S.optionalKey(
-            S.Array(S.Struct({ Directory: S.optionalKey(S.Array(S.Unknown)) })),
-          ),
-        }),
-      ),
-    ),
+    MediaProvider: S.optionalKey(S.Array(S.Unknown)),
   }),
 });
-const decodeTabbed = S.decodeUnknownResult(
+const decodeProvider = Lenient.decoder(
+  S.Struct({
+    Feature: S.optionalKey(S.Array(S.Struct({ Directory: S.optionalKey(S.Array(S.Unknown)) }))),
+  }),
+);
+const decodeTabbed = Lenient.decoder(
   S.Struct({ id: S.String, Pivot: S.Array(S.Struct({ id: S.String })) }),
 );
 
@@ -212,13 +211,10 @@ export const Browse = {
     pms(ctx, server, "List library tabs", "/media/providers", Providers).pipe(
       Effect.map((r): LibraryPivots =>
         Object.fromEntries(
-          (r.MediaContainer.MediaProvider ?? [])
+          Lenient.each(decodeProvider, r.MediaContainer.MediaProvider)
             .flatMap((provider) => provider.Feature ?? [])
-            .flatMap((feature) => feature.Directory ?? [])
-            .flatMap((raw) => {
-              const directory = decodeTabbed(raw);
-              if (Result.isFailure(directory)) return [];
-              const { id, Pivot } = directory.success;
+            .flatMap((feature) => Lenient.each(decodeTabbed, feature.Directory))
+            .flatMap(({ id, Pivot }) => {
               const offered = LibraryPivot.literals.filter((pivot) =>
                 Pivot.some((tab) => tab.id === pivot),
               );
@@ -242,7 +238,7 @@ export const Browse = {
       Meta,
     ).pipe(
       Effect.map((r): readonly BrowseType[] =>
-        (r.MediaContainer.Meta?.Type ?? [])
+        Lenient.each(decodeType, r.MediaContainer.Meta?.Type)
           // Folders list directories, not titles.
           .filter((type) => type.type !== "folder")
           .map((type) => ({
@@ -258,7 +254,7 @@ export const Browse = {
   /** The values of one filter, from the key the server gave it. */
   values: (ctx: PlexContext, server: VerifiedServer, filter: BrowseFilter) =>
     pms(ctx, server, `List values for ${filter.title}`, filter.key, Values).pipe(
-      Effect.map((r) => r.MediaContainer.Directory ?? []),
+      Effect.map((r) => Lenient.each(decodeValue, r.MediaContainer.Directory)),
     ),
 
   /** Genre tiles for a section. Servers without them answer 404, which is none. */
@@ -270,7 +266,7 @@ export const Browse = {
       `${sectionPath(sectionKey)}/categories`,
       Values,
     ).pipe(
-      Effect.map((r): readonly BrowseValue[] => r.MediaContainer.Directory ?? []),
+      Effect.map((r) => Lenient.each(decodeValue, r.MediaContainer.Directory)),
       Effect.catchTag("HttpStatusError", (error) =>
         error.status === 404 ? Effect.succeed<readonly BrowseValue[]>([]) : Effect.fail(error),
       ),
@@ -298,10 +294,8 @@ export const Browse = {
   homeHubs: (ctx: PlexContext, server: VerifiedServer, count = 24) =>
     pms(ctx, server, "Load Home", `/hubs?${query({ count, includeMeta: 1 })}`, Hubs).pipe(
       Effect.map((r): readonly HomeHub[] =>
-        (r.MediaContainer.Hub ?? []).flatMap((raw) => {
-          const hub = decodeHub(raw);
-          if (Result.isFailure(hub)) return [];
-          const { hubIdentifier, key, title, Metadata } = hub.success;
+        Lenient.each(decodeHub, r.MediaContainer.Hub).flatMap((hub) => {
+          const { hubIdentifier, key, title, Metadata } = hub;
           const id = hubIdentifier ?? title;
           // Playlists open from their library's tab, not from Home.
           const items = listingItems({ MediaContainer: { Metadata: Metadata ?? [] } }).filter(

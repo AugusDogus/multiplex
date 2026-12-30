@@ -1,7 +1,8 @@
 import { Effect, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import { requestJson, requestVoid } from "./http";
-import { decodeEach, type MediaItem, PlexCount } from "./library";
+import { Lenient } from "./lenient";
+import { type MediaItem, PlexTotal } from "./library";
 import { query } from "./pms";
 
 /** A title on the account's Plex Discover watchlist; it need not be on any server. */
@@ -16,7 +17,7 @@ export const WatchlistEntry = S.Struct({
   art: S.optionalKey(S.String),
 });
 export type WatchlistEntry = typeof WatchlistEntry.Type;
-const decodeEntry = S.decodeUnknownResult(WatchlistEntry);
+const decodeEntry = Lenient.decoder(WatchlistEntry);
 
 /** Discover ids are opaque alphanumerics (`5d7768ba96b655001fdc0408`); nothing else is sent. */
 const discoverId = /^[A-Za-z0-9]+$/;
@@ -25,7 +26,7 @@ const plexGuid = /^plex:\/\/[a-z]+\/([A-Za-z0-9]+)$/;
 /** One page of `/library/sections/watchlist/all`; `totalSize` says how many pages follow. */
 const WatchlistPage = S.Struct({
   MediaContainer: S.Struct({
-    totalSize: S.optionalKey(PlexCount),
+    totalSize: PlexTotal,
     Metadata: S.optionalKey(S.Array(S.Unknown)),
   }),
 });
@@ -123,7 +124,7 @@ export const Watchlist = {
       for (let page = 0; page < maxPages; page++) {
         const r = ahead.get(offset) ?? (yield* read(offset));
         const raw = r.MediaContainer.Metadata ?? [];
-        entries.push(...decodeEach(decodeEntry, r));
+        entries.push(...Lenient.each(decodeEntry, raw));
         offset += raw.length;
         const total = r.MediaContainer.totalSize;
         if (raw.length === 0 || (total === undefined ? raw.length < pageSize : offset >= total))

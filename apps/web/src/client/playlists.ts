@@ -7,8 +7,8 @@ import {
   type RequestError,
   type UnsafeServerPath,
 } from "./errors";
+import { Lenient } from "./lenient";
 import {
-  decodeEach,
   Listing,
   listingItems,
   type MediaItem,
@@ -35,9 +35,15 @@ const Playlist = S.Struct({
   thumb: S.optionalKey(S.String),
 });
 export type Playlist = typeof Playlist.Type;
-const decodePlaylist = S.decodeUnknownResult(Playlist);
+const decodePlaylist = Lenient.decoder(Playlist);
+/** The answer about one playlist. */
+const OnePlaylist = S.Struct({
+  MediaContainer: S.Struct({ Metadata: S.optionalKey(Lenient.some(Playlist)) }),
+});
 /** `POST /playlists` answers with the playlist it made. */
-const Created = S.Struct({ MediaContainer: S.Struct({ Metadata: S.NonEmptyArray(Playlist) }) });
+const Created = S.Struct({
+  MediaContainer: S.Struct({ Metadata: S.NonEmptyArray(Lenient.schema(Playlist)) }),
+});
 
 /** One item of a playlist in another place. */
 export type PlaylistStep = {
@@ -102,15 +108,15 @@ export const Playlists = {
   /** Every playlist on the server. */
   list: (ctx: PlexContext, server: VerifiedServer) =>
     pms(ctx, server, "List playlists", "/playlists", Listing).pipe(
-      Effect.map((r) => decodeEach(decodePlaylist, r)),
+      Effect.map((r) => Lenient.each(decodePlaylist, r.MediaContainer.Metadata)),
     ),
 
   /** One playlist, for example the one an address names. */
   get: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) => {
     const key = `/playlists/${encodeURIComponent(ratingKey)}`;
-    return pms(ctx, server, `Load playlist ${ratingKey}`, key, Listing).pipe(
+    return pms(ctx, server, `Load playlist ${ratingKey}`, key, OnePlaylist).pipe(
       Effect.flatMap((r) => {
-        const [playlist] = decodeEach(decodePlaylist, r);
+        const playlist = r.MediaContainer.Metadata?.[0];
         return playlist === undefined
           ? Effect.fail(
               new ItemNotFound({

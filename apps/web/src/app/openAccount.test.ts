@@ -145,3 +145,24 @@ test("a slow server gets longer to answer each time", async () => {
   expect(first).toMatchObject({ kind: "Failed", failure: { why: "Server" } });
   expect(second).toMatchObject({ kind: "Opened" });
 }, 15_000);
+
+/** The libraries that the app opens with, and the newest titles of each. */
+const openedLibraries = async () => {
+  const opened = await openAccount(client, token, both);
+  if (opened.kind !== "Opened") throw new Error(`it did not open: ${JSON.stringify(opened)}`);
+  return opened.value.ready.catalog.libraries.map(({ items }) =>
+    items.map(({ title, year }) => ({ title, year })),
+  );
+};
+
+test("a film with an odd detail among a library's newest does not keep the app from opening", async () => {
+  const [films = [], ...others] = await openedLibraries();
+  const year = films[0]?.year;
+  expect(year).toBeNumber();
+  haus.rewrite = (path, body) =>
+    path === "/library/sections/1/all" ? body.replace(`"year":${year}`, '"year":{"odd":1}') : body;
+  const [oddFilms = [], ...same] = await openedLibraries();
+  expect(same).toEqual(others);
+  expect(oddFilms.map(({ title }) => title)).toEqual(films.map(({ title }) => title));
+  expect(oddFilms.filter((film) => film.year === undefined)).toHaveLength(1);
+});
