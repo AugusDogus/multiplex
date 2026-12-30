@@ -1,10 +1,19 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useContext, useEffect, useRef, useState } from "react";
+import { type Flight, FlightContext } from "./flight";
 
 /**
  * How far outside the visible area counts as near. Rows and pages scroll in their own containers,
  * which only `scrollMargin` reaches; browsers without it report an element once it is visible.
  */
 const margins = { rootMargin: "600px", scrollMargin: "600px" };
+
+/** Where nothing flies by. */
+const always: Pick<Flight, "onceLanded"> = {
+  onceLanded: (run) => {
+    run();
+    return undefined;
+  },
+};
 
 const watched = new Map<Element, () => void>();
 let observer: IntersectionObserver | undefined;
@@ -34,12 +43,18 @@ function unwatch(element: Element) {
  */
 export function useNearViewport<E extends Element>(): readonly [RefObject<E | null>, boolean] {
   const ref = useRef<E>(null);
+  const flight = useContext(FlightContext);
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const element = ref.current;
     if (near || element === null) return;
-    watch(element, () => setNear(true));
-    return () => unwatch(element);
-  }, [near]);
+    const start = () => watch(element, () => setNear(true));
+    // What flies by is not looked at, and mostly gone before anything for it could arrive.
+    const cancel = (flight ?? always).onceLanded(start);
+    return () => {
+      cancel?.();
+      unwatch(element);
+    };
+  }, [near, flight]);
   return [ref, near];
 }

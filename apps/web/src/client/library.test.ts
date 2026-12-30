@@ -261,7 +261,8 @@ describe("paged browse", () => {
     const page = Result.getOrThrow(
       await run(Browse.page(ctx, server, "1", { start: 60, size: 60, query: BrowseQuery.empty })),
     );
-    expect(page).toMatchObject({ received: 2, totalSize: 500 });
+    expect(page.rows.map((row) => row.kind)).toEqual(["Title", "Title"]);
+    expect(page.totalSize).toBe(500);
     expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({
       sort: "titleSort",
       "X-Plex-Container-Start": "60",
@@ -274,7 +275,8 @@ describe("paged browse", () => {
     const page = Result.getOrThrow(
       await run(Browse.page(ctx, server, "1", { start: 0, size: 60, query: BrowseQuery.empty })),
     );
-    expect(page).toMatchObject({ received: 2, totalSize: 2 });
+    expect(page.rows).toHaveLength(2);
+    expect(page.totalSize).toBe(2);
   });
 });
 

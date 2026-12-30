@@ -10,6 +10,15 @@ const pictureOf = (target: EventTarget | null): HTMLImageElement | undefined => 
 /** How many of the first posters are looked at for the most colorful one. */
 const firstPosters = 12;
 
+/** The first posters of a page. Of a long list others may be drawn alone, which tell their place. */
+const firstOf = (page: HTMLElement) =>
+  [...page.querySelectorAll(".mpx-tile")]
+    .slice(0, firstPosters)
+    .filter(
+      (poster) =>
+        Number(poster.closest("[data-place]")?.getAttribute("data-place") ?? 0) < firstPosters,
+    );
+
 /** How colorful a picture is, from 0 for greys. A picture that may not be read counts as grey. */
 function color(picture: HTMLImageElement): number {
   const side = 8;
@@ -49,11 +58,12 @@ export function watchLight(page: HTMLElement, onLight: (src: string) => void): (
   const light = (picture: HTMLImageElement) => soon(() => onLight(picture.currentSrc));
   /** Once the first posters have stopped coming in. */
   const loaded = ({ target }: Event) => {
-    if (isChosen || pictureOf(target) === undefined) return;
+    if (isChosen || pictureOf(target) === undefined || !(target instanceof Element)) return;
+    const tile = target.closest(".mpx-tile");
+    if (tile === null || !firstOf(page).includes(tile)) return;
     soon(() => {
-      const [best] = [...page.querySelectorAll(".mpx-tile")]
-        .slice(0, firstPosters)
-        .flatMap((tile) => pictureOf(tile) ?? [])
+      const [best] = firstOf(page)
+        .flatMap((poster) => pictureOf(poster) ?? [])
         .map((picture) => ({ picture, color: color(picture) }))
         .toSorted((a, b) => b.color - a.color);
       if (best !== undefined) onLight(best.picture.currentSrc);

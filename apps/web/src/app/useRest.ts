@@ -8,10 +8,10 @@ const stillMs = 300;
 
 /** When anything last scrolled: what passes under a resting pointer is not what it points at. */
 let scrolledAt = -stillMs;
-let listens = false;
+let listensOn: Window | undefined;
 function listenForScrolling() {
-  if (listens) return;
-  listens = true;
+  if (listensOn === window) return;
+  listensOn = window;
   window.addEventListener(
     "scroll",
     () => {

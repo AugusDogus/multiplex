@@ -12,7 +12,7 @@ type Failure = { readonly message: string };
 type Load<A> = () => Effect.Effect<A, Failure>;
 
 /** What was read this recently is not asked for again, unless something has been marked since. */
-const freshMs = 30_000;
+export const freshMs = 30_000;
 
 /** Counts the changes that make everything read before them out of date. */
 export function makeClock() {
@@ -177,6 +177,15 @@ export function keep<A>(options: StoreOptions<A>) {
       update(key, change);
     },
 
+    /** Keeps `value` as what belongs under `key` now. */
+    set: (key: string, value: A) => put(key, { value, readAt: now(), version: clock.version() }),
+
+    /** What `isOld` still shows, but is read again before anything else counts as fresh. */
+    outdate: (isOld: (key: string, value: A) => boolean) => {
+      for (const [key, entry] of entries)
+        if (isOld(key, entry.value)) entries.set(key, { ...entry, readAt: -Infinity });
+    },
+
     /** Lets go of what is kept under the keys that `match`, but not of what is on screen. */
     forget: (match: (key: string) => boolean) => {
       for (const key of entries.keys()) if (match(key) && !listeners.has(key)) entries.delete(key);
@@ -222,6 +231,35 @@ export function useStored<A>(store: Store<A>, key: string | undefined): A | unde
     [store, key],
   );
   const read = () => (key === undefined ? undefined : store.peek(key));
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** What is kept under each of `keys`, as it changes. */
+export function useStoredAll<A>(
+  store: Store<A>,
+  keys: readonly string[],
+): readonly (A | undefined)[] {
+  const names = keys.join("\n");
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const leave = (names === "" ? [] : names.split("\n")).map((key) =>
+        store.subscribe(key, listener),
+      );
+      return () => {
+        for (const stop of leave) stop();
+      };
+    },
+    [store, names],
+  );
+  const last = useRef<readonly (A | undefined)[]>([]);
+  const read = () => {
+    const values = keys.map(store.peek);
+    const isSame =
+      values.length === last.current.length &&
+      values.every((value, index) => value === last.current[index]);
+    if (!isSame) last.current = values;
+    return last.current;
+  };
   return useSyncExternalStore(subscribe, read, read);
 }
 

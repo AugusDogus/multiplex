@@ -1,7 +1,7 @@
 import { Effect, Result, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { listingItems, type MediaItem, PlexCount } from "./library";
+import { listedRows, listingItems, type ListRow, type MediaItem, PlexCount } from "./library";
 import { pms, query } from "./pms";
 
 /**
@@ -63,9 +63,8 @@ const PagedListing = S.Struct({
 });
 
 export type BrowsePage = {
-  readonly items: readonly MediaItem[];
-  /** Rows the server sent, including any Multiplex cannot show, so paging never repeats them. */
-  readonly received: number;
+  /** What the server sent, each at its place, with any that Multiplex cannot show. */
+  readonly rows: readonly ListRow[];
   readonly totalSize: number;
 };
 
@@ -201,12 +200,8 @@ const withParams = (path: string, params: Record<string, string | number>) =>
 function list(ctx: PlexContext, server: VerifiedServer, op: string, path: string, start: number) {
   return pms(ctx, server, op, path, PagedListing).pipe(
     Effect.map((r): BrowsePage => {
-      const received = r.MediaContainer.Metadata?.length ?? 0;
-      return {
-        items: listingItems(r),
-        received,
-        totalSize: r.MediaContainer.totalSize ?? start + received,
-      };
+      const rows = listedRows(r);
+      return { rows, totalSize: r.MediaContainer.totalSize ?? start + rows.length };
     }),
   );
 }

@@ -328,6 +328,41 @@ export function decodeEach<A>(
 export const listingItems = (listing: typeof Listing.Type) =>
   decodeItems(listing.MediaContainer.Metadata ?? []);
 
+/** One row of a long list, at its own place there. */
+export type ListRow =
+  | { readonly kind: "Title"; readonly item: MediaItem }
+  /** Something that Multiplex cannot show, under the name the server gives it, if any. */
+  | { readonly kind: "Unshown"; readonly title: string | undefined };
+
+const Core = S.Struct({ ratingKey: S.String, key: S.String, type: S.String, title: S.String });
+const decodeCore = S.decodeUnknownResult(Core);
+const decodeName = S.decodeUnknownResult(S.Struct({ title: S.String }));
+
+/** An item without the details that make no sense, as long as it can be named and opened. */
+function decodeLeniently(raw: unknown): Result.Result<MediaItem, unknown> {
+  const whole = decodeItem(raw);
+  const core = decodeCore(raw);
+  if (Result.isSuccess(whole) || Result.isFailure(core)) return whole;
+  let fitting: Record<string, unknown> = { ...core.success };
+  for (const [name, value] of Object.entries(raw ?? {})) {
+    const more = { ...fitting, [name]: value };
+    if (Result.isSuccess(decodeItem(more))) fitting = more;
+  }
+  return decodeItem(fitting);
+}
+
+/**
+ * Every row of a listing, so that each keeps its place: with one left out, all that follow would
+ * move up as soon as its page is read.
+ */
+export const listedRows = (listing: typeof Listing.Type): readonly ListRow[] =>
+  (listing.MediaContainer.Metadata ?? []).map((raw): ListRow => {
+    const item = decodeLeniently(raw);
+    if (Result.isSuccess(item)) return { kind: "Title", item: item.success };
+    const named = decodeName(raw);
+    return { kind: "Unshown", title: Result.isSuccess(named) ? named.success.title : undefined };
+  });
+
 const RawChannel = S.Struct({
   id: S.optionalKey(S.String),
   key: S.optionalKey(S.String),

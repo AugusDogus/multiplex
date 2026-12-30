@@ -6,7 +6,7 @@ import { Library } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
 import { cn } from "../lib/utils";
 import { Route } from "./router";
-import { runResult } from "./run";
+import { runCancellable } from "./run";
 
 type Entry = {
   holders: number;
@@ -15,6 +15,7 @@ type Entry = {
   bytes: number;
   /** Asked for again, a picture that did not come is loaded again. */
   failed: boolean;
+  readonly stop: AbortController;
 };
 
 /**
@@ -56,17 +57,20 @@ function imagePool(client: WebClient): ImagePool {
   function source(server: VerifiedServer, connection: string): ImageSource {
     // Servers number their pictures alike, and can even share an address.
     const keyOf = (url: string) => `${connection} ${url}`;
-    async function load(url: string, entry: () => Entry | undefined) {
-      const result = await runResult(client.image(server, url));
+    async function load(url: string, signal: AbortSignal, entry: () => Entry | undefined) {
+      const result = await runCancellable(client.image(server, url), signal);
       const now = entry();
-      if (now === undefined) return undefined;
+      if (now === undefined || result === undefined) return undefined;
       if (Result.isFailure(result)) {
         now.failed = true;
         return undefined;
       }
       now.url = URL.createObjectURL(result.success);
       now.bytes = result.success.size;
-      if (now.holders === 0) trim();
+      if (now.holders === 0) {
+        unused.add(keyOf(url));
+        trim();
+      }
       return now.url;
     }
     return {
@@ -79,18 +83,20 @@ function imagePool(client: WebClient): ImagePool {
           unused.delete(key);
           if (existing.failed) {
             existing.failed = false;
-            existing.loaded = load(url, () =>
+            existing.loaded = load(url, existing.stop.signal, () =>
               entries.get(key) === existing ? existing : undefined,
             );
           }
           return existing.loaded;
         }
+        const stop = new AbortController();
         const entry: Entry = {
+          stop,
           holders: 1,
           url: undefined,
           bytes: 0,
           failed: false,
-          loaded: load(url, () => (entries.get(key) === entry ? entry : undefined)),
+          loaded: load(url, stop.signal, () => (entries.get(key) === entry ? entry : undefined)),
         };
         entries.set(key, entry);
         return entry.loaded;
@@ -102,6 +108,15 @@ function imagePool(client: WebClient): ImagePool {
         entry.holders -= 1;
         if (entry.holders > 0) return;
         if (entry.failed) return drop(key);
+        if (entry.url === undefined) {
+          // Out of the way of what is on screen now, unless that shows it too.
+          setTimeout(() => {
+            if (entry.holders > 0 || entry.url !== undefined || entries.get(key) !== entry) return;
+            drop(key);
+            entry.stop.abort();
+          });
+          return;
+        }
         unused.add(key);
         trim();
       },

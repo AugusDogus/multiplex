@@ -18,7 +18,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { type MouseEvent, useState } from "react";
+import { memo, type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { posterSize } from "~/app/itemPictures";
 import { useNearViewport } from "~/app/nearViewport";
@@ -42,6 +42,8 @@ export interface MediaPosterCardProps {
   readonly watched?: boolean | undefined;
   readonly priority?: boolean;
   readonly skeleton?: boolean;
+  /** Lines to leave room for under the title, where every card has to be as tall. */
+  readonly lines?: number | undefined;
   readonly onOpen: () => void;
   /** A mouse rests on it, or the keyboard stays on it: it may be opened next. */
   readonly onRest?: (() => void) | undefined;
@@ -81,6 +83,63 @@ const PLACEHOLDER_ICONS: Record<PosterCardShape, LucideIcon> = {
   channel: Radio,
 };
 
+const BlankLines = ({ count }: { readonly count: number }) =>
+  Array.from({ length: Math.max(0, count) }, (_, index) => (
+    <div key={index} aria-hidden="true">
+      {"\u00a0"}
+    </div>
+  ));
+
+/**
+ * The place of a card in a list, as large as the card would be: a plain box while the title is on
+ * its way, or the name of something that Multiplex cannot show. Memoized, as a list can have many.
+ */
+export const PosterPlace = memo(function PosterPlace(props: {
+  readonly shape: PosterCardShape;
+  readonly lines: number;
+  /** What a screen reader says of it. */
+  readonly label: string;
+  /** Set for what cannot be shown. */
+  readonly title?: string | undefined;
+}) {
+  const { shape, lines, title } = props;
+  const isComing = title === undefined;
+  const Icon = PLACEHOLDER_ICONS[shape];
+  return (
+    <div
+      // The keyboard can stop here, or it would leave a list that is still coming in.
+      tabIndex={0}
+      role="group"
+      aria-label={props.label}
+      aria-busy={isComing || undefined}
+      className={cn(
+        "mpx-tile focus-visible:ring-ring relative flex shrink-0 flex-col gap-2 rounded-md outline-none focus-visible:ring-2",
+        WIDTH_CLASSES[shape],
+      )}
+    >
+      <div
+        className={cn(
+          "bg-muted flex min-h-0 w-full items-center justify-center rounded-md shadow-lg",
+          ART_CLASSES[shape],
+        )}
+      >
+        {isComing ? null : (
+          <Icon className="text-muted-foreground size-8 opacity-40" aria-hidden="true" />
+        )}
+      </div>
+      <div className="flex w-full flex-col gap-1">
+        <div className="truncate text-sm leading-tight font-medium">{title ?? "\u00a0"}</div>
+        {lines > 0 ? (
+          <div className="text-muted-foreground text-xs leading-tight">
+            {isComing ? null : <div className="truncate">Cannot be shown</div>}
+            <BlankLines count={isComing ? lines : lines - 1} />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
 export function MediaPosterCard({
   title,
   subtitle,
@@ -91,6 +150,7 @@ export function MediaPosterCard({
   watched = false,
   priority = false,
   skeleton = false,
+  lines = 0,
   onOpen,
   onRest,
   onNavigateClick,
@@ -207,6 +267,7 @@ export function MediaPosterCard({
     </>
   );
 
+  const under = subtitle?.split("\n") ?? [];
   const metadataContent = (
     <>
       <h3
@@ -214,18 +275,19 @@ export function MediaPosterCard({
       >
         {title}
       </h3>
-      {subtitle ? (
+      {subtitle || lines > 0 ? (
         <div
           className={cn(
             "text-muted-foreground text-xs leading-tight",
             skeleton && "w-fit max-w-full",
           )}
         >
-          {subtitle.split("\n").map((line) => (
+          {under.map((line) => (
             <div key={line} className="truncate">
               {line}
             </div>
           ))}
+          <BlankLines count={lines - under.length} />
         </div>
       ) : null}
       {showWatched ? <span className="sr-only">Watched</span> : null}
