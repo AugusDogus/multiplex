@@ -357,6 +357,20 @@ describe("pins across servers", () => {
     expect(unpinned).toEqual([]);
   });
 
+  test("two pinned libraries of one name say which server each is on, and others do not", () => {
+    const pinned = [
+      SidebarPins.forSection(haus, films.section, true),
+      SidebarPins.forSection(attic, section("9", "movies", "movie", "Films").section, false),
+      SidebarPins.forSection(cabin, anime.section, false),
+    ];
+    const words = renderMain(catalog({ pinned })).replace(/<[^>]*>/g, "|");
+    expect(words).toMatch(/Films\|+ Haus\|/);
+    expect(words).toMatch(/Films\|+ Attic\|/);
+    expect(words).not.toMatch(/Anime\|+ Cabin/);
+    const alone = renderMain(catalog({ pinned: pinned.slice(0, 1) })).replace(/<[^>]*>/g, "|");
+    expect(alone).not.toMatch(/Films\|+ Haus/);
+  });
+
   test("the sidebar keeps pins of servers that have not answered, and drops deleted libraries", () => {
     const pinned = [
       SidebarPins.forSection(attic, section("7", "music", "artist", "Records").section, false),

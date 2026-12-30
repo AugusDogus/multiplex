@@ -48,6 +48,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **After a long pause** a video goes on where it was, even if the server has dropped the stream.
 - **The web player answers at once**: the picture follows the seek bar while you drag it, a tap on a phone brings the controls without a delay, a skip shows how far it went, and the settings show that a new audio track, subtitle or quality is on its way. Quality says what the file is, and recorded TV has Skip Commercial.
 - **Continue Watching in the web app** has what you began on all your servers, the latest first, as version 1 had: every server with a pinned library joins. Playing, marking and removing a card works on the server it is from.
+- **Pinned libraries with the same name** on two servers say in the web app which server each is on.
 - **Home in the web app stays on its server** when you open a library, a search result or a link on another one, and is there as you left it when you go back. Which server Home shows is chosen in Settings, or under You on a phone.
 - **Libraries on your other servers** open at once in the web app, and are there again when you go back to them. Before, the app first read everything that server has.
 - **Libraries in the web app**: Back undoes a filter or a sort, the Library button on a phone returns to the tab and filters you left, a library shows only the tabs that your server offers for it, and tabs and collections are links that open in a new tab.

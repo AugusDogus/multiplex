@@ -40,6 +40,7 @@ import {
 import { useSidebar } from "~/components/ui/sidebar-context";
 import { Account, type AccountLink } from "./account";
 import {
+  hasTwin,
   type LibraryRowActions,
   rowKey,
   SidebarAll,
@@ -201,7 +202,12 @@ export function AppSidebar({
               </SidebarMenuItem>
 
               {pins.map((row) => (
-                <SidebarLibraryItem key={rowKey(row)} row={row} {...rowActions} />
+                <SidebarLibraryItem
+                  key={rowKey(row)}
+                  row={row}
+                  namesServer={hasTwin(row, pins)}
+                  {...rowActions}
+                />
               ))}
 
               <SidebarMenuItem>
