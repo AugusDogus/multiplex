@@ -82,6 +82,7 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.TrackMenu
+import gg.multiplex.android.playback.waitMessage
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
@@ -358,15 +359,18 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         Fading(controls, Modifier.align(Alignment.TopCenter)) { TitleBar(playing?.item, status, live = liveView, sync, viewModel) }
         if (heldFrom != null) HoldPill(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = spacing.half))
         val error = status.error
-        if (error != null) {
-            val canLower = canPickQuality && quality.lower() != null
+        val waitsFor = status.waitsFor.takeIf { error == null }
+        val canLower = canPickQuality && quality.lower() != null
+        val problem = error?.message(inRoom = synced, canLower) ?: waitsFor?.let { waitMessage(it, loaded?.server?.name, status.paused, inRoom = synced) }
+        if (problem != null) {
             PlaybackErrorBanner(
-                error.message(inRoom = synced, canLower),
+                problem,
                 status.errorDetails,
-                canLowerQuality = canLower,
+                canLowerQuality = canLower && error != null,
                 onRetry = viewModel::retryPlayback,
                 onLowerQuality = viewModel::lowerQuality,
                 modifier = Modifier.align(Alignment.Center).safeDrawingPadding(),
+                waits = waitsFor != null,
             )
         } else {
             Fading(controls && !panelOpen, Modifier.align(Alignment.Center)) {

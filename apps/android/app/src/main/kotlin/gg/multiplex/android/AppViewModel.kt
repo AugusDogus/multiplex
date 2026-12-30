@@ -1857,7 +1857,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is PlexResult.Ok -> {
                 val intent = planned.value
                 val track = if (item.type == "track") MediaTrack.Audio else MediaTrack.Video
-                QueueEntry(intent, nowPlaying(h, item, track, live = intent is PlaybackIntent.Hls && intent.live))
+                val film = item.duration.takeIf { track == MediaTrack.Video && intent is PlaybackIntent.Hls && !intent.live }
+                QueueEntry(intent, nowPlaying(h, item, track, live = intent is PlaybackIntent.Hls && intent.live), filmMs = film)
             }
         }
     }

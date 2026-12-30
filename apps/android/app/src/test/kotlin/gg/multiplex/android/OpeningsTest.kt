@@ -97,7 +97,7 @@ class OpeningsTest {
 
     @Test
     fun `a channel is not prepared from anywhere, and music is`() {
-        server { 503 }.use { pms ->
+        server { 400 }.use { pms ->
             player { player ->
                 player.setMediaItems(listOf(pms.stream("live", path = "/livetv/sessions/9")), 0, 50_000)
                 player.prepare()

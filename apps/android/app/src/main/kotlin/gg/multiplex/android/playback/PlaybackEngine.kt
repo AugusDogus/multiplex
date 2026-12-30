@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.Skip
+import gg.multiplex.core.reach.ServerLoss
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,8 +23,11 @@ data class NowPlaying(
     val local: Boolean = false,
 )
 
-/** [placeMs] is where it goes on from once the queue gets to it. */
-data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying, val placeMs: Long = 0)
+/**
+ * [placeMs] is where it goes on from once the queue gets to it. [filmMs] is how long the film is, for a
+ * stream that the server makes and can leave unfinished.
+ */
+data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying, val placeMs: Long = 0, val filmMs: Long? = null)
 
 /** Why the player stopped. */
 enum class PlaybackProblem(private val cause: String) {
@@ -39,6 +43,17 @@ enum class PlaybackProblem(private val cause: String) {
         if (inRoom) "Trying again goes on from where the room is." else "Your place is kept.",
     ).joinToString(" ")
 }
+
+/** What the player says while it waits for its server. Paused, it stays so once the server answers. */
+fun waitMessage(loss: ServerLoss, server: String?, paused: Boolean, inRoom: Boolean): String = listOf(
+    "${ServerLoss.title(server)}.",
+    loss.reason,
+    when {
+        inRoom -> "Once it answers, this goes on from where the room is."
+        paused -> "Your place is kept."
+        else -> "Once it answers, this goes on by itself from the same place."
+    },
+).joinToString(" ")
 
 sealed interface PlaybackStatus {
     data object Idle : PlaybackStatus
@@ -66,6 +81,8 @@ sealed interface PlaybackStatus {
         val nearestLiveMs: Long = behindLiveMs,
         /** The picture stands still although the player plays: see [PlaybackEngine.hold]. */
         val held: Boolean = false,
+        /** Nothing is left to play, and the server does not send more. The player keeps asking, and goes on by itself. */
+        val waitsFor: ServerLoss? = null,
     ) : PlaybackStatus {
         /** The moment of the broadcast on screen at wall time [nowMs], which is [elapsedMs] on the clock of [sampledAtMs]. */
         fun broadcastAt(nowMs: Long, elapsedMs: Long): Long =
@@ -192,7 +209,7 @@ interface PlaybackEngine {
     /** Streams that stopped the player, as they fail. The same failure also shows in [status]. */
     val failures: Flow<StreamFailure> get() = emptyFlow()
 
-    /** Re-prepares the current item after a playback error, keeping its position. */
+    /** Opens the current item again after a playback error, or at once while it waits for the server, at its place. */
     fun retry() = Unit
 
     /** Video output. ExoPlayer renders into a `SurfaceView` for HDR and secure-path playback. */

@@ -30,12 +30,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import gg.multiplex.android.playback.CueLayout
 import gg.multiplex.android.playback.SubtitleCue
+import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
@@ -131,9 +134,9 @@ fun ImageSubtitles(cues: List<SubtitleCue>, videoAspectRatio: Float?, modifier: 
 
 private val BannerWidth = 480.dp
 
-/** Playback failure over the video, with the two recoveries the message names. */
+/** Playback failure over the video, with the two recoveries the message names. With [waits] the player still tries by itself. */
 @Composable
-fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Boolean, onRetry: () -> Unit, onLowerQuality: () -> Unit, modifier: Modifier = Modifier) {
+fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Boolean, onRetry: () -> Unit, onLowerQuality: () -> Unit, modifier: Modifier = Modifier, waits: Boolean = false) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Column(
@@ -146,7 +149,7 @@ fun PlaybackErrorBanner(message: String, details: String?, canLowerQuality: Bool
         verticalArrangement = Arrangement.spacedBy(spacing.half),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.ErrorOutline, null, tint = palette.warning)
+            if (waits) BusySpinner(Modifier.size(spacing.gutter).semantics { contentDescription = "Trying again" }) else Icon(Icons.Default.ErrorOutline, null, tint = palette.warning)
             Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
         }
         ErrorActions(details) {

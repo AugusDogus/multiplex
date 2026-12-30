@@ -3,6 +3,8 @@ package gg.multiplex.android.playback
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -25,6 +27,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ScrubbingModeParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -34,8 +39,10 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import gg.multiplex.android.MainActivity
 import gg.multiplex.android.MultiplexApplication
+import gg.multiplex.core.playback.FilmLength
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.StreamRecovery
+import gg.multiplex.core.reach.ServerLoss
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +65,14 @@ internal object PlaybackCueBridge {
 
     var bufferedPositionMs: (() -> Long)? = null
 
+    /** Set while the player has nothing left to play and its server does not send more. */
+    private val _waitsFor = MutableStateFlow<ServerLoss?>(null)
+    val waitsFor: StateFlow<ServerLoss?> = _waitsFor.asStateFlow()
+
+    fun publishWait(loss: ServerLoss?) {
+        _waitsFor.value = loss
+    }
+
     private val _failures = MutableSharedFlow<StreamFailure>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val failures: SharedFlow<StreamFailure> = _failures.asSharedFlow()
 
@@ -79,6 +94,7 @@ internal object PlaybackCueBridge {
     fun clear() {
         _cues.value = emptyList()
         _videoAspectRatio.value = null
+        _waitsFor.value = null
     }
 }
 
@@ -105,8 +121,17 @@ class PlaybackService : MediaSessionService() {
         val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
             spec.withUri(openings.of(spec.uri)).also { decide(http, it) }
         }
+        val main = Handler(Looper.getMainLooper())
+        val recovery = StreamRecovery(SystemClock::elapsedRealtime)
+        var onLoss = {}
         val player = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(StreamSources(sources))
+            .setMediaSourceFactory(
+                StreamSources(sources) { item ->
+                    PatientLoads(recovery, item.localConfiguration?.subtitleConfigurations.orEmpty().map { it.uri }.toSet()) { main.post { onLoss() } }
+                },
+            )
+            // [recovery] gives up before this does.
+            .setStuckBufferingDetectionTimeoutMs((StreamRecovery.PATIENCE_MS + 60_000).toInt())
             // Without the keyframe before the playhead, a skip to a place before the next one can decode
             // nothing, and the player would throw its buffer away and load it again.
             .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(0, true).build())
@@ -116,8 +141,22 @@ class PlaybackService : MediaSessionService() {
             .build()
         // A hold keeps every track, and goes on from the very picture it stood at.
         player.scrubbingModeParameters = ScrubbingModeParameters.Builder().setDisabledTrackTypes(emptySet()).build()
-        val recovery = StreamRecovery(SystemClock::elapsedRealtime)
+        val foreseen = ForeseenPlayer(player, openings)
+        fun tellWait() {
+            when (player.playbackState) {
+                Player.STATE_BUFFERING -> if (player.totalBufferedDuration < NOTHING_LEFT_MS) recovery.ranOut()
+                Player.STATE_READY -> recovery.plays()
+            }
+            PlaybackCueBridge.publishWait(recovery.waitsFor.takeIf { player.playbackState == Player.STATE_BUFFERING })
+        }
+        onLoss = ::tellWait
         openings.follow(player)
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+                recovery.flows()
+                tellWait()
+            }
+        })
         player.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
                 PlaybackCueBridge.publishCues(
@@ -134,6 +173,8 @@ class PlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 transcodes.transition(mediaItem?.mediaId)
+                recovery.reset()
+                tellWait()
                 if (mediaItem == null) return
                 places.enter(mediaItem.mediaId, mediaItem.placeMs, loaded = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)?.let(player::seekTo)
             }
@@ -146,6 +187,10 @@ class PlaybackService : MediaSessionService() {
                     player.prepare()
                     return
                 }
+                if (serverLoss(error) != null && recovery.goesOn()) {
+                    player.prepare()
+                    return
+                }
                 val stream = player.currentMediaItem?.localConfiguration ?: return
                 val renderer = (error as? ExoPlaybackException)?.takeIf { it.type == ExoPlaybackException.TYPE_RENDERER }
                 val fault = StreamFailure.fault(error.errorCode, renderer?.let { player.getRendererType(it.rendererIndex) })
@@ -153,12 +198,14 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && FilmLength.isCut(player.currentPosition, player.currentMediaItem?.filmMs) && recovery.reopensDropped()) foreseen.reopen()
                 // Read from the player: a stream reopened in `onPlayerError` is no longer idle, and
                 // stopping its session here would end the one just started under the same ID.
                 when (player.playbackState) {
                     Player.STATE_ENDED, Player.STATE_IDLE -> transcodes.stop()
                     Player.STATE_BUFFERING -> transcodes.transition(player.currentMediaItem?.mediaId)
                 }
+                tellWait()
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -168,18 +215,19 @@ class PlaybackService : MediaSessionService() {
         PlaybackCueBridge.bufferedPositionMs = player::getBufferedPosition
         // Tapping the media notification brings back the one activity, wherever it was left.
         val app = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        session = MediaSession.Builder(this, ForeseenPlayer(player, openings)).setSessionActivity(app).setCallback(Holds(player)).build()
+        session = MediaSession.Builder(this, foreseen).setSessionActivity(app).setCallback(Commands(player) { recovery.reset(); foreseen.reopen() }).build()
     }
 
     /**
-     * [HOLD] from our own controller stands the picture still by the player's scrubbing mode, in which
-     * it still counts as playing, here and in the system's media controls.
+     * What our own controller asks beyond the usual. [HOLD] stands the picture still by the player's
+     * scrubbing mode, in which it still counts as playing, here and in the system's media controls.
+     * [REOPEN] asks the server for the stream now.
      */
-    private inner class Holds(private val player: ExoPlayer) : MediaSession.Callback {
+    private inner class Commands(private val player: ExoPlayer, private val onReopen: () -> Unit) : MediaSession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(if (controller.packageName == packageName) commands.buildUpon().add(HOLD).build() else commands)
+                .setAvailableSessionCommands(if (controller.packageName == packageName) commands.buildUpon().add(HOLD).add(REOPEN).build() else commands)
                 .build()
         }
 
@@ -189,8 +237,11 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand != HOLD) return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
-            player.isScrubbingModeEnabled = args.getBoolean(HELD)
+            when (customCommand) {
+                HOLD -> player.isScrubbingModeEnabled = args.getBoolean(HELD)
+                REOPEN -> onReopen()
+                else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
@@ -246,13 +297,23 @@ class PlaybackService : MediaSessionService() {
     internal companion object {
         val HOLD = SessionCommand("gg.multiplex.android.HOLD", Bundle.EMPTY)
 
+        val REOPEN = SessionCommand("gg.multiplex.android.REOPEN", Bundle.EMPTY)
+
         /** Whether [HOLD] begins or ends one. */
         const val HELD = "held"
 
         /** Where a title goes on from, in its metadata's extras. */
         const val PLACE = "place"
+
+        /** How long the film is, where a stream of it could be cut short. */
+        const val FILM_LENGTH = "filmLength"
+
+        /** With less than this ahead, a player that buffers waits for the server and not for its decoder. */
+        private const val NOTHING_LEFT_MS = 1_000L
     }
 }
 
 /** Where the title goes on from once the queue gets to it. */
 internal val MediaItem.placeMs: Long get() = mediaMetadata.extras?.getLong(PlaybackService.PLACE) ?: 0
+
+internal val MediaItem.filmMs: Long? get() = mediaMetadata.extras?.getLong(PlaybackService.FILM_LENGTH)?.takeIf { it > 0 }
