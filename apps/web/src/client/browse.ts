@@ -259,7 +259,7 @@ export const Browse = {
           if (Result.isFailure(hub)) return [];
           const { hubIdentifier, key, title, Metadata } = hub.success;
           const id = hubIdentifier ?? title;
-          // Playlists open from their library's tab; they have no page of their own.
+          // Playlists open from their library's tab, not from Home.
           const items = listingItems({ MediaContainer: { Metadata: Metadata ?? [] } }).filter(
             (item) => item.type !== "playlist",
           );

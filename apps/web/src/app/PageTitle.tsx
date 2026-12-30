@@ -27,6 +27,7 @@ export const PageName = {
         return library ?? "Library";
       case "Hub":
       case "Collection":
+      case "Playlist":
         return view.title;
       case "Person":
         return view.name;

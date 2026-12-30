@@ -163,6 +163,12 @@ test("playlists: list, create, add, read back and delete", async () => {
   const items = await run(client.playlistItems(server, created.ratingKey));
   expect(items.map((i) => i.ratingKey)).toEqual(["101", "102"]);
 
+  // As its address opens it: by its number alone.
+  expect(await run(client.playlist(server, created.ratingKey))).toMatchObject({
+    title: "Weekend",
+    leafCount: 2,
+  });
+
   await run(client.deletePlaylist(server, created));
   expect((await run(client.playlists(server))).map((p) => p.ratingKey)).toEqual(["801"]);
 });

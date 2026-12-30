@@ -63,6 +63,7 @@ describe("The server an address names", () => {
       { kind: "Item", ratingKey: "102" },
       { kind: "Watch", ratingKey: "102" },
       { kind: "Collection", ratingKey: "901", title: "Heists" },
+      { kind: "Playlist", ratingKey: "801", title: "Friday" },
       { kind: "Section", sectionKey: "4" },
       {
         kind: "Section",
@@ -78,6 +79,7 @@ describe("The server an address names", () => {
       "/item/102?server=9f2b7c0de1",
       "/watch/102?server=9f2b7c0de1",
       "/collection/901?title=Heists&server=9f2b7c0de1",
+      "/playlist/801?title=Friday&server=9f2b7c0de1",
       "/library?section=4&server=9f2b7c0de1",
       "/library?section=4&pivot=library&genre=3&sort=titleSort&server=9f2b7c0de1",
       "/hub?key=%2Fhubs%2Fhome%2FrecentlyAdded&title=New&server=9f2b7c0de1",

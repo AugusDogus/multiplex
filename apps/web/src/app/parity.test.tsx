@@ -539,6 +539,7 @@ const screens: readonly Screen[] = [
         onSelect={noop}
         onOpenCollection={noop}
         onTune={noop}
+        onOpenPlaylist={noop}
       />
     ),
     controls: ["Sort by Title", "Loading TV Shows"],

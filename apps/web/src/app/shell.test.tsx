@@ -122,6 +122,7 @@ const render = (data: Catalog, route: MediaKind | null | LibraryRoute) =>
       onSelect={noop}
       onOpenCollection={noop}
       onTune={noop}
+      onOpenPlaylist={noop}
     />,
   );
 

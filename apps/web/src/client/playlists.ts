@@ -1,7 +1,12 @@
 import { Effect, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { PlaylistUnsupported, type RequestError, type UnsafeServerPath } from "./errors";
+import {
+  ItemNotFound,
+  PlaylistUnsupported,
+  type RequestError,
+  type UnsafeServerPath,
+} from "./errors";
 import {
   decodeEach,
   Listing,
@@ -90,6 +95,25 @@ export const Playlists = {
     pms(ctx, server, "List playlists", "/playlists", Listing).pipe(
       Effect.map((r) => decodeEach(decodePlaylist, r)),
     ),
+
+  /** One playlist, for example the one an address names. */
+  get: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) => {
+    const key = `/playlists/${encodeURIComponent(ratingKey)}`;
+    return pms(ctx, server, `Load playlist ${ratingKey}`, key, Listing).pipe(
+      Effect.flatMap((r) => {
+        const [playlist] = decodeEach(decodePlaylist, r);
+        return playlist === undefined
+          ? Effect.fail(
+              new ItemNotFound({
+                key,
+                message: `${server.name} does not have this playlist any more.`,
+                detail: `No playlist at ${key}`,
+              }),
+            )
+          : Effect.succeed(playlist);
+      }),
+    );
+  },
 
   items: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
     pms(

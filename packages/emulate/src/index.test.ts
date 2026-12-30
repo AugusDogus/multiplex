@@ -1339,6 +1339,10 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
   expect(await (await request(`/playlists/${newPlKey}/items`, token)).json()).toMatchObject({
     MediaContainer: { size: 2 },
   });
+  expect(await (await request(`/playlists/${newPlKey}`, token)).json()).toMatchObject({
+    MediaContainer: { size: 1, Metadata: [{ title: "Weekend", leafCount: 2 }] },
+  });
+  expect((await request("/playlists/9999", token)).status).toBe(404);
   expect((await request(`/playlists/${newPlKey}`, token, "DELETE")).status).toBe(200);
 
   // Discover Watchlist
