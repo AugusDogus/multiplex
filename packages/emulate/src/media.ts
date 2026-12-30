@@ -627,11 +627,11 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       if (!sec) return Response.json({ error: "Unknown library section." }, { status: 404 });
       const count = unsigned(q.get("count") ?? "12") ?? 12;
       const secItems = items.filter((i) => i.ratingKey.startsWith(sectionHub)).map(decorate);
-      const cwItems = history
+      const begun = history
         .recent()
         .filter((k) => k.startsWith(sectionHub))
-        .flatMap((k) => secItems.filter((i) => i.ratingKey === k))
-        .slice(0, count);
+        .flatMap((k) => secItems.filter((i) => i.ratingKey === k));
+      const cwItems = begun.slice(0, count);
       const recentItems = secItems.toSorted((a, b) => b.addedAt - a.addedAt).slice(0, count);
       const Hub = [
         ...(cwItems.length > 0
@@ -642,6 +642,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
                 type: sec.type,
                 title: "Continue Watching",
                 size: cwItems.length,
+                more: begun.length > count,
                 Metadata: cwItems,
               },
             ]
@@ -654,6 +655,7 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
                 type: sec.type,
                 title: `Recently Added in ${sec.title}`,
                 size: recentItems.length,
+                more: secItems.length > count,
                 Metadata: recentItems,
               },
             ]

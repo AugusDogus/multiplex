@@ -1290,7 +1290,10 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
   const hubsRes = await request("/hubs/sections/1?count=5", token);
   expect(hubsRes.status).toBe(200);
   expect(await hubsRes.json()).toMatchObject({
-    MediaContainer: { Hub: [{ hubIdentifier: "movie.recentlyadded.1" }] },
+    MediaContainer: { Hub: [{ hubIdentifier: "movie.recentlyadded.1", more: false }] },
+  });
+  expect(await (await request("/hubs/sections/1?count=1", token)).json()).toMatchObject({
+    MediaContainer: { Hub: [{ hubIdentifier: "movie.recentlyadded.1", size: 1, more: true }] },
   });
 
   // Collections + children

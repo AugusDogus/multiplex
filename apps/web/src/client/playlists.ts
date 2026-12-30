@@ -1,4 +1,4 @@
-import { Effect, Schema as S, SchemaTransformation } from "effect";
+import { Effect, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { PlaylistUnsupported, type RequestError, type UnsafeServerPath } from "./errors";
@@ -9,27 +9,13 @@ import {
   type MediaItem,
   type MediaKind,
   PlexCount,
+  PlexFlag,
 } from "./library";
 import { pms, pmsVoid, query } from "./pms";
 
 const PlaylistType = S.Literals(["video", "audio", "photo"]);
 /** What a playlist holds; Plex keeps films and episodes, music and photos in separate lists. */
 export type PlaylistType = typeof PlaylistType.Type;
-
-/** PMS sends `smart` as a boolean, a bit or a bit string depending on version and endpoint. */
-const PlexFlag = S.Union([
-  S.Boolean,
-  S.BooleanFromBit,
-  S.Literals(["0", "1"]).pipe(
-    S.decodeTo(
-      S.Boolean,
-      SchemaTransformation.transform({
-        decode: (bit) => bit === "1",
-        encode: (flag): "0" | "1" => (flag ? "1" : "0"),
-      }),
-    ),
-  ),
-]);
 
 /** A playlist on the server (`GET /playlists`). Smart playlists fill themselves from a filter. */
 const Playlist = S.Struct({

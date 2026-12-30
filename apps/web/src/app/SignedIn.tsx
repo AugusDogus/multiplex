@@ -28,7 +28,7 @@ import { MusicPlayer } from "./MusicPlayer";
 import { navigation } from "./navigation";
 import { home, idle, type Page, routeOf, type View } from "./page";
 import { usePageActions } from "./pageActions";
-import { nextEpisode, resumeEpisode } from "./nextEpisode";
+import { hasEpisodes, nextEpisode, resumeEpisode } from "./nextEpisode";
 import { PagedGrid } from "./PagedGrid";
 import { PageNotice } from "./PageNotice";
 import { HiddenHeading, PageName, PageTitle } from "./PageTitle";
@@ -95,9 +95,13 @@ export function SignedIn(props: {
   /** The open item in full, which names its library and parents for the breadcrumbs. */
   const [detailed, setDetailed] = useState<MediaItem>();
 
-  /** Plays `item`, and after a song what follows it in `list`. */
-  const play = (item: MediaItem, list?: readonly MediaItem[]) =>
-    void (item.type === "track" ? music.play(item, list) : player.play(item));
+  /** Plays `item`, or the episode it goes on with, and after a song what follows it in `list`. */
+  async function start(item: MediaItem, list?: readonly MediaItem[]) {
+    if (item.type === "track") return music.play(item, list);
+    const watched = await episodeOf(item, "Play", `${item.title} could not start.`);
+    if (watched !== undefined) await player.play(watched);
+  }
+  const play = (item: MediaItem, list?: readonly MediaItem[]) => void start(item, list);
 
   // A film, a channel or a room takes the place of the music.
   const takesOver = stage.kind === "Together" || stage.kind === "Playing";
@@ -127,27 +131,36 @@ export function SignedIn(props: {
   const saved = Storage.library(here);
   const lastLibrary = saved !== undefined && LibraryTabs.has(catalog, saved) ? saved : undefined;
 
-  /** Picks friends for `item`, or for the episode that a show or season goes on with. */
-  async function inviteTo(item: MediaItem) {
-    if (item.type !== "show" && item.type !== "season")
-      return page.setModal({ kind: "Invite", item });
+  /**
+   * What is watched of `item`: itself, or the episode that a show or season goes on with. Without
+   * one it says so, after what `failed`; nothing, when something else was asked for meanwhile.
+   */
+  async function episodeOf(item: MediaItem, topic: "Play" | "Room", failed: string) {
+    if (!hasEpisodes(item)) return item;
     const resume = resumeEpisode(item, catalog.continueWatching);
-    if (resume !== undefined) return page.setModal({ kind: "Invite", item: resume });
+    if (resume !== undefined) return resume;
     const turn = page.begin();
     page.setStatus(`Finding the next episode of ${item.title}`);
     const found = await runResult(nextEpisode(client, catalog.server, item));
-    if (turn.isOver()) return;
+    if (turn.isOver()) return undefined;
     page.setStatus(null);
     if (Result.isSuccess(found) && found.success !== undefined) {
-      notices.settle("Room");
-      return page.setModal({ kind: "Invite", item: found.success });
+      notices.settle(topic);
+      return found.success;
     }
     notices.say(
-      "Room",
+      topic,
       Result.isFailure(found)
-        ? Problem.of(found.failure, { before: `${item.title} could not be opened together.` })
+        ? Problem.of(found.failure, { before: failed })
         : Problem.say(`${item.title} has no episodes to watch yet.`),
     );
+    return undefined;
+  }
+
+  /** Picks friends for `item`, or for the episode that a show or season goes on with. */
+  async function inviteTo(item: MediaItem) {
+    const watched = await episodeOf(item, "Room", `${item.title} could not be opened together.`);
+    if (watched !== undefined) page.setModal({ kind: "Invite", item: watched });
   }
   const watchTogether = (item: MediaItem) => void inviteTo(item);
 
@@ -156,9 +169,7 @@ export function SignedIn(props: {
     onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
     onPlay: play,
     onWatchTogether: watchTogether,
-    onOpenHub: ({ key, title }) => {
-      if (key !== undefined) nav.open({ kind: "Hub", key, title });
-    },
+    onOpenHub: ({ key, title }) => nav.open({ kind: "Hub", key, title }),
     onOpenWatchlist: () => nav.open({ kind: "Watchlist" }),
     onOpenRoom: (id) => void rooms.open(id, "push"),
     onRemoveFromContinueWatching: (item) => void progress.removeFromContinueWatching(item),
@@ -392,6 +403,7 @@ export function SignedIn(props: {
                       onSelect={items.open}
                       onPlay={play}
                       onWatchTogether={watchTogether}
+                      onOpenHub={pageActions.onOpenHub}
                       onOpenCollection={(collection, sectionKey) => {
                         const { ratingKey, title } = collection;
                         shelve(ratingKey, sectionKey);
@@ -406,7 +418,7 @@ export function SignedIn(props: {
                         listKey={`${catalog.server.machineIdentifier}:${view.key}`}
                         load={(options) => client.hubPage(catalog.server, view.key, options)}
                         label={view.title}
-                        shape="poster"
+                        shape={LibraryTabs.rowShape(catalog, view.key)}
                         emptyMessage={`${view.title} is empty.`}
                         onSelect={items.open}
                         onPlay={play}

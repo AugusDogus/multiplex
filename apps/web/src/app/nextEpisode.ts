@@ -35,7 +35,11 @@ export const firstToWatch = (episodes: readonly MediaItem[]) => {
   return playable.find((episode) => !Library.isWatched(episode)) ?? playable[0];
 };
 
-/** The season to open first: the earliest one with something left to watch. */
+/** The season to open first: the earliest one with something left to watch, specials last. */
 export function defaultSeason(seasons: readonly MediaItem[]) {
-  return seasons.find((s) => !Library.isWatched(s) && s.index !== 0) ?? seasons[0];
+  const regular = seasons.filter((season) => season.index !== 0);
+  return regular.find((season) => !Library.isWatched(season)) ?? regular[0] ?? seasons[0];
 }
+
+/** Whether an item is watched an episode at a time, from the one it goes on with. */
+export const hasEpisodes = (item: MediaItem) => item.type === "show" || item.type === "season";
