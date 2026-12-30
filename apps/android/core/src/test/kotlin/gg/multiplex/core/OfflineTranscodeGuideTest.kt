@@ -78,7 +78,7 @@ class OfflineTranscodeGuideTest {
         val second = ok(PlaybackPlanner.plan(identity, server, movie(), canDirectPlay, 0, Viewport(1f, 1f), PlaybackQuality.P720, newSession = { ids.removeFirst() })).hls()
         assertEquals("s-1", first.transcodeSession)
         assertEquals("s-1", first.url.toHttpUrl().queryParameter("session"))
-        assertEquals("s-1", first.url.toHttpUrl().queryParameter("X-Plex-Session-Identifier"))
+        assertNull("progress reports have no such name either", first.url.toHttpUrl().queryParameter("X-Plex-Session-Identifier"))
         assertEquals("s-2", second.transcodeSession)
         val live = MediaItem(ratingKey = "9", key = "/livetv/9", type = "channel", title = "News", media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part("/livetv/9/live.m3u8", "m3u8")))))
         assertNull((ok(PlaybackPlanner.plan(identity, server, live, canDirectPlay, 0, Viewport(1f, 1f))).hls()).transcodeSession)

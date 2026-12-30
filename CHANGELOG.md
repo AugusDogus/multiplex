@@ -82,6 +82,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android, iPhone, iPad and Apple TV: the dashboard of your Plex server shows what a device really gets, such as converted sound, and not only what is in the file.
 - Android phones and TV: 4K and HEVC films that need only their sound converted no longer turn plain green in places.
 - Web on iPhone: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. Films also start and jump sooner there.
 - Android phones and TV: a jump to a place that is not loaded goes on sooner in a video that the server converts. Going forward again to where you were before a jump back no longer leaves the picture standing still.
