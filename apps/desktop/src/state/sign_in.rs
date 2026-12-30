@@ -28,6 +28,9 @@ pub enum Browser {
     Refused,
 }
 
+/// Begins what is said to a press that needs a server that is gone.
+pub(super) const HAS_TO_WAIT: &str = "That has to wait until";
+
 /// Digits in a Plex Home PIN.
 pub(crate) const PIN_LENGTH: usize = 4;
 
@@ -152,7 +155,7 @@ impl DesktopState {
         self.tuning = None;
         self.status = match self.notice() {
             Some(gone) if error.is_lost() => {
-                format!("That has to wait until {} answers.", gone.server_name())
+                format!("{HAS_TO_WAIT} {} answers.", gone.server_name())
             }
             _ => error.to_string(),
         };
