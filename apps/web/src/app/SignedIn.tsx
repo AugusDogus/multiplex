@@ -80,7 +80,7 @@ export function SignedIn(props: {
   const seats = useRoomSeats(ready, notices);
   const nav = navigation(ready, page, seats, notices);
   const items = itemPages(ready, page, nav, notices);
-  const player = playing(ready, page, nav, items, notices);
+  const player = playing(ready, page, nav, items);
   const rooms = roomPages(ready, account, page, nav, seats, notices);
   const elsewhere = serverPages(ready, account, page, nav, items, notices);
   const music = useMusic(ready, notices);
@@ -88,7 +88,7 @@ export function SignedIn(props: {
     ready,
     props.freshness,
     page,
-    { nav, items, music, rooms, servers: elsewhere },
+    { nav, items, music, player, rooms, servers: elsewhere },
     notices,
   );
   useShortcuts(page);
@@ -277,7 +277,7 @@ export function SignedIn(props: {
       case "Photo":
         return PageName.item(stage.photo);
       case "Playing":
-        return PageName.playing(PageName.item(stage.planned.item));
+        return PageName.playing(PageName.item(stage.item));
       case "Listening":
         return PageName.playing(music.playing?.song.title ?? "Music");
       case "Together":
@@ -568,10 +568,10 @@ export function SignedIn(props: {
 
               {stage.kind === "Playing" ? (
                 <SoloPlayer
-                  key={stage.planned.item.ratingKey}
+                  key={stage.item.ratingKey}
                   client={client}
                   server={catalog.server}
-                  planned={stage.planned}
+                  playing={stage}
                   onClose={() => nav.back()}
                   onPlayNext={player.playNext}
                   onProgressSaved={progress.refresh}

@@ -37,6 +37,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { cn } from "../lib/utils";
+import type { PlayerStage } from "./page";
 import { itemPosterThumb } from "./Home";
 import {
   type Flow,
@@ -776,41 +777,41 @@ const OverPicture = (props: { readonly children: ReactNode }) => (
 export function SoloPlayer(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
-  readonly planned: Planned;
+  /** Its stream can still be on the way: the player is there before it. */
+  readonly playing: PlayerStage;
   readonly onClose: () => void;
-  /**
-   * Resolves to why the item could not start; `leaving` runs right before it replaces this one.
-   * `quality` is what the viewer picked here, if they did.
-   */
-  readonly onPlayNext: (
-    item: MediaItem,
-    leaving: () => void,
-    quality: Quality | undefined,
-  ) => Promise<Problem | undefined>;
+  /** Puts `item` in place of this one. `quality` is what the viewer picked here, if they did. */
+  readonly onPlayNext: (item: MediaItem, quality: Quality | undefined) => void;
   /** After the final `stopped` report lands, so Continue Watching reflects this session. */
   readonly onProgressSaved: () => void;
 }) {
   const { client, server } = props;
-  const [planned, setPlanned] = useState(props.planned);
+  const { stream, channel: wanted } = props.playing;
+  const opened = stream.kind === "Open" ? stream.planned : null;
+  /** The stream that took the place of the first: another quality, other tracks, or started again. */
+  const [replaced, setReplaced] = useState<{
+    readonly planned: Planned;
+    readonly resume: Resume;
+  }>();
+  const planned = replaced?.planned ?? opened;
+  const item = planned?.item ?? props.playing.item;
+  const intent = planned?.intent;
   // Opening an item plays it from its resume point.
-  const [start, setStart] = useState<Resume>({
-    atSeconds: Library.resumeMs(props.planned.item) / 1000,
+  const start: Resume = replaced?.resume ?? {
+    atSeconds: Library.resumeMs(item) / 1000,
     autoplay: true,
-  });
+  };
   const notices = useNotice();
   const [next, setNext] = useState<MediaItem | undefined>(undefined);
   const [autoPlay, setAutoPlay] = useState(Storage.autoPlay);
   const handle = useRef<TransportHandle>(null);
   const [flow, setFlow] = useState<Flow>("Playing");
   const { say } = notices;
-  const { item, intent } = planned;
   // A re-plan swaps in the item with its new stream pair; the episode itself never changes here.
-  const opened = props.planned.item;
+  const episode = opened?.item.type === "episode" ? opened.item : undefined;
   const progress = useProgress(client, server, item, notices);
-  const onReplanned = (replanned: Planned, resume: Resume) => {
-    setPlanned(replanned);
-    setStart(resume);
-  };
+  const onReplanned = (replanned: Planned, resume: Resume) =>
+    setReplaced({ planned: replanned, resume });
   const settings = useTrackSettings({
     client,
     server,
@@ -827,10 +828,10 @@ export function SoloPlayer(props: {
   });
 
   useEffect(() => {
-    if (opened.type !== "episode") return;
+    if (episode === undefined) return;
     let cancelled = false;
     // Next in the season, else the first episode of the next season.
-    runResult(resolveUpNext(opened, (ratingKey) => client.children(server, ratingKey))).then(
+    runResult(resolveUpNext(episode, (ratingKey) => client.children(server, ratingKey))).then(
       (result) => {
         if (cancelled) return;
         if (Result.isSuccess(result)) setNext(result.success);
@@ -841,18 +842,20 @@ export function SoloPlayer(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, server, opened, say]);
+  }, [client, server, episode, say]);
 
   async function retune(channel: LiveChannel) {
-    const outcome = await retuned(client, server, channel, (stream) =>
-      prepareLive(client, server, channel.channel, stream),
+    const outcome = await retuned(client, server, channel, (tuned) =>
+      prepareLive(client, server, channel.channel, tuned),
     );
     if (Result.isFailure(outcome)) return outcome.failure;
     notices.settle("Stream");
     onReplanned(outcome.success, { atSeconds: 0, autoplay: true });
     return undefined;
   }
-  const { live: channel } = planned;
+  // While it is tuned, the guide already says what is on.
+  const tuning = useMemo(() => (wanted === undefined ? undefined : { channel: wanted }), [wanted]);
+  const channel = planned?.live ?? tuning;
   const live = useLiveChannel({
     client,
     server,
@@ -863,13 +866,15 @@ export function SoloPlayer(props: {
 
   const finish = () => void progress.stop().then(props.onProgressSaved);
 
-  async function playNext(following: MediaItem) {
-    const failure = await props.onPlayNext(
-      following,
-      finish,
-      planned.prefs.qualityPicked ? planned.prefs.quality : undefined,
-    );
-    if (failure !== undefined) say("Play", failure);
+  function playNext(following: MediaItem) {
+    finish();
+    props.onPlayNext(following, planned?.prefs.qualityPicked ? planned.prefs.quality : undefined);
+  }
+
+  function retry() {
+    // It says why by itself when it fails again.
+    if (stream.kind === "Failed") return stream.retry().then(() => undefined);
+    return channel === undefined ? settings.retry() : retune(channel);
   }
 
   const credits = Markers.of(item).find((m) => m.kind === "credits");
@@ -880,13 +885,14 @@ export function SoloPlayer(props: {
         ...(next.grandparentTitle ? { detail: next.grandparentTitle } : {}),
         ...(credits ? { fromMs: credits.startMs } : {}),
         ...(autoPlay ? { autoplaySeconds: UpNext.autoplaySeconds } : {}),
-        onPlay: () => void playNext(next),
+        onPlay: () => playNext(next),
       }
     : undefined;
 
   return (
     <Transport
       intent={intent}
+      {...(stream.kind === "Failed" ? { problem: stream.problem } : {})}
       {...(live?.view ?? heading(item))}
       startAtSeconds={start.atSeconds}
       {...(item.duration ? { lengthSeconds: item.duration / 1000 } : {})}
@@ -896,7 +902,7 @@ export function SoloPlayer(props: {
       settings={settings.groups}
       remembersSpeed
       toggles={
-        intent.kind === "Hls" && intent.live
+        channel !== undefined || (intent?.kind === "Hls" && intent.live)
           ? []
           : [
               {
@@ -914,7 +920,7 @@ export function SoloPlayer(props: {
       {...(upNext ? { upNext } : {})}
       onSample={live?.onSample ?? progress.onSample}
       onStreamLost={live?.onStreamLost ?? settings.reopen}
-      onRetry={channel === undefined ? settings.retry : () => retune(channel)}
+      {...(stream.kind === "Opening" ? {} : { onRetry: retry })}
       onFlow={setFlow}
       onSeek={() => {}}
       onPlayPause={() => {}}

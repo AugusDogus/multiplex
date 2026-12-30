@@ -11,14 +11,13 @@ import { deadLink, onHome, unknownPage } from "./linkProblems";
 import type { Music } from "./music";
 import type { Navigation } from "./navigation";
 import { idle, type Page, type View, viewOf } from "./page";
+import type { Player } from "./playing";
 import type { RoomPages } from "./roomPages";
 import { isRoom } from "./roomSeats";
 import { Route } from "./router";
-import { runResult } from "./run";
 import type { ServerPages } from "./serverPages";
 import type { Notices } from "./useNotice";
 import { pageDrawn } from "./viewTransition";
-import { prepare } from "./Watch";
 
 export function useAddress(
   ready: Ready,
@@ -28,12 +27,13 @@ export function useAddress(
     readonly nav: Navigation;
     readonly items: ItemPages;
     readonly music: Music;
+    readonly player: Player;
     readonly rooms: RoomPages;
     readonly servers: ServerPages;
   },
   notices: Notices,
 ) {
-  const { client, catalog } = ready;
+  const { catalog } = ready;
   const { server } = catalog;
   const { nav, items, rooms } = to;
   /** Whether the address the app opened on has been drawn. */
@@ -96,15 +96,7 @@ export function useAddress(
       if (!to.music.isPlaying(item.success)) void to.music.play(item.success);
       return nav.settle(view, { kind: "Listening", ratingKey: item.success.ratingKey });
     }
-    page.setStatus(`Starting ${item.success.title}`);
-    const planned = await runResult(prepare(client, server, item.success));
-    if (turn.isOver()) return;
-    if (Result.isFailure(planned))
-      return nav.stay(
-        Problem.of(planned.failure, { before: `${item.success.title} could not start.` }),
-        view,
-      );
-    nav.settle(view, { kind: "Playing", planned: planned.success });
+    void to.player.playLinked(item.success, view);
   }
 
   /** `draw` as of the latest render, for what happens after it. */

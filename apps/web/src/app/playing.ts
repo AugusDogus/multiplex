@@ -2,84 +2,99 @@
 import { Effect, Result } from "effect";
 import type { Channel, MediaItem } from "../client/library";
 import type { Quality } from "../client/playback";
-import { Problem } from "../client/problem";
+import { type Described, Problem } from "../client/problem";
 import type { Ready } from "./catalogCache";
 import type { ItemPages } from "./items";
 import { release } from "./liveChannel";
 import type { Navigation } from "./navigation";
-import type { Page } from "./page";
+import type { Page, PlayerStage, View } from "./page";
 import { preloadEngine } from "./preloadEngine";
 import { runResult } from "./run";
-import type { Notices } from "./useNotice";
-import { prepare, prepareLive } from "./Watch";
+import { type Planned, prepare, prepareLive } from "./Watch";
 
-export function playing(
-  { client, catalog }: Ready,
-  page: Page,
-  nav: Navigation,
-  items: ItemPages,
-  notices: Notices,
-) {
+export function playing({ client, catalog }: Ready, page: Page, nav: Navigation, items: ItemPages) {
   const { server } = catalog;
 
+  /** Ends a stream that nobody will see. */
+  function discard({ intent, live }: Planned) {
+    // The server ends an idle one by itself, so a failure here is nothing to tell.
+    if (intent.kind === "Hls" && intent.session !== undefined)
+      void client.stopTranscode(server, intent.session);
+    if (live?.tuned !== undefined) release(client, server, live.tuned);
+  }
+
   /**
-   * Resolves to why the item could not start, if it could not. `leaving` runs only once it can,
-   * right before the page changes.
+   * Opens the player at once, and the stream in it when the server has it. `none` leaves the
+   * address as it is.
    */
-  async function start(
-    item: MediaItem,
-    mode: "push" | "replace",
-    leaving = () => {},
-    quality?: Quality,
+  async function open(
+    what: Pick<PlayerStage, "item" | "channel">,
+    load: Effect.Effect<Planned, Described>,
+    mode: "push" | "replace" | "none",
+    view: View = page.view,
   ) {
-    items.remember(item);
-    const turn = page.begin();
-    page.setStatus(`Starting ${item.title}`);
-    const result = await runResult(prepare(client, server, item, { quality }));
-    if (turn.isOver()) return undefined;
-    page.setStatus(null);
-    if (Result.isFailure(result))
-      return Problem.of(result.failure, { before: `${item.title} could not start.` });
-    notices.settle("Play");
-    leaving();
-    nav.go(page.view, { kind: "Playing", planned: result.success }, mode);
-    return undefined;
+    const show = (stream: PlayerStage["stream"]): PlayerStage => ({
+      kind: "Playing",
+      ...what,
+      stream,
+    });
+    const attempt = async () => {
+      const turn = page.begin();
+      const result = await runResult(load);
+      if (turn.isOver()) {
+        // The player was closed, or something else was opened in it.
+        if (Result.isSuccess(result)) discard(result.success);
+        return;
+      }
+      nav.settle(
+        view,
+        show(
+          Result.isSuccess(result)
+            ? { kind: "Open", planned: result.success }
+            : {
+                kind: "Failed",
+                problem: Problem.of(result.failure, {
+                  before: `${what.item.title} could not start.`,
+                }),
+                retry: attempt,
+              },
+        ),
+      );
+    };
+    if (mode === "none") nav.settle(view, show({ kind: "Opening" }));
+    else nav.go(view, show({ kind: "Opening" }), mode);
+    await attempt();
   }
 
   return {
-    play: async (item: MediaItem) => {
-      const failure = await start(item, "push");
-      if (failure !== undefined) notices.say("Play", failure);
+    play: (item: MediaItem) => {
+      items.remember(item);
+      return open({ item }, prepare(client, server, item), "push");
     },
 
-    /** Plays `item` in place of what is playing; see `start`. */
-    playNext: (item: MediaItem, leaving: () => void, quality: Quality | undefined) =>
-      start(item, "replace", leaving, quality),
+    /** Plays what the address names, over `view`. */
+    playLinked: (item: MediaItem, view: View) =>
+      open({ item }, prepare(client, server, item), "none", view),
 
-    tune: async (channel: Channel) => {
-      const turn = page.begin();
-      // A tuner can take over ten seconds to deliver.
-      page.setStatus(`Tuning ${channel.title}`);
+    /** Plays `item` in place of what is playing, with the quality picked there. */
+    playNext: (item: MediaItem, quality: Quality | undefined) => {
+      items.remember(item);
+      return open({ item }, prepare(client, server, item, { quality }), "replace");
+    },
+
+    /** A tuner can take over ten seconds to deliver. */
+    tune: (channel: Channel) => {
       preloadEngine("channel");
-      const result = await runResult(
+      const { id: ratingKey, title } = channel;
+      return open(
+        { item: { ratingKey, key: "", type: "channel", title }, channel },
         client
           .liveStream(server, channel)
           .pipe(Effect.flatMap((stream) => prepareLive(client, server, channel, stream))),
+        "push",
       );
-      if (turn.isOver()) {
-        // Something else was opened meanwhile, so nobody is left to watch this.
-        const tuned = Result.isSuccess(result) ? result.success.live?.tuned : undefined;
-        if (tuned !== undefined) release(client, server, tuned);
-        return;
-      }
-      page.setStatus(null);
-      if (Result.isFailure(result))
-        return notices.say(
-          "Play",
-          Problem.of(result.failure, { before: `${channel.title} could not start.` }),
-        );
-      notices.settle("Play");
-      nav.go(page.view, { kind: "Playing", planned: result.success });
     },
   };
 }
+
+export type Player = ReturnType<typeof playing>;
