@@ -206,7 +206,8 @@ struct SkeletonShelf: View {
             }
         }
         .padding(.horizontal, theme.edgeInset)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Its row is wider than a phone, and would push the whole page aside.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
         .accessibilityElement()
         .accessibilityLabel("Loading")
