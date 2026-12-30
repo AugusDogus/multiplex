@@ -2,7 +2,9 @@ package gg.multiplex.android
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,9 +19,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.ui.PageReach
+import gg.multiplex.android.ui.PageReachScope
 import gg.multiplex.android.ui.UpNextCard
+import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexShelf
+import gg.multiplex.android.ui.primitives.ShelfSkeleton
 import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.Message
 import gg.multiplex.android.ui.screens.PersonRow
 import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SignInScreen
@@ -34,14 +41,19 @@ import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.PersonHit
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.reach.ReachWhy
+import gg.multiplex.core.reach.Reaching
+import gg.multiplex.core.reach.Unreached
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
+import gg.multiplex.core.syncplay.Seat as SyncplaySeat
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.RoomUser
 import org.junit.Assert.assertEquals
-import gg.multiplex.core.syncplay.Seat as SyncplaySeat
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,6 +99,37 @@ class PhoneScreensTest {
         compose.waitForIdle()
         assertEquals(3, loads)
         assertEquals("programs can be tuned again", 5 * HOUR_MS, (shown as? Guide.Ready)?.tv?.windowStartMs)
+    }
+
+    @Test
+    fun `a page whose server is gone keeps its skeleton, and one that failed otherwise says why`() {
+        var reach by mutableStateOf(PageReach(Reaching("Den", "Augie", Unreached(ReachWhy.Server))))
+        var error by mutableStateOf<PlexError>(PlexError.Network("List", "u", "refused", "Cannot reach Den."))
+        compose.setContent { MultiplexTheme { PageReachScope(reach) { Message(error, onRetry = {}) { ShelfSkeleton("Loading libraries") } } } }
+        compose.onNodeWithContentDescription("Not here yet").assertExists()
+        compose.onNodeWithText("Cannot reach Den.").assertDoesNotExist()
+        assertTrue("the notice says that something is missing", reach.lacks.count > 0)
+        error = PlexError.Http("List", "u", 403, "Not allowed.")
+        compose.onNodeWithText("Not allowed.").assertExists()
+        assertEquals(0, reach.lacks.count)
+        error = PlexError.Network("List", "u", "refused", "Cannot reach Cabin.")
+        reach = PageReach()
+        compose.onNodeWithText("Cannot reach Cabin.").assertExists()
+    }
+
+    @Test
+    fun `a guide that found nothing is asked for again once a server is back`() {
+        val server = VerifiedServer("Den", "machine-den", "https://den.plex.direct:32400", "t", local = true, relay = false, owned = true)
+        var returns by mutableIntStateOf(0)
+        var shown: Guide = Guide.Loading
+        var tv: LiveTv? = null
+        compose.setContent { CompositionLocalProvider(LocalReturns provides returns) { shown = rememberGuide(server, 0) { tv } } }
+        compose.waitForIdle()
+        assertEquals(Guide.None, shown)
+        tv = LiveTv(listOf(Dvr("dvr-1", lineup = "lineup") to emptyList()), emptyList(), windowStartMs = 0, windowEndMs = 4 * HOUR_MS)
+        returns++
+        compose.waitForIdle()
+        assertTrue("$shown", shown is Guide.Ready)
     }
 
     @Test

@@ -111,13 +111,13 @@ internal fun TechnicalStrip(rows: List<InfoRow>) {
 
 private val HOLDS_ITEMS = setOf("show", "season", "artist", "album", "collection", "playlist", "photoalbum")
 
-/** What is inside the item: seasons, episodes, albums, tracks, or a collection's or playlist's titles. */
-internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppViewModel) {
+/** What is inside the item: seasons, episodes, albums, tracks, or a collection's or playlist's titles. With [waits] its server has to be back for them. */
+internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppViewModel, waits: Boolean) {
     val item = details.item
     val children = details.children
     if (item.type !in HOLDS_ITEMS) return
     if (children == null) {
-        if (details.error == null) item(key = "loading") { ShelfSkeleton("Loading ${item.title}") }
+        if (details.error == null || waits) item(key = "loading") { ShelfSkeleton("Loading ${item.title}") }
         return
     }
     if (children.isEmpty()) return item(key = "empty") { Gutters { InlineMessage("Nothing in ${item.title} yet.") } }

@@ -6,13 +6,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,6 +46,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +60,8 @@ import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.ServerScope
 import gg.multiplex.android.ui.isSaid
+import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.skeletonLabel
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.PersonHit
@@ -127,7 +133,7 @@ internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Uni
             is SearchState.Searching -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
                 LoadingIndicator(Modifier.semantics { contentDescription = "Searching" })
             }
-            is SearchState.Failed -> Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) }
+            is SearchState.Failed -> if (isSaid(s.error)) ResultsSkeleton() else Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) }
             is SearchState.Results -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance())) {
                 if (s.results.isEmpty) item(key = "none") { Gutters { InlineMessage("No results for “${s.query}”") } }
                 val (above, below) = s.results.aroundPeople
@@ -160,6 +166,27 @@ internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Uni
         }
     }
 }
+
+/** Results in the place of those that wait for the server. */
+@Composable
+private fun ResultsSkeleton() {
+    val spacing = Multiplex.spacing
+    val said = skeletonLabel("Searching")
+    Column(Modifier.fillMaxWidth().padding(horizontal = spacing.gutter).clearAndSetSemantics { contentDescription = said }) {
+        repeat(SKELETON_RESULTS) {
+            Row(Modifier.fillMaxWidth().heightIn(min = HitHeight).padding(vertical = spacing.quarter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter)) {
+                Skeleton(Modifier.width(HitArt).aspectRatio(MultiplexTokens.Primitive.TilePoster.ratio))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
+                    Skeleton(Modifier.fillMaxWidth(TITLE_LINE).height(spacing.half + spacing.quarter))
+                    Skeleton(Modifier.fillMaxWidth(TITLE_LINE / 2).height(spacing.half + spacing.quarter))
+                }
+            }
+        }
+    }
+}
+
+private const val SKELETON_RESULTS = 4
+private const val TITLE_LINE = 0.6f
 
 @Composable
 private fun GroupTitle(title: String) {

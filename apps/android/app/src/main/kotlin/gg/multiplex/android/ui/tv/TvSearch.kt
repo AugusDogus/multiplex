@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,6 +80,8 @@ internal fun searchShelves(results: SearchResults, several: Boolean): List<TvShe
     ).filter { it.cards.isNotEmpty() }
 }
 
+private const val SKELETON_RESULTS = 3
+
 /** Entry on the left with the system keyboard and voice, results on the right as they come. */
 @Composable
 internal fun TvSearchPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
@@ -126,7 +129,10 @@ internal fun TvSearchPage(home: Home, viewModel: AppViewModel, nav: TvNavigator,
             when (val s = state) {
                 SearchState.Idle -> Text("Find movies, shows, episodes, music and people on every server you can reach.", style = type.bodyLarge, color = palette.textSecondary)
                 is SearchState.Searching -> if (shelves.isEmpty()) BusySpinner(Modifier.size(Tv.railItem).align(Alignment.TopStart).semantics { contentDescription = "Searching" })
-                is SearchState.Failed -> if (isSaid(s.error)) TvPlaceholder(FocusSpot(MESSAGE, MESSAGE), "Not here yet", Modifier.size(Tv.poster, Tv.poster / CardShape.Poster.aspect.ratio)) else Column(verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
+                is SearchState.Failed -> if (isSaid(s.error)) Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
+                    TvSkeletonCard(FocusSpot(MESSAGE, MESSAGE), CardShape.Poster, "Searching")
+                    repeat(SKELETON_RESULTS) { TvSkeletonShape(CardShape.Poster) }
+                } else Column(verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
                     Text(s.error.message, style = type.bodyLarge, color = palette.textPrimary)
                     TvButton(FocusSpot(MESSAGE, MESSAGE), "Try Again", { viewModel.search(s.query) })
                 }

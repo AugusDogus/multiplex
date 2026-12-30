@@ -234,6 +234,7 @@ class TvPagesTest {
         assertEquals(labels("libraryTabs"), LibraryTab.entries.map { it.label })
         assertEquals(listOf("Recommended", "Library", "Collections", "Categories"), libraryTabs(Remote.Loading, collection, Remote.Loaded(emptyList()), category).map { it.label })
         assertEquals(listOf("Library"), libraryTabs(Remote.Loaded(emptyList()), Remote.Loading, Remote.Loading, Remote.Idle).map { it.label })
+        assertEquals("the open one does not go away while it is read again", listOf("Library", "Collections"), libraryTabs(Remote.Loaded(emptyList()), Remote.Loading, Remote.Loading, Remote.Idle, open = LibraryTab.Collections).map { it.label })
     }
 
     @Test

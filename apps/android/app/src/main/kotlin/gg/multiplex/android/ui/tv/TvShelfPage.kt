@@ -98,11 +98,13 @@ internal fun TvShelfPage(
     /** Said when there is nothing to show, and what trying again does if that can help. */
     empty: String = "",
     onRetry: (() -> Unit)? = null,
+    /** Why nothing could be loaded. While the notice says so, the page keeps its skeleton. */
     error: PlexError? = null,
 ) {
     val cards = shelves.orEmpty().filter { it.cards.isNotEmpty() }
+    val waits = cards.isEmpty() && isSaid(error)
     val content = when {
-        shelves == null -> SkeletonRows
+        shelves == null || waits -> SkeletonRows
         cards.isEmpty() -> MessageRows
         else -> cards.map { it.row }
     }
@@ -126,8 +128,8 @@ internal fun TvShelfPage(
         if (stage != null) TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs != null)), compact = tabs != null)
         Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
             when {
-                shelves == null -> TvShelvesSkeleton("Loading")
-                cards.isEmpty() -> if (error != null && onRetry != null) TvProblem(error, onRetry) else TvMessage(empty, onRetry)
+                shelves == null || waits -> TvShelvesSkeleton("Loading")
+                cards.isEmpty() -> TvMessage(error?.message ?: empty, onRetry)
                 else -> TvColumn(cards.map { it.key }) { shelves(cards, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
             }
         }
@@ -136,13 +138,6 @@ internal fun TvShelfPage(
 
 internal const val MESSAGE = "message"
 internal val MessageRows = listOf(FocusRow(MESSAGE, listOf(MESSAGE), start = true))
-
-/** A page that could not load says why, unless the notice does. Focus still has somewhere to be. */
-@Composable
-internal fun TvProblem(error: PlexError, onRetry: () -> Unit) {
-    if (!isSaid(error)) return TvMessage(error.message, onRetry)
-    Box(Modifier.padding(start = Tv.inset, top = gridRest)) { TvPlaceholder(FocusSpot(MESSAGE, MESSAGE), "Not here yet", Modifier.size(Tv.poster, Tv.poster / CardShape.Poster.aspect.ratio)) }
-}
 
 /** A page with nothing to show says why, and still has something to hold focus. */
 @Composable

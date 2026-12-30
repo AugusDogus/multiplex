@@ -31,6 +31,7 @@ import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.primitives.MultiplexTile
@@ -102,6 +103,7 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
         onDispose {}
     }
     if (rows.isEmpty()) {
+        if (isServerAway()) return Shelves()
         Message("Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
         return
     }

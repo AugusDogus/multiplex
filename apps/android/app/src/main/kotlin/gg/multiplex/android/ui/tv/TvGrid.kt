@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.PagedItems
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -115,9 +116,10 @@ internal fun TvGridPage(page: TvPage.Grid, viewModel: AppViewModel, nav: TvNavig
     val grid = remember(state.items) { TvGridModel.of(cardsOf(page.server, state.items)) }
     val focus = nav.focus(page)
     LoadAhead(paged, grid, focus)
+    val waits = isSaid(state.error, lacks = !state.done)
     val rows = when {
         grid.lines.isNotEmpty() -> grid.rows
-        state.loading -> SkeletonRows
+        state.loading || waits -> SkeletonRows
         else -> MessageRows
     }
     OnStage(null)
@@ -127,10 +129,10 @@ internal fun TvGridPage(page: TvPage.Grid, viewModel: AppViewModel, nav: TvNavig
             when {
                 grid.lines.isNotEmpty() -> TvGridColumn(grid.lines.map { it.key }) {
                     gridLines(grid, { Tv.safeX }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
-                    if (state.loading) item(key = "loading") { GridSkeletonLine(grid.columns, grid.lines.first().cards.first().shape, Tv.safeX) }
+                    if (state.loading || (waits && !state.done)) item(key = "loading") { GridSkeletonLine(grid.columns, grid.lines.first().cards.first().shape, Tv.safeX) }
                 }
-                state.loading -> TvShelvesSkeleton("Loading ${page.title}")
-                else -> state.error?.let { TvProblem(it, paged::retry) } ?: TvMessage("Nothing here any more.", null)
+                state.loading || waits -> TvShelvesSkeleton("Loading ${page.title}")
+                else -> state.error?.let { TvMessage(it.message, paged::retry) } ?: TvMessage("Nothing here any more.", null)
             }
         }
     }

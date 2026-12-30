@@ -18,6 +18,7 @@ import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.Watchlist
+import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.screens.CONTINUE_WATCHING
 import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
@@ -141,5 +142,6 @@ internal fun TvHomePage(home: Home, viewModel: AppViewModel, nav: TvNavigator, a
     // Whose faces are on the rooms.
     LaunchedEffect(hasRooms) { if (hasRooms) viewModel.loadFriends() }
     val shelves = remember(home, together, media, request, watchlist, now, nav.awaiting, friends) { homeShelves(home, together, media, request, watchlistShelf(watchlist), now, nav.awaiting, friends) }
-    TvShelfPage(nav.focus(TvPage.Home), active, shelves, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
+    val unknown = shelves.isEmpty() && isServerAway()
+    TvShelfPage(nav.focus(TvPage.Home), active, shelves.takeUnless { unknown }, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
 }

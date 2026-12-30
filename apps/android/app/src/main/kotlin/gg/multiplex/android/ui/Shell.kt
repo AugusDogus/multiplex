@@ -158,7 +158,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
     val openDownloads = { nav.openLibrary(LibrarySource.Downloads) }.takeIf { copies.isNotEmpty() && (page != null || nav.destination != Destination.Library || library != LibrarySource.Downloads) }
     val notice = @Composable { ReachNotice(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }
 
-    CompositionLocalProvider(LocalNavigator provides nav, LocalPageReach provides reach) {
+    CompositionLocalProvider(LocalNavigator provides nav) { PageReachScope(reach) {
         Box(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize()) {
                 if (!compact) Rail(home, nav)
@@ -225,17 +225,19 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
         if (nav.switcherOpen) LibrarySwitcher(home, viewModel, shelves, library, onDismiss = { nav.switcherOpen = false })
         nav.sheet?.let { sheet ->
             val close = { nav.sheet = null }
-            ServerScope(viewModel, sheet.server) {
-                when (sheet) {
-                    is ItemSheet.Playlists -> AddToPlaylistSheet(sheet.item, viewModel, close)
-                    is ItemSheet.Info -> MediaInfoSheet(sheet.item, viewModel, close)
-                    is ItemSheet.ContinueWatching -> ContinueWatchingSheet(sheet.item, viewModel, close)
+            OverPage {
+                ServerScope(viewModel, sheet.server) {
+                    when (sheet) {
+                        is ItemSheet.Playlists -> AddToPlaylistSheet(sheet.item, viewModel, close)
+                        is ItemSheet.Info -> MediaInfoSheet(sheet.item, viewModel, close)
+                        is ItemSheet.ContinueWatching -> ContinueWatchingSheet(sheet.item, viewModel, close)
+                    }
                 }
             }
         }
         // The player shows its own, over the video.
         friendPicker?.takeUnless { it.goesOn }?.let { StartRoomSheet(it, viewModel) }
-    }
+    } }
 }
 
 /** What is on screen, as its own key: [Page.key], or the destination. */

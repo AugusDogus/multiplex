@@ -38,6 +38,7 @@ import gg.multiplex.android.LibraryBrowser
 import gg.multiplex.android.LibraryTab
 import gg.multiplex.android.PagedItems
 import gg.multiplex.android.Remote
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.sectionPlaylists
@@ -54,8 +55,9 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Playlist
 import kotlinx.coroutines.launch
 
-/** The tabs of a library that have something in them. One still loading waits; one that failed stays, so it can be tried again. */
-internal fun libraryTabs(hubs: Remote<List<Hub>>, collections: Remote<List<MediaCollection>>, playlists: Remote<List<Playlist>>, categories: Remote<List<LibraryCategory>>): List<LibraryTab> = LibraryTab.entries.filter { tab ->
+/** The tabs of a library that have something in them. One still loading waits, unless it is [open]; one that failed stays, so it can be tried again. */
+internal fun libraryTabs(hubs: Remote<List<Hub>>, collections: Remote<List<MediaCollection>>, playlists: Remote<List<Playlist>>, categories: Remote<List<LibraryCategory>>, open: LibraryTab? = null): List<LibraryTab> = LibraryTab.entries.filter { tab ->
+    fun <T> holds(remote: Remote<List<T>>): Boolean = remote is Remote.Failed || (remote is Remote.Loading && tab == open) || (remote is Remote.Loaded && remote.value.isNotEmpty())
     when (tab) {
         LibraryTab.Recommended -> hubs !is Remote.Loaded || hubs.value.isNotEmpty()
         LibraryTab.Library -> true
@@ -64,8 +66,6 @@ internal fun libraryTabs(hubs: Remote<List<Hub>>, collections: Remote<List<Media
         LibraryTab.Categories -> holds(categories)
     }
 }
-
-private fun <T> holds(remote: Remote<List<T>>): Boolean = remote is Remote.Failed || (remote is Remote.Loaded && remote.value.isNotEmpty())
 
 /** The type the listing is showing, among those the server offers. */
 internal fun shownType(types: List<BrowseType>, query: LibraryQuery): BrowseType? = types.firstOrNull { it.number == query.type } ?: types.firstOrNull { it.active } ?: types.firstOrNull()
@@ -91,7 +91,7 @@ internal fun TvLibraryPage(page: TvPage.Library, viewModel: AppViewModel, nav: T
         // The tabs follow a tab opened any other way, as a category does.
         focus.remember(FocusSpot(TABS, tab.name))
     }
-    val shown = libraryTabs(hubs, collections, playlists, categories)
+    val shown = libraryTabs(hubs, collections, playlists, categories, open = tab)
     LaunchedEffect(shown, tab) { if (tab !in shown) browser.open(LibraryTab.Library) }
     val tabs = TvTabSet(shown.map { TvTab(it.name, it.label) }, tab.name) { name -> LibraryTab.entries.firstOrNull { it.name == name }?.let(browser::open) }
 
@@ -146,9 +146,10 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
         if (type?.sorts?.isNotEmpty() == true) add("sort")
     }
     val strip = letters.starts.takeIf { it.size > 1 }.orEmpty()
+    val waits = isSaid(state.error, lacks = !state.done)
     val content = when {
         grid.lines.isNotEmpty() -> grid.rows
-        state.loading -> SkeletonRows
+        state.loading || waits -> SkeletonRows
         else -> MessageRows
     }
     val rows = listOf(tabsRow(tabs.tabs), FocusRow(CHIPS, chips)) + content + strip.map { FocusRow("letter:${it.letter}", listOf(it.letter), column = LETTERS) }
@@ -175,10 +176,10 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
             when {
                 grid.lines.isNotEmpty() -> TvGridColumn(grid.lines.map { it.key }) {
                     gridLines(grid, { stripWidth }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
-                    if (state.loading) item(key = "loading") { GridSkeletonLine(grid.columns, CardShape.of(state.items.first().type), stripWidth) }
+                    if (state.loading || (waits && !state.done)) item(key = "loading") { GridSkeletonLine(grid.columns, CardShape.of(state.items.first().type), stripWidth) }
                 }
-                state.loading -> GridSkeleton("Loading ${browser.section.title}", stripWidth)
-                else -> state.error?.let { TvProblem(it, paged::retry) } ?: TvMessage("Nothing in ${browser.section.title} matches.", null)
+                state.loading || waits -> GridSkeleton("Loading ${browser.section.title}", stripWidth)
+                else -> state.error?.let { TvMessage(it.message, paged::retry) } ?: TvMessage("Nothing in ${browser.section.title} matches.", null)
             }
             if (strip.isNotEmpty()) LetterStrip(letters, at, paged, focus, grid.columns, Modifier.align(Alignment.TopEnd))
         }
@@ -251,9 +252,10 @@ private fun <T> TileGrid(remote: Remote<List<T>>, server: VerifiedServer, prefix
 
 @Composable
 private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNavigator, focus: TvFocus, active: Boolean, tabs: TvTabSet, onRetry: () -> Unit, lines: LazyListScope.() -> Unit) {
+    val failed = (remote as? Remote.Failed)?.error?.takeUnless { isSaid(it) }
     val content = when {
         grid.lines.isNotEmpty() -> grid.rows
-        remote is Remote.Failed -> MessageRows
+        failed != null -> MessageRows
         else -> SkeletonRows
     }
     OnStage(null)
@@ -262,7 +264,7 @@ private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNaviga
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
             when {
                 grid.lines.isNotEmpty() -> TvGridColumn(grid.lines.map { it.key }, lines)
-                remote is Remote.Failed -> TvProblem(remote.error, onRetry)
+                failed != null -> TvMessage(failed.message, onRetry)
                 else -> GridSkeleton("Loading", Tv.safeX)
             }
         }
@@ -277,12 +279,13 @@ private const val CATEGORY_SCRIM = 0.45f
 private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedServer, browser: LibraryBrowser, nav: TvNavigator, focus: TvFocus, active: Boolean, tabs: TvTabSet) {
     val columns = TvGridModel.columnsFor(CardShape.Still) + 1
     val categories = (remote as? Remote.Loaded)?.value.orEmpty().distinctBy { it.key }.chunked(columns)
+    val failed = (remote as? Remote.Failed)?.error?.takeUnless { isSaid(it) }
     val rows = categories.mapIndexed { index, line -> FocusRow("category:$index", line.map { it.key }, start = index == 0, line = true) }
     OnStage(null)
-    TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (remote is Remote.Failed) MessageRows else SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+    TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (failed != null) MessageRows else SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
-            if (remote is Remote.Failed) return@Box TvProblem(remote.error, browser::reload)
+            if (failed != null) return@Box TvMessage(failed.message, browser::reload)
             if (rows.isEmpty()) return@Box GridSkeleton("Loading categories", Tv.safeX, CardShape.Still)
             TvGridColumn(rows.map { it.key }) {
                 categories.forEachIndexed { index, line ->

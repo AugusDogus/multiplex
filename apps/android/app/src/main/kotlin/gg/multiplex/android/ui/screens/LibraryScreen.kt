@@ -48,6 +48,7 @@ import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.ui.LibraryTitle
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.ServerScope
+import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.ShelfSkeleton
@@ -176,7 +177,7 @@ private fun SectionScreen(source: LibrarySource.OnServer, viewModel: AppViewMode
 }
 
 @Composable
-private fun Shelves() {
+internal fun Shelves() {
     Column(Modifier.fillMaxSize().padding(screenPadding(horizontal = 0.dp)), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter)) {
         repeat(2) { ShelfSkeleton("Loading libraries") }
     }
@@ -187,7 +188,7 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
     val hubs by browser.hubs.collectAsStateWithLifecycle()
     when (val h = hubs) {
         Remote.Idle, Remote.Loading -> Shelves()
-        is Remote.Failed -> Message(h.error, onRetry = browser::reload)
+        is Remote.Failed -> Message(h.error, onRetry = browser::reload) { Shelves() }
         is Remote.Loaded -> if (h.value.isEmpty()) {
             Message("Nothing to recommend in ${browser.section.title} yet.")
         } else {
@@ -202,9 +203,10 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
 @Composable
 private fun <T> Posters(remote: Remote<List<T>>, empty: String, onRetry: () -> Unit, viewModel: AppViewModel, asItem: (T) -> MediaItem) {
     val width = gridTileWidth()
+    val skeleton = @Composable { PosterGrid { items(PLACEHOLDERS) { TileSkeleton(width) } } }
     when (remote) {
-        Remote.Idle, Remote.Loading -> PosterGrid { items(PLACEHOLDERS) { TileSkeleton(width) } }
-        is Remote.Failed -> Message(remote.error, onRetry)
+        Remote.Idle, Remote.Loading -> skeleton()
+        is Remote.Failed -> Message(remote.error, onRetry, skeleton)
         is Remote.Loaded -> if (remote.value.isEmpty()) {
             Message(empty)
         } else {
@@ -219,7 +221,7 @@ private const val PLACEHOLDERS = 4
 @Composable
 private fun Categories(remote: Remote<List<LibraryCategory>>, browser: LibraryBrowser) {
     val spacing = Multiplex.spacing
-    if (remote is Remote.Failed) return Message(remote.error, onRetry = browser::reload)
+    if (remote is Remote.Failed && !isSaid(remote.error)) return Message(remote.error.message, onRetry = browser::reload)
     if (remote is Remote.Loaded && remote.value.isEmpty()) return Message("No categories in this library.")
     LazyVerticalGrid(
         GridCells.Fixed(if (Multiplex.viewport.isExpanded) 3 else 1),

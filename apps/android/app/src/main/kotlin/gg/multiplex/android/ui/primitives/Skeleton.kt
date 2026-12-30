@@ -17,7 +17,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,17 +37,39 @@ import gg.multiplex.tokens.MultiplexTokens
 private const val PULSE_LOW = 0.45f
 private const val PULSE_MS = 900
 
-/** A quietly pulsing block in the shape of what is loading; still under reduced motion. */
+/** Counts what is missing from a page whose server is gone, until it is back. */
+@Stable
+class Missing {
+    var count by mutableIntStateOf(0)
+}
+
+/** Set while the server is gone, so that nothing is on its way. A skeleton then stands still, and counts as missing. */
+val LocalMissing = compositionLocalOf<Missing?> { null }
+
+@Composable
+internal fun CountMissing(missing: Missing) = DisposableEffect(missing) {
+    missing.count++
+    onDispose { missing.count-- }
+}
+
+/** What TalkBack says of the shape of something: that it loads, by [label], or that it waits for its server. */
+@Composable
+internal fun skeletonLabel(label: String): String = if (LocalMissing.current != null) "Not here yet" else label
+
+/** A quietly pulsing block in the shape of what is loading; still under reduced motion and while the server is gone. */
 @Composable
 fun Skeleton(modifier: Modifier = Modifier) {
-    val still = Multiplex.env.reducedMotion
+    val block = Modifier.clip(Multiplex.tileShape).background(Multiplex.palette.surface3)
+    val missing = LocalMissing.current
+    if (missing != null) CountMissing(missing)
+    if (Multiplex.env.reducedMotion || missing != null) return Box(modifier.then(block))
     val pulse by rememberInfiniteTransition(label = "skeleton").animateFloat(
         initialValue = 1f,
         targetValue = PULSE_LOW,
         animationSpec = infiniteRepeatable(tween(PULSE_MS), RepeatMode.Reverse),
         label = "pulse",
     )
-    Box(modifier.graphicsLayer { alpha = if (still) 1f else pulse }.clip(Multiplex.tileShape).background(Multiplex.palette.surface3))
+    Box(modifier.graphicsLayer { alpha = pulse }.then(block))
 }
 
 /** A poster and its two caption lines. */
@@ -61,8 +88,9 @@ fun TileSkeleton(width: Dp, aspect: MultiplexAspect = MultiplexTokens.Primitive.
 fun ShelfSkeleton(label: String, modifier: Modifier = Modifier, titled: Boolean = true) {
     val spacing = Multiplex.spacing
     val width = posterWidth()
+    val said = skeletonLabel(label)
     Column(
-        modifier.fillMaxWidth().padding(start = spacing.gutter).clearAndSetSemantics { contentDescription = label },
+        modifier.fillMaxWidth().padding(start = spacing.gutter).clearAndSetSemantics { contentDescription = said },
         verticalArrangement = Arrangement.spacedBy(spacing.half),
     ) {
         if (titled) Skeleton(Modifier.width(width).height(spacing.gutter + spacing.quarter))
