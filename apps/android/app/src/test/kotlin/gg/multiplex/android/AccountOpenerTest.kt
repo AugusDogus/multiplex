@@ -14,6 +14,7 @@ import gg.multiplex.core.reach.Attempt
 import gg.multiplex.core.reach.ReachWhy
 import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.ServerChoice
+import gg.multiplex.core.reach.Unreached
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -158,8 +159,9 @@ class AccountOpenerTest {
     fun `the ways on follow one order, with downloads and another server when there are any`() {
         failing["haus"] = OFF
         val state = Reaching("Haus", "Augie", why(open()))
-        assertEquals(listOf("again", "other", "servers", "offline", "sign-out"), reachWays(state, hasDownloads = true))
-        assertEquals(listOf("again", "servers", "sign-out"), reachWays(Reaching(slow = true), hasDownloads = false))
+        assertEquals(listOf("again", "other", "servers", "offline", "sign-out"), reachWays(state, hasDownloads = true, homeBlocked = false))
+        assertEquals(listOf("again", "servers", "sign-out"), reachWays(Reaching(slow = true), hasDownloads = false, homeBlocked = true))
+        assertEquals(listOf("again", "allow", "servers", "sign-out"), reachWays(Reaching(failure = Unreached(ReachWhy.Server)), hasDownloads = false, homeBlocked = true))
         val cabin = ServerChoice("cabin", "Cabin", reachable = true)
         assertEquals("Reachable", serverLine(cabin, null))
         assertEquals("Connecting to Cabin", serverLine(cabin, ServerPick("cabin", failed = false)))

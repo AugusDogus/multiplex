@@ -97,10 +97,18 @@ data class Reaching(
             else -> "Cannot reach $serverName"
         }
 
+    /** Whether the server may be on the home network, as far as one can tell from here. */
+    val mayBeAtHome: Boolean get() = failure?.why == ReachWhy.Server
+
     /** The words every Multiplex app uses. */
-    val reason: String
-        get() {
-            val why = when (failure?.why) {
+    val reason: String get() = reason(homeBlocked = false)
+
+    /** With [homeBlocked] Android keeps the app from the home network, which can be all that is wrong. */
+    fun reason(homeBlocked: Boolean): String {
+        val why = if (homeBlocked && mayBeAtHome) {
+            "It does not answer. $HOME_BLOCKED"
+        } else {
+            when (failure?.why) {
                 null -> "It is taking a long time to answer."
                 ReachWhy.Plex -> "It says where your servers are, and it does not answer. Check this device's network connection."
                 ReachWhy.PlexError -> "It says where your servers are, and it answers only with an error. It may work again soon."
@@ -109,11 +117,16 @@ data class Reaching(
                 ReachWhy.Refused -> "It refuses this sign-in. Its owner may have removed your access, or it cannot check with plex.tv right now."
                 ReachWhy.NoServers -> "This Plex account has no server yet. Add or share one at plex.tv."
             }
-            return "$why ${user?.let { "You are still signed in as $it." } ?: "You are still signed in."}"
         }
+        return "$why ${user?.let { "You are still signed in as $it." } ?: "You are still signed in."}"
+    }
 
     fun status(nowMs: Long): String = when (next) {
         is NextTry.Waiting -> "Trying again in ${next.secondsLeft(nowMs)} s"
         NextTry.Trying -> if (failure == null) "Still trying" else "Trying again"
+    }
+
+    companion object {
+        const val HOME_BLOCKED = "It may be on your home network, which Android does not let Multiplex reach yet."
     }
 }

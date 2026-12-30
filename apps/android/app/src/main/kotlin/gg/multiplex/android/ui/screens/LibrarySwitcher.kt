@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.Home
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.PinnedLibraries
@@ -129,7 +131,11 @@ private fun Shelf(shelf: ServerShelf, current: LibrarySource?, pins: PinnedLibra
         }
     }
     when {
-        libraries is Remote.Failed -> Note("${shelf.name} does not answer. It may be off, or on a network this device cannot get to.")
+        libraries is Remote.Failed -> {
+            val blocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
+            Note(LocalNetwork.silence(shelf.name, blocked))
+            if (blocked) TextButton(onClick = viewModel::allowHome) { Text(LocalNetwork.ALLOW) }
+        }
         libraries is Remote.Loaded && libraries.value.isEmpty() -> Note("No libraries found")
         libraries is Remote.Loaded -> libraries.value.forEach { SourceRow(it, it == current, pins, viewModel, onOpen) }
     }

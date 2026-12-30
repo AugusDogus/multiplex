@@ -62,6 +62,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.ServerPick
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
@@ -200,13 +201,15 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
     val type = MaterialTheme.typography
     val palette = Multiplex.palette
     val now by rememberClock()
+    val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
     Centered {
         Text(state.title, Modifier.semantics { heading() }, style = type.headlineSmall, color = palette.textPrimary, textAlign = TextAlign.Center)
-        Text(state.reason, style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
+        Text(state.reason(homeBlocked), style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
         val other = state.failure?.other
         if (other != null) Text("${other.name} answers.", style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
         TryStatus(state, now)
         Button(onClick = viewModel::tryAgain, enabled = state.next !is NextTry.Trying) { Text("Try Again") }
+        if (homeBlocked && state.mayBeAtHome) FilledTonalButton(onClick = viewModel::allowHome) { Text(LocalNetwork.ALLOW) }
         if (other != null) {
             FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }

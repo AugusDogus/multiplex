@@ -559,8 +559,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Whether this launch already asked for the home network. Kept here so turning the phone does not ask again. */
     var localNetworkAsked = false
 
+    private val _homeBlocked = MutableStateFlow(false)
+
+    /** Whether Android keeps the app from the home network. */
+    val homeBlocked: StateFlow<Boolean> = _homeBlocked.asStateFlow()
+
+    private val _homeRequests = EventQueue<Unit>(EventQueue.CONFLATED)
+
+    /** The viewer wants to allow the home network. */
+    val homeRequests: Flow<Unit> = _homeRequests.receiveAsFlow()
+
+    fun allowHome() {
+        _homeRequests.trySend(Unit)
+    }
+
+    /** What Android says now, which can have changed in its settings. */
+    fun setHomeBlocked(blocked: Boolean) {
+        val opened = _homeBlocked.value && !blocked
+        _homeBlocked.value = blocked
+        if (opened) localNetworkGranted()
+    }
+
     /** Looks for servers again: those at home could not answer before. */
-    fun localNetworkGranted() {
+    private fun localNetworkGranted() {
         val token = graph.credentials.token ?: return
         // A try under way can be waiting for an address that was blocked when it began.
         val h = home ?: return reconnect?.again(restart = true) ?: Unit
