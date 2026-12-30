@@ -431,9 +431,20 @@ const shortcutGroups: readonly {
       { keys: ["Space", "K"], label: "Play or pause" },
       { keys: ["←", "J"], label: "Seek backward" },
       { keys: ["→", "L"], label: "Seek forward" },
+      { keys: ["↑"], label: "Volume up" },
+      { keys: ["↓"], label: "Volume down" },
       { keys: ["M"], label: "Mute or unmute" },
       { keys: ["C"], label: "Toggle subtitles" },
       { keys: ["F"], label: "Fullscreen" },
+    ],
+  },
+  {
+    title: "Playback outside a room",
+    items: [
+      { keys: ["Shift ←", "Shift →"], label: "Seek 30 seconds" },
+      { keys: [",", "."], label: "Seek 1 second" },
+      { keys: ["Home", "End"], label: "Go to the start or end" },
+      { keys: ["0–9"], label: "Go to 0% to 90%" },
     ],
   },
 ];
@@ -447,7 +458,7 @@ export function ShortcutsDialog(props: { readonly onClose: () => void }) {
           Close
         </Button>
       </div>
-      <div className="flex flex-col gap-5 p-5">
+      <div className="flex min-h-0 flex-col gap-5 overflow-y-auto p-5">
         {shortcutGroups.map((group) => (
           <section key={group.title} className="flex flex-col gap-2">
             <h3 className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">

@@ -498,6 +498,8 @@ function NowPlaying(props: FacesProps) {
     onUse: () => {},
     onPlayPause: () => playback?.togglePlay(),
     onSkip: (way) => playback?.skip(way === "Back" ? -Skip.seconds : Skip.seconds),
+    onVolume: (way) => playback?.stepVolume(way),
+    onJump: (to) => playback?.jump(to),
     onMute: () => playback?.toggleMute(),
     onFullscreen: () => {},
     onCaptions: () => false,

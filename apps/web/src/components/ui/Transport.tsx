@@ -1,4 +1,5 @@
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { Storage } from "~/app/storage";
 import { cn } from "~/lib/utils";
 import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
@@ -119,6 +120,8 @@ export type TransportProps = {
   readonly handle?: Ref<TransportHandle>;
   /** Track pickers (audio, subtitles, quality). Speed is added for solo VOD playback. */
   readonly settings?: readonly SettingsGroup[];
+  /** Whether a speed picked here is kept for the next title. Never in a room. */
+  readonly remembersSpeed?: boolean;
   readonly toggles?: readonly SettingsToggle[];
   /**
    * Loading behind a Watch Together lobby: the media buffers, but the player is neither shown nor
@@ -172,6 +175,10 @@ export const Captions = {
   },
 } as const;
 
+/** The speed a title starts at: the one last picked, if that is still one of the choices. */
+const startRate = (remembered: boolean) =>
+  (remembered ? Player.rates.find((rate) => rate === Storage.speed()) : undefined) ?? 1;
+
 export function Transport(props: TransportProps) {
   const { intent } = props;
   const root = useRef<HTMLElement>(null);
@@ -186,6 +193,7 @@ export function Transport(props: TransportProps) {
     autoplay: props.autoplay,
     command: props.command,
     speedAllowed,
+    startRate: () => startRate(props.remembersSpeed === true),
     onSeek: props.onSeek,
     onPlayPause: props.onPlayPause,
     onSample: props.onSample,
@@ -195,11 +203,13 @@ export function Transport(props: TransportProps) {
   const { time, skips, scrub, volume, failure, blocked, togglePlay, seekTo, skip } = playback;
   const trouble = useTrouble(playback, props.onFlow);
   const chrome = usePlayerChrome();
-  const fullscreen = useFullscreen(root);
+  const fullscreen = useFullscreen();
   const upNext = useUpNext(live ? undefined : props.upNext, time, playback.ended);
   const [popover, setPopover] = useState<Popover>("None");
   const toggle = (target: Exclude<Popover, "None">) =>
     setPopover((open) => (open === target ? "None" : target));
+  /** Where the mouse is on the screen. */
+  const pointer = useRef({ x: Number.NaN, y: Number.NaN });
   const lastSubtitle = useRef<string | undefined>(undefined);
 
   useImperativeHandle(props.handle, () => ({
@@ -233,7 +243,10 @@ export function Transport(props: TransportProps) {
               label: r === 1 ? "Normal" : `${r}×`,
             })),
             selected: String(playback.rate),
-            onSelect: (id: string) => playback.setRate(Number(id)),
+            onSelect: (id: string) => {
+              playback.setRate(Number(id));
+              if (props.remembersSpeed) Storage.saveSpeed(Number(id));
+            },
           },
         ]
       : []),
@@ -267,6 +280,9 @@ export function Transport(props: TransportProps) {
     onUse: chrome.wake,
     onPlayPause: togglePlay,
     onSkip: skipWay,
+    onVolume: playback.stepVolume,
+    // A room would send every one of these to everybody in it.
+    onJump: props.roomPanel ? undefined : playback.jump,
     onMute: playback.toggleMute,
     onFullscreen: fullscreen.toggle,
     onCaptions: toggleCaptions,
@@ -366,7 +382,7 @@ export function Transport(props: TransportProps) {
     <section
       ref={root}
       className={cn(
-        "group/transport fixed z-50 flex flex-col bg-black text-white select-none [container-type:size]",
+        "group/transport fixed z-50 flex flex-col bg-black text-white select-none [container-type:size] data-[chrome=hidden]:cursor-none",
         sideways
           ? "top-1/2 left-1/2 h-svw w-svh -translate-1/2 rotate-90 [--edge-x:max(env(safe-area-inset-top),env(safe-area-inset-bottom))]"
           : "inset-0 [--edge-x:max(env(safe-area-inset-left),env(safe-area-inset-right))]",
@@ -381,7 +397,15 @@ export function Transport(props: TransportProps) {
         if (event.pointerType === "mouse" || event.target !== media.current) chrome.wake();
       }}
       onPointerMove={(event) => {
-        if (event.pointerType !== "touch") chrome.wake();
+        const { pointerType, screenX, screenY } = event;
+        // Browsers also report a move when only the picture under a resting pointer changed.
+        if (
+          pointerType === "touch" ||
+          (pointer.current.x === screenX && pointer.current.y === screenY)
+        )
+          return;
+        pointer.current = { x: screenX, y: screenY };
+        chrome.wake();
       }}
     >
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
@@ -552,6 +576,15 @@ export function Transport(props: TransportProps) {
         data-edge="bottom"
         {...chrome.focusEvents}
       >
+        {/* Beside an open menu a press only closes it, whatever it lands on. */}
+        {popover === "None" ? null : (
+          <div
+            className="fixed inset-0 z-10"
+            data-player-backdrop=""
+            aria-hidden="true"
+            onClick={() => setPopover("None")}
+          />
+        )}
         {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
         {hasSettings && popover === "Settings" ? (
           <PlayerSettings groups={settingsGroups} toggles={toggles} />

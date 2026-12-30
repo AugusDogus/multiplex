@@ -99,6 +99,13 @@ const Remembered = S.Struct({ user: S.String, server: S.String });
 type Remembered = typeof Remembered.Type;
 const decodeRemembered = S.decodeUnknownResult(S.fromJsonString(Remembered));
 const decodePlayback = S.decodeUnknownResult(S.fromJsonString(PlaybackPreferences));
+/** How loud the players are, and whether they are muted. */
+const Sound = S.Struct({
+  level: S.Finite.check(S.isBetween({ minimum: 0, maximum: 1 })),
+  muted: S.Boolean,
+});
+type Sound = typeof Sound.Type;
+const decodeSound = S.decodeUnknownResult(S.fromJsonString(Sound));
 const decodePendingAuth = S.decodeUnknownResult(S.fromJsonString(PendingAuth));
 
 const keys = {
@@ -110,6 +117,8 @@ const keys = {
   catalog: "mpx.catalog",
   autoPlay: "mpx.autoPlay",
   playback: "mpx.playback",
+  sound: "mpx.sound",
+  speed: "mpx.speed",
   chosenTracks: "mpx.chosenTracks",
   pendingAuth: "mpx.pendingAuth",
 } as const;
@@ -173,6 +182,21 @@ export const Storage = {
   },
   savePlayback: (preferences: PlaybackPreferences) =>
     write(keys.playback, JSON.stringify(preferences)),
+  /** How loud the last player was. */
+  sound: (): Sound => {
+    const raw = read(keys.sound);
+    const decoded = raw === null ? undefined : decodeSound(raw);
+    return decoded !== undefined && Result.isSuccess(decoded)
+      ? decoded.success
+      : { level: 1, muted: false };
+  },
+  saveSound: ({ level, muted }: Sound) => write(keys.sound, JSON.stringify({ level, muted })),
+  /** The speed last picked for a film or an episode, if one was. */
+  speed: () => {
+    const raw = read(keys.speed);
+    return raw === null ? undefined : Number(raw);
+  },
+  saveSpeed: (rate: number) => write(keys.speed, rate === 1 ? null : String(rate)),
   /**
    * Whether the viewer picked tracks for this video in the player. Plex has them then, and the
    * Playback settings leave the video alone.
